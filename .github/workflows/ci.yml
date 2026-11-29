@@ -214,8 +214,35 @@ jobs:
           [ "$RC" -eq 0 ] || { echo "FATAL: SDK tests exited $RC"; exit 1; }
           PASSED=$(grep -oE '[0-9]+ passed' "$RUNNER_TEMP/sdk.log" | tail -1 | cut -d' ' -f1 || true); PASSED=${PASSED:-0}
           SKIPPED=$(grep -oE '[0-9]+ skipped' "$RUNNER_TEMP/sdk.log" | tail -1 | cut -d' ' -f1 || true); SKIPPED=${SKIPPED:-0}
-          # the skips allowed, by reason: the Proxy's database (51), MQTT (25) and SFTP (17) tests need servers this job does not
-          # run; the quantum meter's cross-check needs the registry's server SDK and the workload schema test the stack's
-          # PRODUCTION_DOCS, neither in this repository (2)
-          echo "SDK tests passed=$PASSED skipped=$SKIPPED (floor 880, skip ceiling 95: the servers this job does not run, and two files this repository does not carry)"
-          [ "$PASSED" -ge 880 ] && [ "$SKIPPED" -le 95 ] || { echo "FATAL: the suite collapsed"; exit 1; }
+          echo "SDK tests passed=$PASSED skipped=$SKIPPED (floor 880)"
+          [ "$PASSED" -ge 880 ] || { echo "FATAL: only $PASSED tests ran: the suite collapsed rather than passed"; exit 1; }
+          # The skips allowed, by FILE and number, the rule of the registry suite's ALLOW list: a count ceiling cannot tell a new
+          # skip from a named one (V0679's three new skips met a ceiling of 95), so a skip in any other file, or one more than a
+          # file's allowance, fails; and the skips read by file must add up to the summary's count. Every reason prints above through -rs.
+          #   test_proxy_source_sqlpoll_engines.py  45  a PostgreSQL, a MySQL and a SQL Server server this job does not run
+          #   test_proxy_sink_sql_upsert.py          4  the same three servers, written to
+          #   test_proxy_migrations_starters.py      2  a PostgreSQL server (TP_PROXY_TEST_POSTGRESQL)
+          #   test_proxy_source_mqtt_broker.py      25  an MQTT broker (TP_MQTT_TEST_BROKER and TP_MQTT_TEST_CTL)
+          #   test_proxy_source_sftp_server.py      17  an SFTP server (TP_SFTP_TEST_HOST and the rest)
+          #   test_proxy_quantum_meter.py            1  the cross-check needs the registry's server SDK, not in this repository
+          #   test_quantum_workload.py               1  the workload schema test reads the stack's PRODUCTION_DOCS, not in this repository
+          #   test_audit_openings.py                 2  nargo (the registry's image has it): these two run the circuit itself; the
+          #                                             check without nargo has its own test, which runs here
+          #   test_chat_init_invite_real_route.py    1  the registry's source with its dependencies and a REAL Postgres it may wipe
+          ALLOW="test_proxy_source_sqlpoll_engines.py:45 test_proxy_sink_sql_upsert.py:4 test_proxy_migrations_starters.py:2 test_proxy_source_mqtt_broker.py:25 test_proxy_source_sftp_server.py:17 test_proxy_quantum_meter.py:1 test_quantum_workload.py:1 test_audit_openings.py:2 test_chat_init_invite_real_route.py:1"
+          SKIPS=$(awk '/^SKIPPED \[[0-9]+\] tests\// { n = $2; gsub(/[][]/, "", n); f = $3; sub(/^tests\//, "", f); sub(/:.*/, "", f); c[f] += n } END { for (k in c) print k ":" c[k] }' "$RUNNER_TEMP/sdk.log" | sort)
+          echo "SDK tests skipped, by file: $(echo $SKIPS)"
+          BAD=0
+          for e in $SKIPS; do
+            f=${e%%:*}; n=${e##*:}
+            allowed=$(echo "$ALLOW" | tr ' ' '\n' | awk -F: -v f="$f" '$1 == f { print $2 }')
+            if [ -z "$allowed" ] || [ "$n" -gt "$allowed" ]; then
+              echo "FATAL: ${n} skip(s) in ${f} (allowed ${allowed:-0}); a skip is not a pass, see the SKIPPED lines above"
+              BAD=1
+            fi
+          done
+          # every skip the summary counts must be one the lines above read: a SKIPPED line this gate cannot parse (a skip raised
+          # outside tests/, or a changed path prefix) would otherwise go unread and pass
+          TOTAL=0; for e in $SKIPS; do TOTAL=$((TOTAL + ${e##*:})); done
+          [ "$TOTAL" -eq "$SKIPPED" ] || { echo "FATAL: $SKIPPED skipped but $TOTAL named by file: a SKIPPED line this gate cannot read"; BAD=1; }
+          [ "$BAD" -eq 0 ] || exit 1
