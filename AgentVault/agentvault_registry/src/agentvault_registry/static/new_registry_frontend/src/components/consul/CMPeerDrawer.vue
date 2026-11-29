@@ -129,6 +129,19 @@
             </div>
           </section>
 
+          <!-- V0679 79-CDS: the operator's own compliance checks, as it answered this frame (counts only) -->
+          <section class="cm-block" v-if="checksRows.length" data-testid="cm-peer-checks">
+            <h4>Its compliance checks <span class="cm-dim">read {{ timeAgo(checksAt) }}</span></h4>
+            <ul class="cm-events">
+              <li v-for="r in checksRows" :key="r.name" :data-testid="'cm-peer-check-' + r.name">
+                <b>{{ r.name }}</b> <span class="cm-dim">{{ r.mode ?? '?' }}</span> · {{ rowCounts(r) }}
+                <span class="cm-dim" v-if="r.lastCycle">· last cycle {{ timeAgo(r.lastCycle) }}</span>
+              </li>
+            </ul>
+            <p class="cm-dim">The readings themselves are on the operator's own console<template v-if="peerChecksUrl">:
+              <a :href="safeExternalUrl(peerChecksUrl)" target="_blank" rel="noopener noreferrer" data-testid="cm-peer-checks-link">open its compliance monitor</a></template>.</p>
+          </section>
+
           <!-- Quarantine history -->
           <section class="cm-block" v-if="detail.quarantine_events && detail.quarantine_events.length">
             <h4>Quarantine history</h4>
@@ -203,6 +216,8 @@ import relativeTime from 'dayjs/plugin/relativeTime'
 dayjs.extend(relativeTime)
 
 import type { PeerComplianceRow, PeerDetail } from '@/services/api/consulApi'
+import { peerChecksRows, rowCounts } from '@/services/consul/peerChecks'
+import { safeExternalUrl } from '@/utils/safeUrl'
 
 const props = defineProps<{
   open: boolean
@@ -223,6 +238,15 @@ defineEmits<{
   (e: 'blacklist', peerId: number): void
   (e: 'accept-baseline', payload: { peerId: number; expectedHash: string; reason: string }): void
 }>()
+
+// V0679 79-CDS: the operator's checks summary, from the detail when it is read, else from the roster's row
+const checksRows = computed(() => peerChecksRows(props.detail?.peer_checks ?? props.peer?.peer_checks ?? null))
+const checksAt = computed(() => props.detail?.peer_checks_at ?? props.peer?.peer_checks_at ?? null)
+// V0679 79-PR: built from the peer's own data, so through safeExternalUrl like every external href (an address that is not http(s) draws no link)
+const peerChecksUrl = computed(() => {
+  const base = props.peer?.cloud_url
+  return base ? safeExternalUrl(String(base).replace(/\/$/, '') + '/ui#/admin/compliance') : undefined
+})
 
 // §MCPTEST30 (V0561): the frame the roster places this peer in (its trust domain's frame), never a retired letter
 const frameText = computed(() => {

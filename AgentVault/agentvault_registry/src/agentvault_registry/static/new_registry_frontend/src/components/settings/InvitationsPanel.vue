@@ -25,21 +25,18 @@
     <!-- ── header ─────────────────────────────────────────────── -->
     <div class="iv-header">
       <div class="iv-header-text">
-        <h3 class="iv-title">Invitations</h3>
+        <h3 class="iv-title">{{ t('invitationsPanel.title', 'Invitations') }}</h3>
         <p v-if="!openRegistration" class="iv-sub">
-          Registration on this registry requires an invite code. Codes created here are the
-          only way in.
+          {{ t('invitationsPanel.inviteOnly', 'Registration on this registry requires an invite code. Codes created here are the only way in.') }}
         </p>
         <!-- §FESUITE V0595 (a console gap: an open registry's admin could mint no code from the console): the tab shows on
              every registry now, and says what a code is worth where registration is open -->
         <p v-else class="iv-sub" data-testid="iv-open-registration">
-          Registration on this registry is open: no code is asked for, and a code grants nothing (admin rights
-          included) until invite-only is turned on. Codes created now wait for that day. To make someone an admin
-          here today, give them admin rights from their developer page in the admin console.
+          {{ t('invitationsPanel.openRegistration', 'Registration on this registry is open: no code is asked for, and a code grants nothing (admin rights included) until invite-only is turned on. Codes created now wait for that day. To make someone an admin here today, give them admin rights from their developer page in the admin console.') }}
         </p>
       </div>
-      <button class="iv-ghost" :disabled="loading" @click="refresh()" title="Reload">
-        <Icon name="mdi:refresh" :class="{ 'iv-spin': loading }" /> Refresh
+      <button class="iv-ghost" :disabled="loading" @click="refresh()" :title="t('invitationsPanel.reload', 'Reload')">
+        <Icon name="mdi:refresh" :class="{ 'iv-spin': loading }" /> {{ t('invitationsPanel.refresh', 'Refresh') }}
       </button>
     </div>
 
@@ -49,29 +46,29 @@
 
     <!-- ── mint ───────────────────────────────────────────────── -->
     <section class="iv-sec">
-      <div class="iv-sec-head">Create new codes</div>
+      <div class="iv-sec-head">{{ t('invitationsPanel.createHead', 'Create new codes') }}</div>
 
       <div class="iv-form" data-tour="inv-form">
         <label class="iv-field">
-          <span class="iv-lbl">How many</span>
+          <span class="iv-lbl">{{ t('invitationsPanel.howMany', 'How many') }}</span>
           <input v-model.number="form.count" type="number" min="1" max="500" class="iv-in" />
         </label>
         <label class="iv-field">
-          <span class="iv-lbl">Uses per code</span>
+          <span class="iv-lbl">{{ t('invitationsPanel.usesPerCode', 'Uses per code') }}</span>
           <input v-model.number="form.max_uses" type="number" min="1" max="10" class="iv-in" />
         </label>
         <label class="iv-field">
-          <span class="iv-lbl">Expires in (days)</span>
+          <span class="iv-lbl">{{ t('invitationsPanel.expiresIn', 'Expires in (days)') }}</span>
           <input
             v-model="expiresRaw" type="number" min="1" max="365" class="iv-in"
-            placeholder="never"
+            :placeholder="t('invitationsPanel.never', 'never')"
           />
         </label>
         <label class="iv-field iv-field--wide">
-          <span class="iv-lbl">Note <span class="iv-opt">(for your own records)</span></span>
+          <span class="iv-lbl">{{ t('invitationsPanel.note', 'Note') }} <span class="iv-opt">{{ t('invitationsPanel.noteOpt', '(for your own records)') }}</span></span>
           <input
             v-model="form.note" type="text" maxlength="255" class="iv-in"
-            placeholder="e.g. platform team, second seat"
+            :placeholder="t('invitationsPanel.notePh', 'e.g. platform team, second seat')"
           />
         </label>
       </div>
@@ -84,13 +81,10 @@
         </label>
         <div class="iv-adminbox-text">
           <strong>
-            <Icon name="mdi:shield-account" /> Redeeming creates an administrator
+            <Icon name="mdi:shield-account" /> {{ t('invitationsPanel.adminBox.title', 'Redeeming creates an administrator') }}
           </strong>
           <span>
-            Pick the areas below. The account is created holding exactly those admin
-            capabilities and nothing else. Use this to hand a registry an administrator
-            without creating the account yourself: they register, pick their own password
-            and accept the terms. Leave off for an ordinary developer account.
+            {{ t('invitationsPanel.adminBox.body', 'Pick the areas below. The account is created holding exactly those admin capabilities and nothing else. Use this to hand a registry an administrator without creating the account yourself: they register, pick their own password and accept the terms. Leave off for an ordinary developer account.') }}
           </span>
         </div>
       </div>
@@ -110,16 +104,13 @@
       -->
       <div v-if="form.grants_admin" class="iv-flags" data-tour="inv-flags">
         <div class="iv-flags-head">
-          Which areas
-          <span class="iv-flags-hint">
-            {{ form.admin_flags.length }} of {{ ADMIN_FLAGS.length }} selected
-          </span>
+          {{ t('invitationsPanel.flagsHead', 'Which areas') }} <span class="iv-flags-hint"> {{ tp('invitationsPanel.flagsSelected', '{n} of {all} selected', { n: form.admin_flags.length, all: ADMIN_FLAGS.length }) }} </span>
         </div>
         <label
           v-for="f in ADMIN_FLAGS" :key="f.key"
           class="iv-flag"
           :class="{ on: form.admin_flags.includes(f.key), off: !canGrant(f.key) }"
-          :title="canGrant(f.key) ? f.blurb : 'You do not hold this flag, so you cannot pass it on.'"
+          :title="canGrant(f.key) ? fb(f.key, f.blurb) : t('invitationsPanel.cannotGrant', 'You do not hold this flag, so you cannot pass it on.')"
         >
           <input
             type="checkbox" :checked="form.admin_flags.includes(f.key)"
@@ -127,15 +118,13 @@
             @change="toggleFlag(f.key)"
           />
           <span class="iv-flag-text">
-            <strong>{{ f.label }}</strong>
-            <small>{{ f.blurb }}</small>
+            <strong>{{ fl(f.key) }}</strong> <small>{{ fb(f.key, f.blurb) }}</small>
           </span>
           <!-- 'mdi:lock' is in Icon.vue's LOCAL map; an unknown name blank-renders. -->
           <Icon v-if="!canGrant(f.key)" name="mdi:lock" class="iv-flag-lock" />
         </label>
         <p v-if="form.grants_admin && !form.admin_flags.length" class="iv-flags-warn">
-          Pick at least one area. An invitation that names none would be an administrator
-          of nothing, and the operator should say what they mean.
+          {{ t('invitationsPanel.pickOne', 'Pick at least one area. An invitation that names none would be an administrator of nothing, and the operator should say what they mean.') }}
         </p>
       </div>
 
@@ -145,7 +134,7 @@
           data-testid="iv-mint" data-tour="inv-mint" @click="askMint()"
         >
           <Icon name="mdi:plus" />
-          {{ minting ? 'Creating…' : mintLabel }}
+          {{ minting ? t('invitationsPanel.mint.creating', 'Creating…') : mintLabel }}
         </button>
         <span v-if="mintMsg" class="iv-mintmsg" :class="{ 'iv-mintmsg--err': !mintOk }">
           {{ mintMsg }}
@@ -156,24 +145,19 @@
       <div v-if="justMinted.length" class="iv-fresh" data-tour="inv-fresh">
         <div class="iv-fresh-head">
           <Icon name="mdi:check-circle" />
-          Created {{ justMinted.length }} code{{ justMinted.length === 1 ? '' : 's' }}
-          <button class="iv-linkbtn" @click="justMinted = []">dismiss</button>
+          {{ justMinted.length === 1 ? t('invitationsPanel.fresh.one', 'Created 1 code') : tp('invitationsPanel.fresh.many', 'Created {n} codes', { n: justMinted.length }) }}
+          <button class="iv-linkbtn" @click="justMinted = []">{{ t('invitationsPanel.fresh.dismiss', 'dismiss') }}</button>
         </div>
         <div v-for="c in justMinted" :key="c.code" class="iv-fresh-row">
           <code class="iv-code">{{ c.code }}</code>
           <span v-if="c.grants_admin" class="iv-pill iv-pill--admin">
-            <Icon name="mdi:shield-account" /> admin
-          </span>
+            <Icon name="mdi:shield-account" /> {{ t('invitationsPanel.adminPill', 'admin') }} </span>
           <span class="iv-spacer"></span>
-          <button class="iv-ghost iv-ghost--sm" @click="copy(c.code, 'Code copied')">
-            <Icon name="mdi:content-copy" /> Code
-          </button>
-          <button class="iv-ghost iv-ghost--sm" @click="copy(c.invite_url, 'Invite link copied')">
-            <Icon name="mdi:content-copy" /> Link
-          </button>
+          <button class="iv-ghost iv-ghost--sm" @click="copy(c.code, t('invitationsPanel.codeCopied', 'Code copied'))"> <Icon name="mdi:content-copy" /> {{ t('invitationsPanel.copyCode', 'Code') }} </button>
+          <button class="iv-ghost iv-ghost--sm" @click="copy(c.invite_url, t('invitationsPanel.linkCopied', 'Invite link copied'))"> <Icon name="mdi:content-copy" /> {{ t('invitationsPanel.copyLink', 'Link') }} </button>
         </div>
         <p class="iv-fresh-hint">
-          The link already contains the code, so the registration form pre-fills it.
+          {{ t('invitationsPanel.fresh.hint', 'The link already contains the code, so the registration form pre-fills it.') }}
         </p>
       </div>
     </section>
@@ -181,8 +165,7 @@
     <!-- ── list ───────────────────────────────────────────────── -->
     <section class="iv-sec">
       <div class="iv-sec-head">
-        Existing codes
-        <span class="iv-count">{{ codes.length }}</span>
+        {{ t('invitationsPanel.existing', 'Existing codes') }} <span class="iv-count">{{ codes.length }}</span>
       </div>
 
       <div class="iv-filters" role="tablist" data-tour="inv-filters">
@@ -201,28 +184,25 @@
       <!-- §FESUITE (2026-10-05): a failed list read drew the banner above AND "No invite codes yet" under it; the list says
            nothing it did not read (the banner says why, the refresh button reads again) -->
       <p v-if="!loading && !loadError && !codes.length" class="iv-empty" data-testid="iv-none">
-        No invite codes yet. Create one above to let someone register.
+        {{ t('invitationsPanel.none', 'No invite codes yet. Create one above to let someone register.') }}
       </p>
       <p v-else-if="!loading && !loadError && !visible.length" class="iv-empty">
-        No {{ filter }} codes.
+        {{ tp('invitationsPanel.noneOfFilter', 'No {filter} codes.', { filter: filters.find(f => f.key === filter)?.label.toLowerCase() || filter }) }}
       </p>
 
       <div v-if="visible.length" class="iv-table" data-testid="iv-table" data-tour="inv-list">
         <div class="iv-thead">
-          <span>Code</span><span>Status</span><span>Uses</span>
-          <span>Created</span><span>Note</span><span></span>
+          <span>{{ t('invitationsPanel.col.code', 'Code') }}</span><span>{{ t('invitationsPanel.col.status', 'Status') }}</span><span>{{ t('invitationsPanel.col.uses', 'Uses') }}</span> <span>{{ t('invitationsPanel.col.created', 'Created') }}</span><span>{{ t('invitationsPanel.col.note', 'Note') }}</span><span></span>
         </div>
         <div v-for="c in visible" :key="c.code" class="iv-row" :data-status="c.status">
           <div class="iv-cell-code">
             <code class="iv-code">{{ c.code }}</code>
             <span
               v-if="c.grants_admin" class="iv-pill iv-pill--admin"
-              :title="`Redeeming grants: ${(c.admin_flags || []).map(flagLabel).join(', ') || 'admin'}`"
+              :title="tp('invitationsPanel.grantsTitle', 'Redeeming grants: {areas}', { areas: (c.admin_flags || []).map(fl).join(', ') || t('invitationsPanel.adminPill', 'admin') })"
             >
               <Icon name="mdi:shield-account" />
-              {{ (c.admin_flags || []).length === ADMIN_FLAGS.length
-                  ? 'admin: all areas'
-                  : 'admin: ' + (c.admin_flags || []).map(flagLabel).join(' + ') }}
+              {{ (c.admin_flags || []).length === ADMIN_FLAGS.length ? t('invitationsPanel.adminAll', 'admin: all areas') : tp('invitationsPanel.adminSome', 'admin: {areas}', { areas: (c.admin_flags || []).map(fl).join(' + ') }) }}
             </span>
           </div>
 
@@ -236,25 +216,24 @@
 
           <div class="iv-when">
             <span :title="absolute(c.created_at)">{{ relative(c.created_at) }}</span>
-            <small v-if="c.created_by_email" class="iv-by">by {{ c.created_by_email }}</small>
+            <small v-if="c.created_by_email" class="iv-by">{{ tp('invitationsPanel.by', 'by {who}', { who: c.created_by_email }) }}</small>
             <small v-if="c.used_by_email" class="iv-by iv-by--used">
-              redeemed by {{ c.used_by_email }}<template v-if="c.used_at"> · {{ relative(c.used_at) }}</template>
+              {{ tp('invitationsPanel.redeemedBy', 'redeemed by {who}', { who: c.used_by_email }) }}<template v-if="c.used_at"> · {{ relative(c.used_at) }}</template>
             </small>
             <small v-if="c.expires_at" class="iv-by">
-              {{ c.status === 'expired' ? 'expired' : 'expires' }} {{ relative(c.expires_at) }}
+              {{ c.status === 'expired' ? tp('invitationsPanel.expired', 'expired {when}', { when: relative(c.expires_at) }) : tp('invitationsPanel.expires', 'expires {when}', { when: relative(c.expires_at) }) }}
             </small>
           </div>
 
           <div class="iv-note">{{ c.note || '—' }}</div>
 
           <div class="iv-actions">
-            <button class="iv-ghost iv-ghost--sm" @click="copy(c.code, 'Code copied')" title="Copy code">
+            <button class="iv-ghost iv-ghost--sm" @click="copy(c.code, t('invitationsPanel.codeCopied', 'Code copied'))" :title="t('invitationsPanel.copyCodeTitle', 'Copy code')">
               <Icon name="mdi:content-copy" />
             </button>
             <button
               v-if="c.status === 'active'"
-              class="iv-ghost iv-ghost--sm" @click="copy(c.invite_url, 'Invite link copied')"
-              title="Copy invite link"
+              class="iv-ghost iv-ghost--sm" @click="copy(c.invite_url, t('invitationsPanel.linkCopied', 'Invite link copied'))" :title="t('invitationsPanel.copyLinkTitle', 'Copy invite link')"
             >
               <Icon name="mdi:link-variant" />
             </button>
@@ -263,7 +242,7 @@
               v-if="c.status !== 'used'"
               class="iv-ghost iv-ghost--sm iv-ghost--danger"
               :data-testid="`iv-revoke-${c.code}`"
-              @click="askRevoke(c)" title="Revoke"
+              @click="askRevoke(c)" :title="t('invitationsPanel.revokeDlg.confirm', 'Revoke')"
             >
               <Icon name="mdi:trash-can-outline" />
             </button>
@@ -308,6 +287,13 @@ import {
   type InviteCode, type InviteCodeStatus, type AdminFlag,
 } from '@/services/api/inviteCodes'
 import { useAuthStore } from '@/stores/auth'
+import { useI18n } from '@/composables/useI18n'
+
+// V0677 77-TR1: the panel was English only ("Labels are English v1"); every string is a key with its English as fallback
+const { t, tp } = useI18n()
+/** a flag's name and what it opens, in the reader's language (the service keeps the English) */
+const fl = (k: AdminFlag | string) => t(`invitationsPanel.flags.${k}.label`, flagLabel(k as AdminFlag))
+const fb = (k: AdminFlag | string, blurb: string) => t(`invitationsPanel.flags.${k}.blurb`, blurb)
 
 const log = useLogger('InvitationsPanel')
 
@@ -323,10 +309,10 @@ const toast = ref('')
 type FilterKey = 'all' | InviteCodeStatus
 const filter = ref<FilterKey>('all')
 const filters: { key: FilterKey; label: string }[] = [
-  { key: 'all', label: 'All' },
-  { key: 'active', label: 'Active' },
-  { key: 'used', label: 'Used' },
-  { key: 'expired', label: 'Inactive' },
+  { key: 'all', label: t('invitationsPanel.filter.all', 'All') },
+  { key: 'active', label: t('invitationsPanel.filter.active', 'Active') },
+  { key: 'used', label: t('invitationsPanel.filter.used', 'Used') },
+  { key: 'expired', label: t('invitationsPanel.filter.expired', 'Inactive') },
 ]
 
 const form = reactive({
@@ -363,7 +349,7 @@ function toggleFlag(f: AdminFlag) {
 }
 
 const selectedFlagLabels = computed(() =>
-  ADMIN_FLAGS.filter((f) => form.admin_flags.includes(f.key)).map((f) => f.label),
+  ADMIN_FLAGS.filter((f) => form.admin_flags.includes(f.key)).map((f) => fl(f.key)),
 )
 // Kept as a string so an empty box means "never expires" rather than 0.
 const expiresRaw = ref<string>('')
@@ -377,8 +363,9 @@ const mintValid = computed(() =>
 )
 const mintLabel = computed(() => {
   const n = form.count || 1
-  const kind = form.grants_admin ? 'admin code' : 'code'
-  return `Create ${n} ${kind}${n === 1 ? '' : 's'}`
+  return form.grants_admin
+    ? (n === 1 ? t('invitationsPanel.mint.adminOne', 'Create 1 admin code') : tp('invitationsPanel.mint.adminMany', 'Create {n} admin codes', { n }))
+    : (n === 1 ? t('invitationsPanel.mint.one', 'Create 1 code') : tp('invitationsPanel.mint.many', 'Create {n} codes', { n }))
 })
 
 const counts = computed<Record<FilterKey, number>>(() => ({
@@ -393,7 +380,7 @@ const visible = computed(() =>
 )
 
 function statusLabel(s: InviteCodeStatus) {
-  return s === 'expired' ? 'inactive' : s
+  return s === 'expired' ? t('invitationsPanel.status.inactive', 'inactive') : s === 'used' ? t('invitationsPanel.status.used', 'used') : s === 'active' ? t('invitationsPanel.status.active', 'active') : s
 }
 function statusIcon(s: InviteCodeStatus) {
   if (s === 'used') return 'mdi:account-check'
@@ -411,15 +398,15 @@ function relative(iso: string) {
     const fut = diff < 0
     const s = Math.abs(diff) / 1000
     const pick = (): string => {
-      if (s < 60) return 'just now'
+      if (s < 60) return t('invitationsPanel.when.justNow', 'just now')
       if (s < 3600) return `${Math.floor(s / 60)}m`
       if (s < 86400) return `${Math.floor(s / 3600)}h`
       if (s < 2592000) return `${Math.floor(s / 86400)}d`
       return new Date(then).toLocaleDateString(appLocale())
     }
     const v = pick()
-    if (v === 'just now' || v.includes('/') || v.includes('.')) return v
-    return fut ? `in ${v}` : `${v} ago`
+    if (s < 60 || v.includes('/') || v.includes('.')) return v
+    return fut ? tp('invitationsPanel.when.in', 'in {v}', { v }) : tp('invitationsPanel.when.ago', '{v} ago', { v })
   } catch { return iso }
 }
 
@@ -435,7 +422,7 @@ async function copy(text: string, msg: string) {
   } catch {
     // Clipboard is blocked on insecure origins and in some embedded webviews —
     // say so instead of silently doing nothing.
-    flash('Copy blocked by the browser — select the text manually')
+    flash(t('invitationsPanel.copyBlocked', 'Copy blocked by the browser: select the text manually'))
   }
 }
 
@@ -447,8 +434,8 @@ async function refresh() {
   } catch (e: unknown) {
     const err = e as { response?: { status?: number; data?: { detail?: string } } }
     loadError.value = err?.response?.status === 403
-      ? 'Your account does not have the admin_support right needed to manage invite codes.'
-      : (err?.response?.data?.detail || 'Could not load invite codes.')
+      ? t('invitationsPanel.noRight', 'Your account does not have the admin_support right needed to manage invite codes.')
+      : (err?.response?.data?.detail || t('invitationsPanel.loadFailed', 'Could not load invite codes.'))
     log.error('load failed', e)
   } finally {
     loading.value = false
@@ -461,7 +448,7 @@ const dlg = reactive({
   title: '',
   message: '',
   tone: 'primary' as 'primary' | 'warn' | 'danger',
-  confirmText: 'Confirm',
+  confirmText: t('invitationsPanel.confirm', 'Confirm'),
   busy: false,
   onConfirm: () => {},
 })
@@ -472,19 +459,23 @@ function askMint() {
   // Only the admin-granting path is gated — an ordinary code is cheap and revocable.
   dlg.open = true
   dlg.tone = 'warn'
-  dlg.title = 'Create administrator invite'
-  dlg.confirmText = `Create ${n} admin code${n === 1 ? '' : 's'}`
+  dlg.title = t('invitationsPanel.adminDlg.title', 'Create administrator invite')
+  dlg.confirmText = n === 1 ? t('invitationsPanel.mint.adminOne', 'Create 1 admin code') : tp('invitationsPanel.mint.adminMany', 'Create {n} admin codes', { n })
   const labels = selectedFlagLabels.value
   const all = labels.length === ADMIN_FLAGS.length
   // Name the exact authority. "Are you sure" tells the operator nothing they did not
   // already know; the list of areas is the thing they can actually check.
-  dlg.message =
-    `Anyone who redeems ${n === 1 ? 'this code' : 'one of these codes'} becomes an administrator ` +
-    `for <strong>${labels.join(', ')}</strong> the moment they register` +
-    (all ? ', which is every admin area on this registry.' : '.') +
-    ' They choose their own password, so you will never know their credentials.' +
-    ' The account gets these capabilities and no others: the legacy <code>is_admin</code>' +
-    ' super-flag is not granted, so what it may do stays visible and can be narrowed later.'
+    dlg.message = tp(
+    n === 1
+      ? (all ? 'invitationsPanel.adminDlg.oneAll' : 'invitationsPanel.adminDlg.one')
+      : (all ? 'invitationsPanel.adminDlg.manyAll' : 'invitationsPanel.adminDlg.many'),
+    (n === 1 ? 'Anyone who redeems this code' : 'Anyone who redeems one of these codes') +
+      ' becomes an administrator for <strong>{areas}</strong> the moment they register' +
+      (all ? ', which is every admin area on this registry.' : '.') +
+      ' They choose their own password, so you will never know their credentials.' +
+      ' The account gets these capabilities and no others: the legacy <code>is_admin</code>' +
+      ' super-flag is not granted, so what it may do stays visible and can be narrowed later.',
+    { areas: labels.join(', ') })
   dlg.busy = false
   dlg.onConfirm = () => { void doMint(true) }
 }
@@ -507,13 +498,13 @@ async function doMint(fromModal = false) {
     })
     justMinted.value = batch.codes
     mintOk.value = true
-    mintMsg.value = `Created ${batch.count}.`
+    mintMsg.value = tp('invitationsPanel.mint.created', 'Created {n}.', { n: batch.count })
     dlg.open = false
     await refresh()
   } catch (e: unknown) {
     const err = e as { response?: { data?: { detail?: string } } }
     mintOk.value = false
-    mintMsg.value = err?.response?.data?.detail || 'Creating the codes failed.'
+    mintMsg.value = err?.response?.data?.detail || t('invitationsPanel.mint.failed', 'Creating the codes failed.')
     log.error('mint failed', e)
   } finally {
     minting.value = false
@@ -524,12 +515,11 @@ async function doMint(fromModal = false) {
 function askRevoke(c: InviteCode) {
   dlg.open = true
   dlg.tone = 'danger'
-  dlg.title = 'Revoke invite code'
-  dlg.confirmText = 'Revoke'
+    dlg.title = t('invitationsPanel.revokeDlg.title', 'Revoke invite code')
+  dlg.confirmText = t('invitationsPanel.revokeDlg.confirm', 'Revoke')
   dlg.message =
-    `<code>${c.code}</code> will be deleted permanently. Anyone holding this code or its ` +
-    'link will no longer be able to register. This cannot be undone.' +
-    (c.grants_admin ? ' <strong>This is an administrator code.</strong>' : '')
+    tp('invitationsPanel.revokeDlg.body', '<code>{code}</code> will be deleted permanently. Anyone holding this code or its link will no longer be able to register. This cannot be undone.', { code: c.code }) +
+    (c.grants_admin ? ' ' + t('invitationsPanel.revokeDlg.admin', '<strong>This is an administrator code.</strong>') : '')
   dlg.busy = false
   dlg.onConfirm = async () => {
     dlg.busy = true
@@ -537,11 +527,11 @@ function askRevoke(c: InviteCode) {
       await revokeInviteCode(c.code)
       justMinted.value = justMinted.value.filter(x => x.code !== c.code)
       dlg.open = false
-      flash('Code revoked')
+      flash(t('invitationsPanel.revoked', 'Code revoked'))
       await refresh()
     } catch (e: unknown) {
       const err = e as { response?: { data?: { detail?: string } } }
-      loadError.value = err?.response?.data?.detail || 'Revoke failed.'
+      loadError.value = err?.response?.data?.detail || t('invitationsPanel.revokeFailed', 'Revoke failed.')
       dlg.open = false
       log.error('revoke failed', e)
     } finally {

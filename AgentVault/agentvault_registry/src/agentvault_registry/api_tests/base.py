@@ -560,10 +560,6 @@ _EXPECTED_4XX = (
     ("POST", "/teg/staking/unstake", 400, "position locked until its unlock date — cooldown rejection is correct"),
     ("GET", "/admin/api-test/run-all", 409, "heavy-run lock refuses re-entrant tester runs — correct guard"),
     ("POST", "/admin/api-test/self-reset", 403, "secret-gated internal endpoint refuses without the reset secret — correct"),
-    # arena matches exist only when live game sessions have run; a clean
-    # sandbox has none, so detail-by-id correctly 404s.
-    ("GET", "/arena/matches/{match_id}", 404, "no arena matches on a clean sandbox (populated by live game sessions) — 404 correct"),
-    ("GET", "/arena/matches/{match_id}/map", 404, "no arena matches on a clean sandbox — 404 correct"),
     # federated variants require a PEER mTLS / federation identity the JWT tester
     # can't present — 401 "Federation authentication required" is the correct
     # rejection (the non-federated twin covers the happy path).
@@ -2135,7 +2131,7 @@ class APITestBase:
                 # Only flips fail→EF, never masks a 5xx or an unexpected code.
                 # §SUITES1018 (2026-10-18): such a refusal is an EXPECTED FAILURE, no longer a pass. It shows the route
                 # refusing correctly, not the route doing its work: the 2026-10-18 sweep counted 157 rows answering 4xx
-                # as passes ("no arena match on a clean sandbox: 404"), which is the same inflation the consoles' own
+                # as passes ("no such record on a clean sandbox: 404"), which is the same inflation the consoles' own
                 # summary warns about (EF counted before healthy). The contract layer has always stamped a matched
                 # FailureMode this way (healthy, expected_failure); the inline chain now agrees with it.
                 _ef_flag = False

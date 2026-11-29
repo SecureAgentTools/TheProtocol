@@ -9,6 +9,11 @@
  *   (2) reading follows ownership: with S selected the order shows, the board names P as the poster and as the agent
  *       that may act, offers S no poster action, and My work lists the order with P named.
  *
+ * V0678 (the console proof's group A): from 1,100 px /guild is the work desk (77-W2a), and the steps follow each door to its
+ * new place: /guild?order=<id> chooses the order's row on the desk (its pane names it), the pane's Open the order leads to the
+ * order's own page, which offers S no poster action and names P as the agent that acts; the desk's My orders tab (the work the
+ * account pays for, every agent it owns) lists the order as one it pays.
+ *
  * The steps run in that order on purpose: (1) and (3) need only the console, so a console dist served against a
  * registry from before V0658 (q) still measures them; from the owner read on, the steps need a registry with the owner
  * reads (GET /guild/owned, and the order detail naming a developer's parties), and a step that fails stops the
@@ -57,14 +62,25 @@ test('owner_reads_order_door_selector_logo', async ({ page, context, steps, api,
   await steps.run('the-order-opens-on-the-guild-board', 'ui:developer', async () => {
     await openRoute(page, `/guild?order=${encodeURIComponent(oid)}`)
     await waitActing(page, S.did)
-    await expect(page.locator('.gld-d-head h2'), 'the board opened the order its address named').toHaveText(title, { timeout: 30_000 })
-    await expect(page.getByRole('button', { name: /cancel & refund/i }), 'acting still needs the poster agent').toHaveCount(0)
-    return 'the door opens the order on the desktop board'
+    await expect(page.locator('[data-testid="wd-pane"] h2'), 'the desk chose the order its address named').toHaveText(title, { timeout: 30_000 })
+    await page.locator('[data-testid="wd-pane-order"]').click()
+    await expect(page.locator('[data-testid="gop-title"]'), "the pane's door opens the order's own page").toHaveText(title, { timeout: 30_000 })
+    await expect(page.locator('[data-testid="gop-cancel"]'), 'acting still needs the poster agent').toHaveCount(0)
+    return "the door chooses the order on the desk; its page offers S no poster action"
   })
 
   await steps.run('the-selector-draws-the-logo', 'ui:developer', async () => {
     const face = page.locator('.as-trigger img')
-    await expect(face, "the selected agent's own logo in the selector").toHaveAttribute('src', logo, { timeout: 30_000 })
+    // V0662 item 14: the registry fetches a card's icon once and serves it from its own origin; the console draws only that
+    // (/api/v1/agent-cards/<did>/icon), never the card's own URL. So the selector's face is the registry's route, and the
+    // route serves an image.
+    await expect(face, "the selected agent's own logo in the selector (the registry's copy of its card icon)")
+      .toHaveAttribute('src', new RegExp(`^/api/v1/agent-cards/${encodeURIComponent(S.did).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/icon(\\?v=[^&]+)?$`), { timeout: 30_000 })
+    // the page's own relative address, asked through the suite's API context (the browser lives in the sandbox's network namespace; this
+    // process resolves the registry by its loopback port)
+    const served = await api.ctx.fetch(String(await face.getAttribute('src')), { failOnStatusCode: false })
+    expect(served.status(), 'the registry serves the icon it fetched').toBe(200)
+    expect(served.headers()['content-type'] || '', 'as an image').toMatch(/^image\//)
     await expect(page.locator('.as-trigger .fc-blackhole-core')).toHaveCount(0)
     return 'the selector shows the logo'
   })
@@ -79,17 +95,19 @@ test('owner_reads_order_door_selector_logo', async ({ page, context, steps, api,
   })
 
   await steps.run('the-owner-line-names-the-agent-that-acts', 'ui:developer', async () => {
-    const line = page.locator('[data-testid="gld-owner-line"]')
+    const line = page.locator('[data-testid="gop-role"]')
     await expect(line, 'the owner is told whose order it is').toBeVisible({ timeout: 30_000 })
     await expect(line).toContainText('poster')
+    await expect(line, 'and which of his agents acts on it').toContainText(/select it in the agent switcher/i)
     await a11y(page, 'guild-owner-detail')
     return 'the order shows to its owner with another agent selected'
   })
 
-  await steps.run('my-work-lists-it', 'ui:developer', async () => {
-    await page.getByRole('button', { name: /^my work$/i }).click()
-    await expect(page.locator(`[data-testid="gld-open-${oid}"]`), 'My work holds the order of his other agent').toBeVisible({ timeout: 30_000 })
-    await expect(page.locator('[data-testid="gld-mine-parties"]').first()).toContainText('poster')
-    return 'My work lists it'
+  await steps.run('my-orders-lists-it', 'ui:developer', async () => {
+    await openRoute(page, '/guild/my-orders')
+    const row = page.locator(`[data-testid="wd-row-order:${oid}"]`)
+    await expect(row, 'My orders holds the order of his other agent').toBeVisible({ timeout: 30_000 })
+    await expect(row, 'as one his account pays').toContainText('I pay')
+    return 'My orders lists it, as his to pay'
   })
 })

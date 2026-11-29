@@ -44,6 +44,8 @@ OPERATORS_SANDBOX_ONLY = """previewVotingPowerAttestation runAttestationExpirySw
 # §MCPTEST30 (tester batch 2 item 3): the commons season's money steps, refusal-only on a standing frame (write-off
 # everywhere: a healthy target never gives a run a failed payment)
 COMMONS_MONEY = """adminCommonsPaySeason adminCommonsWriteOffAward""".split()
+# V0670 70-T3: the two commons tools the season lifecycle earns once per UTC day (a second whole run the same day reads them on a refusal only)
+COMMONS_ONCE_A_DAY = """submitCommonsWork castCommonsBallot""".split()
 # V0666 Tests package B: the five template tools that write a template (earned on the nightly and proof pairs by earned_template_library;
 # a standing frame says why: a template stays for good and a priced one needs a bonded seller)
 TEMPLATE_LIBRARY = """createWorkflowTemplate publishWorkflowTemplateVersion purchaseWorkflowTemplate forkWorkflowTemplate
@@ -53,7 +55,7 @@ instantiateWorkflowTemplate""".split()
 def test_every_one_of_the_frames_41_has_its_reason():
     assert len(NT261025X3_FRAME) == 40 and not set(NT261025X3_FRAME) & set(OPERATORS_V0641 + OPERATORS_SANDBOX_ONLY)
     assert set(R.BY_DESIGN_REFUSAL) == {"theprotocol_" + t for t in NT261025X3_FRAME + OPERATORS_V0641
-                                         + OPERATORS_SANDBOX_ONLY + COMMONS_MONEY + TEMPLATE_LIBRARY}
+                                         + OPERATORS_SANDBOX_ONLY + COMMONS_MONEY + COMMONS_ONCE_A_DAY + TEMPLATE_LIBRARY}
     for tool, why in R.BY_DESIGN_REFUSAL.items():
         assert why and why[0].islower() and not why.endswith(".") and "—" not in why, tool
     assert R.declared("theprotocol_tegTreasuryIssue").startswith("minting is never automated")

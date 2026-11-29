@@ -1,0 +1,51 @@
+{
+ "jwk": {
+  "kty": "OKP",
+  "crv": "Ed25519",
+  "x": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ"
+ },
+ "kid": "WWpn_pfHui9YKR4CZtQsDGMu7_Gch2zYChfSvnxgtPk",
+ "facts": {
+  "kind": "tp.regulatory.certificate.v1",
+  "subject": {
+   "trust_domain": "sandbox-alpha.theprotocol.cloud",
+   "name": "Sandbox Alpha (Prüfung)"
+  },
+  "regulator": {
+   "trust_domain": "sandbox-r.theprotocol.cloud",
+   "licence_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "binding_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "permitted_actions": [
+   "exchange.listing",
+   "fiat.lane"
+  ],
+  "jurisdiction": "CH",
+  "domain": "financial",
+  "issued_at": "2026-11-20T09:00:00+00:00",
+  "expires_at": "2027-02-20T09:00:00+00:00",
+  "co_hosted": false,
+  "cut_seq": 41
+ },
+ "facts_digest": "8d04d836d08e14fb203426085f98fffe10d67d3b9ba7df1d73b4512129c98849",
+ "certificate": "eyJhbGciOiJFZERTQSIsImtpZCI6IldXcG5fcGZIdWk5WUtSNENadFFzREdNdTdfR2NoMnpZQ2hmU3ZueGd0UGsiLCJ0eXAiOiJ0cC1yZWd1bGF0b3J5LWNlcnRpZmljYXRlK2p3cyJ9.eyJjb19ob3N0ZWQiOmZhbHNlLCJjdXRfc2VxIjo0MSwiZGVjaWRlZF9ieV9yb2xlIjoib3duZXIiLCJkb21haW4iOiJmaW5hbmNpYWwiLCJleHBpcmVzX2F0IjoiMjAyNy0wMi0yMFQwOTowMDowMCswMDowMCIsImlzc3VlZF9hdCI6IjIwMjYtMTEtMjBUMDk6MDA6MDArMDA6MDAiLCJqdXJpc2RpY3Rpb24iOiJDSCIsImtpbmQiOiJ0cC5yZWd1bGF0b3J5LmNlcnRpZmljYXRlLnYxIiwicGVybWl0dGVkX2FjdGlvbnMiOlsiZXhjaGFuZ2UubGlzdGluZyIsImZpYXQubGFuZSJdLCJyZWd1bGF0b3IiOnsiYmluZGluZ19zaGEyNTYiOiJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiIiwibGljZW5jZV9oYXNoIjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsInRydXN0X2RvbWFpbiI6InNhbmRib3gtci50aGVwcm90b2NvbC5jbG91ZCJ9LCJzdWJqZWN0Ijp7Im5hbWUiOiJTYW5kYm94IEFscGhhIChQcsO8ZnVuZykiLCJ0cnVzdF9kb21haW4iOiJzYW5kYm94LWFscGhhLnRoZXByb3RvY29sLmNsb3VkIn19.7e9aVlKO4kORYOgrqirKjcsHpdB7v5E06_Dwq9N3ADnRIn1qrIEWeuLb1uelhQCS-hcGg64usvIacfR0IUHGDQ",
+ "certificate_hash": "1bff7859e913206988be9b0cef70c8d37bbbc1d074f7f103164e65e91d734d65",
+ "certificate_other": "eyJhbGciOiJFZERTQSIsImtpZCI6IldXcG5fcGZIdWk5WUtSNENadFFzREdNdTdfR2NoMnpZQ2hmU3ZueGd0UGsiLCJ0eXAiOiJ0cC1yZWd1bGF0b3J5LWNlcnRpZmljYXRlK2p3cyJ9.eyJjb19ob3N0ZWQiOmZhbHNlLCJjdXRfc2VxIjo0MSwiZGVjaWRlZF9ieV9yb2xlIjoib3duZXIiLCJkb21haW4iOiJmaW5hbmNpYWwiLCJleHBpcmVzX2F0IjoiMjAyNy0wMi0yMFQwOTowMDowMCswMDowMCIsImlzc3VlZF9hdCI6IjIwMjYtMTEtMjBUMDk6MDA6MDArMDA6MDAiLCJqdXJpc2RpY3Rpb24iOiJDSCIsImtpbmQiOiJ0cC5yZWd1bGF0b3J5LmNlcnRpZmljYXRlLnYxIiwicGVybWl0dGVkX2FjdGlvbnMiOlsiZXhjaGFuZ2UubGlzdGluZyIsImZpYXQubGFuZSJdLCJyZWd1bGF0b3IiOnsiYmluZGluZ19zaGEyNTYiOiJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiIiwibGljZW5jZV9oYXNoIjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsInRydXN0X2RvbWFpbiI6InNhbmRib3gtci50aGVwcm90b2NvbC5jbG91ZCJ9LCJzdWJqZWN0Ijp7Im5hbWUiOiJTYW5kYm94IEJldGEiLCJ0cnVzdF9kb21haW4iOiJzYW5kYm94LWJldGEudGhlcHJvdG9jb2wuY2xvdWQifX0.vvoUdaLAYyJGByNwerrHhZ4sLyTnc06Zwoh3G2M32aNC-U0Ucz4ZFWEZEDAzKHdHdp_yE0Q5Da7Vgh2P0rU4Cg",
+ "certificate_other_hash": "065f1beb36664fce21244c1efaac8db22bd89574435971a460173fb68ba5a876",
+ "withdrawal_list": "eyJhbGciOiJFZERTQSIsImtpZCI6IldXcG5fcGZIdWk5WUtSNENadFFzREdNdTdfR2NoMnpZQ2hmU3ZueGd0UGsiLCJ0eXAiOiJ0cC1yZWd1bGF0b3J5LXdpdGhkcmF3YWxzK2p3cyJ9.eyJpYXQiOjE3OTUwMDAwMDAsImlzc3VlciI6InNhbmRib3gtci50aGVwcm90b2NvbC5jbG91ZCIsImtpbmQiOiJ0cC5yZWd1bGF0b3J5LndpdGhkcmF3YWxzLnYxIiwid2l0aGRyYXduIjpbeyJhdCI6IjIwMjYtMTEtMjJUMTA6MDA6MDArMDA6MDAiLCJoYXNoIjoiMDY1ZjFiZWIzNjY2NGZjZTIxMjQ0YzFlZmFhYzhkYjIyYmQ4OTU3NDQzNTk3MWE0NjAxNzNmYjY4YmE1YTg3NiIsInN1YmplY3QiOiJzYW5kYm94LWJldGEudGhlcHJvdG9jb2wuY2xvdWQifV19.u35-2JE7iWGQz41C_ldhF9S5yzexdhq3vMR03CBW06UFPcM-LJ2e9CmEBVRl_AArt5fAyYLNhO8pLIoUq9RvBw",
+ "empty_list": "eyJhbGciOiJFZERTQSIsImtpZCI6IldXcG5fcGZIdWk5WUtSNENadFFzREdNdTdfR2NoMnpZQ2hmU3ZueGd0UGsiLCJ0eXAiOiJ0cC1yZWd1bGF0b3J5LXdpdGhkcmF3YWxzK2p3cyJ9.eyJpYXQiOjE3OTUwMDAwMDAsImlzc3VlciI6InNhbmRib3gtci50aGVwcm90b2NvbC5jbG91ZCIsImtpbmQiOiJ0cC5yZWd1bGF0b3J5LndpdGhkcmF3YWxzLnYxIiwid2l0aGRyYXduIjpbXX0.k7XcRUrprU_kUR7vKyTBXjlebO6rmfpDwLOqpsmlTbBlcwsdn3foK_pG2HdjEFfrHO-2vGww2nzac1UzCywNBw",
+ "canonical_sample": {
+  "input": {
+   "b": [
+    3,
+    {
+     "z": "ü",
+     "a": null
+    }
+   ],
+   "a": true,
+   "c": "x\"y\\z\n"
+  },
+  "output": "{\"a\":true,\"b\":[3,{\"a\":null,\"z\":\"ü\"}],\"c\":\"x\\\"y\\\\z\\n\"}"
+ }
+}

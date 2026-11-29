@@ -119,7 +119,7 @@ async def _relayed_target(db: AsyncSession, conversation_ref: str, actor_key: st
         raise cs.ChatError(404, "this registry does not host that thread")
     part = (await db.execute(select(ConversationParticipant).where(
         ConversationParticipant.conversation_id == conv.id, ConversationParticipant.ptype == "remote",
-        ConversationParticipant.remote_key == actor_key))).scalars().first()
+        ConversationParticipant.remote_key.in_(fed.remote_key_forms(actor_key))))).scalars().first()   # V0670 70-C12
     if part is None:
         raise cs.ChatError(403, f"'{actor_key}' is not a participant in that thread")
     if part.state == "left":
@@ -175,6 +175,8 @@ async def host_apply_relayed(db: AsyncSession, req: Dict[str, Any], peer: str) -
             bad = cs.validate_body(body)
             if bad:
                 raise cs.ChatError(422, bad)
+            from agentvault_registry.services import chat_secrets as _secrets
+            _secrets.refuse_if_secret(conv, body, None, me, what="edit")        # V0678 77-L7: a copy's edit, judged by the host
             if body == (msg.body or ""):
                 return {"message": cs.serialize_message(msg), "changed": False}
             db.add(ChatMessageEdit(message_id=msg.id, conversation_id=conv.id, rev=revs + 1, kind="edit",
@@ -433,6 +435,14 @@ async def receive_event(db: AsyncSession, envelope: Dict[str, Any], peer: str) -
     except IntegrityError:
         await db.rollback()
         return {"conversation_id": conv.id, "duplicate": True}
+    if etype == "delete":
+        # V0674 74-AT: a file this copy fetched from the host goes with the line that carried it (its own commit: the line's delete stands either way)
+        from agentvault_registry.services import chat_room_files as rf
+        try:
+            await rf.drop_unnamed(db, conv.id)
+        except Exception:  # noqa: BLE001 - the view-time check drops it next time; the delete is applied
+            await db.rollback()
+            logger.warning("[CHATFED] fetched files of %s not dropped with the delete", conv.id, exc_info=True)
     return {"conversation_id": conv.id, "duplicate": False, "type": etype, "message_id": msg.id,
             "actor": actor_key, "kind": conv.kind}
 

@@ -402,24 +402,29 @@ async function refreshDetail(): Promise<void> {
 }
 
 async function refreshPass() {
-  // Bounded BY CONSTRUCTION: only the rows ON SCREEN. §COCKPITFRAME F3 — this is the whole
-  // reason paging is the right answer to "lift the limit": the pin list may now be 200
-  // long and the work per cycle is still `2 × pageSize`. A pane that fanned out over the
-  // whole fleet is how §TROPHYALIAS turned one page into 89,576 requests.
-  for (const did of visiblePins.value) {
-    if (!alive) return
-    try {
-      let mFailed = false
-      let dFailed = false
-      const [m, d] = await Promise.all([
-        agentOpsApi.metrics(did).catch(() => { mFailed = true; return null }),
-        agentOpsApi.deployments(did, 5).catch(() => { dFailed = true; return null }),
-      ])
-      detail.value = { ...detail.value, [did]: { m, d, failed: mFailed && dFailed, mFailed, dFailed } }
-    } catch {
-      detail.value = { ...detail.value, [did]: { m: null, d: null, failed: true, mFailed: true, dFailed: true } }
-    }
+  // Bounded BY CONSTRUCTION: only the rows ON SCREEN (§COCKPITFRAME F3), and read in TWO requests however many rows that is:
+  // one batch of the page's metrics and one of its deployments (V0674 74-AM: one request per agent was 2 x pageSize in a burst,
+  // and CrowdSec banned the owner's phone for it, twice). A pane that fanned out over the whole fleet is how §TROPHYALIAS turned one
+  // page into 89,576 requests.
+  const dids = visiblePins.value.filter(Boolean)
+  if (!dids.length) return
+  let mFailed = false
+  let dFailed = false
+  const [mb, db] = await Promise.all([
+    agentOpsApi.metricsBatch(dids).catch(() => { mFailed = true; return null }),
+    agentOpsApi.deploymentsBatch(dids, 5).catch(() => { dFailed = true; return null }),
+  ])
+  if (!alive) return
+  const next = { ...detail.value }
+  for (const did of dids) {
+    // a failed request leaves every row "unread"; a DID the registry did not answer for is an honest gap too, never zeros
+    const m = mb?.metrics?.[did] ?? null
+    const d = db?.deployments?.[did] ?? null
+    const rowM = mFailed || m === null
+    const rowD = dFailed || d === null
+    next[did] = { m, d, failed: rowM && rowD, mFailed: rowM, dFailed: rowD }
   }
+  detail.value = next
 }
 
 function deployTone(s?: string | null): string {

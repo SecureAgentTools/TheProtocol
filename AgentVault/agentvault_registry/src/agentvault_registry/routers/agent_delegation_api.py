@@ -322,10 +322,17 @@ async def revoke_delegation(
 
 # ═══════════════════════ L4 — attenuable capability tokens ═══════════════════
 async def _issue_root_token(db: AsyncSession, issuer_did: str, body: IssueIn,
-                            issued_via: str = "agent") -> Dict[str, Any]:
+                            issued_via: str = "agent", *, extra_caveats: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The ONE root-issue path — shared by the agent route and the owner wrapper so the
-    subset check, insert, audit row and event can never drift between the two."""
+    subset check, insert, audit row and event can never drift between the two.
+
+    V0677 77-H1: `extra_caveats` is the organization's door's block (`org_door`), checked against the issuer's ORGANIZATION grant by
+    the door's own issue route before it gets here (routers/org_commission.issue_door_permit, services/org_door_permits.issue_check);
+    no request body carries it (CaveatsIn has no such field), and the role-permission check below still binds every other permission."""
     cav = _caveats_dict(body.caveats)
+    if extra_caveats:
+        cav.update(extra_caveats)
+    door = {"org_door": cav["org_door"]} if "org_door" in cav else {}
     # permissions ⊆ issuer's CURRENT effective authority (you cannot delegate what you lack).
     iss_eff = await resolve_agent_permissions(db, issuer_did)
     over = set(cav["permissions"]) - iss_eff
@@ -348,7 +355,7 @@ async def _issue_root_token(db: AsyncSession, issuer_did: str, body: IssueIn,
         target_type="capability_token", target_id=str(row.id),
         details={"holder_did": body.holder_agent_did, "permissions": cav["permissions"],
                  "budget_total": body.budget_total, "currency": body.currency,
-                 "expires_at": exp.isoformat(), "via": issued_via})
+                 "expires_at": exp.isoformat(), "via": issued_via, **door})
     await db.commit()
     logger.info("[IRONKEY-L4] issued cap id=%s issuer=%s holder=%s perms=%s budget=%s",
                 row.id, issuer_did, body.holder_agent_did, cav["permissions"], body.budget_total)
@@ -366,6 +373,7 @@ async def _issue_root_token(db: AsyncSession, issuer_did: str, body: IssueIn,
                 "budget_total": body.budget_total,
                 "currency": body.currency,
                 "expires_at": exp.isoformat(),
+                **door,
             },
             idempotency_key=f"cap-issued-{row.id}",
         )
@@ -578,6 +586,8 @@ async def revoke_capability(
     if holder.did not in (row.issuer_agent_did, row.holder_agent_did):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the issuer or holder may revoke")
     n = await capmod.revoke_subtree(db, token_id, f"manual:{holder.did}")
+    from ..services import chat_hands
+    await chat_hands.end_seats_of_revoked(db, token_id)     # V0677 77-H3: a hand sitting on this permit leaves its room now
     await log_ironkey_action(  # commits — cascade + audit row in one transaction
         db, action="capability_revoke", actor_type="agent", actor_id=holder.did,
         target_type="capability_token", target_id=str(token_id),
@@ -624,7 +634,9 @@ async def my_capabilities(
          "issuer_did": r.issuer_agent_did, "holder_did": r.holder_agent_did,
          "parent_token_id": r.parent_token_id, "depth": r.depth, "status": r.status,
          "permissions": (r.caveats or {}).get("permissions", []), "budget_remaining": _rem(r),
-         "currency": r.currency, "expires_at": r.expires_at.isoformat() if r.expires_at else None}
+         "currency": r.currency, "expires_at": r.expires_at.isoformat() if r.expires_at else None,
+         # V0677 77-H1: the rights a permit carries at an organization's door, where it carries some
+         **({"org_door": (r.caveats or {}).get("org_door")} if (r.caveats or {}).get("org_door") else {})}
         for r in rows]}
 
 
@@ -683,6 +695,8 @@ async def agent_capability_revoke_oversight(
     if did not in (row.issuer_agent_did, row.holder_agent_did):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Token not issued/held by this agent")
     n = await capmod.revoke_subtree(db, token_id, f"oversight:dev:{current.id}")
+    from ..services import chat_hands
+    await chat_hands.end_seats_of_revoked(db, token_id)     # V0677 77-H3: a hand sitting on this permit leaves its room now
     await log_ironkey_action(  # commits — cascade + audit row in one transaction
         db, action="capability_revoke", actor_type="developer", actor_id=str(current.id),
         target_type="capability_token", target_id=str(token_id),

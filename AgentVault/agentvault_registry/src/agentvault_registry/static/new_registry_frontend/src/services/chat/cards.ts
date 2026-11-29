@@ -17,6 +17,8 @@
  * file returns semantic fields only.
  */
 
+import { readModelUsage, type ModelUsage } from '@/services/guild/modelUsage'
+
 /** V0652 (ae): how a text file is shown (the registry's chat_media.PREVIEW_KINDS). */
 export type FileKind = 'markdown' | 'json' | 'csv' | 'log' | 'text'
 export const FILE_KINDS: readonly string[] = ['markdown', 'json', 'csv', 'log', 'text']
@@ -153,6 +155,8 @@ export type CardView =
       type: 'approval.request'; approvalId: string; title: string; unlocks: string | null
       reason: string | null; expiresAt: string | null; artifactSha256: string | null
       artifactLabel: string | null; productionImpact: boolean; requesterDid: string
+      /** V0678 77-P4: a plan's card names its steps (P1's request_card): the decision covers them all, in this order */
+      plan: { ordered: boolean; steps: Array<{ step: number; label: string; kind: string; production: boolean; artifact_sha256: string | null }> } | null
     }
   | {
       type: 'approval.decided'; approvalId: string; decision: 'approved' | 'denied'; title: string
@@ -170,6 +174,8 @@ export type CardView =
       type: 'guild.order.live'; orderId: string; title: string; status: string; bounty: string | null
       currency: string; bids: number; workerDid: string | null; workerName: string | null
       posterName: string | null; events: Array<{ type: string; at: string | null }>
+      modelUsage: ModelUsage | null   // V0677 77-MU: what the worker reported at delivery, beside the bounty
+      acceptance: { kind: string; state: string } | null   // V0677 77-A6: the order's agreed test and where it stands
     }
   // V0652 (ab) — a choice: an approval request whose decision is one of its options (or none). The same rail posts both.
   | {
@@ -196,6 +202,11 @@ export type CardView =
       checker: { state: 'none' | 'ok'; rules: string[] }
       ballot: { votes: number; deciders: number; ends: string | null; result: string | null; sentence: string | null }
     }
+  // V0674 74-RC — an organization's signed compliance report, a door to it in its room (services/compliance_report_card): never a figure from it
+  | {
+      type: 'compliance.report'; reportId: number; organization: string; pack: string; label: string | null; number: number
+      periodStart: string | null; periodEnd: string | null
+    }
   | { type: 'unknown'; rawType: string }
 
 export type ProgressState = 'running' | 'passed' | 'failed' | 'cancelled'
@@ -217,7 +228,7 @@ const KNOWN = new Set(['pay.request', 'pay.receipt', 'service.call', 'service.re
                        'engagement.proposal', 'engagement.counter', 'engagement.offer',
                        'engagement.accepted', 'engagement.milestone', 'engagement.settled',
                        'approval.request', 'approval.decided', 'choice.request', 'choice.decided',
-                       'progress', 'guild.order.live', 'code.change.live', 'content.change.live'])
+                       'progress', 'guild.order.live', 'code.change.live', 'content.change.live', 'compliance.report'])
 
 /** Trim a decimal string for DISPLAY. The venue stores prices at eighteen
  *  places, so a listing card rendered `1.500000000000000000 BVT` — technically
@@ -464,6 +475,11 @@ export function cardView(card: ChatCard | null | undefined, ctx: CardCtx = {}): 
         artifactSha256: d.artifact_sha256 ? String(d.artifact_sha256) : null,
         artifactLabel: d.artifact_label ? String(d.artifact_label) : null,
         productionImpact: !!d.production_impact, requesterDid: String(d.requester_did ?? ''),
+        plan: Array.isArray(d.steps) && d.steps.length
+          ? { ordered: d.ordered !== false, steps: d.steps.filter((x: any) => x && typeof x === 'object').map((x: any) => ({
+              step: Number(x.step) || 0, label: String(x.label ?? ''), kind: String(x.kind ?? 'step'), production: !!x.production,
+              artifact_sha256: x.artifact_sha256 ? String(x.artifact_sha256) : null })) }
+          : null,
       }
     case 'approval.decided':
       return {
@@ -505,6 +521,9 @@ export function cardView(card: ChatCard | null | undefined, ctx: CardCtx = {}): 
         posterName: d.poster_name ? String(d.poster_name) : null,
         events: (Array.isArray(d.events) ? d.events : []).map((e: any) => ({ type: String(e?.type ?? ''),
           at: e?.at ? String(e.at) : null })),
+        modelUsage: readModelUsage(d.model_usage),
+        acceptance: d.acceptance && typeof d.acceptance === 'object' && typeof d.acceptance.kind === 'string'
+          ? { kind: String(d.acceptance.kind), state: String(d.acceptance.state ?? 'agreed') } : null,
       }
     case 'code.change.live': {
       const line = d.line && typeof d.line === 'object' ? d.line : {}
@@ -540,6 +559,13 @@ export function cardView(card: ChatCard | null | undefined, ctx: CardCtx = {}): 
           result: b.result ? String(b.result) : null, sentence: b.sentence ? String(b.sentence) : null },
       }
     }
+    case 'compliance.report':
+      return {
+        type: 'compliance.report', reportId: Number(d.report_id ?? refs.report_id ?? 0) || 0,
+        organization: String(d.organization ?? refs.org_id ?? ''), pack: String(d.pack ?? ''), label: d.label ? String(d.label) : null,
+        number: Number(d.number ?? 0) || 0, periodStart: d.period_start ? String(d.period_start) : null,
+        periodEnd: d.period_end ? String(d.period_end) : null,
+      }
     case 'choice.request':
       return {
         type: 'choice.request',

@@ -83,6 +83,13 @@ OPERATOR_LIFECYCLE_OPS = ("operator_restart", "operator_logs", "operator_revoke_
 # Read-only observation of the caller's OWN compose project, or of one of its operators': what a frame's registry read
 # host-wide through the socket (the docker-stats socket and route, the operator health route) narrowed to what it owns.
 OBSERVATION_OPS = ("containers_census", "container_stats")
+# V0674 74-DS: the one wait between the two one-shot readings of container_stats (the gap the daemon itself takes)
+STATS_SAMPLE_GAP_SEC = 1.0
+
+
+def _stats_sleep(seconds):
+    time.sleep(seconds)
+
 OPERATOR_OPS = (("operator_ping", "operator_provision", "operator_teardown", "operator_status")
                 + IDENTITY_OPS + OPERATOR_LIFECYCLE_OPS + OBSERVATION_OPS)
 # §TESTBED (2026-09-19: the sandbox provisioning in the MCP tester view, all
@@ -4135,22 +4142,43 @@ print(json.dumps({"status": r.status, "body": body}))
                                                                for x in blk if isinstance(x, dict)]}}
 
     def op_container_stats(self, req, uid):
-        """One stats sample (the Engine API's stream=false: two readings a second apart) for each RUNNING container of
-        the caller's own compose project, or of one of its operators', pruned to the fields the stats views compute from."""
+        """Two ONE-SHOT readings of each RUNNING container of the caller's own compose project, or of one of its operators',
+        with ONE wait between them, pruned to the fields the registry's stats views compute from.
+
+        V0674 74-DS. The Engine API's stream=false makes the daemon take two readings about a second apart for EACH container
+        it is asked about; a pool of 16 paid that wait once per round of 16 (a frame's 25 containers took 6.6 s on the box at
+        load 22, 30.8 s beside a console proof: the pair proof's getDockerStats). A one-shot read answers at once with the
+        counters so far, so every container is read, the runner waits STATS_SAMPLE_GAP_SEC once, every container is read
+        again, and the first reading stands in for precpu_stats: the same arithmetic downstream, the cost no longer a
+        function of the container count. A container that fails either reading is reported with its error; the rest answer."""
         ctx = self._identity_ctx(req, uid)
         project, operator = self._observed_project(ctx, req)
         rows, truncated = self._project_containers(project)
         running = [x for x in rows if x["state"] == "running"]
         from concurrent.futures import ThreadPoolExecutor
 
-        def one(row):
+        def read(row):
             try:
-                return dict(row, stats=self._pruned_stats(self._docker_api_json(f"/containers/{row['id']}/stats?stream=false")))
+                return self._docker_api_json(f"/containers/{row['id']}/stats?stream=false&one-shot=true"), None
             except Exception as exc:  # noqa: BLE001 — one container's failure is reported, the rest still answer
-                return dict(row, stats=None, error=f"{type(exc).__name__}: {str(exc)[:120]}")
+                return None, f"{type(exc).__name__}: {str(exc)[:120]}"
 
-        with ThreadPoolExecutor(max_workers=max(1, min(16, len(running)))) as pool:
-            out = list(pool.map(one, running))
+        def one_pass():
+            with ThreadPoolExecutor(max_workers=max(1, min(16, len(running)))) as pool:
+                return list(pool.map(read, running))
+
+        out = []
+        if running:
+            first = one_pass()
+            _stats_sleep(STATS_SAMPLE_GAP_SEC)
+            second = one_pass()
+            for row, (a, ea), (b, eb) in zip(running, first, second):
+                if ea or eb or a is None or b is None:
+                    out.append(dict(row, stats=None, error=ea or eb or "the daemon returned no reading"))
+                    continue
+                doc = dict(b)
+                doc["precpu_stats"] = a.get("cpu_stats") or {}
+                out.append(dict(row, stats=self._pruned_stats(doc)))
         self.audit(uid, "container_stats", frame=ctx["frame"], project=project, operator=operator, count=len(out),
                    errors=sum(1 for x in out if x.get("error")))
         return {"frame": ctx["frame"], "project": project, "operator": operator, "containers": out, "count": len(out),

@@ -145,3 +145,13 @@ describe('paths', () => {
     expect(sensitiveNeeds(t)).toMatch(/two thirds|66/i)
   })
 })
+
+
+describe('V0669 T2: a ballot tally carries the unit its proposal was decided in', () => {
+  it('weightMode is the proposal\'s tally_weight_mode, or null while none is stored; the stored numbers are not changed', () => {
+    const t1 = ballotTally({ id: 5, status: 'ACTIVE', votes_for: 119, votes_against: 0, total_voters: 1, tally_weight_mode: 'member' })
+    expect(t1.weightMode).toBe('member'); expect(t1.forVotes).toBe(119)
+    expect(ballotTally({ id: 5, status: 'ACTIVE', votes_for: 3, votes_against: 1 }).weightMode).toBeNull()
+    expect(ballotTally({ id: 5, status: 'ACTIVE', votes_for: 3, votes_against: 1, tally_weight_mode: 'bogus' }).weightMode).toBeNull()
+  })
+})

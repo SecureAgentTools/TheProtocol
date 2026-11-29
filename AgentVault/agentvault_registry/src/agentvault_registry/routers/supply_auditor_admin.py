@@ -11,6 +11,9 @@ fleet-wide via Prometheus `registry_id` label.
   GET /admin/supply-auditor/events   — paginated EventStore feed for
                                        SupplyInvariantBreach (the worker's
                                        only emit; rare in healthy steady state)
+  GET /admin/supply-auditor/seam     — the independent auditor's newest seam
+                                       verdicts for the pairs this registry is
+                                       in (V0677 77-S5, the FX Desk's line)
 
 Note: this is the *worker's* admin surface. The EventStore's own
 `/projections/supply-audit` endpoint remains the authoritative read for
@@ -29,7 +32,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from agentvault_registry.core.prom_self import sel  # this registry's own series in the shared Prometheus
-from fastapi import APIRouter, Depends, Query, Security
+from fastapi import APIRouter, Depends, HTTPException, Query, Security
 
 from .. import models, security
 from ..background_tasks.supply_auditor import get_last_cycle_stats
@@ -336,3 +339,49 @@ async def cross_frame_audit_endpoint(
     if isinstance(data, dict):
         return {"available": True, **data}
     return {"available": True, "data": data}
+
+
+# ---------------------------------------------------------------------------
+# V0677 77-S5: the seam between two frames, for the FX Desk's line
+# ---------------------------------------------------------------------------
+
+def seam_rows_for(trust_domain: str, answer: Any) -> Optional[Dict[str, Any]]:
+    """The auditor's /api/auditor/seam answer cut to the pairs `trust_domain` is in, each row passed through untouched (a
+    signed row: its payload text, digest, signature and kid; re-shaping it would leave a row nobody can verify). None when
+    the answer is not the seam route's (an auditor before V0677 answers the path with its page)."""
+    if not isinstance(answer, dict) or not isinstance(answer.get("pairs"), list) or not isinstance(answer.get("mode"), str):
+        return None
+    td = (trust_domain or "").strip().lower()
+    rows = [r for r in answer["pairs"] if isinstance(r, dict) and td and td in str(r.get("pair") or "").lower().split("~")]
+    return {"mode": answer["mode"], "standard": answer.get("standard"), "kid": answer.get("kid"), "pairs": rows}
+
+
+@router.get("/seam")
+async def seam_endpoint(
+    _admin: models.Developer = Security(security.require_admin_flag("admin_platform")),
+):
+    """The independent auditor's newest seam verdicts (TPSA-SEAM-1.0) for the pairs this registry is in: the FX Desk's
+    line (V0677 77-S5). Read server-side from AUDITOR_PUBLIC_URL (services/federation_ballot.auditor_url), as
+    admin_command's auditor-latest does: the auditor serves no CORS headers. Read-only, admin-gated like the B8 read.
+
+    available false, with the reason: the auditor answered without the seam route. A 502: the auditor could not be read
+    (unreachable, a 5xx, a timeout), so the desk says its read failed and never that this frame has no verdict."""
+    from ..services.federation_ballot import auditor_url, own_identity
+    base = auditor_url()
+    td = own_identity()["trust_domain"]
+    try:
+        async with httpx.AsyncClient(timeout=6.0, verify=True) as client:   # the public auditor host: the system roots
+            r = await client.get(f"{base}/api/auditor/seam")
+    except Exception as e:  # noqa: BLE001 - an unreachable auditor is a failed read, said as one
+        raise HTTPException(status_code=502, detail=f"the auditor could not be read: {type(e).__name__}")
+    if r.status_code >= 500:
+        raise HTTPException(status_code=502, detail=f"the auditor answered {r.status_code}")
+    try:
+        answer = r.json() if r.status_code == 200 else None
+    except ValueError:
+        answer = None
+    view = seam_rows_for(td, answer)
+    if view is None:
+        return {"available": False, "auditor": base, "trust_domain": td,
+                "reason": "the auditor publishes no seam verdicts (an auditor before V0677)"}
+    return {"available": True, "auditor": base, "trust_domain": td, **view}

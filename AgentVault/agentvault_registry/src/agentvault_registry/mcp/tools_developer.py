@@ -132,6 +132,14 @@ async def create_agent(
 
     capabilities = capabilities or []
 
+    # V0677 77-CA: the card names THIS frame's public address; with none known, nothing is invented (before any call)
+    from ..core.public_url import public_base_url_static
+    _base = public_base_url_static()
+    if not _base:
+        return {"error": ("This registry has no public address (PUBLIC_URL is unset or a loopback address), so it cannot "
+                          "name an address for the agent's card. Set PUBLIC_URL, or create the agent through "
+                          "POST /onboard/create_agent with its own address in the card.")}
+
     try:
         async with mcp_http_client(timeout=HTTPX_TIMEOUT_MUTATE) as client:
             # Step 1: request bootstrap token
@@ -151,13 +159,9 @@ async def create_agent(
             # Step 2: create agent
             safe_name = name.strip()[:100]
             human_readable_id = safe_name.lower().replace(" ", "-")[:50]
-            # §TESTBED (2026-09-19): THIS frame's public address, never the network's apex. The literal sent every
-            # frame's MCP-made cards to theprotocol.cloud, so a stranger's kit frame advertised our apex and its own
-            # health checker probed it for each such agent (measured from a kit sandbox: HEAD/GET
-            # https://theprotocol.cloud/agents/<slug> -> 404 every cycle). The literal stays only as the last resort
-            # for a node whose public address is unknown.
-            from ..core.public_url import public_base_url_static
-            _base = public_base_url_static() or "https://theprotocol.cloud"
+            # §TESTBED (2026-09-19): THIS frame's public address, never the network's apex (an apex literal sent a
+            # stranger's kit frame's cards to theprotocol.cloud, 404 every cycle). V0677 77-CA: no apex fallback at all;
+            # _base was read above, and a frame without one was told so before any call.
             service_url = f"{_base}/agents/{human_readable_id}"
             token_url = f"{_base}/api/v1/auth/agent/token"
             agent_card = {
@@ -168,7 +172,7 @@ async def create_agent(
                 "humanReadableId": human_readable_id,
                 "provider": {
                     "name": "TheProtocol MCP",
-                    "url": "https://www.theprotocol.cloud",
+                    "url": _base,
                     "support_contact": "support@theprotocol.cloud",
                 },
                 "supportedInterfaces": [
@@ -2244,11 +2248,6 @@ async def preview_voting_power_attestation(auth: MCPAuthContext, agent_did: str)
     return await _dev_request(auth, "GET", "/api/v1/attestations/admin/governance/preview-voting-power", params={"agent_did": agent_did})
 
 
-async def mcp_passthrough_get_agent_profile(auth: MCPAuthContext, agent_did: str) -> Dict[str, Any]:
-    """MCP passthrough wrapper for getAgentProfile (forwards via attestation admin path)."""
-    if not agent_did:
-        return {"error": "agent_did is required"}
-    return await _dev_request(auth, "GET", "/api/v1/attestations/admin/mcp-passthrough/get-agent-profile", params={"agent_did": agent_did})
 
 
 # ===========================================================================
@@ -2829,12 +2828,6 @@ async def update_my_developer_profile(auth: MCPAuthContext, profile_updates: Dic
     return await _dev_request(auth, "PUT", "/api/v1/developers/me", json_body=profile_updates)
 
 
-async def list_developer_webhooks_alt(auth: MCPAuthContext) -> Dict[str, Any]:
-    """List your developer webhooks (alt path under /developers/webhooks)."""
-    body = await _dev_request(auth, "GET", "/api/v1/developers/webhooks")
-    if isinstance(body, list):
-        return {"webhooks": body, "total": len(body)}
-    return body
 
 
 async def get_developer_webhook_deliveries_alt(auth: MCPAuthContext, webhook_id: str, limit: int = 50) -> Dict[str, Any]:
@@ -3771,7 +3764,6 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_unequipFlare", "description": "Unequip a single flare slot from one of your agents.", "inputSchema": {"type": "object", "properties": {"slot": {"type": "string", "enum": ["corner","encirclement"]}, "agent_did": {"type": "string"}}, "required": ["slot", "agent_did"]}},
     {"name": "theprotocol_previewSlashReductionAttestation", "description": "Preview, without applying it, the slash reduction a dispute would get from the attestations it references. A sandbox debug route: a registry that is not a sandbox answers 403. Requires developer JWT.", "inputSchema": {"type": "object", "properties": {"dispute_id": {"type": "string"}}, "required": ["dispute_id"]}},
     {"name": "theprotocol_previewVotingPowerAttestation", "description": "Preview the governance attestation bonus for an agent (sandbox registries only): verified, unrevoked attestations counted as distinct (circuit, UTC day) pairs over the window, the threshold, bonus_eligible and the multiplier (x1.05 at 10 in 30 days by default). Several proofs of one circuit on one day count once.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}}, "required": ["agent_did"]}},
-    {"name": "theprotocol_mcpPassthroughGetAgentProfile", "description": "MCP passthrough wrapper for getAgentProfile (via attestation admin).", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}}, "required": ["agent_did"]}},
     # ─── §pass70 Sprint 16 (Tier 3 — 10 new) ──────────────────────────────
     {"name": "theprotocol_getLockPayoutRecords", "description": "Per-agent records of one payout on locked units: {records, total}.", "inputSchema": {"type": "object", "properties": {"distribution_id": {"type": "string"}}, "required": ["distribution_id"]}},
     {"name": "theprotocol_updatePayoutRelock", "description": "Turn the relock of payouts on locked units on or off for one of your agents (each payout is locked again as it comes). A payout on locked units is a switch per registry (`staking_rewards_enabled`), off on the public network, where this answers 403.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "enabled": {"type": "boolean"}}, "required": ["agent_did", "enabled"]}},
@@ -3819,7 +3811,7 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_getMyDeveloperActivityEventstore", "description": "Your developer EventStore activity (richer per-developer events).", "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 50, "minimum": 1, "maximum": 200}}}},
     {"name": "theprotocol_listDeveloperApikeysMe", "description": "List API keys for your dev account via /developers/me path.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_createDeveloperApikeyMe", "description": "DESTRUCTIVE: create API key (alt path).", "inputSchema": {"type": "object", "properties": {"description": {"type": "string"}}, "required": ["description"]}},
-    {"name": "theprotocol_listDeveloperWebhooks", "description": "List developer webhooks (alt path).", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "theprotocol_listDeveloperWebhooks", "description": "List your developer webhooks: {webhooks, total}. (listDeveloperWebhooksAlt is the same tool.)", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getProposalDetail", "description": "Governance proposal detail by id.", "inputSchema": {"type": "object", "properties": {"proposal_id": {"type": "integer"}}, "required": ["proposal_id"]}},
     {"name": "theprotocol_getProposalVotes", "description": "List all votes cast on a proposal.", "inputSchema": {"type": "object", "properties": {"proposal_id": {"type": "integer"}}, "required": ["proposal_id"]}},
     {"name": "theprotocol_getAutoTallyConfig", "description": "Auto-tally configuration.", "inputSchema": {"type": "object", "properties": {}}},
@@ -3836,9 +3828,8 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_listAgentBuilderTemplates", "description": "List agent-builder templates (UI scaffolds).", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_agentBuilderGenerateTemplate", "description": "Generate a new agent-builder template from spec.", "inputSchema": {"type": "object", "properties": {"template_spec": {"type": "object"}}, "required": ["template_spec"]}},
     {"name": "theprotocol_updateMyDeveloperProfile", "description": "DESTRUCTIVE: update developer profile fields.", "inputSchema": {"type": "object", "properties": {"profile_updates": {"type": "object"}}, "required": ["profile_updates"]}},
-    {"name": "theprotocol_listDeveloperWebhooksAlt", "description": "List developer webhooks (alt path).", "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "theprotocol_getDeveloperWebhookDeliveriesAlt", "description": "List webhook deliveries (alt path).", "inputSchema": {"type": "object", "properties": {"webhook_id": {"type": "string"}, "limit": {"type": "integer", "default": 50, "minimum": 1, "maximum": 100}}, "required": ["webhook_id"]}},
-    {"name": "theprotocol_testDeveloperWebhookAlt", "description": "Send test event to webhook (alt path).", "inputSchema": {"type": "object", "properties": {"webhook_id": {"type": "string"}}, "required": ["webhook_id"]}},
+    {"name": "theprotocol_getDeveloperWebhookDeliveriesAlt", "description": "List a webhook's deliveries through /developers/webhooks/{id}/deliveries: {total, limit, offset, deliveries}, a shorter row than getWebhookDeliveries (no payload, no status filter).", "inputSchema": {"type": "object", "properties": {"webhook_id": {"type": "string"}, "limit": {"type": "integer", "default": 50, "minimum": 1, "maximum": 100}}, "required": ["webhook_id"]}},
+    {"name": "theprotocol_testDeveloperWebhookAlt", "description": "Send a test.ping to a webhook through /developers/webhooks/{id}/test: {delivery_id, status, success, error}; refuses a disabled webhook. testWebhook sends a webhook.test and answers {success, status_code, delivery_id}.", "inputSchema": {"type": "object", "properties": {"webhook_id": {"type": "string"}}, "required": ["webhook_id"]}},
     {"name": "theprotocol_downloadPipelineTemplate", "description": "Download a pipeline template (config + manifest).", "inputSchema": {"type": "object", "properties": {"template_id": {"type": "string"}}, "required": ["template_id"]}},
     {"name": "theprotocol_purchasePipelineTemplate", "description": "DESTRUCTIVE: purchase a pipeline template for one of your agents (buyer_did pays).", "inputSchema": {"type": "object", "properties": {"template_id": {"type": "string"}, "buyer_did": {"type": "string"}}, "required": ["template_id", "buyer_did"]}},
     {"name": "theprotocol_createTegPoliciesBatch", "description": "DESTRUCTIVE: create multiple TEG policies in one call.", "inputSchema": {"type": "object", "properties": {"policies": {"type": "array", "items": {"type": "object"}}}, "required": ["policies"]}}

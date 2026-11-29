@@ -62,9 +62,16 @@ def board_text_refusal(text: Any) -> Optional[str]:
 
 
 async def _room(db: AsyncSession, conversation_id: str) -> Conversation:
+    """An organization's room, or (V0670 70-C1, design B0b) a room hosted here whose owner named the organization that
+    owns it: the board's owner and editors are that organization's."""
     conv = await cs._get_conversation(db, conversation_id)
-    if conv.kind != "org" or not conv.org_id:
-        raise cs.ChatError(409, "a status board belongs to an organization's room")
+    if conv.kind not in ("org", "room") or not conv.org_id:
+        why = "a status board belongs to an organization's room"
+        if conv.kind == "room":
+            why += "; its owner can name the organization that owns it"
+        raise cs.ChatError(409, why)
+    if conv.kind == "room" and getattr(conv, "host_registry", None):
+        raise cs.ChatError(409, "this room is a copy of another registry's; its board lives on its host")
     return conv
 
 
@@ -121,10 +128,18 @@ async def _names(db: AsyncSession, keys: Iterable[Optional[str]]) -> Dict[str, s
     return await cs.display_names(db, ks) if ks else {}
 
 
+def _member_now(conv: Conversation, row: Any) -> None:
+    """V0670 70-C11: a room's board is its members' to read: a seat that waits to be let in, or that left, reads none of it."""
+    if cs.room_seat_waits(conv, row):
+        raise cs.ChatError(403, cs.room_wait_refusal(row))
+    if cs.room_seat_stopped(conv, row):
+        raise cs.ChatError(403, cs.ROOM_STOPPED)
+
+
 async def read_board(db: AsyncSession, conversation_id: str, actor: "cs.Actor") -> Dict[str, Any]:
     """The board, for a member of the room."""
     conv = await _room(db, conversation_id)
-    await cs.resolve_membership(db, conv, actor)
+    _member_now(conv, await cs.resolve_membership(db, conv, actor))
     who = await authority(db, conv, actor)
     b = conv.board if isinstance(conv.board, dict) else {}
     by = b.get("updated_by") or {}
@@ -200,7 +215,7 @@ async def set_editors(db: AsyncSession, conversation_id: str, actor: "cs.Actor",
 async def board_history(db: AsyncSession, conversation_id: str, actor: "cs.Actor") -> Dict[str, Any]:
     """Every edit of the board, oldest first: when, who (by name), the text after it. A member of the room reads it."""
     conv = await _room(db, conversation_id)
-    await cs.resolve_membership(db, conv, actor)
+    _member_now(conv, await cs.resolve_membership(db, conv, actor))
     rows = (await db.execute(select(ChatBoardRevision).where(ChatBoardRevision.conversation_id == conv.id)
                              .order_by(ChatBoardRevision.rev.asc()))).scalars().all()
     keys = []

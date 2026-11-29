@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import Icon from '@/components/Icon.vue'
-import { ref, computed, onMounted, nextTick, watch } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { safeExternalUrl } from '@/utils/safeUrl'
 import { useRoute } from 'vue-router'
 import { apiClient } from '@/services/api/client'
@@ -55,6 +55,7 @@ interface Developer {
   admin_enforcement: boolean
   admin_federation: boolean
   admin_platform: boolean
+  admin_regulator?: boolean   // V0675 75-RO: a regulator frame's officials' narrow flag
 }
 
 interface DeveloperDetail extends Developer {
@@ -126,33 +127,26 @@ interface FlagSet {
   admin_enforcement: boolean
   admin_federation: boolean
   admin_platform: boolean
+  admin_regulator: boolean
 }
-const flagDraft = ref<FlagSet>({
-  admin_treasury: false,
-  admin_support: false,
-  admin_enforcement: false,
-  admin_federation: false,
-  admin_platform: false,
-})
+// V0676 76-DF: the one list of the flags this page edits; the draft, the seed and the dirty check all read it, so a flag added to the
+// registry's flags route (schemas.DeveloperAdminFlagsUpdate) is added here once (AdminDevelopers.flags.test.ts fails until it is)
+const FLAG_KEYS: (keyof FlagSet)[] = [
+  'admin_treasury', 'admin_support', 'admin_enforcement', 'admin_federation', 'admin_platform', 'admin_regulator',
+]
+const flagDraft = ref<FlagSet>(Object.fromEntries(FLAG_KEYS.map((k) => [k, false])) as unknown as FlagSet)
 const flagsSaving = ref(false)
 
 function seedFlagsFromDetail() {
   if (!selectedDetail.value) return
-  flagDraft.value = {
-    admin_treasury: !!selectedDetail.value.admin_treasury,
-    admin_support: !!selectedDetail.value.admin_support,
-    admin_enforcement: !!selectedDetail.value.admin_enforcement,
-    admin_federation: !!selectedDetail.value.admin_federation,
-    admin_platform: !!selectedDetail.value.admin_platform,
-  }
+  const d = selectedDetail.value as unknown as Record<string, unknown>
+  flagDraft.value = Object.fromEntries(FLAG_KEYS.map((k) => [k, !!d[k]])) as unknown as FlagSet
 }
 
 const flagsDirty = computed(() => {
   if (!selectedDetail.value) return false
-  const keys: (keyof FlagSet)[] = [
-    'admin_treasury', 'admin_support', 'admin_enforcement', 'admin_federation', 'admin_platform',
-  ]
-  return keys.some(k => !!selectedDetail.value?.[k] !== !!flagDraft.value[k])
+  const d = selectedDetail.value as unknown as Record<string, unknown>
+  return FLAG_KEYS.some((k) => !!d[k] !== !!flagDraft.value[k])
 })
 
 async function saveFlags() {
@@ -248,30 +242,11 @@ const kpis = computed(() => {
 })
 
 // ── Data Loading ────────────────────────────────────────────
-// §2026-06-18 — Forced repaint of the table subtree after every load.
-// Symptom (op-london, Commander): the KPI chips + pagination footer ("Showing
-// 1–2 of 2") render with the correct count, but the <tbody> rows stay BLANK in
-// the user's primary browser — yet render fine in a fresh browser/session and
-// in headless probes. Backend/API/build/cache/storage all verified healthy
-// (both seeded admins are returned and DO render). Root cause is a browser-side
-// compositing/paint glitch: the rows ARE in the DOM (that's why the footer
-// counts them) but the browser fails to paint the freshly-populated subtree
-// until a manual relayout (zoom/resize). This forces that relayout+repaint
-// automatically on every load so the rows ALWAYS paint with zero user action.
-// Idempotent, client-only, no network/Δ impact; no-op where document is absent.
-function forceTableRepaint() {
-  if (typeof document === 'undefined') return
-  requestAnimationFrame(() => {
-    const el = document.querySelector('.ad-table-wrap') as HTMLElement | null
-    if (!el) return
-    // display flip = guaranteed reflow + repaint of the stuck subtree
-    const prevDisplay = el.style.display
-    el.style.display = 'none'
-    void el.offsetHeight            // force synchronous reflow
-    el.style.display = prevDisplay  // restore (back to stylesheet default)
-  })
-}
-
+// V0676 76-FX: the symptom of 2026-06-18 (op-london) and 2026-11-25 (EU) -- the count line and the chips right, the table's rows
+// blank in one person's browser, fine in a fresh one and in headless probes -- was a content blocker, not a paint fault: EasyList's
+// generic rules `##.ad-table` and `##.ad-row` hid this page's table, whose classes began with "ad-". The classes now begin with
+// "devs-" (src/contentBlockerClassNames.test.ts keeps every console class off that prefix), and the forced repaint written for the
+// paint theory is gone: a clean Firefox and Chromium draw the rows without it.
 async function loadDevelopers() {
   loading.value = true
   error.value = ''
@@ -289,9 +264,6 @@ async function loadDevelopers() {
     error.value = e.response?.data?.detail || e.message || 'Failed to load developers'
   } finally {
     loading.value = false
-    // Ensure the rows paint even on browsers that drop the freshly-rendered
-    // tbody subtree until a relayout. Runs after Vue flushes the DOM.
-    nextTick(() => forceTableRepaint())
   }
 }
 
@@ -712,12 +684,12 @@ function initials(name: string): string {
 }
 
 function statusBadge(d: Developer): { label: string; cls: string } {
-  if (d.deleted_at) return { label: 'deleted', cls: 'ad-sb-deleted' }
-  if (d.is_suspended) return { label: 'suspended', cls: 'ad-sb-suspended' }
-  if (d.is_admin) return { label: 'admin', cls: 'ad-sb-admin' }
-  if (d.is_federation_operator) return { label: `operator: ${d.federation_operator_status || ''}`, cls: 'ad-sb-operator' }
-  if (!d.is_verified) return { label: 'unverified', cls: 'ad-sb-unverified' }
-  return { label: 'active', cls: 'ad-sb-active' }
+  if (d.deleted_at) return { label: 'deleted', cls: 'devs-sb-deleted' }
+  if (d.is_suspended) return { label: 'suspended', cls: 'devs-sb-suspended' }
+  if (d.is_admin) return { label: 'admin', cls: 'devs-sb-admin' }
+  if (d.is_federation_operator) return { label: `operator: ${d.federation_operator_status || ''}`, cls: 'devs-sb-operator' }
+  if (!d.is_verified) return { label: 'unverified', cls: 'devs-sb-unverified' }
+  return { label: 'active', cls: 'devs-sb-active' }
 }
 
 // B (2026-05-08): cross-view drilldown — when navigated from AdminWebhooks
@@ -755,41 +727,41 @@ watch(() => route.query.id, (id) => {
 <template>
 <div class="ad hm-module">
   <!-- Ambient -->
-  <div class="ad-ambient">
-    <div class="ad-grid"></div>
-    <div class="ad-glow ad-glow-1"></div>
-    <div class="ad-glow ad-glow-2"></div>
+  <div class="devs-ambient">
+    <div class="devs-grid"></div>
+    <div class="devs-glow devs-glow-1"></div>
+    <div class="devs-glow devs-glow-2"></div>
   </div>
 
   <!-- Hero -->
-  <section class="ad-hero" data-tour="admin-devs-hero">
-    <div class="ad-hero-inner">
-      <div class="ad-chip"><span class="ad-chip-dot"></span>{{ t('adminDevelopersView.chip') }}</div>
-      <h1 class="ad-h1">{{ t('adminDevelopersView.hero.h1a') }}<span class="ad-accent">{{ t('adminDevelopersView.hero.h1Accent') }}</span></h1>
-      <p class="ad-lead">{{ t('adminDevelopersView.lead') }}</p>
+  <section class="devs-hero" data-tour="admin-devs-hero">
+    <div class="devs-hero-inner">
+      <div class="devs-chip"><span class="devs-chip-dot"></span>{{ t('adminDevelopersView.chip') }}</div>
+      <h1 class="devs-h1">{{ t('adminDevelopersView.hero.h1a') }}<span class="devs-accent">{{ t('adminDevelopersView.hero.h1Accent') }}</span></h1>
+      <p class="devs-lead">{{ t('adminDevelopersView.lead') }}</p>
     </div>
   </section>
 
   <!-- Page tabs (Build #5, 2026-05-07) -->
-  <div class="ad-tabbar-wrap">
-    <div class="ad-tabbar">
+  <div class="devs-tabbar-wrap">
+    <div class="devs-tabbar">
       <button
-        class="ad-tabbar-btn"
-        :class="{ 'ad-tabbar-btn--active': pageTab === 'developers' }"
+        class="devs-tabbar-btn"
+        :class="{ 'devs-tabbar-btn--active': pageTab === 'developers' }"
         @click="pageTab = 'developers'"
         aria-label="Show developers list"
       >
-        <span class="ad-tabbar-icon">◉</span>
-        <span class="ad-tabbar-label">{{ t('adminDevelopersView.pageTabs.developers') }}</span>
+        <span class="devs-tabbar-icon">◉</span>
+        <span class="devs-tabbar-label">{{ t('adminDevelopersView.pageTabs.developers') }}</span>
       </button>
       <button
-        class="ad-tabbar-btn"
-        :class="{ 'ad-tabbar-btn--active': pageTab === 'funding' }"
+        class="devs-tabbar-btn"
+        :class="{ 'devs-tabbar-btn--active': pageTab === 'funding' }"
         @click="pageTab = 'funding'"
         aria-label="Show funding requests triage"
       >
-        <span class="ad-tabbar-icon">◎</span>
-        <span class="ad-tabbar-label">{{ t('adminDevelopersView.pageTabs.funding') }}</span>
+        <span class="devs-tabbar-icon">◎</span>
+        <span class="devs-tabbar-label">{{ t('adminDevelopersView.pageTabs.funding') }}</span>
       </button>
     </div>
   </div>
@@ -801,66 +773,66 @@ watch(() => route.query.id, (id) => {
   <template v-else>
 
   <!-- KPIs -->
-  <div class="ad-stats-row">
-    <div class="ad-stat">
-      <span class="ad-stat-label">{{ t('adminDevelopersView.kpi.total') }}</span>
-      <span class="ad-stat-value">{{ devsRead ? kpis.total : '—' }}</span>
+  <div class="devs-stats-row">
+    <div class="devs-stat">
+      <span class="devs-stat-label">{{ t('adminDevelopersView.kpi.total') }}</span>
+      <span class="devs-stat-value">{{ devsRead ? kpis.total : '—' }}</span>
     </div>
-    <div class="ad-stat ad-stat-ok">
-      <span class="ad-stat-label">{{ t('adminDevelopersView.kpi.verified') }}</span>
-      <span class="ad-stat-value">{{ devsRead ? kpis.verified : '—' }}</span>
+    <div class="devs-stat devs-stat-ok">
+      <span class="devs-stat-label">{{ t('adminDevelopersView.kpi.verified') }}</span>
+      <span class="devs-stat-value">{{ devsRead ? kpis.verified : '—' }}</span>
     </div>
-    <div class="ad-stat ad-stat-cyan">
-      <span class="ad-stat-label">{{ t('adminDevelopersView.kpi.twoFaOn') }}</span>
-      <span class="ad-stat-value">{{ devsRead ? kpis.twofa : '—' }}</span>
+    <div class="devs-stat devs-stat-cyan">
+      <span class="devs-stat-label">{{ t('adminDevelopersView.kpi.twoFaOn') }}</span>
+      <span class="devs-stat-value">{{ devsRead ? kpis.twofa : '—' }}</span>
     </div>
-    <div class="ad-stat ad-stat-purple">
-      <span class="ad-stat-label">{{ t('adminDevelopersView.kpi.admins') }}</span>
-      <span class="ad-stat-value">{{ devsRead ? kpis.admins : '—' }}</span>
+    <div class="devs-stat devs-stat-purple">
+      <span class="devs-stat-label">{{ t('adminDevelopersView.kpi.admins') }}</span>
+      <span class="devs-stat-value">{{ devsRead ? kpis.admins : '—' }}</span>
     </div>
-    <div class="ad-stat ad-stat-amber">
-      <span class="ad-stat-label">{{ t('adminDevelopersView.kpi.operators') }}</span>
-      <span class="ad-stat-value">{{ devsRead ? kpis.operators : '—' }}</span>
+    <div class="devs-stat devs-stat-amber">
+      <span class="devs-stat-label">{{ t('adminDevelopersView.kpi.operators') }}</span>
+      <span class="devs-stat-value">{{ devsRead ? kpis.operators : '—' }}</span>
     </div>
-    <div class="ad-stat" :class="kpis.suspended > 0 ? 'ad-stat-bad' : 'ad-stat-muted'">
-      <span class="ad-stat-label">{{ t('adminDevelopersView.kpi.suspended') }}</span>
-      <span class="ad-stat-value">{{ devsRead ? kpis.suspended : '—' }}</span>
+    <div class="devs-stat" :class="kpis.suspended > 0 ? 'devs-stat-bad' : 'devs-stat-muted'">
+      <span class="devs-stat-label">{{ t('adminDevelopersView.kpi.suspended') }}</span>
+      <span class="devs-stat-value">{{ devsRead ? kpis.suspended : '—' }}</span>
     </div>
   </div>
 
   <!-- Filter + Search -->
-  <div class="ad-toolbar">
-    <div class="ad-filter-bar">
-      <button class="ad-fb-btn" :class="{ 'ad-fb-active': statusFilter === 'all' }" @click="setStatusFilter('all')">{{ t('adminDevelopersView.filters.all') }}</button>
-      <button class="ad-fb-btn" :class="{ 'ad-fb-active': statusFilter === 'verified' }" @click="setStatusFilter('verified')">{{ t('adminDevelopersView.filters.verified') }}</button>
-      <button class="ad-fb-btn" :class="{ 'ad-fb-active': statusFilter === 'unverified' }" @click="setStatusFilter('unverified')">{{ t('adminDevelopersView.filters.unverified') }}</button>
-      <button class="ad-fb-btn" :class="{ 'ad-fb-active': statusFilter === 'admins' }" @click="setStatusFilter('admins')">{{ t('adminDevelopersView.filters.admins') }}</button>
-      <button class="ad-fb-btn" :class="{ 'ad-fb-active': statusFilter === 'operators' }" @click="setStatusFilter('operators')">{{ t('adminDevelopersView.filters.operators') }}</button>
-      <button class="ad-fb-btn" :class="{ 'ad-fb-active': statusFilter === 'suspended' }" @click="setStatusFilter('suspended')">{{ t('adminDevelopersView.filters.suspended') }}</button>
-      <button class="ad-fb-btn" :class="{ 'ad-fb-active': statusFilter === 'deleted' }" @click="setStatusFilter('deleted')">{{ t('adminDevelopersView.filters.deleted') }}</button>
-      <button class="ad-fb-btn ad-fb-right" :class="{ 'ad-fb-active': has2FA === true }" @click="toggle2FAFilter">{{ t('adminDevelopersView.twoFAEnabled') }}</button>
+  <div class="devs-toolbar">
+    <div class="devs-filter-bar">
+      <button class="devs-fb-btn" :class="{ 'devs-fb-active': statusFilter === 'all' }" @click="setStatusFilter('all')">{{ t('adminDevelopersView.filters.all') }}</button>
+      <button class="devs-fb-btn" :class="{ 'devs-fb-active': statusFilter === 'verified' }" @click="setStatusFilter('verified')">{{ t('adminDevelopersView.filters.verified') }}</button>
+      <button class="devs-fb-btn" :class="{ 'devs-fb-active': statusFilter === 'unverified' }" @click="setStatusFilter('unverified')">{{ t('adminDevelopersView.filters.unverified') }}</button>
+      <button class="devs-fb-btn" :class="{ 'devs-fb-active': statusFilter === 'admins' }" @click="setStatusFilter('admins')">{{ t('adminDevelopersView.filters.admins') }}</button>
+      <button class="devs-fb-btn" :class="{ 'devs-fb-active': statusFilter === 'operators' }" @click="setStatusFilter('operators')">{{ t('adminDevelopersView.filters.operators') }}</button>
+      <button class="devs-fb-btn" :class="{ 'devs-fb-active': statusFilter === 'suspended' }" @click="setStatusFilter('suspended')">{{ t('adminDevelopersView.filters.suspended') }}</button>
+      <button class="devs-fb-btn" :class="{ 'devs-fb-active': statusFilter === 'deleted' }" @click="setStatusFilter('deleted')">{{ t('adminDevelopersView.filters.deleted') }}</button>
+      <button class="devs-fb-btn devs-fb-right" :class="{ 'devs-fb-active': has2FA === true }" @click="toggle2FAFilter">{{ t('adminDevelopersView.twoFAEnabled') }}</button>
     </div>
-    <div class="ad-search-wrap">
-      <input v-model="search" @input="onSearchInput" class="ad-search" :placeholder="t('adminDevelopersView.search')" />
-      <button v-if="search" @click="clearSearch" class="ad-search-clear">×</button>
+    <div class="devs-search-wrap">
+      <input v-model="search" @input="onSearchInput" class="devs-search" :placeholder="t('adminDevelopersView.search')" />
+      <button v-if="search" @click="clearSearch" class="devs-search-clear">×</button>
     </div>
-    <button @click="showEmails = !showEmails" class="ad-toggle-btn">
+    <button @click="showEmails = !showEmails" class="devs-toggle-btn">
       {{ showEmails ? t('adminDevelopersView.hideEmails') : t('adminDevelopersView.showEmails') }}
     </button>
-    <button @click="loadDevelopers()" class="ad-toggle-btn" :disabled="loading" :title="t('common.forceRefresh')">
+    <button @click="loadDevelopers()" class="devs-toggle-btn" :disabled="loading" :title="t('common.forceRefresh')">
       {{ loading ? t('common.loading') : '↻ ' + t('common.refresh') }}
     </button>
   </div>
 
   <!-- Loading status banner — always visible during fetch so user gets feedback
        even if the table somehow collapses (defensive against stale-cache states) -->
-  <div v-if="loading" class="ad-loading-banner">
-    <div class="ad-spinner-inline"></div>
+  <div v-if="loading" class="devs-loading-banner">
+    <div class="devs-spinner-inline"></div>
     <span>Loading developers from /admin/developers… (offset {{ offset }}, limit {{ limit }})</span>
   </div>
 
   <!-- Table -->
-  <div v-if="error" class="ad-error">{{ error }}</div>
+  <div v-if="error" class="devs-error">{{ error }}</div>
 
   <!-- Phase 6.5: keep the table-wrap always rendered so headers + pagination
        footer are visible during loading (was: spinner replaced the whole table,
@@ -871,8 +843,8 @@ watch(() => route.query.id, (id) => {
        "missing content" in screenshots, even though everything rendered.
        Natural height (~190px when 1 row) is fine; the loading skeleton itself
        provides height during fetch, no min-height needed. -->
-  <div class="ad-table-wrap">
-    <table class="ad-table">
+  <div class="devs-table-wrap">
+    <table class="devs-table">
       <thead>
         <tr>
           <th></th>
@@ -889,41 +861,41 @@ watch(() => route.query.id, (id) => {
       <tbody>
         <!-- Loading skeleton rows so the table doesn't disappear during fetch -->
         <template v-if="loading && visibleDevelopers.length === 0">
-          <tr v-for="n in 8" :key="`skel-${n}`" class="ad-row ad-row-skeleton">
-            <td colspan="9"><div class="ad-skeleton-row"></div></td>
+          <tr v-for="n in 8" :key="`skel-${n}`" class="devs-row devs-row-skeleton">
+            <td colspan="9"><div class="devs-skeleton-row"></div></td>
           </tr>
         </template>
-        <tr v-for="d in visibleDevelopers" :key="d.id" class="ad-row" @click="openDrawer(d)">
-          <td><div class="ad-avatar">{{ initials(d.name) }}</div></td>
-          <td><span class="ad-name">{{ d.name }}</span></td>
-          <td><span class="ad-email">{{ redactEmail(d.email) }}</span></td>
+        <tr v-for="d in visibleDevelopers" :key="d.id" class="devs-row" @click="openDrawer(d)">
+          <td><div class="devs-avatar">{{ initials(d.name) }}</div></td>
+          <td><span class="devs-name">{{ d.name }}</span></td>
+          <td><span class="devs-email">{{ redactEmail(d.email) }}</span></td>
           <td>
-            <span class="ad-sb" :class="statusBadge(d).cls">{{ statusBadge(d).label }}</span>
+            <span class="devs-sb" :class="statusBadge(d).cls">{{ statusBadge(d).label }}</span>
           </td>
           <td>
-            <span v-if="d.two_fa_enabled" title="2FA enabled" class="ad-icon-on"><Icon name="mdi:lock" /></span>
-            <span v-else class="ad-icon-off">—</span>
+            <span v-if="d.two_fa_enabled" title="2FA enabled" class="devs-icon-on"><Icon name="mdi:lock" /></span>
+            <span v-else class="devs-icon-off">—</span>
           </td>
-          <td class="ad-num">{{ d.agent_count }}</td>
-          <td class="ad-dim">{{ timeAgo(d.last_login_at) }}</td>
-          <td class="ad-dim">{{ shortDate(d.created_at) }}</td>
+          <td class="devs-num">{{ d.agent_count }}</td>
+          <td class="devs-dim">{{ timeAgo(d.last_login_at) }}</td>
+          <td class="devs-dim">{{ shortDate(d.created_at) }}</td>
           <td style="text-align: right;" @click.stop>
-            <div class="ad-row-actions">
-              <button v-if="!d.is_suspended && !d.deleted_at" @click="openSuspend(d)" class="ad-btn ad-btn-sm ad-btn-warn">{{ t('adminDevelopersView.actions.suspend') }}</button>
-              <button v-if="d.is_suspended" @click="openReinstate(d)" class="ad-btn ad-btn-sm ad-btn-good">{{ t('adminDevelopersView.actions.reinstate') }}</button>
-              <button v-if="!d.deleted_at" @click="openResetPassword(d)" class="ad-btn ad-btn-sm">{{ t('adminDevelopersView.actions.resetPw') }}</button>
-              <button v-if="d.two_fa_enabled && !d.deleted_at" @click="openDisable2FA(d)" class="ad-btn ad-btn-sm">2FA off</button>
-              <button v-if="!d.is_verified && !d.deleted_at" @click="openForceEmailVerify(d)" class="ad-btn ad-btn-sm">{{ t('adminDevelopersView.actions.verify') }}</button>
-              <button v-if="!d.deleted_at" @click="openQuota(d)" class="ad-btn ad-btn-sm" title="Bundle quota">Quota</button>
+            <div class="devs-row-actions">
+              <button v-if="!d.is_suspended && !d.deleted_at" @click="openSuspend(d)" class="devs-btn devs-btn-sm devs-btn-warn">{{ t('adminDevelopersView.actions.suspend') }}</button>
+              <button v-if="d.is_suspended" @click="openReinstate(d)" class="devs-btn devs-btn-sm devs-btn-good">{{ t('adminDevelopersView.actions.reinstate') }}</button>
+              <button v-if="!d.deleted_at" @click="openResetPassword(d)" class="devs-btn devs-btn-sm">{{ t('adminDevelopersView.actions.resetPw') }}</button>
+              <button v-if="d.two_fa_enabled && !d.deleted_at" @click="openDisable2FA(d)" class="devs-btn devs-btn-sm">2FA off</button>
+              <button v-if="!d.is_verified && !d.deleted_at" @click="openForceEmailVerify(d)" class="devs-btn devs-btn-sm">{{ t('adminDevelopersView.actions.verify') }}</button>
+              <button v-if="!d.deleted_at" @click="openQuota(d)" class="devs-btn devs-btn-sm" title="Bundle quota">Quota</button>
             </div>
           </td>
         </tr>
         <!-- §FESUITE (2026-10-04): "none" only after a read that answered; the error banner says a failed one -->
         <tr v-if="visibleDevelopers.length === 0 && devsRead">
-          <td colspan="9" class="ad-empty">No developers match the current filter.</td>
+          <td colspan="9" class="devs-empty">No developers match the current filter.</td>
         </tr>
         <tr v-if="hiddenShadowCount > 0">
-          <td colspan="9" class="ad-shadow-note">
+          <td colspan="9" class="devs-shadow-note">
             <span style="opacity:0.55; font-size:0.7rem; font-family:'IBM Plex Mono',monospace;">
               {{ hiddenShadowCount }} federation-shadow placeholder row{{ hiddenShadowCount === 1 ? '' : 's' }} hidden (peer FK stubs, never real users)
             </span>
@@ -932,17 +904,17 @@ watch(() => route.query.id, (id) => {
       </tbody>
     </table>
 
-    <div class="ad-pagination">
-      <button class="ad-btn ad-btn-ghost" :disabled="offset === 0" @click="prevPage">{{ t('adminDevelopersView.pagination.prev') }}</button>
+    <div class="devs-pagination">
+      <button class="devs-btn devs-btn-ghost" :disabled="offset === 0" @click="prevPage">{{ t('adminDevelopersView.pagination.prev') }}</button>
       <!-- §pass66.4.1 (2026-05-23) — pagination shows VISIBLE rows (post shadow
            filter), not the raw server total. Was confusing on cloud-ops where
            the raw server count is dominated by federation shadows (qatest16:
            "1–22 of 22" but only 1 actual row rendered). -->
-      <span class="ad-dim">
+      <span class="devs-dim">
         Showing {{ visibleDevelopers.length === 0 ? 0 : offset + 1 }}–{{ offset + visibleDevelopers.length }} of {{ Math.max(total - hiddenShadowCount, visibleDevelopers.length) }}
         <span v-if="hiddenShadowCount > 0" style="opacity:0.55;">· {{ hiddenShadowCount }} federation shadow{{ hiddenShadowCount === 1 ? '' : 's' }} hidden</span>
       </span>
-      <button class="ad-btn ad-btn-ghost" :disabled="offset + limit >= total" @click="nextPage">{{ t('adminDevelopersView.pagination.next') }}</button>
+      <button class="devs-btn devs-btn-ghost" :disabled="offset + limit >= total" @click="nextPage">{{ t('adminDevelopersView.pagination.next') }}</button>
     </div>
   </div>
 
@@ -950,39 +922,39 @@ watch(() => route.query.id, (id) => {
 
   <!-- ════ Detail Drawer ════════════════════════════════════════════ -->
   <Teleport to="body">
-    <div v-if="drawerOpen" class="ad-drawer-overlay" @click.self="closeDrawer">
-      <aside class="ad-drawer">
-        <header class="ad-drawer-header">
+    <div v-if="drawerOpen" class="devs-drawer-overlay" @click.self="closeDrawer">
+      <aside class="devs-drawer">
+        <header class="devs-drawer-header">
           <div>
-            <div class="ad-drawer-label">DEVELOPER · ID {{ selectedDetail?.id || '…' }}</div>
-            <h2 class="ad-drawer-title">{{ selectedDetail?.name || '…' }}</h2>
-            <div class="ad-drawer-sub">{{ redactEmail(selectedDetail?.email || '') }}</div>
+            <div class="devs-drawer-label">DEVELOPER · ID {{ selectedDetail?.id || '…' }}</div>
+            <h2 class="devs-drawer-title">{{ selectedDetail?.name || '…' }}</h2>
+            <div class="devs-drawer-sub">{{ redactEmail(selectedDetail?.email || '') }}</div>
           </div>
-          <button class="ad-drawer-close" @click="closeDrawer">×</button>
+          <button class="devs-drawer-close" @click="closeDrawer">×</button>
         </header>
 
-        <div v-if="drawerLoading" class="ad-center"><div class="ad-spinner"></div></div>
+        <div v-if="drawerLoading" class="devs-center"><div class="devs-spinner"></div></div>
 
         <template v-else-if="selectedDetail">
           <!-- Tabs -->
-          <nav class="ad-drawer-tabs">
-            <button class="ad-drawer-tab" :class="{ 'ad-drawer-tab-active': drawerTab === 'profile' }" @click="switchTab('profile')">{{ t('adminDevelopersView.drawerTabs.profile') }}</button>
-            <button class="ad-drawer-tab" :class="{ 'ad-drawer-tab-active': drawerTab === 'auth' }" @click="switchTab('auth')">{{ t('adminDevelopersView.drawerTabs.auth') }}</button>
-            <button class="ad-drawer-tab" :class="{ 'ad-drawer-tab-active': drawerTab === 'roles' }" @click="switchTab('roles')">{{ t('adminDevelopersView.drawerTabs.roles') }}</button>
-            <button class="ad-drawer-tab" :class="{ 'ad-drawer-tab-active': drawerTab === 'permissions' }" @click="switchTab('permissions')">{{ t('adminDevelopersView.drawerTabs.permissions') }}</button>
-            <button class="ad-drawer-tab" :class="{ 'ad-drawer-tab-active': drawerTab === 'agents' }" @click="switchTab('agents')">{{ t('adminDevelopersView.drawerTabs.agents') }} <span class="ad-count">{{ selectedDetail.agents.length }}</span></button>
-            <button class="ad-drawer-tab" :class="{ 'ad-drawer-tab-active': drawerTab === 'api_keys' }" @click="switchTab('api_keys')">{{ t('adminDevelopersView.drawerTabs.apiKeys') }} <span class="ad-count">{{ selectedDetail.api_keys.length }}</span></button>
-            <button class="ad-drawer-tab" :class="{ 'ad-drawer-tab-active': drawerTab === 'activity' }" @click="switchTab('activity')">{{ t('adminDevelopersView.drawerTabs.activity') }}</button>
-            <button class="ad-drawer-tab" :class="{ 'ad-drawer-tab-active': drawerTab === 'mcpAudit' }" @click="switchTab('mcpAudit')" title="Recent MCP tool calls made under this developer's account">MCP Audit</button>
-            <button v-if="selectedDetail.operator_application_id" class="ad-drawer-tab" :class="{ 'ad-drawer-tab-active': drawerTab === 'operator' }" @click="switchTab('operator')">{{ t('adminDevelopersView.drawerTabs.operator') }}</button>
+          <nav class="devs-drawer-tabs">
+            <button class="devs-drawer-tab" :class="{ 'devs-drawer-tab-active': drawerTab === 'profile' }" @click="switchTab('profile')">{{ t('adminDevelopersView.drawerTabs.profile') }}</button>
+            <button class="devs-drawer-tab" :class="{ 'devs-drawer-tab-active': drawerTab === 'auth' }" @click="switchTab('auth')">{{ t('adminDevelopersView.drawerTabs.auth') }}</button>
+            <button class="devs-drawer-tab" :class="{ 'devs-drawer-tab-active': drawerTab === 'roles' }" @click="switchTab('roles')">{{ t('adminDevelopersView.drawerTabs.roles') }}</button>
+            <button class="devs-drawer-tab" :class="{ 'devs-drawer-tab-active': drawerTab === 'permissions' }" @click="switchTab('permissions')">{{ t('adminDevelopersView.drawerTabs.permissions') }}</button>
+            <button class="devs-drawer-tab" :class="{ 'devs-drawer-tab-active': drawerTab === 'agents' }" @click="switchTab('agents')">{{ t('adminDevelopersView.drawerTabs.agents') }} <span class="devs-count">{{ selectedDetail.agents.length }}</span></button>
+            <button class="devs-drawer-tab" :class="{ 'devs-drawer-tab-active': drawerTab === 'api_keys' }" @click="switchTab('api_keys')">{{ t('adminDevelopersView.drawerTabs.apiKeys') }} <span class="devs-count">{{ selectedDetail.api_keys.length }}</span></button>
+            <button class="devs-drawer-tab" :class="{ 'devs-drawer-tab-active': drawerTab === 'activity' }" @click="switchTab('activity')">{{ t('adminDevelopersView.drawerTabs.activity') }}</button>
+            <button class="devs-drawer-tab" :class="{ 'devs-drawer-tab-active': drawerTab === 'mcpAudit' }" @click="switchTab('mcpAudit')" title="Recent MCP tool calls made under this developer's account">MCP Audit</button>
+            <button v-if="selectedDetail.operator_application_id" class="devs-drawer-tab" :class="{ 'devs-drawer-tab-active': drawerTab === 'operator' }" @click="switchTab('operator')">{{ t('adminDevelopersView.drawerTabs.operator') }}</button>
           </nav>
 
-          <div class="ad-drawer-body">
+          <div class="devs-drawer-body">
             <!-- Profile -->
-            <section v-if="drawerTab === 'profile'" class="ad-tab-pane">
-              <dl class="ad-kv">
+            <section v-if="drawerTab === 'profile'" class="devs-tab-pane">
+              <dl class="devs-kv">
                 <dt>{{ t('adminDevelopersView.details.displayName') }}</dt><dd>{{ selectedDetail.display_name || '—' }}</dd>
-                <dt>{{ t('adminDevelopersView.details.bio') }}</dt><dd class="ad-bio">{{ selectedDetail.bio || '—' }}</dd>
+                <dt>{{ t('adminDevelopersView.details.bio') }}</dt><dd class="devs-bio">{{ selectedDetail.bio || '—' }}</dd>
                 <dt>{{ t('adminDevelopersView.details.company') }}</dt><dd>{{ selectedDetail.company || '—' }}</dd>
                 <dt>{{ t('adminDevelopersView.details.location') }}</dt><dd>{{ selectedDetail.location_label || '—' }}</dd>
                 <dt>{{ t('adminDevelopersView.details.timezone') }}</dt><dd>{{ selectedDetail.timezone || '—' }}</dd>
@@ -995,14 +967,14 @@ watch(() => route.query.id, (id) => {
             </section>
 
             <!-- Auth -->
-            <section v-else-if="drawerTab === 'auth'" class="ad-tab-pane">
-              <dl class="ad-kv">
+            <section v-else-if="drawerTab === 'auth'" class="devs-tab-pane">
+              <dl class="devs-kv">
                 <dt>{{ t('adminDevelopersView.details.emailVerified') }}</dt><dd>{{ selectedDetail.is_verified ? '✓ verified' : '✗ unverified' }}</dd>
                 <dt>{{ t('adminDevelopersView.details.twoFaEnabled') }}</dt><dd>{{ selectedDetail.two_fa_enabled ? '✓ enabled' : '✗ disabled' }}</dd>
                 <dt>{{ t('adminDevelopersView.details.mustChangePassword') }}</dt><dd>{{ selectedDetail.must_change_password ? 'yes (operator bootstrap)' : 'no' }}</dd>
                 <dt>{{ t('adminDevelopersView.details.lastLogin') }}</dt><dd>{{ selectedDetail.last_login_at ? `${shortDate(selectedDetail.last_login_at)} (${timeAgo(selectedDetail.last_login_at)})` : 'never' }}</dd>
                 <dt>{{ t('adminDevelopersView.details.suspended') }}</dt><dd>
-                  <span v-if="selectedDetail.is_suspended" class="ad-sb ad-sb-suspended">
+                  <span v-if="selectedDetail.is_suspended" class="devs-sb devs-sb-suspended">
                     suspended {{ selectedDetail.suspended_at ? timeAgo(selectedDetail.suspended_at) : '' }}
                   </span>
                   <span v-else>no</span>
@@ -1014,8 +986,8 @@ watch(() => route.query.id, (id) => {
             </section>
 
             <!-- Roles -->
-            <section v-else-if="drawerTab === 'roles'" class="ad-tab-pane">
-              <dl class="ad-kv">
+            <section v-else-if="drawerTab === 'roles'" class="devs-tab-pane">
+              <dl class="devs-kv">
                 <dt>{{ t('adminDevelopersView.details.platformAdmin') }}</dt><dd>{{ selectedDetail.is_admin ? '✓ is_admin' : '—' }}</dd>
                 <dt>{{ t('adminDevelopersView.details.federationOperator') }}</dt>
                 <dd>
@@ -1026,12 +998,12 @@ watch(() => route.query.id, (id) => {
                 </dd>
                 <dt>Flare tier</dt>
                 <dd>
-                  <code class="ad-mono">{{ selectedDetail.flare_tier || '(none)' }}</code>
+                  <code class="devs-mono">{{ selectedDetail.flare_tier || '(none)' }}</code>
                 </dd>
                 <dt>{{ t('adminDevelopersView.details.organisationMemberships') }}</dt>
                 <dd>
                   <div v-if="selectedDetail.organizations.length === 0">—</div>
-                  <ul v-else class="ad-list">
+                  <ul v-else class="devs-list">
                     <li v-for="o in selectedDetail.organizations" :key="o.organization_id">
                       <strong>{{ o.organization_name }}</strong> · <em>{{ o.role }}</em>
                     </li>
@@ -1040,7 +1012,7 @@ watch(() => route.query.id, (id) => {
               </dl>
 
               <!-- §pass66.11 — Grant Flare Tier (incl. Shadow Chancellor) -->
-              <div class="ad-section" style="margin-top: 20px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.08);">
+              <div class="devs-section" style="margin-top: 20px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.08);">
                 <h4 style="font-size: 0.85rem; margin: 0 0 8px; color: var(--cyan);">
                   Grant Flare Tier
                 </h4>
@@ -1049,109 +1021,116 @@ watch(() => route.query.id, (id) => {
                   bypassing fiat-purchase thresholds. Higher-rank-wins applies unless force
                   is set (default true for admin grants).
                 </p>
-                <button class="ad-btn ad-btn-sm ad-btn-good" @click="openGrantFlare(selectedDetail)">
+                <button class="devs-btn devs-btn-sm devs-btn-good" @click="openGrantFlare(selectedDetail)">
                   Grant Flare Tier
                 </button>
               </div>
             </section>
 
             <!-- Permissions (Fix 1) -->
-            <section v-else-if="drawerTab === 'permissions'" class="ad-tab-pane">
-              <p class="ad-perm-intro">
+            <section v-else-if="drawerTab === 'permissions'" class="devs-tab-pane">
+              <p class="devs-perm-intro">
                 Grant granular platform-admin authority. Each flag unlocks a specific set of <code>/api/v1/admin/*</code>
                 endpoints. Legacy <code>is_admin</code> is a super-flag that passes every check — set it via the database if
                 you need full authority for a developer.
               </p>
-              <div v-if="selectedDetail.is_admin" class="ad-warn-box" style="background: rgba(168, 85, 247, 0.1); border-color: rgba(168, 85, 247, 0.3); color: #c084fc;">
+              <div v-if="selectedDetail.is_admin" class="devs-warn-box" style="background: rgba(168, 85, 247, 0.1); border-color: rgba(168, 85, 247, 0.3); color: #c084fc;">
                 <p><strong>Legacy super-admin.</strong> This developer has <code>is_admin=True</code>, which grants every flag regardless of what's checked below. Flag edits are still persisted.</p>
               </div>
-              <div class="ad-perm-grid">
-                <label class="ad-perm-row">
+              <div class="devs-perm-grid">
+                <label class="devs-perm-row">
                   <input type="checkbox" v-model="flagDraft.admin_treasury" :disabled="selectedDetail.id === selectedDetail.id && false" />
                   <div>
                     <strong>admin_treasury</strong>
                     <p>fund-agent · issue · event emission policies · projection snapshots · funding requests</p>
                   </div>
                 </label>
-                <label class="ad-perm-row">
+                <label class="devs-perm-row">
                   <input type="checkbox" v-model="flagDraft.admin_support" />
                   <div>
                     <strong>admin_support</strong>
                     <p>support tickets · broadcast · invite codes</p>
                   </div>
                 </label>
-                <label class="ad-perm-row">
+                <label class="devs-perm-row">
                   <input type="checkbox" v-model="flagDraft.admin_enforcement" />
                   <div>
                     <strong>admin_enforcement</strong>
                     <p>disputes ruling · agent suspend/revoke/slash · enforcement policy</p>
                   </div>
                 </label>
-                <label class="ad-perm-row">
+                <label class="devs-perm-row">
                   <input type="checkbox" v-model="flagDraft.admin_federation" />
                   <div>
                     <strong>admin_federation</strong>
                     <p>operator approve/reject/revoke · federation licenses · cloud provisioning · docker pull tokens</p>
                   </div>
                 </label>
-                <label class="ad-perm-row">
+                <label class="devs-perm-row">
                   <input type="checkbox" v-model="flagDraft.admin_platform" />
                   <div>
                     <strong>admin_platform</strong>
                     <p>diagnostics · api tester · simulation · tutorials · system-health · developer admin</p>
                   </div>
                 </label>
+                <label class="devs-perm-row">
+                  <input type="checkbox" v-model="flagDraft.admin_regulator" />
+                  <div>
+                    <strong>admin_regulator</strong>
+                    <p>{{ t('adminDevelopersView.permissions.regulatorScope', "the regulator page and its acts (issue, deliver again, withdraw, read): for a regulator frame's officials, and nothing else") }}</p>
+                  </div>
+                </label>
               </div>
-              <div class="ad-perm-actions">
-                <button class="ad-btn ad-btn-ghost" :disabled="!flagsDirty || flagsSaving" @click="resetFlags">Reset</button>
-                <button class="ad-btn ad-btn-cyan" :disabled="!flagsDirty || flagsSaving" @click="saveFlags">
+              <div class="devs-perm-actions">
+                <button class="devs-btn devs-btn-ghost" :disabled="!flagsDirty || flagsSaving" @click="resetFlags">Reset</button>
+                <button class="devs-btn devs-btn-cyan" :disabled="!flagsDirty || flagsSaving" @click="saveFlags">
                   {{ flagsSaving ? 'Saving…' : 'Save permissions' }}
                 </button>
               </div>
             </section>
 
             <!-- Agents -->
-            <section v-else-if="drawerTab === 'agents'" class="ad-tab-pane">
-              <div v-if="selectedDetail.agents.length === 0" class="ad-dim">No agents owned by this developer.</div>
-              <table v-else class="ad-sub-table">
+            <section v-else-if="drawerTab === 'agents'" class="devs-tab-pane">
+              <div v-if="selectedDetail.agents.length === 0" class="devs-dim">No agents owned by this developer.</div>
+              <table v-else class="devs-sub-table">
                 <thead><tr><th>Name</th><th>DID</th><th>Status</th><th>Last active</th></tr></thead>
                 <tbody>
                   <tr v-for="a in selectedDetail.agents" :key="a.did">
                     <td>{{ a.name || '—' }}</td>
                     <!-- §FESUITE — every DID on a frame shares its first 32 characters; the unique part is the tail -->
-                    <td><code class="ad-mono" :title="a.did">{{ a.did.length > 36 ? `${a.did.slice(0, 22)}…${a.did.slice(-10)}` : a.did }}</code></td>
+                    <td><code class="devs-mono" :title="a.did">{{ a.did.length > 36 ? `${a.did.slice(0, 22)}…${a.did.slice(-10)}` : a.did }}</code></td>
                     <td>{{ a.status }}<span v-if="a.enforcement_status && a.enforcement_status !== 'active'"> / <em>{{ a.enforcement_status }}</em></span></td>
-                    <td class="ad-dim">{{ timeAgo(a.last_active_at) }}</td>
+                    <td class="devs-dim">{{ timeAgo(a.last_active_at) }}</td>
                   </tr>
                 </tbody>
               </table>
             </section>
 
             <!-- API Keys -->
-            <section v-else-if="drawerTab === 'api_keys'" class="ad-tab-pane">
-              <div v-if="selectedDetail.api_keys.length === 0" class="ad-dim">No API keys issued.</div>
-              <table v-else class="ad-sub-table">
+            <section v-else-if="drawerTab === 'api_keys'" class="devs-tab-pane">
+              <div v-if="selectedDetail.api_keys.length === 0" class="devs-dim">No API keys issued.</div>
+              <table v-else class="devs-sub-table">
                 <thead><tr><th>Prefix</th><th>Description</th><th>Active</th><th>Last used</th></tr></thead>
                 <tbody>
                   <tr v-for="k in selectedDetail.api_keys" :key="k.id">
-                    <td><code class="ad-mono">{{ k.key_prefix }}</code></td>
+                    <td><code class="devs-mono">{{ k.key_prefix }}</code></td>
                     <td>{{ k.description || '—' }}</td>
-                    <td><span :class="k.is_active ? 'ad-icon-on' : 'ad-icon-off'">{{ k.is_active ? '●' : '○' }}</span></td>
-                    <td class="ad-dim">{{ timeAgo(k.last_used_at) }}</td>
+                    <td><span :class="k.is_active ? 'devs-icon-on' : 'devs-icon-off'">{{ k.is_active ? '●' : '○' }}</span></td>
+                    <td class="devs-dim">{{ timeAgo(k.last_used_at) }}</td>
                   </tr>
                 </tbody>
               </table>
             </section>
 
             <!-- Activity -->
-            <section v-else-if="drawerTab === 'activity'" class="ad-tab-pane">
-              <div v-if="activityLoading" class="ad-center"><div class="ad-spinner"></div></div>
-              <div v-else-if="activityEvents.length === 0" class="ad-dim">No EventStore activity recorded for this developer.</div>
-              <ul v-else class="ad-activity-feed">
-                <li v-for="(ev, i) in activityEvents" :key="i" class="ad-activity-item">
-                  <span class="ad-activity-type">{{ ev.event_type || '?' }}</span>
-                  <span class="ad-activity-time">{{ timeAgo(ev.timestamp || ev.created_at) }}</span>
-                  <pre class="ad-activity-data">{{ JSON.stringify(ev.data || ev, null, 2).slice(0, 300) }}</pre>
+            <section v-else-if="drawerTab === 'activity'" class="devs-tab-pane">
+              <div v-if="activityLoading" class="devs-center"><div class="devs-spinner"></div></div>
+              <div v-else-if="activityEvents.length === 0" class="devs-dim">No EventStore activity recorded for this developer.</div>
+              <ul v-else class="devs-activity-feed">
+                <li v-for="(ev, i) in activityEvents" :key="i" class="devs-activity-item">
+                  <span class="devs-activity-type">{{ ev.event_type || '?' }}</span>
+                  <span class="devs-activity-time">{{ timeAgo(ev.timestamp || ev.created_at) }}</span>
+                  <pre class="devs-activity-data">{{ JSON.stringify(ev.data || ev, null, 2).slice(0, 300) }}</pre>
                 </li>
               </ul>
             </section>
@@ -1159,7 +1138,7 @@ watch(() => route.query.id, (id) => {
             <!-- MCP Audit (2026-05-24, §pass68 admin variant) — per-developer scoped audit log
                  with self-watching warning when admin ≠ subject. Each cross-developer read
                  emits an admin_read_mcp_audit row into the target's own audit history. -->
-            <section v-else-if="drawerTab === 'mcpAudit'" class="ad-tab-pane">
+            <section v-else-if="drawerTab === 'mcpAudit'" class="devs-tab-pane">
               <McpAuditLogPanel
                 scope="admin"
                 :actor-id="String(selectedDetail.id)"
@@ -1170,15 +1149,15 @@ watch(() => route.query.id, (id) => {
             </section>
 
             <!-- Operator -->
-            <section v-else-if="drawerTab === 'operator'" class="ad-tab-pane">
+            <section v-else-if="drawerTab === 'operator'" class="devs-tab-pane">
               <p>
                 Operator application ID:
-                <code class="ad-mono">{{ selectedDetail.operator_application_id }}</code>
+                <code class="devs-mono">{{ selectedDetail.operator_application_id }}</code>
               </p>
-              <router-link to="/operator-management" class="ad-btn ad-btn-sm">→ Open Operator Management</router-link>
+              <router-link to="/operator-management" class="devs-btn devs-btn-sm">→ Open Operator Management</router-link>
 
               <!-- §pass66.9 — P10 Gift Provisioning Time -->
-              <div class="ad-section" style="margin-top: 20px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.08);">
+              <div class="devs-section" style="margin-top: 20px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.08);">
                 <h4 style="font-size: 0.85rem; margin: 0 0 8px; color: var(--cyan);">
                   Gift Cloud-Op Provisioning Time
                 </h4>
@@ -1186,7 +1165,7 @@ watch(() => route.query.id, (id) => {
                   Add months to this developer's cloud-op provisioning unlock window
                   without requiring a fiat purchase. Mainframe-only. Audited.
                 </p>
-                <button class="ad-btn ad-btn-sm ad-btn-good" @click="openGiftProvisioning(selectedDetail)">
+                <button class="devs-btn devs-btn-sm devs-btn-good" @click="openGiftProvisioning(selectedDetail)">
                   Gift Provisioning Time
                 </button>
               </div>
@@ -1195,11 +1174,11 @@ watch(() => route.query.id, (id) => {
           </div>
 
           <!-- Drawer action footer (danger zone) -->
-          <footer class="ad-drawer-footer">
-            <button v-if="!selectedDetail.deleted_at" class="ad-btn ad-btn-sm" @click="openRevokeKeys(selectedDetail)">Revoke API keys</button>
+          <footer class="devs-drawer-footer">
+            <button v-if="!selectedDetail.deleted_at" class="devs-btn devs-btn-sm" @click="openRevokeKeys(selectedDetail)">Revoke API keys</button>
             <button
               v-if="!selectedDetail.deleted_at && !selectedDetail.is_admin"
-              class="ad-btn ad-btn-sm ad-btn-danger"
+              class="devs-btn devs-btn-sm devs-btn-danger"
               @click="openDelete(selectedDetail)"
             >Soft delete</button>
           </footer>
@@ -1210,16 +1189,16 @@ watch(() => route.query.id, (id) => {
 
   <!-- ════ Action Modals ═══════════════════════════════════════════ -->
   <Teleport to="body">
-    <div v-if="showSuspendModal && actionTarget" class="ad-overlay" @click.self="showSuspendModal = false">
-      <div class="ad-modal" style="width: 540px;">
-        <p class="ad-modal-title">// COORDINATED SUSPEND — DEVELOPER</p>
-        <p class="ad-modal-sub">
+    <div v-if="showSuspendModal && actionTarget" class="devs-overlay" @click.self="showSuspendModal = false">
+      <div class="devs-modal" style="width: 540px;">
+        <p class="devs-modal-title">// COORDINATED SUSPEND — DEVELOPER</p>
+        <p class="devs-modal-sub">
           Suspending <strong>{{ redactEmail(actionTarget.email) }}</strong>. They will be unable to log in.
           <span v-if="cascadeAgentCount > 0" style="color: #f87171; display: block; margin-top: 4px;">
             <Icon name="mdi:alert" /> This will cascade-suspend {{ cascadeAgentCount }} owned agent{{ cascadeAgentCount !== 1 ? 's' : '' }} — all will lose mTLS identity + TEG access.
           </span>
         </p>
-        <div v-if="cascadeLoading" class="ad-dim" style="font-size: 11px; margin-bottom: 8px;">Loading cascade preview…</div>
+        <div v-if="cascadeLoading" class="devs-dim" style="font-size: 11px; margin-bottom: 8px;">Loading cascade preview…</div>
         <div v-else-if="cascadeAgentCount > 0" style="background: rgba(239,68,68,0.06); border: 1px solid rgba(239,68,68,0.25); border-radius: 4px; padding: 8px 10px; margin-bottom: 12px;">
           <p style="font-size: 11px; color: #fca5a5; margin: 0 0 6px 0;"><strong>Affected agents (showing {{ cascadeAgents.length }} of {{ cascadeAgentCount }}):</strong></p>
           <div style="display: flex; flex-direction: column; gap: 4px;">
@@ -1231,12 +1210,12 @@ watch(() => route.query.id, (id) => {
             </div>
           </div>
         </div>
-        <label class="ad-label">Reason * (min 10 chars)</label>
-        <textarea v-model="actionReason" class="ad-input" rows="3" placeholder="Reason for suspension (cascaded to all agents)…"></textarea>
-        <p v-if="actionValidationError" class="ad-modal-error" role="alert"><Icon name="mdi:alert" /> {{ actionValidationError }}</p>
-        <div class="ad-modal-actions">
-          <button class="ad-btn ad-btn-ghost" @click="showSuspendModal = false">Cancel</button>
-          <button class="ad-btn ad-btn-warn" :disabled="actionReason.length < 10 || actionLoading" @click="confirmSuspend">
+        <label class="devs-label">Reason * (min 10 chars)</label>
+        <textarea v-model="actionReason" class="devs-input" rows="3" placeholder="Reason for suspension (cascaded to all agents)…"></textarea>
+        <p v-if="actionValidationError" class="devs-modal-error" role="alert"><Icon name="mdi:alert" /> {{ actionValidationError }}</p>
+        <div class="devs-modal-actions">
+          <button class="devs-btn devs-btn-ghost" @click="showSuspendModal = false">Cancel</button>
+          <button class="devs-btn devs-btn-warn" :disabled="actionReason.length < 10 || actionLoading" @click="confirmSuspend">
             {{ actionLoading ? 'Suspending…' : (cascadeAgentCount > 0 ? `Suspend (cascade ${cascadeAgentCount})` : 'Suspend') }}
           </button>
         </div>
@@ -1245,13 +1224,13 @@ watch(() => route.query.id, (id) => {
   </Teleport>
 
   <Teleport to="body">
-    <div v-if="showResetModal && actionTarget" class="ad-overlay" @click.self="showResetModal = false">
-      <div class="ad-modal">
-        <p class="ad-modal-title">// FORCE PASSWORD RESET</p>
-        <p class="ad-modal-sub">A password reset email will be sent to <strong>{{ redactEmail(actionTarget.email) }}</strong>. The token expires in 24 hours.</p>
-        <div class="ad-modal-actions">
-          <button class="ad-btn ad-btn-ghost" @click="showResetModal = false">Cancel</button>
-          <button class="ad-btn ad-btn-cyan" :disabled="actionLoading" @click="confirmReset">
+    <div v-if="showResetModal && actionTarget" class="devs-overlay" @click.self="showResetModal = false">
+      <div class="devs-modal">
+        <p class="devs-modal-title">// FORCE PASSWORD RESET</p>
+        <p class="devs-modal-sub">A password reset email will be sent to <strong>{{ redactEmail(actionTarget.email) }}</strong>. The token expires in 24 hours.</p>
+        <div class="devs-modal-actions">
+          <button class="devs-btn devs-btn-ghost" @click="showResetModal = false">Cancel</button>
+          <button class="devs-btn devs-btn-cyan" :disabled="actionLoading" @click="confirmReset">
             {{ actionLoading ? 'Sending…' : 'Send Reset Email' }}
           </button>
         </div>
@@ -1260,16 +1239,16 @@ watch(() => route.query.id, (id) => {
   </Teleport>
 
   <Teleport to="body">
-    <div v-if="showDisable2FAModal && actionTarget" class="ad-overlay" @click.self="showDisable2FAModal = false">
-      <div class="ad-modal">
-        <p class="ad-modal-title">// DISABLE 2FA</p>
-        <p class="ad-modal-sub">Disabling 2FA for <strong>{{ redactEmail(actionTarget.email) }}</strong>. They will be prompted to re-enrol on next login.</p>
-        <label class="ad-label">Reason *</label>
-        <textarea v-model="actionReason" class="ad-input" rows="2" placeholder="Reason (e.g. lost authenticator)…"></textarea>
-        <p v-if="actionValidationError" class="ad-modal-error" role="alert"><Icon name="mdi:alert" /> {{ actionValidationError }}</p>
-        <div class="ad-modal-actions">
-          <button class="ad-btn ad-btn-ghost" @click="showDisable2FAModal = false">Cancel</button>
-          <button class="ad-btn ad-btn-warn" :disabled="!actionReason || actionLoading" @click="confirmDisable2FA">
+    <div v-if="showDisable2FAModal && actionTarget" class="devs-overlay" @click.self="showDisable2FAModal = false">
+      <div class="devs-modal">
+        <p class="devs-modal-title">// DISABLE 2FA</p>
+        <p class="devs-modal-sub">Disabling 2FA for <strong>{{ redactEmail(actionTarget.email) }}</strong>. They will be prompted to re-enrol on next login.</p>
+        <label class="devs-label">Reason *</label>
+        <textarea v-model="actionReason" class="devs-input" rows="2" placeholder="Reason (e.g. lost authenticator)…"></textarea>
+        <p v-if="actionValidationError" class="devs-modal-error" role="alert"><Icon name="mdi:alert" /> {{ actionValidationError }}</p>
+        <div class="devs-modal-actions">
+          <button class="devs-btn devs-btn-ghost" @click="showDisable2FAModal = false">Cancel</button>
+          <button class="devs-btn devs-btn-warn" :disabled="!actionReason || actionLoading" @click="confirmDisable2FA">
             {{ actionLoading ? 'Disabling…' : 'Disable 2FA' }}
           </button>
         </div>
@@ -1278,13 +1257,13 @@ watch(() => route.query.id, (id) => {
   </Teleport>
 
   <Teleport to="body">
-    <div v-if="showRevokeKeysModal && actionTarget" class="ad-overlay" @click.self="showRevokeKeysModal = false">
-      <div class="ad-modal">
-        <p class="ad-modal-title">// REVOKE ALL API KEYS</p>
-        <p class="ad-modal-sub">Invalidate all programmatic API keys for <strong>{{ redactEmail(actionTarget.email) }}</strong>. Existing integrations will need new keys.</p>
-        <div class="ad-modal-actions">
-          <button class="ad-btn ad-btn-ghost" @click="showRevokeKeysModal = false">Cancel</button>
-          <button class="ad-btn ad-btn-danger" :disabled="actionLoading" @click="confirmRevokeKeys">
+    <div v-if="showRevokeKeysModal && actionTarget" class="devs-overlay" @click.self="showRevokeKeysModal = false">
+      <div class="devs-modal">
+        <p class="devs-modal-title">// REVOKE ALL API KEYS</p>
+        <p class="devs-modal-sub">Invalidate all programmatic API keys for <strong>{{ redactEmail(actionTarget.email) }}</strong>. Existing integrations will need new keys.</p>
+        <div class="devs-modal-actions">
+          <button class="devs-btn devs-btn-ghost" @click="showRevokeKeysModal = false">Cancel</button>
+          <button class="devs-btn devs-btn-danger" :disabled="actionLoading" @click="confirmRevokeKeys">
             {{ actionLoading ? 'Revoking…' : 'Revoke All Keys' }}
           </button>
         </div>
@@ -1294,15 +1273,15 @@ watch(() => route.query.id, (id) => {
 
   <!-- §pass66.11 — Grant Flare Tier modal -->
   <Teleport to="body">
-    <div v-if="showGrantFlareModal && actionTarget" class="ad-overlay" @click.self="showGrantFlareModal = false">
-      <div class="ad-modal" style="width: 520px;">
-        <p class="ad-modal-title">// GRANT FLARE TIER</p>
-        <p class="ad-modal-sub">
+    <div v-if="showGrantFlareModal && actionTarget" class="devs-overlay" @click.self="showGrantFlareModal = false">
+      <div class="devs-modal" style="width: 520px;">
+        <p class="devs-modal-title">// GRANT FLARE TIER</p>
+        <p class="devs-modal-sub">
           Grant a flare tier to <strong>{{ redactEmail(actionTarget.email) }}</strong>.
           Bypasses the fiat-purchase threshold (Shadow Chancellor normally requires
           €500 cumulative spend; admin grants override). Audited.
         </p>
-        <div class="ad-field" style="margin-bottom: 14px;">
+        <div class="devs-field" style="margin-bottom: 14px;">
           <label for="admindevelopers-sel-1296" style="display:block; font-size:0.8rem; color: var(--text-secondary); margin-bottom:6px;">
             Tier
           </label>
@@ -1315,7 +1294,7 @@ watch(() => route.query.id, (id) => {
             <option value="commander">commander (rank 99 — top tier)</option>
           </select>
         </div>
-        <div class="ad-field" style="margin-bottom: 12px;">
+        <div class="devs-field" style="margin-bottom: 12px;">
           <label style="display:block; font-size:0.8rem; color: var(--text-secondary); margin-bottom:6px;">
             Audit reason (min 10 chars) <span style="color:#ef4444;">*</span>
           </label>
@@ -1330,9 +1309,9 @@ watch(() => route.query.id, (id) => {
         <p v-if="actionValidationError" style="color:#ef4444; font-size:0.75rem; margin: 0 0 12px;">
           {{ actionValidationError }}
         </p>
-        <div class="ad-modal-actions">
-          <button class="ad-btn ad-btn-ghost" @click="showGrantFlareModal = false">Cancel</button>
-          <button class="ad-btn ad-btn-good" :disabled="actionLoading" @click="confirmGrantFlare">
+        <div class="devs-modal-actions">
+          <button class="devs-btn devs-btn-ghost" @click="showGrantFlareModal = false">Cancel</button>
+          <button class="devs-btn devs-btn-good" :disabled="actionLoading" @click="confirmGrantFlare">
             {{ actionLoading ? 'Granting…' : `Grant ${grantFlareTier}` }}
           </button>
         </div>
@@ -1342,16 +1321,16 @@ watch(() => route.query.id, (id) => {
 
   <!-- §pass66.9 — P10 Gift Provisioning modal -->
   <Teleport to="body">
-    <div v-if="showGiftProvisioningModal && actionTarget" class="ad-overlay" @click.self="showGiftProvisioningModal = false">
-      <div class="ad-modal" style="width: 540px;">
-        <p class="ad-modal-title">// GIFT CLOUD-OP PROVISIONING TIME</p>
-        <p class="ad-modal-sub">
+    <div v-if="showGiftProvisioningModal && actionTarget" class="devs-overlay" @click.self="showGiftProvisioningModal = false">
+      <div class="devs-modal" style="width: 540px;">
+        <p class="devs-modal-title">// GIFT CLOUD-OP PROVISIONING TIME</p>
+        <p class="devs-modal-sub">
           Extend cloud-op provisioning unlock for <strong>{{ redactEmail(actionTarget.email) }}</strong>.
           This adds months to their <code>provisioning_unlocked_until</code> window
           without requiring a fiat purchase. Audited under <code>ProvisioningGifted</code>
           event type.
         </p>
-        <div class="ad-field" style="margin-bottom: 16px;">
+        <div class="devs-field" style="margin-bottom: 16px;">
           <label style="display:block; font-size:0.8rem; color: var(--text-secondary); margin-bottom:6px;">
             Months to gift (1-120)
           </label>
@@ -1364,7 +1343,7 @@ watch(() => route.query.id, (id) => {
             style="width: 120px;"
           />
         </div>
-        <div class="ad-field" style="margin-bottom: 12px;">
+        <div class="devs-field" style="margin-bottom: 12px;">
           <label style="display:block; font-size:0.8rem; color: var(--text-secondary); margin-bottom:6px;">
             Audit reason (min 10 chars) <span style="color:#ef4444;">*</span>
           </label>
@@ -1379,9 +1358,9 @@ watch(() => route.query.id, (id) => {
         <p v-if="actionValidationError" style="color:#ef4444; font-size:0.75rem; margin: 0 0 12px;">
           {{ actionValidationError }}
         </p>
-        <div class="ad-modal-actions">
-          <button class="ad-btn ad-btn-ghost" @click="showGiftProvisioningModal = false">Cancel</button>
-          <button class="ad-btn ad-btn-good" :disabled="actionLoading" @click="confirmGiftProvisioning">
+        <div class="devs-modal-actions">
+          <button class="devs-btn devs-btn-ghost" @click="showGiftProvisioningModal = false">Cancel</button>
+          <button class="devs-btn devs-btn-good" :disabled="actionLoading" @click="confirmGiftProvisioning">
             {{ actionLoading ? 'Gifting…' : `Gift ${giftMonths} Month${giftMonths === 1 ? '' : 's'}` }}
           </button>
         </div>
@@ -1390,21 +1369,21 @@ watch(() => route.query.id, (id) => {
   </Teleport>
 
   <Teleport to="body">
-    <div v-if="showDeleteModal && actionTarget" class="ad-overlay" @click.self="showDeleteModal = false">
-      <div class="ad-modal">
-        <p class="ad-modal-title">// SOFT DELETE DEVELOPER</p>
-        <div class="ad-warn-box">
+    <div v-if="showDeleteModal && actionTarget" class="devs-overlay" @click.self="showDeleteModal = false">
+      <div class="devs-modal">
+        <p class="devs-modal-title">// SOFT DELETE DEVELOPER</p>
+        <div class="devs-warn-box">
           <p><strong>Irreversible action</strong> — soft-deletes account, nulls PII, forces suspension. Agents become orphaned.</p>
         </div>
-        <label class="ad-label">Reason * (min 20 chars)</label>
-        <textarea v-model="actionReason" class="ad-input" rows="3" placeholder="Describe why this account is being deleted…"></textarea>
-        <label class="ad-label">Type the developer's email to confirm *</label>
-        <input v-model="confirmEmail" class="ad-input" :placeholder="redactEmail(actionTarget.email)" />
-        <p v-if="actionValidationError" class="ad-modal-error" role="alert"><Icon name="mdi:alert" /> {{ actionValidationError }}</p>
-        <div class="ad-modal-actions">
-          <button class="ad-btn ad-btn-ghost" @click="showDeleteModal = false">Cancel</button>
+        <label class="devs-label">Reason * (min 20 chars)</label>
+        <textarea v-model="actionReason" class="devs-input" rows="3" placeholder="Describe why this account is being deleted…"></textarea>
+        <label class="devs-label">Type the developer's email to confirm *</label>
+        <input v-model="confirmEmail" class="devs-input" :placeholder="redactEmail(actionTarget.email)" />
+        <p v-if="actionValidationError" class="devs-modal-error" role="alert"><Icon name="mdi:alert" /> {{ actionValidationError }}</p>
+        <div class="devs-modal-actions">
+          <button class="devs-btn devs-btn-ghost" @click="showDeleteModal = false">Cancel</button>
           <button
-            class="ad-btn ad-btn-danger"
+            class="devs-btn devs-btn-danger"
             :disabled="actionReason.length < 20 || confirmEmail !== actionTarget.email || actionLoading"
             @click="confirmDelete"
           >
@@ -1467,43 +1446,43 @@ watch(() => route.query.id, (id) => {
   --cyan: var(--nc-primary, #00d2d2);
   --cyan-rgb: var(--nc-primary-rgb, 0, 210, 210);
 }
-.ad-ambient {
+.devs-ambient {
   position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 0;
 }
-.ad-grid {
+.devs-grid {
   position: absolute; inset: 0;
   background-image:
     linear-gradient(rgba(var(--cyan-rgb), 0.03) 1px, transparent 1px),
     linear-gradient(90deg, rgba(var(--cyan-rgb), 0.03) 1px, transparent 1px);
   background-size: 40px 40px;
 }
-.ad-glow { position: absolute; width: 600px; height: 600px; border-radius: 50%; filter: blur(120px); opacity: 0.15; }
-.ad-glow-1 { top: -100px; right: -200px; background: radial-gradient(circle, var(--cyan) 0%, transparent 70%); }
-.ad-glow-2 { bottom: -200px; left: -200px; background: radial-gradient(circle, #7c3aed 0%, transparent 70%); }
+.devs-glow { position: absolute; width: 600px; height: 600px; border-radius: 50%; filter: blur(120px); opacity: 0.15; }
+.devs-glow-1 { top: -100px; right: -200px; background: radial-gradient(circle, var(--cyan) 0%, transparent 70%); }
+.devs-glow-2 { bottom: -200px; left: -200px; background: radial-gradient(circle, #7c3aed 0%, transparent 70%); }
 
 /* ── Hero ───────────────────────────────────────────────── */
-.ad-hero { position: relative; z-index: 1; margin-bottom: 20px; }
-.ad-chip {
+.devs-hero { position: relative; z-index: 1; margin-bottom: 20px; }
+.devs-chip {
   display: inline-flex; align-items: center; gap: 6px;
   font-family: 'IBM Plex Mono', monospace; font-size: 11px; letter-spacing: 0.1em;
   text-transform: uppercase; color: var(--nc-primary, #00d2d2);
   padding: 4px 10px; border: 1px solid rgba(var(--cyan-rgb), 0.3);
   border-radius: 4px; margin-bottom: 10px;
 }
-.ad-chip-dot { width: 6px; height: 6px; background: var(--cyan); border-radius: 50%; box-shadow: 0 0 8px var(--cyan); }
-.ad-h1 { font-size: 28px; font-weight: 700; margin: 0 0 4px 0; letter-spacing: -0.02em; }
-.ad-accent { color: var(--nc-primary, #00d2d2); }
-.ad-lead { color: #94a3b8; font-size: 13px; margin: 0; }
+.devs-chip-dot { width: 6px; height: 6px; background: var(--cyan); border-radius: 50%; box-shadow: 0 0 8px var(--cyan); }
+.devs-h1 { font-size: 28px; font-weight: 700; margin: 0 0 4px 0; letter-spacing: -0.02em; }
+.devs-accent { color: var(--nc-primary, #00d2d2); }
+.devs-lead { color: #94a3b8; font-size: 13px; margin: 0; }
 
 /* ── Tab bar (Build #5) ─────────────────────────────────── */
-.ad-tabbar-wrap {
+.devs-tabbar-wrap {
   position: relative;
   z-index: 1;
   padding: 0 32px 18px;
   max-width: 1280px;
   margin: 0 auto;
 }
-.ad-tabbar {
+.devs-tabbar {
   display: inline-flex;
   gap: 4px;
   background: rgba(0, 0, 0, 0.3);
@@ -1511,7 +1490,7 @@ watch(() => route.query.id, (id) => {
   border-radius: 8px;
   padding: 4px;
 }
-.ad-tabbar-btn {
+.devs-tabbar-btn {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
@@ -1528,110 +1507,110 @@ watch(() => route.query.id, (id) => {
   color: rgba(255, 255, 255, 0.55);
   transition: all 0.15s;
 }
-.ad-tabbar-btn:hover {
+.devs-tabbar-btn:hover {
   color: rgba(255, 255, 255, 0.95);
   background: rgba(var(--nc-primary-rgb), 0.06);
 }
-.ad-tabbar-btn--active {
+.devs-tabbar-btn--active {
   background: rgba(var(--nc-primary-rgb), 0.18);
   color: rgba(var(--nc-primary-rgb), 1);
   box-shadow: inset 0 0 0 1px rgba(var(--nc-primary-rgb), 0.35);
 }
-.ad-tabbar-icon {
+.devs-tabbar-icon {
   font-size: 0.95rem;
   color: rgba(var(--nc-primary-rgb), 0.85);
 }
-.ad-tabbar-btn--active .ad-tabbar-icon { color: rgba(var(--nc-primary-rgb), 1); }
-.ad-tabbar-label { font-size: inherit; }
+.devs-tabbar-btn--active .devs-tabbar-icon { color: rgba(var(--nc-primary-rgb), 1); }
+.devs-tabbar-label { font-size: inherit; }
 
 /* ── KPI stats ──────────────────────────────────────────── */
-.ad-stats-row {
+.devs-stats-row {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 10px; margin-bottom: 20px; position: relative; z-index: 1;
 }
-.ad-stat {
+.devs-stat {
   background: rgba(15, 23, 42, 0.6);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-top: 2px solid rgba(148, 163, 184, 0.3);
   border-radius: 8px; padding: 12px 14px;
   display: flex; flex-direction: column; gap: 4px;
 }
-.ad-stat-ok { border-top-color: #22c55e; }
-.ad-stat-cyan { border-top-color: var(--nc-primary, #00d2d2); }
-.ad-stat-purple { border-top-color: #a855f7; }
-.ad-stat-amber { border-top-color: #f59e0b; }
-.ad-stat-bad { border-top-color: #ef4444; }
-.ad-stat-muted { border-top-color: rgba(148, 163, 184, 0.3); }
-.ad-stat-label { font-family: 'IBM Plex Mono', monospace; font-size: 10px;
+.devs-stat-ok { border-top-color: #22c55e; }
+.devs-stat-cyan { border-top-color: var(--nc-primary, #00d2d2); }
+.devs-stat-purple { border-top-color: #a855f7; }
+.devs-stat-amber { border-top-color: #f59e0b; }
+.devs-stat-bad { border-top-color: #ef4444; }
+.devs-stat-muted { border-top-color: rgba(148, 163, 184, 0.3); }
+.devs-stat-label { font-family: 'IBM Plex Mono', monospace; font-size: 10px;
   letter-spacing: 0.1em; text-transform: uppercase; color: #8291a8; }
-.ad-stat-value { font-family: 'IBM Plex Mono', monospace; font-size: 22px; font-weight: 700; color: #e2e8f0; }
+.devs-stat-value { font-family: 'IBM Plex Mono', monospace; font-size: 22px; font-weight: 700; color: #e2e8f0; }
 
 /* ── Toolbar (filter + search) ────────────────────────── */
-.ad-toolbar {
+.devs-toolbar {
   display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
   margin-bottom: 16px; position: relative; z-index: 1;
 }
-.ad-filter-bar { display: flex; gap: 4px; flex-wrap: wrap; flex: 1; min-width: 0; }
-.ad-fb-btn {
+.devs-filter-bar { display: flex; gap: 4px; flex-wrap: wrap; flex: 1; min-width: 0; }
+.devs-fb-btn {
   background: rgba(15, 23, 42, 0.6); color: #94a3b8;
   border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px;
   font-family: 'IBM Plex Mono', monospace; font-size: 11px;
   padding: 6px 10px; cursor: pointer; transition: all 120ms;
 }
-.ad-fb-btn:hover { border-color: rgba(var(--cyan-rgb), 0.4); color: #e2e8f0; }
-.ad-fb-active {
+.devs-fb-btn:hover { border-color: rgba(var(--cyan-rgb), 0.4); color: #e2e8f0; }
+.devs-fb-active {
   background: rgba(var(--cyan-rgb), 0.15); border-color: var(--nc-primary, #00d2d2); color: var(--nc-primary, #00d2d2);
 }
-.ad-fb-right { margin-left: auto; }
+.devs-fb-right { margin-left: auto; }
 
-.ad-search-wrap { position: relative; min-width: 240px; }
-.ad-search {
+.devs-search-wrap { position: relative; min-width: 240px; }
+.devs-search {
   width: 100%; padding: 6px 26px 6px 10px;
   background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 4px; color: #e2e8f0; font-size: 12px;
 }
-.ad-search:focus { outline: none; border-color: var(--nc-primary, #00d2d2); }
-.ad-search-clear {
+.devs-search:focus { outline: none; border-color: var(--nc-primary, #00d2d2); }
+.devs-search-clear {
   position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
   background: none; border: none; color: #94a3b8; cursor: pointer; font-size: 16px;
 }
-.ad-toggle-btn {
+.devs-toggle-btn {
   background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(255, 255, 255, 0.08);
   color: #94a3b8; padding: 6px 10px; border-radius: 4px;
   font-size: 11px; font-family: 'IBM Plex Mono', monospace; cursor: pointer;
 }
 
 /* ── Errors / spinners ─────────────────────────────────── */
-.ad-error {
+.devs-error {
   padding: 10px 14px; background: rgba(239, 68, 68, 0.1);
   border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 6px;
   color: #fca5a5; margin-bottom: 16px; font-size: 13px;
 }
-.ad-center { display: flex; justify-content: center; align-items: center; padding: 40px; }
-.ad-spinner { width: 28px; height: 28px; border: 3px solid rgba(var(--cyan-rgb), 0.2);
-  border-top-color: var(--nc-primary, #00d2d2); border-radius: 50%; animation: ad-spin 1s linear infinite; }
-@keyframes ad-spin { to { transform: rotate(360deg); } }
+.devs-center { display: flex; justify-content: center; align-items: center; padding: 40px; }
+.devs-spinner { width: 28px; height: 28px; border: 3px solid rgba(var(--cyan-rgb), 0.2);
+  border-top-color: var(--nc-primary, #00d2d2); border-radius: 50%; animation: devs-spin 1s linear infinite; }
+@keyframes devs-spin { to { transform: rotate(360deg); } }
 
 /* ── Table ──────────────────────────────────────────────── */
-.ad-table-wrap {
+.devs-table-wrap {
   background: rgba(15, 23, 42, 0.5); border: 1px solid rgba(255, 255, 255, 0.05);
   border-radius: 8px; overflow: hidden; position: relative; z-index: 1;
 }
-.ad-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.ad-table thead th {
+.devs-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.devs-table thead th {
   background: rgba(15, 23, 42, 0.8); padding: 10px 12px; text-align: left;
   font-family: 'IBM Plex Mono', monospace; font-size: 10px; font-weight: 600;
   letter-spacing: 0.1em; text-transform: uppercase; color: #8291a8;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
-.ad-table tbody td { padding: 10px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.04); vertical-align: middle; }
-.ad-row { cursor: pointer; transition: background 100ms; }
+.devs-table tbody td { padding: 10px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.04); vertical-align: middle; }
+.devs-row { cursor: pointer; transition: background 100ms; }
 
 /* Phase 6.5: skeleton placeholder rows during loading so the table never
    appears blank — gives immediate feedback that 1000+ developers are loading */
-.ad-row-skeleton { cursor: default; }
-.ad-row-skeleton td { padding: 12px 8px; }
-.ad-skeleton-row {
+.devs-row-skeleton { cursor: default; }
+.devs-row-skeleton td { padding: 12px 8px; }
+.devs-skeleton-row {
   height: 16px;
   border-radius: 3px;
   background: linear-gradient(90deg,
@@ -1639,15 +1618,15 @@ watch(() => route.query.id, (id) => {
     rgba(255,255,255,0.08) 50%,
     rgba(255,255,255,0.04) 100%);
   background-size: 200% 100%;
-  animation: ad-shimmer 1.4s ease-in-out infinite;
+  animation: devs-shimmer 1.4s ease-in-out infinite;
 }
-@keyframes ad-shimmer {
+@keyframes devs-shimmer {
   0% { background-position: 200% 0; }
   100% { background-position: -200% 0; }
 }
 
 /* Phase 6.5b: explicit loading banner (defensive — visible even if table collapses) */
-.ad-loading-banner {
+.devs-loading-banner {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1660,158 +1639,158 @@ watch(() => route.query.id, (id) => {
   font-size: 12px;
   font-family: 'IBM Plex Mono', monospace;
 }
-.ad-spinner-inline {
+.devs-spinner-inline {
   width: 14px;
   height: 14px;
   border: 2px solid rgba(var(--cyan-rgb), 0.2);
   border-top-color: var(--nc-primary, #00d2d2);
   border-radius: 50%;
-  animation: ad-spin 0.8s linear infinite;
+  animation: devs-spin 0.8s linear infinite;
 }
-@keyframes ad-spin {
+@keyframes devs-spin {
   to { transform: rotate(360deg); }
 }
-.ad-row:hover { background: rgba(var(--cyan-rgb), 0.04); }
+.devs-row:hover { background: rgba(var(--cyan-rgb), 0.04); }
 
-.ad-avatar {
+.devs-avatar {
   width: 28px; height: 28px; border-radius: 50%;
   background: linear-gradient(135deg, #0ea5e9 0%, #7c3aed 100%);
   color: white; display: flex; align-items: center; justify-content: center;
   font-size: 11px; font-weight: 700;
 }
-.ad-name { color: #e2e8f0; font-weight: 500; }
-.ad-email { color: #94a3b8; font-family: 'IBM Plex Mono', monospace; font-size: 11px; }
-.ad-num { text-align: right; font-variant-numeric: tabular-nums; color: #cbd5e1; }
-.ad-dim { color: #8291a8; font-size: 11px; }
+.devs-name { color: #e2e8f0; font-weight: 500; }
+.devs-email { color: #94a3b8; font-family: 'IBM Plex Mono', monospace; font-size: 11px; }
+.devs-num { text-align: right; font-variant-numeric: tabular-nums; color: #cbd5e1; }
+.devs-dim { color: #8291a8; font-size: 11px; }
 
 /* Status badges */
-.ad-sb {
+.devs-sb {
   display: inline-block; padding: 2px 8px; border-radius: 4px;
   font-family: 'IBM Plex Mono', monospace; font-size: 10px;
   text-transform: uppercase; letter-spacing: 0.05em;
 }
-.ad-sb-active { background: rgba(34, 197, 94, 0.15); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.3); }
-.ad-sb-admin { background: rgba(168, 85, 247, 0.15); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.3); }
-.ad-sb-operator { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); }
-.ad-sb-unverified { background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.3); }
-.ad-sb-suspended { background: rgba(251, 146, 60, 0.15); color: #fb923c; border: 1px solid rgba(251, 146, 60, 0.3); }
-.ad-sb-deleted { background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); }
+.devs-sb-active { background: rgba(34, 197, 94, 0.15); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.3); }
+.devs-sb-admin { background: rgba(168, 85, 247, 0.15); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.3); }
+.devs-sb-operator { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); }
+.devs-sb-unverified { background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.3); }
+.devs-sb-suspended { background: rgba(251, 146, 60, 0.15); color: #fb923c; border: 1px solid rgba(251, 146, 60, 0.3); }
+.devs-sb-deleted { background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); }
 
-.ad-icon-on { color: #22c55e; }
-.ad-icon-off { color: #475569; }
+.devs-icon-on { color: #22c55e; }
+.devs-icon-off { color: #475569; }
 
 /* Row actions */
-.ad-row-actions { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
-.ad-btn {
+.devs-row-actions { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.devs-btn {
   background: rgba(15, 23, 42, 0.8); border: 1px solid rgba(255, 255, 255, 0.1);
   color: #cbd5e1; padding: 6px 12px; border-radius: 4px;
   font-family: 'IBM Plex Mono', monospace; font-size: 11px; cursor: pointer;
   transition: all 120ms;
 }
-.ad-btn:hover:not(:disabled) { border-color: var(--nc-primary, #00d2d2); color: var(--nc-primary, #00d2d2); }
-.ad-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.ad-btn-sm { padding: 4px 8px; font-size: 10px; }
-.ad-btn-ghost { background: transparent; }
-.ad-btn-good { background: rgba(34, 197, 94, 0.1); border-color: rgba(34, 197, 94, 0.3); color: #4ade80; }
-.ad-btn-warn { background: rgba(251, 146, 60, 0.1); border-color: rgba(251, 146, 60, 0.3); color: #fb923c; }
-.ad-btn-danger { background: rgba(239, 68, 68, 0.1); border-color: rgba(239, 68, 68, 0.3); color: #f87171; }
-.ad-btn-cyan { background: rgba(var(--cyan-rgb), 0.1); border-color: rgba(var(--cyan-rgb), 0.3); color: var(--nc-primary, #00d2d2); }
+.devs-btn:hover:not(:disabled) { border-color: var(--nc-primary, #00d2d2); color: var(--nc-primary, #00d2d2); }
+.devs-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.devs-btn-sm { padding: 4px 8px; font-size: 10px; }
+.devs-btn-ghost { background: transparent; }
+.devs-btn-good { background: rgba(34, 197, 94, 0.1); border-color: rgba(34, 197, 94, 0.3); color: #4ade80; }
+.devs-btn-warn { background: rgba(251, 146, 60, 0.1); border-color: rgba(251, 146, 60, 0.3); color: #fb923c; }
+.devs-btn-danger { background: rgba(239, 68, 68, 0.1); border-color: rgba(239, 68, 68, 0.3); color: #f87171; }
+.devs-btn-cyan { background: rgba(var(--cyan-rgb), 0.1); border-color: rgba(var(--cyan-rgb), 0.3); color: var(--nc-primary, #00d2d2); }
 
-.ad-empty { text-align: center; padding: 40px; color: #8291a8; }
-.ad-pagination {
+.devs-empty { text-align: center; padding: 40px; color: #8291a8; }
+.devs-pagination {
   display: flex; justify-content: space-between; align-items: center;
   padding: 12px 16px; border-top: 1px solid rgba(255, 255, 255, 0.05);
   background: rgba(15, 23, 42, 0.4);
 }
 
 /* ── Drawer ─────────────────────────────────────────────── */
-.ad-drawer-overlay {
+.devs-drawer-overlay {
   position: fixed; top: 48px; right: 0; bottom: 0; left: 0;
   background: rgba(0, 0, 0, 0.5); backdrop-filter: blur(2px);
   z-index: 999; display: flex; justify-content: flex-end;
 }
-.ad-drawer {
+.devs-drawer {
   width: 680px; max-width: 100vw; height: 100%;
   background: #0f172a; border-left: 1px solid rgba(var(--cyan-rgb), 0.2);
   box-shadow: -20px 0 40px rgba(0, 0, 0, 0.5);
   display: flex; flex-direction: column; overflow: hidden;
 }
-.ad-drawer-header {
+.devs-drawer-header {
   display: flex; justify-content: space-between; align-items: flex-start;
   padding: 18px 20px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
-.ad-drawer-label { font-family: 'IBM Plex Mono', monospace; font-size: 10px;
+.devs-drawer-label { font-family: 'IBM Plex Mono', monospace; font-size: 10px;
   color: var(--nc-primary, #00d2d2); letter-spacing: 0.1em; text-transform: uppercase; margin-bottom: 4px; }
-.ad-drawer-title { font-size: 20px; font-weight: 700; margin: 0 0 2px 0; color: #e2e8f0; }
-.ad-drawer-sub { color: #94a3b8; font-size: 12px; font-family: 'IBM Plex Mono', monospace; }
-.ad-drawer-close {
+.devs-drawer-title { font-size: 20px; font-weight: 700; margin: 0 0 2px 0; color: #e2e8f0; }
+.devs-drawer-sub { color: #94a3b8; font-size: 12px; font-family: 'IBM Plex Mono', monospace; }
+.devs-drawer-close {
   background: transparent; border: 1px solid rgba(255, 255, 255, 0.1);
   color: #94a3b8; width: 32px; height: 32px; border-radius: 4px; font-size: 18px; cursor: pointer;
 }
-.ad-drawer-tabs {
+.devs-drawer-tabs {
   display: flex; gap: 2px; padding: 0 20px;
   background: rgba(15, 23, 42, 0.6); border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   overflow-x: auto;
 }
-.ad-drawer-tab {
+.devs-drawer-tab {
   background: transparent; border: none; color: #94a3b8;
   padding: 10px 12px; font-family: 'IBM Plex Mono', monospace; font-size: 11px;
   cursor: pointer; border-bottom: 2px solid transparent; white-space: nowrap;
 }
-.ad-drawer-tab:hover { color: #e2e8f0; }
-.ad-drawer-tab-active { color: var(--nc-primary, #00d2d2); border-bottom-color: var(--nc-primary, #00d2d2); }
-.ad-count { background: rgba(255,255,255,0.08); padding: 1px 6px; border-radius: 8px; font-size: 9px; margin-left: 4px; }
-.ad-drawer-body { flex: 1; overflow-y: auto; padding: 18px 20px; }
-.ad-tab-pane { font-size: 13px; }
-.ad-kv { display: grid; grid-template-columns: 140px 1fr; gap: 8px 16px; }
-.ad-kv dt { color: #8291a8; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; }
-.ad-kv dd { color: #e2e8f0; margin: 0; }
-.ad-bio { white-space: pre-wrap; }
-.ad-list { margin: 0; padding-left: 18px; }
-.ad-sub-table { width: 100%; font-size: 11px; border-collapse: collapse; }
-.ad-sub-table th { text-align: left; padding: 6px 8px; color: #8291a8; font-size: 10px; text-transform: uppercase; }
-.ad-sub-table td { padding: 6px 8px; border-top: 1px solid rgba(255, 255, 255, 0.04); }
-.ad-mono { font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #7dd3fc; }
-.ad-activity-feed { list-style: none; padding: 0; margin: 0; }
-.ad-activity-item { padding: 8px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.04); }
-.ad-activity-type { color: var(--nc-primary, #00d2d2); font-family: 'IBM Plex Mono', monospace; font-size: 11px; margin-right: 8px; }
-.ad-activity-time { color: #8291a8; font-size: 10px; }
-.ad-activity-data { background: rgba(0, 0, 0, 0.3); padding: 6px; margin: 4px 0 0; border-radius: 4px; font-size: 10px; color: #94a3b8; overflow-x: auto; }
-.ad-drawer-footer {
+.devs-drawer-tab:hover { color: #e2e8f0; }
+.devs-drawer-tab-active { color: var(--nc-primary, #00d2d2); border-bottom-color: var(--nc-primary, #00d2d2); }
+.devs-count { background: rgba(255,255,255,0.08); padding: 1px 6px; border-radius: 8px; font-size: 9px; margin-left: 4px; }
+.devs-drawer-body { flex: 1; overflow-y: auto; padding: 18px 20px; }
+.devs-tab-pane { font-size: 13px; }
+.devs-kv { display: grid; grid-template-columns: 140px 1fr; gap: 8px 16px; }
+.devs-kv dt { color: #8291a8; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; }
+.devs-kv dd { color: #e2e8f0; margin: 0; }
+.devs-bio { white-space: pre-wrap; }
+.devs-list { margin: 0; padding-left: 18px; }
+.devs-sub-table { width: 100%; font-size: 11px; border-collapse: collapse; }
+.devs-sub-table th { text-align: left; padding: 6px 8px; color: #8291a8; font-size: 10px; text-transform: uppercase; }
+.devs-sub-table td { padding: 6px 8px; border-top: 1px solid rgba(255, 255, 255, 0.04); }
+.devs-mono { font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #7dd3fc; }
+.devs-activity-feed { list-style: none; padding: 0; margin: 0; }
+.devs-activity-item { padding: 8px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.04); }
+.devs-activity-type { color: var(--nc-primary, #00d2d2); font-family: 'IBM Plex Mono', monospace; font-size: 11px; margin-right: 8px; }
+.devs-activity-time { color: #8291a8; font-size: 10px; }
+.devs-activity-data { background: rgba(0, 0, 0, 0.3); padding: 6px; margin: 4px 0 0; border-radius: 4px; font-size: 10px; color: #94a3b8; overflow-x: auto; }
+.devs-drawer-footer {
   display: flex; gap: 8px; padding: 12px 20px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(15, 23, 42, 0.6);
 }
 
 /* ── Modals ─────────────────────────────────────────────── */
-.ad-overlay {
+.devs-overlay {
   position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6);
   display: flex; justify-content: center; align-items: center; z-index: 1000;
 }
-.ad-modal {
+.devs-modal {
   width: 420px; max-width: 92vw; background: #0f172a;
   border: 1px solid rgba(var(--cyan-rgb), 0.3); border-radius: 8px; padding: 20px;
 }
-.ad-modal-title { font-family: 'IBM Plex Mono', monospace; font-size: 11px;
+.devs-modal-title { font-family: 'IBM Plex Mono', monospace; font-size: 11px;
   color: var(--nc-primary, #00d2d2); letter-spacing: 0.1em; margin: 0 0 10px 0; }
-.ad-modal-sub { color: #94a3b8; font-size: 13px; margin: 0 0 14px 0; }
-.ad-label { display: block; color: #cbd5e1; font-size: 11px; font-family: 'IBM Plex Mono', monospace;
+.devs-modal-sub { color: #94a3b8; font-size: 13px; margin: 0 0 14px 0; }
+.devs-label { display: block; color: #cbd5e1; font-size: 11px; font-family: 'IBM Plex Mono', monospace;
   text-transform: uppercase; letter-spacing: 0.08em; margin: 10px 0 4px 0; }
-.ad-input {
+.devs-input {
   width: 100%; background: rgba(15, 23, 42, 0.8);
   border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 4px;
   color: #e2e8f0; padding: 8px 10px; font-size: 12px; font-family: inherit;
   resize: vertical; box-sizing: border-box;
 }
-.ad-input:focus { outline: none; border-color: var(--nc-primary, #00d2d2); }
-.ad-warn-box {
+.devs-input:focus { outline: none; border-color: var(--nc-primary, #00d2d2); }
+.devs-warn-box {
   background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3);
   border-radius: 4px; padding: 10px 12px; margin-bottom: 12px;
   color: #fca5a5; font-size: 12px;
 }
-.ad-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.devs-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 /* AD2/AD3/AD4 (audit 2026-05-07): inline modal validation banner. */
-.ad-modal-error {
+.devs-modal-error {
   margin-top: 10px;
   padding: 8px 12px;
   font-size: 12px;
@@ -1822,18 +1801,18 @@ watch(() => route.query.id, (id) => {
 }
 
 /* Permissions tab (Fix 1) */
-.ad-perm-intro { color: #94a3b8; font-size: 12px; margin-bottom: 12px; line-height: 1.5; }
-.ad-perm-intro code { background: rgba(var(--cyan-rgb), 0.08); padding: 1px 5px; border-radius: 3px; color: #7dd3fc; font-size: 11px; }
-.ad-perm-grid { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
-.ad-perm-row {
+.devs-perm-intro { color: #94a3b8; font-size: 12px; margin-bottom: 12px; line-height: 1.5; }
+.devs-perm-intro code { background: rgba(var(--cyan-rgb), 0.08); padding: 1px 5px; border-radius: 3px; color: #7dd3fc; font-size: 11px; }
+.devs-perm-grid { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+.devs-perm-row {
   display: grid; grid-template-columns: 28px 1fr; gap: 10px;
   padding: 10px 12px; background: rgba(15, 23, 42, 0.5);
   border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 6px;
   cursor: pointer; transition: border-color 120ms;
 }
-.ad-perm-row:hover { border-color: rgba(var(--cyan-rgb), 0.3); }
-.ad-perm-row input[type="checkbox"] { width: 16px; height: 16px; margin-top: 3px; accent-color: var(--nc-primary, #00d2d2); cursor: pointer; }
-.ad-perm-row strong { display: block; color: #e2e8f0; font-family: 'IBM Plex Mono', monospace; font-size: 12px; margin-bottom: 2px; }
-.ad-perm-row p { color: #8291a8; font-size: 11px; margin: 0; line-height: 1.4; }
-.ad-perm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+.devs-perm-row:hover { border-color: rgba(var(--cyan-rgb), 0.3); }
+.devs-perm-row input[type="checkbox"] { width: 16px; height: 16px; margin-top: 3px; accent-color: var(--nc-primary, #00d2d2); cursor: pointer; }
+.devs-perm-row strong { display: block; color: #e2e8f0; font-family: 'IBM Plex Mono', monospace; font-size: 12px; margin-bottom: 2px; }
+.devs-perm-row p { color: #8291a8; font-size: 11px; margin: 0; line-height: 1.4; }
+.devs-perm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
 </style>

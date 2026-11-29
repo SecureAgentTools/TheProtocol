@@ -759,6 +759,11 @@ class CreateAgentResponse(BaseModel):
         None,
         description="Set when the request used the legacy `agent_card` payload. Migrate to `agent_host` (Option C) for A2A v1.0 §4.1.2 compliance.",
     )
+    # V0677 77-CA: set when the card had no usable address and this registry has no public address to give it.
+    card_address_note: Optional[str] = Field(
+        None,
+        description="Set when the agent card was sent with no usable address (none, or a loopback one) and this registry has no public address (PUBLIC_URL) to name instead; the card keeps the address it was sent.",
+    )
     # §pass47 O1 — organization auto-link result.
     organization_id: Optional[str] = Field(
         None,
@@ -901,6 +906,14 @@ async def create_agent(
             provider_name,
             name=creation_request.agent_name,
         )
+
+    # V0677 77-CA: a card sent with no usable address of its own (none, or a loopback one) names this frame's own public
+    # address, never an invented one; an address the caller chose is kept. A frame with no public address says so.
+    card_address_note: Optional[str] = None
+    if sent_legacy_card and not sent_agent_host:
+        from ..core.public_url import public_base_url_static
+        from ..services.card_address import default_card_address
+        card_data_to_persist, card_address_note = default_card_address(card_data_to_persist, public_base_url_static())
 
     # ─── Q-C W5 (2026-05-12) — did-jwt EdDSA keygen, Commander Q3/Q4 ────────
     # If caller did NOT supply their own public_key_jwk AND env A2A_DID_JWT_AUTOGEN
@@ -1162,6 +1175,7 @@ async def create_agent(
         requires_well_known_fetch=sent_agent_host,
         organization_id=assigned_organization_id,
         available_orgs=available_orgs_list,
+        card_address_note=card_address_note,
         deprecation_warning=(
             "Legacy `agent_card` payload is deprecated. Migrate to `agent_host` "
             "(Option C) — the registry will pull your card from "

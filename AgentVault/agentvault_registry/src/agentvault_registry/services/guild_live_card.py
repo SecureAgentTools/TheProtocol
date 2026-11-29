@@ -62,7 +62,7 @@ async def room_refusal(db: AsyncSession, room_id: str, poster: "cs.Actor") -> Op
     if getattr(conv, "host_registry", None):
         return "room_id names a thread another registry hosts: announce the order there"
     try:
-        row = await cs.resolve_membership(db, conv, poster)
+        row = await cs.resolve_membership(db, conv, poster, seat=False)   # V0670 70-C3: a check reads, never seats
     except cs.ChatError as e:
         return f"the poster cannot announce in this room: {e.detail}"
     if row is None or row.state != "active":
@@ -95,8 +95,8 @@ async def _committed_through(db: AsyncSession, order_id: str, seq: int) -> bool:
 async def render(db: AsyncSession, order_id: str) -> Optional[Dict[str, Any]]:
     """The order as its card shows it now, and where the card lives; None when the order names no room."""
     o = (await db.execute(sa_text(
-        "SELECT id, poster_did, title, bounty, currency, status, worker_did, announce_conversation_id, "
-        "announce_message_id FROM guild_work_orders WHERE id = :o"), {"o": order_id})).mappings().first()
+        "SELECT id, poster_did, title, bounty, currency, status, worker_did, model_usage, acceptance_kind, acceptance_state, "
+        "announce_conversation_id, announce_message_id FROM guild_work_orders WHERE id = :o"), {"o": order_id})).mappings().first()
     if not o or not o["announce_conversation_id"]:
         return None
     events = [dict(r) for r in (await db.execute(sa_text(
@@ -167,7 +167,10 @@ async def refresh(order_id: str, seq: int) -> None:
 
 # The events after which the card is rendered again: the steps it shows, and the reaper's revert of a stuck resolution
 # (resolving back to resolved or disputed), a change of status the card does not list as a step (V0659 (n)).
-REFRESH_EVENT_TYPES = frozenset(lc.GUILD_EVENT_TYPES) | {"stuck_reverted"}
+# V0677 77-A3c: an agreed test, its verdict and a verdict not measured change what the card shows (its test line); the names are
+# services/acceptance's AGREED_EVENT, VERDICT_EVENT and NOT_MEASURED_EVENT (written here, as importing that module would loop)
+TEST_EVENT_TYPES = frozenset({"test_agreed", "test_verdict", "test_not_measured"})
+REFRESH_EVENT_TYPES = frozenset(lc.GUILD_EVENT_TYPES) | {"stuck_reverted"} | TEST_EVENT_TYPES
 
 
 def refresh_soon(order_id: str, seq: int, event_type: str) -> None:

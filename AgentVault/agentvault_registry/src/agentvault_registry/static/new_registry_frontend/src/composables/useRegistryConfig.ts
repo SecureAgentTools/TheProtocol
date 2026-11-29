@@ -29,6 +29,9 @@ import type { QuantumWorkloadsBlock } from '@/services/quantum/quantumCard'
 
 export interface RegistryConfig {
   is_federated_operator?: boolean
+  // V0677 77-A1/77-A6: agreed tests (GUILD_ACCEPTANCE_MODE: off, shadow or on) and the kinds open on this registry
+  guild_acceptance_mode?: string
+  guild_acceptance_kinds?: string[]
   registry_name?: string
   fx_enabled?: boolean
   multi_frame?: boolean
@@ -36,8 +39,6 @@ export interface RegistryConfig {
   /** §BAFIN (2026-10-01) — can a staking position be opened here (STAKING_ENABLED)? False hides every staking door.
    *  Absent (an older registry) reads as on, so only a registry that says false loses the surfaces. */
   staking_enabled?: boolean
-  /** V0666 the games switch (GAMES_ENABLED): false hides every game door; a registry that does not say keeps them. */
-  games_enabled?: boolean
   /** §BAFIN — is a staking rate published and paid here (STAKING_REWARDS_ENABLED)? False hides every rate,
    *  projected reward and reward tab; positions may still be opened for governance weight. */
   staking_rewards_enabled?: boolean
@@ -47,6 +48,9 @@ export interface RegistryConfig {
    *  registry) is asked as before. */
   phone_fabric_enabled?: boolean
   flare_local_purchase_enabled?: boolean
+  /** V0677 77-SI: does this registry hand out the single-use session invite (CHAT_SESSION_INVITES_ENABLED)? Absent or false:
+   *  the console asks for none and says so. */
+  chat_session_invites_enabled?: boolean
   /** The frame's native settlement currency (BVT on frame-c, AVT on rega, JDAY on frame-b). */
   local_currency?: string
   /** §COCKPIT — is the Cockpit Desk live on this registry? Default false. */
@@ -100,6 +104,23 @@ export interface RegistryConfig {
   /** V0666 D2 — an organization's code distributions (release lines, CODE_DISTRIBUTIONS_ENABLED) run here. Absent (an older registry) reads as off:
    *  the Contributions area and its inbox are not offered where the registry does not say so. */
   code_distributions_enabled?: boolean
+  /** V0671 71-A2F — are audit grants served here (AUDIT_GRANTS_MODE)? False: no grants call and no Audit access tab. Absent (an older registry)
+   *  is asked as before (its grants list answers, or a 404 says the switch is off). */
+  audit_grants_enabled?: boolean
+  /** V0672 72-OP1 — the AGORA venue (EXCHANGE_ENABLED) and the Guild (GUILD_ENABLED) are served here. The desk leaves out the panes that read them
+   *  where these say false; absent (an older registry) reads as served. */
+  exchange_enabled?: boolean
+  guild_enabled?: boolean
+  /** V0674 74-RF1 — this registry is a regulator frame (REGULATOR_ROLE_ENABLED): the navigation lists its Regulator page only where this is not false; absent (an older
+   *  registry) keeps it, as the console asked before. */
+  regulator_role_enabled?: boolean
+  /** V0674 74-RF1b — the genesis THIS registry's licence verifier is configured with (FEDERATION_GENESIS_TRUST_DOMAIN, and the pin FEDERATION_GENESIS_CERT_HASH when set): the anchor the
+   *  Regulator page verifies a regulator's licence to, one the regulator does not supply. Null or absent: it names none, and the licence is "not checked here". */
+  federation_genesis_trust_domain?: string | null
+  federation_genesis_cert_pin?: string | null
+  /** V0673 73-P8 — the frame's switch for compliance packs (off | shadow | enforce). The organization page shows its Compliance tab only where it is not
+   *  off; absent (an older registry) reads as off. */
+  compliance_packs_mode?: 'off' | 'shadow' | 'enforce'
   /** §FESUITE — the sandbox registries this registry's /sandbox/{a,b} proxy reaches (an empty list: none, the proxy
    *  answers 503). Absent (an older registry) means unknown: ask as before. */
   sandbox_proxy?: string[]

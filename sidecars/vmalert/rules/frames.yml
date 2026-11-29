@@ -98,4 +98,17 @@ groups:
         labels: { severity: warning, domain: frames }
         annotations:
           summary: "{{ $labels.frame }}: {{ $value | humanizePercentage }} of the registry's OPA queries got no decision"
-          description: "The registry asked OPA and got no boolean back (unreachable, TLS refused, or a policy with no result). In shadow nothing is refused; under enforce these decisions fall back to the registry's own (Python) answer, so OPA tightens none of them."
+          description: "The registry asked OPA and got no boolean back (unreachable, TLS refused, or a policy with no result). In shadow nothing is refused; under enforce an unanswered decision falls back to the registry's own (Python) answer; a policy the sidecar does not hold is FrameOpaPolicyNotLoaded, refused under enforce."
+      - alert: FrameOpaPolicyNotLoaded
+        expr: sum by (frame, policy, mode) (increase(opa_policy_undefined_total[15m])) > 0
+        labels: { severity: warning, domain: frames }
+        annotations:
+          summary: "{{ $labels.frame }}: the policy {{ $labels.policy }} is not loaded on its OPA sidecar ({{ $labels.mode }})"
+          description: "The sidecar answered and holds no rule at this path (V0677 77-OC). Under enforce every request this policy would allow is refused with 503 opa_policy_not_loaded; in shadow nothing is refused. Load the stack's policy set on that node: scripts/opa/opa_policies.py <node> apply (76-OP), then check: scripts/opa/opa_policies.py <node> check."
+      - alert: FrameOpaClientErrors
+        expr: sum by (frame, cause) (increase(opa_client_errors_total[15m])) / on (frame) group_left clamp_min(sum by (frame) (increase(opa_decisions_total{source="opa"}[15m])), 1) > 0.01
+        for: 15m
+        labels: { severity: warning, domain: frames }
+        annotations:
+          summary: "{{ $labels.frame }}: OPA queries failing by cause {{ $labels.cause }} ({{ $value | humanizePercentage }} of its queries, sustained 15m)"
+          description: "V0672 72-OPA1. The registry's OPA queries that got no answer, counted by cause (timeout: slower than OPA_TIMEOUT_SECONDS, 1.0 s by default; transport: unreachable or refused; status: a non-200 answer; body: an unreadable answer; client_rotated: cut off by an SVID refresh). Under enforce an unanswered query leaves the registry's own answer (OPA fails open), so nothing is refused wrongly, but those decisions had no OPA check. A single timeout pages nobody: this fires at over 1% of the queries for 15 minutes."

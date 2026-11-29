@@ -39,10 +39,15 @@ def run_collector(tmp_path, containers):
         '  while IFS="|" read -r n h r s p; do [ -n "$n" ] && echo "$n"; done < "$ROWS"\n'
         '  exit 0\n'
         'fi\n'
+        # 74-DH1: ONE batched inspect: every id given is answered with its row (the name with docker's leading slash), the --format text ignored
         'if [ "$1" = "inspect" ]; then\n'
-        '  while IFS="|" read -r n h r s p; do\n'
-        '    if [ "$n" = "$2" ]; then printf "%s|%s|%s|%s\\n" "$h" "$r" "$s" "$p"; fi\n'
-        '  done < "$ROWS"\n'
+        '  shift\n'
+        '  for id in "$@"; do\n'
+        '    case "$id" in --format|\\{\\{*) continue ;; esac\n'
+        '    while IFS="|" read -r n h r s p; do\n'
+        '      if [ "$n" = "$id" ]; then printf "/%s|%s|%s|%s|%s\\n" "$n" "$h" "$r" "$s" "$p"; fi\n'
+        '    done < "$ROWS"\n'
+        '  done\n'
         '  exit 0\n'
         'fi\n'
         'exit 1\n')

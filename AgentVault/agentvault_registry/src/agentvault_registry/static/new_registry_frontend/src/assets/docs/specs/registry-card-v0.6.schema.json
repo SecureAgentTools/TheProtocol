@@ -168,6 +168,15 @@
           ],
           "maxLength": 128
         },
+        "region": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-z]{2}(-[a-z0-9]{2,12})?$",
+          "maxLength": 16,
+          "description": "SIGNED while declared. Where the registry stores its data: a lowercase code such as de or de-by. The registry's own word. An organization's data residency rule reads it; a registry that declares none is outside every list that rule names."
+        },
         "operator_since": {
           "type": [
             "string",
@@ -1675,6 +1684,12 @@
                       "enforce"
                     ],
                     "description": "Default shadow: the registry records a missing authorization and proceeds. enforce: the registry refuses the act until a live authorization covers it, even when its global jurisdiction mode is shadow. registry.operation is never gated."
+                  },
+                  "authority_frame": {
+                    "type": "string",
+                    "maxLength": 253,
+                    "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$",
+                    "description": "V0671: the regulator frame (its trust domain) whose live regulatory certificate covers this act, beside a recorded authorization."
                   }
                 }
               }
@@ -1764,6 +1779,17 @@
                 "description": "Present only when contract_ref resolves to an attestation-grade contract (exists, agreed, zero value); otherwise the key is omitted."
               }
             }
+          }
+        },
+        "regulatory_certificates": {
+          "type": "array",
+          "maxItems": 10,
+          "description": "V0671: the live regulatory certificates this frame holds, each the regulator's compact JWS whole (typ tp-regulatory-certificate+jws), verified at receipt against the regulator's frame licence. Verify each yourself: the JWS with the key the regulator's licence certifies, that licence's chain to the genesis with a role claim covering the certificate's jurisdiction and domain, and the regulator's withdrawal list at /.well-known/regulatory-certificates.json.",
+          "items": {
+            "type": "string",
+            "minLength": 16,
+            "maxLength": 2047,
+            "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
           }
         },
         "digest": {

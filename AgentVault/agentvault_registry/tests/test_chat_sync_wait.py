@@ -9,6 +9,15 @@ The acceptance, measured here through FastAPI on the real chat router over real 
 within a second of a new message, and it returns empty at the bound; while idle it runs one query and hands its session
 back. Cases marked BASE fail on V0649 (6c1f036b), where FastAPI drops the unknown `wait` and `cursor` and the route
 answers at once, without next_cursor, and the manager has no waiters.
+
+V0678 78-PF (the file failed once in the whole parallel run and passed alone): two things outside a test decided it.
+1. The order: a waiting call stamps its agent's seats heard (V0677 77-L3), at most once per 30 s per agent in this process
+   (chat_listening._stamped). test_chat_sync_for_me.py waits as the same agent, so whether this file's query count saw the
+   stamp's UPDATE depended on when another file last waited. Each test now starts with a throttle of its own, and the count
+   names the stamp.
+2. The timing: a fixed sleep of 0.3 s stood in for "the call is waiting now". On a loaded box the first read takes longer: a
+   wake sent then is answered by that first read (woken False), and the query count is read before the session is handed
+   back. A test now waits for the call's own sync point, its session handed back (LoggedDb.closed), never a fixed sleep.
 """
 from __future__ import annotations
 
@@ -28,6 +37,7 @@ from agentvault_registry.database import get_db
 from agentvault_registry.routers import chat as chat_router
 from agentvault_registry.routers import websocket as WS
 from agentvault_registry.security import get_current_actor_for_read
+from agentvault_registry.services import chat_listening
 from agentvault_registry.services import chat_service as cs
 from tests._sqlite_db import sqlite_db
 
@@ -42,6 +52,7 @@ class LoggedDb:
 
     def __init__(self, inner):
         self.inner, self.log = inner, []
+        self.closed = asyncio.Event()       # 78-PF: set when the request hands its session back (the call now waits)
 
     async def execute(self, *a, **k):
         self.log.append("execute")
@@ -49,6 +60,7 @@ class LoggedDb:
 
     async def close(self):
         self.log.append("close")
+        self.closed.set()
 
     def __getattr__(self, name):
         return getattr(self.inner, name)
@@ -98,6 +110,7 @@ async def env(monkeypatch):
         return None
     monkeypatch.setattr(leader, "get_redis", _no_redis)
     monkeypatch.setattr(WS, "manager", WS.ConnectionManager())      # a fresh manager: this worker's waiters
+    monkeypatch.setattr(chat_listening, "_stamped", {})              # 78-PF: a stamp throttle of this test's own
     db = _seed()
     logged = LoggedDb(db)
     app = FastAPI()
@@ -122,6 +135,15 @@ async def _get(app, **params):
         return await c.get("/api/v1/chat/sync", params=params)
 
 
+async def _waiting(env, **params):
+    """78-PF: start a waiting call and return its task once it waits: its waiter armed, the wake channel subscribed, its
+    first read done and its session handed back. The close is the call's own sync point (never a fixed sleep)."""
+    env.logged.closed.clear()
+    task = asyncio.create_task(_get(env.app, **params))
+    await asyncio.wait_for(env.logged.closed.wait(), 5.0)
+    return task
+
+
 async def _start(env):
     """The cursor a client starts from: a plain call (nothing in the thread yet)."""
     first = (await _get(env.app)).json()
@@ -139,8 +161,7 @@ async def test_a_waiting_call_returns_within_a_second_of_a_new_message(env, monk
     # BASE: no next_cursor, and the call answers at once instead of waiting
     _stub_delivery(monkeypatch)
     cursor = await _start(env)
-    task = asyncio.create_task(_get(env.app, wait=5, cursor=cursor))
-    await asyncio.sleep(0.3)
+    task = await _waiting(env, wait=5, cursor=cursor)
     assert not task.done(), "the call answered without waiting"
     m = _post(env.db, 1)
     t0 = time.monotonic()
@@ -169,23 +190,27 @@ async def test_a_waiting_call_answers_empty_at_the_bound(env):
 
 # One read with a cursor: the messages, (V0652 (aa)) the cards updated in place since the cursor and (V0662) the messages
 # edited or taken back since it.
-READ = ["execute", "execute", "execute"]
+# one read: the seats it reads through (Batch B P4: none gated, in a room that asks agents for mTLS), the lines, the card
+# updates and the edits
+READ = ["execute", "execute", "execute", "execute"]
+# 78-PF: before it waits, a waiting call stamps its agent's seats heard (V0677 77-L3, chat_listening.stamp_heard): one UPDATE,
+# once per call (each test has a throttle of its own, so it is always there)
+STAMP = ["execute"]
 
 
 async def test_while_it_waits_it_holds_no_connection_and_runs_no_query(env):
     # BASE: one query and an immediate answer, never a close-then-wait
     cursor = await _start(env)
     env.logged.log.clear()
-    task = asyncio.create_task(_get(env.app, wait=3, cursor=cursor))
-    await asyncio.sleep(0.4)
-    assert env.logged.log == READ + ["close"], env.logged.log    # one read, then the session handed back
+    task = await _waiting(env, wait=3, cursor=cursor)
+    assert env.logged.log == STAMP + READ + ["close"], env.logged.log    # the stamp, one read, then the session handed back
     await asyncio.sleep(0.6)
-    assert env.logged.log == READ + ["close"], env.logged.log    # nothing while idle
+    assert env.logged.log == STAMP + READ + ["close"], env.logged.log    # nothing while idle
     m = _post(env.db, 1)
     await WS.manager.wake_chat({KEY})
     body = (await asyncio.wait_for(task, 3.0)).json()
     assert [x["id"] for x in body["messages"]] == [m.id]
-    assert env.logged.log == READ + ["close"] + READ, env.logged.log   # exactly one more read, on the wake
+    assert env.logged.log == STAMP + READ + ["close"] + READ, env.logged.log   # exactly one more read, on the wake
 
 
 async def test_a_plain_call_waits_for_nothing_and_registers_nothing(env):
@@ -246,8 +271,7 @@ async def test_a_wake_on_another_worker_ends_the_wait(env, monkeypatch):
     a, b = WS.ConnectionManager(), WS.ConnectionManager()
     monkeypatch.setattr(WS, "manager", a)                 # the worker serving the waiting call
     cursor = await _start(env)
-    task = asyncio.create_task(_get(env.app, wait=5, cursor=cursor))
-    await asyncio.sleep(0.3)
+    task = await _waiting(env, wait=5, cursor=cursor)
     m = _post(env.db, 1)
     t0 = time.monotonic()
     await b.wake_chat({KEY})                              # the message was sent through another worker
@@ -268,8 +292,7 @@ async def test_a_wake_that_brings_nothing_for_the_caller_keeps_it_waiting(env):
     s.commit()
     cursor = await _start(env)
     t0 = time.monotonic()
-    task = asyncio.create_task(_get(env.app, wait=1, cursor=cursor))
-    await asyncio.sleep(0.3)
+    task = await _waiting(env, wait=1, cursor=cursor)
     _post(env.db, 1, conv="conv-2")                       # a request the agent has not accepted: not its message yet
     await WS.manager.wake_chat({KEY})
     body = (await asyncio.wait_for(task, 3.0)).json()
@@ -280,8 +303,7 @@ async def test_more_waits_than_the_cap_are_refused_with_a_sentence(env, monkeypa
     # BASE: both calls answer 200 at once
     monkeypatch.setattr(cs, "SYNC_WAITERS_PER_PRINCIPAL", 1)
     cursor = await _start(env)
-    task = asyncio.create_task(_get(env.app, wait=1, cursor=cursor))
-    await asyncio.sleep(0.3)
+    task = await _waiting(env, wait=1, cursor=cursor)
     r = await _get(env.app, wait=1, cursor=cursor)
     assert r.status_code == 429 and "waiting sync calls" in r.json()["detail"], r.text
     assert (await asyncio.wait_for(task, 3.0)).status_code == 200
@@ -289,8 +311,9 @@ async def test_more_waits_than_the_cap_are_refused_with_a_sentence(env, monkeypa
 
 async def test_a_cancelled_wait_leaves_no_waiter(env):
     # BASE: sync_wait does not exist
+    env.logged.closed.clear()
     task = asyncio.create_task(cs.sync_wait(env.logged, cs.Actor("agent", agent_did=AGENT), wait_s=5))
-    await asyncio.sleep(0.3)
+    await asyncio.wait_for(env.logged.closed.wait(), 5.0)       # 78-PF: it waits now (its session handed back)
     assert WS.manager.chat_waiter_count(KEY) == 1
     task.cancel()
     with pytest.raises(asyncio.CancelledError):

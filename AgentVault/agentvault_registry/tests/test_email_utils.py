@@ -59,8 +59,10 @@ def test_neural_palette_uses_cyan_accent():
 
 
 def test_sovereign_palette_uses_sovereign_red():
-    assert SOVEREIGN_PALETTE["accent"] == "#DC2626"
-    assert SOVEREIGN_PALETTE["kicker"] == "#DC2626"
+    # V0677 77-EC: the brand red #DC2626 stays on the borders; as text it reads 3.60:1 on the card, so the text keys carry its
+    # readable tint, 4.61:1 (tests/test_email_contrast_v0677.py measures every template)
+    assert SOVEREIGN_PALETTE["accent"] == SOVEREIGN_PALETTE["kicker"] == SOVEREIGN_PALETTE["cta_fg"] == "#E35151"
+    assert "220,38,38" in SOVEREIGN_PALETTE["border"] and "220,38,38" in SOVEREIGN_PALETTE["cta_border"]
 
 
 def test_inline_styles_strips_style_block_and_inlines_css():

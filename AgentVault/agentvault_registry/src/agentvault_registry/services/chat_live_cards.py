@@ -95,6 +95,20 @@ def validate_guild_live(data: Dict[str, Any]) -> Optional[str]:
     ev = data.get("events")
     if not isinstance(ev, list) or len(ev) > GUILD_EVENTS_MAX:
         return f"guild.order.live: data.events must be a list of at most {GUILD_EVENTS_MAX}"
+    if "model_usage" in data:
+        # V0677 77-MU: the submit routes' one rule (services/guild_model_usage), so a card says model usage and nothing else
+        from .guild_model_usage import ModelUsageIn
+        try:
+            if not isinstance(data["model_usage"], dict):
+                raise ValueError("not an object")
+            ModelUsageIn(**data["model_usage"])
+        except Exception:  # noqa: BLE001 — pydantic's ValidationError or a wrong shape: either way the card is refused
+            return "guild.order.live: data.model_usage must be {amount, unit, model, effort?} in words of model usage"
+    if "acceptance" in data:
+        a = data["acceptance"]
+        from .acceptance import KINDS
+        if not isinstance(a, dict) or set(a) != {"kind", "state"} or a.get("kind") not in KINDS or a.get("state") not in ACCEPTANCE_STATES:
+            return "guild.order.live: data.acceptance must be {kind, state}: the order's agreed test and where it stands"
     return None
 
 
@@ -166,6 +180,9 @@ GUILD_EVENT_TYPES = ("posted", "bid", "awarded", "submitted", "settling", "verif
                      "settled", "cancelled", "expired")
 
 
+ACCEPTANCE_STATES = ("agreed", "passed", "failed", "no_control", "not_measured")   # V0677 77-A6: the order's copy (services/acceptance)
+
+
 def guild_order_card(order: Dict[str, Any], events: List[Dict[str, Any]], *, bid_count: int,
                      worker_name: Optional[str] = None) -> Dict[str, Any]:
     """The `guild.order.live` card of an order: its title, bounty, status, worker and its lifecycle (the last
@@ -187,6 +204,15 @@ def guild_order_card(order: Dict[str, Any], events: List[Dict[str, Any]], *, bid
         data["worker_did"] = order.get("worker_did")
         if worker_name:
             data["worker_name"] = str(worker_name)[:120]
+    # V0677 77-MU: the model usage the worker reported at submit, beside the bounty (an order with none has no such key)
+    mu = order.get("model_usage")
+    if isinstance(mu, dict) and mu:
+        data["model_usage"] = {k: mu[k] for k in ("amount", "unit", "model", "effort") if k in mu}
+    # V0677 77-A6: the order's agreed test, its kind and where it stands (the order's own copy of its events: an order with none has no
+    # such key); the test's events redraw the card (77-A3c: guild_live_card.TEST_EVENT_TYPES, in its REFRESH_EVENT_TYPES)
+    kind, state = order.get("acceptance_kind"), order.get("acceptance_state")
+    if kind and state in ACCEPTANCE_STATES:
+        data["acceptance"] = {"kind": str(kind)[:16], "state": state}
     return {"v": 1, "type": "guild.order.live", "data": data, "refs": {"order_id": str(order.get("id"))}}
 
 

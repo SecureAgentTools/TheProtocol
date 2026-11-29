@@ -49,7 +49,7 @@
       </details>
     </template>
     <div v-else-if="contractRef" class="dsp-ev__head">
-      <router-link :to="{ path: '/contracts', hash: `#contract-${contractRef}` }" class="dsp-ev__link" data-testid="dispute-contract-link">
+      <router-link :to="{ name: 'guild-tab', params: { tab: 'contracts' }, query: { item: String(contractRef) } }" class="dsp-ev__link" data-testid="dispute-contract-link">
         {{ tp('disputesView.v2.contract', 'Contract {ref}', { ref: contractRef }) }} →
       </router-link>
     </div>

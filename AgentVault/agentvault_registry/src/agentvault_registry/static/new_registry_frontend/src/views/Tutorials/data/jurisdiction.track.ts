@@ -165,7 +165,7 @@ export const jurisdictionTrack: TutorialTrack = {
       stepNumber: 8,
       title: 'The signed registry card carries it',
       subtitle: 'compliance block, signature-covered',
-      explanation: 'The registry card (v0.6) publishes the declaration and every live authorization in its `compliance` block, with a **recomputable digest leaf inside the card signature**: tamper with the block and the signature breaks.\n\nThat is the whole trust model in one object: a public, signed, verifiable attestation.',
+      explanation: 'The registry card publishes the declaration and every live authorization in its `compliance` block, with a **recomputable digest leaf inside the card signature**: tamper with the block and the signature breaks.\n\nThat is the whole trust model in one object: a public, signed, verifiable attestation.',
       apiCall: {
         method: 'GET',
         path: '/admin/registry-card',

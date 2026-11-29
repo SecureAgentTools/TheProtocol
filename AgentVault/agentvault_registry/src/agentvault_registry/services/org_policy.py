@@ -36,6 +36,14 @@ ORG_SETTING_CATALOG = [
      "label": "Liability mode", "tighten_only": True,
      "help": "Require a signed human mandate behind your agents' hands. Can only be made stricter than "
              "the registry — you can turn it on when the registry is off, never off when it enforces."},
+    # V0674 74-CP (71-RG4's finding 2): chat_approvals.presence_policy always read this key; the catalog did not name it, so a write was
+    # refused and only the frame's CHAT_APPROVAL_PRESENCE set presence. The organization's OWNER, a person, writes it (never an agent), and
+    # never below the frame's floor (routers/organizations._refuse_presence_write); the read takes the stricter of the two either way.
+    {"key": "chat_approvals.presence", "type": "enum", "values": ["", "off", "production", "all"],
+     "label": "Presence for approval cards", "tighten_only": True,
+     "help": "Ask the decider's presence (a fingerprint on an enrolled phone) before an approval card is approved: off, for cards "
+             "that touch production, or for every card. The stricter of this and the registry's own floor applies, so an "
+             "organization can ask for more presence than the registry, never less. Only the organization's owner sets it."},
     {"key": "liability.presence_threshold_avt", "type": "number", "min": 0,
      "label": "Presence step-up threshold (in the frame's currency)", "tighten_only": True,  # D6-835: it said AVT on every frame
      "help": "A hand's action at or above this value needs a live presence proof. 0 = off. Lower = stricter."},
@@ -147,10 +155,31 @@ ORG_SETTING_CATALOG = [
              "member (funding agents, commissioning work, sweeping). 0/unset = unlimited. "
              "Per-member overrides below beat this default."},
     {"key": "procurement_limits", "type": "object",
-     "label": "Procurement limits (per member)", "tighten_only": False,
-     "help": "Per-member overrides of the default: a map of developer id → per-transaction "
-             "cap (decimal, this registry's currency). An override of 0 means UNLIMITED for "
-             "that member (it overrides, it does not tighten-to-zero)."},
+     "label": "Procurement limits (per member or agent)", "tighten_only": False,
+     "help": "Overrides of the default: a map of a member's developer id, or one of this "
+             "organization's agents' DID, → per-transaction cap (decimal, this registry's "
+             "currency). An agent's entry binds it when it commissions work for the "
+             "organization. An override of 0 means UNLIMITED for that member or agent (it "
+             "overrides, it does not tighten-to-zero)."},
+    # Batch B P1 (order O3): the existing limit scoped, no new state. An agent's DID is a key of `procurement_limits`
+    # beside a member's id, and ONE day limit binds everything the organization commissions in any 24 hours, summed
+    # from its own orders (the bounties of guild_work_orders its treasury posted, cancelled and expired ones not
+    # counted) under a lock per organization, at the same choke point (org_treasury._procurement_cap_or_raise). Fund
+    # and sweep draws keep their per-transaction limit only: they write no order to count.
+    {"key": "procurement_limit_day", "type": "number", "min": 0,
+     "label": "Commissioning budget per day", "tighten_only": False,
+     "help": "The most this organization commissions on the Guild in any 24 hours, in this "
+             "registry's currency: the bounties of its orders posted in the last 24 hours, "
+             "cancelled and expired ones not counted. 0/unset = no day limit."},
+    # V0677 77-H1 (DESIGN_2026-11-25_WAVE_WORKFLOW_AND_HANDS.md, part H1: a day sum per commissioner joins the organization's): one
+    # of the organization's agents' own day budget as a commissioner, its own orders and those its hands post under its permits
+    # (services/org_door_permits.py) counted together, at the same choke point and under the same lock as procurement_limit_day.
+    {"key": "procurement_limits_day", "type": "object",
+     "label": "Commissioning budget per day (per agent)", "tighten_only": False,
+     "help": "A map of one of this organization's agents' DID to the most it commissions on the Guild in any 24 hours, "
+             "in this registry's currency: its own orders and the orders its hands post under its permits, cancelled "
+             "and expired ones not counted. It binds beside the organization's budget per day; an agent without an "
+             "entry has only that one. 0 = no budget of its own."},
     # §FIRMHIRE (H3.2, 2026-08-29) — the firm's front door for engagement. When set,
     # Discovery's firms lane offers "Engage" against THIS agent (the ordinary
     # engage-preview/engage flow); unset = no engage door, said honestly. The PUT
@@ -439,13 +468,27 @@ def validate_org_settings_patch(patch: Dict[str, Any]) -> Tuple[bool, str]:
     plm = patch.get("procurement_limits")
     if plm is not None:
         if not isinstance(plm, dict):
-            return False, "procurement_limits must be an object map of developer id → amount"
+            return False, "procurement_limits must be an object map of developer id or agent DID → amount"
         for k, v in plm.items():
-            if not str(k).isdigit():
-                return False, f"procurement_limits key '{k}' must be a developer id (integer)"
+            if not (str(k).isdigit() or _is_agent_did_key(k)):
+                return False, (f"procurement_limits key '{k}' must be a member's developer id (integer) "
+                               "or an agent's DID (did:...)")
             if isinstance(v, bool) or _decimal_or_none(v) is None or _decimal_or_none(v) < 0:
                 return False, (f"procurement_limits['{k}'] must be a decimal >= 0 "
-                               "(0 = unlimited for that member)")
+                               "(0 = unlimited for that member or agent)")
+    pdl = patch.get("procurement_limit_day")
+    if pdl is not None and pdl != "":
+        if isinstance(pdl, bool) or _decimal_or_none(pdl) is None or _decimal_or_none(pdl) < 0:
+            return False, "procurement_limit_day must be a decimal >= 0 (0/empty = no day limit)"
+    pdm = patch.get("procurement_limits_day")
+    if pdm is not None:
+        if not isinstance(pdm, dict):
+            return False, "procurement_limits_day must be an object map of an agent's DID → amount"
+        for k, v in pdm.items():
+            if not _is_agent_did_key(k):
+                return False, f"procurement_limits_day key '{k}' must be one of the organization's agents' DID (did:...)"
+            if isinstance(v, bool) or _decimal_or_none(v) is None or _decimal_or_none(v) < 0:
+                return False, f"procurement_limits_day['{k}'] must be a decimal >= 0 (0 = no budget of its own)"
     intake = patch.get("intake_agent_did")
     if intake is not None:
         if not isinstance(intake, str) or len(intake) > 120:
@@ -464,22 +507,121 @@ def _decimal_or_none(v):
         return None
 
 
-def procurement_cap(org_settings: Optional[Dict[str, Any]], developer_id: int):
-    """§ORGSPEND — the per-TRANSACTION treasury-draw cap binding `developer_id`, or None.
+def _is_agent_did_key(k: Any) -> bool:
+    """A `procurement_limits` key naming an agent: a DID, one token, as long as a DID column holds (120). Shape only, on
+    purpose: the console's member editor writes the WHOLE map back, so a key that stopped naming one of the organization's
+    agents (unassigned since) must not make every later member edit fail; the reader binds a key only to the agent that
+    acts (org_treasury._procurement_cap_or_raise), so a stale key binds nothing."""
+    return (isinstance(k, str) and k.startswith("did:") and len(k) <= 120
+            and not any(c.isspace() for c in k))
 
-    Resolution: a per-member override in ``procurement_limits`` beats
-    ``procurement_limit_default``; 0 (or unset/invalid) means UNLIMITED at BOTH levels —
-    an override of 0 explicitly exempts that member from the default (consistent
-    semantics; "block a member" is a role change, not a zero cap — only org admins can
-    draw at all). Returns a positive Decimal or None. Pure — unit-testable."""
+
+def procurement_cap(org_settings: Optional[Dict[str, Any]], developer_id: Optional[int] = None, *,
+                    agent_did: Optional[str] = None):
+    """§ORGSPEND — the per-TRANSACTION treasury-draw cap binding `developer_id` (a member drawing), or `agent_did` (one
+    of the organization's agents commissioning for it, Batch B P1), or None.
+
+    Resolution: the actor's own override in ``procurement_limits`` (the agent's DID when an agent acts, else the
+    member's developer id) beats ``procurement_limit_default``; 0 (or unset/invalid) means UNLIMITED at BOTH levels —
+    an override of 0 explicitly exempts that member or agent from the default (consistent semantics; "block a member"
+    is a role change, not a zero cap — only org admins can draw at all). A member's key never binds an agent and an
+    agent's key never binds a member. Returns a positive Decimal or None. Pure — unit-testable."""
     if not isinstance(org_settings, dict):
         return None
+    key = str(agent_did) if agent_did else (str(developer_id) if developer_id is not None else None)
     overrides = org_settings.get("procurement_limits")
-    if isinstance(overrides, dict) and str(developer_id) in overrides:
-        v = _decimal_or_none(overrides[str(developer_id)])
+    if key is not None and isinstance(overrides, dict) and key in overrides:
+        v = _decimal_or_none(overrides[key])
         return v if v is not None and v > 0 else None
     v = _decimal_or_none(org_settings.get("procurement_limit_default"))
     return v if v is not None and v > 0 else None
+
+
+AGENT_LIMIT_RULE = "an agent can only tighten a spend limit; a person raises it"
+
+
+def _limit_cap(v):
+    """A stored or proposed limit as the caps read it: a positive Decimal, or None (unset, 0, invalid: unlimited)."""
+    if isinstance(v, bool):
+        return None
+    d = _decimal_or_none(v)
+    return d if d is not None and d > 0 else None
+
+
+def _plain_limit(v) -> str:
+    return "unlimited" if v is None else (format(v.normalize(), "f") if hasattr(v, "normalize") else str(v))
+
+
+def agent_limit_refusal(current: Optional[Dict[str, Any]], patch: Optional[Dict[str, Any]], *, entry_only: bool = False) -> Optional[str]:
+    """V0674 74-TO (found by 74-TL): an AGENT's write to the organization's spend limits may only TIGHTEN them. The sentence of the refusal, or None.
+
+    `procurement_limit_default` and `procurement_limit_day`: a new value must be a positive amount no higher than the one stored (none stored
+    is unlimited, so any positive amount tightens). `procurement_limits`: every entry written must be a positive amount no higher than what binds
+    that member or agent today (its own entry, else the default); and, unless `entry_only` (the single-entry route writes one entry and keeps
+    the rest), the map the patch names replaces the stored one, so an entry it drops is a removal and is refused (the default would bind
+    instead, and a person decides that). 0 always means unlimited, so an agent never sets it. A person's writes are never asked. Pure."""
+    if not isinstance(patch, dict):
+        return None
+    cur = current if isinstance(current, dict) else {}
+
+    def looser(new, old) -> bool:
+        n = _limit_cap(new)
+        return n is None or (old is not None and n > old)
+
+    for key in ("procurement_limit_default", "procurement_limit_day"):
+        if key in patch and looser(patch[key], _limit_cap(cur.get(key))):
+            return f"{AGENT_LIMIT_RULE} ({key}: {_plain_limit(_limit_cap(cur.get(key)))} today, {patch[key]!r} asked)"
+    if "procurement_limits" in patch and isinstance(patch["procurement_limits"], dict):
+        new_map, old_map = patch["procurement_limits"], cur.get("procurement_limits")
+        old_map = old_map if isinstance(old_map, dict) else {}
+        default = _limit_cap(cur.get("procurement_limit_default"))
+        if not entry_only:
+            dropped = sorted(str(k) for k in old_map if k not in new_map)
+            if dropped:
+                return f"{AGENT_LIMIT_RULE} (procurement_limits: removing {', '.join(dropped)}'s entry)"
+        for k, v in new_map.items():
+            binds = _limit_cap(old_map[k]) if k in old_map else default
+            if looser(v, binds):
+                return f"{AGENT_LIMIT_RULE} (procurement_limits[{k}]: {_plain_limit(binds)} binds today, {v!r} asked)"
+    # V0677 77-H1: the day budget per agent the same way, with no default behind an entry (none stored is the organization's alone). A value
+    # that is no map (null) clears the stored one: every entry it held is removed (the review of 77-H1: an agent's null widened its own budget)
+    if "procurement_limits_day" in patch:
+        new_map, old_map = patch["procurement_limits_day"], cur.get("procurement_limits_day")
+        old_map = old_map if isinstance(old_map, dict) else {}
+        if not isinstance(new_map, dict):
+            new_map, entry_only = {}, False
+        if not entry_only:
+            dropped = sorted(str(k) for k in old_map if k not in new_map)
+            if dropped:
+                return f"{AGENT_LIMIT_RULE} (procurement_limits_day: removing {', '.join(dropped)}'s entry)"
+        for k, v in new_map.items():
+            binds = _limit_cap(old_map[k]) if k in old_map else None
+            if looser(v, binds):
+                return f"{AGENT_LIMIT_RULE} (procurement_limits_day[{k}]: {_plain_limit(binds)} binds today, {v!r} asked)"
+    return None
+
+
+def procurement_day_limit(org_settings: Optional[Dict[str, Any]]):
+    """Batch B P1 (O3): the organization's commissioning budget per 24 hours (`procurement_limit_day`), a positive
+    Decimal, or None when unset/0/invalid (no day limit: the post takes no lock and reads no sum). Pure."""
+    if not isinstance(org_settings, dict):
+        return None
+    v = org_settings.get("procurement_limit_day")
+    if isinstance(v, bool):
+        return None
+    v = _decimal_or_none(v)
+    return v if v is not None and v > 0 else None
+
+
+def procurement_day_limit_for(org_settings: Optional[Dict[str, Any]], agent_did: Optional[str]):
+    """V0677 77-H1: the day budget of one of the organization's agents as a commissioner (`procurement_limits_day`, keyed by its
+    DID), a positive Decimal, or None (no entry, 0 or invalid: the organization's budget per day alone binds it). Pure."""
+    if not isinstance(org_settings, dict) or not agent_did:
+        return None
+    m = org_settings.get("procurement_limits_day")
+    if not isinstance(m, dict) or str(agent_did) not in m:
+        return None
+    return _limit_cap(m[str(agent_did)])
 
 
 def org_spend_ceiling(org_settings: Optional[Dict[str, Any]]) -> Optional[float]:

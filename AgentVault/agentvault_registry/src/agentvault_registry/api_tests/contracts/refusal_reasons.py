@@ -171,6 +171,14 @@ BY_DESIGN_REFUSAL: Dict[str, str] = {
         "a sandbox-only route: SANDBOX_MODE is a sandbox frame's switch, which an operator does not set",
     'theprotocol_runAttestationScheduleCron':
         "a sandbox-only route: SANDBOX_MODE is a sandbox frame's switch, which an operator does not set",
+    # V0670 70-T3: the commons season lifecycle opens, runs and closes one season of its own at most once per UTC day on a standing sandbox (its rows say
+    # "the season lifecycle ran today at <time>"): the day's first whole run earns both tools, a second whole run the same day reads them on a refusal only
+    'theprotocol_submitCommonsWork':
+        "the commons season lifecycle opens a season of its own at most once per UTC day on a standing frame, so a second whole run the same day finds no season "
+        "of the run's own to submit work to (the day's first run earns it)",
+    'theprotocol_castCommonsBallot':
+        "the commons season lifecycle opens a season of its own at most once per UTC day on a standing frame, so a second whole run the same day finds no season "
+        "of the run's own to cast a ballot in (the day's first run earns it)",
 }
 
 

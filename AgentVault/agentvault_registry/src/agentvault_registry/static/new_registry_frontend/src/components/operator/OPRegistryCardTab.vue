@@ -3,7 +3,7 @@
     <!-- Hero with own card preview -->
     <div class="op-rc-hero">
       <div class="op-rc-hero-left">
-        <div class="op-rc-eyebrow">Registry Card v0.3</div>
+        <div class="op-rc-eyebrow" data-testid="op-rc-eyebrow">Registry card<template v-if="card?.registry_card_version"> v{{ card.registry_card_version }}</template></div>
         <h2 class="op-rc-title">
           {{ card?.identity?.display_name || card?.identity?.registry_name || 'Your registry' }}
         </h2>
@@ -25,87 +25,9 @@
       </div>
     </div>
 
-    <!-- 4-section preview grid -->
-    <div v-if="card" class="op-rc-grid">
-      <!-- Visual identity -->
-      <div class="op-rc-panel">
-        <div class="op-rc-panel-eyebrow">Visual identity</div>
-        <div class="op-rc-visual-row">
-          <div
-            class="op-rc-visual-orb"
-            :style="{
-              background: card.visual?.orb_color || '#00d2d2',
-              boxShadow: `0 0 ${(card.visual?.orb_size_px || 16) * 1.2}px ${card.visual?.orb_glow_color || '#00ffff'}`,
-              width: `${card.visual?.orb_size_px || 16}px`,
-              height: `${card.visual?.orb_size_px || 16}px`,
-              animationDuration: `${1 / (card.visual?.orb_pulse_speed_hz || 1.4)}s`,
-            }"
-          ></div>
-          <div class="op-rc-visual-meta">
-            <div class="op-rc-visual-row-item">
-              <dt>orb_color</dt><dd><code class="op-code">{{ card.visual?.orb_color }}</code></dd>
-            </div>
-            <div class="op-rc-visual-row-item">
-              <dt>glow_color</dt><dd><code class="op-code">{{ card.visual?.orb_glow_color }}</code></dd>
-            </div>
-            <div class="op-rc-visual-row-item">
-              <dt>pulse</dt><dd>{{ card.visual?.orb_pulse_speed_hz }} Hz</dd>
-            </div>
-            <div class="op-rc-visual-row-item">
-              <dt>theme</dt><dd>{{ card.visual?.theme || 'neural' }}</dd>
-            </div>
-            <div class="op-rc-visual-row-item" v-if="card.visual?.sovereign_variant">
-              <dt>sovereign</dt>
-              <dd>
-                <code class="op-code">{{ card.visual.sovereign_variant }}</code>
-                <span class="op-rc-pinned-tag">PINNED</span>
-              </dd>
-            </div>
-            <div class="op-rc-visual-row-item" v-if="card.visual?.flare_encirclement_variant">
-              <dt>flare</dt><dd><code class="op-code">{{ card.visual.flare_encirclement_variant }}</code></dd>
-            </div>
-            <div class="op-rc-visual-row-item" v-if="card.visual?.flare_corner_variant">
-              <dt>corner</dt><dd><code class="op-code">{{ card.visual.flare_corner_variant }}</code></dd>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Identity -->
-      <div class="op-rc-panel">
-        <div class="op-rc-panel-eyebrow">Identity</div>
-        <dl class="op-rc-dl">
-          <div><dt>SPIFFE ID</dt><dd><code class="op-code">{{ truncate(card.identity?.spiffe_id, 50) }}</code></dd></div>
-          <div><dt>Trust domain</dt><dd><code class="op-code">{{ card.identity?.trust_domain }}</code></dd></div>
-          <div><dt>Tier</dt><dd>{{ card.identity?.tier }}</dd></div>
-          <div><dt>Public URL</dt>
-            <dd><a class="op-link" :href="safeExternalUrl(card.identity?.public_url)" target="_blank" rel="noopener">{{ card.identity?.public_url }}</a></dd>
-          </div>
-        </dl>
-      </div>
-
-      <!-- Economic preview -->
-      <div class="op-rc-panel">
-        <div class="op-rc-panel-eyebrow">Economic surface</div>
-        <dl class="op-rc-dl">
-          <div><dt>Intra fee</dt><dd>{{ card.fees?.intra_registry?.base_rate_percent }}% base · {{ card.fees?.intra_registry?.max_rate_percent }}% max</dd></div>
-          <div><dt>Cross-reg fee</dt><dd>{{ card.fees?.cross_registry?.base_rate_percent }}% → {{ card.fees?.cross_registry?.fee_recipient }}</dd></div>
-          <div><dt>Hosting</dt><dd>{{ card.fees?.hosting?.enabled ? `${card.fees.hosting.rate_percent_of_agent_service_fee}% of agent service fee` : 'disabled' }}</dd></div>
-          <div><dt>Settlement</dt><dd>{{ card.fees?.settlement_currency || '—' }}</dd></div>
-        </dl>
-      </div>
-
-      <!-- Commitments / Links -->
-      <div class="op-rc-panel">
-        <div class="op-rc-panel-eyebrow">Commitments</div>
-        <dl class="op-rc-dl">
-          <div><dt>Uptime SLA</dt><dd>{{ card.commitments?.uptime_sla_pct }}%</dd></div>
-          <div><dt>Incident disclosure</dt><dd>{{ card.commitments?.incident_disclosure_sla_hours }}h</dd></div>
-          <div><dt>GDPR</dt><dd>{{ card.commitments?.gdpr_compliant ? 'compliant' : 'not stated' }}</dd></div>
-          <div><dt>Key rotation max</dt><dd>{{ card.commitments?.key_rotation_max_days }}d</dd></div>
-        </dl>
-      </div>
-    </div>
+    <!-- V0677 77-KC: the whole published card through the one view every surface uses (it was four hand-picked panels).
+         This tab reads its own well-known card and does not check the signature, so the view says so. -->
+    <RegistryCardView v-if="card" :card="card" :signature-verified="null" class="op-rc-view" data-testid="op-rc-card-view" />
 
     <!-- ETag / signature -->
     <div v-if="card" class="op-rc-meta-strip">
@@ -133,11 +55,11 @@
       <div class="op-cli-eyebrow">From terminal</div>
       <LocalCommand
         :command="`curl -sS https://YOUR-OPERATOR-DOMAIN/.well-known/registry-card.json | jq`"
-        caption="Fetches your own published RC v0.3 card exactly as federated peers see it. Replace YOUR-OPERATOR-DOMAIN with your op's public URL."
+        caption="Fetches your own published registry card exactly as federated peers see it. Replace YOUR-OPERATOR-DOMAIN with your op's public URL."
       />
       <LocalCommand
         :command="`tp doctor`"
-        caption="Includes RC v0.3 signing key health (kid · rotation_seq · age) in the diagnostic snapshot."
+        caption="Includes the registry card's signing key health (kid · rotation_seq · age) in the diagnostic snapshot."
       />
     </div>
   </section>
@@ -147,6 +69,7 @@
 import { safeExternalUrl } from '@/utils/safeUrl'
 import { ref, onMounted } from 'vue'
 import LocalCommand from './LocalCommand.vue'
+import RegistryCardView from '@/components/registry/RegistryCardView.vue'
 import axios from 'axios'
 
 const card = ref<any | null>(null)

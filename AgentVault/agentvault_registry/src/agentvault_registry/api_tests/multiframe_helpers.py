@@ -282,15 +282,47 @@ def _wait_exit_code(api, exec_id: str) -> Optional[int]:
     return None if (code is None or info.get("Running")) else int(code)
 
 
+# V0674 74-TB (gwo_baf489de): where an exec's time goes. exec_run is three calls to the docker daemon, and only the middle one
+# runs the command: create (the daemon makes the exec), start (the command runs and its output streams back: curl and
+# the server it asked live in here) and inspect (the exit code). A federation call that is slow BECAUSE the daemon is busy
+# (the pair proof's second run read 23 to 26 s and once 52 s for a call the product answers in 40 ms) shows in create and
+# inspect; a call that is slow because of the server shows in start. The phases of the LAST exec this thread ran are kept
+# here and read by last_exec_phases(); nothing about an exec's result or its retry changes.
+_PHASES_TLS = _threading.local()
+
+
+def last_exec_phases() -> dict:
+    """The phases (milliseconds) of the last exec this thread made: create_ms, start_ms, inspect_ms and tries (an exec the
+    retry asked twice counts both). {} when this thread has not made one."""
+    return dict(getattr(_PHASES_TLS, "phases", None) or {})
+
+
 def _exec_once(name: str, args: list) -> tuple[int, str]:
     c = _get_container(name)
     api = c.client.api
-    ex = api.exec_create(c.id, args, stdout=True, stderr=True)
-    out = api.exec_start(ex["Id"], demux=False)
+    _ph = getattr(_PHASES_TLS, "phases", None)
+    if _ph is None or not getattr(_PHASES_TLS, "open", False):
+        _ph = _PHASES_TLS.phases = {"create_ms": 0, "start_ms": 0, "inspect_ms": 0, "tries": 0}
+        _PHASES_TLS.open = True
+    _ph["tries"] += 1
+    _t = time.monotonic()
+    try:
+        ex = api.exec_create(c.id, args, stdout=True, stderr=True)
+    finally:                                  # a daemon call that hangs and then fails is the slow case this record exists for
+        _ph["create_ms"] += int((time.monotonic() - _t) * 1000)
+    _t = time.monotonic()
+    try:
+        out = api.exec_start(ex["Id"], demux=False)
+    finally:
+        _ph["start_ms"] += int((time.monotonic() - _t) * 1000)
     if isinstance(out, (bytes, bytearray)):
         out = out.decode(errors="replace")
     out = str(out or "")
-    rc = _wait_exit_code(api, ex["Id"])
+    _t = time.monotonic()
+    try:
+        rc = _wait_exit_code(api, ex["Id"])
+    finally:
+        _ph["inspect_ms"] += int((time.monotonic() - _t) * 1000)
     if rc is None:
         return -1, (f"exec returned no exit code: the process still ran {_EXEC_EXIT_WAIT_S:.0f} s after its output "
                     f"stream ended ({len(out)} chars captured): {out[:200]}")
@@ -309,15 +341,33 @@ def exec_in_container(name: str, args: list, timeout: int = 30) -> tuple[int, st
     # having touched the system; the vacuity verdict is about whether the test
     # reached for the system at all, not about whether the reach succeeded.
     record_probe()
+    # V0679 79-TH: an HTTP call to the registry in the container never goes through docker exec: it runs here, at that registry's
+    # address (api_tests/http_road.py), so a frame with no Docker socket (production's shape) is measured. Anything else needs the
+    # exec, and where there is no socket it is refused with that sentence, never reported as a success.
+    from agentvault_registry.api_tests import http_road
+    road = http_road.run(name, args, timeout)
+    if road is not None:
+        rc, out, ms = road
+        _PHASES_TLS.phases = {"create_ms": 0, "start_ms": ms, "inspect_ms": 0, "tries": 1, "road": "http"}
+        _PHASES_TLS.open = False
+        return rc, out
+    if not http_road.docker_socket_present():
+        _PHASES_TLS.phases = {"create_ms": 0, "start_ms": 0, "inspect_ms": 0, "tries": 0, "road": "none"}
+        _PHASES_TLS.open = False
+        return http_road.NOT_RUN_RC, http_road.no_exec_sentence(name, args)
     # §MCPTEST30 (V0553): a curl that reports its status (the -w marker) runs with its whole answer kept in a short-lived
     # file in the container; when the exec's own stream comes back rc 0 without the marker, that file is read with a
     # second exec instead of asking the route again (see _kept_answer).
     token = _kept_token(args)
     run_args = ["sh", "-c", kept_answer_script(args[2], token)] if token else args
-    rc, out = _exec_retrying(name, run_args)
-    if token and rc == 0 and _HTTP_MARKER not in (out or ""):
-        return _kept_answer(name, token, rc, out)
-    return rc, out
+    _PHASES_TLS.open = False                  # V0674 74-TB: a new record for this call (_exec_once fills it, the retry adds to it)
+    try:
+        rc, out = _exec_retrying(name, run_args)
+        if token and rc == 0 and _HTTP_MARKER not in (out or ""):
+            return _kept_answer(name, token, rc, out)
+        return rc, out
+    finally:
+        _PHASES_TLS.open = False
 
 
 # ─── §MCPTEST30 (V0553): an answer the exec stream dropped is read back, never asked for again ──────────────────────

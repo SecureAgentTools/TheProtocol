@@ -127,6 +127,10 @@ class McpContract:
     # never dropped (kept_lifecycle_rows); with this set it is listed as red by design with its reason, visible in the
     # run, never as a pass. Remove it the day the finding is fixed: the row must then pass.
     known_red: Optional[str] = None
+    # V0678 78-AC: a tool whose answer is a LIST holds its items to these keys (expect_keys cannot: `k in list` asks about
+    # elements); and a tool whose answer has no stable shape says why here, so its row is not a contract gap and not a guess.
+    expect_item_keys: List[str] = field(default_factory=list)
+    no_stable_shape: Optional[str] = None
     # ── §FANCLAIM 2026-09-07 — "DO NOT CALL" AND "THIS IS NOT FULL COVERAGE" ARE
     # TWO DIFFERENT SENTENCES, AND `skip_reason` WAS CARRYING BOTH.
     # `skip_reason` means DO NOT CALL THIS TOOL — §MCPADMSKIP-3's gate enforces it
@@ -329,6 +333,128 @@ DEFAULT_CONTRACT = McpContract(
 #
 # Selection bias: each one would have caught at least one bug from the
 # 2026-05-25 E2E sweep, OR exercises a path no other contract covers.
+
+# ── V0678 78-SK: the frame's own identity, keys and licence ─────────────────────────────────────────────────────────────────
+# V0677's sweep made its default call to rotateRegistrySigningKey (no contract, no arguments) and rotated Sandbox Alpha's registry
+# signing key once a sweep (its answer read rotation_seq 232); a peer that holds the old key refuses the frame's signatures until it
+# fetches the new one (§PEERKEYROT). Every tool that is not read-only and whose name speaks of the frame's identity, keys or licence
+# is in ONE of the three below (tests/test_mcp_sweep_frame_identity_v0678.py derives the candidates from the tools' names and
+# annotations, and fails on one left out). A lifecycle that needs one of the first kind runs it on a frame torn down after its run.
+FRAME_IDENTITY_NEVER_CALLED: Dict[str, str] = {
+    "theprotocol_rotateRegistrySigningKey": (
+        "the run changes the frame's own registry signing key (the key its registry card and its signed answers are verified "
+        "with); a peer that holds the old key refuses the frame's signatures until it fetches the new one (§PEERKEYROT). "
+        "V0677's sweep rotated Sandbox Alpha's 232 times"),
+    "theprotocol_backfillPullTokens": (
+        "the run issues the frame's image-pull tokens to each operator that lacks one; a token is shown once, so a sweep that "
+        "issues one throws the only copy away and the operator then holds a token nobody has"),
+    "theprotocol_generateFederationLicense": (
+        "any well-formed call issues a real federation licence for the network it names (§MCPSWEEP V0464)"),
+    "theprotocol_rotateFederationLicenseSelf": "rotates this registry's federation licence",
+}
+FRAME_IDENTITY_REFUSAL_ONLY = frozenset({          # probed only for a named refusal: a target that does not exist, bytes refused
+    "theprotocol_revokeFederationLicense", "theprotocol_suspendFederationLicense", "theprotocol_reinstateFederationLicense",
+    "theprotocol_deleteFederationLicense", "theprotocol_rotateOperatorPullToken", "theprotocol_deleteSpireOrphan",
+    "theprotocol_uploadRegistryCardIcon",
+})
+FRAME_IDENTITY_NOT_THE_FRAMES: Dict[str, str] = {
+    "theprotocol_rotateMySigningKey": "rotates the calling developer's own signing key: an account of the run, never the frame's key",
+    "theprotocol_resetAgentCredentialsOnboard": "resets an agent's own credentials (probed for a refusal): an agent's, never the frame's",
+    "theprotocol_rotateAgentCredentials": "rotates an agent's credentials (probed for a refusal): an agent's, never the frame's keys",
+    "theprotocol_rotateAgentSigningKey": "rotates an agent's signing key (probed for a refusal): an agent's, never the frame's keys",
+    "theprotocol_svidRefresh": ("renews the registry's X.509-SVID from its SPIRE agent, as SPIRE itself does about every half hour; "
+                                "peers verify an SVID against the trust bundle, never a cached key, so nothing a peer holds goes stale"),
+}
+
+
+def _frame_identity_skip(name: str) -> McpContract:
+    """V0678 78-SK: the contract of a tool the sweep never calls: its row reads NOT MEASURED with its reason."""
+    return McpContract(tier="admin", skip_reason="NOT MEASURED: " + FRAME_IDENTITY_NEVER_CALLED[name])
+
+
+def shape_problem(contract: "McpContract", inner: Any) -> Optional[str]:
+    """What the answer lacks of the shape its contract names, or None: the item keys of a list answer, the keys of an object
+    answer; a contract that says it has no stable shape asks nothing more of the answer than that it came."""
+    if contract.no_stable_shape:
+        return None
+    if contract.expect_item_keys:
+        if not isinstance(inner, list):
+            return f"expected a list of items, got {type(inner).__name__}"
+        for i, item in enumerate(inner):
+            if not isinstance(item, dict):
+                return f"item {i} is not an object"
+            missing = [k for k in contract.expect_item_keys if k not in item]
+            if missing:
+                return f"missing item keys: {missing} (item {i}) required={list(contract.expect_item_keys)}"
+        return None
+    if contract.expect_keys:
+        if not isinstance(inner, dict):
+            return f"expected an object, got {type(inner).__name__}"
+        missing = [k for k in contract.expect_keys if k not in inner]
+        if missing:
+            return f"missing keys: {missing} required={list(contract.expect_keys)} (explicit)"
+    return None
+
+
+# ── V0678 78-AC: the admin tools the sweep judged by status alone ─────────────────────────────────────────────────────
+# 78-AG's census of V0677's sweep (sbx-alpha): 34 admin tools had no contract on their answer's shape, so the healthy row of
+# each said only that the call came back. 78-SK made two of them never-called (rotateRegistrySigningKey, backfillPullTokens);
+# the other 32 are here. Each shape is read from the route's response model or the code that builds the answer, never
+# guessed, and tests/test_mcp_admin_shapes_v0678.py pins each to that source through the route the tool really calls. A
+# list answer holds its items' keys; five answers have no stable shape and say why. These tools are mostly judged by an
+# admin lifecycle's row, so the lifecycle step holds them to the same shape (SHAPE_HELD_IN_LIFECYCLES, mcp_lifecycles).
+def _admin_shape(*, keys=(), items=(), unstable: Optional[str] = None, arguments: Optional[Dict[str, Any]] = None) -> "McpContract":
+    return McpContract(tier="admin", expect_status="success", expect_keys=list(keys), expect_item_keys=list(items),
+                       no_stable_shape=unstable, arguments=dict(arguments or {}))
+
+
+ADMIN_SHAPES: Dict[str, "McpContract"] = {
+    "theprotocol_cloudOperatorSelfRestart": _admin_shape(keys=("status", "operator_name", "auth_mode")),
+    "theprotocol_federationDriftScan": _admin_shape(keys=("status", "total_drifts", "by_drift_type", "scanned_at", "note")),
+    "theprotocol_generateInviteCodes": _admin_shape(keys=("codes", "count")),
+    "theprotocol_generateTutorialProof": _admin_shape(keys=("circuit_id", "proof_bytes_base64", "public_inputs",
+                                                            "public_outputs", "generation_time_ms")),
+    "theprotocol_getAdminSimulationAgents": _admin_shape(keys=("registries", "total_agents", "total_funded", "total_balance",
+                                                               "cached")),
+    "theprotocol_getAllFederationPeersAdmin": _admin_shape(keys=("items", "pagination")),
+    "theprotocol_getCanaryIronhandSvids": _admin_shape(keys=("svids", "count")),
+    "theprotocol_getCombinedHealth": _admin_shape(keys=("timestamp", "health", "resources", "summary")),
+    "theprotocol_getDockerStats": _admin_shape(keys=("timestamp", "containers", "host", "container_count")),
+    "theprotocol_getEventStoreCrossFramePeers": _admin_shape(keys=("peers", "count")),
+    "theprotocol_getEventStoreFederationOperators": _admin_shape(keys=("operators", "count")),
+    "theprotocol_getFramesSpireStatus": _admin_shape(keys=("spire_trust_domains", "spire_error", "in_both", "in_spire_only",
+                                                           "in_db_only", "local_trust_domain")),
+    "theprotocol_getSlashOrder": _admin_shape(keys=("section", "value", "default", "version", "source")),
+    "theprotocol_listAdminFrameInvitations": _admin_shape(keys=("invitations", "config")),
+    "theprotocol_listAdminOperatorApplications": _admin_shape(keys=("applications", "config")),
+    "theprotocol_resetApiTestFlowValues": _admin_shape(keys=("message", "cleared_values", "timestamp")),
+    "theprotocol_runAttestationExpirySweep": _admin_shape(keys=("processed",)),
+    "theprotocol_runAttestationScheduleCron": _admin_shape(keys=("processed",)),
+    "theprotocol_searchAdminEvents": _admin_shape(keys=("events", "count", "frame")),
+    "theprotocol_startSimulation": _admin_shape(keys=("status", "instances", "container_ids", "params", "deadman_armed")),
+    "theprotocol_stopSimulation": _admin_shape(keys=("status", "stopped_instances")),
+    "theprotocol_svidRefresh": _admin_shape(keys=("ok", "message", "spiffe_id")),
+    "theprotocol_triggerEigentrustComputation": _admin_shape(keys=("status", "message")),
+    "theprotocol_getAdminBroadcasts": _admin_shape(items=("id", "title", "body", "broadcast_type", "created_by", "created_at",
+                                                          "is_active", "send_email", "email_sent_at", "ws_recipients")),
+    "theprotocol_listFederationLicenses": _admin_shape(items=("id", "operator_name", "operator_did", "licensee_type",
+                                                              "license_key_prefix", "status", "issued_at", "max_agents",
+                                                              "max_events_per_minute", "federation_tier", "event_count")),
+    "theprotocol_getAdminFiatFlares": _admin_shape(items=("developer_id", "email", "name", "flare_id", "flare_tier")),
+    "theprotocol_getCanaryResults": _admin_shape(items=("id", "test_id", "path_id", "fired_at")),
+    "theprotocol_getAdminDeveloperActivity": _admin_shape(arguments={"developer_id": "${developer_id}"}, unstable=(
+        "the developer's events as the event store holds them: one object per event, its keys those of its own type")),
+    "theprotocol_triggerSupplyAudit": _admin_shape(unstable=(
+        "one entry per frame this registry is configured to read, keyed by the frame's label: the keys are the frames")),
+    "theprotocol_issueFrameBSimulation": _admin_shape(unstable=(
+        "Frame B's own TEG answer to an issuance, passed through as it came (a retired frame's route)")),
+    "theprotocol_resetApiTestSandbox": _admin_shape(unstable=(
+        "the reset target's own answer, passed through, with dynamic_values_cleared added")),
+    "theprotocol_triggerProjectionSnapshot": _admin_shape(unstable=(
+        "the event store's own answer to the snapshot, passed through as it came")),
+}
+SHAPE_HELD_IN_LIFECYCLES = frozenset(ADMIN_SHAPES)
+
 
 MCP_CONTRACTS: Dict[str, McpContract] = {
 
@@ -681,12 +807,6 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     # (missing/rejected arg or wrong server), now returns real 200 with the
     # supplied valid arg / fixture / no-arg. Replaces the autogen error_4xx
     # rubber-stamp with a genuine success-path assertion.
-    "theprotocol_getArenaLeaderboard": McpContract(
-        tier="1",
-        arguments={"game_type": "robowars"},
-        expect_keys=["game_type", "leaderboard"],
-        notes="pass73.3.19: was 400 (missing game_type). Static 'robowars' → 200.",
-    ),
     "theprotocol_getAgentCardById": McpContract(
         tier="1",
         requires_fixtures=["sample_card_id"],
@@ -746,14 +866,6 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
             "getAgentCardByHumanReadableId already makes. Do NOT flip it before "
             "the node is on that image; today the 404 is the true reading."
         ),
-    ),
-    "theprotocol_getAgentCardByHumanReadableId": McpContract(
-        tier="1",
-        requires_fixtures=["sample_card_hri"],
-        arguments={"human_readable_id": "${sample_card_hri}"},
-        expect_keys=["id", "name"],
-        notes="pass73.3.19: was 400 (missing human_readable_id). sample_card_hri "
-              "fixture (phase-3) → 200.",
     ),
     "theprotocol_getAdminRegistryCard": McpContract(
         tier="admin",
@@ -849,6 +961,17 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         notes="MCP10c: sandbox-A has ZERO contract_templates, so there is no happy "
               "path to assert. This exercises auth + routing + the lookup and "
               "pins the 404 — honest coverage of the only reachable outcome.",
+    ),
+    # V0670 70-T2: the tool that buys a purchase-priced template. The sweep's own call is the refusal that writes nothing (a template that does
+    # not exist); its success is earned by lifecycle earned_contract_template_purchase on a registry that states sandbox.
+    "theprotocol_purchaseContractTemplate": McpContract(
+        tier="2",
+        arguments={"template_id": "tpl_nonexistent", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["purchaseContractTemplate returned HTTP"],
+        success_path_unmeasured="the success is measured by lifecycle earned_contract_template_purchase, on a registry that states sandbox: "
+                                "a 0.01 template bought once, the balances moved by the price, a second purchase read already purchased, "
+                                "the ledger's delta 0; this call is the refusal that writes nothing",
     ),
     "theprotocol_runForgeEval": McpContract(
         tier="2",
@@ -1293,8 +1416,13 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     ),
     "theprotocol_listDeveloperApikeysMe": McpContract(tier="3"),
     "theprotocol_listDeveloperWebhooks": McpContract(tier="3"),
-    "theprotocol_listDeveloperWebhooksAlt": McpContract(tier="3"),
     "theprotocol_getMyWebhooks": McpContract(tier="3", expect_keys=["webhooks"]),
+    # V0678 78-SK: three admin tools that change the frame's own keys or licence, never called (FRAME_IDENTITY_NEVER_CALLED above;
+    # the admin pass reads skip_reason before any call)
+    "theprotocol_rotateRegistrySigningKey": _frame_identity_skip("theprotocol_rotateRegistrySigningKey"),
+    "theprotocol_backfillPullTokens": _frame_identity_skip("theprotocol_backfillPullTokens"),
+    "theprotocol_generateFederationLicense": _frame_identity_skip("theprotocol_generateFederationLicense"),
+    **ADMIN_SHAPES,   # V0678 78-AC (above)
     # §MCPTEST-MCP4 2026-08-08 — five tools were scored `contract gap: no
     # expect_keys AND no outputSchema.required`. That is the tester correctly
     # reporting that IT had nothing to assert, not a product defect: each of
@@ -1345,6 +1473,10 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     # read from the live responses; the two review tools take a REQUIRED id that
     # no contract was supplying. The ids are env-overridable so a frame can name
     # its own fixtures.
+    # V0678 78-AG: the one failure of V0677's sweep (run 8fa5bc3539254336) was a contract gap here: no entry, no harvested keys,
+    # no outputSchema. GET /api/v1/audit-grants declares no response model; its answer is what services/audit_grants.list_for
+    # returns, so the keys are read from that return (tests/test_mcp_contract_list_audit_grants_v0678.py pins them to it).
+    "theprotocol_listAuditGrants": McpContract(tier="3", expect_keys=["about_me", "held"]),
     "theprotocol_listTransparentOrganizations": McpContract(
         tier="1", arguments={}, expect_keys=["organizations"]),
     # §CLOUDOPMCP2 2026-09-05 — OurChat is DUAL-PRINCIPAL, so an agent JWT is a
@@ -1463,6 +1595,94 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     # sentinel POSTED it, so the sentinel is the party allowed to cancel;
     # MEASURED: the rail refuses unauthenticated callers ("This tool requires
     # agent authentication"), so the jwt is passed explicitly.
+    # V0670 70-T1: the organization's agent door (V0669 T9), one contract per tool; the sweep's call is the refusal that writes nothing
+    # V0670 70-T1F: MEASURED on the four sandbox nodes (2026-11-21 15:50Z, each node's own MCP endpoint, a canary agent): the frames
+    # (ORG_AGENT_COMMISSION_ENABLED on) answer all seven with the grant's sentence; the operators (the switch off)
+    # answer the five it gates with FastAPI's bare 404 "Not Found" (a door switched off does not exist) and the two payout doors, which
+    # stay open with the switch off, with the grant's sentence. The five pin both sentences, the two the one every node says
+    # (tests/test_guild_org_contract_phrases_v0670.py; .forgejo/checks/mcp_contract_phrase_hygiene.py).
+    "theprotocol_guildOrgPost": McpContract(
+        tier="2",
+        arguments={"org_id": 'org_nonexistent', "idempotency_key": 'mcp-sweep-org-post', "title": 'MCP sweep', "bounty": '0.01', "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["only the organization's own agents commission for it", "Not Found"],
+        success_path_unmeasured="the success is measured by lifecycle earned_guild_org_door, on a registry that states sandbox and has the door on (ORG_AGENT_COMMISSION_ENABLED): an organization the run founded, with its own funded treasury and an agent holding its guild.post_for_org grant; this call is the refusal that writes nothing (the sentinel is no agent of any organization)",
+    ),
+    "theprotocol_guildOrgAward": McpContract(
+        tier="2",
+        arguments={"org_id": 'org_nonexistent', "order_id": 'gwo_000000000000000000000000', "bid_id": 1, "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["only the organization's own agents commission for it", "Not Found"],
+        success_path_unmeasured="the success is measured by lifecycle earned_guild_org_door, on a registry that states sandbox and has the door on (ORG_AGENT_COMMISSION_ENABLED): an organization the run founded, with its own funded treasury and an agent holding its guild.post_for_org grant; this call is the refusal that writes nothing (the sentinel is no agent of any organization)",
+    ),
+    "theprotocol_guildOrgSetRoom": McpContract(
+        tier="2",
+        arguments={"org_id": 'org_nonexistent', "order_id": 'gwo_000000000000000000000000', "room_id": 'room_nonexistent', "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["only the organization's own agents commission for it", "Not Found"],
+        success_path_unmeasured="the success is measured by lifecycle earned_guild_org_door, on a registry that states sandbox and has the door on (ORG_AGENT_COMMISSION_ENABLED): an organization the run founded, with its own funded treasury and an agent holding its guild.post_for_org grant; this call is the refusal that writes nothing (the sentinel is no agent of any organization)",
+    ),
+    "theprotocol_guildOrgVerify": McpContract(
+        tier="2",
+        arguments={"org_id": 'org_nonexistent', "order_id": 'gwo_000000000000000000000000', "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["only the organization's own agents commission for it", "Not Found"],
+        success_path_unmeasured="the success is measured by lifecycle earned_guild_org_door, on a registry that states sandbox and has the door on (ORG_AGENT_COMMISSION_ENABLED): an organization the run founded, with its own funded treasury and an agent holding its guild.post_for_org grant; this call is the refusal that writes nothing (the sentinel is no agent of any organization)",
+    ),
+    # V0677 77-WF3: the workflow tools (mcp/tools_workflows.py). A read of the caller's own list succeeds; every act is sent at a workflow
+    # that does not exist, so nothing is created or posted, and the refusal is the registry's (503 where the Guild is off).
+    "theprotocol_listMyWorkflows": McpContract(
+        tier="2", expect_keys=["workflows"]),
+    "theprotocol_createWorkflow": McpContract(
+        tier="2",
+        arguments={"title": "", "total_budget": 1, "steps": [{"key": "a", "role": "probe", "budget": 1}], "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["title is required", "The Guild is disabled on this registry"],
+        success_path_unmeasured="the success is measured by WF5's proofs (an organization's run on the sandbox: created, started, a step posted again and skipped, cancelled), which need the Guild and the organization's door on",
+    ),
+    "theprotocol_getWorkflow": McpContract(
+        tier="2",
+        arguments={"workflow_id": "wf_000000000000000000000000", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["Workflow not found", "The Guild is disabled on this registry"],
+        success_path_unmeasured="the success is measured by WF5's proofs (an organization's run on the sandbox: created, started, a step posted again and skipped, cancelled), which need the Guild and the organization's door on",
+    ),
+    "theprotocol_startWorkflow": McpContract(
+        tier="2",
+        arguments={"workflow_id": "wf_000000000000000000000000", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["Workflow not found", "The Guild is disabled on this registry"],
+        success_path_unmeasured="the success is measured by WF5's proofs (an organization's run on the sandbox: created, started, a step posted again and skipped, cancelled), which need the Guild and the organization's door on",
+    ),
+    "theprotocol_postWorkflowStepAgain": McpContract(
+        tier="2",
+        arguments={"workflow_id": "wf_000000000000000000000000", "step_key": "a", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["Workflow not found", "The Guild is disabled on this registry"],
+        success_path_unmeasured="the success is measured by WF5's proofs (an organization's run on the sandbox: created, started, a step posted again and skipped, cancelled), which need the Guild and the organization's door on",
+    ),
+    "theprotocol_skipWorkflowStep": McpContract(
+        tier="2",
+        arguments={"workflow_id": "wf_000000000000000000000000", "step_key": "a", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["Workflow not found", "The Guild is disabled on this registry"],
+        success_path_unmeasured="the success is measured by WF5's proofs (an organization's run on the sandbox: created, started, a step posted again and skipped, cancelled), which need the Guild and the organization's door on",
+    ),
+    "theprotocol_cancelWorkflow": McpContract(
+        tier="2",
+        arguments={"workflow_id": "wf_000000000000000000000000", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["Workflow not found", "The Guild is disabled on this registry"],
+        success_path_unmeasured="the success is measured by WF5's proofs (an organization's run on the sandbox: created, started, a step posted again and skipped, cancelled), which need the Guild and the organization's door on",
+    ),
+    "theprotocol_guildOrgCancel": McpContract(
+        tier="2",
+        arguments={"org_id": 'org_nonexistent', "order_id": 'gwo_000000000000000000000000', "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["only the organization's own agents commission for it", "Not Found"],
+        success_path_unmeasured="the success is measured by lifecycle earned_guild_org_door, on a registry that states sandbox and has the door on (ORG_AGENT_COMMISSION_ENABLED): an organization the run founded, with its own funded treasury and an agent holding its guild.post_for_org grant; this call is the refusal that writes nothing (the sentinel is no agent of any organization)",
+    ),
+    "theprotocol_guildOrgDisputePayout": McpContract(
+        tier="2",
+        arguments={"org_id": 'org_nonexistent', "order_id": 'gwo_000000000000000000000000', "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains="only the organization's own agents commission for it",
+        success_path_unmeasured="the success needs a worker on ANOTHER registry (lifecycle earned_guild_org_door says so on its row, and K1 of the federation suite walks the cross-registry leg); this call is the refusal that writes nothing (the sentinel is no agent of any organization)",
+    ),
+    "theprotocol_guildOrgEndHeldPayout": McpContract(
+        tier="2",
+        arguments={"org_id": 'org_nonexistent', "order_id": 'gwo_000000000000000000000000', "ending": 'return', "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains="only the organization's own agents commission for it",
+        success_path_unmeasured="the success needs a worker on ANOTHER registry (lifecycle earned_guild_org_door says so on its row, and K1 of the federation suite walks the cross-registry leg); this call is the refusal that writes nothing (the sentinel is no agent of any organization)",
+    ),
     "theprotocol_guildCancelOrder": McpContract(
         tier="2",
         arguments={"order_id": "${guild_order_id_cancel}",
@@ -1716,7 +1936,6 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     "theprotocol_listAgentCards": McpContract(tier="1"),
     "theprotocol_listAgentTemplates": McpContract(tier="3"),
     "theprotocol_listAgentBuilderTemplates": McpContract(tier="3"),
-    "theprotocol_listArenaMatches": McpContract(tier="1"),
     "theprotocol_listPublicOperatorApplications": McpContract(
         tier="1",
         skip_reason=("§MCPSWEEP V0464: no registry publishes a list of operator applications (the route takes "
@@ -2165,10 +2384,7 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         tier="admin",
         arguments={"developer_id": "${developer_id}"},
     ),
-    "theprotocol_getAdminDeveloperActivity": McpContract(
-        tier="admin",
-        arguments={"developer_id": "${developer_id}"},
-    ),
+    # theprotocol_getAdminDeveloperActivity: in ADMIN_SHAPES (V0678 78-AC), its developer_id argument with it
     "theprotocol_getAdminDeveloperQuota": McpContract(
         tier="admin",
         arguments={"developer_id": "${developer_id}"},
@@ -2247,14 +2463,6 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     # --- Misc reads that auto-skipped for "destructive substring match" ---
     "theprotocol_getMcpStdioBridgeJs": McpContract(tier="1"),
     "theprotocol_getMcpStdioBridgeAdminJs": McpContract(tier="1"),
-    "theprotocol_mcpPassthroughGetAgentProfile": McpContract(
-        tier="3",
-        arguments={"agent_did": "${sentinel_did}"},
-        # 2026-05-26 Phase D: real probe shows this actually returns the full
-        # agent profile via the admin-passthrough route. Assert the canonical
-        # profile keys.
-        expect_keys=["did", "id", "name", "card_data"],
-    ),
 
     # Add more contracts as bugs are found / phase 4 sprints land.
 
@@ -2596,12 +2804,12 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     "theprotocol_getCodeDistribution": McpContract(
         tier="3", arguments={"slug": "phase6-no-such-line"}, expect_status="error_4xx",
         expect_error_message_contains=["no code distribution with that name"],
-        success_path_unmeasured="a line's read needs a line of the run's own organization (D2's lifecycle)",
+        success_path_unmeasured="the success is measured by lifecycle earned_code_distributions: a line of the run's own organization, read back and listed",
     ),
     "theprotocol_listOrganizationCodeDistributions": McpContract(
         tier="3", arguments={"organization_id": "phase6-no-such-org"}, expect_status="error_4xx",
         expect_error_message_contains=["no organization with that id"],
-        success_path_unmeasured="an organization's lines need an organization of the run's own (D2's lifecycle)",
+        success_path_unmeasured="the success is measured by lifecycle earned_code_distributions: an organization of the run's own and its line",
     ),
     "theprotocol_proposeCodeDistributionChange": McpContract(
         tier="2", arguments={"code_distribution": "phase6-no-such-line", "title": "phase6", "problem": "phase6",
@@ -2611,12 +2819,93 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         # V0666 (services/code_authority): where this registry is not the one that governs code, a write answers 403 with the authority's
         # sentence before it looks at the line; either refusal is the right one (the pair proof nt261116x5 met the second)
         expect_error_message_contains=["no code distribution with that name", "Code changes are governed on"],
-        success_path_unmeasured="a proposal into a line needs a line of the run's own organization (D2's lifecycle)",
+        success_path_unmeasured="the success is measured by lifecycle earned_code_distributions: a change proposed into a line of the run's own, then withdrawn",
     ),
     "theprotocol_voteCodeDistributionChange": McpContract(
         tier="2", arguments={"code_change_id": "cc_phase6nosuch000000000", "vote": True}, expect_status="error_4xx",
         expect_error_message_contains=["no code change with that id", "Code changes are governed on"],   # the governing-registry refusal: see the propose row
-        success_path_unmeasured="a decider's vote needs a line's change in its ballot (D2's lifecycle)",
+        success_path_unmeasured="a vote needs a change in an open ballot, which only the host checker's signed record opens (lifecycle earned_code_distributions says so on its row and keeps the refusal)",
+    ),
+    # V0677 77-A7: agreed tests (mcp/tools_acceptance.py over routers/acceptance.py). Listed only where GUILD_ACCEPTANCE_MODE is shadow or
+    # on (mcp/tool_switches.py), so a walk meets them only there; where a target reports it off, mcp_switches holds the three to the
+    # switch's 403. The read earns its 2xx on an order that exists nowhere (no agreement, no verdicts). The two writes are held to the
+    # route's refusal of that order, so a sweep names no test: a test once named stays with its order for good.
+    "theprotocol_getAcceptanceTest": McpContract(
+        tier="1", arguments={"rail": "guild_work_order", "ref": "gwo_000000000000000000000000"}, expect_status="success",
+        expect_keys=["mode", "agreement", "verdicts"],
+        notes="V0677 77-A7: an order with no agreed test answers agreement null and no verdicts (routers/acceptance.read).",
+    ),
+    "theprotocol_agreeAcceptanceTest": McpContract(
+        tier="2",
+        arguments={"rail": "guild_work_order", "ref": "gwo_000000000000000000000000",
+                   "agreement": {"kind": "attested", "checker": {"kind": "agent", "did": "did:theprotocol:phase6nosuch"}},
+                   "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["Order not found"],
+        success_path_unmeasured="naming a test needs an open order of the caller's own with no bid and an attestor agent unrelated to "
+                                "it, and the test stays with the order for good; the success is measured by the registry's tests on a "
+                                "real database (tests/test_mcp_acceptance_tools_v0677_db.py), never by a walk: this call is the refusal "
+                                "that writes nothing",
+    ),
+    "theprotocol_fileAcceptanceVerdict": McpContract(
+        tier="2",
+        arguments={"rail": "guild_work_order", "ref": "gwo_000000000000000000000000",
+                   "verdict": {"type": "theprotocol.acceptance-verdict/1", "outcome": "passed"}, "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["Order not found"],
+        success_path_unmeasured="a verdict needs a delivered order with an agreed test and the agreed checker's Ed25519 key, which no "
+                                "run holds; the success is measured by the registry's tests on a real database "
+                                "(tests/test_mcp_acceptance_tools_v0677_db.py): this call is the refusal that writes nothing",
+    ),
+    # V0669 C6, B2-d (session-code, gwo_9e712b4f): the main line's code-change rail (mcp/tools_code_changes.py). The three
+    # reads earn their 2xx in every run: getCodeChange reads the change listCodeChanges finds first (the
+    # sample_code_change_id fixture; a target with none skips the row). The writes are held to the route's refusal of a
+    # change that does not exist, or the first check a proposal meets (a repository account where accounts are open, the
+    # governing registry, membership, the paths), so a sweep writes nothing. Their success paths need a member's linked
+    # repository account on the governing registry and, for the ballot and a review, a checker's signed record of the
+    # accepted commit.
+    "theprotocol_listCodeChanges": McpContract(
+        tier="1", arguments={"limit": 5}, expect_status="success", expect_keys=["code_changes"],
+    ),
+    "theprotocol_getCodeChangeAuthority": McpContract(
+        tier="1", arguments={}, expect_status="success", expect_keys=["governing", "self", "sentence"],
+    ),
+    "theprotocol_getCodeChange": McpContract(
+        tier="1", requires_fixtures=["sample_code_change_id"], arguments={"code_change_id": "${sample_code_change_id}"},
+        expect_status="success", expect_keys=["id", "state", "repository"],
+        notes="the first change listCodeChanges answers (phase-3 fixture); skips where the target holds none",
+    ),
+    "theprotocol_proposeCodeChange": McpContract(
+        tier="2", arguments={"title": "phase6", "problem": "phase6", "paths": ["../phase6"], "branch": "phase6",
+                             "commit": "a" * 40},
+        expect_status="error_4xx",
+        expect_error_message_contains=["a code change needs your repository account", "Code changes are governed on",
+                                       "only a member of this registry may do this", "a malformed path"],
+        success_path_unmeasured="the success is measured by lifecycle earned_code_changes, on a registry that states "
+                                "sandbox and governs code, by a member's agent with a branch commit of the run's own; "
+                                "this call is the refusal that writes nothing",
+    ),
+    "theprotocol_openCodeChangeBallot": McpContract(
+        tier="2", arguments={"code_change_id": "cc_phase6nosuch000000000"}, expect_status="error_4xx",
+        expect_error_message_contains=["no code change with that id", "Code changes are governed on"],
+        success_path_unmeasured="a ballot opens only on a change the host checker signed as accepted, with independent "
+                                "approvals; no run can sign that record (the checker's key is on the host, not in the "
+                                "target), so the success stays unmeasured; the refusal on a run's own change is kept by "
+                                "lifecycle earned_code_changes",
+    ),
+    "theprotocol_withdrawCodeChange": McpContract(
+        tier="2", arguments={"code_change_id": "cc_phase6nosuch000000000", "reason": "phase6"}, expect_status="error_4xx",
+        expect_error_message_contains=["no code change with that id", "Code changes are governed on"],
+        success_path_unmeasured="the success is measured by lifecycle earned_code_changes: the change its member's agent "
+                                "proposed in the same run, withdrawn before any ballot; this call is the refusal "
+                                "that writes nothing",
+    ),
+    "theprotocol_reviewCodeChange": McpContract(
+        tier="3", arguments={"code_change_id": "cc_phase6nosuch000000000", "verdict": "approve", "commit": "a" * 40},
+        expect_status="error_4xx",
+        expect_error_message_contains=["no code change with that id", "Code changes are governed on"],
+        success_path_unmeasured="a review needs a change the host checker signed as accepted, proposed by another "
+                                "member; no run can sign that record (the checker's key is on the host, not in the "
+                                "target), so the success stays unmeasured; the refusal on a run's own change is kept by "
+                                "lifecycle earned_code_changes",
     ),
     "theprotocol_listMyWorkflowTemplates": McpContract(
         tier="2", arguments={}, expect_status="success", expect_keys=["items"],
@@ -2630,6 +2919,12 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         # dual-principal (GET /chat/unread-count takes a developer JWT, an agent JWT or a key) and it needs no argument, so
         # a missing argument cannot refuse the wrong-tier matrix's call: only the empty credential is to be refused
         # (tier="3" derived ["empty", "agent_jwt"], V0651's syncChat red in another tool)
+        expect_tier_rejections=["empty"],
+    ),
+    "theprotocol_getChatInbox": McpContract(
+        tier="3", arguments={}, expect_status="success", expect_keys=["for", "lines", "approvals_to_use", "orders"],
+        # V0677 77-L4: dual-principal like getChatUnreadCount (GET /chat/inbox takes a developer JWT, an agent JWT or a
+        # key) and it needs no argument, so only the empty credential is to be refused
         expect_tier_rejections=["empty"],
     ),
     "theprotocol_listChatApprovals": McpContract(
@@ -2867,19 +3162,6 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         skip_reason=(
             "EVTYPES2: not probed - mints a real API key"
         ),
-    ),
-    "theprotocol_createArenaMatch": McpContract(
-        tier="1",
-        skip_reason=(
-            "EVTYPES6: NOT a node disagreement — both node classes answer 200 "
-            "identically. The real reason is worse: an EMPTY match_config still "
-            "CREATES a match (measured: 200 with match_id, agents, mode, started, "
-            "on the frame and the operator), so this tool has no non-mutating call "
-            "at all and every run would leave an arena match behind. `match_config` "
-            "is required and its CONTENT is not validated — worth a product look. A "
-            "deliberate success contract needs a teardown, not just a fixture."
-        ),
-        notes="EVTYPES6: destructive-with-no-refusal-path; probed on both node classes.",
     ),
     "theprotocol_createAttestationSchedule": McpContract(
         tier="2",
@@ -4218,6 +4500,17 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         expect_tier_rejections=["empty"],
         notes="V0651 (t): for=me echoes the filter (for: me) and carries plain_cursor beside next_cursor",
     ),
+    "theprotocol_waitForMe": McpContract(
+        tier="2",
+        requires_fixtures=["sentinel_jwt"],
+        # a sweep never waits minutes: one second, then woke=false with the cursor kept (or what reached the sentinel)
+        arguments={"agent_jwt": "${sentinel_jwt}", "max_wait_seconds": 1},
+        expect_status="success",
+        expect_keys=["woke", "messages", "next_cursor"],
+        # dual-principal like syncChat, which it calls: only the empty credential is refused
+        expect_tier_rejections=["empty"],
+        notes="V0677 77-LM: the wait for what reaches the caller, 25-second syncs inside a task of up to 15 minutes",
+    ),
     "theprotocol_sendChatMessage": McpContract(
         tier="3",
         arguments={"conversation_id": "00000000-0000-4000-8000-000000000000", "body": "apitest contract probe"},
@@ -4327,32 +4620,6 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     #     422s inside pydantic and never reaches the rail (§29k), so these two
     #     contracts pass a numeric string on purpose.
     #   • getTegDisputeDetail could not succeed for ANY caller (fixed 2026-10-01, §MCPTEST30) — see its note.
-    "theprotocol_getArenaMatch": McpContract(
-        tier="1",
-        arguments={"match_id": "00000000-0000-4000-8000-000000000000"},
-        expect_status="error_4xx",
-        expect_error_message_contains=["Match not found"],
-        notes="EVTYPES4: probed on a mainframe AND a cloud operator 2026-09-06; both agreed.",
-    ),
-    "theprotocol_getArenaMatchBets": McpContract(
-        tier="1",
-        arguments={"match_id": "00000000-0000-4000-8000-000000000000"},
-        expect_status="success",
-        expect_keys=["match_id", "total_pool", "bets", "odds"],
-        notes=(
-            "EVTYPES4: NOT a refusal — an unknown match answers 200 with an EMPTY "
-            "book while its sibling getArenaMatch 404s the same id. Measured on "
-            "both node classes; the contract pins the envelope shape, which is the "
-            "assertion that would catch a silent drop of one of these fields."
-        ),
-    ),
-    "theprotocol_getArenaMatchMap": McpContract(
-        tier="1",
-        arguments={"match_id": "00000000-0000-4000-8000-000000000000"},
-        expect_status="error_4xx",
-        expect_error_message_contains=["Match not found"],
-        notes="EVTYPES4: probed on a mainframe AND a cloud operator 2026-09-06; both agreed.",
-    ),
     "theprotocol_getFederationRegistryHealthProfile": McpContract(
         tier="1",
         arguments={"peer_id_or_name": "apitest-no-such-peer"},
@@ -5308,12 +5575,10 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
 # on the fan path → zero regressions. See
 # [[feedback_mcp_tester_status_is_not_failure_signal]].
 _OVERRIDE_COVERAGE_FAN = (
-    "theprotocol_getArenaLeaderboard",
     "theprotocol_getAgentCardById",
     # NOTE: getAgentCardByHRI is NOT here — it looks up by a slug-style HRI, not
     # the card's did-style humanReadableId, so the sample_card_hri fixture 404s
     # it (v44 surfaced this as 1 honest fail). Left on the coverage-fan path.
-    "theprotocol_getAgentCardByHumanReadableId",
     "theprotocol_getAdminRegistryCard",
     "theprotocol_getOperatorLifecycle",
     "theprotocol_getDiagnosticConfig",

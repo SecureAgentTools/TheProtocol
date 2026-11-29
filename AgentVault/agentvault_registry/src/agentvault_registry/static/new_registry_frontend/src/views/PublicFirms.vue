@@ -26,6 +26,28 @@
           <h2 id="pfw-panel-title" class="pfw-panel-title">{{ t('publicFirms.records', 'Work records') }}</h2>
           <p class="pfw-panel-sub">{{ t('publicFirms.recordsSub', 'The records-only feeds of the organizations that opened their books.') }}</p>
 
+          <!-- V0670 70-V5 (point 5): the firms of OTHER registries. Their records are read from their home, so this says plainly that a firm lives on its home
+               registry and links to it, instead of saying nothing about firms the directory beside it lists. -->
+          <div v-if="remoteFirms.length" class="pfw-remote" data-testid="pf-remote-books">
+            <h3 class="pfw-remote-title">{{ t('publicFirms.elsewhere', 'On other registries') }}</h3>
+            <ul class="pfw-remote-list">
+              <li v-for="f in remoteFirms" :key="f.key" class="pfw-remote-row">
+                <b>{{ f.name }}</b>
+                <span>{{ tp('publicFirms.livesOn', 'lives on {home}: its records are kept and read there.', { home: f.homeName || t('publicFirms.anotherRegistry', 'another registry') }) }}</span>
+                <!-- V0674 74-X5: said only where the firm's HOME states its books are open; closed and not stated say nothing -->
+                <span v-if="f.openBooks === true" :data-testid="'pf-remote-open-' + (f.slug || f.id)">
+                  {{ tp('publicFirms.remoteOpen', '{home} states that its books are open: read them there.', { home: f.homeName || t('publicFirms.anotherRegistry', 'another registry') }) }}
+                </span>
+                <a v-if="safeExternalUrl(f.pageUrl)" :href="safeExternalUrl(f.pageUrl)" target="_blank" rel="noopener noreferrer" :data-testid="'pf-remote-link-' + (f.slug || f.id)">
+                  {{ tp('publicFirms.openThere', 'Open it on {home}', { home: f.homeName || '' }) }}
+                </a>
+              </li>
+            </ul>
+          </div>
+          <p v-else-if="remoteFailed" class="pfw-remote-failed" data-testid="pf-remote-failed">
+            {{ t('publicFirms.remoteFailed', 'The federation\'s firms could not be read just now.') }}
+          </p>
+
           <div v-if="loadingList" class="pfw-skel-row"><div v-for="n in 3" :key="n" class="pfw-skel"></div></div>
 
           <div v-else-if="listFailed && !firms.length" class="pfw-empty" data-testid="pf-list-failed">
@@ -62,6 +84,8 @@
                      what counts. A record that could not be read says nothing (unknown is not zero). -->
                 <div v-if="record && record.org_id === feed.org_id" class="pfw-record" data-testid="pf-firm-record">
                   <p class="pfw-record-line">{{ ownLine(record) }}</p>
+                  <!-- V0677 77-R6: the counts above are the work for others; the firm's in-house and not-stated work beside them -->
+                  <p v-if="ownSplitLine(record)" class="pfw-record-line" data-testid="pf-own-split">{{ ownSplitLine(record) }}</p>
                   <p v-if="agentsOf(record)" class="pfw-record-line pfw-record-member" data-testid="pf-member-work">
                     {{ agentsLine(record) }}
                   </p>
@@ -115,6 +139,10 @@ import OrgDirectory from '@/components/organizations/OrgDirectory.vue'
 import { safeLogo } from '@/services/orgMark'
 import { agentsWork, agentsWorkIsNone, AGENTS_NONE_WHY } from '@/services/firmCounts'
 import { useRoute } from 'vue-router'
+import { loadFederatedFirms } from '@/services/federatedFirms'
+import { firmSplit, hasOtherWork, totalJobs } from '@/services/trackRecord/workSplit'
+import { safeExternalUrl } from '@/utils/safeUrl'
+import type { FirmCard } from '@/services/firmCard'
 
 const { t, tp } = useI18n()
 // V0657 (b): #/firms?org=<slug> (an organization mark's link) marks that organization, and opens its records when public
@@ -123,7 +151,9 @@ const highlight = computed(() => String(route.query.org || '') || null)
 
 type Firm = { org_id: string; name: string; slug: string; description?: string | null; topic?: string | null; logo?: string | null }
 /** GET /organizations/{id}/track-record, the fields this page reads (the counting rule is V0658 (v)'s, unchanged) */
-type FirmRecord = { org_id: string; verified_jobs?: number; commissioned?: { orders?: number } | null; member_work?: { jobs?: number; commissioned?: number } | null }
+type FirmRecord = { org_id: string; verified_jobs?: number; remote_jobs?: number; commissioned?: { orders?: number; split?: unknown } | null; member_work?: { jobs?: number; commissioned?: number } | null
+  /** V0677 77-R2: the delivered side in its groups (TRACK_RECORD_SPLIT_MODE=on), the headline reading for_others; absent under off */
+  split?: unknown }
 type FeedRec = { seq: number; kind: string; at: string | null; body?: string; card?: any }
 type Feed = { org_id: string; name: string; slug: string; topic?: string | null; records: FeedRec[]; next_before_seq: number | null }
 
@@ -163,9 +193,26 @@ async function loadRecord(orgId: string) {
   }
 }
 const count = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? n : 0)
+// V0677 77-R6: the firm's record in its groups (77-R2): delivered and commissioned, each read for others in the headline and in-house and not
+// stated beside it; a firm whose work is all in-house never reads "none yet"
+function splitsOf(r: FirmRecord) {
+  return { d: firmSplit(r.split, 'delivered'), c: firmSplit(r.commissioned?.split, 'commissioned') }
+}
+function ownSplitLine(r: FirmRecord): string {
+  const { d, c } = splitsOf(r)
+  if (!hasOtherWork(d) && !hasOtherWork(c)) return ''
+  return tp('publicFirms.ownSplit', 'Beside that, in-house: {dh} delivered, {ch} commissioned; not stated: {dn} delivered, {cn} commissioned (in-house: the same developer or organization on both sides)',
+    { dh: d?.in_house.jobs ?? 0, ch: c?.in_house.jobs ?? 0, dn: d?.not_stated.jobs ?? 0, cn: c?.not_stated.jobs ?? 0 })
+}
 function ownLine(r: FirmRecord): string {
-  if (count(r.verified_jobs) === 0 && count(r.commissioned?.orders) === 0) {
+  const { d, c } = splitsOf(r)
+  if (count(r.verified_jobs) === 0 && count(r.commissioned?.orders) === 0 && !totalJobs(d) && !totalJobs(c)) {
     return t('publicFirms.ownNone', 'As the firm: none yet. Work counts here when an order is posted through the organization\'s work-order door, or won with a bid made as the firm.')
+  }
+  // V0671 71-F1: verified_jobs counts the work delivered for an organization on another registry too; the record names how much of it that is
+  if (count(r.remote_jobs) > 0) {
+    return tp('publicFirms.ownRecordRemote', 'As the firm: {d} jobs delivered ({r} for organizations on another registry), {c} commissioned',
+      { d: count(r.verified_jobs), r: count(r.remote_jobs), c: count(r.commissioned?.orders) })
   }
   return tp('publicFirms.ownRecord', 'As the firm: {d} jobs delivered, {c} commissioned',
     { d: count(r.verified_jobs), c: count(r.commissioned?.orders) })
@@ -235,7 +282,16 @@ async function more() {
     feed.value = { ...r.data, records: [...feed.value.records, ...(r.data?.records || [])] }
   } catch { /* keep what we have */ }
 }
-onMounted(loadList)
+// V0670 70-V5: the federation's firms (not this registry's own), for the "On other registries" note
+const remoteFirms = ref<FirmCard[]>([])
+const remoteFailed = ref(false)
+async function loadRemote() {
+  const out = await loadFederatedFirms()
+  remoteFailed.value = out.state === 'failed'
+  const mine = out.mine
+  remoteFirms.value = out.firms.filter((f) => !(mine && ((mine.origin && f.homeOrigin && mine.origin === f.homeOrigin) || (mine.name && f.homeName === mine.name))))
+}
+onMounted(() => { void loadList(); void loadRemote() })
 // the same link followed on this page (vue-router reuses the view): pick the organization's records when it has some
 watch(highlight, (slug) => {
   pickedHere.value = false   // a link followed here names the organization to mark again
@@ -260,6 +316,11 @@ watch(highlight, (slug) => {
 .pfw-dir :deep(.odir) { margin: 0; }
 .pfw-panel { min-width: 0; border: 1px solid var(--border-color, rgba(128,128,128,.2)); border-radius: 12px;
   padding: 16px 18px; background: rgba(128,128,128,.03); }
+.pfw-remote { margin: 0 0 14px; padding: 10px 12px; border: 1px dashed rgba(148,163,184,.3); border-radius: 8px; }
+.pfw-remote-title { font-size: .8rem; margin: 0 0 6px; }
+.pfw-remote-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: .74rem; }
+.pfw-remote-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
+.pfw-remote-failed { font-size: .74rem; opacity: .85; margin: 0 0 12px; }
 .pfw-panel-title { font-size: 1.1rem; font-weight: 400; letter-spacing: .04em; margin: 0 0 4px; }
 .pfw-panel-sub { font-size: .8rem; color: rgba(148, 163, 184, 0.85); margin: 0 0 12px; }
 .pfw-picker { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
@@ -284,7 +345,7 @@ watch(highlight, (slug) => {
 .pfw-rec-line { font-size: .84rem; }
 .pfw-rec-sub { font-size: .76rem; opacity: .7; }
 .pfw-rec-when { font-size: .7rem; opacity: .5; }
-.pfw-empty { padding: 20px 6px; font-size: .85rem; opacity: .6; }
+.pfw-empty { padding: 20px 6px; font-size: .85rem; }   /* 70-C14: no dimming: its notices keep their own readable colours (WCAG AA) */
 .pfw-more { margin-top: 12px; min-height: 40px; padding: 0 16px; border-radius: 999px; cursor: pointer;
   border: 1px dashed var(--border-color, rgba(128,128,128,.35)); background: none; color: inherit; font-size: .8rem; }
 .pfw-skel-row { display: flex; flex-direction: column; gap: 8px; }

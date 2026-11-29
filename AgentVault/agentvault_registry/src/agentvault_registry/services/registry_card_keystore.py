@@ -168,7 +168,11 @@ async def rotate_signing_key(
     *,
     grace_days: int = 7,
 ) -> models.RegistrySigningKey:
-    """Mint a new key, mark the prior current row expired NOW + grace_days."""
+    """Mint a new key, mark the prior current row expired NOW + grace_days.
+
+    V0678 78-JA: the prior row is RETIRED at the same instant the new one starts (retired_at = the new row's created_at, so
+    the two windows meet) and its private half is removed: a retired key signs nothing again, and the archive
+    (/.well-known/registry-jwks-archive.json) keeps its public half for what it signed inside its window."""
     max_seq = (await db.execute(
         select(func.coalesce(func.max(models.RegistrySigningKey.rotation_seq), 0))
         .where(models.RegistrySigningKey.registry_spiffe_id == spiffe_id)
@@ -180,6 +184,8 @@ async def rotate_signing_key(
     now = datetime.datetime.now(datetime.timezone.utc)
     if existing is not None:
         existing.expires_at = now + datetime.timedelta(days=grace_days)
+        existing.retired_at = now                     # V0678 78-JA: the end of its window
+        existing.private_pem_encrypted = None         # V0678 78-JA: removed at retirement; it signs nothing again
 
     private_pem, public_jwk = _generate_eddsa()
     encrypted = _encrypt_pem(private_pem)
@@ -190,6 +196,7 @@ async def rotate_signing_key(
         private_pem_encrypted=encrypted,
         algorithm="EdDSA",
         expires_at=None,
+        created_at=now,                               # V0678 78-JA: its window starts where the prior one's ends
     )
     db.add(new_row)
     await db.flush()
@@ -202,13 +209,68 @@ async def rotate_signing_key(
     return new_row
 
 
+class RetiredKeyError(ValueError):
+    """A retired or revoked key was asked to sign: its private half is gone (V0678 78-JA)."""
+
+
 def load_private_key(row: models.RegistrySigningKey) -> Ed25519PrivateKey:
+    if not getattr(row, "private_pem_encrypted", None) or getattr(row, "revoked_at", None) is not None:
+        raise RetiredKeyError(f"signing key {row.registry_spiffe_id}#{row.rotation_seq} is retired or revoked: it signs nothing")
     pem = _decrypt_pem(row.private_pem_encrypted)
     return serialization.load_pem_private_key(pem.encode("utf-8"), password=None)
+
+
+class RevokeRefused(ValueError):
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status, self.detail = status, detail
+
+
+async def revoke_signing_key(
+    db: AsyncSession,
+    spiffe_id: str,
+    rotation_seq: int,
+    *,
+    reason: str,
+) -> Tuple[models.RegistrySigningKey, bool]:
+    """V0678 78-JA: revoke one RETIRED key for compromise. It leaves the JWKS at once (expires_at no later than now), the
+    archive publishes it as `revoked`, and it verifies nothing from then on, whatever a record's time says. The current key
+    is refused: rotate first (a registry must always have a key that signs). Returns (row, already) in the caller's
+    transaction; a key already revoked is answered as it stands."""
+    row = (await db.execute(
+        select(models.RegistrySigningKey)
+        .where(models.RegistrySigningKey.registry_spiffe_id == spiffe_id,
+               models.RegistrySigningKey.rotation_seq == int(rotation_seq))
+        .with_for_update()
+    )).scalar_one_or_none()
+    if row is None:
+        raise RevokeRefused(404, f"this registry has no signing key {spiffe_id}#{int(rotation_seq)}")
+    if row.revoked_at is not None:
+        return row, True
+    if row.expires_at is None:
+        raise RevokeRefused(409, f"{spiffe_id}#{row.rotation_seq} is the key that signs now: rotate it first, then revoke it")
+    reason = " ".join(str(reason or "").split())
+    if not (3 <= len(reason) <= 200):
+        raise RevokeRefused(422, "name why the key is revoked (3 to 200 characters)")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    row.revoked_at = now
+    row.revoked_reason = reason
+    row.private_pem_encrypted = None
+    if row.retired_at is None:
+        row.retired_at = now
+    exp = row.expires_at if row.expires_at.tzinfo else row.expires_at.replace(tzinfo=datetime.timezone.utc)
+    if exp > now:
+        row.expires_at = now                          # out of the JWKS at once
+    await db.flush()
+    logger.warning("[RegistryCardKeystore] REVOKED signing key %s#%d: %s", spiffe_id, row.rotation_seq, reason)
+    return row, False
 
 
 __all__ = [
     "get_or_mint_signing_key",
     "rotate_signing_key",
+    "revoke_signing_key",
     "load_private_key",
+    "RetiredKeyError",
+    "RevokeRefused",
 ]

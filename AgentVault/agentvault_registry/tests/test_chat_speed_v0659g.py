@@ -200,7 +200,7 @@ def test_a_thread_stops_at_its_first_failure_and_its_later_rows_wait(peers):
     before = datetime.datetime.now(datetime.timezone.utc)
     out = asyncio.run(fed.drain_outbox(db))
     assert [(p[1]) for p in posts] == [1, 1], "c1 seq 2 was not sent after c1 seq 1 failed; c2 went on"
-    assert out == {"considered": 3, "delivered": 1, "failed": 1, "batch_limit": 50, "peers": 1}
+    assert out == {"considered": 3, "delivered": 1, "failed": 1, "dead": 0, "batch_limit": 50, "peers": 1}
     assert rows[1].attempts == 0 and rows[1].delivered_at is None, "the held row spent no attempt"
     retry_in = (rows[0].next_attempt_at - before).total_seconds()
     assert 0.9 <= retry_in < 2.0, f"the first retry after a second, not {retry_in:.1f} s"   # BASE: 5 s

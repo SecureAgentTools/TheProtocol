@@ -28,7 +28,7 @@
       <div v-else class="ph-bal-num" :class="{ long: balStr.length > 12 }">{{ mask(balStr) }}</div>
       <div v-if="heroErr && summary" class="ph-stale" data-testid="ph-hero-stale">{{ t('pocket.home.stale', 'refresh failed — showing the last loaded numbers') }}</div>
       <div class="ph-bal-sub" v-if="!loading">
-        <span class="ph-chip"><Icon name="mdi:lock" /> {{ mask(amount(summary?.total_staked_balance)) }}{{ ' ' }}{{ t('pocket.home.staked', 'locked') }}</span>
+        <span class="ph-chip" data-testid="ph-locked" :title="mask(heldTitle)"><Icon name="mdi:lock" /> {{ mask(amount(fleetHeld(summary).total)) }}{{ ' ' }}{{ t('pocket.home.staked', 'locked') }}</span>
         <span class="ph-chip"><Icon name="mdi:robot" /> {{ agentCountLabel }}</span>
       </div>
       <div class="ph-updated" v-if="updatedAt && !loading">{{ t('pocket.home.asOf', 'as of') }}{{ ' ' }}{{ updatedAt }}</div>
@@ -174,6 +174,7 @@ import { usePocketAgent } from '@/composables/usePocketAgent'
 import { usePocketLock } from '@/composables/usePocketLock'
 import { usePullToRefresh } from '@/composables/usePullToRefresh'
 import { marksForMany } from '@/services/pocketMarks'
+import { fleetHeld, fleetTotal, heldLines } from '@/services/fleetHeld'
 import { EARNED_TIERS, type EarnedMarks } from '@/services/api/trackRecord'
 import { useLedgerStream } from '@/composables/useLedgerStream'
 import { developerApi, type TegSummary } from '@/services/api/developers'
@@ -212,7 +213,9 @@ const marks = ref<Record<string, EarnedMarks>>({})
 // param is `tier`, NOT `t`: `t` is the translate function in this scope.
 const tierLabel = (tier: string | null) => EARNED_TIERS.find(x => x.tier === tier)?.label || ''
 const payRefused = ref('')
-const balStr = computed(() => amount(summary.value?.total_balance))
+// V0674 74-HB: the balance is liquid plus everything held, and "locked" is what is held (services/fleetHeld)
+const balStr = computed(() => amount(summary.value ? fleetTotal(summary.value) : undefined))
+const heldTitle = computed(() => summary.value ? heldLines(fleetHeld(summary.value), n => amount(n), String((summary.value as any)?.currency || ''), tp).join('\n') : '')
 /* Counted nouns are composed in JS, never through a params-carrying t():
    the count renders from the template, the noun picks its one/many key. */
 const agentCountLabel = computed(() => {

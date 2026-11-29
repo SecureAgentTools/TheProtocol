@@ -119,7 +119,8 @@ export interface RegistryCardCommitments {
 }
 
 export interface RegistryCardV03 {
-  registry_card_version: '0.3'
+  /** the card's own version (0.6 today, 0.7 from K1); read from the card, never written here */
+  registry_card_version: string
   identity: {
     spiffe_id: string
     registry_name: string

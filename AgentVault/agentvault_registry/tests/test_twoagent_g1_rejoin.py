@@ -187,4 +187,5 @@ async def test_the_mirror_lookup_asks_only_for_a_thread_the_other_registry_hosts
     got = await fed.mirror_thread_with(_Q(), cs.Actor("agent", agent_did=B_DID, display_name="B"), f"{A_DID}@{HOST}")
     assert got is None
     assert "c.host_registry IS NOT NULL" in seen["sql"] and "c.kind = 'dm'" in seen["sql"]
-    assert seen["params"] == {"k": f"{A_DID}@{HOST}", "mt": "agent", "mi": B_DID}
+    # V0670 70-C12: the counterparty is asked for under every form its seat may be stored under (an agent's older agt: form too)
+    assert seen["params"] == {"ks": [f"{A_DID}@{HOST}", f"agt:{A_DID}@{HOST}"], "mt": "agent", "mi": B_DID}

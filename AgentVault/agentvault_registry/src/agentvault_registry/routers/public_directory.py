@@ -45,7 +45,85 @@ _TIMEOUT = 20.0
 
 
 def _upstream() -> str:
-    return (os.getenv("DIRECTORY_MTLS_URL", "") or "").strip().rstrip("/")
+    """The index the GraphQL and health reads go to: DIRECTORY_MTLS_URL, else the first of DIRECTORY_MTLS_URLS (V0674 74-X3: the
+    registries read asks every index, services/directory_registries.read_indexes)."""
+    one = (os.getenv("DIRECTORY_MTLS_URL", "") or "").strip().rstrip("/")
+    if one:
+        return one
+    from agentvault_registry.services.directory_registries import index_urls
+    urls = index_urls()
+    return urls[0] if urls else ""
+
+
+# ── V0672 72-OP2: a cloud operator reads its frame's Directory through its OWN registry ───────────────────────────────────
+# One flag writes every half (CLAUDE.md PART 1: a capability with several halves is written by one flag): with
+# DIRECTORY_VIA_PARENT on, an operator (which holds no index of its own) answers the three reads below by relaying them to its
+# parent frame over the federation lane it already holds (core/parent_lane: the parent's mTLS federation address, this
+# registry's SVID, the /api/v1/federation/directory aliases further down), and its registry-config advertises its OWN
+# /api/v1/public/directory, so the console reads the index same-origin. The earlier shape (§OPDIST) pointed the operator's
+# console at the frame's public path, cross-origin, and was written only by a provisioner that the production operators predate.
+PARENT_PATH = "/api/v1/federation/directory"
+
+
+def via_parent() -> bool:
+    """This registry relays the Directory to its parent frame: the flag is on and it has no index of its own (a frame with
+    DIRECTORY_MTLS_URL never relays)."""
+    on = (os.getenv("DIRECTORY_VIA_PARENT", "false") or "false").strip().lower() in ("1", "true", "yes", "on")
+    return on and not _upstream()
+
+
+def advertised_url() -> str:
+    """The Directory address registry-config gives the console: DIRECTORY_PUBLIC_URL where it is set (a frame, unchanged),
+    else, relaying, this registry's own public path; else none."""
+    configured = (os.getenv("DIRECTORY_PUBLIC_URL", "") or "").strip()
+    if configured:
+        return configured
+    if via_parent():
+        from agentvault_registry.core.federation_view import web_origin
+        from agentvault_registry.core.public_url import public_base_url_static
+        origin = web_origin(public_base_url_static())
+        return f"{origin}/api/v1/public/directory" if origin else "/api/v1/public/directory"
+    return ""
+
+
+def discovery_enabled() -> bool:
+    """Whether the console offers the index beside its own discovery: DISCOVERY_VIA_DIRECTORY with an address (a frame), or
+    the relay's one flag (an operator)."""
+    flag = (os.getenv("DISCOVERY_VIA_DIRECTORY", "false") or "false").strip().lower() in ("1", "true", "yes", "on")
+    return (flag and bool((os.getenv("DIRECTORY_PUBLIC_URL", "") or "").strip())) or via_parent()
+
+
+def _named(status: int, message: str) -> Response:
+    import json as _json
+    return Response(content=_json.dumps({"errors": [{"message": message}]}), status_code=status, media_type="application/json")
+
+
+async def _relay(db, method: str, sub: str, body: Optional[bytes] = None) -> Response:
+    """One read relayed to the parent frame's federation alias, its answer passed through unchanged; every way it cannot
+    be made is named (an unknown lane, no SVID, a parent that predates the alias, an unreachable parent), never an empty
+    list."""
+    from agentvault_registry.core import parent_lane
+    origin = await parent_lane.resolve_origin(db)
+    try:
+        await db.rollback()   # the peer read is done: no pooled connection waits on the parent
+    except Exception:  # noqa: BLE001
+        pass
+    if not origin:
+        return _named(503, "this registry's parent frame is not reachable over the federation lane yet")
+    verify = parent_lane.client_verify(origin)
+    if verify is None:
+        return _named(503, "this registry holds no SVID to present on its parent frame's federation lane")
+    url = f"{origin}{PARENT_PATH}{sub}"
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT, verify=verify) as client:
+            r = await client.request(method, url, content=body,
+                                     headers={"Content-Type": "application/json"} if body is not None else None)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[directory] the parent frame's Directory unreachable at %s: %s", url, type(e).__name__)
+        return _named(502, "the parent frame's Directory is unreachable")
+    if parent_lane.route_missing(r.status_code, r.text):
+        return _named(502, "the parent frame does not serve the Directory on its federation lane yet")
+    return Response(content=r.content, status_code=r.status_code, media_type=r.headers.get("content-type", "application/json"))
 
 
 def _client_kwargs(url: str) -> dict:
@@ -85,9 +163,15 @@ def _client_kwargs(url: str) -> dict:
 
 
 @router.post("/graphql")
-async def directory_graphql(request: Request) -> Response:
-    """Forward one GraphQL query to the federated index over mTLS, and return its answer verbatim."""
+async def directory_graphql(request: Request, db=Depends(database.get_db)) -> Response:
+    """Forward one GraphQL query to the federated index over mTLS, and return its answer verbatim (an operator: through its
+    parent frame, V0672 72-OP2)."""
     up = _upstream()
+    if not up and via_parent():
+        body = await request.body()
+        if len(body) > _MAX_BODY:
+            return Response(content='{"errors":[{"message":"query too large"}]}', status_code=413, media_type="application/json")
+        return await _relay(db, "POST", "/graphql", body)
     if not up:
         # Named, not silent: an unconfigured index is a posture, and the console shows the strip
         # only when `directory_url` is set, so this is reachable mainly by a direct caller.
@@ -112,10 +196,12 @@ async def directory_graphql(request: Request) -> Response:
 
 
 @router.get("/health")
-async def directory_health() -> Response:
+async def directory_health(db=Depends(database.get_db)) -> Response:
     """The index's own health, read over the same mTLS hop, so a reader can tell an index that is
     down from a lane that is misconfigured, which the strip alone cannot."""
     up = _upstream()
+    if not up and via_parent():
+        return await _relay(db, "GET", "/health")
     if not up:
         return Response(content='{"configured":false}', status_code=200, media_type="application/json")
     try:
@@ -140,6 +226,21 @@ async def directory_registries(db=Depends(database.get_db)) -> JSONResponse:
     from agentvault_registry.core.public_url import public_base_url_static
     from agentvault_registry.services import directory_registries as dr
 
+    if not _upstream() and via_parent():
+        # V0672 72-OP2: the frame's answer, each verified registry marked again against THIS registry (self, its peers)
+        import json as _json
+        relayed = await _relay(db, "GET", "/registries")
+        if relayed.status_code != 200:
+            return relayed
+        try:
+            answer = _json.loads(relayed.body)
+        except ValueError:
+            return _named(502, "the parent frame's Directory answered something that is not JSON")
+        # this registry's web origin (an operator's PUBLIC_URL carries its :8443 federation port, which no card names)
+        from agentvault_registry.core.federation_view import web_origin
+        dr.remark_relations(answer, peers=await dr.load_peers(db),
+                            own_public_url=web_origin(public_base_url_static()) or public_base_url_static())
+        return JSONResponse(answer)
     if not _upstream():
         return JSONResponse({"configured": False, "registries": []})
     redis = await dr.redis_handle()
@@ -159,15 +260,31 @@ async def directory_registries(db=Depends(database.get_db)) -> JSONResponse:
     except Exception:  # noqa: BLE001
         pass
     try:
-        rows = await dr.index_registries()
+        # V0674 74-X3: every configured index (DIRECTORY_MTLS_URLS), their union; a failed index is named, the others answer
+        result = await dr.read_indexes(peers=peers, own_public_url=public_base_url_static(), redis=redis)
     except dr.IndexUnavailable as e:
         return JSONResponse({"configured": True, "error": str(e)}, status_code=502)
-    result = await dr.read_registries(rows, peers=peers, own_public_url=public_base_url_static(), redis=redis)
-    body = {"configured": True,
-            "index_serves_cards": not any(isinstance(r, dict) and r.get("_index_serves_cards") is False for r in rows),
-            **result}
+    body = {"configured": True, **result}
     try:
         await redis.set(dr.RESULT_KEY, _json.dumps(body), ex=dr.RESULT_CACHE_SEC)
     except Exception:  # noqa: BLE001
         pass
     return JSONResponse(body)
+
+
+# V0672 72-OP2: the frame's side. Its cloud operators read the Directory over the federation lane: the frame's nginx-federation
+# forwards /api/v1/federation/ with the operator's certificate vouched, and these aliases answer only such a request
+# (core/mtls_auth.require_vouched_peer_cert); they are the three public reads above, unchanged.
+from agentvault_registry.core.federation_auth import require_peer_registry_identity  # noqa: E402
+from agentvault_registry.core.mtls_auth import require_vouched_peer_cert  # noqa: E402
+
+# the terminator's vouching first, then an admitted peer's identity (as the IRONHAND aliases' own handlers ask): only this
+# frame's peers read its index this way, and the route is a peer route (mTLSPeer) where the reference and the auth tiers read it
+federation_router = APIRouter(prefix=PARENT_PATH, tags=["Public"],
+                              dependencies=[Depends(require_vouched_peer_cert), Depends(require_peer_registry_identity)])
+federation_router.add_api_route("/graphql", directory_graphql, methods=["POST"],
+                                summary="The federated index's GraphQL for a cloud operator of this frame (the federation lane)")
+federation_router.add_api_route("/health", directory_health, methods=["GET"],
+                                summary="The federated index's health for a cloud operator of this frame (the federation lane)")
+federation_router.add_api_route("/registries", directory_registries, methods=["GET"],
+                                summary="The registries the federated index knows, for a cloud operator of this frame (the federation lane)")

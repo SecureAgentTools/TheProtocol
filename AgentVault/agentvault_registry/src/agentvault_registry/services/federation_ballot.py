@@ -132,8 +132,18 @@ async def sign_ballot(db: AsyncSession, ballot: Dict[str, Any]) -> Dict[str, Any
             "signature": sign_with_keypair(ballot, key_row)}
 
 
-def verify_envelope(envelope: Dict[str, Any], jwks: Dict[str, Any], *, caller_td: str) -> Tuple[bool, str]:
-    """Exact kid, under this caller's trust domain and the /registry/ path, and a signature that verifies."""
+NO_KID = "the caller's key set does not carry this kid"
+
+
+def verify_envelope(envelope: Dict[str, Any], jwks: Dict[str, Any], *, caller_td: str,
+                    archive: Optional[Dict[str, Any]] = None) -> Tuple[bool, str]:
+    """Exact kid, under this caller's trust domain and the /registry/ path, and a signature that verifies.
+
+    V0678 78-JA: `archive` is for RE-VERIFYING a ballot already received and stored, never for one arriving now (receive_ballot
+    passes none: a ballot arriving now verifies against the keys that sign now and the grace, or a leaked retired key could cast a
+    backdated ballot today; session-code's review). Given, and only when the caller's published keys do not carry the kid, the
+    caller's archive of retired keys may verify it (services/registry_key_archive.key_from_archive): a retired key only when the
+    ballot's own signed cast_at lies inside the key's window, a revoked key never."""
     from .registry_card_signer_impl import verify_with_jwk
     kid = str(envelope.get("kid") or "")
     if envelope.get("alg") != "EdDSA" or not isinstance(envelope.get("ballot"), dict) or not envelope.get("signature"):
@@ -141,8 +151,17 @@ def verify_envelope(envelope: Dict[str, Any], jwks: Dict[str, Any], *, caller_td
     if not kid.startswith(f"spiffe://{caller_td}/registry/") or "#" not in kid:
         return False, "the kid is not a registry card key of the caller's trust domain"
     key = next((k for k in (jwks or {}).get("keys") or [] if k.get("kid") == kid), None)
+    if key is None and archive is None:
+        return False, NO_KID
     if key is None:
-        return False, "the caller's key set does not carry this kid"
+        from . import registry_key_archive as rka
+        key, why = rka.key_from_archive(kid, archive, envelope["ballot"].get("cast_at"))
+        if key is None:
+            return False, {rka.NO_KEY: f"{NO_KID}, and neither does its archive of retired keys",
+                           rka.REVOKED: "the ballot's key is revoked: it verifies nothing",
+                           rka.OUTSIDE_WINDOW: "the ballot's cast_at lies outside its key's window (retired keys sign nothing)",
+                           rka.NO_SIGNED_TIME: "the ballot carries no signed cast_at to place it in its key's window",
+                           }.get(why, "the archive's entry for this key cannot be read")
     if not verify_with_jwk(envelope["ballot"], str(envelope["signature"]), key):
         return False, "the signature does not verify"
     return True, "verified"
@@ -347,6 +366,7 @@ async def receive_ballot(db: AsyncSession, caller_spiffe: str, envelope: Dict[st
         raise BallotRefusal(422, "not_a_ballot", "the ballot needs a proposal_id and a choice of for, against or abstain.")
     if cast > now_utc() + _dt.timedelta(seconds=MAX_CLOCK_SKEW_SECONDS):
         raise BallotRefusal(422, "cast_in_future", "the ballot is dated in the future.")
+    # V0678 78-JA (session-code's review): a ballot ARRIVING now verifies against the caller's published keys only, never its archive
     ok, why = verify_envelope(envelope, await fetch_peer_jwks(row), caller_td=td)
     if not ok:
         raise BallotRefusal(403, "bad_signature", why)

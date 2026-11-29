@@ -48,6 +48,9 @@ logger = logging.getLogger(__name__)
 # Closed action vocabulary (v1). Additive later (bridge, forge publication, ...).
 # Unknown actions are rejected at profile PUT and at record time, so an older
 # deployment can never silently misread a newer declaration.
+# V0671 71-RG3: an entry's authority_frame is a trust domain (the licence module's own pattern)
+_TD = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+
 REG_ACTIONS = (
     "exchange.listing",     # AGORA listing approval (admin act)
     "exchange.ipo",         # opening an IPO float to purchase (same admin act)
@@ -75,6 +78,18 @@ def declared_scope(action: str, entry: Dict[str, Any]) -> str:
     return entry.get("scope", _DEFAULT_SCOPE.get(action, "registry"))
 
 _EVIDENCE_HASH_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def regulation_catalogue() -> Dict[str, Any]:
+    """V0679 79-JS: what can be regulated here, published once (GET /api/v1/public/registry-config `regulation_catalogue`): every act
+    REGAUTH knows in its order, whether it is shown and never gated, and the scope the gate applies when a declaration names none; and the
+    domains a regulator's claim can name, with the ones a rail reads. Built at the call from the constants the gate and the certificate
+    issuer read (REG_ACTIONS, DISPLAY_ONLY_ACTIONS, declared_scope; regulator_role.DOMAINS, ACTING_DOMAINS), never a copy of them."""
+    from . import regulator_role as _rr
+    return {
+        "actions": [{"action": a, "display_only": a in DISPLAY_ONLY_ACTIONS, "default_scope": declared_scope(a, {})} for a in REG_ACTIONS],
+        "domains": [{"domain": d, "acting": d in _rr.ACTING_DOMAINS} for d in _rr.DOMAINS],
+    }
 
 try:  # metrics are best-effort; never let observability break the gate
     from prometheus_client import Counter
@@ -131,10 +146,39 @@ def validate_requirements_block(block: Any) -> List[str]:
         note = entry.get("note")
         if note is not None and (not isinstance(note, str) or len(note) > 500):
             errs.append(f"{prefix}.note: must be a string (max 500 chars)")
+        # V0671 71-RG3: the regulator frame whose live certificate may cover this act (its trust domain; DESIGN 2026-11-21 section 3.2 step 1)
+        af = entry.get("authority_frame")
+        if af is not None and (not isinstance(af, str) or not _TD.match(af.strip().lower())):
+            errs.append(f"{prefix}.authority_frame: a regulator frame's trust domain (a host name)")
         for k in entry.keys():
-            if k not in ("authority", "scope", "mode", "note"):
+            if k not in ("authority", "scope", "mode", "note", "authority_frame"):
                 errs.append(f"{prefix}.{k}: unknown key")
     return errs
+
+
+async def certificate_cover(db: AsyncSession, action: str, req: Dict[str, Any]) -> Tuple[Optional[Any], str]:
+    """(the live held certificate that covers this act, the certificates' mode): only from the regulator frame the entry names
+    (`authority_frame`), only one whose permitted actions include the act. Nothing while the mode is off or the entry names no frame; a read
+    that fails is no cover (the recorded-authorization path decides as before)."""
+    from agentvault_registry.services import regulatory_certificates as rc
+    cmode = rc.mode()
+    frame = str(req.get("authority_frame") or "").strip().lower()
+    if cmode == "off" or not frame:
+        return None, cmode
+    from agentvault_registry.core.registry_environment import registry_environment
+    try:
+        for c in await rc.live_held_naming_this(db):     # V0679 79-OPC: only a certificate whose subject is this registry is cover
+            if str(c.issuer_trust_domain or "").lower() == frame and action in ((c.payload or {}).get("permitted_actions") or []):
+                if (c.payload or {}).get("demonstration") is True and registry_environment() != "sandbox":
+                    # V0674 74-DM (the legal draft's section 4.11(g)): a demonstration regulator's certificate never covers a regulated act
+                    # outside a registry that states it is a sandbox (unset reads production), whatever REGULATORY_CERTIFICATES_MODE says
+                    logger.warning("[REGAUTH] a demonstration certificate is no cover on %s: certificate=%s regulator=%s action=%s",
+                                   registry_environment(), str(c.hash)[:16], c.issuer_trust_domain, action)
+                    continue
+                return c, cmode
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[REGAUTH] the held certificates were not read (no cover): %s", type(e).__name__)
+    return None, cmode
 
 
 def declared_requirement(profile: Optional[Dict[str, Any]], action: str) -> Optional[Dict[str, Any]]:
@@ -227,6 +271,21 @@ async def check_regulatory_authorization(
             action, lookup_subject or "-", auth.id, auth.reference_id, actor or "-",
         )
         return
+
+    # V0671 71-RG3: a live certificate from the regulator frame the entry names, whose permitted actions include this act, is cover beside
+    # a recorded authorization. REGULATORY_CERTIFICATES_MODE enforce lets the act through on it; shadow only logs that it would.
+    # A certificate is frame-wide, so it covers only an act declared at registry scope: a per_subject act needs its own authorization for
+    # each subject (decided 2026-11-21, work room seq 400).
+    cover, cmode = await certificate_cover(db, action, req) if scope == "registry" else (None, "off")
+    if cover is not None:
+        if cmode == "enforce":
+            _count(action, "ALLOW_CERTIFICATE", entry_mode)
+            logger.info("[REGAUTH] decision=allow-certificate action=%s subject=%s certificate=%s regulator=%s actor=%s",
+                        action, lookup_subject or "-", cover.hash[:16], cover.issuer_trust_domain, actor or "-")
+            return
+        _count(action, "WOULD_COVER", entry_mode)
+        logger.warning("[REGAUTH] decision=would-cover mode=shadow action=%s subject=%s certificate=%s regulator=%s actor=%s",
+                       action, lookup_subject or "-", cover.hash[:16], cover.issuer_trust_domain, actor or "-")
 
     authority = req.get("authority", "?")
     if entry_mode != "enforce":

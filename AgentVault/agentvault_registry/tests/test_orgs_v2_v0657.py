@@ -604,7 +604,7 @@ def test_the_listed_feed_names_only_listed_organizations_with_hosted_logos_and_i
     from agentvault_registry.routers import organizations as r
     monkeypatch.setattr("agentvault_registry.core.public_url.public_ui_origin", lambda: "https://eu.example")
     monkeypatch.setattr("agentvault_registry.core.public_url.public_ui_url_static", lambda: "https://eu.example/ui")
-    row = (ORG, "sessions", "Sessions", "We ship", "javascript:alert(1)", SHA, None, 3, 7, 2)
+    row = (ORG, "sessions", "Sessions", "We ship", "javascript:alert(1)", SHA, None, 3, 7, 2, True)
     db = _Db(("SELECT count(*) FROM organizations o", _Result(scalar=1)), ("ORDER BY lower(o.name)", _Result([row])))
     out = _run(r.list_listed_organizations(limit=200, offset=0, db=db))
     assert all("((o.settings->'public_listing')::text = 'true')" in sql for sql, _ in db.calls)
@@ -613,6 +613,8 @@ def test_the_listed_feed_names_only_listed_organizations_with_hosted_logos_and_i
     assert org["website"] is None, "only an http(s) address is shown"
     assert (org["member_count"], org["agent_count"], org["settled_work"]) == (3, 7, 2)
     assert out["home"]["console"] == "https://eu.example/ui" and out["total"] == 1
+    assert org["open_books"] is True, "V0674 74-X5: the feed says whether the organization's public work-record feed is on"
+    assert "public_feed" not in org and "feed" not in org, "it says whether, never where: the index rebuilds the address"
 
 
 def test_both_public_listings_ask_one_opt_in_test_and_carry_the_logo_and_the_website():

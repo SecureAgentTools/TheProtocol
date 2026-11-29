@@ -289,11 +289,12 @@ async def test_agent_self_lifecycle_events(rig: FederationTestRig) -> AssertionR
         await _must(rig, "POST", "/api/v1/agents/self/rotate-signing-key",
                     body={"reason": "fedsuite event-matrix probe"}, jwt=agent["jwt"])
         await _must(rig, "DELETE", "/api/v1/agents/me", jwt=agent["jwt"])
-        expect = {t: did for t in ("AgentOnboarded", "AgentHeartbeat",
-                                   "AgentSigningKeyRotated", "AgentStatusChanged")}
+        # V0677 77-HB1: the heartbeat is still driven (an agent's own rail), but it writes presence and is leaving the ledger
+        # (77-HB0, 77-HB2), so no AgentHeartbeat is expected; the ledger-write check is events_ledger_probe below.
+        expect = {t: did for t in ("AgentOnboarded", "AgentSigningKeyRotated", "AgentStatusChanged")}
         return await _await_events(
             rig, expect, state, budget_sec=90.0,
-            description="agent onboarding, heartbeat, key rotation and deletion are evented")
+            description="agent onboarding, key rotation and deletion are evented")
     finally:
         await _cleanup(rig, [did])
 
@@ -400,6 +401,33 @@ async def test_capability_revoke_and_spawn_events(rig: FederationTestRig) -> Ass
 
 
 # ─── admin platform surfaces ───────────────────────────────────────────────
+
+@federation_test(
+    name="events_ledger_probe",
+    category="event_matrix",
+    budget_sec=90.0,
+    severity="critical",
+    requires=["sandbox-A-admin"],
+    tags=["event_emission", "admin", "ledger"],
+)
+async def test_ledger_probe_reaches_the_store(rig: FederationTestRig) -> AssertionResult:
+    """V0677 77-HB1: the ledger-write check's own event reaches the store.
+
+    The registry's store taking a write used to be read off an AgentHeartbeat; heartbeats are leaving the ledger. The admin writes
+    one LedgerProbe (POST /api/v1/admin/ledger-probe, its emission row from migration 0279) and the store must hold it under the
+    aggregate the answer names. The emitter answers true even for a write its policy refused, so the store is what is read.
+    """
+    state: Dict[str, Any] = {}
+    resp = await _must(rig, "POST", "/api/v1/admin/ledger-probe", body={"note": "fedsuite event-matrix ledger probe"})
+    agg = (resp or {}).get("aggregate_id") if isinstance(resp, dict) else None
+    state["probe"] = {k: (resp or {}).get(k) for k in ("aggregate_id", "idempotency_key", "blocked_by_policy", "store_status")} \
+        if isinstance(resp, dict) else resp
+    if not agg:
+        raise PreconditionUnmet(f"the ledger probe answered no aggregate_id ({str(resp)[:160]})")
+    return await _await_events(
+        rig, {"LedgerProbe": agg}, state, budget_sec=60.0,
+        description="the ledger probe reaches the event store")
+
 
 @federation_test(
     name="events_admin_broadcast_lifecycle",

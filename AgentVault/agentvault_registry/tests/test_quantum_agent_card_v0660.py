@@ -536,13 +536,15 @@ def test_served_documents_the_routes_and_the_parameters():
                             "/api/v1/quantum/agents/{agent_did}", "/api/v1/quantum/verdicts",
                             "/api/v1/quantum/workload-extension"]
     assert got["params"] == sorted(Q.DISCOVER_PARAMS)
-    assert got["listed"] == ["theprotocol_discoverQuantumAgents", "theprotocol_getQuantumWorkload",
+    # V0677 77-DQ: the acceptance rail's read joins the quantum reads (sorted, so it lists second)
+    assert got["listed"] == ["theprotocol_discoverQuantumAgents", "theprotocol_getQuantumAcceptance", "theprotocol_getQuantumWorkload",
                              "theprotocol_getQuantumWorkloadSchema"]
 
 
 # ── the MCP reads ────────────────────────────────────────────────────────────
 
-TOOLS = {"theprotocol_discoverQuantumAgents", "theprotocol_getQuantumWorkload", "theprotocol_getQuantumWorkloadSchema"}
+TOOLS = {"theprotocol_discoverQuantumAgents", "theprotocol_getQuantumWorkload", "theprotocol_getQuantumWorkloadSchema",
+         "theprotocol_getQuantumAcceptance"}   # V0677 77-DQ
 
 
 def _listed():
@@ -554,7 +556,7 @@ def test_the_reads_are_wired_tier_one_and_listed_only_where_served(mode):
     from agentvault_registry.mcp import audit, server, tool_categories as tc, tool_switches
     assert TOOLS <= set(server.TOOL_DISPATCH) and not (TOOLS & (server.TIER2_TOOLS | server.TIER3_TOOLS))
     assert TOOLS <= audit._TIER_1_TOOLS and tool_switches.NEEDS_QUANTUM_WORKLOADS == TOOLS
-    assert {tc.get_category(n) for n in TOOLS} == {"discovery"}
+    assert {tc.get_category(n) for n in TOOLS} == {"quantum"}   # V0669 T7: quantum has its own bucket
     assert not (_listed() & TOOLS), "off: the listing is the one before V0660"
     for m in ("shadow", "on"):
         mode(m)

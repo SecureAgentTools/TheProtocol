@@ -1,7 +1,10 @@
 {
   "_comment": "color-contrast nodes per accessibility check label, measured by a full run of the console lifecycle suite (scripts/fesuite/run.py). At or under: a known row; over: a failure. Lower it when a run measures fewer; never raise it to pass a run (fix the colour).",
-  "_run": "fes-20261001T200930Z-2839",
+  "_run": "fes-20261025T032016Z-0cfa",
   "visitor-logo": {
-    "color-contrast": 20
+    "color-contrast": 0
+  },
+  "visitor-phone-logo": {
+    "color-contrast": 0
   }
 }

@@ -154,3 +154,92 @@ def frame_row_keep_rank(row: Any) -> tuple:
     except (TypeError, ValueError):
         row_id = 0
     return (0 if on_lane else 1, 0 if synced_ts is not None else 1, -(synced_ts or 0.0), row_id)
+
+
+def reconcile_frame_rows(rc_rows, *, local_td: str, local_is_mainframe: bool) -> int:
+    """The sovereign-mesh reconcile's passes 1 to 3 over the peer rows `rc_rows` (moved from main.py's `_run_topology_bfs`, V0674
+    74-H2, so the passes run on real rows in a test): (1) the frame rows whose card claims sovereign-mainframe get their hop, (2) the
+    self-echo and duplicate dedup (one frame row per trust domain, kept by frame_row_keep_rank), (3) the chain backfill of NULL-parent
+    operators under their frame. Mutates the rows in place and returns how many changes it made; the caller commits.
+
+    V0674 74-H2: it never RAISES a row. Until V0674 pass 1 retyped every ACTIVE row whose card claimed sovereign-mainframe to `frame`, so
+    a registry's own card (relayed by the fan-out to every peer of whoever held it) put its trust domain into the live trust set. A row
+    that is not a frame keeps its type whatever its card says; only lowering happens here."""
+    import logging as _logging
+    logger = _logging.getLogger("agentvault_registry.main")
+    _frame_row_keep_rank = frame_row_keep_rank
+    _local_td, _local_is_mainframe = local_td, local_is_mainframe
+
+    def _row_is_mainframe(r) -> bool:
+        rc = r.cached_registry_card if isinstance(r.cached_registry_card, dict) else None
+        return bool(rc and (((rc.get("identity") or {}).get("tier")) == "sovereign-mainframe"))
+
+    _rc_changed = 0
+    frame_by_td: dict = {}
+    seen_frame_td: set = set()
+    # Pass 1+2: frame reclassify, self-echo + duplicate dedup.
+    # §FRAMETWIN (2026-09-29): the dedup keeps the FIRST frame row it meets per trust domain, so the
+    # iteration order decides which twin survives. It was the unordered SELECT's order, and on 09-07
+    # the 443 twin won on shenzhen and hochiminh. The keep rule lives in core/peer_group.py.
+    for r in sorted(rc_rows, key=_frame_row_keep_rank):
+        if (r.status or "").upper() != "ACTIVE":
+            continue
+        td = (r.trust_domain or "").strip().lower()
+        if not _row_is_mainframe(r):
+            continue
+        # self-echo dedup is MAINFRAME-only: a mainframe can mis-ingest its
+        # OWN sovereign identity as a peer (drop it). A cloud-op SHARES its
+        # parent frame's trust_domain, so a same-td sovereign-mainframe row is
+        # its LEGITIMATE parent — required for WS-C cross-TEG currency
+        # resolution. §pass78.2: the un-gated check deactivated cloud-op
+        # parent-frame rows → the FX guard then 409'd every cross-TEG transfer
+        # to that frame (prod incident 2026-06-04). Gate on is_mainframe so a
+        # cloud-op falls through → reclassify to frame + keep ACTIVE.
+        if td and td == _local_td:
+            if _local_is_mainframe:
+                r.status = "INACTIVE"; _rc_changed += 1
+                r.deactivated_reason = "self_echo"  # guard-set (RCA 2026-07-10)
+                import datetime as _dt_rc; r.deactivated_at = _dt_rc.datetime.now(_dt_rc.timezone.utc)
+                continue
+            # cloud-op: legit parent frame — fall through to reclassify + keep.
+        if not td:
+            continue
+        if r.peer_type != "frame":
+            # V0674 74-H2: a card never makes a frame. The live trust set takes every ACTIVE frame row's trust domain
+            # (core/mtls_auth.domains_from_peer_rows), and this row's card is the peer's own word, relayed by whoever holds it
+            # (the registry-card fan-out). Retyping to frame is the federation rail's act (the invitation approval, the
+            # provisioners, an admin); here a card may only lower a row (the self-echo above, the duplicate below).
+            logger.warning("[topology] peer row #%s %r (%s, trust domain %s) carries a card claiming sovereign-mainframe: a card does "
+                           "not make a frame, the row stays %s", r.id, r.name, r.peer_type, td, r.peer_type)
+            continue
+        if r.hop_distance is None:
+            r.hop_distance = 1; _rc_changed += 1
+        if td in seen_frame_td:
+            # duplicate frame (name variant of the same trust_domain)
+            r.status = "INACTIVE"; _rc_changed += 1
+            r.deactivated_reason = "duplicate_frame"  # guard-set (RCA 2026-07-10)
+            import datetime as _dt_rc; r.deactivated_at = _dt_rc.datetime.now(_dt_rc.timezone.utc)
+            _kept_fr = frame_by_td.get(td)
+            logger.warning(
+                "[topology] duplicate frame row #%s %r (%s) parked as duplicate_frame; kept #%s %r (%s) "
+                "for trust domain %s", r.id, r.name, r.base_url, getattr(_kept_fr, "id", None),
+                getattr(_kept_fr, "name", None), getattr(_kept_fr, "base_url", None), td)
+            continue
+        seen_frame_td.add(td)
+        frame_by_td[td] = r
+    # Pass 3: chain NULL-parent cross-frame operators under their frame.
+    for r in rc_rows:
+        if (r.status or "").upper() != "ACTIVE":
+            continue
+        if r.peer_type == "frame" or r.parent_registry_id is not None:
+            continue
+        td = (r.trust_domain or "").strip().lower()
+        if not td or td == _local_td:
+            continue
+        fr = frame_by_td.get(td)
+        if fr is not None and fr.id != r.id:
+            r.parent_registry_id = fr.id
+            if r.hop_distance is None:
+                r.hop_distance = (fr.hop_distance or 1) + 1
+            _rc_changed += 1
+    return _rc_changed

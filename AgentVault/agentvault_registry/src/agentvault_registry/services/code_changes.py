@@ -477,11 +477,17 @@ class CodeChangeFlow:
         mine = row.get("proposer_developer_id")
         if mine is None:
             return False
-        for did in (order.get("worker_did"), order.get("payee_did")):
-            if did and await self.s.developer_of_agent(did) == mine:
-                return True
+        # V0677 77-R1: decided by the one related-party rule (services/related_party.relate) on the store's facts; the same developer only.
+        from . import related_party as rp
+
+        async def side(did: Optional[str]) -> "rp.Side":
+            dev = await self.s.developer_of_agent(did) if did else None
+            return rp.Side(did=did, known=dev is not None, developer_id=dev)
         org = order.get("payee_org_id")
-        return bool(org) and await self.s.org_owner(org) == mine
+        rel = rp.relate(rp.Side(known=True, developer_id=mine), await side(order.get("worker_did")),
+                        payee=await side(order.get("payee_did")) if order.get("payee_did") else None, payee_org_id=org,
+                        payee_org_owner=await self.s.org_owner(org) if org else None)
+        return rel.answer == "same_developer"
 
     async def _row(self, cid: str) -> Dict[str, Any]:
         row = await self.s.get(cid)
@@ -630,6 +636,16 @@ class CodeChangeFlow:
         if has_bounty and actor.get("contributor"):
             raise CodeChangeRefusal(422, "contributor_branch_only", "a contributor from another registry proposes a branch with its "
                                                                      "commit: a bounty is posted and paid by this registry's members")
+        # V0677 77-B2: a change for a scheduled backlog item takes the item's order (its bounty, its treasury as the poster); the code is
+        # the proposer's own, so it is a branch with its commit, and its worker (paid on the merge record) is the proposer's agent here
+        item_id = str(body.get("backlog_item") or "").strip() or None
+        if item_id is not None:
+            if has_bounty:
+                raise CodeChangeRefusal(422, "bounty_or_branch", "a change for a backlog item takes the item's order as its bounty: name "
+                                                                 "the branch and the commit that do the work")
+            if actor.get("contributor"):
+                raise CodeChangeRefusal(409, "item_member_only", "a backlog item's order is taken by a member of this registry, whose "
+                                                                 "agent it pays here; a contributor from another registry bids on it")
         if has_branch:
             if not _SHA.match(str(commit or "")):
                 raise CodeChangeRefusal(422, "bad_commit", "a branch names its full commit id")
@@ -643,11 +659,15 @@ class CodeChangeFlow:
             if bounty <= 0:
                 raise CodeChangeRefusal(422, "bounty_or_branch", "the bounty is a positive amount")
         order_id = None
+        cid = "cc_" + secrets.token_hex(12)
+        taken = None
+        if item_id is not None:
+            taken = await self.s.take_backlog_item(actor, item_id, cid=cid, line_id=dist["id"] if dist is not None else None)
+            order_id = taken["order_id"]
         if has_bounty:
             order_id = await self.s.post_bounty_order(
                 actor, title=f"Code change: {title}"[:200], spec=order_spec(repository, pc.paths, problem, pc.sensitive),
                 bounty=bounty, currency=body.get("currency"))
-        cid = "cc_" + secrets.token_hex(12)
         now = self.s.now()
         line = {"code_distribution_id": dist["id"]} if dist is not None else {}
         if room is not None:
@@ -659,6 +679,9 @@ class CodeChangeFlow:
             "proposer_developer_id": actor.get("developer_id"), "sensitive": pc.sensitive, "state": "proposed",
             "acceptance": None, "proposal_id": None, "passed_at": None, "veto": None, "go": None, "merged": None,
             "created_at": now, "updated_at": now})
+        if taken is not None:
+            # the change exists (so the poster's verify is held for its merge, settlement_gate) before the order is given to it
+            await self.s.give_item_order(cid, taken, repository=repository, branch=str(branch).strip(), commit=str(commit))
         return await self.view(cid)
 
     def _verified(self, signed: Any, *, kind: str, cid: str, row: Dict[str, Any]) -> Dict[str, Any]:
@@ -1117,12 +1140,23 @@ class CodeChangeFlow:
         if row["state"] == "merged" and status == "submitted":
             out = await self.s.settle_order(oid, actor=actor)
             await self.s.update(cid, merged={**(row.get("merged") or {}), "settlement": out}, updated_at=self.s.now())
+            if out.get("ok"):
+                await self._backlog_after(cid, "paid")
             return out
         if row["state"] in RETURN_REASONS and status in ("open", "awarded", "submitted"):
             if row["state"] == "failed" and await self._bounty_hold_until(row) is not None:
                 return None          # held: the maintainer's go may still pass the change (the bootstrap rule)
-            return await self.s.return_order(oid, actor=actor, reason=reason or RETURN_REASONS[row["state"]])
+            out = await self.s.return_order(oid, actor=actor, reason=reason or RETURN_REASONS[row["state"]])
+            if out.get("ok"):
+                await self._backlog_after(cid, "returned")
+            return out
         return None
+
+    async def _backlog_after(self, cid: str, outcome: str) -> None:
+        """V0677 77-B2: the backlog item a change took the order of follows the money (services/backlog.after_change)."""
+        step = getattr(self.s, "backlog_after_change", None)
+        if step is not None:
+            await step(cid, outcome)
 
     async def _bounty_hold_until(self, row: Dict[str, Any]) -> Optional[dt.datetime]:
         """V0666 (gwo_b4ab7b9b7b3595d6dad05e6b): until when a failed change's bounty stays in escrow, or None when it is not held.
@@ -1219,6 +1253,7 @@ class CodeChangeFlow:
         order = await self.s.order(row["order_id"]) if row.get("order_id") else None
         out.update(
             order_status=(order or {}).get("status"),
+            order_model_usage=(order or {}).get("model_usage"),   # V0677 77-MU: what the order's worker reported, or None
             settlement=(row.get("merged") or {}).get("settlement") if isinstance(row.get("merged"), dict) else None,
             reviews=[{k: r.get(k) for k in ("reviewer_developer_id", "verdict", "commit", "findings", "at")} for r in reviews],
             reviews_needed=rv.needed,
@@ -1261,6 +1296,14 @@ async def sweep_ended(store: Any) -> int:
     log = logging.getLogger(__name__)
     flow = CodeChangeFlow(store)
     moved = 0
+    # V0677 77-B2 (session-tester's review): a backlog item's order given to a change whose hand-in was refused after the award is handed
+    # in again here until it lands, so a merged change's order never stays awarded with its worker unpaid
+    retry = getattr(store, "retry_item_handins", None)
+    if retry is not None:
+        try:
+            await retry()
+        except Exception:  # noqa: BLE001
+            log.warning("[code-changes] sweep: the backlog items' hand-ins could not be retried", exc_info=True)
     rows = list(await store.ended())
     # V0666 D1: a line's open ballots close here too (they carry no governance proposal for the auto tally to close)
     lines = getattr(store, "open_distribution_ballots", None)
@@ -1284,6 +1327,14 @@ async def sweep_ended(store: Any) -> int:
 
 
 # --- the Guild verify waits for the merge --------------------------------------------------------------------------
+
+def item_handin(cid: str, repository: str, branch: str, commit: str) -> Any:
+    """V0677 77-B2: what a backlog item's change hands in to the item's order: the branch and its commit (the Guild's SubmitIn), the one
+    shape the first try and the sweep's retry both send."""
+    from ..routers import guild as g
+    return g.SubmitIn(deliverable={"uri": f"{repository}@{branch}", "text": f"Code change {cid}"},
+                      commits=[g.CommitRefIn(repo=repository, commit=commit)])
+
 
 async def settlement_gate(db: Any, order_id: str) -> None:
     """Called by routers/guild verify before it claims the money (after the quantum gate; session-watch, room seq 3409):
@@ -1424,17 +1475,92 @@ class DbStore:
 
     async def settle_order(self, oid: str, *, actor: str) -> Dict[str, Any]:
         """Slice 2: the Guild settles a submitted order to its worker (routers/guild.settle_submitted_order); a 409
-        (not submitted, a cross-registry worker) is said, nothing moved."""
+        (not submitted, a cross-registry worker, an agreed test that does not pass) is said, nothing moved."""
         await self.check_governing()     # V0666: the governing registry only (services/code_authority)
         from fastapi import HTTPException
         from ..routers.guild import settle_submitted_order
+        from . import acceptance as _acceptance
         try:
+            # V0677 77-B2: the order's agreed test binds this settle as it binds the poster's verify (a backlog item's order carries the
+            # item's test); an order with none (every bounty a change posts itself) passes, as before
+            await _acceptance.settlement_gate(self.db, "guild_work_order", oid)
             out = await settle_submitted_order(self.db, oid, actor=actor, via="governed_code")
         except HTTPException as e:
             if e.status_code != 409:
                 raise
             return {"ok": False, "why": str(e.detail)}
         return {"ok": True, "status": out.get("status"), "payout": out.get("payout"), "payee": out.get("payee")}
+
+    # -- V0677 77-B2: a change takes a scheduled backlog item's order --
+    async def take_backlog_item(self, actor: Dict[str, Any], item_id: str, *, cid: str, line_id: Optional[str]) -> Dict[str, Any]:
+        """The item checked and marked in work for the change (services/backlog.take_for_change), not committed: the change's insert
+        commits both. A refusal is the backlog's own, said as a change's."""
+        from . import backlog as bl
+        try:
+            return await bl.take_for_change(self.db, developer_id=actor.get("developer_id"), agent_did=actor.get("did"),
+                                            item_id=item_id, cid=cid, line_id=line_id)
+        except bl.BacklogRefusal as r:
+            await self.db.rollback()
+            raise CodeChangeRefusal(r.status, r.code, r.sentence)
+
+    async def give_item_order(self, cid: str, taken: Dict[str, Any], *, repository: str, branch: str, commit: str) -> None:
+        """The item's order given to the change, through the Guild's own steps: the proposer's agent bids the bounty, the treasury awards
+        that bid (the rule: an item's change takes its order), and the agent hands in the branch's commit. The money waits for the merge
+        record (close_money) or goes back on a failed ballot, a veto or a withdrawal. Refused before the award, nothing moved: the change is
+        withdrawn without its order and the item scheduled again. Refused at the hand-in: the order is the agent's, the change stands."""
+        from fastapi import HTTPException
+        from sqlalchemy import select
+        from .. import models
+        from ..routers import guild as g
+        from . import backlog as bl
+        oid = taken["order_id"]
+        try:
+            treasury = (await self.db.execute(select(models.Agent).where(models.Agent.did == taken["poster_did"]))).scalar_one_or_none()
+            if treasury is None:
+                raise HTTPException(409, detail="the item's order names a poster this registry does not hold")
+            bid = await g.place_bid(oid, g.BidIn(price=float(taken["bounty"]), pitch=f"Code change {cid}"), agent=self.agent, db=self.db)
+            await g._award(oid, g.AwardIn(bid_id=int(bid["bid_id"])), treasury, self.db, actor_did=f"code-change:{cid}")
+        except HTTPException as e:
+            await self.db.rollback()
+            if ((await self.order(oid)) or {}).get("status") == "open":
+                await self.update(cid, state="withdrawn", order_id=None, updated_at=self.now())
+                await bl.release_take(self.db, item_id=taken["item_id"], cid=cid)
+            raise CodeChangeRefusal(409, "item_order_refused", f"the item's order did not take this change: {e.detail}")
+        try:
+            await g.submit(oid, item_handin(cid, repository, branch, commit), agent=self.agent, db=self.db)
+        except HTTPException as e:
+            await self.db.rollback()
+            raise CodeChangeRefusal(409, "item_delivery_refused", f"the change is proposed and the item's order is your agent's, but its "
+                                                                  f"hand-in was refused: {e.detail}. Withdraw the change to return the bounty")
+
+    async def retry_item_handins(self) -> int:
+        """The hand-ins a backlog item's change still owes its order (awarded to the proposer's agent, never handed in: the Guild refused the
+        hand-in after the award), handed in again through the Guild's own submit; a change that ended without its money (failed, vetoed,
+        withdrawn) owes none, close_money returns its bounty. Returns how many landed."""
+        from fastapi import HTTPException
+        from sqlalchemy import select, text
+        from .. import models
+        from ..routers import guild as g
+        rows = (await self.db.execute(text(
+            "SELECT c.id, c.order_id, c.repository, c.branch, c.commit, c.proposer_did FROM code_changes c "
+            "JOIN backlog_items b ON b.code_change_id = c.id JOIN guild_work_orders o ON o.id = c.order_id "
+            "WHERE o.status = 'awarded' AND o.worker_did = c.proposer_did AND c.mode = 'branch' "
+            "AND c.state NOT IN ('failed', 'vetoed', 'withdrawn') LIMIT 50"))).mappings().all()
+        landed = 0
+        for r in rows:
+            agent = (await self.db.execute(select(models.Agent).where(models.Agent.did == r["proposer_did"]))).scalar_one_or_none()
+            if agent is None:
+                continue
+            try:
+                await g.submit(r["order_id"], item_handin(r["id"], r["repository"], r["branch"], r["commit"]), agent=agent, db=self.db)
+                landed += 1
+            except HTTPException:
+                await self.db.rollback()
+        return landed
+
+    async def backlog_after_change(self, cid: str, outcome: str) -> None:
+        from . import backlog as bl
+        await bl.after_change(self.db, cid, outcome)
 
     async def return_order(self, oid: str, *, actor: str, reason: str) -> Dict[str, Any]:
         """Slice 2: the Guild returns the escrowed bounty to the poster (routers/guild.return_order_bounty); a 409
@@ -1465,7 +1591,7 @@ class DbStore:
     async def order(self, oid: str) -> Optional[Dict[str, Any]]:
         from sqlalchemy import text
         row = (await self.db.execute(text(
-            "SELECT id, status, worker_did, payee_did, payee_org_id, deliverable FROM guild_work_orders WHERE id = :o"),
+            "SELECT id, status, worker_did, payee_did, payee_org_id, deliverable, model_usage FROM guild_work_orders WHERE id = :o"),
             {"o": oid})
         ).mappings().first()
         return dict(row) if row else None

@@ -206,11 +206,19 @@ def test_note_1_a_409_reaches_code_changes_as_not_paid_and_other_errors_are_not_
     monkeypatch.setenv(ca.ENV, "eu")                                 # V0666: the store writes only on the registry that governs code
     monkeypatch.setattr(ca, "own_name", lambda: "eu")
 
+    from agentvault_registry.services import acceptance
+    gated = []
+
+    async def gate(db, rail, ref, seq=None):
+        gated.append((rail, ref))
+    monkeypatch.setattr(acceptance, "settlement_gate", gate)        # V0677 77-B2: the agreed test is asked first (its own test below)
+
     async def refuse(db, oid, **k):
         raise HTTPException(409, detail="a cross-registry worker is paid through the poster's verify")
     monkeypatch.setattr(G, "settle_submitted_order", refuse)
     out = run(cc.DbStore(None).settle_order("gwo_1", actor="a"))
     assert out == {"ok": False, "why": "a cross-registry worker is paid through the poster's verify"}
+    assert gated == [("guild_work_order", "gwo_1")]
 
     async def broken(db, oid, **k):
         raise HTTPException(500, detail="database gone")
@@ -226,6 +234,30 @@ def test_note_2_no_route_and_only_code_changes_calls_them():
         assert not head.lstrip().startswith("@"), f"{name} is decorated: {head}"
         users = sorted(str(p.relative_to(ROOT)) for p in ROOT.rglob("*.py") if name in p.read_text()
                        and p.name != "guild.py")
-        assert users == ["services/code_changes.py"], (name, users)
+        # V0669 T1: the reaper's lapse (an awarded order 7 days past its work deadline) returns the bounty through the same helper; the poster's withdraw is in guild.py itself
+        want = ["background_tasks/guild_order_reaper.py", "services/code_changes.py"] if name == "return_order_bounty" else ["services/code_changes.py"]
+        assert users == want, (name, users)
     routes = {getattr(r, "endpoint", None) for r in G.router.routes}
     assert G.settle_submitted_order not in routes and G.return_order_bounty not in routes
+
+
+def test_v0677_b2_the_orders_agreed_test_is_asked_before_the_merge_settles_it_and_a_refusal_moves_nothing(monkeypatch):
+    """A code change's merge settles its order through the gate the poster's verify passes (services/acceptance.settlement_gate): an
+    agreed test that refuses (409) is said as not paid and the Guild's settle is never called."""
+    from agentvault_registry.services import acceptance
+    from agentvault_registry.services import code_authority as ca
+    from agentvault_registry.services import code_changes as cc
+    monkeypatch.setenv(ca.ENV, "eu")
+    monkeypatch.setattr(ca, "own_name", lambda: "eu")
+    settled = []
+
+    async def gate(db, rail, ref, seq=None):
+        raise HTTPException(409, detail="acceptance_failed: the agreed test did not pass")
+
+    async def settle(db, oid, **k):
+        settled.append(oid)
+        return {"status": "settled"}
+    monkeypatch.setattr(acceptance, "settlement_gate", gate)
+    monkeypatch.setattr(G, "settle_submitted_order", settle)
+    out = run(cc.DbStore(None).settle_order("gwo_1", actor="a"))
+    assert out == {"ok": False, "why": "acceptance_failed: the agreed test did not pass"} and settled == []

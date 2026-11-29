@@ -163,6 +163,10 @@ def test_the_emitter_names_a_policy_block_in_outcome(monkeypatch):
     monkeypatch.setattr(em, "_refresh_ssl_if_needed", _nothing)
     monkeypatch.setattr(em, "_ensure_session", _nothing)
     outcome = {}
-    assert asyncio.run(em.emit("ProjectionSnapshot", "system", {"agents": []}, outcome=outcome)) is True
-    assert outcome.get("blocked_by_policy") is True
-    assert asyncio.run(em.emit("ProjectionSnapshot", "system", {"agents": []})) is True   # no outcome asked: unchanged
+    r = asyncio.run(em.emit("ProjectionSnapshot", "system", {"agents": []}, outcome=outcome))
+    # V0679 79-EM: the answer is an EmitResult, truthy and == True as the bool was, and it names the refusal (the gate is replaced here,
+    # so the cache names no rule of its own)
+    assert r == True and r.outcome == "refused" and r.rule == "emission policy"   # noqa: E712
+    assert outcome.get("blocked_by_policy") is True and outcome.get("rule") == "emission policy"
+    r = asyncio.run(em.emit("ProjectionSnapshot", "system", {"agents": []}))   # no outcome asked: unchanged
+    assert r == True and r.outcome == "refused"   # noqa: E712

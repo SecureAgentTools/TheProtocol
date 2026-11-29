@@ -90,6 +90,10 @@ EXEMPT = {
         "an operator's call to its parent registry (MAINFRAME_PROXY_URL), not an in-frame hop; its verify=False is tracked on its own"),
     ("routers/fiat_onramp.py", "_create_operator_routed_checkout"): (
         "an operator's call to its parent registry (MAINFRAME_PROXY_URL), not an in-frame hop; its verify=False is tracked on its own"),
+    # V0677 77-S5 (78-CF): the FX Desk's seam line reads the independent auditor's public host, as admin_command's auditor-latest does
+    ("routers/supply_auditor_admin.py", "seam_endpoint"): (
+        "the independent auditor's public host (AUDITOR_PUBLIC_URL), verified with the system roots: the frame's SVID is never shown to a "
+        "third party"),
     ("routers/teg_integration_jwt_svid.py", "get_mtls_client"): "unmounted: main.py leaves this router out, so no route reaches it",
     ("routers/teg_integration_oauth.py", "get_teg_access_token"): "unmounted: main.py leaves this router out, so no route reaches it",
     ("routers/teg_integration_oauth.py", "make_teg_request"): "unmounted: main.py leaves this router out, so no route reaches it",

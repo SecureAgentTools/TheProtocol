@@ -9,7 +9,7 @@ import { agentBalance, agentToken, createAgentApi, registerDeveloper, seedSessio
 import { PREFIX } from '../support/env'
 import { openRoute, settle } from '../support/ui'
 import { sideScroll, actingAgent } from '../support/pages'
-import { reachable, watchRequests } from '../support/hygiene'
+import { expectReachable, watchRequests } from '../support/hygiene'
 
 test('phone_wallet_import_and_send @phone-only', async ({ page, context, steps, api, a11y }) => {
   test.setTimeout(5 * 60_000)
@@ -70,7 +70,7 @@ test('phone_wallet_import_and_send @phone-only', async ({ page, context, steps, 
     await expect(page.locator('[data-testid="ps-assert"]')).toBeVisible({ timeout: 30_000 })
     const send = page.locator('.ps-sheet .ps-actions .ps-send')
     await send.scrollIntoViewIfNeeded()
-    expect(await reachable(page, send), 'Send is the element a thumb lands on').toBe(true)
+    await expectReachable(page, send, 'Send is the element a thumb lands on')
     await a11y(page, 'phone-send-preview')
     const sends = watchRequests(page, 'POST', /\/api\/v1\/teg\/send$/, /"dry_run":\s*false/)
     await send.tap()

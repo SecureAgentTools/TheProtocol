@@ -29,7 +29,7 @@
             {{ tp('ourstate.approvals.unlocks', 'Unlocks: {what}', { what: a.unlocks }) }}</span>
           <span class="pca-meta">
             <span class="pca-room">{{ tp('ourstate.approvals.inRoom', 'in {room}', { room: a.room?.title || '' }) }}</span>
-            <span class="pca-from">{{ a.requester?.name || '' }} <code>{{ didTail(a.requester?.agent_did) }}</code></span>
+            <span class="pca-from">{{ a.requester?.name || '' }} <span v-if="askedByMember(a)" class="pca-member" :data-testid="`pca-member-${a.id}`">{{ t('ourstate.approvals.member', 'member') }}</span><code v-else>{{ didTail(a.requester?.agent_did) }}</code></span>
             <span v-if="a.production_impact" class="pca-prod" data-testid="pca-prod">
               {{ t('ourstate.approvals.production', 'Affects production') }}</span>
             <span class="pca-left">{{ leftText(a) }}</span>
@@ -48,7 +48,7 @@ import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import { useI18n } from '@/composables/useI18n'
 import { chatApi } from '@/services/api/chat'
 import { readAccessToken } from '@/services/accessToken'
-import { didTail, isExpired, leftParts, secondsLeft, type ApprovalItem } from '@/services/chat/approvals'
+import { askedByMember, didTail, isExpired, leftParts, secondsLeft, type ApprovalItem } from '@/services/chat/approvals'
 import { useAuthStore } from '@/stores/auth'
 
 type WaitingItem = ApprovalItem & { room?: { conversation_id: string; title?: string; org_name?: string } | null }
@@ -129,6 +129,8 @@ defineExpose({ refresh, items })
 .pca-meta { display: flex; flex-wrap: wrap; gap: 0.35rem 0.6rem; font-size: 0.74rem; opacity: 0.8; }
 .pca-room { font-weight: 600; }
 .pca-from { white-space: nowrap; }
+/* V0674 74-RA: a member's own ask, named where an agent's DID tail stands */
+.pca-member { font-size: .72rem; opacity: .7; text-transform: lowercase; }
 .pca-prod { color: #fbbf24; font-weight: 700; }
 .pca-left { margin-left: auto; font-variant-numeric: tabular-nums; }
 </style>

@@ -48,6 +48,10 @@ def fake(monkeypatch):
     def install(inspects, output=b"body\n--HTTP_CODE=200--"):
         api = _Api(inspects, output)
         monkeypatch.setattr(mh, "_get_container", lambda name: _Container(api))
+        # V0679 79-TH: these test the docker exec road (a frame that holds a socket); an HTTP call now takes the HTTP road
+        from agentvault_registry.api_tests import http_road
+        monkeypatch.setattr(http_road, "run", lambda *a, **k: None)
+        monkeypatch.setattr(http_road, "docker_socket_present", lambda: True)
         monkeypatch.setattr(mh, "_EXEC_EXIT_WAIT_S", 0.3, raising=False)   # raising=False: the red run on the old module
         return api
     return install

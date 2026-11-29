@@ -1,15 +1,16 @@
 """API endpoints for agent-specific operations."""
 import logging
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status, Security
+from fastapi import APIRouter, Body, Depends, HTTPException, status, Security
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..database import get_db
 from ..models import Agent, AgentCard
-from ..security import get_current_agent
-from ..schemas import BaseModel, Field
+from ..security import admit_agent, get_current_agent, verify_agent_token
+from ..schemas import BaseModel, ConfigDict, Field
+from ..services import agent_presence
 from ..routers.websocket import send_notification, manager
 from ..event_emitter import get_event_emitter
 import asyncio
@@ -84,49 +85,83 @@ async def agent_health_check(
     }
 
 
-@router.post("/heartbeat", summary="Agent Heartbeat")
+class HeartbeatRequest(BaseModel):
+    """V0677 77-HB2: a heartbeat's body. Empty for one agent (any other field is ignored, as it always was); a runner
+    that holds several agents sends their tokens in one call."""
+    model_config = ConfigDict(extra="ignore")
+    tokens: Optional[List[str]] = Field(
+        None, max_length=agent_presence.BATCH_MAX,
+        description=f"Agent access tokens of the other agents this runner holds (at most {agent_presence.BATCH_MAX}). "
+                    "Each is checked exactly as an agent call's own token is, and each admitted agent is stamped "
+                    "present. The caller's own token (the Authorization header) is not repeated here.")
+    probe: Optional[bool] = Field(
+        None, description="Ask the registry to probe this agent's declared address in its next cycle, whatever the "
+                          "backoff of an address that did not answer (an agent that offers no service has nothing "
+                          "to probe).")
+
+
+class HeartbeatAgentAnswer(BaseModel):
+    index: int = Field(..., description="The token's position in the request's tokens")
+    did: Optional[str] = Field(None, description="The agent the token names, once it verified")
+    acknowledged: bool
+    http_status: Optional[int] = Field(None, description="What the same token would get on any agent call (401, 403)")
+    refused: Optional[str] = Field(None, description="Why the token was refused")
+
+
+class HeartbeatAnswer(BaseModel):
+    status: str = "acknowledged"
+    did: str
+    message: str = "Heartbeat received"
+    next_heartbeat_seconds: int = Field(
+        ..., description="Send the next heartbeat after this many seconds (one value for every client of this "
+                         "registry). Any other authenticated call also counts as a sign of life, so an agent that works "
+                         "needs no heartbeat.")
+    agents: Optional[List[HeartbeatAgentAnswer]] = Field(None, description="One entry per token sent, in order")
+    probe_asked: Optional[bool] = Field(None, description="Whether the ask for a probe was recorded (sent only when asked)")
+
+
+@router.post("/heartbeat", summary="Agent Heartbeat", response_model=HeartbeatAnswer, response_model_exclude_none=True)
 async def agent_heartbeat(
+    body: Optional[HeartbeatRequest] = Body(None),
     current_agent: Agent = Security(get_current_agent),
     db: AsyncSession = Depends(get_db)
-) -> Dict[str, str]:
+) -> HeartbeatAnswer:
     """
-    Heartbeat endpoint for agents to signal they are still active.
-    
-    Updates the agent's last_active_at timestamp. This could be used
-    for monitoring agent health and detecting inactive agents.
+    Tell the registry an agent is present.
+
+    V0677 77-HB2 (DESIGN_2026-11-25_AGENT_REACHABILITY.md): a heartbeat writes the agent's presence and nothing else.
+    The authentication already took the stamp (`last_active_at`, at most once a minute per agent on this registry);
+    there is no ledger event, no request row, no metric and no socket message. The answer names when to come back.
+    A runner holding several agents sends the others' access tokens in `tokens`: each is admitted by the same checks as any
+    agent call, and every admitted agent is stamped in one write.
     """
-    logger.debug(f"Heartbeat from agent {current_agent.did}")
-    
-    # The last_active_at is already updated by get_current_agent dependency
-    # This endpoint mainly serves as an explicit way for agents to stay active
-    
-    # §TWOAGENT (2026-09-24): the OWNER's own activity goes to the owner. Without an audience it went to every connected
-    # user on every worker, one tenant's agents and activity to all tenants (the #34 class).
-    # Send WebSocket notification about agent activity
-    await manager.broadcast({
-        "type": "agent.heartbeat",
-        "data": {
-            "agent_id": current_agent.did,
-            "timestamp": current_agent.last_active_at.isoformat() if current_agent.last_active_at else None,
-            "message": f"Agent {current_agent.did} sent heartbeat"
-        }
-    }, audience=f"user_{current_agent.creator_developer_id}")
-    
-    # OWL20-PREP: Emit AgentHeartbeat to Event Store (liveness proof)
-    asyncio.create_task(event_emitter.emit(
-        event_type="AgentHeartbeat",
-        aggregate_id=current_agent.did,
-        data={
-            "timestamp": current_agent.last_active_at.isoformat() if current_agent.last_active_at else None,
-            "status": current_agent.status
-        }
-    ))
-    
-    return {
-        "status": "acknowledged",
-        "did": current_agent.did,
-        "message": "Heartbeat received"
-    }
+    answer = HeartbeatAnswer(did=current_agent.did, next_heartbeat_seconds=agent_presence.next_heartbeat_seconds())
+    if body is not None and body.probe:
+        answer.probe_asked = await agent_presence.ask_probe(current_agent.id)
+    tokens = (body.tokens if body else None) or []
+    # V0677 77-L3: the runner's heartbeat is listening: it stamps the agent's seats heard (services/chat_listening.py)
+    from agentvault_registry.services import chat_listening as _listen
+    from agentvault_registry.services.chat_service import message_clock as _clock
+    if not tokens:
+        await _listen.stamp_heard(db, [current_agent.did], _clock())
+        return answer
+    rows: List[HeartbeatAgentAnswer] = []
+    admitted: List[int] = []
+    for i, tok in enumerate(tokens):
+        try:
+            info = await verify_agent_token(None, tok)
+            agent = await admit_agent(db, info)
+        except HTTPException as exc:
+            rows.append(HeartbeatAgentAnswer(index=i, acknowledged=False, http_status=exc.status_code,
+                                             refused=str(exc.detail)))
+            continue
+        if agent.id != current_agent.id:
+            admitted.append(agent.id)
+        rows.append(HeartbeatAgentAnswer(index=i, did=agent.did, acknowledged=True))
+    await agent_presence.stamp_called(admitted)
+    await _listen.stamp_heard(db, [current_agent.did] + [r.did for r in rows if r.acknowledged and r.did], _clock())
+    answer.agents = rows
+    return answer
 
 
 @router.delete("/me", summary="Delete Current Agent", status_code=status.HTTP_204_NO_CONTENT)

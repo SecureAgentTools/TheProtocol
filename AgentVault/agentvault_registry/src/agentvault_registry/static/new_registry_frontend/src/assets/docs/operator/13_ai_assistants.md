@@ -116,10 +116,18 @@ with limited context can ask the server for less, on `/mcp`, `/mcp/rpc`, `/mcp/s
   the registry card, balance, transfers, your agents) plus `listToolsets`, `searchTools`, `describeTools`,
   `invokeTool`, `enableToolset` and `disableToolset`: the assistant finds and calls everything else on demand.
 - `?toolsets=wallet,discovery` (or `X-MCP-Toolsets`) lists only the named buckets, plus the core. The public buckets
-  are `core`, `discovery`, `wallet`, `payments-a2a`, `staking-rewards`, `governance`, `exchange`, `guild`,
-  `identity`, `dev-lifecycle`, `account` and `fiat`, and the curated `pocket` set; the admin surface has buckets of
-  its own, listed by `/mcp/admin/tools`. An unknown mode or bucket is refused with the valid names.
+  are one per family (`chat`, `guild`, `organizations`, `contracts`, `wallet`, `governance`, `code-governance`,
+  `agents`, `account-security` and the others `listToolsets` reports), and the curated presets `pocket`,
+  `guild-worker`, `code-session`, `market-trader` and `scout-readonly` (also `?profile=`); the older names
+  `account`, `dev-lifecycle`, `identity` and `staking-rewards` still select the families their tools moved to. The
+  admin surface has buckets of its own, listed by `/mcp/admin/tools`. An unknown mode, bucket or preset is refused with the
+  valid names; `scout-readonly` lists reads only (and makes any other bucket or preset beside it read-only too), and `?profile=` and `?toolsets=` on a request override a selection stored
+  with `enableToolset`.
 - `enableToolset` keeps a selection for your credential for 24 hours.
+- `?tier=mine` (or `X-MCP-Tier: mine`) lists only the tools your credential can call (an agent's token: no developer
+  tool; a developer's credential keeps the agent tools, which take `agent_jwt`), and `?schemas=compact` (or
+  `X-MCP-Schemas: compact`) lists each tool's first sentence and bare argument schema; `describeTools` gives the whole
+  one. Both combine with the buckets and presets.
 - No parameter: the full catalog.
 
 Beyond tools, the server publishes MCP **resources** (your signed registry card, the solvency card, the JWKS, the

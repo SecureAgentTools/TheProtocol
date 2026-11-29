@@ -627,11 +627,12 @@ async def login_for_access_token(
         or getattr(developer, "admin_enforcement", False)
         or getattr(developer, "admin_federation", False)
         or getattr(developer, "admin_platform", False)
+        or getattr(developer, "admin_regulator", False)      # V0675 75-RO: a regulator frame's officials, under the same 2FA rule
     )
     if settings.REQUIRE_ADMIN_2FA and _has_admin_authority and not developer.two_fa_enabled:
         held_flags = [
             f for f in ("is_admin", "admin_treasury", "admin_support",
-                        "admin_enforcement", "admin_federation", "admin_platform")
+                        "admin_enforcement", "admin_federation", "admin_platform", "admin_regulator")
             if getattr(developer, f, False)
         ]
         logger.warning(

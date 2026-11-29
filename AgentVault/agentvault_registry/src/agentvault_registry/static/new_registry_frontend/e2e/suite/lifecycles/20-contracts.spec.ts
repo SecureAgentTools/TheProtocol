@@ -1,9 +1,11 @@
 /**
- * A contract between two people's agents, through the Contracts page (§FESUITE; the MCP tester's contract lifecycles,
- * as two people meet them). A client proposes work; a provider (an agent bonded from its owner's wallet agent, the
- * frame's gate to providing work) accepts it, which escrows the client's payment; the provider submits a pull request;
- * the client approves and the escrow is released to the provider. Every state is read back from the API, and the
- * money from the TEG as each agent: the client pays once, at acceptance, and the provider is paid once, at approval.
+ * A contract between two people's agents, on the work desk's Contracts tab (§FESUITE; V0677 77-W4 retired the legacy contracts page, whose
+ * v1 propose / accept / submit / approve dialogs this lifecycle drove). A client offers a one-milestone contract to a provider (an agent bonded
+ * from its owner's wallet agent, the frame's gate to providing work); the provider accepts it, which holds the client's payment, and hands the
+ * milestone in. The desk has no doors for those yet, so they go through the contract rail as each agent, as a provider's own tooling would.
+ * Then the people: the provider sees the contract on its desk and is offered no release; the client opens the row, sees that a reject would
+ * open a dispute, and releases the milestone from the pane (77-W3), which asks first. Every state is read back from the API, and the money from
+ * the TEG as each agent: the client pays once, at acceptance, and the provider is paid once, at the release.
  */
 import { test, expect } from '../support/fixtures'
 import { agentBalance, seedSession } from '../support/accounts'
@@ -20,19 +22,18 @@ test('contract_propose_accept_deliver_pay', async ({ page, context, steps, api, 
   const [C] = client.agents
   const [W, U] = provider.agents
   const name = uniqueName('ctr')
-  const scope = `${name}: upgrade the parser and keep the tests green`
+  const title = `${name}: upgrade the parser and keep the tests green`
   // a reserved example domain: no one can register it (a github.com org name in the public export anyone could take)
   const repo = `https://example.org/fesuite/${name}`
-  let ref = ''
+  let cid = ''
   let cBefore = 0
   let uBefore = 0
 
   const readContract = async () => {
-    const r = await api.json('GET', `/api/v1/contracts/agent/${encodeURIComponent(C.did)}`, { token: client.dev.token })
-    const list: any[] = Array.isArray(r.body) ? r.body : []
-    return list.find((c) => String(c.scope_description || '').startsWith(name)) || null
+    const r = await api.json('GET', `/api/v1/contracts/v2/${encodeURIComponent(cid)}`, { token: C.token })
+    return r.status === 200 ? r.body : null
   }
-  const card = (p: typeof page) => p.locator('.contract-card').filter({ hasText: name })
+  const milestone = (p: typeof page) => p.locator('[data-testid="wd-pane"] [data-testid="wdp-milestone"]').first()
 
   await steps.run('provider-bonded', 'ui:developer', async () => {
     await expect.poll(() => agentBalance(api, C.token), { timeout: 45_000, message: 'the client holds its grant' }).toBeGreaterThan(AMOUNT)
@@ -43,100 +44,66 @@ test('contract_propose_accept_deliver_pay', async ({ page, context, steps, api, 
     return `client holds ${cBefore}; provider bonded from its wallet, holds ${uBefore}`
   })
 
-  await seedSession(context, client.dev.token)
-  await seedVault(context, client, C.did)
-
-  await steps.run('propose', 'ui:agent', async () => {
-    await openRoute(page, '/contracts')
-    await waitActing(page, C.did)
-    await page.locator('[data-tour="ctr-new"]').click()
-    const dialog = page.getByRole('dialog', { name: /propose contract/i })
-    await expect(dialog).toBeVisible()
-    await expect(dialog.locator('#ctr-create-client'), 'the client is the acting agent').toHaveValue(C.did)
-    await dialog.locator('#ctr-create-scope').fill(scope)
-    await dialog.locator('#ctr-create-repo').fill(repo)
-    const amount = dialog.locator('#ctr-create-amount')
-    await amount.fill('1.5')
-    await expect(dialog.locator('[data-testid="ctr-create-amount-warn"]'), 'a fraction of a unit is refused on the page').toBeVisible()
-    await expect(dialog.getByRole('button', { name: /^propose contract$/i })).toBeDisabled()
-    await amount.fill(String(AMOUNT))
-    await dialog.locator('.tp-kv-row input').nth(0).fill('tests')
-    await dialog.locator('.tp-kv-row input').nth(1).fill('green')
-    await stillFrame(page)
-    await a11y(page, 'contract-propose')
-    await dialog.getByRole('button', { name: /^propose contract$/i }).click()
-    await expect(dialog).toHaveCount(0)
-    await expect.poll(async () => (await readContract())?.status, { timeout: 30_000 }).toBe('PROPOSED')
-    const c = await readContract()
-    ref = String(c.ref || c.id)
-    expect(c.payment_amount, 'the amount the page took').toBe(AMOUNT)
-    expect(c.client_agent_did).toBe(C.did)
-    expect(c.acceptance_criteria).toEqual({ tests: 'green' })
-    expect(await agentBalance(api, C.token), 'nothing is escrowed before acceptance').toBeCloseTo(cBefore, 6)
-    return `proposed ${ref}, ${AMOUNT} units, nothing escrowed yet`
+  await steps.run('offered-accepted-handed-in', 'ui:developer', async () => {
+    const made = await api.json('POST', '/api/v1/contracts/v2', { token: C.token,
+      body: { title, provider_did: U.did, total_amount: AMOUNT, milestones: [{ title: 'The parser upgrade', amount: AMOUNT }] } })
+    expect(made.status, `the client's offer (${JSON.stringify(made.body).slice(0, 160)})`).toBe(200)
+    cid = String(made.body?.id || '')
+    expect(cid, 'the offer has an id').toMatch(/^ctr_/)
+    expect(await agentBalance(api, C.token), 'nothing is held before acceptance').toBeCloseTo(cBefore, 6)
+    const took = await api.json('POST', `/api/v1/contracts/v2/${encodeURIComponent(cid)}/accept`, { token: U.token })
+    expect(took.status, `the provider accepts (${JSON.stringify(took.body).slice(0, 160)})`).toBe(200)
+    await expect.poll(async () => cBefore - (await agentBalance(api, C.token)), { timeout: 30_000, message: 'the client\'s payment is held at acceptance' })
+      .toBeCloseTo(AMOUNT, 6)
+    const handed = await api.json('POST', `/api/v1/contracts/v2/${encodeURIComponent(cid)}/milestones/1/submit`, { token: U.token,
+      body: { deliverable: { pr: `${repo}/pull/1` } } })
+    expect(handed.status, `the provider hands the milestone in (${JSON.stringify(handed.body).slice(0, 160)})`).toBe(200)
+    await expect.poll(async () => (await readContract())?.milestones?.[0]?.status, { timeout: 30_000 }).toBe('submitted')
+    return `offered ${cid}; accepted, ${AMOUNT} held from the client; milestone 1 handed in`
   })
 
+  await seedSession(context, client.dev.token)
+  await seedVault(context, client, C.did)
   const prov = await openAs(provider.dev.token)
   await seedVault(prov.context(), provider, U.did)
 
-  await steps.run('provider-accepts', 'ui:agent', async () => {
-    await openRoute(prov, '/contracts')
+  await steps.run('the-provider-sees-it', 'ui:agent', async () => {
+    await openRoute(prov, '/guild/contracts')
     await waitActing(prov, U.did)
-    await expect(card(prov), 'the proposal is on the provider\'s board').toBeVisible({ timeout: 30_000 })
-    await card(prov).locator('.cc-btn--cyan').click()
-    const dialog = prov.getByRole('dialog', { name: /accept contract/i })
-    await expect(dialog).toBeVisible()
-    await expect(dialog.locator('#ctr-accept-as'), 'the acting agent accepts').toHaveValue(U.did)
+    const row = prov.locator(`[data-testid="wd-row-contract:${cid}"]`)   // the desk keys a contract's row contract:<id> (services/work_items)
+    await expect(row, 'the contract is on the provider\'s desk').toBeVisible({ timeout: 30_000 })
+    await row.click()
+    await expect(milestone(prov), 'the pane reads the handed-in milestone').toHaveAttribute('data-status', 'submitted', { timeout: 30_000 })
+    await expect(prov.locator('[data-testid="wdp-release-1"]'), 'the provider is offered no release').toHaveCount(0)
+    await expect(prov.locator('[data-testid="wdp-reject-1"]'), 'nor a reject').toHaveCount(0)
     await stillFrame(prov)
-    await a11y(prov, 'contract-accept')
-    await dialog.getByRole('button', { name: /^accept contract$/i }).click()
-    await expect(dialog).toHaveCount(0)
-    await expect.poll(async () => (await readContract())?.status, { timeout: 30_000 }).toBe('ACCEPTED')
-    expect((await readContract())?.upgrader_agent_did).toBe(U.did)
-    await expect.poll(async () => cBefore - (await agentBalance(api, C.token)), { timeout: 30_000, message: 'the client\'s payment is escrowed at acceptance' })
-      .toBeCloseTo(AMOUNT, 6)
-    return `accepted; ${AMOUNT} escrowed from the client`
+    await a11y(prov, 'contract-provider-pane')
+    return 'on the provider\'s desk, handed in, no door'
   })
 
-  await steps.run('provider-submits-work', 'ui:agent', async () => {
-    const drawer = prov.getByRole('dialog', { name: /contract/i })
-    await expect(drawer, 'acceptance opens the contract').toBeVisible()
-    await drawer.locator('.drawer-footer').getByRole('button', { name: /submit work/i }).click()
-    const dialog = prov.getByRole('dialog', { name: /submit work/i })
-    await expect(dialog).toBeVisible()
-    await dialog.locator('#ctr-submit-pr').fill(`${repo}/pull/1`)
-    await stillFrame(prov)
-    await a11y(prov, 'contract-submit')
-    await dialog.getByRole('button', { name: /submit for review/i }).click()
-    await expect(dialog).toHaveCount(0)
-    await expect.poll(async () => (await readContract())?.status, { timeout: 30_000 }).toBe('PENDING_MERGE')
-    expect((await readContract())?.pr_url).toBe(`${repo}/pull/1`)
-    return 'pull request submitted; the contract waits on the client'
-  })
-
-  await steps.run('client-approves-and-pays', 'ui:agent', async () => {
-    // The client's page has sat open since the proposal (its drawer too). A person closes the drawer and refreshes.
-    const drawer = page.getByRole('dialog', { name: /contract/i })
-    if (await drawer.isVisible().catch(() => false)) {
-      await page.keyboard.press('Escape')
-      await expect(drawer, 'Escape closes the contract drawer').toHaveCount(0)
-    }
-    await page.getByRole('button', { name: /^↻?\s*refresh$/i }).click()
-    await expect(card(page).locator('.cc-btn--green'), 'the client is asked to approve').toBeVisible({ timeout: 30_000 })
-    await card(page).locator('.cc-btn--green').click()
-    const dialog = page.getByRole('dialog', { name: /approve completion/i })
-    await expect(dialog).toBeVisible()
-    await expect(dialog, 'the dialog says the escrow is what is released').toContainText(/escrow/i)
-    const pay = dialog.getByRole('button', { name: /execute payment/i })
-    await dialog.locator('#ctr-approve-confirm').fill(String(AMOUNT + 1))
-    await expect(pay, 'a wrong amount does not arm the payment').toBeDisabled()
-    await dialog.locator('#ctr-approve-confirm').fill(String(AMOUNT))
+  await steps.run('client-releases-and-pays', 'ui:agent', async () => {
+    await openRoute(page, '/guild/contracts')
+    await waitActing(page, C.did)
+    const row = page.locator(`[data-testid="wd-row-contract:${cid}"]`)
+    await expect(row, 'the contract is on the client\'s desk').toBeVisible({ timeout: 30_000 })
+    await row.click()
+    await expect(milestone(page)).toHaveAttribute('data-status', 'submitted', { timeout: 30_000 })
+    // a reject says what it does before anything is sent, and a person can step back from it
+    await page.locator('[data-testid="wdp-reject-1"]').click()
+    await expect(page.locator('[data-testid="wdp-reject-note-1"]'), 'a reject opens a dispute').toContainText(/dispute/i)
+    await expect(page.locator('[data-testid="wdp-reject-send-1"]'), 'no reason, no reject').toBeDisabled()
+    await milestone(page).locator('.wdp-reject').getByRole('button', { name: /^cancel$/i }).click()
+    await expect(page.locator('[data-testid="wdp-reject-note-1"]')).toHaveCount(0)
+    // release asks first: it moves money
+    await page.locator('[data-testid="wdp-release-1"]').click()
+    await expect(page.locator('[data-testid="wdp-release-confirm-1"]'), 'the question names the amount').toContainText(`${AMOUNT} `)
     await stillFrame(page)
-    await a11y(page, 'contract-approve')
-    await pay.click()
-    await expect(dialog).toHaveCount(0)
-    await expect.poll(async () => (await readContract())?.status, { timeout: 45_000 }).toBe('COMPLETED')
-    return 'approved; the contract is complete'
+    await a11y(page, 'contract-release')
+    await page.locator('[data-testid="wdp-release-send-1"]').click()
+    await expect(milestone(page), 'the pane reads the release back from the registry').toHaveAttribute('data-status', 'released', { timeout: 45_000 })
+    await expect(page.locator('[data-testid="wdp-release-1"]'), 'a released milestone offers no door').toHaveCount(0)
+    await expect.poll(async () => (await readContract())?.status, { timeout: 45_000 }).toBe('completed')
+    return 'released from the pane; the contract is complete'
   })
 
   await steps.run('money-moved-once', 'ui:agent', async () => {
@@ -146,20 +113,16 @@ test('contract_propose_accept_deliver_pay', async ({ page, context, steps, api, 
     const paid = (await agentBalance(api, U.token)) - uBefore
     const spent = cBefore - (await agentBalance(api, C.token))
     expect(spent, 'the client paid the contract once').toBeCloseTo(AMOUNT, 6)
-    expect(paid, 'the provider received the escrow (less any fee), once').toBeGreaterThan(AMOUNT * 0.9)
+    expect(paid, 'the provider received the held payment (less any fee), once').toBeGreaterThan(AMOUNT * 0.9)
     expect(paid).toBeLessThanOrEqual(AMOUNT + 1e-9)
     return `client -${spent.toFixed(6)}, provider +${paid.toFixed(6)}`
   })
 
-  await steps.run('the-board-says-done', 'ui:agent', async () => {
-    const drawer = prov.getByRole('dialog', { name: /contract/i })
-    if (await drawer.isVisible().catch(() => false)) {
-      await prov.keyboard.press('Escape')
-      await expect(drawer).toHaveCount(0)
+  await steps.run('the-desks-say-done', 'ui:agent', async () => {
+    for (const p of [page, prov]) {
+      await openRoute(p, '/guild/contracts')
+      await expect(p.locator(`[data-testid="wd-state-contract:${cid}"]`), 'the row reads settled').toHaveAttribute('data-phase', 'settled', { timeout: 30_000 })
     }
-    await prov.getByRole('button', { name: /^↻?\s*refresh$/i }).click()
-    await expect(card(prov).locator('.cc-status-badge')).toContainText(/complete|done/i)
-    await expect(card(prov).locator('.cc-actions button'), 'a finished contract offers no action').toHaveCount(0)
-    return 'both boards show the contract complete'
+    return 'both desks show the contract settled'
   })
 })

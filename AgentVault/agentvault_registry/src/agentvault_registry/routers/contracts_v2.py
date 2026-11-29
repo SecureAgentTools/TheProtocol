@@ -41,6 +41,7 @@ from agentvault_registry.services import liability as liab
 from agentvault_registry.services import reputation_bond as _rb
 from agentvault_registry.services import enforcement_propagation as _ep  # §ENFPROP
 from agentvault_registry.services import owner_reads  # V0658 (q): reading follows ownership
+from agentvault_registry.services import related_party  # 78-CF: a relation is the parties' and an admin's (withhold)
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
 
 logger = logging.getLogger(__name__)
@@ -117,10 +118,13 @@ async def mint_contract(
     counterparty_home_registry: Optional[str] = None,
     actor_did: Optional[str] = None, request: Optional[Request] = None,
     enforce_spend: bool = True,
+    milestone_tests: Optional[Dict[int, dict]] = None,
 ) -> dict:
     """Validate + insert a contract with its milestones (I-C6: Σ == total). NO money moves here —
     escrow fires at accept (I-C4). The IRONKEY spend caveat fires HERE for client-authored offers
-    (the client is the actor committing the amount)."""
+    (the client is the actor committing the amount).
+    V0677 77-A10: `milestone_tests` ({seq: agreement}, a template's tests: routers/contract_templates.instantiate_template) are
+    recorded on the new contract's milestones before it is committed, so no accept can come before them; a refused one mints nothing."""
     from agentvault_registry.input_validators import validate_safe_text
     title = validate_safe_text(title, "title")[:200]
     if not title.strip():
@@ -157,7 +161,8 @@ async def mint_contract(
 
     if enforce_spend and total > 0:
         await enforce_agent_spend(db, client_did, total, currency=ccy,
-                                  counterparty_did=provider_did, request=request)
+                                  counterparty_did=provider_did, request=request,
+                                  pack_kind="contract")   # V0673 73-P2: the pack's contract_amount binds the total
 
     cid = "ctr_" + secrets.token_hex(12)
     now = _dt.datetime.now(_dt.timezone.utc)
@@ -201,6 +206,13 @@ async def mint_contract(
                     "currency": ccy, "milestones": len(norm), "provider": provider_did})
     if st == "offered":
         await cs.audit(db, cid, 2, "offered", actor_did or client_did, {})
+    for seq, doc in sorted((milestone_tests or {}).items()):
+        from agentvault_registry.services import acceptance as _acc
+        try:
+            await _acc.agree(db, rail="contract_milestone", ref=cid, seq=int(seq), actor_did=client_did, doc=doc)
+        except _acc.AcceptanceRefusal as e:
+            await db.rollback()
+            raise HTTPException(status_code=e.status_code, detail=f"{e.code}: milestone {seq}: {e.sentence}") from None
     await db.commit()
 
     c = await cs.load_contract(db, cid)
@@ -443,6 +455,9 @@ async def accept_as(db: AsyncSession, cid: str, provider_did: str) -> dict:
         {"c": cid, "p": provider_did})
     if getattr(res, "rowcount", 0) == 0:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Offer is no longer open")
+    # V0677 77-R1: the related-party answer and its basis on the contract, in the accept's own commit (refuses nothing)
+    from agentvault_registry.services import related_party as _rp
+    await _rp.record_on_contract(db, cid)
     await cs.audit(db, cid, await cs.next_seq(db, cid), "agreed", provider_did, {"open_offer": was_open})
     await db.commit()
 
@@ -528,6 +543,9 @@ async def submit_as(db: AsyncSession, cid: str, seq: int, provider_did: str, del
         "UPDATE contracts SET status='in_progress', updated_at=now() WHERE id=:c AND status='agreed'"),
         {"c": cid})
     await cs.audit(db, cid, await cs.next_seq(db, cid), "milestone_submitted", provider_did, {"seq": seq})
+    # V0677 77-A2: a test the registry recomputes (schema, hash_match) gets its verdict with the delivery; under on a delivery with no canonical JSON form is refused (off: nothing)
+    from agentvault_registry.services import acceptance_recompute as _recompute
+    await _recompute.on_delivery(db, "contract_milestone", cid, seq)
     await db.commit()
     cs.emit("ContractMilestoneSubmitted", cid, {"seq": seq, "by": provider_did})
     cs.webhook("contract.milestone_submitted", c, {"seq": seq})
@@ -612,8 +630,9 @@ async def release_milestone(cid: str, seq: int, body: ReleaseIn, request: Reques
                             detail="No escrow is held for this contract (legacy row?) — cancel and re-create")
     # V0660 (b): a milestone with an acceptance test releases on its passing verdict (on refuses, shadow reports; under
     # off nothing is read). Before the claim, so a refusal leaves the milestone submitted.
-    from agentvault_registry.services import quantum_acceptance as _qacc
-    await _qacc.settlement_gate(db, "contract_milestone", cid, seq)
+    # V0677 77-A1: the one gate (quantum's test behind it, as before; then the agreed test, under GUILD_ACCEPTANCE_MODE)
+    from agentvault_registry.services import acceptance as _acceptance
+    await _acceptance.settlement_gate(db, "contract_milestone", cid, seq)
     # CLAIM submitted→releasing FIRST (+ dated audit in the SAME commit — the reaper age-gates on it)
     res = await db.execute(text(
         "UPDATE contract_milestones SET status='releasing' WHERE contract_id=:c AND seq=:s "
@@ -748,7 +767,8 @@ async def list_open_offers(limit: int = 20, cursor: Optional[str] = None,
         q += " AND id < :cur"; params["cur"] = cursor
     q += " ORDER BY id DESC LIMIT :lim"; params["lim"] = limit
     rows = (await db.execute(text(q), params)).mappings().all()
-    items = [_contract_out(dict(r)) for r in rows]
+    # an open offer names no provider, so it holds no related-party answer yet; one rule all the same (services/related_party.withhold)
+    items = [related_party.withhold(_contract_out(dict(r))) for r in rows]
     return {"items": items, "next_cursor": rows[-1]["id"] if len(rows) == limit else None}
 
 
@@ -840,6 +860,27 @@ async def owned_contracts(status_f: Optional[str] = None, limit: int = 50,
     return {"items": items}
 
 
+async def _may_see_relation(db: AsyncSession, c: dict, actor: dict, read_party: Optional[str] = None) -> bool:
+    """78-CF (after 77-R2's finding 7): who reads a contract's related-party answer (services/related_party.withhold), its parties as
+    the order read names them (routers/guild._may_see_deliverable): an agent party to it, or a hand acting for one (`read_party`); the
+    developer who created a party; the owner of an organization whose treasury is a party; an admin. A developer reads every contract
+    (agent_may_read), and the answer only where one of these holds."""
+    parties = [d for d in (c.get("client_did"), c.get("provider_did")) if d]
+    if actor.get("kind") == "agent":
+        return actor.get("agent_did") in parties or (read_party is not None and read_party in parties)
+    dev = actor.get("developer")
+    if dev is None:
+        return False
+    if admin_credential(dev):
+        return True
+    if await owner_reads.created_a_party(db, dev.id, parties):
+        return True
+    if not parties:
+        return False
+    orgs = (await db.execute(text("SELECT id FROM organizations WHERE treasury_agent_did = ANY(:d)"), {"d": parties})).scalars().all()
+    return await owner_reads.owns_an_organization(db, dev.id, orgs)
+
+
 def agent_may_read(actor: dict, c) -> bool:
     """Who reads one contract: an agent a party to it, or anyone an OPEN offer (no provider named yet); a developer JWT
     reads every one. §MCPTEST30 (V0556): the comment on this rule said "open offers are browsable; concluded/private
@@ -885,6 +926,12 @@ async def get_contract_v2(cid: str, request: Request = None, actor: dict = Depen
         "SELECT seq, event_type, actor_did, payload, created_at FROM contract_events "
         "WHERE contract_id=:c ORDER BY seq"), {"c": cid})).mappings().all()
     out = _contract_out(c)
+    if related_party.has_answer(out):
+        see = await _may_see_relation(db, c, actor)
+        if not see and actor.get("kind") == "agent":   # a hand reads as the principal its birth token acts for (D6-274)
+            see = await _may_see_relation(db, c, actor, await _read_party(db, actor, request))
+        if not see:
+            related_party.withhold(out)
     out["milestones"] = [dict(m) for m in ms]
     out["events"] = [dict(e) for e in ev]
     return out

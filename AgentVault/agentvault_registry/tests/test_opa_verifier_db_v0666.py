@@ -165,13 +165,15 @@ async def test_end_to_end_the_clean_node_raises_nothing_and_each_broken_row_rais
     clean = await runner.run_once(src, opa)
     assert sum(clean.violations.values()) == 0 and sum(clean.errors.values()) == 0 and sum(clean.unmeasured.values()) == 0, clean.metrics_text()
     assert clean.subjects == {"iron_pairing": 1, "jurisdiction_coherent": 1, "fiat_buy_only": 1, "merge_needs_the_record": 1,
-                              "deletion_on_schedule": 1}
+                              "deletion_on_schedule": 1,
+                              "pack_rooms_coherent": 0, "pack_payments_coherent": 0,     # V0673 73-P7: this node's packs switch is off, so no organization is judged
+                              "pack_exports_coherent": 0}
     # break ONE row each: an overdue deletion, a merged change with no review, a denied feature that is live
     await _seed_more(maker)
     rec = runner.Recorder(tmp_path / "f.jsonl")
     broken = await runner.run_once(src, opa, recorder=rec)
     assert broken.violations == {"iron_pairing": 0, "jurisdiction_coherent": 1, "fiat_buy_only": 0, "merge_needs_the_record": 1,
-                                 "deletion_on_schedule": 1}
+                                 "deletion_on_schedule": 1, "pack_rooms_coherent": 0, "pack_payments_coherent": 0, "pack_exports_coherent": 0}
     assert 'opa_verifier_violations{rule="deletion_on_schedule"} 1' in broken.metrics_text()
     subjects = sorted((f["rule"], f["subject"]) for f in broken.findings)
     assert ("merge_needs_the_record", "cc-bad") in subjects and any(r == "deletion_on_schedule" for r, _ in subjects)

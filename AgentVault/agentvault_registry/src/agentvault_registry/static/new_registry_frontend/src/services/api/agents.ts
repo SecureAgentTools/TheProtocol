@@ -163,7 +163,9 @@ export class AgentApi {
     // (`url`, `preferredTransport`, `authSchemes[]`) for the 6-month dual-shape
     // transition (Commander Q5 signoff). Backend canonicalize_card_data is a
     // defense-in-depth no-op when v1.0 fields are already present.
-    const serviceUrl = dto.endpoint || `http://localhost:8000/agents/${humanReadableId}`
+    // V0677 77-CA: no invented address. Without an endpoint the card goes with none, and the registry names this frame's
+    // own public address (POST /onboard/create_agent; a frame without one keeps the card as sent and says so).
+    const serviceUrl = dto.endpoint || ''
     const agentCard = {
       protocolVersion: '1.0',
       humanReadableId,
@@ -172,7 +174,7 @@ export class AgentApi {
       description: dto.description,
       provider: {
         name: 'TheProtocol Registry',
-        url: 'https://www.theprotocol.cloud',
+        url: '',   // V0677 77-CA: the registry fills this frame's own address
         support_contact: 'support@theprotocol.cloud'
       },
       // A2A v1.0 §4.4.4 — multi-interface support

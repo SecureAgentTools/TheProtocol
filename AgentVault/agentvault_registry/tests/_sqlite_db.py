@@ -75,6 +75,11 @@ def sqlite_db(*models) -> AsyncSessionShim:
     commit, as with the registry's own sessions)."""
     from agentvault_registry.models import Base
 
+    from agentvault_registry.models import ChatRoomRole, ConversationParticipant
+
+    models = list(models)
+    if ConversationParticipant in models and ChatRoomRole not in models:
+        models.append(ChatRoomRole)       # V0678 77-L5: the mention roster reads a room's roles with its participants
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine, tables=[m.__table__ for m in models])
     return AsyncSessionShim(Session(engine, expire_on_commit=False))

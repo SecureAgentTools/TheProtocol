@@ -85,10 +85,10 @@ async def contract_digest(
     # counterparty's reconciler and its post-relay refresh, both on the counterparty's own registry.
     caller = None
     for cand in (peer_spiffe, (peer_spiffe or "").rstrip("/")):
-        caller = await xf.resolve_peer_name(db, cand)
+        caller = await xf.resolve_peer_name(db, cand, licence_ok=True)      # the contract mirror's read (77-XP)
         if caller:
             break
-    if not caller or caller != await xf.resolve_peer_name(db, row["counterparty_home_registry"]):
+    if not caller or caller != await xf.resolve_peer_name(db, row["counterparty_home_registry"], licence_ok=True):
         logger.warning("[XFRAME] contract-digest: caller %r is not the counterparty of %s", peer_spiffe, cid)
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Unknown contract")
 
@@ -121,7 +121,7 @@ async def contracts_for_peer(
     # Resolve the CALLER to a peer name; never trust a name supplied in the request.
     caller = None
     for cand in (peer_spiffe, (peer_spiffe or "").rstrip("/")):
-        caller = await xf.resolve_peer_name(db, cand)
+        caller = await xf.resolve_peer_name(db, cand, licence_ok=True)      # the contract mirror's bootstrap pull (77-XP)
         if caller:
             break
     if not caller:
@@ -140,7 +140,7 @@ async def contracts_for_peer(
 
     out = []
     for row in rows:
-        if await xf.resolve_peer_name(db, row["counterparty_home_registry"]) != caller:
+        if await xf.resolve_peer_name(db, row["counterparty_home_registry"], licence_ok=True) != caller:
             continue
         seq = (await db.execute(text(
             "SELECT COALESCE(MAX(seq), 0) FROM contract_events WHERE contract_id = :c"

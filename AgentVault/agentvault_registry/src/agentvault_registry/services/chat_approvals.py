@@ -197,10 +197,12 @@ def iso(ts: Optional[_dt.datetime]) -> Optional[str]:
     return ts.astimezone(_dt.timezone.utc).isoformat()
 
 
-def request_facts(*, approval_id: str, conversation_id: str, org_id: Optional[str], requester_agent_did: str,
+def request_facts(*, approval_id: str, conversation_id: str, org_id: Optional[str], requester_agent_did: Optional[str],
                   title: str, reason: Optional[str], unlocks: Optional[str], artifact_sha256: Optional[str],
                   artifact_label: Optional[str], production_impact: bool, created_at: _dt.datetime,
-                  expires_at: _dt.datetime, client_ref: str, options: Optional[List[str]] = None) -> dict:
+                  expires_at: _dt.datetime, client_ref: str, options: Optional[List[str]] = None,
+                  requester_developer_id: Optional[int] = None, steps: Optional[List[dict]] = None,
+                  ordered: bool = True) -> dict:
     """The request as the registry recorded it. `facts_digest` is the sha256 of exactly this, and every decision
     repeats it, so a requester can check that the decision answers its own request and nothing else. A choice's options
     are part of it (V0652 (ab)); an approval's facts carry no options key, as before."""
@@ -222,7 +224,19 @@ def request_facts(*, approval_id: str, conversation_id: str, org_id: Optional[st
     }
     if options:
         facts["options"] = list(options)
+    if requester_developer_id is not None:     # V0674 74-RA: a member asked; an agent's facts carry no such key, as before
+        facts["requester_developer_id"] = int(requester_developer_id)
+    if steps:                                  # V0678 77-P1: a plan's steps and order; a single act's facts carry neither, as before
+        facts["steps"] = [dict(x) for x in steps]
+        facts["ordered"] = bool(ordered)
     return facts
+
+
+def requester_key(row: Any) -> str:
+    """V0674 74-RA: the requester as one key: an agent's DID (as the routes always looked it up), or `developer:<id>` for a member's ask."""
+    if getattr(row, "requester_developer_id", None) is not None:
+        return f"developer:{int(row.requester_developer_id)}"
+    return row.requester_agent_did
 
 
 def effective_status(status: str, expires_at: Optional[_dt.datetime], now: _dt.datetime) -> str:
@@ -239,21 +253,30 @@ def effective_status(status: str, expires_at: Optional[_dt.datetime], now: _dt.d
 ACT_LABEL_MAX = 200
 
 
-def consume_refusal(row: Any, *, agent_did: str, act_sha256: str, now: _dt.datetime, role: Optional[str],
-                    production: bool = True) -> Optional[Tuple[int, str]]:
+def consume_refusal(row: Any, *, agent_did: Optional[str], act_sha256: str, now: _dt.datetime, role: Optional[str],
+                    production: bool = True, developer_id: Optional[int] = None) -> Optional[Tuple[int, str]]:
     """Why this approval may not open this act, as (status, sentence), or None when it may. Asked in this order, so the
     answer names the first thing that stands in the way: the record, the asker, an earlier use, the decision, the
     expiry, the production flag, the decider's right (`role`, re-derived by the caller now), and the artifact. Nothing
     here writes; the use itself is one UPDATE that repeats the conditions (mark_consumed), so a race uses it once."""
     if row is None:
         return 404, "approval request not found"
-    if (row.requester_agent_did or "").lower() != (agent_did or "").lower():
+    if getattr(row, "requester_developer_id", None) is not None:
+        # V0674 74-RA: a member's approval is used by that member alone (its draw retried under its key), never by an agent
+        if developer_id is None or int(developer_id) != int(row.requester_developer_id):
+            return 403, (f"only the member who asked may use this approval (developer {row.requester_developer_id}); nothing opened")
+    elif (row.requester_agent_did or "").lower() != (agent_did or "").lower():
         return 403, (f"only the agent that asked may use this approval (it was asked by {row.requester_agent_did}); "
                      "nothing opened")
+    if getattr(row, "is_plan", False):         # V0678 77-P1, rule 3: a plan opens its steps one at a time, never an act as a whole
+        return 409, (f"this approval is a plan of {len((getattr(row, 'facts', None) or {}).get('steps') or [])} steps: it opens no act "
+                     "by itself; open its steps one at a time (step). Nothing opened")
     if getattr(row, "consumed_at", None) is not None:
         used = row.consumed_act_sha256 or ""
+        by = (row.consumed_by_agent_did if getattr(row, "consumed_by_developer_id", None) is None
+              else f"developer {row.consumed_by_developer_id}")
         return 409, (f"this approval was already used: it opened {row.consumed_act!r} (sha256 {used[:12]}...) at "
-                     f"{iso(row.consumed_at)} for {row.consumed_by_agent_did}. One approval opens one act: ask again")
+                     f"{iso(row.consumed_at)} for {by}. One approval opens one act: ask again")
     if getattr(row, "options", None):
         return 409, "this is a choice, not an approval: a choice opens no act (read the option chosen instead)"
     st = effective_status(row.status, row.expires_at, now)
@@ -316,7 +339,7 @@ def consumed_notice(act_label: str, act_sha256: str, at: _dt.datetime) -> str:
 
 
 def partition_for_decision(rows: Iterable[Any], ids: Sequence[str],
-                           now: _dt.datetime) -> Tuple[List[Any], Dict[str, str]]:
+                           now: _dt.datetime, decider_id: Optional[int] = None) -> Tuple[List[Any], Dict[str, str]]:
     """Which of the asked ids can be decided now, and why each other one cannot.
 
     Only rows that are pending AND unexpired are decidable. Every other id is reported by name: `not_found` (not a
@@ -335,7 +358,10 @@ def partition_for_decision(rows: Iterable[Any], ids: Sequence[str],
             skipped[i] = "not_found"
             continue
         st = effective_status(r.status, r.expires_at, now)
-        if st == "pending":
+        if (st == "pending" and decider_id is not None and getattr(r, "requester_developer_id", None) is not None
+                and int(r.requester_developer_id) == int(decider_id)):
+            skipped[i] = "own_request"          # V0674 74-RA: the member who asked never decides it, even as an approver
+        elif st == "pending":
             decidable.append(r)
         elif st == "expired":
             skipped[i] = "expired"
@@ -350,6 +376,8 @@ def refusal_when_nothing_decided(skipped: Dict[str, str], decision: str) -> Tupl
     found = {k: v for k, v in skipped.items() if v != "not_found"}
     if not found:
         return 404, "none of these approval requests belong to this conversation", False
+    if any(v == "own_request" for v in found.values()):     # V0674 74-RA
+        return 403, ("you asked this approval yourself: the organization's owner or another named approver decides it"), False
     if all(v == "expired" for v in found.values()):
         return 410, "these approval requests expired; an expired request cannot be approved", False
     if all(v in ("already_withdrawn", "expired") for v in found.values()):   # V0654 (aq), item 18
@@ -366,7 +394,7 @@ def action_ref_for(decision: str, ids: Sequence[str], conversation_id: str) -> s
     return f"{ACTION_TYPE}:{h}"
 
 
-def challenge_facts(decision: str, rows: Sequence[Any], conversation_id: str) -> dict:
+def challenge_facts(decision: str, rows: Sequence[Any], conversation_id: str, *, extra: Optional[dict] = None) -> dict:
     """What the phone shows and signs when presence is asked for: the requests by title and artifact, never a
     client-supplied sentence."""
     return {
@@ -378,6 +406,13 @@ def challenge_facts(decision: str, rows: Sequence[Any], conversation_id: str) ->
         "titles": [r.title for r in rows][:PRESENCE_BATCH_MAX],
         "artifact_sha256": [r.artifact_sha256 for r in rows if r.artifact_sha256][:PRESENCE_BATCH_MAX],
         "production_impact": any(bool(r.production_impact) for r in rows),
+        # V0678 77-P1: every step of every plan decided here, each by its label and the tail of its hash
+        **({"plan_steps": [{"approval_id": r.id, "step": x.get("step"), "label": x.get("label"), "kind": x.get("kind"),
+                            "production": bool(x.get("production")), "sha256_tail": str(x.get("artifact_sha256") or "")[-12:]}
+                           for r in rows if getattr(r, "is_plan", False) for x in ((r.facts or {}).get("steps") or [])]}
+           if any(getattr(r, "is_plan", False) for r in rows) else {}),
+        # V0678 77-P2 (session-tester's review): what a decision changes beyond the rows, e.g. an amendment's step, old act and new act
+        **(extra or {}),
     }
 
 
@@ -406,6 +441,8 @@ def build_statement(row: Any, *, decision: str, decided_at: _dt.datetime, decide
     }
     if decision == "choose" and chosen is not None:   # V0652 (ab): the option, by its place and its words
         stmt["chosen"] = {"index": int(chosen), "label": list(row.options)[int(chosen)]}
+    if getattr(row, "requester_developer_id", None) is not None:   # V0674 74-RA: a member asked (an agent's statement carries no such key)
+        stmt["requester_developer_id"] = int(row.requester_developer_id)
     try:
         from .attestation_signer import sign_bundle, verify_bundle_signature
         sign_bundle(stmt)
@@ -429,12 +466,18 @@ def request_card(row: Any) -> dict:
         "title": row.title,
         "expires_at": iso(row.expires_at),
         "production_impact": bool(row.production_impact),
-        "requester_did": row.requester_agent_did,
     }
+    if getattr(row, "requester_developer_id", None) is not None:   # V0674 74-RA: a member asked (an agent's card is as before)
+        data["requester_developer_id"] = int(row.requester_developer_id)
+    else:
+        data["requester_did"] = row.requester_agent_did
     for k in ("reason", "unlocks", "artifact_sha256", "artifact_label"):
         v = getattr(row, k, None)
         if v:
             data[k] = v if k != "reason" else str(v)[:REASON_MAX]
+    if getattr(row, "is_plan", False):  # V0678 77-P1: a plan's card names its steps (the decision covers them all, in this order)
+        data["steps"] = [dict(x) for x in ((row.facts or {}).get("steps") or [])]
+        data["ordered"] = bool((row.facts or {}).get("ordered", True))
     if getattr(row, "options", None):   # V0652 (ab): a choice: its options are its buttons
         data["options"] = list(row.options)
         return {"v": 1, "type": "choice.request", "data": data, "refs": {"approval_id": row.id}}
@@ -453,6 +496,12 @@ def decided_card(row: Any, statement: dict) -> dict:
         "role": by.get("role"),
         "request_digest": row.facts_digest,
     }
+    # V0677 77-L1: the decision names whom it is for, as the request does, so a copy of the room (where the approval's record does
+    # not live) wakes the agent that asked
+    if getattr(row, "requester_developer_id", None) is not None:
+        data["requester_developer_id"] = int(row.requester_developer_id)
+    elif getattr(row, "requester_agent_did", None):
+        data["requester_did"] = row.requester_agent_did
     if row.artifact_sha256:
         data["artifact_sha256"] = row.artifact_sha256
     if getattr(row, "decision_note", None):
@@ -482,6 +531,15 @@ def validate_card_data(ctype: str, data: dict) -> Optional[str]:
     if ctype == "approval.request":
         if not isinstance(data.get("expires_at"), str) or not data["expires_at"]:
             return "approval.request: data.expires_at is required"
+        if "steps" in data:                   # V0678 77-P1: a plan's steps, as the record holds them
+            steps = data.get("steps")
+            if not isinstance(steps, list) or not (PLAN_STEPS_MIN <= len(steps) <= PLAN_STEPS_MAX):
+                return f"approval.request: data.steps must list {PLAN_STEPS_MIN} to {PLAN_STEPS_MAX} steps"
+            for i, x in enumerate(steps, 1):
+                if (not isinstance(x, dict) or x.get("step") != i or x.get("kind") not in STEP_KINDS
+                        or not isinstance(x.get("label"), str) or not (1 <= len(x["label"]) <= LABEL_MAX)
+                        or not isinstance(x.get("artifact_sha256"), str) or not _SHA256_RE.match(x["artifact_sha256"])):
+                    return f"approval.request: data.steps[{i - 1}] must be step {i} with a label, a kind and a sha256"
     elif ctype == "approval.decided":
         if data.get("decision") not in ("approved", "denied"):
             return "approval.decided: data.decision must be approved or denied"
@@ -523,7 +581,8 @@ def via_record(*, api_key_id: Optional[int], api_key_scopes: Optional[List[str]]
 
 
 def serialize(row: Any, now: _dt.datetime, *, requester_name: Optional[str] = None,
-              decider_name: Optional[str] = None, include_proof: bool = False) -> dict:
+              decider_name: Optional[str] = None, include_proof: bool = False,
+              steps: Optional[Sequence[Any]] = None, amendments: Optional[Sequence[Any]] = None) -> dict:
     st = effective_status(row.status, row.expires_at, now)
     out: Dict[str, Any] = {
         "id": row.id,
@@ -535,7 +594,10 @@ def serialize(row: Any, now: _dt.datetime, *, requester_name: Optional[str] = No
         "artifact_sha256": row.artifact_sha256,
         "artifact_label": row.artifact_label,
         "production_impact": bool(row.production_impact),
-        "requester": {"agent_did": row.requester_agent_did, "name": requester_name or row.requester_agent_did},
+        "requester": ({"agent_did": row.requester_agent_did, "name": requester_name or row.requester_agent_did}
+                      if getattr(row, "requester_developer_id", None) is None   # V0674 74-RA: a member's ask names the member
+                      else {"developer_id": int(row.requester_developer_id),
+                            "name": requester_name or f"developer {int(row.requester_developer_id)}"}),
         "created_at": iso(row.created_at),
         "expires_at": iso(row.expires_at),
         "request_message_id": row.request_message_id,
@@ -546,6 +608,8 @@ def serialize(row: Any, now: _dt.datetime, *, requester_name: Optional[str] = No
                       "act_sha256": getattr(row, "consumed_act_sha256", None)}
                      if getattr(row, "consumed_at", None) is not None else None),
     }
+    if out["consumed"] is not None and getattr(row, "consumed_by_developer_id", None) is not None:
+        out["consumed"]["by_developer_id"] = int(row.consumed_by_developer_id)     # V0674 74-RA: a member's one use
     if st == "withdrawn":                # V0654 (aq), item 18: when the agent that asked took it back
         out["withdrawn"] = {"at": iso(row.decided_at), "by_agent_did": row.requester_agent_did}
     if getattr(row, "options", None):   # V0652 (ab)
@@ -567,6 +631,8 @@ def serialize(row: Any, now: _dt.datetime, *, requester_name: Optional[str] = No
             out["decision"]["via"] = row.decision_via
             out["decision"]["presence_challenge_id"] = row.presence_challenge_id
             out["decision"]["statement"] = row.decision_statement
+    if getattr(row, "is_plan", False):      # V0678 77-P1
+        out["plan"] = plan_block(row, steps, now, amendments=amendments)
     if include_proof:
         out["facts"] = row.facts
     return out
@@ -584,9 +650,25 @@ async def mark_consumed(db: AsyncSession, approval_id: str, *, agent_did: str, a
     res = await db.execute(sa_text(
         "UPDATE chat_approvals SET consumed_at = now(), consumed_by_agent_did = :a, consumed_act = :l, "
         "consumed_act_sha256 = :s "
-        "WHERE id = :id AND consumed_at IS NULL AND status = 'approved' AND expires_at > now() "
+        "WHERE id = :id AND consumed_at IS NULL AND status = 'approved' AND expires_at > now() AND is_plan = false "
         "AND artifact_sha256 = :s AND lower(requester_agent_did) = lower(:a) RETURNING consumed_at"),
         {"a": agent_did, "l": act_label[:ACT_LABEL_MAX], "s": act_sha256, "id": approval_id})
+    got = res.first()
+    if got is None:
+        return None
+    ts = got[0]
+    return ts if (ts is None or ts.tzinfo) else ts.replace(tzinfo=_dt.timezone.utc)
+
+
+async def mark_consumed_by_developer(db: AsyncSession, approval_id: str, *, developer_id: int, act_label: str,
+                                     act_sha256: str) -> Optional[_dt.datetime]:
+    """V0674 74-RA: mark_consumed for a member's approval: the same one UPDATE repeating every condition, the member as the asker."""
+    res = await db.execute(sa_text(
+        "UPDATE chat_approvals SET consumed_at = now(), consumed_by_developer_id = :d, consumed_act = :l, "
+        "consumed_act_sha256 = :s "
+        "WHERE id = :id AND consumed_at IS NULL AND status = 'approved' AND expires_at > now() AND is_plan = false "
+        "AND artifact_sha256 = :s AND requester_developer_id = :d RETURNING consumed_at"),
+        {"d": int(developer_id), "l": act_label[:ACT_LABEL_MAX], "s": act_sha256, "id": approval_id})
     got = res.first()
     if got is None:
         return None
@@ -658,6 +740,19 @@ async def pending_count(db: AsyncSession, conversation_id: str, agent_did: str) 
         "AND status = 'pending' AND expires_at > now()"), {"c": conversation_id, "a": agent_did})).scalar_one())
 
 
+async def pending_count_developer(db: AsyncSession, conversation_id: str, developer_id: int) -> int:
+    """V0674 74-RA: pending_count for a member's asks."""
+    return int((await db.execute(sa_text(
+        "SELECT count(*) FROM chat_approvals WHERE conversation_id = :c AND requester_developer_id = :d "
+        "AND status = 'pending' AND expires_at > now()"), {"c": conversation_id, "d": int(developer_id)})).scalar_one())
+
+
+async def by_client_ref_developer(db: AsyncSession, developer_id: int, client_ref: str) -> Optional[ChatApproval]:
+    """V0674 74-RA: by_client_ref for a member's asks."""
+    return (await db.execute(select(ChatApproval).where(
+        ChatApproval.requester_developer_id == int(developer_id), ChatApproval.client_ref == client_ref))).scalars().first()
+
+
 async def by_client_ref(db: AsyncSession, agent_did: str, client_ref: str) -> Optional[ChatApproval]:
     return (await db.execute(select(ChatApproval).where(
         ChatApproval.requester_agent_did == agent_did,
@@ -689,7 +784,9 @@ async def waiting_for(db: AsyncSession, developer_id: int, now: _dt.datetime,
     """V0651 (y): the pending, unexpired requests in the organization rooms this registry hosts where `developer_id`
     decides (the org's owner, a member holding the owner role, or an active member the owner named an approver; the
     same rule as decider_role), oldest first, each with its room and organization. The rooms' own read authority (the
-    live org table) is the caller's to apply: this only narrows by the decider rule."""
+    live org table) is the caller's to apply: this only narrows by the decider rule.
+    V0670 70-C1 (design B0b): and in the rooms hosted here whose owner named the organization (kind room with an org_id;
+    a room's read authority is a seat, the caller's to apply too)."""
     member = OrganizationMember
     q = (select(ChatApproval, Conversation, Organization)
          .join(Conversation, Conversation.id == ChatApproval.conversation_id)
@@ -697,7 +794,7 @@ async def waiting_for(db: AsyncSession, developer_id: int, now: _dt.datetime,
          .outerjoin(member, and_(member.organization_id == Organization.id,
                                  member.developer_id == int(developer_id), member.is_active.is_(True)))
          .where(ChatApproval.status == "pending", ChatApproval.expires_at > now,
-                Conversation.kind == "org", Conversation.host_registry.is_(None),
+                Conversation.kind.in_(("org", "room")), Conversation.host_registry.is_(None),
                 or_(Organization.owner_id == int(developer_id), member.role == "owner", member.can_approve.is_(True)))
          .order_by(ChatApproval.created_at.asc())
          .limit(max(1, min(int(limit or 50), 200))))
@@ -708,11 +805,16 @@ async def names_for(db: AsyncSession, rows: Iterable[Any]) -> Tuple[Dict[str, st
     """Display names: requesters by their agent card, deciders by their developer name."""
     from . import chat_service as cs
     rows = list(rows)
-    agent_keys = [cs.principal_key("agent", r.requester_agent_did) for r in rows]
-    dev_ids = sorted({int(r.decided_by_developer_id) for r in rows if r.decided_by_developer_id is not None})
+    asked = [r for r in rows if getattr(r, "requester_developer_id", None) is None]
+    agent_keys = [cs.principal_key("agent", r.requester_agent_did) for r in asked]
+    dev_ids = sorted({int(r.decided_by_developer_id) for r in rows if r.decided_by_developer_id is not None}
+                     | {int(r.requester_developer_id) for r in rows if getattr(r, "requester_developer_id", None) is not None})
     keys = agent_keys + [cs.principal_key("developer", d) for d in dev_ids]
     names = await cs.display_names(db, keys) if keys else {}
-    agents = {r.requester_agent_did: names.get(cs.principal_key("agent", r.requester_agent_did), "") for r in rows}
+    agents = {r.requester_agent_did: names.get(cs.principal_key("agent", r.requester_agent_did), "") for r in asked}
+    # V0674 74-RA: a member's ask is named under requester_key(row), beside the agents' DIDs (looked up as before)
+    agents.update({requester_key(r): names.get(cs.principal_key("developer", int(r.requester_developer_id)), "")
+                   for r in rows if getattr(r, "requester_developer_id", None) is not None})
     devs = {d: names.get(cs.principal_key("developer", d), "") for d in dev_ids}
     return agents, devs
 
@@ -740,7 +842,7 @@ async def wait_until_decided(db: AsyncSession, approval_id: str, wait_s: float) 
 # ---------------------------------------------------------------------------
 
 async def require_device_presence(db: AsyncSession, developer: Any, *, decision: str, rows: Sequence[Any],
-                                  conversation_id: str, challenge_id: Optional[str]) -> dict:
+                                  conversation_id: str, challenge_id: Optional[str], extra_facts: Optional[dict] = None) -> dict:
     """A user-verified device signature for this decision, through the existing step-up rail, or a refusal.
 
     The rail's own `stepup.require` passes on the password alone when an account has no factor and accepts an
@@ -782,7 +884,7 @@ async def require_device_presence(db: AsyncSession, developer: Any, *, decision:
                         "facts": ch.facts}
             reason = why
     ch = await stepup.mint_challenge(db, developer, action_type=ACTION_TYPE, action_ref=action_ref,
-                                     facts=challenge_facts(decision, rows, conversation_id))
+                                     facts=challenge_facts(decision, rows, conversation_id, extra=extra_facts))
     await db.commit()   # the phone must find the row the cue names
     title = rows[0].title if len(rows) == 1 else f"{len(rows)} approval requests"
     await announce_challenge(int(developer.id), ch.id, action_type=ACTION_TYPE,
@@ -798,3 +900,613 @@ async def require_device_presence(db: AsyncSession, developer: Any, *, decision:
             "how": "Approve it on your phone (Pocket, Approvals), then resend this decision with challenge_id.",
         },
     })
+
+
+# ---------------------------------------------------------------------------
+# V0678 77-P1: approval plans (DESIGN_2026-11-25_APPROVAL_PLANS.md, part P1)
+# ---------------------------------------------------------------------------
+# A plan is ONE approval row with steps (chat_approval_steps): one decision, one signed statement over the digest of the whole
+# sequence (the steps are in the request's facts), one tap. Each step opens one act, once, read back like a single approval: the
+# use is one conditional UPDATE that repeats every condition of a single use plus three (the step waits, the plan is not halted, and in
+# an ordered plan every earlier step is used). A step the asking agent reports failed halts the plan: later steps refuse until the
+# owner resumes it (a decision, signed, with presence where the room asks for it) or the asker ends it. A `restore` step stays usable
+# until the plan's expiry plus an hour, and opens out of order once the plan cannot go on (halted, ended, expired, switched off) so the
+# bracket always closes; one left unused then is told to the owner once.
+# Rule 3: a plan row never opens an act as a single approval (consume_refusal, mark_consumed) and a single-act row never opens a step.
+
+PLAN_STEPS_MIN, PLAN_STEPS_MAX = 2, 12
+PLAN_EXPIRY_MAX_S = 12 * 3600
+PLAN_USE_MARGIN_S = 1800            # the runner's own margin: a step opens only while this much of the plan is left
+PLAN_RESTORE_GRACE_S = 3600         # a restore step stays usable this long after the plan's expiry
+STEP_KINDS = ("step", "restore")
+PLAN_MODES = ("off", "on", "production")
+
+
+def plans_mode() -> str:
+    """`CHAT_APPROVAL_PLANS` = off (default) | on (plans of non-production acts) | production (production steps too: decision 6, a
+    release after sandbox plans, on its own card). A value nobody can read is `off`, with a WARNING: no plan is the safe direction."""
+    raw = (os.getenv("CHAT_APPROVAL_PLANS", "off") or "off").strip().lower()
+    if raw in PLAN_MODES:
+        return raw
+    logger.warning("[CHATAPPROVAL] CHAT_APPROVAL_PLANS=%r is not off|on|production: read as off", raw)
+    return "off"
+
+
+def normalize_steps(raw: Any, *, mode: str) -> Tuple[Optional[List[dict]], Optional[str]]:
+    """A plan's steps as recorded: [{step, label, artifact_sha256, production, kind}], numbered 1..n in the order given. (None, None)
+    for a request without steps; (None, reason) for steps that cannot stand. A plan has 2 to 12 steps, at least one of kind `step`."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, (list, tuple)) or not (PLAN_STEPS_MIN <= len(raw) <= PLAN_STEPS_MAX):
+        return None, f"a plan has {PLAN_STEPS_MIN} to {PLAN_STEPS_MAX} steps"
+    out: List[dict] = []
+    for i, x in enumerate(raw, 1):
+        if not isinstance(x, dict):
+            return None, f"step {i} must be an object with a label and an artifact_sha256"
+        label = " ".join(str(x.get("label") or "").split())
+        if not (1 <= len(label) <= LABEL_MAX):
+            return None, f"step {i} needs a label of 1 to {LABEL_MAX} characters"
+        kind = str(x.get("kind") or "step").strip().lower()
+        if kind not in STEP_KINDS:
+            return None, f"step {i}: kind is step or restore"
+        try:
+            sha = normalize_sha256(x.get("artifact_sha256"))
+        except ApprovalError:
+            sha = None
+        if not sha:
+            return None, f"step {i} must name the sha256 of the act it opens (artifact_sha256, 64 hexadecimal characters)"
+        production = bool(x.get("production"))
+        if production and mode != "production":
+            return None, (f"step {i} is a production act: production plans come a release after sandbox plans, on their own card "
+                          "(CHAT_APPROVAL_PLANS=production); ask the production act as a single approval")
+        out.append({"step": i, "label": label, "artifact_sha256": sha, "production": production, "kind": kind})
+    if not any(x["kind"] == "step" for x in out):
+        return None, "a plan needs at least one step of kind step (restore steps close a bracket, they are not one)"
+    return out, None
+
+
+def _utc(ts: Optional[_dt.datetime]) -> Optional[_dt.datetime]:
+    if ts is None:
+        return None
+    return ts if ts.tzinfo else ts.replace(tzinfo=_dt.timezone.utc)
+
+
+def plan_block(row: Any, steps: Optional[Sequence[Any]], now: _dt.datetime, *, amendments: Optional[Sequence[Any]] = None) -> dict:
+    """A plan as its readers see it: its order, its halt, its end and each step's state and use (from the steps' own rows when read,
+    else from the request's facts, every step then reading `waiting`). Pure."""
+    facts_steps = (getattr(row, "facts", None) or {}).get("steps") or []
+    by_n = {int(s.step): s for s in (steps or [])}
+    out_steps = []
+    for x in facts_steps:
+        s = by_n.get(int(x.get("step") or 0))
+        item = {"step": x.get("step"), "label": x.get("label"), "kind": x.get("kind"), "production": bool(x.get("production")),
+                "artifact_sha256": x.get("artifact_sha256"), "state": getattr(s, "state", None) or "waiting"}
+        if s is not None and s.artifact_sha256 != x.get("artifact_sha256"):
+            # V0678 77-P2: amended by a decision of its own; the plan's signed facts keep the act first decided
+            item.update({"label": s.label, "artifact_sha256": s.artifact_sha256, "decided_label": x.get("label"),
+                         "decided_sha256": x.get("artifact_sha256")})
+        if amendments is not None:
+            item["amendments"] = [amendment_block(m, now) for m in amendments if int(m.step) == int(x.get("step") or 0)]
+        if s is not None and s.used_at is not None:
+            item["used"] = {"at": iso(s.used_at), "by_agent_did": s.used_by_agent_did, "act": s.used_act,
+                            "act_sha256": s.used_act_sha256}
+        if s is not None and s.failed_at is not None:
+            item["failed"] = {"at": iso(s.failed_at), "note": s.failure_note}
+        out_steps.append(item)
+    exp = _utc(getattr(row, "expires_at", None))
+    return {
+        "ordered": bool(getattr(row, "plan_ordered", True)),
+        "halted": ({"at": iso(row.plan_halted_at), "step": row.plan_halted_step} if getattr(row, "plan_halted_at", None) else None),
+        "ended_by_asker_at": iso(getattr(row, "plan_withdrawn_at", None)),
+        "resumes": len(getattr(row, "plan_resumes", None) or []),
+        "restore_until": iso(exp + _dt.timedelta(seconds=PLAN_RESTORE_GRACE_S)) if exp else None,
+        "steps_read": steps is not None,
+        "steps": out_steps,
+    }
+
+
+async def plan_steps(db: AsyncSession, approval_id: str, *, lock: bool = False) -> List[Any]:
+    from ..models import ChatApprovalStep
+    q = select(ChatApprovalStep).where(ChatApprovalStep.approval_id == approval_id).order_by(ChatApprovalStep.step)
+    if lock:
+        q = q.with_for_update()
+    return list((await db.execute(q.execution_options(populate_existing=True))).scalars().all())
+
+
+def step_refusal(row: Any, steps: Sequence[Any], n: int, *, agent_did: Optional[str], act_sha256: str, now: _dt.datetime,
+                 role: Optional[str], production: bool, mode: str, amendments: Sequence[Any] = ()) -> Optional[Tuple[int, str]]:
+    """Why step `n` of this plan may not open this act, as (status, sentence), or None when it may. The single use's conditions in its
+    order (the record, the asker, the decision, the step's own use, the decider's right now, the production flag, the act), then the
+    plan's (its window, the switch, the asker's end, the halt, the runner's margin, the order). Pure; mark_step_used repeats them."""
+    if row is None:
+        return 404, "approval request not found"
+    if getattr(row, "requester_developer_id", None) is not None or (row.requester_agent_did or "").lower() != (agent_did or "").lower():
+        return 403, f"only the agent that asked may use this plan's steps (it was asked by {requester_key(row)}); nothing opened"
+    if not getattr(row, "is_plan", False):
+        return 409, "this approval opens one act, not steps: use it without a step. Nothing opened"
+    st = effective_status(row.status, row.expires_at, now)
+    if st != "approved":
+        return 409, f"this plan is {st}, not approved: nothing opened"
+    s = next((x for x in steps if int(x.step) == int(n)), None)
+    if s is None:
+        return 404, f"this plan has no step {n}"
+    if s.state == "used":
+        return 409, (f"step {n} was already used: it opened {s.used_act!r} (sha256 {(s.used_act_sha256 or '')[:12]}...) at "
+                     f"{iso(s.used_at)}. One step opens one act")
+    if s.state == "failed":
+        return 409, (f"step {n} failed at {iso(s.failed_at)}: the plan is halted until its owner resumes it (a restore step still "
+                     "opens)")
+    if role not in ("owner", "approver"):
+        return 403, (f"its decider (developer {row.decided_by_developer_id}) no longer owns this organization or approves for it: "
+                     "nothing opened")
+    waiting_change = pending_amendment(amendments, n, now)          # V0678 77-P2: a change of this step waits for its decision
+    if waiting_change is not None:
+        return 409, (f"an amendment of step {n} ({waiting_change.id}) waits for a decision: the step opens nothing until it is "
+                     "decided, withdrawn or expired")
+    if production and not bool(s.production):
+        return 409, f"step {n} was asked without production, so it cannot open a production act: nothing opened"
+    if s.artifact_sha256 != act_sha256:
+        return 409, f"step {n} names {s.artifact_sha256[:12]}..., this act {act_sha256[:12]}...: nothing opened"
+    exp = _utc(row.expires_at)
+    halted = getattr(row, "plan_halted_at", None) is not None
+    if s.kind == "restore":
+        until = exp + _dt.timedelta(seconds=PLAN_RESTORE_GRACE_S)
+        if until <= now:
+            return 409, f"the restore window of this plan closed at {iso(until)} (its expiry plus an hour): nothing opened"
+    else:
+        if mode == "off":
+            return 409, "plans are switched off on this registry (CHAT_APPROVAL_PLANS): only a restore step still opens"
+        if bool(s.production) and mode != "production":
+            return 409, (f"step {n} is a production act and production plans are switched off on this registry "
+                         "(CHAT_APPROVAL_PLANS is not production): only a restore step still opens")
+        if getattr(row, "plan_withdrawn_at", None) is not None:
+            return 409, f"the agent that asked ended this plan at {iso(row.plan_withdrawn_at)}: only its restore steps still open"
+        if halted:
+            return 409, (f"this plan is halted since step {row.plan_halted_step} failed at {iso(row.plan_halted_at)}: its owner "
+                         "resumes it, or only its restore steps open")
+        if exp <= now:
+            return 409, f"this plan expired at {iso(exp)}: only its restore steps still open, until an hour after"
+        if (exp - now).total_seconds() < PLAN_USE_MARGIN_S:
+            return 409, (f"less than {PLAN_USE_MARGIN_S} s remain before this plan expires at {iso(exp)}: a step needs the runner's "
+                         "margin; ask a new plan")
+    # a restore step opens out of order once the plan cannot go on (halted, ended by its asker, expired, or plans switched off): the
+    # bracket must close; in a plan that goes on it waits its turn like any step
+    stopped = halted or getattr(row, "plan_withdrawn_at", None) is not None or exp <= now or mode == "off"
+    if bool(getattr(row, "plan_ordered", True)) and not (s.kind == "restore" and stopped):
+        earlier = next((x for x in steps if int(x.step) < int(n) and x.state != "used"), None)
+        if earlier is not None:
+            return 409, (f"step {n} comes after step {earlier.step}, which is {earlier.state}: in an ordered plan each step waits for "
+                         "the ones before it")
+    return None
+
+
+async def mark_step_used(db: AsyncSession, approval_id: str, n: int, *, agent_did: str, act_label: str, act_sha256: str,
+                         now: _dt.datetime, switched_off: bool = False) -> Optional[_dt.datetime]:
+    """Record step `n`'s one use, or None when it was not usable at the moment of writing. ONE UPDATE repeats every condition
+    step_refusal asked of the record (the step waits and names this act; the plan is an approved plan of this asker; a step's plan is
+    neither halted nor ended and keeps the runner's margin, a restore step's window is open; in an ordered plan every earlier step is
+    used, except for a restore step of a plan that cannot go on: halted, ended, expired or switched off), so two runners racing for one
+    step open one act."""
+    step_until = now + _dt.timedelta(seconds=PLAN_USE_MARGIN_S)
+    restore_from = now - _dt.timedelta(seconds=PLAN_RESTORE_GRACE_S)
+    res = await db.execute(sa_text(
+        "UPDATE chat_approval_steps SET state = 'used', used_at = :now, used_by_agent_did = :a, used_act = :l, "
+        "used_act_sha256 = :s "
+        "WHERE approval_id = :id AND step = :n AND state = 'waiting' AND artifact_sha256 = :s "
+        "AND NOT EXISTS (SELECT 1 FROM chat_approval_amendments m WHERE m.approval_id = :id AND m.step = :n "
+        "  AND m.status = 'pending' AND m.expires_at > :now) "
+        "AND EXISTS (SELECT 1 FROM chat_approvals a WHERE a.id = :id AND a.is_plan = true AND a.status = 'approved' "
+        "  AND lower(a.requester_agent_did) = lower(:a) "
+        "  AND ((chat_approval_steps.kind = 'step' AND a.plan_halted_at IS NULL AND a.plan_withdrawn_at IS NULL "
+        "        AND a.expires_at > :until) "
+        "    OR (chat_approval_steps.kind = 'restore' AND a.expires_at > :rfrom)) "
+        "  AND (a.plan_ordered = false OR (chat_approval_steps.kind = 'restore' AND (a.plan_halted_at IS NOT NULL "
+        "       OR a.plan_withdrawn_at IS NOT NULL OR a.expires_at <= :now OR :off)) "
+        "    OR NOT EXISTS (SELECT 1 FROM chat_approval_steps e WHERE e.approval_id = :id AND e.step < :n AND e.state <> 'used'))) "
+        "RETURNING used_at"),
+        {"now": now, "a": agent_did, "l": act_label[:ACT_LABEL_MAX], "s": act_sha256, "id": approval_id, "n": int(n),
+         "until": step_until, "rfrom": restore_from, "off": bool(switched_off)})
+    got = res.first()
+    return _utc(got[0]) if got is not None else None
+
+
+def fail_refusal(row: Any, steps: Sequence[Any], n: int, *, agent_did: str) -> Optional[Tuple[int, str]]:
+    """Why this agent may not report step `n` failed: only the asker, only a plan, only a step that opened its act (a failed one
+    answers as done). Pure."""
+    if row is None:
+        return 404, "approval request not found"
+    if getattr(row, "requester_developer_id", None) is not None or (row.requester_agent_did or "").lower() != (agent_did or "").lower():
+        return 403, "only the agent that asked reports a step of its plan failed"
+    if not getattr(row, "is_plan", False):
+        return 409, "this approval is not a plan: it has no steps"
+    s = next((x for x in steps if int(x.step) == int(n)), None)
+    if s is None:
+        return 404, f"this plan has no step {n}"
+    if s.state == "waiting":
+        return 409, f"step {n} was not used: only a step that opened its act can fail (nothing ran)"
+    return None
+
+
+async def mark_step_failed(db: AsyncSession, approval_id: str, n: int, *, agent_did: str, note: Optional[str],
+                           now: _dt.datetime) -> bool:
+    """A used step failed: the step reads failed and the plan halts at it (a plan already halted keeps its first halt). True when this
+    call failed it, False when it already read failed. Both rows in the caller's transaction."""
+    res = await db.execute(sa_text(
+        "UPDATE chat_approval_steps SET state = 'failed', failed_at = :now, failure_note = :note "
+        "WHERE approval_id = :id AND step = :n AND state = 'used' AND lower(used_by_agent_did) = lower(:a) RETURNING step"),
+        {"now": now, "note": (note or None) and str(note)[:NOTE_MAX], "id": approval_id, "n": int(n), "a": agent_did})
+    if res.first() is None:
+        return False
+    await db.execute(sa_text(
+        "UPDATE chat_approvals SET plan_halted_at = :now, plan_halted_step = :n WHERE id = :id AND plan_halted_at IS NULL"),
+        {"now": now, "n": int(n), "id": approval_id})
+    return True
+
+
+def resume_refusal(row: Any, *, decider_id: int, role: Optional[str], now: _dt.datetime) -> Optional[Tuple[int, str]]:
+    """Why this developer may not resume this plan: a plan, approved, halted, unexpired, not ended by its asker; the organization's
+    owner or a named approver now (an API key is refused by the route; an agent never decides). Pure."""
+    if row is None:
+        return 404, "approval request not found"
+    if not getattr(row, "is_plan", False):
+        return 409, "this approval is not a plan: there is nothing to resume"
+    st = effective_status(row.status, row.expires_at, now)
+    if st != "approved":
+        return 409, f"this plan is {st}, not approved: there is nothing to resume"
+    if getattr(row, "plan_halted_at", None) is None:
+        return 409, "this plan is not halted: there is nothing to resume"
+    if getattr(row, "plan_withdrawn_at", None) is not None:
+        return 409, f"the agent that asked ended this plan at {iso(row.plan_withdrawn_at)}: ask a new plan"
+    if _utc(row.expires_at) <= now:
+        return 409, f"this plan expired at {iso(row.expires_at)}: ask a new plan"
+    if role not in ("owner", "approver"):
+        return 403, "only the organization's owner or a named approver resumes a plan"
+    return None
+
+
+def sign_or_say(stmt: Dict[str, Any], what: str) -> Dict[str, Any]:
+    """Sign a statement with the registry's attestation signer, verified back; a statement it cannot sign or verify says so, never
+    pretends (build_statement's rule)."""
+    try:
+        from .attestation_signer import sign_bundle, verify_bundle_signature
+        sign_bundle(stmt)
+        ok, why = verify_bundle_signature(dict(stmt))
+        if not ok:
+            logger.error("[CHATAPPROVAL] statement self-check failed for %s: %s", what, why)
+            stmt["signature"] = None
+            stmt["unsigned_reason"] = (f"The registry signed this statement but could not verify its own signature ({why}), so it is "
+                                       "served unsigned.")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[CHATAPPROVAL] signer unavailable for %s: %s", what, e)
+        stmt["signature"] = None
+        stmt["unsigned_reason"] = "This registry could not reach its attestation signer, so the statement is recorded but not signed."
+    return stmt
+
+
+def build_resume_statement(row: Any, failed: Any, *, decided_at: _dt.datetime, decider_id: int, decider_name: str, role: str,
+                           via: dict, presence: Optional[dict], registry: str = "") -> dict:
+    """The owner's signed resume of a halted plan. It names the plan's request and the decision it resumes (the digest of that
+    decision's statement), and the failed step with the use it records, because the resume reopens that step for one more use."""
+    stmt: Dict[str, Any] = {
+        "type": "theprotocol.chat-approval.plan-resume.v1",
+        "registry": registry or None,
+        "approval_id": row.id,
+        "request_digest": row.facts_digest,
+        "decision_digest": digest(row.decision_statement) if getattr(row, "decision_statement", None) else None,
+        "failed_step": {"step": failed.step, "label": failed.label, "artifact_sha256": failed.artifact_sha256,
+                        "used_at": iso(failed.used_at), "used_act": failed.used_act, "failed_at": iso(failed.failed_at),
+                        "failure_note": failed.failure_note},
+        "resumed_at": iso(decided_at),
+        "resumed_by": {"developer_id": int(decider_id), "name": decider_name, "role": role},
+        "via": via,
+        "presence": presence,
+        "signature": "",
+    }
+    return sign_or_say(stmt, row.id)
+
+
+async def resume_plan(db: AsyncSession, row: Any, statement: dict, *, now: Optional[_dt.datetime] = None) -> bool:
+    """Lift the halt for the ONE step the signed resume names: that step reads `waiting` again (its first use and failure stay in the
+    statement just signed), the statement is appended to plan_resumes. Any OTHER step still `failed` was not named, so it is not
+    reopened: the plan halts again at the lowest such step, and only a resume of its own (naming it) reopens it. One conditional
+    UPDATE on the plan (still halted at the step we read), then the named step's, then the next halt if one is due. False when the
+    plan changed meanwhile. In the caller's transaction."""
+    import json as _json
+    resumes = list(getattr(row, "plan_resumes", None) or []) + [statement]
+    res = await db.execute(sa_text(
+        "UPDATE chat_approvals SET plan_halted_at = NULL, plan_halted_step = NULL, plan_resumes = CAST(:r AS JSONB) "
+        "WHERE id = :id AND is_plan = true AND status = 'approved' AND plan_halted_step = :n AND plan_withdrawn_at IS NULL "
+        "RETURNING id"), {"r": _json.dumps(resumes), "id": row.id, "n": int(row.plan_halted_step)})
+    if res.first() is None:
+        return False
+    n = int(row.plan_halted_step)
+    await db.execute(sa_text(
+        "UPDATE chat_approval_steps SET state = 'waiting', used_at = NULL, used_by_agent_did = NULL, used_act = NULL, "
+        "used_act_sha256 = NULL, failed_at = NULL, failure_note = NULL "
+        "WHERE approval_id = :id AND step = :n AND state = 'failed'"), {"id": row.id, "n": n})
+    # session-tester's review of 77-P1: a resume reopens the step it names and no other; another failed step halts the plan again
+    await db.execute(sa_text(
+        "UPDATE chat_approvals SET plan_halted_at = :now, plan_halted_step = s.step "
+        "FROM (SELECT min(step) AS step FROM chat_approval_steps WHERE approval_id = :id AND state = 'failed') s "
+        "WHERE chat_approvals.id = :id AND s.step IS NOT NULL"),
+        {"id": row.id, "now": now or _dt.datetime.now(_dt.timezone.utc)})
+    return True
+
+
+async def end_plan(db: AsyncSession, approval_id: str, *, agent_did: str, now: _dt.datetime) -> Optional[_dt.datetime]:
+    """The asker ends an approved plan it no longer runs: its steps refuse from then on, its restore steps still open (until the plan's
+    expiry plus an hour). None when it no longer could (already ended, not approved, another asker)."""
+    res = await db.execute(sa_text(
+        "UPDATE chat_approvals SET plan_withdrawn_at = :now WHERE id = :id AND is_plan = true AND status = 'approved' "
+        "AND plan_withdrawn_at IS NULL AND lower(requester_agent_did) = lower(:a) RETURNING plan_withdrawn_at"),
+        {"now": now, "id": approval_id, "a": agent_did})
+    got = res.first()
+    return _utc(got[0]) if got is not None else None
+
+
+async def notify_unused_restores(db: AsyncSession, now: _dt.datetime, notify=None) -> int:
+    """A plan whose restore window closed (its expiry plus an hour) with a restore step still waiting tells its decider and the
+    organization's owner, once (plan_restore_noticed_at, written before the notice: told at most once), and counts it
+    (chat_approval_plan_restore_unused_total, the alert's input). Returns how many plans were told about."""
+    rows = (await db.execute(sa_text(
+        "SELECT a.id, a.title, a.conversation_id, a.decided_by_developer_id, o.owner_id FROM chat_approvals a "
+        "LEFT JOIN organizations o ON o.id = a.org_id "
+        "WHERE a.is_plan = true AND a.status = 'approved' AND a.plan_restore_noticed_at IS NULL AND a.expires_at < :rfrom "
+        "AND EXISTS (SELECT 1 FROM chat_approval_steps s WHERE s.approval_id = a.id AND s.kind = 'restore' AND s.state = 'waiting') "
+        # a bracket that never opened (no step of kind `step` ever used) has nothing to put back: no notice (session-tester's nit)
+        # (a resume resets its step to waiting, so a bracket that ran, failed, was resumed and then abandoned counts by its resumes)
+        "AND (EXISTS (SELECT 1 FROM chat_approval_steps u WHERE u.approval_id = a.id AND u.kind = 'step' AND u.state <> 'waiting') "
+        "     OR COALESCE(jsonb_array_length(a.plan_resumes), 0) > 0) "
+        "ORDER BY a.expires_at LIMIT 50"), {"rfrom": now - _dt.timedelta(seconds=PLAN_RESTORE_GRACE_S)})).all()
+    if not rows:
+        return 0
+    if notify is None:
+        from ..background_tasks.push_notify import notify as _notify
+        notify = _notify
+    told = 0
+    for aid, title, conv_id, decider, owner in rows:
+        got = (await db.execute(sa_text(
+            "UPDATE chat_approvals SET plan_restore_noticed_at = :now WHERE id = :id AND plan_restore_noticed_at IS NULL "
+            "RETURNING id"), {"now": now, "id": aid})).first()
+        await db.commit()
+        if got is None:
+            continue
+        _count_restore_unused()
+        logger.warning("[CHATAPPROVAL] plan %s ended with an unused restore step", aid)
+        who = sorted({int(x) for x in (decider, owner) if x is not None})
+        if who:
+            await notify("chat.plan_restore_unused", who, title=f"A plan ended without its restore step: {str(title)[:80]}",
+                         message="The plan's restore window closed with a restore step unused. Check what it was to put back.",
+                         tags="warning", click=f"/ui#/pocket/ourchat/{conv_id}?approval={aid}")
+        told += 1
+    return told
+
+
+try:  # the alert's input; metrics are best-effort
+    from prometheus_client import Counter as _Counter
+    _RESTORE_UNUSED = _Counter("chat_approval_plan_restore_unused_total", "Approval plans that ended with a restore step unused")
+except Exception:  # pragma: no cover
+    _RESTORE_UNUSED = None
+
+
+def _count_restore_unused() -> None:
+    if _RESTORE_UNUSED is not None:
+        try:
+            _RESTORE_UNUSED.inc()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# ---------------------------------------------------------------------------
+# V0678 77-P2: amending one unused step (DESIGN_2026-11-25_APPROVAL_PLANS.md, "Amending one step"; mig 0296)
+# ---------------------------------------------------------------------------
+# A waiting step's act can be replaced only by a new decision: the asker asks (the step, the old hash and the new one), the owner or
+# an approver decides it, signed in, with presence where approving asks for it, and the decision is a signed statement of its own that
+# names the plan's decision it amends. The plan's signed facts never change. While an amendment waits its step opens nothing (neither
+# act); approved, the step's row carries the new act and the old one is refused; denied, withdrawn or expired, the old act again.
+
+AMEND_EXPIRY_DEFAULT_S = 3600
+AMEND_EXPIRY_MIN_S = 60
+
+
+def new_amendment_id() -> str:
+    return "ama_" + secrets.token_hex(16)
+
+
+async def plan_amendments(db: AsyncSession, approval_id: str, *, lock: bool = False) -> List[Any]:
+    from ..models import ChatApprovalAmendment
+    q = (select(ChatApprovalAmendment).where(ChatApprovalAmendment.approval_id == approval_id)
+         .order_by(ChatApprovalAmendment.asked_at, ChatApprovalAmendment.id))
+    if lock:
+        q = q.with_for_update()
+    return list((await db.execute(q.execution_options(populate_existing=True))).scalars().all())
+
+
+def amendment_status(am: Any, now: _dt.datetime) -> str:
+    """An amendment's status as its readers see it: a pending one past its expiry reads `expired`."""
+    if am.status == "pending" and _utc(am.expires_at) <= now:
+        return "expired"
+    return am.status
+
+
+def pending_amendment(amendments: Sequence[Any], n: int, now: _dt.datetime) -> Optional[Any]:
+    """The amendment of step `n` that waits for a decision now (pending and unexpired), if any. Pure."""
+    return next((m for m in (amendments or ()) if int(m.step) == int(n) and amendment_status(m, now) == "pending"), None)
+
+
+def amend_refusal(row: Any, steps: Sequence[Any], amendments: Sequence[Any], n: int, *, agent_did: Optional[str],
+                  new_sha256: Optional[str], now: _dt.datetime, mode: str) -> Optional[Tuple[int, str]]:
+    """Why this agent may not ask to amend step `n` to the act `new_sha256`, as (status, sentence), or None. Only the asker, only a
+    decided plan that can still run, only a waiting step, one waiting amendment per step, and a different act. Pure."""
+    if row is None:
+        return 404, "approval request not found"
+    if getattr(row, "requester_developer_id", None) is not None or (row.requester_agent_did or "").lower() != (agent_did or "").lower():
+        return 403, f"only the agent that asked may amend this plan's steps (it was asked by {requester_key(row)})"
+    if not getattr(row, "is_plan", False):
+        return 409, "this approval opens one act, not steps: ask a new approval for another act"
+    if mode == "off":
+        return 409, "plans are switched off on this registry (CHAT_APPROVAL_PLANS): no step is amended"
+    st = effective_status(row.status, row.expires_at, now)
+    if st != "approved":
+        return 409, f"this plan is {st}, not approved: amend a decided plan, or ask the plan again"
+    if getattr(row, "plan_withdrawn_at", None) is not None:
+        return 409, f"the agent that asked ended this plan at {iso(row.plan_withdrawn_at)}: ask a new plan"
+    if _utc(row.expires_at) <= now:
+        return 409, f"this plan expired at {iso(row.expires_at)}: ask a new plan"
+    s = next((x for x in steps if int(x.step) == int(n)), None)
+    if s is None:
+        return 404, f"this plan has no step {n}"
+    if s.state == "used":
+        return 409, f"step {n} was already used: it opened {s.used_act!r}. Only a waiting step's act can be amended"
+    if s.state != "waiting":
+        return 409, f"step {n} is {s.state}: only a waiting step's act can be amended (a failed step waits again once resumed)"
+    p = pending_amendment(amendments, n, now)
+    if p is not None:
+        return 409, f"an amendment of step {n} ({p.id}) already waits for a decision: withdraw it, or wait for the decision"
+    if not new_sha256:
+        return 422, "name the sha256 of the act the step should open instead (artifact_sha256, 64 hexadecimal characters)"
+    if new_sha256 == s.artifact_sha256:
+        return 422, f"step {n} already opens that act ({new_sha256[:12]}...): nothing to amend"
+    return None
+
+
+def amendment_facts(row: Any, s: Any, *, amendment_id: str, new_label: str, new_sha256: str, reason: Optional[str],
+                    agent_did: str, asked_at: _dt.datetime, expires_at: _dt.datetime, client_ref: str) -> dict:
+    """What an amendment asks, as its decider decides it: the plan (its request and its decision, by digest), the step, the act it
+    opens now and the one it would open. Its digest is what the amendment's statement names."""
+    return {
+        "type": "theprotocol.chat-approval.plan-amendment-request.v1",
+        "amendment_id": amendment_id,
+        "approval_id": row.id,
+        "conversation_id": row.conversation_id,
+        "request_digest": row.facts_digest,
+        "decision_digest": digest(row.decision_statement) if getattr(row, "decision_statement", None) else None,
+        "step": int(s.step),
+        "kind": s.kind,
+        "production": bool(s.production),
+        "old": {"label": s.label, "artifact_sha256": s.artifact_sha256},
+        "new": {"label": new_label, "artifact_sha256": new_sha256},
+        "reason": reason,
+        "asked_by_agent_did": agent_did,
+        "asked_at": iso(asked_at),
+        "expires_at": iso(expires_at),
+        "client_ref": client_ref,
+    }
+
+
+def amend_decide_refusal(row: Any, steps: Sequence[Any], am: Any, *, role: Optional[str],
+                         now: _dt.datetime) -> Optional[Tuple[int, str]]:
+    """Why this developer may not decide this amendment now: it waits (pending, unexpired), its plan still runs and its step still
+    waits on the old act; the organization's owner or a named approver now. Pure (an API key is refused by the route)."""
+    if row is None:
+        return 404, "approval request not found"
+    if am is None or am.approval_id != row.id:
+        return 404, "this plan has no amendment by that id"
+    st = amendment_status(am, now)
+    if st != "pending":
+        return 409, f"this amendment is {st}: an amendment is decided once"
+    pst = effective_status(row.status, row.expires_at, now)
+    if pst != "approved" or getattr(row, "plan_withdrawn_at", None) is not None or _utc(row.expires_at) <= now:
+        return 409, "its plan no longer runs (expired, ended or not approved): nothing is amended"
+    s = next((x for x in steps if int(x.step) == int(am.step)), None)
+    if s is None or s.state != "waiting" or s.artifact_sha256 != am.old_sha256:
+        return 409, f"step {am.step} changed since the amendment was asked: nothing is amended"
+    if role not in ("owner", "approver"):
+        return 403, "only the organization's owner or a named approver decides an amendment"
+    return None
+
+
+def build_amendment_statement(row: Any, am: Any, *, decision: str, decided_at: _dt.datetime, decider_id: int, decider_name: str,
+                              role: str, via: dict, presence: Optional[dict], registry: str = "",
+                              note: Optional[str] = None) -> dict:
+    """The decision on one amendment, signed: it names the plan's request and the decision it amends (by digest), the amendment's
+    own facts (by digest), the step, the act it opened and the one it opens now. A second statement beside the first, which never
+    changes."""
+    stmt: Dict[str, Any] = {
+        "type": "theprotocol.chat-approval.plan-amendment.v1",
+        "registry": registry or None,
+        "approval_id": row.id,
+        "amendment_id": am.id,
+        "conversation_id": row.conversation_id,
+        "request_digest": row.facts_digest,
+        "decision_digest": digest(row.decision_statement) if getattr(row, "decision_statement", None) else None,
+        "amendment_digest": am.facts_digest,
+        "step": int(am.step),
+        "old": {"label": am.old_label, "artifact_sha256": am.old_sha256},
+        "new": {"label": am.new_label, "artifact_sha256": am.new_sha256},
+        "decision": decision,
+        "note": note,
+        "decided_at": iso(decided_at),
+        "decided_by": {"developer_id": int(decider_id), "name": decider_name, "role": role},
+        "via": via,
+        "presence": presence,
+        "signature": "",
+    }
+    return sign_or_say(stmt, am.id)
+
+
+async def expire_amendments(db: AsyncSession, approval_id: str, n: int, now: _dt.datetime) -> None:
+    """Pending amendments of step `n` past their expiry read `expired` in the record too (so a new one may wait)."""
+    await db.execute(sa_text(
+        "UPDATE chat_approval_amendments SET status = 'expired' WHERE approval_id = :a AND step = :n AND status = 'pending' "
+        "AND expires_at <= :now"), {"a": approval_id, "n": int(n), "now": now})
+
+
+async def mark_amendment_decided(db: AsyncSession, am: Any, *, approve: bool, statement: dict, decider_id: int, role: str,
+                                 presence_method: Optional[str], note: Optional[str], now: _dt.datetime) -> bool:
+    """Record the decision: one conditional UPDATE on the amendment (still pending, unexpired), then, when approved, one on the step
+    (still waiting on the old act) that writes the new act. False when either no longer could (the caller rolls back). In the
+    caller's transaction."""
+    import json as _json
+    res = await db.execute(sa_text(
+        "UPDATE chat_approval_amendments SET status = :st, decided_by_developer_id = :d, decided_by_role = :r, decided_at = :now, "
+        "presence_method = :pm, decision_note = :note, decision_statement = CAST(:j AS JSONB) "
+        "WHERE id = :id AND status = 'pending' AND expires_at > :now RETURNING id"),
+        {"st": "approved" if approve else "denied", "d": int(decider_id), "r": role, "now": now, "pm": presence_method,
+         "note": (note or None) and str(note)[:NOTE_MAX], "j": _json.dumps(statement), "id": am.id})
+    if res.first() is None:
+        return False
+    if not approve:
+        return True
+    res = await db.execute(sa_text(
+        "UPDATE chat_approval_steps SET artifact_sha256 = :new, label = :label "
+        "WHERE approval_id = :a AND step = :n AND state = 'waiting' AND artifact_sha256 = :old RETURNING step"),
+        {"new": am.new_sha256, "label": am.new_label, "a": am.approval_id, "n": int(am.step), "old": am.old_sha256})
+    return res.first() is not None
+
+
+async def end_amendment(db: AsyncSession, am_id: str, *, agent_did: str) -> bool:
+    """The asker withdraws an amendment that still waits: its step opens its old act again. False when it no longer waited."""
+    res = await db.execute(sa_text(
+        "UPDATE chat_approval_amendments SET status = 'withdrawn' WHERE id = :id AND status = 'pending' "
+        "AND lower(asked_by_agent_did) = lower(:a) RETURNING id"), {"id": am_id, "a": agent_did})
+    return res.first() is not None
+
+
+def amendment_block(am: Any, now: _dt.datetime, *, include_statement: bool = True) -> dict:
+    out = {"id": am.id, "step": am.step, "status": amendment_status(am, now),
+           "old": {"label": am.old_label, "artifact_sha256": am.old_sha256},
+           "new": {"label": am.new_label, "artifact_sha256": am.new_sha256},
+           "reason": am.reason, "asked_by_agent_did": am.asked_by_agent_did, "asked_at": iso(am.asked_at),
+           "expires_at": iso(am.expires_at), "decided_at": iso(am.decided_at), "decided_by_developer_id": am.decided_by_developer_id,
+           "decided_by_role": am.decided_by_role, "facts_digest": am.facts_digest}
+    if include_statement:
+        out["statement"] = am.decision_statement
+    return out
+
+
+
+def current_plan_steps_facts(row: Any, steps: Sequence[Any]) -> dict:
+    """V0678 77-P2 (session-tester's re-check): a plan's steps as the phone shows them for a decision made after the plan's own (a
+    resume, an amendment): from the steps' CURRENT rows, so an approved amendment shows its new act, never the act first decided."""
+    return {"plan_steps": [{"approval_id": row.id, "step": int(x.step), "label": x.label, "kind": x.kind,
+                            "production": bool(x.production), "sha256_tail": str(x.artifact_sha256 or "")[-12:]}
+                           for x in sorted(steps, key=lambda y: int(y.step))]}
+
+
+def amendment_challenge_facts(am: Any) -> dict:
+    """V0678 77-P2 (session-tester's review): what the phone shows and signs for an amendment's approval: the step, the act it opens
+    now and the act it would open, each by its label and the tail of its hash (the plan's own facts show only the act first decided)."""
+    return {"amendment": {"amendment_id": am.id, "step": int(am.step),
+                          "old": {"label": am.old_label, "sha256_tail": str(am.old_sha256 or "")[-12:]},
+                          "new": {"label": am.new_label, "sha256_tail": str(am.new_sha256 or "")[-12:]}}}

@@ -44,13 +44,16 @@ OUTSIDER = "did:theprotocol:b.example:0000aaaa@https://b.example"
 @pytest.fixture()
 def db(monkeypatch):
     d = sqlite_db(models.Developer, models.Conversation, models.ConversationParticipant, models.ChatRoomBan,
-                  models.ChatMessage, models.Agent)
+                  models.ChatMessage, models.Agent,
+                  models.Organization, models.OrganizationMember,   # V0670 70-C1: room_info reads the owner's organizations
+                  models.ChatRoomLogo,                              # V0670 70-C6: and the room's own logo
+                  models.ChatFederationOutbox)                      # V0671 71-RM3: and its operators read the deliveries refused for good
     for i in (1, 2, 3):
         d.sync.add(models.Developer(id=i, name=f"d{i}", email=f"d{i}@example.org", hashed_password="x"))
     d.sync.commit()
     posted = []
 
-    async def _post(db_, conv, actor, actor_row, action, target_name=None, value=None):
+    async def _post(db_, conv, actor, actor_row, action, target_name=None, value=None, **_kw):   # V0670 70-C7: target_key, outcome_for
         await db_.commit()
         posted.append((action, target_name, value))
         return type("M", (), {"seq": len(posted)})()
@@ -65,6 +68,15 @@ def db(monkeypatch):
         return base
     monkeypatch.setattr(rooms, "_post_system", _post)
     monkeypatch.setattr(cs, "serialize_message", lambda m: {"seq": m.seq})
+    # Batch B P2: a delivery and an action row now name their members; that read is PostgreSQL's `= ANY(...)`, which this
+    # database cannot run. Stand-ins here (the names themselves: tests/test_chat_room_names_doors_b2.py)
+    async def _stand_in_names(db_, keys):
+        return {k: f"name of {k}" for k in (keys or [])}
+
+    async def _stand_in_owners(db_, dids):
+        return {x: None for x in (dids or [])}
+    monkeypatch.setattr(cs, "display_names", _stand_in_names)
+    monkeypatch.setattr(cs, "agent_owner_map", _stand_in_owners)
     monkeypatch.setattr(fed, "caller_is", _caller_is)
     monkeypatch.setattr(fed, "fed_rate_ok", _rate_ok)
     monkeypatch.setattr(fed, "assert_peer_allowed", _peer_ok)

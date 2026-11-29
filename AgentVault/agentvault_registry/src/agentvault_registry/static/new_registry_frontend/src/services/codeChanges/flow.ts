@@ -180,13 +180,13 @@ function failedNote(o: Rec | null | undefined, t: T): string {
   }
 }
 
-export interface Tally { id: number; status: string; open: boolean; forVotes: number; against: number; voters: number; quorumPct: number | null; passPct: number | null; forShare: number | null; endsAt: string | null }
+export interface Tally { id: number; status: string; open: boolean; weightMode: 'member' | 'lock' | null; forVotes: number; against: number; voters: number; quorumPct: number | null; passPct: number | null; forShare: number | null; endsAt: string | null }
 /** The ballot's numbers from the governance proposal (public). The share in favour is of the votes cast; null while there are none. */
 export function ballotTally(p: Rec): Tally {
   const f = Number(p.votes_for) || 0
   const a = Number(p.votes_against) || 0
   const status = String(p.status || '')
-  return { id: Number(p.id), status, open: /^(ACTIVE|OPEN)$/i.test(status), forVotes: f, against: a, voters: Number(p.total_voters) || 0,
+  return { id: Number(p.id), status, open: /^(ACTIVE|OPEN)$/i.test(status), weightMode: p.tally_weight_mode === 'member' || p.tally_weight_mode === 'lock' ? p.tally_weight_mode : null, forVotes: f, against: a, voters: Number(p.total_voters) || 0,
     quorumPct: typeof p.quorum_percent === 'number' ? p.quorum_percent : null, passPct: typeof p.pass_percent === 'number' ? p.pass_percent : null,
     forShare: f + a > 0 ? Math.round((f / (f + a)) * 100) : null, endsAt: iso(p.end_timestamp) }
 }

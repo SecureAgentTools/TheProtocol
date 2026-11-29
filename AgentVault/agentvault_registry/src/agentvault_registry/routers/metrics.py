@@ -146,21 +146,28 @@ async def get_agent_metrics(
         logger.info(f"No metrics found for agent {agent_id}, returning empty response")
         return create_empty_metrics_response(agent_id)
     
-    # Use UTC for all time calculations
     now = datetime.now(timezone.utc)
+    recent_requests = await _recent_requests(db, agent, time_range, now)
+    return build_agent_metrics(agent_id, agent, metrics, recent_requests, now)
+
+
+async def _recent_requests(db, agent: Agent, time_range: str, now: datetime) -> List[AgentRequest]:
+    """The agent's requests inside the window, newest first (a UTC clock throughout)."""
     time_window = get_time_window(time_range, now)
-    
-    # Get recent requests for time-based stats
     recent_stmt = select(AgentRequest).where(
         and_(
             AgentRequest.agent_id == agent.id,
             AgentRequest.created_at >= time_window
         )
     ).order_by(AgentRequest.created_at.desc())
-    
     recent_result = await db.execute(recent_stmt)
-    recent_requests = list(recent_result.scalars().all())
-    
+    return list(recent_result.scalars().all())
+
+
+def build_agent_metrics(agent_id: str, agent: Agent, metrics: AgentMetrics, recent_requests: List[AgentRequest],
+                        now: datetime) -> Dict[str, Any]:
+    """The numbers of one agent's metrics answer, from rows already read. GET /agent-metrics/{id} and the batch read
+    (POST /developers/me/agents/metrics) both end here, so an agent's answer is the same from either."""
     # Calculate real metrics
     success_rate = 0.0
     if metrics.total_requests > 0:
@@ -214,6 +221,32 @@ async def get_agent_metrics(
             "error_rate_change": error_rate_change
         }
     }
+
+
+# V0674 74-AM (Guild gwo_b05e831aef584442955a642d): one request for several agents' metrics. A cockpit pane that read one
+# agent at a time sent 2 x its page size in a burst, and CrowdSec (http-crawl-non_statics) banned his phone for it (the
+# console's twin of 2026-11-08). Each agent is read exactly as GET /agent-metrics/{id} reads it (the same loader, the same
+# arithmetic: build_agent_metrics), one after the other, so the memory of one answer never grows with the batch.
+MAX_METRICS_BATCH = 50
+TIME_RANGES = ("1h", "24h", "7d", "30d", "all")
+
+
+async def agent_metrics_batch(db, agents: List[Agent], time_range: str) -> Dict[str, Dict[str, Any]]:
+    """{did: the per-agent metrics answer} for agents the caller has already been shown to own. One query for every
+    agent's aggregate row; each agent's requests are read in turn."""
+    out: Dict[str, Dict[str, Any]] = {}
+    if not agents:
+        return out
+    rows = await db.execute(select(AgentMetrics).where(AgentMetrics.agent_id.in_([a.id for a in agents])))
+    by_agent = {m.agent_id: m for m in rows.scalars().all()}
+    now = datetime.now(timezone.utc)
+    for agent in agents:
+        m = by_agent.get(agent.id)
+        if m is None:
+            out[agent.did] = create_empty_metrics_response(agent.did)
+            continue
+        out[agent.did] = build_agent_metrics(agent.did, agent, m, await _recent_requests(db, agent, time_range, now), now)
+    return out
 
 
 @router.get("/metrics/agent-activity")

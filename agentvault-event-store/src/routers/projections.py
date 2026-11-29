@@ -375,6 +375,36 @@ async def get_supply_audit(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# V0671 71-A4: TPSA-2's store half (services/supply_cut.py). SUPPLY_CUT_ENABLED (default false): off, both answer 404. Authenticated like
+# the balance dumps (verify_event_auth): a cut can list every account's balance.
+def _cut_answer(step):
+    from fastapi.responses import JSONResponse
+    from src.services import supply_cut
+
+    async def _go():
+        if not supply_cut.enabled():
+            raise HTTPException(status_code=404, detail="Not Found")
+        try:
+            return await step(supply_cut)
+        except supply_cut.CutRefusal as r:
+            return JSONResponse(status_code=r.status, content={"code": r.code, "detail": r.sentence, **r.extra},
+                                headers={"Retry-After": "2"} if r.status == 503 else None)
+    return _go()
+
+
+@router.get("/settled-seq", dependencies=[Depends(verify_event_auth)])
+async def get_settled_seq(timeout_s: float = Query(10.0, ge=0, le=30), db: AsyncSession = Depends(get_db)):
+    """V0671 (TPSA-2): the highest seq N such that every transaction that drew a seq at or below N has ended; 503 while one is open."""
+    return await _cut_answer(lambda sc: sc.settled_seq(db, timeout_s=timeout_s))
+
+
+@router.get("/supply-at", dependencies=[Depends(verify_event_auth)])
+async def get_supply_at(seq: int = Query(..., ge=0), since: int = Query(0, ge=0), balances: bool = Query(False),
+                        timeout_s: float = Query(10.0, ge=0, le=30), db: AsyncSession = Depends(get_db)):
+    """V0671 (TPSA-2): the supply terms and the balances' root folded from the ledger over since < seq <= N, N settled first."""
+    return await _cut_answer(lambda sc: sc.supply_at(db, seq, since=since, with_balances=balances, settle_timeout_s=timeout_s))
+
+
 @router.get("/cross-frame-audit")
 async def cross_frame_audit(
     db: AsyncSession = Depends(get_db),
@@ -454,26 +484,37 @@ async def cross_frame_audit(
         # reserve's mark-to-market (R_A + R_B·P) is intentionally NOT gated —
         # that is treasury inventory P&L, a Phase-2 (floating-rate) concern.
         import os as _os
+        from src.services import fx_invariants as _fxi
         fx_eps = Decimal("0.01")
-        # I1 — local supply delta (the per-frame auditor's verdict)
+        # I1 — local supply delta (the per-frame auditor's verdict). V0677 77-S2: the delta of this store's own supply
+        # audit (one statement, the numbers /supply-audit answers). It read local_audit["delta"] before, a key nothing
+        # sets, so it read 0 always. Unreadable: not measured (ok None), neither OK nor a breach.
         try:
-            i1_delta = abs(Decimal(str(local_audit.get("delta", 0))))
-        except Exception:
-            i1_delta = Decimal("0")
-        i1_ok = i1_delta <= fx_eps
-        # I2 — fx_reserve solvency vs the configured floor for THIS frame's currency
+            _sa = await get_supply_audit(db=db, service=service)
+            i1_delta = Decimal(str(_sa["delta"]))
+        except Exception as _i1_exc:
+            logger.warning(f"FX I1 supply audit not read: {_i1_exc}")
+            i1_delta = None
+            try:
+                await db.rollback()  # a failed statement leaves the session's transaction aborted for I3's read
+            except Exception:
+                pass
+        _i1 = _fxi.i1_verdict(i1_delta, fx_eps)
+        i1_ok = _i1["ok"]
+        # I2 — fx_reserve solvency vs the configured floor for THIS frame's currency. V0677 77-S2: every reserve
+        # account the projection lists, under its per-TEG id `<id>@<TEG_ID>` (§MONEY-NS); the bare id it looked for
+        # before is not in the projection since then, so it found none and passed.
         _frame_ccy = (_os.environ.get("FRAME_CURRENCY", "AVT") or "AVT").strip().upper()
         try:
             i2_floor = Decimal(str(_os.environ.get(f"FX_RESERVE_FLOOR_{_frame_ccy}", "0")))
         except Exception:
             i2_floor = Decimal("0")
-        _reserve_bal = None
-        for _b in balances:
-            if getattr(_b, "agent_did", None) == "did:theprotocol:teg_system_fx_reserve":
-                _reserve_bal = Decimal(str(_b.liquid_balance)) + Decimal(str(_b.staked_balance))
-                break
-        # No reserve on this frame ⇒ not an FX participant ⇒ vacuously solvent.
-        i2_ok = (_reserve_bal is None) or (_reserve_bal >= i2_floor)
+        _i2 = _fxi.i2_verdict(
+            [(_b.agent_did, Decimal(str(_b.liquid_balance)) + Decimal(str(_b.staked_balance)))
+             for _b in balances if _fxi.is_reserve_account(getattr(_b, "agent_did", None))],
+            i2_floor, _frame_ccy,
+        )
+        i2_ok = _i2["ok"]
         # I3 — per-swap value conservation from FxSwapSettled events
         i3_total = 0
         i3_breaches = []
@@ -502,23 +543,30 @@ async def cross_frame_audit(
             logger.warning(f"FX I3 audit query failed: {_e}")
         i3_ok = (len(i3_breaches) == 0)
 
-        fx_consistent = bool(i1_ok and i2_ok and i3_ok)
+        # V0677 77-S2: a check that could not be measured (ok None) is listed and does not fail the audit
+        fx_unmeasured = [name for name, ok in (("I1_per_frame_delta_zero", i1_ok),) if ok is None]
+        fx_consistent = all(ok is not False for ok in (i1_ok, i2_ok, i3_ok))
         consistent = consistent and fx_consistent
         fx_invariants = {
-            "I1_per_frame_delta_zero": {"ok": bool(i1_ok), "delta": float(i1_delta)},
-            "I2_reserve_solvency": {
-                "ok": bool(i2_ok),
-                "currency": _frame_ccy,
-                "reserve_balance": (float(_reserve_bal) if _reserve_bal is not None else None),
-                "floor": float(i2_floor),
-            },
+            "I1_per_frame_delta_zero": _i1,
+            "I2_reserve_solvency": _i2,
             "I3_value_conservation": {
                 "ok": bool(i3_ok),
                 "swaps_checked": i3_total,
                 "breaches": [b for b in i3_breaches if b],
             },
             "fx_consistent": fx_consistent,
+            "unmeasured": fx_unmeasured,
         }
+
+        # V0677 77-S2: per peer frame, what the copy of its events reports (position, newest event, lag, last stored
+        # batch, failed batches). The copy is this frame's early warning, never a verdict: nothing above reads it.
+        try:
+            from src.services.cross_frame_replicator import replication_peer_facts
+            replication = await replication_peer_facts(db)
+        except Exception as _rep_exc:
+            logger.warning(f"Cross-frame audit: replication facts not read: {_rep_exc}")
+            replication = None
 
         return {
             "local_supply": {
@@ -534,6 +582,7 @@ async def cross_frame_audit(
             "checks": checks,
             "fx_invariants": fx_invariants,
             "status": "OK" if consistent else "BREACH",
+            "replication": replication,
         }
     except Exception as e:
         logger.error(f"Cross-frame audit error: {e}")

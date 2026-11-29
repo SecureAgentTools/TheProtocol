@@ -88,6 +88,18 @@ def internal_secret_verified(request: Request) -> bool:
     return secrets.compare_digest(str(presented).encode(), FEDERATION_INTERNAL_SECRET.encode())
 
 
+def _observe_regulator_write(request: Request, spiffe_id: str) -> None:
+    """V0677 77-OI O2, in shadow: a non-read from a verified peer identity is observed against agentvault/invariants/regulator_caller_write_ok
+    (a regulator frame writes only its named documents). Detached and never binding: it cannot change this request. On the licence lane
+    only a frame licence's identity is observed (V0677 77-XP: it names its frame's trust domain exactly, so a regulator writing through its
+    licence is observed as that frame); an operator licence's names none."""
+    try:
+        from .. import opa_invariants as _oi
+        _oi.observe_regulator_write(request, spiffe_id)
+    except Exception:  # noqa: BLE001 - an observation never reaches the request
+        pass
+
+
 async def get_federation_identity(
     request: Request,
     # §pass52 PR-15: spec-side declarations. These don't change runtime
@@ -114,6 +126,7 @@ async def get_federation_identity(
     try:
         spiffe_id = await get_client_spiffe_id(request)
         logger.info(f"Federation peer authenticated via mTLS: {spiffe_id}")
+        _observe_regulator_write(request, spiffe_id)
         return spiffe_id
     except HTTPException:
         # No client cert — fall through to next mode
@@ -186,6 +199,7 @@ async def get_federation_identity(
                 )
 
             logger.info(f"Federation peer authenticated via internal secret: {fed_spiffe_id}")
+            _observe_regulator_write(request, fed_spiffe_id)
             return fed_spiffe_id
 
     # Mode 3: Federation license key (external operators)
@@ -194,6 +208,9 @@ async def get_federation_identity(
         identity = await _verify_license_key(fed_license_key, request)
         if identity:
             _LICENSE_IDENTITY.set(identity)
+            from .licence_identity import frame_licence_trust_domain
+            if frame_licence_trust_domain(identity):          # V0677 77-XP: a frame's licence names its frame, so it is observed as one
+                _observe_regulator_write(request, identity)
             return identity
 
     # No valid auth found. Name the modes that were TRIED, so a refusal can never again be
@@ -241,8 +258,10 @@ async def _verify_license_key(key: str, request: Request) -> Optional[str]:
             # as on the mTLS lane. get_federation_identity's Mode 1 swallows the licence refusal (a 403) and falls through
             # to this lane, and federation_sync sends X-Federation-License beside its client certificate, so without this
             # a revoked or suspended frame kept every crossing under `enforce`. An operator's key is a login to its own
-            # parent (one trust domain): nothing to check.
-            if (getattr(license_obj, "licensee_type", None) or "operator") == "frame":
+            # parent (one trust domain): nothing to check. V0677 77-XP: this one reading of the type also decides the
+            # identity minted below, so only a licence this check covers can wear a frame's identity.
+            licensee_type = getattr(license_obj, "licensee_type", None) or "operator"
+            if licensee_type == "frame":
                 from .mtls_auth import refresh_peer_trust_domains
                 await refresh_peer_trust_domains()   # the verdicts, as fresh as the mTLS lane's (the same TTL)
                 refusal = frame_licence_refusal(license_obj.operator_did)
@@ -254,9 +273,15 @@ async def _verify_license_key(key: str, request: Request) -> Optional[str]:
             license_obj.event_count = models.FederationLicense.event_count + 1
             await db.commit()
 
-            # Return synthetic identity — matches the pattern expected by
-            # require_peer_registry_identity (contains "/service/registry-")
-            synthetic_id = f"spiffe://theprotocol.cloud/service/registry-{license_obj.operator_did}"
+            # The identity a licence-authenticated peer wears: one rule for both licence kinds,
+            # core/licence_identity.licence_identity (V0677 77-XP). A frame licence's DID is its trust domain's URI,
+            # which this line used to nest inside another URI, so resolve_peer_name could map that frame to no peer row.
+            # The frame spelling is minted only for a frame-typed licence whose DID is exactly spiffe://<trust domain>;
+            # every other licence wears what it always wore. The service name still names a registry:
+            # require_peer_registry_identity's class check (_is_peer_registry_identity, structure-aware since
+            # 2026-07-29) is what reads it.
+            from .licence_identity import licence_identity
+            synthetic_id = licence_identity(license_obj.operator_did, licensee_type)
             logger.info(
                 f"Federation peer authenticated via license: operator={license_obj.operator_name}, "
                 f"did={license_obj.operator_did}, identity={synthetic_id}"
@@ -391,7 +416,9 @@ async def require_peer_registry_identity(
     - spiffe://agentvault.com/service/registry-b          (mTLS / internal)
     - spiffe://agentvault.com/ns/agentvault/sa/registry-* (mTLS)
     - spiffe://agentvault.com/service/central-registry    (mTLS)
-    - spiffe://theprotocol.cloud/service/registry-*       (federation license)
+    - spiffe://theprotocol.cloud/service/registry-<DID>   (an operator's federation licence)
+    - spiffe://theprotocol.cloud/service/frame-registry/<trust domain>   (a frame's federation licence;
+      core/licence_identity.py)
 
     S3 (2026-07-24): the identity is now also BOUND to a peer row when we have the
     data. `peer_registries.spiffe_id` (migration 0127) is stamped at cloud-operator

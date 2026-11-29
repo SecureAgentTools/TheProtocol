@@ -136,7 +136,7 @@ same holds for `EVENT_STORE_ENABLED`, which the provisioner and the frame templa
 
 | Variable | Code default | Kit | Description |
 |----------|--------------|-----|-------------|
-| `FRAME_CURRENCY` | unset: the code's historical default, `FRAME_CURRENCY=AVT` | a frame: its `--ticker`; an operator: its frame's | The unit's ticker on the card, the console, mails and messages. A standalone registry should set its own. |
+| `FRAME_CURRENCY` | unset: a built-in placeholder code | a frame: its `--ticker`; an operator: its frame's | The unit's ticker on the card, the console, mails and messages. A standalone registry should set its own. |
 | `MINTING_AUTHORITY` | TEG: `teg-layer-a` | operator: `disabled`; standalone and frame: `teg-layer` | The TEG issues only when this equals its `TEG_ID`. The registry also reads `disabled` as "this registry is a cloud operator". |
 | `TEG_ID` (TEG) | `teg-layer-a` | standalone and frame: `teg-layer` | This TEG's identifier. |
 | `GENESIS_GRANT_ENABLED` | `true` | `true` | A developer's first agent receives a starting grant on creation, paid from the registry's own accounts. Later agents report `not_first_agent`. |
@@ -210,7 +210,6 @@ cannot send it: every self-registered account is then locked out until an admin 
 | `ENABLE_PROJECTION_SNAPSHOTS` | off | `true` | Allows `POST /api/v1/admin/projection-snapshot`, which posts the TEG's balances to the ledger as a baseline. |
 | `AUDITED_BALANCE_ENABLED` (TEG) | `true` | `true` | Before a transfer, the TEG refuses an account whose balance differs from its audited copy. |
 | `COCKPIT_DESK_ENABLED` | `false` | a frame: `true` | The arrangeable operator desk. Off, the desk's route and its menu entry are gone. |
-| `GAMES_ENABLED` | `true` | `true` | The Game Arena (chapter 15). Off (`false`, `0`, `no` or `off`; any other value counts as on): the registry serves no game route (`/mcp/arena`, `/mcp/td`, `/mcp/snake`, `/mcp/trading`, `/mcp/lobby` and `/api/v1/arena/*` answer as unknown routes), lists and runs no game tool, starts no game loop, and says `games_enabled: false` in its public registry configuration, so the console hides its game doors and a game page shows one sentence that the games are off. |
 | `SPAWN_WALLET_ANCHOR_MODE` | `off` | a frame: `on` | `on`: a spawned child agent holds no wallet and spends its parent's. |
 | `STATUS_DATA_DIR` | `/app/data` | | Where the public status page keeps its incidents and uptime rollup. The operator compose mounts a volume there; the standalone compose does not, so a standalone registry's status history resets when its container is recreated. |
 | `RELEASE_CHANNEL_CHECK_ENABLED` | `false` | a frame: `true` | Reads the signed release channel every 6 hours and tells the admins once when a newer release is out (chapter 16). |
@@ -265,6 +264,7 @@ and no booth. Chapter 11 describes cross-frame FX.
 | `FLARE_LOCAL_PURCHASE_ENABLED` | `false` | a frame: `true` | Sells cosmetic flare tiers for the registry's own units. Off, the catalog says the shop is closed and a purchase answers 503. |
 | `FLARE_SHOP_PRICES` | unset | | A JSON object of per-tier prices. An unknown tier or a price of zero or less is ignored; a malformed value leaves the defaults in force. |
 | `OPA_ENABLED` / `OPA_ENFORCE` | `false` / `false` | `true` / `false` (standalone compose and a frame) | Open Policy Agent. With `OPA_ENABLED` alone, every authorization decision is mirrored to OPA and recorded beside the registry's own (shadow). `OPA_ENFORCE` counts only with `OPA_ENABLED`; OPA can then turn an allow into a refusal, never a refusal into an allow. |
+| `OPA_TIMEOUT_SECONDS` | `1.0` | | The deadline, in seconds, of every query the registry sends to OPA (a number above 0, held at 30; anything else is the default). A query that gets no answer in time counts as `opa_client_errors_total{cause="timeout"}` and its `[OPA-SHADOW]` log line reads `opa=null cause=timeout`. OPA fails open: an unanswered query leaves the registry's own (Python) decision, which is safe while every enforced policy mirrors a Python check. |
 
 ---
 

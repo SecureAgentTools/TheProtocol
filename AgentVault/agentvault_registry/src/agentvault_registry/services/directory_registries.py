@@ -14,6 +14,13 @@ The index is untrusted by construction: it can omit a card, never vouch for one.
     state) or candidate (no row, what an admin may invite). An index answer never creates a peer row.
   - A large answer is read up to MAX_REGISTRIES and says so (`truncated`).
 The fan-out is not touched: this is the read path beside it (step 2 waits for the network plan's numbers).
+
+V0674 74-X3 (design 3, 3.3): SEVERAL indexes. `DIRECTORY_MTLS_URLS` lists them (comma or space separated; the single `DIRECTORY_MTLS_URL`
+stays the one-index form). Each is asked, every card verified here as before, and the verified rows are unioned by identity (the registry's
+name, its trust domain and the card's key id): a card one index lacks and another serves is shown, the lacking index noted; a registry an
+index is silent about stays shown (silence is never a deletion); two verified cards for one registry show the later `signed_at` and say the
+indexes disagree, naming the other card (never resolved silently). An index that fails is named in `indexes` and the others still answer;
+only when every index fails is the read unavailable, each index named.
 """
 from __future__ import annotations
 
@@ -55,6 +62,31 @@ class JwksUnavailable(Exception):
 
 class IndexUnavailable(Exception):
     """The index could not answer; the message is what the route reports (never an empty list)."""
+
+
+NO_CARD = "the index holds no whole card"
+NO_CARDS_SERVED = "the index serves no cards (an older Directory)"
+
+
+def index_urls() -> List[str]:
+    """V0674 74-X3: the indexes this registry reads, in order, each once: DIRECTORY_MTLS_URLS, else DIRECTORY_MTLS_URL."""
+    import re as _re
+    many = (os.getenv("DIRECTORY_MTLS_URLS", "") or "").strip()
+    raw = _re.split(r"[,\s]+", many) if many else [(os.getenv("DIRECTORY_MTLS_URL", "") or "").strip()]
+    out: List[str] = []
+    for u in raw:
+        u = u.strip().rstrip("/")
+        if u and u not in out:
+            out.append(u)
+    return out
+
+
+def index_label(url: str) -> str:
+    """How an index is named on the page: its host (no scheme, port or path)."""
+    try:
+        return urlsplit(url).hostname or url
+    except ValueError:
+        return url
 
 
 # --- where a card's key lives ------------------------------------------------------------------------------------
@@ -225,8 +257,8 @@ async def read_registries(rows: List[Dict[str, Any]], *, peers: List[Dict[str, A
         card = row.get("card") if isinstance(row.get("card"), dict) else None
         if card is None:
             if row.get("_index_serves_cards") is False:
-                return _unverified(row, "the index serves no cards (an older Directory)")
-            return _unverified(row, "the index holds no whole card")
+                return _unverified(row, NO_CARDS_SERVED)
+            return _unverified(row, NO_CARD)
         origin = jwks_origin(card)
         if origin is None:
             return _unverified(row, "the card names no https origin")
@@ -242,7 +274,9 @@ async def read_registries(rows: List[Dict[str, Any]], *, peers: List[Dict[str, A
         oper = card.get("operator") if isinstance(card.get("operator"), dict) else {}
         fees = card.get("fees") if isinstance(card.get("fees"), dict) else {}
         life = card.get("lifecycle") if isinstance(card.get("lifecycle"), dict) else {}
-        return {"name": ident.get("registry_name"), "trust_domain": ident.get("trust_domain"), "tier": ident.get("tier"),
+        sig = card.get("signature") if isinstance(card.get("signature"), dict) else {}
+        return {"card_kid": sig.get("kid"), "signed_at": sig.get("signed_at"),
+                "name": ident.get("registry_name"), "trust_domain": ident.get("trust_domain"), "tier": ident.get("tier"),
                 "public_url": ident.get("public_url"), "location": oper.get("location_label"),
                 "currency": fees.get("settlement_currency"), "card_etag": life.get("card_etag"),
                 "verified": True, "reason": "ok", "relation": _relation(ident, origin, peers, own_public_url),
@@ -256,9 +290,9 @@ async def read_registries(rows: List[Dict[str, Any]], *, peers: List[Dict[str, A
 
 # --- the index -------------------------------------------------------------------------------------------------------
 
-async def _ask_index(query: str) -> Dict[str, Any]:
+async def _ask_index(query: str, url: Optional[str] = None) -> Dict[str, Any]:
     from ..routers.public_directory import _client_kwargs, _upstream
-    up = _upstream()
+    up = (url or _upstream()).rstrip("/")
     kwargs = _client_kwargs(up)
     kwargs["timeout"] = INDEX_TIMEOUT_SEC
     try:
@@ -276,13 +310,13 @@ async def _ask_index(query: str) -> Dict[str, Any]:
     return body
 
 
-async def index_registries() -> List[Dict[str, Any]]:
-    """The registries the index knows, each with its stored signed card. An index that serves no cards yet (an older
-    Directory) is asked again without them: its rows come back, each unverified, and the route says why."""
-    body = await _ask_index(INDEX_QUERY)
+async def index_registries(url: Optional[str] = None) -> List[Dict[str, Any]]:
+    """The registries the index (`url`, else the configured one) knows, each with its stored signed card. An index that serves no
+    cards yet (an older Directory) is asked again without them: its rows come back, each unverified, and the route says why."""
+    body = await _ask_index(INDEX_QUERY, url)
     errors = body.get("errors") or []
     if errors and any("field 'card'" in str((e or {}).get("message", "")) for e in errors if isinstance(e, dict)):
-        body = await _ask_index(INDEX_QUERY_NO_CARD)
+        body = await _ask_index(INDEX_QUERY_NO_CARD, url)
         errors = body.get("errors") or []
         rows = ((body.get("data") or {}).get("registries")) if not errors else None
         if isinstance(rows, list):
@@ -305,4 +339,100 @@ async def redis_handle() -> Any:
 
 
 def configured() -> bool:
-    return bool((os.getenv("DIRECTORY_MTLS_URL", "") or "").strip())
+    return bool(index_urls())
+
+
+async def read_indexes(*, peers: List[Dict[str, Any]], own_public_url: Optional[str], redis: Any, urls: Optional[List[str]] = None,
+                       fetch_jwks: Optional[Callable[[str], Awaitable[Dict[str, Any]]]] = None,
+                       index_registries: Optional[Callable[..., Awaitable[List[Dict[str, Any]]]]] = None) -> Dict[str, Any]:
+    """V0674 74-X3: every configured index asked, every card verified here, the verified rows unioned by identity. Raises
+    IndexUnavailable only when every index failed (one index: its own reason, as before)."""
+    urls = urls if urls is not None else index_urls()
+    ask = index_registries or globals()["index_registries"]
+
+    async def one(url: str):
+        try:
+            return url, await ask(url), None
+        except IndexUnavailable as e:
+            return url, None, str(e)
+    answers = list(await asyncio.gather(*(one(u) for u in urls)))
+    if all(rows is None for _u, rows, _e in answers):
+        if len(answers) == 1:
+            raise IndexUnavailable(answers[0][2])
+        raise IndexUnavailable("every index failed: " + "; ".join(f"{index_label(u)}: {e}" for u, _r, e in answers))
+    indexes: List[Dict[str, Any]] = []
+    per: List[Any] = []
+    serves_cards = True
+    for url, rows, err in answers:
+        label = index_label(url)
+        if rows is None:
+            indexes.append({"index": label, "answered": False, "registries": None, "error": err})
+            continue
+        res = await read_registries(rows, peers=peers, own_public_url=own_public_url, redis=redis, fetch_jwks=fetch_jwks)
+        serves = not any(isinstance(r, dict) and r.get("_index_serves_cards") is False for r in rows)
+        serves_cards = serves_cards and serves
+        indexes.append({"index": label, "answered": True, "registries": len(rows), "error": None, "serves_cards": serves})
+        per.append((label, res))
+    registries = union(per)
+    verified = sum(1 for r in registries if r["verified"])
+    return {"registries": registries, "truncated": any(res["truncated"] for _l, res in per),
+            "counts": {"index": sum(res["counts"]["index"] for _l, res in per), "read": sum(res["counts"]["read"] for _l, res in per),
+                       "verified": verified, "unverified": len(registries) - verified},
+            "indexes": indexes, "index_serves_cards": serves_cards}
+
+
+def union(per: List[Any]) -> List[Dict[str, Any]]:
+    """The indexes' verified rows unioned by identity (name, trust domain, the card's key id), in the order first seen. Of two verified
+    cards for one registry the later `signed_at` is shown and the row says the indexes disagree, naming the other cards. A row an index
+    lists without a card, for a registry another index serves verified, is not a second row: the verified row notes that index. Any other
+    unverified row stays as its index said it."""
+    slots: Dict[Any, Dict[str, Any]] = {}
+    for label, res in per:
+        for i, row in enumerate(res["registries"]):
+            if row.get("verified"):
+                key = ("v", str(row.get("name") or "").lower(), str(row.get("trust_domain") or "").lower(), str(row.get("card_kid") or ""))
+            elif row.get("reason") in (NO_CARD, NO_CARDS_SERVED):
+                key = ("u", str((row.get("index") or {}).get("name") or "").lower(), str((row.get("index") or {}).get("trust_domain") or "").lower())
+            else:
+                key = ("x", label, i)
+            slots.setdefault(key, {"items": []})["items"].append((label, row))
+    out: List[Dict[str, Any]] = []
+    verified_names = {k[1] for k in slots if k[0] == "v"}
+    notes: Dict[str, List[str]] = {}
+    for key, slot in slots.items():
+        items = slot["items"]
+        labels = sorted({lab for lab, _r in items})
+        if key[0] == "u" and key[1] and key[1] in verified_names:
+            notes.setdefault(key[1], []).extend(labels)
+            continue
+        if key[0] != "v":
+            row = dict(items[0][1])
+            row["indexes"] = labels
+            out.append(row)
+            continue
+        best_label, best = max(items, key=lambda it: str(it[1].get("signed_at") or ""))
+        row = dict(best)
+        row["indexes"] = labels
+        others = [{"index": lab, "card_etag": r.get("card_etag"), "signed_at": r.get("signed_at")}
+                  for lab, r in items if r.get("card_etag") != best.get("card_etag")]
+        row["indexes_disagree"] = bool(others)
+        if others:
+            row["other_cards"] = sorted(others, key=lambda o: (o["index"], str(o["card_etag"])))
+        out.append(row)
+    for row in out:
+        if row.get("verified"):
+            n = notes.get(str(row.get("name") or "").lower())
+            if n:
+                row["listed_without_card_by"] = sorted(set(n))
+    return out
+
+
+def remark_relations(answer: Dict[str, Any], *, peers: List[Dict[str, Any]], own_public_url: Optional[str]) -> Dict[str, Any]:
+    """V0672 72-OP2: a cloud operator relays its frame's answer, which marks each verified registry against the FRAME (the
+    frame itself "self"). Mark each again against this registry by the same rule (_relation: by name or host, never trust
+    domain): the operator "self", its frame and its siblings by its own peer rows. An unverified row keeps its word. In place."""
+    for row in (answer or {}).get("registries") or []:
+        if isinstance(row, dict) and row.get("verified"):
+            ident = {"registry_name": row.get("name"), "public_url": row.get("public_url")}
+            row["relation"] = _relation(ident, _origin_of(row.get("public_url")), peers, own_public_url)
+    return answer

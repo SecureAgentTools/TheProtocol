@@ -56,7 +56,7 @@ Not every event changes a balance. On a frame built from the template, one event
 
 | Event | Emitter | Effect on the projection |
 |---|---|---|
-| `LedgerBalanceChanged` | The TEG's balance outbox | Moves balances: one event per TEG database transaction, with each account's change in liquid and locked units and the transaction's `kind` (see below) |
+| `LedgerBalanceChanged` | The TEG's balance outbox | Moves balances: one event per TEG database transaction, with each account's change in liquid and locked units and the transaction's `kind` (see below). It also names the movement it records (`ref`, the reference the TEG's journal holds for the transaction, when its rows name exactly one) and the ledger's unit (`unit`, the TEG's `FRAME_CURRENCY`); both are added only when known, and the projection reads neither |
 | `TokensIssued` | Registry (issuance proxy; the TEG performs the issuance and does not emit) | Recorded; moves balances only on a projection that is not in single-writer mode |
 | `DisputeCompensationMinted` | Registry | Recorded; as above |
 | `TokensTransferred` | Registry | Recorded; as above |
@@ -272,6 +272,55 @@ The network's independent auditor at [auditor.theprotocol.cloud](https://auditor
 ::: info A breach is an alarm, not a number to fix
 When a `BREACH` fires, do not correct balances by hand. Read the auditor's breach record (`GET /api/auditor/breaches`), find the event that moved the books, and correct the cause. The invariant is the alarm.
 :::
+
+### Between Frames: the Seam Verdict
+
+Each frame's invariant proves that its own ledger conserves. A move between two frames leaves one leg on each ledger, and neither frame's audit compares them. The network auditor's seam step does (standard `TPSA-SEAM-1.0`). For the two frames of a tier (production's two, the sandbox's two), it reads each frame's own event store up to a stated position, never a replicated copy, ties each move's two legs by the move's own ids and puts the move in one class:
+
+| Class | Means | Counts as |
+|---|---|---|
+| matched | both legs, equal, or equal through the rate recomputed from the reserves the swap recorded | healthy |
+| in flight | one leg, inside the path's deadline | healthy |
+| refunded | a send and its refund, no credit | healthy |
+| late | one leg, past the deadline | a warning |
+| unequal | both legs, and they disagree: an amount, a unit, the reserve's legs or the rate, a leg written twice, or both a credit and a refund | a breach |
+| orphan | a credit with no send | a breach |
+| not measured | a move it could not tie (no ties on one side, a peer outside the pair, too close to the window's start) | never matched |
+
+Two paths cross a ledger. The asynchronous saga between two frames of one currency is tied by its transfer id: `CrossFrameTransferInitiated` on the sender's ledger, `CrossFrameTransferSettled` (or a refund, or a reversal) on the receiver's. An FX swap between two currencies is tied by the keys its legs carry as `ref`: the lock on the source ledger, the credit and the fee on the destination's, and the source's `FxSwapSettled`, which records the amounts, the rate and the two reserves it priced from (`source_reserve`, `dest_reserve`). Both deadlines are 15 minutes. A two-phase transfer between a frame and its operators lands in the one ledger they share, so the frame's own audit already covers it and the seam step marks it not measured.
+
+The verdict for a pair publishes each frame's read position, the counts by class, the sums by path and unit as exact decimals, three invariants read from the streams (every credit has a send; in one unit, sent minus refunded equals credited plus open; the FX reserves agree at the recomputed rate), whether each frame's FX reserve equals its recorded moves (read from the frame's TEG), and the id of every late, unequal or orphan move. It is signed with the auditor's key and chained per pair, each row naming the digest of the one before:
+
+```http
+GET /api/auditor/seam                      # each pair's newest row, and the frames left out of every pair, with why
+GET /api/auditor/seam/{pair}               # a pair's newest row; the pair is the two trust domains, sorted, joined by ~
+GET /api/auditor/seam/{pair}/history?limit=50&before_id=
+```
+
+A row holds `payload` (the exact signed text), `digest` (its SHA-256), `prev_digest`, `signature` (Ed25519 over the payload's bytes) and `kid` (the first 16 hex characters of the SHA-256 of the key's raw bytes, published at `/.well-known/auditor-jwks.json`). The verdict word is `ok`, `warning` (a late move), `breach` (an unequal or orphan move) or `not_measured`.
+
+The auditor's `SEAM_CHECK_MODE` is the switch, read at boot: `off` (the default) computes nothing; `shadow` computes and publishes the verdict and raises nothing; `on` also raises a breach (`auditor_seam_breach`, and the `AuditorSeamBreach` alert after five minutes). The verdict is on the auditor's page as **Between frames** and on each frame's FX Desk as one line in its integrity card.
+
+**Recompute it yourself.** The SDK's `theprotocol.seam` holds the same rules: `check_seam` reads each frame from the row's published read start to its published position and compares its own verdict with the row, after checking the row's signature:
+
+```python
+import httpx
+from theprotocol.seam import check_seam, export_reader
+
+AUDITOR = "https://auditor.theprotocol.cloud"
+pair = "asia.theprotocol.cloud~eu.theprotocol.cloud"
+row = httpx.get(f"{AUDITOR}/api/auditor/seam/{pair}").json()
+jwks = httpx.get(f"{AUDITOR}/.well-known/auditor-jwks.json").json()
+read = export_reader(
+    "",
+    frames={"asia.theprotocol.cloud": "https://<ASIA's event store>", "eu.theprotocol.cloud": "https://<EU's event store>"},
+    headers={"X-Internal-Key": "<the store's internal key>"},
+)
+result = check_seam(row, read, jwks=jwks)
+print(result.row.ok, result.agrees, result.differences)
+```
+
+The streams come from each store's `GET /api/v1/events/export`, which admits the store's internal key or a certificate its own gateway forwards; without one, the golden vectors in the SDK's `tests/fixtures/seam` are what the rules can be run on.
 
 ## WebSocket Fan-Out
 

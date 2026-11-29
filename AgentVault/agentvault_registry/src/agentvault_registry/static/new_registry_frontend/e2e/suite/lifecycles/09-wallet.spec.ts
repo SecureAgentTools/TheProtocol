@@ -4,11 +4,12 @@
  * SDK would) and their keys entered on My Agents: a wrong secret is refused and nothing is kept, the right one is
  * verified and kept. Then Pocket's send sheet: amounts that are not amounts never leave the page, the preview names who
  * pays from where and what arrives, the send settles, and a double press moves value once. Balances are read back from
- * the TEG as each agent.
+ * the TEG as each agent. From V0653 (order (am) item 6) a secret kept unencrypted here leaves the dialog open on its
+ * saved step, which says where the secret sits and offers the lock; Done closes it.
  */
 import { test, expect } from '../support/fixtures'
 import { VAULT_KEY, agentBalance, agentToken, createAgentApi, registerDeveloper, seedSession } from '../support/accounts'
-import { PREFIX } from '../support/env'
+import { PREFIX, deployedConsoleAtLeast } from '../support/env'
 import { openRoute, settle, toast } from '../support/ui'
 
 
@@ -53,6 +54,11 @@ test('wallet_send_between_own_agents', async ({ page, context, steps, api, a11y,
     await dialog.locator('#ac-client-secret').fill(a.clientSecret)
     await dialog.locator('.tp-btn--primary').click()
     await toast(page, 'success', /credentials saved/i)
+    if (deployedConsoleAtLeast(653)) {
+      await expect(dialog.locator('[data-testid="add-creds-saved"]'), 'the saved step says where the secret sits')
+        .toBeVisible()
+      await dialog.locator('[data-testid="add-creds-done"]').click()
+    }
     await expect(dialog).toHaveCount(0)
     expect(await vaultHas(a.did), 'the verified keys are kept in this browser').toBe(true)
     await expect(card.locator('.card-btn--accent'), 'ADD KEYS goes away once keys are held').toHaveCount(0)

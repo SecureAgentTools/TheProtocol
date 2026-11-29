@@ -124,14 +124,14 @@ async def _peer_contract_query(dv) -> Optional[str]:
     if not ident:
         return None
     async with AsyncSessionLocal() as db:
-        caller = await _xf.resolve_peer_name(db, ident)
+        caller = await _xf.resolve_peer_name(db, ident, licence_ok=True)           # as contract-digest resolves it (77-XP)
         if not caller:
             return None
         rows = (await db.execute(_text(
             "SELECT id, counterparty_home_registry FROM contracts WHERE counterparty_home_registry IS NOT NULL "
             "ORDER BY updated_at DESC NULLS LAST LIMIT 50"))).all()
         for cid, home in rows:
-            if await _xf.resolve_peer_name(db, home) == caller:
+            if await _xf.resolve_peer_name(db, home, licence_ok=True) == caller:
                 return "cid=" + quote(str(cid))
     return None
 
@@ -1703,7 +1703,6 @@ async def populate_dynamic_values(
                 or (original_path or "").startswith("/auth/")
                 or (original_path or "").startswith("/sandbox/")
                 # /astraeus/ removed 2026-05-21 — category excluded via overrides.yaml
-                or (original_path or "").startswith("/arena/")
                 or (original_path or "").startswith("/funding/")
                 or (original_path or "").startswith("/attestations/")
                 or (original_path or "").startswith("/agents/")
@@ -4734,7 +4733,7 @@ async def get_all_endpoints(
     Source modes (Phase I — AAA+ refactor 2026-05-21):
       - ``source=openapi`` (default): live OpenAPI from sandbox-A + overrides.yaml.
         Drift is structurally impossible — new endpoints appear automatically,
-        removed ones disappear. MCP games + astraeus excluded via glob.
+        removed ones disappear. MCP + astraeus excluded via glob.
       - ``source=legacy``: original hand-maintained ``endpoints_registry.py``.
         Kept as a fallback during Phase I → IV migration; will be deleted in Phase IV-B.
       - ``source=merged``: union of openapi + legacy. Useful for diff inspection.
@@ -9167,7 +9166,6 @@ async def test_endpoint(
                 or (original_path or "").startswith("/auth/")
                 or (original_path or "").startswith("/sandbox/")
                 # /astraeus/ removed 2026-05-21 — category excluded via overrides.yaml
-                or (original_path or "").startswith("/arena/")
                 or (original_path or "").startswith("/funding/")
                 or (original_path or "").startswith("/attestations/")
                 or (original_path or "").startswith("/agents/")
@@ -9754,6 +9752,8 @@ async def test_flow(
         "flow_federation_suite_critical_complete": (
             "flow_federation_suite", "test_federation_suite_critical_flow",
         ),
+        # V0677 77-RT: the regulator frame suite (api_tests/regulator_frame.py); the MCP tester runs it only on a regulator frame
+        "flow_regulator_frame_complete": ("flow_regulator_frame", "test_regulator_frame_flow"),
         "flow_webhook_delivery_complete": ("flow_webhook_delivery", "test_webhook_delivery_flow"),
         "flow_funding_request_complete": ("flow_funding_request", "test_funding_flow"),
         # 2026-04-27 — Phase 6 invariant codified

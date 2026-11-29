@@ -65,7 +65,7 @@ async def put_jurisdiction_profile(
     profile["declared_at"] = datetime.now(timezone.utc).isoformat()
     await set_flag(db, jurisdiction.FLAG_KEY, json.dumps(profile, sort_keys=True))
     await db.commit()
-    jurisdiction.clear_cache()
+    await jurisdiction.invalidate()           # V0674 74-JC: after the commit, every worker's next check reads the new profile
     await log_admin_action(
         db,
         action="jurisdiction.profile_declared",
@@ -96,7 +96,7 @@ async def clear_jurisdiction_profile(
 ):
     await set_flag(db, jurisdiction.FLAG_KEY, "")
     await db.commit()
-    jurisdiction.clear_cache()
+    await jurisdiction.invalidate()           # V0674 74-JC: after the commit, every worker's next check reads the new profile
     await log_admin_action(
         db,
         action="jurisdiction.profile_cleared",

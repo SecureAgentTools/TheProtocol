@@ -34,6 +34,8 @@ import logging
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
+from contextvars import ContextVar
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -67,14 +69,82 @@ except Exception:  # pragma: no cover - metrics are optional, never load-bearing
 _XFRAME_UNRESOLVED_REASONS = ("unmatched", "ambiguous_trust_domain")
 
 
+# V0678 78-XF: an unresolvable value is PARKED, not counted on every attempt. Measured on sbx-alpha (2026-11-28): one value,
+# sandbox-r's licence identity, counted twice every six minutes (its contracts-for-peer pull tries two forms) held
+# xframe_peer_unresolved_total at about 0.4 a minute, just under XFramePeerUnresolved's 0.5, without pause for days: a rate cannot
+# tell one known value from many new ones. (77-XP resolves that value now; this is for every value that still does not.) A value
+# is counted once per park. While parked it is still tried on every call, as a lookup is cheap and a peer row added must be taken
+# up at once; it is only not counted again. The park doubles each time it ends with the value still unresolved, capped, as the
+# card pull's backoff does; a value that resolves drops its park. The parks live in the workers' shared Redis; without it every
+# attempt is counted, as before.
+PARK_BASE_S = 600                  # the first park: ten minutes
+PARK_MAX_S = 6 * 3600              # never longer than six hours: a value that stays unresolved is still counted four times a day
+_PARK_PREFIX = "xframe:unresolved:"
+_PENDING_REASON: ContextVar[Optional[str]] = ContextVar("xframe_unresolved_reason", default=None)
+
+
 def _count_unresolved(reason: str) -> None:
-    """Count one unresolvable value. Never raises — a metric must not break resolution."""
+    """Record why this resolution did not resolve; resolve_peer_name counts it, once per park (V0678 78-XF). Never raises."""
+    try:
+        _PENDING_REASON.set(reason if reason in _XFRAME_UNRESOLVED_REASONS else "unmatched")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _inc_unresolved(reason: str) -> None:
+    """Count one park of an unresolvable value. Never raises — a metric must not break resolution."""
     if XFRAME_PEER_UNRESOLVED is None:
         return
     try:
         XFRAME_PEER_UNRESOLVED.labels(
             reason=reason if reason in _XFRAME_UNRESOLVED_REASONS else "unmatched").inc()
     except Exception:
+        pass
+
+
+async def _park_store():
+    """The workers' shared Redis, or None (then every attempt is counted, as before). Bounded: a park never slows a resolution."""
+    try:
+        import asyncio
+        from agentvault_registry.background_tasks import leader
+        return await asyncio.wait_for(leader.get_redis(), timeout=0.5)
+    except Exception:  # noqa: BLE001 — parking is an economy of a metric, never load-bearing
+        return None
+
+
+def _park_key(value: str) -> str:
+    return _PARK_PREFIX + hashlib.sha256(value.strip().lower().encode()).hexdigest()[:32]
+
+
+async def _note_unresolved(value: str, reason: str) -> None:
+    """Count an unresolvable value once per park, and log the park. Never raises."""
+    r = await _park_store()
+    if r is None:
+        _inc_unresolved(reason)
+        return
+    key = _park_key(value)
+    try:
+        if await r.get(key):
+            return                       # parked: counted when this park began
+        streak = int(await r.get(key + ":n") or 0) + 1
+        window = min(PARK_BASE_S * (2 ** (streak - 1)), PARK_MAX_S)
+        await r.set(key, "1", ex=window)
+        await r.set(key + ":n", str(streak), ex=PARK_MAX_S * 2)
+    except Exception:  # noqa: BLE001 — a store that fails mid-way counts, as without one
+        _inc_unresolved(reason)
+        return
+    _inc_unresolved(reason)
+    logger.warning("[XFRAME] %r is unresolved (%s): parked %ss, park %s in a row; tried again on every call, counted again when "
+                   "the park ends", value, reason, window, streak)
+
+
+async def _unpark(value: str) -> None:
+    r = await _park_store()
+    if r is None:
+        return
+    try:
+        await r.delete(_park_key(value), _park_key(value) + ":n")
+    except Exception:  # noqa: BLE001
         pass
 
 
@@ -90,6 +160,9 @@ def service_svid_trust_domain(value: Optional[str]) -> Optional[str]:
       * the legacy `/ns/<ns>/sa/registry-<name>` presenter template names Frame A's trust
         domain whoever presents it (doctrine, §DIDWIDEN-1), so it is not evidence of who
         called and must never reach a trust-domain lookup.
+      * a licence identity (core/licence_identity.py) lives under the licence namespace's host,
+        `theprotocol.cloud`, which is nobody's trust domain: no id under it is read as one, in any
+        case or path (V0677 77-XP).
 
     A `/service/` path is the frame's own workload identity in its own trust domain, which is
     the one case where the trust domain IS the answer.
@@ -98,6 +171,9 @@ def service_svid_trust_domain(value: Optional[str]) -> Optional[str]:
         return None
     v = value.strip()
     if not v.lower().startswith("spiffe://"):
+        return None
+    from agentvault_registry.core.licence_identity import in_licence_namespace
+    if in_licence_namespace(v):
         return None
     td, sep, path = v[len("spiffe://"):].partition("/")
     if not sep or not td or not path.lower().startswith("service/"):
@@ -140,8 +216,31 @@ def self_federation_name() -> str:
     return os.environ.get("REGISTRY_FEDERATION_NAME") or str(getattr(settings, "REGISTRY_NAME", ""))
 
 
-async def resolve_peer_name(db: AsyncSession, value: Optional[str]) -> Optional[str]:
+async def resolve_peer_name(db: AsyncSession, value: Optional[str], *, licence_ok: bool = False) -> Optional[str]:
+    """A peer NAME for the value, or None (the lookups: _resolve_peer_name). V0678 78-XF: a value that does not resolve is counted
+    once per park, not once per attempt, and one that resolves drops its park."""
+    token = _PENDING_REASON.set(None)
+    try:
+        name = await _resolve_peer_name(db, value, licence_ok=licence_ok)
+        reason = _PENDING_REASON.get()
+    finally:
+        _PENDING_REASON.reset(token)
+    if name:
+        if reason is None:
+            await _unpark(str(value))
+        return name
+    if reason:
+        await _note_unresolved(str(value).strip(), reason)
+    return None
+
+
+async def _resolve_peer_name(db: AsyncSession, value: Optional[str], *, licence_ok: bool = False) -> Optional[str]:
     """Normalise whatever `counterparty_home_registry` happens to hold into a peer NAME.
+
+    `licence_ok` (V0677 77-XP): a frame licence's identity binds as its frame for the CONTRACT MIRROR only, the callers that
+    pass True (the bootstrap pull contracts-for-peer, contract-digest, and the mirror's addressing in post_contract_mirror).
+    Every other caller check answers a frame licence as it did on V0676: nobody (session-lead's ruling, work room 2026-11-28:
+    a licence carrying a frame SVID's caller authority elsewhere is a new grant with its own design and order).
 
     MATCHING IS CASE-INSENSITIVE on every lookup. Peer rows store display-cased names
     (`Frame-B`, `Frame-C`, `Registry-A`) while SPIFFE ids and URLs carry them lowercased
@@ -231,6 +330,24 @@ async def resolve_peer_name(db: AsyncSession, value: Optional[str]) -> Optional[
         if row:
             return row[0]
 
+    # V0677 77-XP — A PEER THAT AUTHENTICATED WITH ITS FRAME LICENCE (core/licence_identity.py), in either spelling:
+    # `spiffe://theprotocol.cloud/service/frame-registry/<td>` since V0677, the nested `.../service/registry-spiffe://<td>`
+    # before it (identities still in flight). The nested one fell through every branch below: the slug branch dug out
+    # "//<td>", the service branch read the licence namespace's host as a trust domain, and it was counted unmatched on
+    # every call while that frame's contract mirrors were never addressed (XFramePeerUnresolved on Sandbox Alpha, work
+    # room seq 2217). It resolves the way the frame's own SVID does (§XFRAMETD, below) and to nothing more. Parsed from
+    # the value AS GIVEN (not the stripped `v`), exactly as minted: a spelling one byte off is another licence's.
+    from agentvault_registry.core.licence_identity import parse_frame_licence_identity
+    licence = parse_frame_licence_identity(value)
+    if licence:
+        if not licence_ok:
+            # not the contract mirror: as on V0676, a frame licence is nobody here. A refusal by rule, not an unresolvable
+            # value, so it is not counted (XFramePeerUnresolved is for values this registry cannot map)
+            logger.info("[XFRAME] %r is a frame licence's identity; this caller check binds a frame licence to no peer (the "
+                        "contract mirror alone does)", value)
+            return None
+        return await _resolve_frame_licence(db, value, licence.trust_domain)
+
     # Last resort: dig the operator slug out of whichever shape this is. Production carries FOUR
     # spellings of the same peer, and this branch is why the set is discovered rather than
     # assumed — each was found by a real call failing to resolve:
@@ -299,25 +416,98 @@ async def resolve_peer_name(db: AsyncSession, value: Optional[str]) -> Optional[
     # distinguished, never invent which one it was.
     td = service_svid_trust_domain(v)
     if td:
-        td_rows = (await db.execute(text("""
-            SELECT name FROM peer_registries
-            WHERE UPPER(COALESCE(status, '')) = 'ACTIVE'
-              AND LOWER(COALESCE(trust_domain, '')) = :td
-              AND LOWER(COALESCE(peer_type, '')) IN ('frame', 'direct_peer')
-            ORDER BY name
-        """), {"td": td})).all()
+        td_rows = await _active_frame_rows(db, td)
         if len(td_rows) == 1:
-            return td_rows[0][0]
+            return td_rows[0]
         if len(td_rows) > 1:
             _count_unresolved("ambiguous_trust_domain")
             logger.warning(
                 "[XFRAME] %r names trust domain %s, which %d ACTIVE frame/direct_peer peer rows "
                 "claim (%s) — refusing to guess which one called",
-                v, td, len(td_rows), ", ".join(str(r[0]) for r in td_rows))
+                v, td, len(td_rows), ", ".join(str(n) for n in td_rows))
             return None
 
     _count_unresolved("unmatched")
     logger.warning("[XFRAME] cannot resolve peer name from %r — mirror will not be addressed", v)
+    return None
+
+
+async def _active_frame_rows(db: AsyncSession, td: str) -> List[str]:
+    """The names of the ACTIVE frame/direct_peer peer rows of trust domain `td` (lower case), in name order: what a
+    frame's own service SVID (§XFRAMETD) and its frame licence (V0677 77-XP) resolve among."""
+    rows = (await db.execute(text("""
+        SELECT name FROM peer_registries
+        WHERE UPPER(COALESCE(status, '')) = 'ACTIVE'
+          AND LOWER(COALESCE(trust_domain, '')) = :td
+          AND LOWER(COALESCE(peer_type, '')) IN ('frame', 'direct_peer')
+        ORDER BY name
+    """), {"td": td})).all()
+    return [r[0] for r in rows]
+
+
+def _name_key(name: Any) -> str:
+    """A peer name as resolve_peer_name matches names: any case, spaces as hyphens (`Sandbox Regulator` is
+    `sandbox-regulator`)."""
+    return "-".join(str(name or "").lower().split())
+
+
+def _request_licence_identity() -> Optional[str]:
+    """The identity this request's licence lane minted (core/federation_auth._LICENSE_IDENTITY), else None."""
+    from agentvault_registry.core.federation_auth import _LICENSE_IDENTITY
+    return _LICENSE_IDENTITY.get()
+
+
+async def _resolve_frame_licence(db: AsyncSession, v: str, td: str) -> Optional[str]:
+    """V0677 77-XP: the peer NAME the frame licence identity `v` (its trust domain `td`, either spelling, exactly as
+    minted) resolves to, else None.
+
+    First, WHOSE licence it is. Since V0677 a frame licence wears the frame spelling, so a request its licence lane
+    authenticated under any other licence identity (an operator licence, the nested spelling an operator-typed licence
+    of a frame's DID wears) resolves no frame licence at all: the routes ask for the caller's identity and for its
+    rstrip("/"), and that cut of `.../registry-spiffe://<td>/` spells the frame's nested identity. Then the licence row:
+    the one row whose DID is exactly spiffe://<td> (operator_did is unique) must be a FRAME licence, the type the
+    network-licence check in _verify_license_key keys on, so a stored nested spelling an operator licence wore binds to
+    nothing.
+
+    Then by trust domain, exactly as the frame's own SVID: the ACTIVE frame/direct_peer row of that domain (never one of
+    its operators, never a deactivated ghost). Then by name and case, only to tell two such rows apart: the licence
+    carries its holder's name (federation_licenses.operator_name; the frame approve writes it with the peer row) and
+    picks the one row of those that it names. The name never adds a row the trust domain did not already name, so a
+    frame licence binds to no row its own SVID would not bind to."""
+    from agentvault_registry.core.licence_identity import parse_frame_licence_identity
+    lane = _request_licence_identity()
+    if lane is not None:
+        lane_licence = parse_frame_licence_identity(lane)
+        if lane_licence is None or lane_licence.nested:
+            _count_unresolved("unmatched")
+            logger.warning("[XFRAME] %r spells the frame licence of trust domain %s, and this request's licence (%r) is "
+                           "not a frame licence — mirror will not be addressed", v, td, lane)
+            return None
+    lic = (await db.execute(text(
+        "SELECT licensee_type, operator_name, status FROM federation_licenses WHERE operator_did = :did"
+    ), {"did": f"spiffe://{td}"})).first()
+    if lic is None or str(lic[0] or "") != "frame":
+        _count_unresolved("unmatched")
+        logger.warning("[XFRAME] cannot resolve peer name from %r (no FRAME licence holds the DID spiffe://%s) — mirror "
+                       "will not be addressed", v, td)
+        return None
+    names = await _active_frame_rows(db, td)
+    if len(names) == 1:
+        return names[0]
+    if len(names) > 1:
+        held = _name_key(lic[1]) if str(lic[2] or "").lower() == "active" else None
+        pick = [n for n in names if held is not None and _name_key(n) == held]
+        if len(pick) == 1:
+            return pick[0]
+        _count_unresolved("ambiguous_trust_domain")
+        logger.warning(
+            "[XFRAME] %r is the frame licence of trust domain %s, which %d ACTIVE frame/direct_peer peer rows claim (%s), "
+            "and the licence's own name tells none of them apart — refusing to guess which one called",
+            v, td, len(names), ", ".join(str(n) for n in names))
+        return None
+    _count_unresolved("unmatched")
+    logger.warning("[XFRAME] cannot resolve peer name from %r (the frame licence of trust domain %s: no ACTIVE frame peer "
+                   "row holds it) — mirror will not be addressed", v, td)
     return None
 
 
@@ -525,7 +715,7 @@ async def emit_mirror(db: AsyncSession, cid: str, *, reason: str = "transition")
         env = await signed_envelope_for(db, row, seq)
         # Address the mirror by resolved peer NAME, not by the raw column: the column holds
         # URLs and SPIFFE ids in production and no peer would ever recognise itself in those.
-        env["peer_registry"] = await resolve_peer_name(db, row["counterparty_home_registry"])
+        env["peer_registry"] = await resolve_peer_name(db, row["counterparty_home_registry"], licence_ok=True)   # the mirror (77-XP)
         env["peer_registry_raw"] = row["counterparty_home_registry"]
         env["reason"] = reason
 

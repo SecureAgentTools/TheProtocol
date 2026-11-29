@@ -127,7 +127,7 @@ describe('§MCPTEST30 V0535: what a run left out, by why', () => {
 
   it('puts an answer the tester never received in its own group, ahead of nothing-to-decide (V0546)', () => {
     // reasons as V0545's lifecycle step and overdraft probe write them, and the federation suite's own words
-    expect(notRunKind('NOT MEASURED: no HTTP status came back for theprotocol_getArenaMatchMap (the answer was lost in transit; the server may have answered)')).toBe('lost')
+    expect(notRunKind('NOT MEASURED: no HTTP status came back for theprotocol_getOrganization (the answer was lost in transit; the server may have answered)')).toBe('lost')
     expect(notRunKind('NOT MEASURED: no HTTP status came back for theprotocol_transferUnits (curl reached no server: 000)')).toBe('lost')
     expect(notRunKind("NOT MEASURED: the throwaway spender's token could not be had (no HTTP status came back, 2 time(s): exec)")).toBe('lost')
     expect(notRunKind('transport lost: 1 probe answer(s) were lost in transit during this test (an exec returned rc 0 with no HTTP status marker), so its passed verdict cannot be told from the transport.')).toBe('lost')

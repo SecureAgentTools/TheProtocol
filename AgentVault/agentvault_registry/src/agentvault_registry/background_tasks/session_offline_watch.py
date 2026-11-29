@@ -123,7 +123,15 @@ async def _loop() -> None:
                     redis = await get_redis()
                     async with AsyncSessionLocal() as db:
                         n = await sweep_once(db, redis)
-                    _ctx.note(told=n, redis=redis is not None)
+                    # V0677 77-L3: lines waiting on a seat not heard for ten minutes, once per silence, on the same sweep
+                    from agentvault_registry.services.chat_listening import notify_not_heard
+                    async with AsyncSessionLocal() as db:
+                        unheard = await notify_not_heard(db, redis, _now())
+                    # V0678 77-P1: an approval plan that ended with a restore step unused, told once, on the same sweep
+                    from agentvault_registry.services.chat_approvals import notify_unused_restores
+                    async with AsyncSessionLocal() as db:
+                        restores = await notify_unused_restores(db, _now())
+                    _ctx.note(told=n, redis=redis is not None, not_heard=unheard, restore_unused=restores)
                 if n:
                     logger.info("[SESSION-OFFLINE] told %s owner(s) that a session went quiet", n)
         except Exception as exc:  # noqa: BLE001

@@ -18,6 +18,11 @@ Admin (admin_federation):
   GET  /api/v1/admin/federation/licence/issued       what this registry issued
   GET  /api/v1/admin/federation/licence/status       mode, root, own verdict, every peer's verdict, the last cycle
   POST /api/v1/admin/federation/licence/refresh      run one verdict cycle now (proofs; the worker runs it anyway)
+V0673 73-R2 (a regulator frame serves the authority's binding of it; REGULATOR_ROLE_ENABLED for the writes):
+  GET    /.well-known/theprotocol-regulator.json      the stored binding, byte for byte (404 when none is stored)
+  PUT    /api/v1/admin/federation/regulator-binding   store it: refused unless it binds THIS frame's trust domain and licence key
+  GET    /api/v1/admin/federation/regulator-binding   what is stored, and whether it still verifies against this frame now
+  DELETE /api/v1/admin/federation/regulator-binding   remove it (the file then answers 404)
 """
 from __future__ import annotations
 
@@ -25,7 +30,7 @@ import logging
 import os
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Security
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, Security
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -162,6 +167,9 @@ class IssueBody(BaseModel):
     plan: str = Field("", max_length=40, description="frame: founding | private | educational | research | non-profit (perpetual) | enterprise | government (365 days); "
                                                     "operator: empty = this frame's operator policy")
     days: Optional[int] = Field(None, ge=1, le=3650, description="empty = the plan's term (enterprise and government 365 days, the others perpetual)")
+    # V0671 71-RG1: a frame licence's regulator role (REGULATOR_ROLE_ENABLED): {jurisdictions, domains, authority, binding_domain}
+    regulator: Optional[Dict[str, Any]] = Field(None, description="frame licences: the regulator role, signed only once the authority's "
+                                                                  "binding at https://<binding_domain>/.well-known/theprotocol-regulator.json verifies")
 
 
 class InstallBody(BaseModel):
@@ -173,6 +181,63 @@ class InstallBody(BaseModel):
 class StateBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str = Field("", max_length=240)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# V0673 73-R2: the regulator binding this frame serves (services/regulator_role)
+# ---------------------------------------------------------------------------------------------------------------------
+
+@router.get("/.well-known/theprotocol-regulator.json")
+async def well_known_regulator_binding(db: AsyncSession = Depends(get_db)):
+    """The authority's signed binding of this frame, exactly as its administrator uploaded it, for the genesis to fetch over HTTPS and verify
+    (services/regulator_role.fetch_binding). 404 when none is stored: never a guess."""
+    from fastapi.responses import Response
+    from agentvault_registry.services import regulator_role as rr
+    row = await rr.stored_binding(db)
+    if row is None:
+        raise HTTPException(status_code=404, detail="no regulator binding is stored on this registry")
+    return Response(content=bytes(row.content), media_type="application/json", headers={"Cache-Control": "no-cache"})
+
+
+def _role_switched_on() -> None:
+    from agentvault_registry.services import regulator_role as rr
+    if not rr.enabled():
+        raise HTTPException(status_code=403, detail="the regulator role is not switched on here (REGULATOR_ROLE_ENABLED)")
+
+
+@router.put("/api/v1/admin/federation/regulator-binding", dependencies=[Depends(require_mainframe_only)])
+async def put_regulator_binding(request: Request, current_developer: Any = Security(security.require_admin_flag("admin_federation")),
+                                db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    """Store the authority's signed binding of this frame (the request body, a JSON document of at most 16 KB, kept byte for byte). Refused
+    unless it binds THIS frame: its trust domain and the thumbprint of its active licence key, signed by the key it carries, still valid."""
+    from agentvault_registry.services import regulator_role as rr
+    _role_switched_on()
+    raw = await request.body()
+    try:
+        out = await rr.store_binding(db, raw, developer_id=getattr(current_developer, "id", None))
+    except rr.RoleRefusal as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+    await db.commit()
+    logger.warning("[regulator] binding stored sha256=%s valid_until=%s", out["sha256"][:16], out.get("valid_until"))
+    return {"stored": True, **out}
+
+
+@router.get("/api/v1/admin/federation/regulator-binding", dependencies=_admin)
+async def regulator_binding_status(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    from agentvault_registry.services import regulator_role as rr
+    return await rr.binding_status(db)
+
+
+@router.delete("/api/v1/admin/federation/regulator-binding", dependencies=[Depends(require_mainframe_only), *_admin])
+async def delete_regulator_binding(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    from agentvault_registry.services import regulator_role as rr
+    _role_switched_on()
+    row = await rr.stored_binding(db)
+    if row is not None:
+        await db.delete(row)
+        await db.commit()
+        logger.warning("[regulator] binding removed")
+    return {"removed": row is not None}
 
 
 @router.post("/api/v1/admin/federation/licence/key", dependencies=[Depends(require_mainframe_only), *_admin])
@@ -207,9 +272,9 @@ async def issue_licence(body: IssueBody, db: AsyncSession = Depends(get_db),
         sub["key"] = body.key
     try:
         row, cert = await fl.issue(db, type_=body.type, sub=sub, plan=body.plan, days=body.days,
-                                   public_name=_public_name(), created_by=current.id)
+                                   public_name=_public_name(), created_by=current.id, regulator=body.regulator)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=int(getattr(exc, "status", 422) or 422), detail=str(exc))
     root = await fl.get_cert(db, "root")
     await db.commit()
     return {**fl.cert_row_brief(row), "certificate": cert.jws,

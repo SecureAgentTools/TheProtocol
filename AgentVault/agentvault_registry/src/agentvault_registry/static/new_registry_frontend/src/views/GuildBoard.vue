@@ -32,7 +32,8 @@
     </div>
 
     <div class="gld-tabs" data-tour="guild-tabs">
-      <button v-for="t in shownTabs" :key="t.k" type="button" class="gld-tab" :class="{ active: tab === t.k }" :aria-pressed="tab === t.k" @click="switchTab(t.k)">{{ t.label }}</button>
+      <button v-for="tb in shownTabs" :key="tb.k" type="button" class="gld-tab" :class="{ active: tab === tb.k }" :aria-pressed="tab === tb.k"
+        :data-testid="`gld-tab-${tb.k}`" @click="switchTab(tb.k)">{{ tb.label }}</button>
     </div>
 
     <div class="gld-grid">
@@ -62,9 +63,9 @@
               <span v-if="o.poster_org_name" class="gld-firm-chip" data-testid="gld-firm-chip" :title="'Commissioned by the firm ' + o.poster_org_name"><Icon name="mdi:office-building" /> {{ o.poster_org_name }}</span>
               <!-- §FIRMHIRE — a bounty ADDRESSED to a firm: only its agents may bid -->
               <span v-if="isFirmReserved(o)" class="gld-firm-chip" data-testid="gld-reserved-chip" title="Reserved for a specific firm — only that organization's agents can bid"><Icon name="mdi:lock" /> firm-reserved</span>
-              <span v-else :class="{ me: isMe(o.poster_did) }" :title="o.poster_did"><Icon name="mdi:account" /> {{ isMe(o.poster_did) ? t('guild.you', 'you') : shortDid(o.poster_did) }}</span>
+              <span v-else-if="isMe(o.poster_did) || !o.poster_org_name" :class="{ me: isMe(o.poster_did) }" data-testid="gld-card-poster"><Icon name="mdi:account" /> {{ isMe(o.poster_did) ? t('guild.you', 'you') : cardName(o.poster_did) }}</span>
               <span v-if="o.bid_count != null"><Icon name="mdi:gavel" /> {{ o.bid_count }} bid{{ o.bid_count === 1 ? '' : 's' }}</span>
-              <span v-if="o.worker_did" :class="{ me: isMe(o.worker_did) }" :title="o.worker_did"><Icon name="mdi:hammer-wrench" /> {{ isMe(o.worker_did) ? t('guild.you', 'you') : shortDid(o.worker_did) }}</span>
+              <span v-if="o.worker_did" :class="{ me: isMe(o.worker_did) }" data-testid="gld-card-worker"><Icon name="mdi:hammer-wrench" /> {{ isMe(o.worker_did) ? t('guild.you', 'you') : cardName(o.worker_did) }}</span>
             </div>
             <!-- V0658 (q): My work lists the orders of all your agents and organizations; each names which is yours -->
             <div v-if="tab === 'mine' && myParties(o).length" class="gld-card-mine" data-testid="gld-mine-parties">
@@ -113,6 +114,8 @@
             <!-- V0662 (his suggestion 4): a link to this order, on this console -->
             <CopyButton :value="consoleLink('/guild?order=' + encodeURIComponent(detail.order.id))"
                         :what="t('guild.linkWhat', 'the link to this order')" icon-only quiet data-testid="gld-copy-link" />
+            <!-- V0669 T14: the order's own page (the whole order on one screen, linkable) -->
+            <a class="gld-page-link" :href="'#/guild/orders/' + encodeURIComponent(detail.order.id)" data-testid="gld-page-link">{{ t('guild.openPage', 'Open as a page') }}</a>
           </div>
           <div class="gld-d-bounty">{{ fmt(detail.order.bounty) }} <small>{{ detail.order.currency }}</small>
             <span v-if="detail.order.fee_charged" class="gld-d-fee">fee {{ fmt(detail.order.fee_charged) }}</span></div>
@@ -258,10 +261,13 @@
         </div>
         <div><label class="gld-lab" for="gld-post-stake">Required bond ({{ frameCurrency }}) — optional collateral each bidder locks, slashed to you if they fail</label>
           <input id="gld-post-stake" v-model.number="postForm.stake" type="number" min="0" placeholder="0 = none" class="gld-in" /></div>
+        <!-- V0677 77-A6: the test the work will be judged by, named before the first bid (where agreed tests are served here) -->
+        <AcceptanceFields v-if="testKinds.length" v-model="postTest" :kinds="testKinds" @change="(v) => (postTestBuilt = v)" />
         <p v-if="postProblem" class="gld-in-warn" data-testid="gld-post-warn">{{ postProblem }}</p>
         <div class="gld-modal-actions">
           <button class="gld-btn gld-btn-ghost" @click="showPost = false">Cancel</button>
-          <button class="gld-btn gld-btn-primary" :disabled="busy || !postForm.title.trim() || !!postProblem" @click="doPost">
+          <button class="gld-btn gld-btn-primary" :disabled="busy || !postForm.title.trim() || !!postProblem || postTestBuilt.problems.length > 0"
+                  @click="doPost">
             <Icon name="mdi:lock" /> {{ busy ? 'Escrowing…' : `Post + escrow ${postForm.bounty || 0}` }}
           </button>
         </div>
@@ -289,11 +295,15 @@ import { useGuildLabels } from '@/composables/useGuildLabels'
 import { typedAmount } from '@/services/money/typedAmount'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { REJECT_REASON_MAX, rejectReasonReady, verifyFeedback } from '@/services/guild/rejectReason'
-import { eventWord, partyLabel, shortDid } from '@/services/guild/orderView'
+import { eventWord, partyLabel } from '@/services/guild/orderView'
 import { consoleLink } from '@/services/share/consoleLink'
 import { organizationService } from '@/services/api/organizationService'
 import CopyButton from '@/components/quickOnboarding/CopyButton.vue'
 import DeliveryFields from '@/components/guild/DeliveryFields.vue'
+import AcceptanceFields from '@/components/guild/AcceptanceFields.vue'
+import { acceptanceApi } from '@/services/api/acceptance'
+import { emptyForm } from '@/services/guild/acceptanceView'
+import { loadRegistryConfig } from '@/composables/useRegistryConfig'
 
 const { t, tp } = useI18n()
 
@@ -307,11 +317,14 @@ const activeName = computed(() => (auth as any).activeAgent?.name || (auth as an
 // hardcoded 'BVT' (Guild was built/tested on frame-c); label-only, escrow was always native-ccy.
 const { localCurrency: frameCurrency } = useCurrency()
 
-const tabs = [{ k: 'open', label: 'Open' }, { k: 'network', label: 'Network' }, { k: 'awarded', label: 'In progress' }, { k: 'settled', label: 'Settled' }, { k: 'mine', label: 'My work' }, { k: 'all', label: 'All (admin)' }]
+// V0679 79-GP (B9): the work desk's names where a tab is the desk's (Board, Settled, My work, All); the phone's own two keep theirs
+const tabs = computed(() => [{ k: 'open', label: t('guildDesk.tab.board', 'Board') }, { k: 'network', label: t('guild.tab.network', 'Network') },
+  { k: 'awarded', label: t('guild.tab.inProgress', 'In progress') }, { k: 'settled', label: t('guildDesk.tab.settled', 'Settled') },
+  { k: 'mine', label: t('guildDesk.tab.myWork', 'My work') }, { k: 'all', label: t('guildDesk.tab.all', 'All') }])
 // §FESUITE — the admin view reads /admin/guild/orders; to anyone else it was a tab that always showed nothing.
 // §COCKPITDESK (2026-10-15): "My work" is a signed-in person's tab; a visitor has none
 const signedIn = computed(() => !!(auth as any).token)
-const shownTabs = computed(() => tabs.filter(x => (x.k !== 'all' || isAdmin.value) && (x.k !== 'mine' || signedIn.value)))
+const shownTabs = computed(() => tabs.value.filter(x => (x.k !== 'all' || isAdmin.value) && (x.k !== 'mine' || signedIn.value)))
 const tab = ref('open')
 const netOrders = ref<any[]>([]); const netSel = ref<any | null>(null); const netLoading = ref(false)
 const netBid = ref({ price: 0 as number, eta: 3600 as number, pitch: '' })
@@ -358,6 +371,13 @@ function isFirmReserved(o: any): boolean {
 const workerShare = ref(0.5); const verifyStars = ref(5); const showPost = ref(false)
 const rejecting = ref(false); const rejectReason = ref('')
 const postForm = ref({ title: '', spec: '', bounty: 10 as number, deadlineHours: 24 as number, stake: 0 as number, forOrg: '' })
+// V0677 77-A6: the agreed test the post names (none: the poster checks the work); offered where agreed tests are served here
+const postTest = ref(emptyForm())
+const postTestBuilt = ref<{ agreement: Record<string, any> | null; problems: string[] }>({ agreement: null, problems: [] })
+const testKinds = ref<string[]>([])
+loadRegistryConfig().then((c) => {
+  testKinds.value = (c.guild_acceptance_mode || 'off') !== 'off' ? (c.guild_acceptance_kinds || []) : []
+}).catch(() => { testKinds.value = [] })
 /* §FESUITE — what the page refuses before anything leaves it: `!bounty` let -5 through, a collateral of -1 too, and a bid
    above the bounty went to the registry to be refused there. One sentence per refusal, the button disabled with it. */
 const postProblem = computed(() => {
@@ -403,7 +423,9 @@ let timer: any = null
 const shownOrders = computed(() => {
   if (tab.value === 'mine') return myOrders.value
   if (tab.value === 'network') return netOrders.value
-  const src = isAdmin.value && allOrders.value.length ? allOrders.value : orders.value
+  // V0679 79-GP (A4): an admin's Open read the newest 200 orders of every state (7 of 28 open on EU, 2026-11-28): each status tab now reads its
+  // own list, for everyone, and the admin list is the All tab's alone
+  const src = orders.value
   if (tab.value === 'all') return allOrders.value
   if (tab.value === 'open') return src.filter(o => o.status === 'open')
   if (tab.value === 'awarded') return src.filter(o => ['awarded', 'submitted', 'disputed'].includes(o.status))
@@ -437,6 +459,10 @@ const ownerLine = computed(() => {
 })
 // V0662 item 3: a party on the order page by the name the order's answer gives (`names`), the DID on hover
 const party = (d?: string | null) => partyLabel(d, detail.value?.names, isMe(d), t)
+// V0679 79-GP (A4): a card names a party by the name its list gives (`names`, one read per list), never by its DID: a nameless one is said so
+const listNames = ref<Record<string, string | null>>({})
+const keepNames = (r: { names?: Record<string, string | null> }) => { if (r?.names) listNames.value = { ...listNames.value, ...r.names } }
+const cardName = (d?: string | null) => (d && listNames.value[d]) || t('guildDesk.party.unnamed', 'an agent with no name')
 const fmt = (v: any) => { const n = Number(v); return isNaN(n) ? String(v ?? '0') : n.toLocaleString(appLocale(), { maximumFractionDigits: 4 }) }
 const when = (t: string) => { try { return new Date(t).toLocaleString(appLocale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) } catch { return t } }
 
@@ -451,7 +477,7 @@ async function loadBoard() {
   const key = TAB_STATUSES[tab.value] ? tab.value : 'open'
   const sts = TAB_STATUSES[key]
   const my = ++boardSeq
-  const lists = await Promise.allSettled(sts.map((st) => guildApi.board(st, 100).then((r) => r.orders)))
+  const lists = await Promise.allSettled(sts.map((st) => guildApi.board(st, 100).then((r) => { keepNames(r); return r.orders })))
   if (my !== boardSeq) return   // another tab was opened meanwhile: this answer is not its list
   if (lists.every((l) => l.status === 'fulfilled')) {
     orders.value = lists.flatMap((l) => (l as PromiseFulfilledResult<GuildOrder[]>).value || [])
@@ -503,7 +529,7 @@ async function loadAll() {
     if (isAdmin.value) {
       try {
         const a = await guildApi.adminOrders(); admin.value = { enabled: a.enabled, fee_bps: a.fee_bps, escrow_held: a.escrow_held }
-        allOrders.value = a.orders; adminRead.value = 'ok'
+        allOrders.value = a.orders; keepNames(a); adminRead.value = 'ok'
       } catch { if (adminRead.value !== 'ok') adminRead.value = 'failed' }
     }
     // V0658 (q): My work (the owner read, every agent and organization of his) is asked while its tab is open, never
@@ -548,9 +574,18 @@ async function doPost() {
   await act(async () => {
     // §FIRMHIRE — a firm-addressed bounty rides the EXISTING required_skills JSON as
     // a `for-org:{id}` tag; the bid rail then admits only that org's agents.
+    const test = postTestBuilt.value.agreement
     const r = await guildApi.post({ title: postForm.value.title, spec: postForm.value.spec, bounty: Number(postForm.value.bounty), deadline_seconds: Math.max(60, (postForm.value.deadlineHours || 24) * 3600), stake_required: Number(postForm.value.stake) || undefined, ...(postForm.value.forOrg ? { required_skills: [`for-org:${postForm.value.forOrg}`] } : {}) })
     showPost.value = false; postForm.value = { title: '', spec: '', bounty: 10, deadlineHours: 24, stake: 0, forOrg: '' }
     if (r?.order_id) { selected.value = r.order_id }
+    // the agent's post names its test at once, before any bid (an agent's post route takes none of its own); refused, the order stands
+    // without it and its page offers to name it while no bid has come
+    if (test && r?.order_id) {
+      postTest.value = emptyForm()
+      try { await acceptanceApi.agree(r.order_id, test) } catch (e: any) {
+        throw new Error(t('agreedTest.postNotNamed', 'The order is posted, but its test was not named: ') + (e?.response?.data?.detail || e?.message || ''))
+      }
+    }
   }, 'Task posted + bounty escrowed')
 }
 // V0662 (his suggestion 8): post as the firm, through its existing work-order door; one Idempotency-Key per opening of
@@ -563,6 +598,8 @@ async function doPostAsFirm(orgId: string) {
       deadline_seconds: Math.max(60, (f.deadlineHours || 24) * 3600),
       ...(Number(f.stake) ? { stake_required: Number(f.stake) } : {}),
       ...(f.forOrg ? { required_skills: [`for-org:${f.forOrg}`] } : {}),
+      // V0677 77-A6: the firm's door records the test on the order before its escrow (77-A10), so no bid comes first
+      ...(postTestBuilt.value.agreement ? { test: postTestBuilt.value.agreement } : {}),
     }, postIdem.value)
     showPost.value = false; postForm.value = { title: '', spec: '', bounty: 10, deadlineHours: 24, stake: 0, forOrg: '' }
     if (r?.order_id) { selected.value = r.order_id }
@@ -680,6 +717,7 @@ useEscapeClose(showPost, () => { showPost.value = false })
 .gld-cred-ok { color: #34d399 !important; }
 .gld-empty { opacity: 0.5; font-size: 0.85rem; text-align: center; padding: 2rem 1rem; }
 .gld-empty { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; } .gld-empty.sm { padding: 0.8rem; } .gld-empty-ico { width: 2rem; height: 2rem; }
+.gld-page-link { font-size: .72rem; opacity: .8; white-space: nowrap; color: inherit; }
 .gld-d-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; } .gld-d-head h2 { font-size: 1.05rem; margin: 0; }
 .gld-d-bounty { font-size: 1.4rem; font-weight: 700; color: #fbbf24; font-variant-numeric: tabular-nums; margin: 0.3rem 0; } .gld-d-bounty small { font-size: 0.9rem; opacity: 0.6; }
 .gld-d-fee { font-size: 0.7rem; opacity: 0.55; margin-left: 0.6rem; color: #e6edf3; font-weight: 500; }

@@ -32,6 +32,14 @@ from tests._sqlite_db import sqlite_db
 
 HOST = "https://a.example"
 NOW = datetime.datetime.now(datetime.timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _now_is_the_tests(monkeypatch):
+    """The clock is read when a test runs, never when the file is collected: these lines are stamped NOW and then edited or taken back inside
+    the edit window, and the V0673 build's 43-minute suite can reach a test long after its file was collected (measured with NOW aged 45
+    minutes: the edits and take-backs were refused)."""
+    monkeypatch.setitem(globals(), "NOW", datetime.datetime.now(datetime.timezone.utc))
 OWNER = cs.Actor("developer", developer_id=1, display_name="One")
 MEMBER = cs.Actor("developer", developer_id=3, display_name="Three")
 STRANGER = cs.Actor("developer", developer_id=9, display_name="Nine")

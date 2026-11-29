@@ -10,6 +10,7 @@ import { useUIStore } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
 import { loadFrameManifest } from '@/composables/useFrameManifest'
 import { useI18n } from '@/composables/useI18n'
+import { useBannerInset } from '@/composables/useBannerInset'
 
 const { t } = useI18n()
 
@@ -22,6 +23,8 @@ const authStore = useAuthStore()
 // Refs
 const notificationSystemRef = ref<InstanceType<typeof NotificationSystem>>()
 const betaDismissed = ref(false)
+const betaBannerEl = ref<HTMLElement | null>(null)
+useBannerInset(betaBannerEl)   // a fixed header of a view (the Oracle's) sits below the banner, never over its dismiss
 const route = useRoute()
 const ui = useUIStore()
 
@@ -60,7 +63,7 @@ onMounted(() => {
     <a href="#main-content" class="skip-to-content">{{ t('app.skipToContent') }}</a>
 
     <!-- Beta disclaimer banner: a labelled region (named by its badge), so every page's content sits in a landmark -->
-    <div v-if="showBetaBanner" class="beta-banner" role="region" aria-labelledby="beta-badge-label">
+    <div v-if="showBetaBanner" ref="betaBannerEl" class="beta-banner" role="region" aria-labelledby="beta-badge-label">
       <div class="beta-banner-inner">
         <span id="beta-badge-label" class="beta-badge">BETA</span>
         <span class="beta-text beta-text--long">{{ t('app.betaNotice') }}</span><span class="beta-text beta-text--short">{{ t('app.betaNoticeShort', 'Pre-release software. Units have no monetary value.') }}</span>

@@ -88,7 +88,7 @@ def test_the_flow_reads_before_the_lifecycle_sweep_and_after_the_token_heal():
     from agentvault_registry.api_tests.categories.flow_mcp_lifecycle import test_flow_mcp_lifecycle as F
     src = pathlib.Path(F.__file__).with_suffix(".py").read_text(encoding="utf-8")
     snap_at = src.index("_ledger0 = await _ledger.settled_snapshot(")   # V0545: the before-read waits for the store
-    sweep_at = src.index("LIFECYCLES, _run_one_lifecycle,")
+    sweep_at = src.index("_lifecycles_run, _run_one_lifecycle,")   # V0670 70-T4: the sweep runs the areas' selection of LIFECYCLES (all of them by default)
     heal_at = src.index("possibly-dead credential; expect a 401 cascade.")
     close_at = src.index("await _ledger.close(")
     assert snap_at < sweep_at < heal_at < close_at

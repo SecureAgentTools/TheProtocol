@@ -41,9 +41,12 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from agentvault_registry.api_tests.multiframe_helpers import (
-    exec_in_container, _split_http_body_code, _HTTP_MARKER,
+    exec_in_container, last_exec_phases, _split_http_body_code, _HTTP_MARKER,
 )
 from agentvault_registry.api_tests.probe_meter import record_transport_lost
+from agentvault_registry.api_tests.federation_suite.hops import (
+    CallTimes, SLOW_CALL_SEC, explain, probe_hops,
+)
 # §SBROTATE — sandbox fixture creds (no secret default; unset ⇒ login fails loudly).
 # §MCPTEST-MCP10: this line previously sat INSIDE the parenthesised import above,
 # which is a SyntaxError — the module has not compiled since §SBROTATE. It went
@@ -96,9 +99,10 @@ def _env_secret(name: str) -> Optional[str]:
 
 
 def _require_secret(value: Optional[str], env_name: str, label: str) -> str:
-    """Refuse to attempt a login with an unset secret, and say which var."""
+    """Refuse to attempt a login with an unset secret, and say which var (V0679 79-TH: as MissingCredential, so a preflight names it
+    as itself and never as an unreachable registry)."""
     if not value:
-        raise MCPError(
+        raise MissingCredential(
             label, "_login", "000",
             f"{env_name} is not set — refusing to log in with no credential. "
             f"This used to fall back to a repo literal, which turned a missing "
@@ -551,7 +555,7 @@ async def bond_config(rig, label: str) -> Dict[str, Any]:
 # read: a later run asks again (a recreate can flip a switch), and an unreadable config is asked again next time instead
 # of switching nothing for the rest of the run.
 _SWITCH_KEYS = ("staking_enabled", "staking_rewards_enabled", "agora_distributions_enabled", "governance_weight_mode",
-                "governance_presence_mode", "games_enabled")
+                "governance_presence_mode")
 
 
 async def target_switches(rig, label: str) -> Dict[str, Any]:
@@ -589,11 +593,6 @@ def staking_off(switches: Dict[str, Any]) -> bool:
 
 def rewards_off(switches: Dict[str, Any]) -> bool:
     return switches.get("staking_rewards_enabled") is False
-
-
-def games_off(switches: Dict[str, Any]) -> bool:
-    """V0666 the games switch: the registry says games_enabled false (GAMES_ENABLED=false). Absent (an older registry) is on."""
-    return switches.get("games_enabled") is False
 
 
 async def ensure_bonded(rig, label: str, did: str) -> Optional[str]:
@@ -864,6 +863,10 @@ class MCPError(Exception):
         super().__init__(f"MCP {registry}/{tool} → HTTP {http_status}: {detail[:200]}")
 
 
+class MissingCredential(MCPError):
+    """V0679 79-TH: a login not attempted because its credential is not set (an MCPError, as every caller already expects)."""
+
+
 # ─── §B6 shape normalisation (V0221) ───────────────────────────────────────
 # WHAT CHANGED. From V0221 the admin proxy tools (adminRequest,
 # adminQueryEventStore, adminGrafanaQuery) answer an upstream NON-2XX as a
@@ -982,6 +985,22 @@ class MCPClient:
         self._jwt: Optional[str] = None
         self._jwt_minted_at: float = 0.0
 
+    async def warm(self) -> int:
+        """V0674 74-TB: mint (or confirm) the admin JWT NOW and return the milliseconds it took (0 when it was cached). A test that times
+        one call warms first, so the login (a docker exec and a password check) is its setup and not part of what its budget measures."""
+        t = time.monotonic()
+        await self._ensure_jwt()
+        return int((time.monotonic() - t) * 1000)
+
+    async def _exec(self, argv: List[str], timeout: int, ct: "CallTimes") -> Tuple[int, str]:
+        """exec_in_container on a worker thread, its phases (docker create, start, inspect) added to the call's record."""
+        def _run():
+            r = exec_in_container(self.spec.container, argv, timeout)
+            return r, last_exec_phases()
+        (rc, out), phases = await asyncio.to_thread(_run)
+        ct.add_exec(phases)
+        return rc, out
+
     async def _ensure_jwt(self) -> str:
         """Mint a fresh dev JWT (cache for ~85 min then refresh).
 
@@ -1020,7 +1039,41 @@ class MCPClient:
 
     async def call(self, tool: str, arguments: Optional[Dict[str, Any]] = None,
                     *, timeout: int = 30, expect_error: bool = False,
-                    _retry_attempted: bool = False, _transport_retried: bool = False) -> Dict[str, Any]:
+                    _retry_attempted: bool = False, _transport_retried: bool = False,
+                    times: Optional[CallTimes] = None) -> Dict[str, Any]:
+        """Call MCP tool, return parsed inner result dict (see _call_inner).
+
+        V0674 74-TB: `times`, when given, is filled with what the call spent (the login, the docker exec's three phases) and, for a
+        call that took SLOW_CALL_SEC or more, with the hop probes and their verdict (hops.py); a slow call is logged with that verdict
+        either way. Nothing about the call's result, its retries or its errors changes.
+        """
+        ct = times if times is not None else CallTimes()
+        ct.tool = tool if tool.startswith("theprotocol_") else f"theprotocol_{tool}"
+        t0 = time.monotonic()
+        err: Optional[BaseException] = None
+        try:
+            return await self._call_inner(tool, arguments, timeout=timeout, expect_error=expect_error,
+                                          _retry_attempted=_retry_attempted, _transport_retried=_transport_retried, _ct=ct)
+        except BaseException as e:                                  # noqa: BLE001 - re-raised as it came
+            err = e
+            raise
+        finally:
+            ct.total_ms = int((time.monotonic() - t0) * 1000)
+            ct.failed = err is not None
+            if ct.total_ms >= SLOW_CALL_SEC * 1000 and not isinstance(err, asyncio.CancelledError):
+                try:
+                    probes = await probe_hops(self.spec.container, self._jwt, getattr(self.spec, "rpc_path", ""), exec_in_container,
+                                             throttle=ct.probe_throttle)
+                    verdict = explain(ct, probes)
+                    ct.slow = {"verdict": verdict, "probes": {p.name: p.ms for p in probes}}
+                    logger.warning("[FedRig] %s on %s: slow call. %s", ct.tool, self.spec.label, verdict)
+                except Exception as e2:                             # noqa: BLE001 - the verdict must never change the call
+                    logger.debug("[FedRig] hop probes failed: %r", e2)
+
+    async def _call_inner(self, tool: str, arguments: Optional[Dict[str, Any]] = None,
+                    *, timeout: int = 30, expect_error: bool = False,
+                    _retry_attempted: bool = False, _transport_retried: bool = False,
+                    _ct: Optional[CallTimes] = None) -> Dict[str, Any]:
         """Call MCP tool, return parsed inner result dict.
 
         Raises MCPError on HTTP non-2xx or RPC `error` envelope (unless
@@ -1033,7 +1086,10 @@ class MCPClient:
         """
         if not tool.startswith("theprotocol_"):
             tool = f"theprotocol_{tool}"
+        ct = _ct if _ct is not None else CallTimes()
+        _t_login = time.monotonic()
         jwt = await self._ensure_jwt()
+        ct.login_ms += int((time.monotonic() - _t_login) * 1000)
         rpc_body = {
             "jsonrpc": "2.0",
             "method": "tools/call",
@@ -1041,8 +1097,7 @@ class MCPClient:
             "id": int(time.time() * 1000) % 1_000_000,
         }
         body_b64 = base64.b64encode(json.dumps(rpc_body).encode()).decode()
-        rc, out = await asyncio.to_thread(
-            exec_in_container, self.spec.container, [
+        rc, out = await self._exec([
                 "sh", "-c",
                 f"echo '{body_b64}' | base64 -d | "
                 f"curl -sS -X POST -H 'Authorization: Bearer {jwt}' "
@@ -1050,8 +1105,7 @@ class MCPClient:
                 f"--data-binary @- "
                 f"-w '\\n{_HTTP_MARKER}%{{http_code}}--' "
                 f"http://localhost:8000{self.spec.rpc_path}",
-            ], timeout,
-        )
+            ], timeout, ct)
         body, code = _split_http_body_code(out)
         if rc != 0:
             raise MCPError(self.spec.label, tool, code, f"exec rc={rc} body={body[:200]}")
@@ -1060,8 +1114,8 @@ class MCPClient:
             # that lost an answer NOT MEASURED (below), and rounds 5 and 6 from EU's console each lost one; a read asked
             # twice cannot change what it measures. A write is never repeated: its lost answer stays NOT MEASURED.
             logger.info("[FedRig] %s: an answer was lost in transit on a read; asking once more", tool)
-            return await self.call(tool, arguments, timeout=timeout, expect_error=expect_error,
-                                   _retry_attempted=_retry_attempted, _transport_retried=True)
+            return await self._call_inner(tool, arguments, timeout=timeout, expect_error=expect_error,
+                                          _retry_attempted=_retry_attempted, _transport_retried=True, _ct=ct)
         if not code:
             # §MCPSWEEP 2026-09-28: rc 0 and no status marker means the exec captured no answer at all. It used to
             # surface as "HTTP : " with an empty detail, which reads like a product failure; the server may have
@@ -1082,9 +1136,9 @@ class MCPClient:
                 )
             # Refresh JWT once + retry
             self._jwt = None
-            return await self.call(
+            return await self._call_inner(
                 tool, arguments, timeout=timeout, expect_error=expect_error, _transport_retried=_transport_retried,
-                _retry_attempted=True,
+                _retry_attempted=True, _ct=ct,
             )
         if not code.startswith("2"):
             raise MCPError(self.spec.label, tool, code, body[:200])

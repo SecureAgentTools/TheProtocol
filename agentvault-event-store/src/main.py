@@ -290,6 +290,13 @@ async def startup_event():
             # D6-298 (2026-10-16): the lockdown every worker reads (one row; services/lockdown_state.py)
             from .services.lockdown_state import TABLE_DDL as _LOCKDOWN_TABLE_DDL
             await conn.execute(text(_LOCKDOWN_TABLE_DDL))
+            # V0677 77-S2: each copied event keeps its seq on the peer's store. create_all never alters an existing
+            # table, so an existing foreign_events gains the column here (nullable, no default: a catalog-only change,
+            # no rewrite). The replicator writes it, so it must exist before replication starts below. The column's
+            # index is built CONCURRENTLY by hand on an existing store (migrations/003_foreign_events_source_seq.sql).
+            await conn.execute(text(
+                "ALTER TABLE foreign_events ADD COLUMN IF NOT EXISTS source_seq BIGINT NULL"
+            ))
             await conn.execute(text(
                 "DROP INDEX IF EXISTS idx_aggregate_timestamp"
             ))

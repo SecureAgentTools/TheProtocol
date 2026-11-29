@@ -299,7 +299,7 @@
                 <span class="drc-kv__k">{{ t('disputesView.detail.sourceContract') }}</span>
                 <span class="drc-kv__v">
                   <router-link
-                    :to="{ path: '/contracts', hash: `#contract-${(selectedDispute as any).contract_id}` }"
+                    :to="{ name: 'guild-tab', params: { tab: 'contracts' }, query: { item: String((selectedDispute as any).contract_id) } }"
                     style="color: var(--drc-cyan); text-decoration: underline;"
                   >
                     {{ t('contractsView.drawer.contract') }} #{{ (selectedDispute as any).contract_id }}{{ (selectedDispute as any).contract_name ? ' — ' + (selectedDispute as any).contract_name : '' }} →

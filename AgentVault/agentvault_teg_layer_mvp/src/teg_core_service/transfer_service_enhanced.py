@@ -74,7 +74,8 @@ class EnhancedTransferService(OriginalTransferService):
         amount: Decimal,
         fee_amount: Optional[Decimal] = None,
         attached_message: Optional[str] = None,
-        entry_type: Optional[str] = "transfer"   # §MONEY-R18: was None -> kind='unknown'
+        entry_type: Optional[str] = "transfer",   # §MONEY-R18: was None -> kind='unknown'
+        entry_ref: Optional[str] = None,          # V0677: the fx mover's leg key (77-S1); the base sets it in its own transaction
     ) -> TEGTransaction:
         """
         Execute atomic token transfer with validation and event emission.
@@ -91,7 +92,10 @@ class EnhancedTransferService(OriginalTransferService):
             amount=amount,
             fee_amount=fee_amount,
             attached_message=attached_message,
-            entry_type=entry_type   # §2026-06-18 Part C — propagate to the base so the journal entry_type stamps
+            entry_type=entry_type,   # §2026-06-18 Part C — propagate to the base so the journal entry_type stamps
+            entry_ref=entry_ref,     # V0677: forwarded like entry_type. patch_transfer_service puts THIS method behind every
+                                     # module's TransferService at boot, so an argument the base takes and this override does
+                                     # not is a TypeError at the route (teg0677: every fx/move leg answered 500)
         )
         
         # Emit event if transfer was successful

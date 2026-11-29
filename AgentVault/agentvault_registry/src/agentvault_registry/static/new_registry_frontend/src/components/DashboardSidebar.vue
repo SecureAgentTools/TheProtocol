@@ -94,7 +94,7 @@ function ruleOf(path: string): RouteRule {
   if (!r) { r = routeRule(router, path); _rules.set(path, r) }
   return r
 }
-const ADMIN_FLAGS: AdminAction[] = ['platform', 'federation', 'enforcement', 'treasury', 'support']
+const ADMIN_FLAGS: AdminAction[] = ['platform', 'federation', 'enforcement', 'treasury', 'support', 'regulator']   // V0675 75-RO
 const navCtx = computed<NavCtx>(() => ({
   signedIn: !!authStore.isAuthenticated,
   legacyAdmin: (authStore.user as any)?.is_admin === true,
@@ -110,13 +110,14 @@ function visibleItems(group: NavGroup): NavItem[] { return group.items.filter((i
 /** a group with nothing this person sees is not drawn (Administration for a member; most groups for a visitor) */
 const visibleGroups = computed(() => navGroups.filter((g) => visibleItems(g).length > 0))
 function adminGroups(group: NavGroup) { return adminSubgroups(group.items, ruleOf, navCtx.value) }
-// each key spelled out, so the raw-key gate reads all five (a key built from a template read as one it could not find)
+// each key spelled out, so the raw-key gate reads all six (a key built from a template read as one it could not find)
 const ADMIN_GROUP_LABEL: Record<AdminAction, () => string> = {
   platform: () => t('nav.adminGroups.platform', 'Platform'),
   federation: () => t('nav.adminGroups.federation', 'Federation'),
   enforcement: () => t('nav.adminGroups.enforcement', 'Enforcement'),
   treasury: () => t('nav.adminGroups.treasury', 'Treasury'),
   support: () => t('nav.adminGroups.support', 'Support'),
+  regulator: () => t('nav.adminGroups.regulator', 'Regulator'),   // V0675 75-RO
 }
 function adminGroupLabel(flag: AdminAction): string { return ADMIN_GROUP_LABEL[flag]() }
 
@@ -509,9 +510,6 @@ onMounted(async () => {
 })
 
 const isActive = (path: string) => {
-  if (path === '/games') {
-    return ['/games', '/arena', '/tower-defense', '/snake-arena', '/trading'].some(p => route.path === p || route.path.startsWith(p + '/'))
-  }
   const hit = route.path === path || route.path.startsWith(path + '/')
   if (!hit) return false
   // §AGORAWORDS (V0419): '/agora' (the desk) is a prefix of '/agora/listings'. An item is active only when no LONGER

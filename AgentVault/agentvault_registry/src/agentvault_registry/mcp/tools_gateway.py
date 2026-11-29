@@ -170,6 +170,14 @@ def _session_key(ctx: str, is_admin: bool) -> str:
     return f"mcp:toolsel:{'admin' if is_admin else 'public'}:{ctx}"
 
 
+def _expand(names: Set[str], is_admin: bool) -> Set[str]:
+    """V0669 T7: a selection stored before the re-cut may hold an old public bucket name (account, dev-lifecycle ...): it reads as the families its tools moved to."""
+    if is_admin:
+        return set(names)
+    from .tool_categories import expand_selection
+    return expand_selection(names)
+
+
 async def get_session_selection(ctx: str, *, is_admin: bool) -> Optional[Set[str]]:
     """The session's enabled buckets (plus the implicit 'core' — same invariant
     as parse_toolsets: the daily drivers stay reachable whenever any filtering
@@ -180,9 +188,9 @@ async def get_session_selection(ctx: str, *, is_admin: bool) -> Optional[Set[str
         if not raw:
             return None
         names = {n for n in (raw.decode() if isinstance(raw, bytes) else raw).split(",") if n}
-        return (names | {"core"}) if names else None
+        return (_expand(names, is_admin) | {"core"}) if names else None
     stored = _local_sessions.get(_session_key(ctx, is_admin))
-    return (stored | {"core"}) if stored else None
+    return (_expand(stored, is_admin) | {"core"}) if stored else None
 
 
 async def _put_session_selection(ctx: str, sel: Optional[Set[str]], *, is_admin: bool) -> None:
@@ -205,13 +213,15 @@ async def modify_session_toolsets(
 ) -> Dict[str, Any]:
     """enableToolset / disableToolset implementation (shared)."""
     buckets = ADMIN_BUCKETS if is_admin else PUBLIC_BUCKETS
-    known = set(buckets) if is_admin else (set(buckets) | set(PUBLIC_OVERLAY_BUCKETS))
+    from .tool_categories import LEGACY_BUCKET_ALIASES
+    known = set(buckets) if is_admin else (set(buckets) | set(PUBLIC_OVERLAY_BUCKETS) | set(LEGACY_BUCKET_ALIASES))
     if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
         return {"error": "toolsets must be an array of bucket-name strings"}
     unknown = [n for n in names if n not in known]
     if unknown:
         return {"error": f"Unknown toolsets {unknown}; valid: {sorted(known)}"}
     current = await get_session_selection(ctx, is_admin=is_admin) or set()
+    names = sorted(_expand(set(names), is_admin))             # an old name is stored and removed as the families it became
     if enable:
         current |= set(names)
     elif names:
@@ -223,7 +233,7 @@ async def modify_session_toolsets(
         "enabled_toolsets": sorted(current) if current else [],
         "session_scope": "24h, keyed to your credential",
         "note": "Re-run tools/list to see the updated listing ('core' is always included). "
-                "Explicit ?toolsets=/X-MCP-Toolsets on a request overrides the session selection.",
+                "Explicit ?toolsets=/X-MCP-Toolsets (and ?profile=/X-MCP-Profile) on a request override the session selection.",
     }
 
 # D6-725 (2026-10-16): both servers advertise `tools.listChanged: true` because enableToolset/disableToolset change the
@@ -284,7 +294,7 @@ async def search_tools(
 ) -> Dict[str, Any]:
     """Rank tools for a keyword query. Name-token hits dominate; description
     hits break ties. Deterministic (score desc, name asc)."""
-    from .tool_categories import parse_toolsets  # local import: avoid cycle at module load
+    from .tool_categories import parse_toolsets, schema_selected  # local import: avoid cycle at module load
 
     limit = max(1, min(int(limit or 10), 25))
     selected, unknown = parse_toolsets(toolsets, is_admin=is_admin)
@@ -302,7 +312,7 @@ async def search_tools(
         if name in GATEWAY_TOOL_NAMES:
             continue
         category = get_category(name, is_admin=is_admin)
-        if selected is not None and category not in selected:
+        if selected is not None and not schema_selected(schema, selected, is_admin=is_admin):
             continue
         name_tokens = set(_tokens(bare_name(name)))
         desc = schema.get("description", "")

@@ -475,7 +475,7 @@ def test_the_room_tool_is_an_agent_tool_wired_like_its_family():
     from agentvault_registry.mcp import audit, server, tool_categories
     assert server.TOOL_DISPATCH[ROOM_TOOL] is G.guild_set_order_room
     assert ROOM_TOOL in server.TIER2_TOOLS and ROOM_TOOL in server.AUTH_REQUIRED_TOOLS
-    assert ROOM_TOOL in audit._TIER_2_TOOLS and tool_categories.get_category(ROOM_TOOL) == "guild"
+    assert ROOM_TOOL in audit._TIER_2_TOOLS and tool_categories.get_category(ROOM_TOOL) == "chat"   # V0669 T7: the room is OurChat
     for schemas in (G.GUILD_TOOL_SCHEMAS, server.ALL_TOOL_SCHEMAS, server.AGENT_TOOL_SCHEMAS):
         sc = schema_of(schemas, ROOM_TOOL)
         assert set(sc["properties"]) == {"order_id", "room_id", "agent_jwt"} and sc["required"] == ["order_id", "room_id"]

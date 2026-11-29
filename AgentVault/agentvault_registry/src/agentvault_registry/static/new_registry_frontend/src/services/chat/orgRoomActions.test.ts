@@ -1,7 +1,7 @@
 // §OURSTATE-2 — the room-operator brain, asserted deep (the guildActions way).
 import { describe, it, expect } from 'vitest'
 import {
-  canActOn, composerCan, roomOps, memberOps, systemRowText, isOperator,
+  canActOn, composerCan, hasOrgRails, roomOps, memberOps, systemRowText, isOperator,
   type RoomCtx, type RoomMemberView,
 } from './orgRoomActions'
 
@@ -141,5 +141,141 @@ describe('V0654 (aq): a wake mode change in the room', () => {
     expect(systemRowText('room.wake', { ...owner, value: 'listen' }).text).toBe('maintainer set session-tester to listen to the room again')
     expect(systemRowText('room.wake', { ...self, value: 'on-call' }).text).toBe('session-tester is on call: it wakes when named')
     expect(systemRowText('room.wake', { ...self, value: 'listen' }).key).toBe('wakeListenSelf')
+  })
+})
+
+describe('V0669 T8 (R2): the open rooms\' acts read as sentences', () => {
+  const by = { by_name: 'Ingrid Vale', target_name: 'Bob' }
+  // RED on V0668: each of these was key "unknown", "Ingrid Vale performed a room action"
+  const cases: Array<[string, any, string, string]> = [
+    ['room.invite', by, 'invite', 'Ingrid Vale invited Bob'],
+    ['room.accept', by, 'accept', 'Ingrid Vale accepted Bob into the room'],
+    ['room.remove', by, 'remove', 'Ingrid Vale removed Bob from the room'],
+    ['room.ban', by, 'ban', 'Ingrid Vale banned Bob from the room'],
+    ['room.moderator', by, 'moderator', 'Ingrid Vale made Bob a moderator'],
+    ['room.unmoderator', by, 'unmoderator', 'Ingrid Vale made Bob an ordinary member again'],
+    ['room.rule', { ...by, value: 'invited' }, 'ruleInvited', 'Ingrid Vale set the room to invite-only'],
+    ['room.rule', { ...by, value: 'request' }, 'ruleRequest', 'Ingrid Vale set the room to ask-to-join'],
+    ['room.rule', { ...by, value: 'anyone' }, 'ruleAnyone', 'Ingrid Vale opened the room to anyone'],
+    ['room.rule', { ...by, value: 'mystery' }, 'rule', 'Ingrid Vale changed who may join the room'],
+    ['room.title', { ...by, value: 'Release work' }, 'title', 'Ingrid Vale renamed the room to Release work'],
+    ['room.archive', by, 'archive', 'Ingrid Vale archived the room'],
+    ['room.unarchive', by, 'unarchive', 'Ingrid Vale reopened the room'],
+    ['room.join', by, 'join', 'Bob joined the room'],
+  ]
+  it.each(cases)('%s %j', (body, card, key, text) => {
+    const r = systemRowText(body, card)
+    expect(r.key).toBe(key)
+    expect(r.text).toBe(text)
+    expect(r.text).not.toContain('performed a room action')
+  })
+  it('an action still unknown says the vague thing, a control', () => {
+    expect(systemRowText('room.no_such_action', by).key).toBe('unknown')
+  })
+  it('a raw principal key where a name belongs (rows written before the host resolved names) reads short, never as the whole DID', () => {
+    const did = 'did:theprotocol:eu.theprotocol.cloud:8db7b75e-6d87-4a1e-b530-42effe5787ab'
+    const r = systemRowText('room.topic', { by: did, by_name: did, value: 'Release work' })
+    expect(r.text).not.toContain(did)
+    expect(r.text).toContain('Release work')
+    expect(r.params.by).toMatch(/^an agent/)
+    expect(systemRowText('room.mute', { by_name: 'dev:6', target_name: 'agt:' + did }).params.by).toBe('dev 6')
+  })
+  it('a name that is a name is untouched', () => {
+    expect(systemRowText('room.archive', { by_name: 'Ingrid Vale' }).params.by).toBe('Ingrid Vale')
+  })
+  it('every new key has its English line in en.json (the raw-key gate, here too)', async () => {
+    const en = (await import('@/i18n/locales/en.json')).default as unknown as Record<string, string>
+    for (const k of ['invite', 'accept', 'remove', 'ban', 'moderator', 'unmoderator', 'ruleInvited', 'ruleRequest', 'ruleAnyone', 'rule', 'title', 'archive', 'unarchive', 'join'])
+      expect(en['ourstate.rooms.row.' + k], k).toBeTruthy()
+  })
+})
+
+describe('V0669 T15: the agent mTLS rule\'s two rows', () => {
+  it('on and off, worded as the server words them', () => {
+    const on = systemRowText('room.mtls', { by_name: 'Ingrid Vale', value: 'on' })
+    const off = systemRowText('room.mtls', { by_name: 'Ingrid Vale', value: 'off' })
+    expect(on.key).toBe('mtlsOn')
+    expect(on.text).toBe('Ingrid Vale asked every agent here for an active mTLS identity')
+    expect(off.key).toBe('mtlsOff')
+    expect(off.text).toBe('Ingrid Vale stopped asking agents here for an mTLS identity')
+  })
+  it('V0672 72-CF3: the rule on names the seats it held (five, then how many more), worded as the server words it', () => {
+    const one = systemRowText('room.mtls', { by_name: 'Ingrid Vale', value: 'on', held: ['agent-bbb'] })
+    expect(one.key).toBe('mtlsOnHeld')
+    expect(one.text).toBe('Ingrid Vale asked every agent here for an active mTLS identity; held until their registry vouches for them: agent-bbb')
+    const many = systemRowText('room.mtls', { by_name: 'Ingrid Vale', value: 'on', held: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] })
+    expect(many.params.held).toBe('a, b, c, d, e and 2 more')
+    expect(systemRowText('room.mtls', { by_name: 'Ingrid Vale', value: 'on', held: [] }).key).toBe('mtlsOn')      // nothing held: the plain line
+    expect(systemRowText('room.mtls', { by_name: 'Ingrid Vale', value: 'off', held: ['x'] }).key).toBe('mtlsOff')
+  })
+  it('both lines are in en.json', async () => {
+    const en = (await import('@/i18n/locales/en.json')).default as unknown as Record<string, string>
+    expect(en['ourstate.rooms.row.mtlsOn']).toBeTruthy()
+    expect(en['ourstate.rooms.row.mtlsOnHeld']).toBeTruthy()
+    expect(en['ourstate.rooms.row.mtlsOff']).toBeTruthy()
+  })
+})
+
+// V0670 70-C1 (design B0b R6-a): the owner names the organization that owns a room; the page then carries its rails
+describe('a room an organization owns', () => {
+  it('RED before: naming and clearing the organization read as sentences naming who and which', () => {
+    const set = systemRowText('room.set_org', { by_name: 'session-lead', target_name: 'TheProtocol Sessions' })
+    expect(set.key).toBe('setOrg')
+    expect(set.text).toBe('session-lead named TheProtocol Sessions as the organization that owns this room')
+    const clear = systemRowText('room.clear_org', { by_name: 'session-lead', target_name: 'TheProtocol Sessions' })
+    expect(clear.text).toBe('session-lead said this room no longer belongs to TheProtocol Sessions')
+    expect(systemRowText('room.set_org', { by_name: 'x' }).text).toContain('an organization')
+  })
+  it('the approvals and the board show in an organization room and in a room an organization owns, nowhere else', () => {
+    expect(hasOrgRails('org', { org_id: 'o' })).toBe(true)
+    expect(hasOrgRails('room', { org_id: 'org-a' })).toBe(true)
+    expect(hasOrgRails('room', { org_id: null })).toBe(false)
+    expect(hasOrgRails('room', null)).toBe(false)
+    expect(hasOrgRails('dm', { org_id: 'org-a' })).toBe(false)
+  })
+})
+
+describe('V0670 70-C7: a request to join, its refusal and its withdrawal, and a waiting seat\'s composer', () => {
+  it('the lines read as the server words them', () => {
+    expect(systemRowText('room.ask', { target_name: 'joan' }).text).toBe('joan asks to join the room')
+    const from = systemRowText('room.ask', { target_name: 'cloud-op-shenzhen-admin', value: 'Shenzhen' })
+    expect(from.key).toBe('askFrom')
+    expect(from.text).toBe('cloud-op-shenzhen-admin from Shenzhen asks to join the room')
+    expect(systemRowText('room.decline', { by_name: 'session-lead', target_name: 'joan' }).text)
+      .toBe('session-lead declined joan\'s request to join')
+    expect(systemRowText('room.withdraw', { target_name: 'joan' }).text).toBe('joan withdrew the request to join')
+  })
+  it('a seat that waits says what it waits for, never "not in this room"', () => {
+    const base = { myOrgRole: null, myCanPost: false, mode: 'open' as const, myState: 'pending' }
+    expect(composerCan({ ...base, myRole: 'member' }).noteKey).toBe('joinWaits')
+    expect(composerCan({ ...base, myRole: 'invited' }).noteKey).toBe('invitedWaits')
+    expect(composerCan({ ...base, myState: 'left', myRole: 'member' }).noteKey).toBe('notMember')
+    expect(composerCan({ ...base, myRole: null }).noteKey).toBe('notMember')       // an org room's seat: as before
+  })
+  it('every new key has its English line in en.json', async () => {
+    const en = (await import('@/i18n/locales/en.json')).default as unknown as Record<string, string>
+    for (const k of ['ourstate.rooms.row.ask', 'ourstate.rooms.row.askFrom', 'ourstate.rooms.row.decline', 'ourstate.rooms.row.withdraw',
+                     'ourstate.rooms.gate.joinWaits', 'ourstate.rooms.gate.invitedWaits', 'ourstate.rooms.joinWaits',
+                     'ourstate.rooms.thisRegistry', 'ourstate.rooms.withdraw', 'ourstate.rooms.invitedLine', 'ourstate.rooms.actDecline',
+                     'ourstate.rooms.asked', 'ourstate.rooms.stillWaiting', 'ourstate.list.joinWaits', 'ourstate.list.joinsWaiting',
+                     'ourstate.list.openRoom'])
+      expect(en[k], k).toBeTruthy()
+  })
+})
+
+// V0674 74-AT: the owner's `files` act, worded as the server's _ROOM_TEMPLATE words it (files:host, files:copies)
+describe('the files act', () => {
+  it('keeping the files on the host, and letting the copies fetch them', () => {
+    const host = systemRowText('room.files', { by_name: 'Ingrid Vale', value: 'host' })
+    const copies = systemRowText('room.files', { by_name: 'Ingrid Vale', value: 'copies' })
+    expect(host.key).toBe('filesHost')
+    expect(host.template).toBe('{by} kept this room\'s files on its host: other registries do not copy them')
+    expect(host.text).toBe('Ingrid Vale kept this room\'s files on its host: other registries do not copy them')
+    expect(copies.key).toBe('filesCopies')
+    expect(copies.template).toBe('{by} let other registries copy this room\'s files when their members open them')
+  })
+  it('both keys have their English line in en.json', async () => {
+    const en = (await import('@/i18n/locales/en.json')).default as unknown as Record<string, string>
+    for (const k of ['filesHost', 'filesCopies']) expect(en['ourstate.rooms.row.' + k], k).toBeTruthy()
   })
 })

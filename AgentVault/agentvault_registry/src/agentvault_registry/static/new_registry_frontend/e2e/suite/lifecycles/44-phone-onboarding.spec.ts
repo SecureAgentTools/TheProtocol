@@ -9,7 +9,7 @@ import { ledger, newPassword } from '../support/accounts'
 import { uniqueName } from '../support/env'
 import { currentRoute, firstOf, loginWithForm, openRoute, settle, signedIn, toast } from '../support/ui'
 import { sideScroll } from '../support/pages'
-import { reachable } from '../support/hygiene'
+import { coverOf, expectReachable, untilReachable } from '../support/hygiene'
 
 test('phone_onboarding_register_login_logout @phone-only @first-visit', async ({ page, steps, api, a11y }) => {
   test.setTimeout(5 * 60_000)
@@ -36,7 +36,7 @@ test('phone_onboarding_register_login_logout @phone-only @first-visit', async ({
     await page.locator('#accept-terms').check()
     await page.locator('#confirm-age').check()
     const submit = form.locator('button[type="submit"]')
-    expect(await reachable(page, submit), 'the submit button is the element a thumb lands on').toBe(true)
+    await expectReachable(page, submit, 'the submit button is the element a thumb lands on')
     await submit.tap()
     await expect(page.locator('.nc-confirm-title')).toBeVisible()
     ledger('developer', { name, email, password, via: 'ui-register-phone' })
@@ -56,22 +56,41 @@ test('phone_onboarding_register_login_logout @phone-only @first-visit', async ({
 
   await steps.run('first-run-tour-skipped-by-thumb', 'ui:developer', async () => {
     // The tour is modal: its dim covers the beta banner's x (visible, not tappable), so a thumb skips the tour first.
-    // Tap whichever control a finger actually lands on, never one under the dim.
+    // Tap whichever control a finger actually lands on, never one under the dim. Something in passing can lie over both
+    // for a moment and is waited out: the tour opens a moment after Pocket mounts, and the sign-in toast covers the
+    // banner's x for its five seconds (2026-10-13 on sbx-beta this step began inside that moment and called it a trap).
+    // Only a cover that stays the whole wait fails, and the failure names it.
     const seen: string[] = []
     const skip = page.locator('.gt-skip')
     const beta = page.locator('[data-testid="beta-dismiss"]')
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 6; i++) {
       const which = await firstOf(page, [skip, beta], 8_000).catch(() => -1)
       if (which < 0) break
-      if (await skip.first().isVisible().catch(() => false) && await reachable(page, skip)) {
+      const t0 = Date.now()
+      const free = await untilReachable(page, [skip, beta], 10_000)
+      if (free < 0) {
+        const covered: string[] = []
+        let shown = 0
+        for (const { label, control } of [{ label: "the tour's Skip", control: skip }, { label: "the banner's x", control: beta }]) {
+          if (!await control.first().isVisible().catch(() => false)) continue
+          shown++
+          const cover = await coverOf(page, control)
+          if (cover) covered.push(`${label} under ${cover}`)
+        }
+        if (!shown) break                     // both went while it waited: nothing is left to dismiss
+        if (covered.length < shown) continue  // one came free at the last moment: the next round takes it
+        throw new Error(`a first-run control is visible but nothing a thumb can reach dismisses it in 10 s (${covered.join('; ')})`)
+      }
+      const waited = Date.now() - t0
+      if (waited >= 1_000) seen.push(`a control came free after ${(waited / 1000).toFixed(1)} s`)
+      if (free === 0) {
         await skip.first().tap(); seen.push('tour skipped')
-      } else if (await reachable(page, beta)) {
+      } else if (await beta.first().tap({ timeout: 3_000 }).then(() => true).catch(() => false)) {
+        seen.push('beta banner dismissed')
+      } else {
         // the tour opens a moment after Pocket mounts, so its dim can land between the check and the tap: a tap it
         // intercepts is taken again next round (the tour first), never waited out
-        if (await beta.first().tap({ timeout: 3_000 }).then(() => true).catch(() => false)) seen.push('beta banner dismissed')
-        else { seen.push('the tour opened over the banner'); continue }
-      } else {
-        throw new Error('a first-run control is visible but nothing a thumb can reach dismisses it')
+        seen.push('the tour opened over the banner'); continue
       }
       await settle(page)
     }
@@ -84,7 +103,7 @@ test('phone_onboarding_register_login_logout @phone-only @first-visit', async ({
     await openRoute(page, '/pocket/more')
     const out = page.locator('button.pm-out')
     await out.scrollIntoViewIfNeeded()
-    expect(await reachable(page, out), 'Sign out is the element a thumb lands on').toBe(true)
+    await expectReachable(page, out, 'Sign out is the element a thumb lands on')
     await a11y(page, 'phone-pocket-more')
     await out.tap()
     await page.waitForFunction(() => location.hash.startsWith('#/login'), undefined, { timeout: 20_000 })

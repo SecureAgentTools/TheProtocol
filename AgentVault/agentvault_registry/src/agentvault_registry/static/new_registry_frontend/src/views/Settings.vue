@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { appLocale } from '@/services/appLocale'
+import { fleetHeld, heldLines } from '@/services/fleetHeld'
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 
 // ── PUSH LOGIN (phone as second factor) ──────────────────────────────────────────────────────
@@ -31,10 +32,10 @@ async function togglePushLogin(next: boolean) {
     await pushLoginApi.setSettings(next)
     pushLoginEnabled.value = next
     pushLoginMsg.value = next
-      ? 'Sign-ins can now be approved from your phone.'
-      : 'Phone approval disabled.'
+      ? t('settingsView.pushLogin.on', 'Sign-ins can now be approved from your phone.')
+      : t('settingsView.pushLogin.off', 'Phone approval disabled.')
   } catch (e: any) {
-    pushLoginMsg.value = e?.response?.data?.detail || 'Could not change this setting.'
+    pushLoginMsg.value = e?.response?.data?.detail || t('settingsView.pushLogin.failed', 'Could not change this setting.')
   } finally { pushLoginBusy.value = false; loadPushLogin() }
 }
 import { useRoute, useRouter } from 'vue-router'
@@ -42,6 +43,8 @@ import { useAuthStore } from '@/stores/auth'
 import { useUIStore } from '@/stores/ui'
 import { apiClient } from '@/services/api/client'
 import Icon from '@/components/Icon.vue'
+import VoiceSettings from '@/components/voice/VoiceSettings.vue'
+import { mark, splitMarks } from '@/services/i18nMarks'
 import WornTitle from '@/components/contributor/WornTitle.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import { searchPlaces, PLACE_QUERY_MIN } from '@/services/api/geocode'
@@ -56,6 +59,9 @@ import NotificationsPanel from '@/components/settings/NotificationsPanel.vue'
 import PocketNotificationLog from '@/views/pocket/PocketNotificationLog.vue'
 import InvitationsPanel from '@/components/settings/InvitationsPanel.vue'
 import SpendApprovalsPanel from '@/components/settings/SpendApprovalsPanel.vue'
+import AuditAccessPanel from '@/components/settings/AuditAccessPanel.vue'
+import { auditGrantsApi } from '@/services/api/auditGrants'
+import { loadRegistryConfig } from '@/composables/useRegistryConfig'
 import { getRegistrationConfig } from '@/services/api/inviteCodes'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import McpAuditLogPanel from '@/components/admin/McpAuditLogPanel.vue'
@@ -81,7 +87,7 @@ const uiStore = useUIStore()
 const { t, tp, locale: i18nLocale, availableLocales } = useI18n()
 
 // ─── Tabs ───
-type Tab = 'profile' | 'security' | 'preferences' | 'notifications' | 'api' | 'activity' | 'location' | 'devcard' | 'multiframe' | 'invitations' | 'approvals'
+type Tab = 'profile' | 'security' | 'preferences' | 'notifications' | 'api' | 'activity' | 'location' | 'devcard' | 'multiframe' | 'invitations' | 'approvals' | 'audit'
 const activeTab = ref<Tab>('profile')
 
 // §OPGUIDE-6 — Invitations tab: the viewer can administer codes (admin_support, or legacy is_admin); a tab for anyone
@@ -93,6 +99,8 @@ const betaInviteRequired = ref(false)
 const canManageInvites = computed(
   () => authStore.isAdmin || !!authStore.user?.admin_support,
 )
+// V0671 71-A1: whether this registry serves audit grants (declared before the tabs that read it)
+const auditAvailable = ref(false)
 const tabs = computed(() => [
   // §FESUITE (2026-10-04, the settings polished and reordered): the everyday tabs first
   // (who you are, how you sign in, what reaches you, how the console looks), then the developer and agent tools, then
@@ -111,6 +119,8 @@ const tabs = computed(() => [
   // (its icon was 'mdi:gesture-tap-button', a name Icon.vue does not carry: the tab drew a blank)
   { key: 'approvals',   label: t('settingsView.tabs.approvals', 'Approvals'), icon: 'mdi:check-decagram' },
   { key: 'activity',    label: t('settingsView.tabs.activity'),    icon: 'mdi:radar' },
+  // V0671 71-A1: audit grants, only where this registry serves them (AUDIT_GRANTS_MODE on; off, every route answers 404)
+  ...(auditAvailable.value ? [{ key: 'audit', label: t('settingsView.tabs.audit', 'Audit access'), icon: 'mdi:shield-account' }] : []),
   // §V0064 DevCard v0.1 — passport identity transparency + consent.
   { key: 'devcard',     label: t('settingsView.tabs.devcard'),     icon: 'mdi:fingerprint' },
   { key: 'location',    label: t('settingsView.tabs.location'),    icon: 'mdi:earth' },
@@ -144,6 +154,8 @@ function switchTab(key: string) {
 // this viewer cannot see gives way to the open tab; ?tab=invitations waits for the registration config, which decides
 // whether that tab exists (loadInviteVisibility), instead of being judged against a list that cannot hold it yet.
 const inviteReadDone = ref(false)
+// V0671 71-A1: a ?tab=audit link waits for the audit-grants read (auditAvailable, above the tabs), as ?tab=invitations does
+const auditReadDone = ref(false)
 // The route this view was opened on: leaving Settings for a page with a ?tab= of its own (/organization?tab=members) fires
 // the watcher below with THAT page's query before this view unmounts, and a replace then would rewrite the next page's
 // address. Nothing here acts once the address is no longer this view's.
@@ -154,7 +166,8 @@ function syncTabQuery(key: string) {
 }
 function applyTabQuery(requested: unknown) {
   if (route.path !== ownPath) return
-  const act = tabQueryAction(requested, tabs.value.map((tb) => tb.key), inviteReadDone.value ? [] : ['invitations'])
+  const undecided = [...(inviteReadDone.value ? [] : ['invitations']), ...(auditReadDone.value ? [] : ['audit'])]
+  const act = tabQueryAction(requested, tabs.value.map((tb) => tb.key), undecided)
   if (act === 'open' && requested !== activeTab.value) switchTab(requested as string)
   else if (act === 'drop') syncTabQuery(activeTab.value)
 }
@@ -982,7 +995,21 @@ onMounted(() => {
   loadApiKeys()
   loadDeletionStatus()
   loadInviteVisibility()
+  loadAuditVisibility()
 })
+
+/** V0671 71-A1: the Audit access tab exists where the registry serves audit grants; a failed read leaves it hidden. V0671 71-A2F: the registry's
+ *  config says whether it serves them, so where it says no (the switch off, production's posture) no grants call is made at all. */
+async function loadAuditVisibility() {
+  try {
+    auditAvailable.value = await auditGrantsApi.served(await loadRegistryConfig().catch(() => null))
+  } catch (e) {
+    log.debug('audit grants unreadable; the Audit access tab stays hidden', e)
+  } finally {
+    auditReadDone.value = true
+    if (route.query.tab === 'audit') applyTabQuery('audit')
+  }
+}
 
 /**
  * §OPGUIDE-6 — decides whether the Invitations tab exists at all.
@@ -1214,7 +1241,8 @@ async function loadInviteVisibility() {
               <div class="st-stat-label">{{ t('settingsView.profile.liquidAvt') }}</div>
             </div>
             <div class="st-stat-tile">
-              <div class="st-stat-value" :title="tegRead ? tegSummary.total_staked_balance.toLocaleString(appLocale()) : undefined">{{ tegRead ? formatAvt(tegSummary.total_staked_balance) : '—' }}</div>
+              <!-- V0674 74-HB: locked is everything the fleet's own agents hold (services/fleetHeld), the split in the title -->
+              <div class="st-stat-value" data-testid="st-locked" :title="tegRead ? heldLines(fleetHeld(tegSummary), n => formatAvt(n), String((tegSummary as any).currency || ''), tp).join('\n') : undefined">{{ tegRead ? formatAvt(fleetHeld(tegSummary).total) : '—' }}</div>
               <div class="st-stat-label">{{ t('settingsView.profile.stakedAvt') }}</div>
             </div>
           </div>
@@ -1292,26 +1320,24 @@ async function loadInviteVisibility() {
         <!-- PUSH LOGIN (2026-07-25): your phone as the second factor. Lives beside 2FA rather
              than replacing it — this is an additional route to the same door. -->
         <div v-if="pushLoginRead !== 'absent'" class="st-card" data-testid="st-pushlogin">
-          <div class="st-card-title">Phone approval for sign-in</div>
+          <div class="st-card-title">{{ t('settingsView.pushLogin.title', 'Phone approval for sign-in') }}</div>
           <!-- §FESUITE (2026-10-04): st-help, st-row and st-switch were never defined, so this card drew a browser-default
                paragraph and a bare checkbox; it uses the page's own card help and switch row now -->
           <p class="st-card-help">
-            Approve sign-ins with your phone's fingerprint instead of typing a code. Stronger than a
-            code: the approval is bound to this site and the phone shows where the request came from
-            before you confirm it. Your existing two-factor settings are unaffected.
+            {{ t('settingsView.pushLogin.help', 'Approve sign-ins with your phone\'s fingerprint instead of typing a code. Stronger than a code: the approval is bound to this site and the phone shows where the request came from before you confirm it. Your existing two-factor settings are unaffected.') }}
           </p>
           <div v-if="pushLoginRead === 'loading'" class="st-read-loading">{{ t('common.loading') }}</div>
           <ReadFailedNotice v-else-if="pushLoginRead === 'failed'" dense :retry="loadPushLogin" />
           <div v-else class="st-toggle-wrap">
             <div>
-              <div class="st-toggle-label">{{ pushLoginEnabled ? 'Enabled' : 'Disabled' }}</div>
+              <div class="st-toggle-label">{{ pushLoginEnabled ? t('settingsView.pushLogin.enabled', 'Enabled') : t('settingsView.pushLogin.disabled', 'Disabled') }}</div>
               <div v-if="!pushLoginDeviceReady" class="st-toggle-sub">
-                Enrol fingerprint signing on your phone first (Pocket → Approvals).
+                {{ t('settingsView.pushLogin.enrolFirst', 'Enrol fingerprint signing on your phone first (Pocket → Approvals).') }}
               </div>
             </div>
             <label class="st-toggle">
               <input type="checkbox" :checked="pushLoginEnabled" :disabled="pushLoginBusy"
-                     aria-label="Phone approval for sign-in"
+                     :aria-label="t('settingsView.pushLogin.title', 'Phone approval for sign-in')"
                      @change="togglePushLogin(($event.target as HTMLInputElement).checked)" />
               <span class="st-toggle-track"></span>
             </label>
@@ -1359,28 +1385,24 @@ async function loadInviteVisibility() {
         </div>
 
         <div class="st-card st-card-danger">
-          <div class="st-card-title-danger"><Icon name="mdi:alert-octagon" /> Danger Zone</div>
+          <div class="st-card-title-danger"><Icon name="mdi:alert-octagon" /> {{ t('settingsView.danger.title', 'Danger Zone') }}</div>
 
           <!-- STATE 1: idle (active account, no pending deletion) -->
           <div v-if="deletionState === 'idle'">
             <p class="st-danger-prose">
-              Permanently delete your account. The action runs after a
-              <strong>{{ deletionStatus?.cooling_off_days || 14 }}-day cooling-off period</strong> during which you can cancel.
-              At the end of the cooling-off:
+              <template v-for="(part, i) in splitMarks(tp('settingsView.danger.prose', 'Permanently delete your account. The action runs after a {period} during which you can cancel. At the end of the cooling-off:', { period: mark('period') }))" :key="i"><strong v-if="part.mark === 'period'">{{ tp('settingsView.danger.period', '{n}-day cooling-off period', { n: deletionStatus?.cooling_off_days || 14 }) }}</strong><template v-else>{{ part.text }}</template></template>
             </p>
             <ul class="st-danger-list">
-              <li>All agents you own are revoked and their secrets wiped.</li>
-              <li>The units your agents hold, liquid or locked, go to the frame treasury and are forfeited, because units cannot be redeemed (§ 9.2 of the Terms).</li>
-              <li>Your profile (name, email, avatar, bio, flare customization) is anonymized.</li>
-              <li>API keys and webhooks are deleted.</li>
-              <li>
-                Financial records (fiat purchases) are <strong>retained in anonymized form</strong> for 10 years per German tax law
-                (§ 147 AO) — see <router-link :to="{ name: 'legal', params: { page: 'privacy' } }" target="_blank" rel="noopener">Privacy Policy § 4.5</router-link>
-                and <router-link :to="{ name: 'legal', params: { page: 'terms' } }" target="_blank" rel="noopener">Terms § 13.9</router-link>.
+              <li>{{ t('settingsView.danger.agents', 'All agents you own are revoked and their secrets wiped.') }}</li>
+              <li>{{ t('settingsView.danger.units', 'The units your agents hold, liquid or locked, go to the frame treasury and are forfeited, because units cannot be redeemed (§ 9.2 of the Terms).') }}</li>
+              <li>{{ t('settingsView.danger.profile', 'Your profile (name, email, avatar, bio, flare customization) is anonymized.') }}</li>
+              <li>{{ t('settingsView.danger.keys', 'API keys and webhooks are deleted.') }}</li>
+              <li data-testid="st-danger-records">
+                <template v-for="(part, i) in splitMarks(tp('settingsView.danger.records', 'Financial records (fiat purchases) are {retained} for 10 years per German tax law (§ 147 AO): see {privacy} and {terms}.', { retained: mark('retained'), privacy: mark('privacy'), terms: mark('terms') }))" :key="i"><strong v-if="part.mark === 'retained'">{{ t('settingsView.danger.retained', 'retained in anonymized form') }}</strong><router-link v-else-if="part.mark === 'privacy'" :to="{ name: 'legal', params: { page: 'privacy' } }" target="_blank" rel="noopener">{{ t('settingsView.danger.privacyLink', 'Privacy Policy § 4.5') }}</router-link><router-link v-else-if="part.mark === 'terms'" :to="{ name: 'legal', params: { page: 'terms' } }" target="_blank" rel="noopener">{{ t('settingsView.danger.termsLink', 'Terms § 13.9') }}</router-link><template v-else>{{ part.text }}</template></template>
               </li>
             </ul>
             <button class="nc-btn nc-btn-danger st-danger-btn" @click="openDeletionConfirm">
-              <Icon name="mdi:trash-can-outline" />&nbsp; I want to delete my account
+              <Icon name="mdi:trash-can-outline" />&nbsp; {{ t('settingsView.danger.deleteButton', 'I want to delete my account') }}
             </button>
           </div>
 
@@ -1487,6 +1509,12 @@ async function loadInviteVisibility() {
              The dead color-mode/animations/auto-refresh controls and the second
              notification blob that used to sit at the bottom of this tab are
              gone; notifications now have their own tab. -->
+
+        <!-- V0677 77-M3: the microphone: its permission, the engine and where the voice goes, send on release -->
+        <div class="st-card" data-testid="st-voice">
+          <div class="st-card-title"><Icon name="mdi:microphone" /> {{ t('voice.settings.title', 'Microphone') }}</div>
+          <VoiceSettings />
+        </div>
 
         <!-- Brand Theme Studio — accent color via preset, hex, or HSL picker. -->
         <div class="st-card">
@@ -1833,6 +1861,13 @@ async function loadInviteVisibility() {
       <div v-if="activeTab === 'invitations'" class="st-col">
         <div class="st-card">
           <InvitationsPanel :open-registration="!betaInviteRequired" />
+        </div>
+      </div>
+
+      <!-- ═══ AUDIT ACCESS (V0671 71-A1) — the audit grants about you and the ones you hold ═══ -->
+      <div v-if="activeTab === 'audit'" class="st-col">
+        <div class="st-card">
+          <AuditAccessPanel />
         </div>
       </div>
 

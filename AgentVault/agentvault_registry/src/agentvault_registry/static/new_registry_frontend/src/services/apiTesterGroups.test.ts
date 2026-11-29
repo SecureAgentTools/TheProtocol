@@ -22,7 +22,7 @@ const SERVED: Record<string, number> = {
   "agent_builder": 1, "agent_builder_templates": 2, "agent_cards": 9, "agent_channels": 5, "agent_cicd": 24,
   "agent_delegation": 22, "agent_discovery": 9, "agent_evals": 3, "agent_export_import": 7, "agent_logs": 3,
   "agent_mtls_ironhand": 4, "agents": 4, "agents_export_import": 0, "agentworld": 5, "agora_card": 2,
-  "anp_discovery": 4, "arena_spectator": 7, "assistant": 2, "attestations": 20, "auth_2fa": 0,
+  "anp_discovery": 4, "assistant": 2, "attestations": 20, "auth_2fa": 0,
   "authentication": 17, "bundles": 13, "circuits": 4, "cloud_operators_admin": 6, "command_center": 8,
   "commons": 11, "consul_federation_compliance": 12, "contract_federation": 4, "contract_templates": 10,
   "contracts": 12, "contracts_v2": 13, "devcard": 5, "developer_signing_keys": 4, "developers": 31,

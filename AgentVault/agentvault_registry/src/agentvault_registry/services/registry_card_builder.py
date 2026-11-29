@@ -34,6 +34,11 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
+
+from .registry_card_versions import (
+    REGISTRY_CARD_VERSION, REGISTRY_CARD_VERSION_FROZEN, REGISTRY_CARD_VERSIONS_SERVED, requested_card_version,
+    carries_regulators, versions_served_by,
+)
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -193,8 +198,19 @@ def _etag_from_basis(
     market_epoch_token: Optional[str] = None,
     jurisdiction_token: Optional[str] = None,
     licence_token: Optional[str] = None,
+    *,
+    version: str = REGISTRY_CARD_VERSION_FROZEN,
+    software_version: Optional[str] = None,
+    certificates_digest: Optional[str] = None,
+    shape_inputs: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """The single ETag definition. Operator-edits-only: hashes the operator-editable
+    """The single ETag definition.
+
+    V0677 77-K1 (design 7, K2): one tag per served shape (`version`), and the basis covers the software version and the
+    regulatory certificates. Both are signed or published on the card, and outside the basis a peer's conditional pull
+    answered 304 after a release roll or a certificate delivered or withdrawn, so the peer kept the old card. A roll now
+    makes each peer read the card once. `shape_inputs` are the 0.7 shape's derived values (environment, posture, the
+    derived links and status), read by _shape_inputs on both paths. Operator-edits-only: hashes the operator-editable
     subset + stable LOCKED fields (identity, policy_hash, fee commitments). Excludes
     ALL volatile data (economic/stats, active_peer_count, peer roster, every *_at) so
     the etag changes only on an operator edit or a stable LOCKED-input change.
@@ -212,7 +228,7 @@ def _etag_from_basis(
     a solvency shift still propagates to peers without per-tick thrash. None on
     non-venue / solvency-flag-off (signal absent)."""
     basis = {
-        "v":           "0.6",
+        "v":           version,
         "builder":     _BUILDER_REV,
         "op":          operator_card or {},
         "id":          identity_subset,
@@ -234,9 +250,13 @@ def _etag_from_basis(
         # environment like the FX and market fingerprints above, so a switch flipped at a recreate (the bridge, the
         # euro lane, a ZKP phase, a new bundle address) answered 304 and every peer kept the old signed values.
         # Pure env reads: the cheap 304 path computes them exactly as the full build does.
-        "caps":     _build_capabilities_block(),
+        "caps":     _build_capabilities_block(version),
         "spire":    _spire_bundle_endpoint() or "",
+        "sv":       software_version or "",
+        "certs":    certificates_digest or "",
     }
+    if shape_inputs is not None:
+        basis["shape"] = shape_inputs
     # V0660 (d): the quantum_workloads block (services/quantum_workloads.py) is derived from the environment like caps, so
     # both paths read it the same way; it joins the basis only while QUANTUM_WORKLOADS_MODE is not off, so a frame with
     # the switch off keeps the tag it had
@@ -359,7 +379,48 @@ def _market_epoch_token() -> Optional[str]:
         return None
 
 
-async def compute_serve_etag(db: AsyncSession) -> str:
+def certificates_digest_of(certs: Any, regulators: Any = None) -> str:
+    """The digest of the regulatory certificates a card publishes, for the ETag basis ("" when none). V0679 79-JS: a shape that
+    carries compliance.regulators passes them too, so a regulator's new name, mark or console address moves the tag; a shape that
+    does not passes None and its digest is the one it always was."""
+    if not certs:
+        return ""
+    basis: Any = certs if regulators is None else {"certificates": certs, "regulators": regulators}
+    return hashlib.sha256(json.dumps(basis, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
+
+
+async def _certificates_digest(db: AsyncSession, version: str = REGISTRY_CARD_VERSION_FROZEN) -> str:
+    """The digest of the certificates the card would publish, read the way the build reads them; "" on any failure."""
+    try:
+        from . import regulatory_certificates as _regcerts
+        certs = await _regcerts.card_certificates(db)
+        regulators = (await _regcerts.card_regulators(db, certificates=certs)) if (certs and carries_regulators(version)) else None
+        return certificates_digest_of(certs, regulators)
+    except Exception as e:  # noqa: BLE001 (the build publishes none on the same failure, so the two tags still agree)
+        logger.debug("[RegistryCardBuilder] certificates digest failed: %s", e)
+        return ""
+
+
+async def _shape_inputs(version: str) -> Optional[Dict[str, Any]]:
+    """The 0.7 shape's derived values (design 7, K4, K6, K9), read once per build and once per cheap tag, so the card's
+    body and its tag can never disagree. None for the frozen 0.6 shape."""
+    if version == REGISTRY_CARD_VERSION_FROZEN:
+        return None
+    from .registry_card_posture import posture_fields
+    from ..core.public_url import public_ui_origin
+    posture = await posture_fields()
+    origin = public_ui_origin()
+    return {
+        "version":     version,
+        "environment": posture["environment"],
+        "posture":     posture,
+        "terms_url":   f"{origin}/#/legal/terms" if origin else None,
+        "privacy_url": f"{origin}/#/legal/privacy" if origin else None,
+        "read_only":   _env_bool("READONLY_MODE"),
+    }
+
+
+async def compute_serve_etag(db: AsyncSession, version: Optional[str] = None) -> str:
     """CHEAP path for the well-known 304 short-circuit — NO economic/stats/peer
     queries, NO TEG/ES HTTP, NO sign. Reads the singleton row + the active policy
     only (+ a small catalog digest on venues). Produces the identical etag the full
@@ -381,10 +442,14 @@ async def compute_serve_etag(db: AsyncSession) -> str:
     except Exception:  # noqa: BLE001 — the SAME fallback the full build puts on the card, so the two etags agree
         lic_block = {"state": "unverified", "hash": None}
     lic_token = _fl.etag_token(lic_block)
+    from ..core.registry_identity import get_software_version
+    v = requested_card_version(version)
     return _etag_from_basis(
         operator_card, _id_subset(identity), ph,
         stock_digest=sc_digest, solvency_epoch_token=sv_token, market_epoch_token=mk_token,
         jurisdiction_token=ju_token, licence_token=lic_token,
+        version=v, software_version=get_software_version(), certificates_digest=await _certificates_digest(db, v),
+        shape_inputs=await _shape_inputs(v),
     )
 
 
@@ -682,7 +747,7 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in ("true", "1", "yes", "on")
 
 
-def _build_capabilities_block() -> Dict[str, Any]:
+def _build_capabilities_block(version: str = REGISTRY_CARD_VERSION_FROZEN) -> Dict[str, Any]:
     """DERIVED — snapshot of env-var capability flags. Operator cannot lie."""
     fiat_providers: List[str] = []
     if _env_bool("FIAT_ONRAMP_ENABLED"):
@@ -718,7 +783,9 @@ def _build_capabilities_block() -> Dict[str, Any]:
         # TOKEN_BRIDGE_ENABLED says), so no card offers it.
         "bridge_capability":              "none",
         "a2a_versions_supported":         ["1.0"],
-        "registry_card_versions_served":  ["0.6"],
+        # V0677 77-K1: the frozen 0.6 shape lists what it always listed. V0679 79-JS: each shape names the shapes up to its own,
+        # so 0.7 still lists exactly [0.6, 0.7] and 0.8 lists all three (registry_card_versions.versions_served_by)
+        "registry_card_versions_served":  versions_served_by(version),
         "supports_payment_protocol":      ["a2a-payment-v1"],
         "zkp_phases_enabled":             zkp_phases,
     }
@@ -1396,6 +1463,10 @@ def _compute_card_etag(
     solvency_epoch_token: Optional[str] = None,
     market_epoch_token: Optional[str] = None,
     jurisdiction_token: Optional[str] = None,
+    *,
+    version: str = REGISTRY_CARD_VERSION_FROZEN,
+    certificates_digest: Optional[str] = None,
+    shape_inputs: Optional[Dict[str, Any]] = None,
 ) -> str:
     """v0.4 — operator-edits-only ETag (delegates to _etag_from_basis).
 
@@ -1415,6 +1486,10 @@ def _compute_card_etag(
         market_epoch_token=market_epoch_token,
         jurisdiction_token=jurisdiction_token,
         licence_token=_licence_token_of(card),
+        version=version,
+        software_version=(card.get("identity") or {}).get("software_version"),
+        certificates_digest=certificates_digest,
+        shape_inputs=shape_inputs,
     )
 
 
@@ -1471,14 +1546,86 @@ def operator_persona(stored: Optional[Dict[str, Any]], admin: Any) -> Dict[str, 
     return block
 
 
+class RegistryCardTooLarge(Exception):
+    """V0677 77-K1 (K8): the built card is larger than a peer accepts (registry_card_validator.MAX_CARD_BYTES); it is not
+    published."""
+
+    def __init__(self, size: int, limit: int, version: str):
+        super().__init__(f"registry card {version} is {size} bytes, above the {limit} a peer accepts")
+        self.size, self.limit, self.version = size, limit, version
+
+
+async def _auditor_block() -> Optional[Dict[str, Any]]:
+    """V0677 77-K1 (K7): the external auditor named, with the time and status of its last verdict about THIS frame.
+
+    Only what is configured: the endpoint (EXTERNAL_AUDITOR_ENDPOINT, the explicit opt-in the card already follows) and the
+    frame key the auditor files this registry under (EXTERNAL_AUDITOR_FRAME). Without the key the verdict is not looked up:
+    a guessed key would be a claim about a third party. Read from <endpoint>/api/auditor/latest, cached five minutes;
+    unsigned and outside the ETag (it moves with every verdict). None when no auditor is configured."""
+    url = _auditor_endpoint()
+    if not url:
+        return None
+    frame = (os.environ.get("EXTERNAL_AUDITOR_FRAME", "") or "").strip()
+    out: Dict[str, Any] = {"url": url, "frame": frame or None, "last_verdict_at": None, "last_status": None}
+    if not frame:
+        return out
+    cached = _cache_get("auditor_verdict", 300)
+    if cached is None:
+        cached = {"at": None, "status": None}
+        try:
+            # the module's other clients' choice: the frame bundle plus the system roots (a public auditor verifies on the latter)
+            async with httpx.AsyncClient(timeout=3.0, verify=get_httpx_verify()) as client:
+                r = await client.get(url.rstrip("/") + "/api/auditor/latest")
+            if r.status_code == 200:
+                entry = (r.json() or {}).get(frame) or {}
+                if isinstance(entry, dict):
+                    cached = {"at": entry.get("timestamp"), "status": entry.get("status")}
+        except Exception as e:  # noqa: BLE001 (an unreachable auditor leaves the verdict unknown, never the card broken)
+            logger.debug("[RegistryCardBuilder] auditor verdict read failed: %s", e)
+        _cache_set("auditor_verdict", cached)
+    out["last_verdict_at"], out["last_status"] = cached.get("at"), cached.get("status")
+    return out
+
+
+async def _apply_shape_07(card: Dict[str, Any], shape: Dict[str, Any]) -> None:
+    """The 0.7 shape on top of the frozen 0.6 body (design 7: K4 posture, K6 derived fields, K7 stale fields, K9
+    environment). Every nested block is copied before it changes: stats and fees come from per-worker caches."""
+    card["identity"] = {**card["identity"], "environment": shape["environment"]}
+    card["posture"] = dict(shape["posture"])
+    # K6: derived, no longer typed. The legal pages are this registry's own console's; the status is the running state
+    # (READONLY_MODE freezes every write: degraded, a status the schema already names); the residency repeats the region the operator declares (operator.region).
+    card["links"] = {**(card.get("links") or {}), "terms_of_service": shape["terms_url"], "privacy_policy": shape["privacy_url"]}
+    card["lifecycle"] = {**card["lifecycle"], "status": "degraded" if shape["read_only"] else "active"}
+    card["commitments"] = {**(card.get("commitments") or {}),
+                           "data_residency": ((card.get("operator") or {}).get("region") or None)}
+    # K7: the counts add up (the cards this registry holds, native and mirrored), the typed legacy licence fields are gone
+    # (federation.licence is the derived one), and the fee disclosure's spec version is the card's
+    stats = dict(card.get("stats") or {})
+    stats["agent_count"] = int(stats.get("native_agent_count") or 0) + int(stats.get("federated_agent_count") or 0)
+    card["stats"] = stats
+    federation = dict(card.get("federation") or {})
+    federation.pop("license_id", None)
+    federation.pop("license_status", None)
+    card["federation"] = federation
+    fees = dict(card.get("fees") or {})
+    if isinstance(fees.get("economic_disclosure"), dict):
+        fees["economic_disclosure"] = {**fees["economic_disclosure"], "spec_version": f"v{shape['version']}"}
+    card["fees"] = fees
+    auditor = await _auditor_block()
+    if auditor is not None:
+        card["auditor"] = auditor
+
+
 async def build_registry_card(
     db: AsyncSession,
     *,
     sign: bool = True,
     include_internal: bool = False,
+    version: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Compose a complete v0.6 registry card. include_internal=True adds non-public
-    fields (e.g. raw identity.software_version) for the admin/ops view.
+    """Compose a complete registry card in the shape `version` names (services/registry_card_versions: the frozen 0.6
+    by default, 0.7 when asked). include_internal=True adds non-public fields for the admin/ops view.
+    A public card larger than a peer accepts raises RegistryCardTooLarge (K8).
 
     Returns a plain dict ready to be dumped to JSON. Caller is responsible for
     setting HTTP ETag header from `card['lifecycle']['card_etag']`.
@@ -1499,9 +1646,10 @@ async def build_registry_card(
     economic_task = asyncio.create_task(_build_economic_block())
     fees_task = asyncio.create_task(_build_fees_block(intra_rates))
 
+    v = requested_card_version(version)
     identity = _build_identity_block(operator_card, include_internal=include_internal,
                                      founded_fallback=await _founded_at_fallback(db))
-    capabilities = _build_capabilities_block()
+    capabilities = _build_capabilities_block(v)
     # §FRAMEPOLICY — resolve ONCE and hand the same document to both blocks,
     # so policy.declared_params and federation.policy_hash can never describe
     # two different policies.
@@ -1756,7 +1904,9 @@ async def build_registry_card(
                 _jp["regulated_actions"] = {
                     a: {"authority": (e or {}).get("authority"),
                         "scope": _declared_scope(a, e or {}),
-                        "mode": (e or {}).get("mode", "shadow")}
+                        "mode": (e or {}).get("mode", "shadow"),
+                        # V0671 71-RG3: the regulator frame whose live certificate covers it, when the entry names one
+                        **({"authority_frame": e["authority_frame"]} if isinstance(e, dict) and e.get("authority_frame") else {})}
                     for a, e in sorted(_req.items()) if isinstance(e, dict)
                 }
             compliance_block = {"jurisdiction_profile": _jp}
@@ -1780,6 +1930,24 @@ async def build_registry_card(
             _regauth_digest = _regauth.authorizations_digest(_auths)
     except Exception as e:  # pragma: no cover - defensive
         logger.warning("[RegistryCardBuilder] regulatory authorizations block skipped: %s", e)
+    # V0671 71-RG2: the live regulatory certificates this frame holds, whole (each a JWS under the 2,048-character string cap), published while
+    # REGULATORY_CERTIFICATES_MODE is shadow or enforce, under the same compliance digest. A failure never breaks the card.
+    _certs_digest = ""
+    try:
+        from . import regulatory_certificates as _regcerts
+        _certs = await _regcerts.card_certificates(db)
+        # V0679 79-JS: on a shape that carries them (0.8), per issuer of these certificates its name, its demonstration mark and its
+        # console address, beside them in the block: covered by compliance.digest (signed) and, with the certificates, by the tag
+        _regulators = (await _regcerts.card_regulators(db, certificates=_certs)) if (_certs and carries_regulators(v)) else None
+        _certs_digest = certificates_digest_of(_certs, _regulators)   # V0677 77-K1 (K2): in the ETag basis, as on the cheap path
+        if _certs:
+            if compliance_block is None:
+                compliance_block = {}
+            compliance_block["regulatory_certificates"] = _certs
+            if _regulators is not None:
+                compliance_block["regulators"] = _regulators
+    except Exception as e:  # pragma: no cover - defensive
+        logger.warning("[RegistryCardBuilder] regulatory certificates block skipped: %s", e)
     # §DOCSFIX CB-425: the digest has its own step. Inside the authorization read's try, a read that raised while a
     # profile was declared left a compliance block without its digest: schema-invalid, and its signed leaf null. A
     # block whose digest cannot be computed is not published at all.
@@ -1792,7 +1960,7 @@ async def build_registry_card(
             compliance_block = None
 
     card: Dict[str, Any] = {
-        "registry_card_version": "0.6",
+        "registry_card_version": v,
         "identity":     identity,
         "operator":     operator_block,
         "description":  description,
@@ -1819,13 +1987,18 @@ async def build_registry_card(
     if _quantum is not None:
         card["quantum_workloads"] = _quantum
 
+    shape = await _shape_inputs(v)
+    if shape is not None:
+        await _apply_shape_07(card, shape)
+
     etag = _compute_card_etag(card, operator_card, stock_digest=sc_digest, solvency_epoch_token=sv_token,
                               market_epoch_token=_market_epoch_token(),
                               # Same token shape as _jurisdiction_etag_token (compute_serve_etag
                               # path) — the two MUST stay identical or 304s break.
                               jurisdiction_token=_compliance_token(
                                   (compliance_block or {}).get("jurisdiction_profile", {}).get("profile_hash"),
-                                  _regauth_digest))
+                                  _regauth_digest),
+                              version=v, certificates_digest=_certs_digest, shape_inputs=shape)
     card["lifecycle"]["card_etag"] = etag
 
     if sign:
@@ -1836,11 +2009,20 @@ async def build_registry_card(
             logger.warning("[RegistryCardBuilder] sign failed (Phase 6 wire-up pending?): %s", e)
             card["signature"] = None
 
+    # K8: a card a peer would refuse (above its 32 KiB) is not published; the route serves the frozen shape instead
+    if sign and not include_internal:
+        from .registry_card_validator import MAX_CARD_BYTES
+        size = len(json.dumps(card, separators=(",", ":"), default=str).encode("utf-8"))
+        if size > MAX_CARD_BYTES:
+            raise RegistryCardTooLarge(size, MAX_CARD_BYTES, v)
+
     return card
 
 
 __all__ = [
     "build_registry_card",
+    "RegistryCardTooLarge",
+    "certificates_digest_of",
     "_compute_card_etag",
     "_build_spiffe_id",
     "_build_tier",

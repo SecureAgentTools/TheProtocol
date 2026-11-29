@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, DateTime, Integer, BigInteger, Boolean, Index, UniqueConstraint, Sequence
+from sqlalchemy import Column, String, DateTime, Integer, BigInteger, Boolean, Index, UniqueConstraint, Sequence, text
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from ..database.connection import Base
 import uuid
@@ -56,13 +56,22 @@ class ForeignEventModel(Base):
     source_service = Column(String(50), nullable=True)
     idempotency_key = Column(String(255), nullable=True)
     replicated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    # V0677 77-S2: never set True. It would mean "the peer's store signed this event and the signature checked", and the
+    # export carries no signature to check (tests/test_replication_never_verified.py).
     verified = Column(Boolean, default=False)
+    # V0677 77-S2: the event's seq on the peer's own store (the export's `seq`), so the copy can say which of the peer's
+    # positions it holds. Nullable: rows copied before V0677 have none. An existing table gains it at startup (main.py)
+    # and its index from migrations/003_foreign_events_source_seq.sql; create_all builds both on a new store.
+    source_seq = Column(BigInteger, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("frame_id", "source_event_id", name="uq_foreign_frame_event"),
         Index("idx_foreign_frame_ts", "frame_id", "timestamp"),
         Index("idx_foreign_event_type", "event_type"),
         Index("idx_foreign_aggregate", "aggregate_id"),
+        # Serves "the highest source seq held for a frame" and "which seqs of a window are held" (seq_gaps). Partial:
+        # the rows copied before V0677 (NULL) stay out of it.
+        Index("idx_foreign_frame_source_seq", "frame_id", "source_seq", postgresql_where=text("source_seq IS NOT NULL")),
     )
 
 

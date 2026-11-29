@@ -26,8 +26,10 @@
                the members' own organization page is a click away -->
           <RouterLink v-if="room.org" :to="{ name: 'organization', query: { org: room.org.id } }" class="ost-room-org"
                       data-testid="ost-room-org" :title="room.org.name" @click.stop>
-            <img v-if="roomLogo" :src="roomLogo" alt="" class="ost-room-logo" @error="roomLogoBroken = true" />
+            <img v-if="roomLogo" :src="roomLogo" alt="" class="ost-room-logo" data-testid="ost-room-logo" @error="roomLogoBroken = true" />
           </RouterLink>
+          <!-- V0670 70-C6: a cross-frame room no organization owns wears its own logo, if it has one -->
+          <img v-else-if="roomLogo" :src="roomLogo" alt="" class="ost-room-logo" data-testid="ost-room-logo" @error="roomLogoBroken = true" />
           {{ room.title || t('ourstate.rooms.room', 'Org room') }}
           <span v-if="room.mode === 'announce'" class="ost-announce" data-testid="ost-room-announce">{{ t('ourstate.rooms.announce', 'announce') }}</span>
         </span>
@@ -98,6 +100,8 @@
     <!-- §OURSTATE-6 — the honest hosting line, and the timer if one is set.
          The E2EE spike's conclusion in one row: we do not claim the operator
          cannot read this, we say that they can and show how long it stays. -->
+    <!-- V0669 T11 (findings 6 and 7): on a phone the hosting line and the banners fold into ONE line that opens; a wide pane renders them as before -->
+    <ChatChromeFold :folded="chromeFolded(paneWidth)" :label="t('ourstate.thread.chromeFold', 'Hosting and privacy')">
     <div class="ost-hosting" data-testid="ost-hosting" data-tour="ourchat-hosting">
       <Icon name="mdi:server" />
       <!-- §TWOAGENT V0441: a thread with another registry is held by its host AND copied to every other registry in
@@ -127,6 +131,7 @@
       <Icon name="mdi:robot-outline" />
       <span>{{ t('ourstate.room.assistantBanner', "@assistant is in this room — address it to read org records (receipts, the roster, the treasury). It reads nothing else and never volunteers.") }}</span>
     </div>
+    </ChatChromeFold>
 
     <!-- §OURSTATE-7 D — the ticket's own state, read from the ticket. It says
          WHERE the decision lives, because the thread does not make it: a status
@@ -209,8 +214,26 @@
       </div>
     </div>
 
+    <!-- V0670 70-C7: a room seat that waits reads its own state: its request waits for the room's moderators (it may
+         withdraw it), or it is invited (it takes or declines the invitation). Never the stranger's banner of a direct message. -->
+    <div v-if="myState === 'pending' && kind === 'room' && room?.my_role !== 'invited'" class="ost-request"
+         data-testid="ost-join-waits">
+      <p>{{ tp('ourstate.rooms.joinWaits', 'Your request to join waits for the room\'s moderators on {host}.',
+               { host: room?.host_name || t('ourstate.rooms.thisRegistry', 'this registry') }) }}</p>
+      <div class="ost-req-btns">
+        <button class="ost-btn" data-testid="ost-join-withdraw" @click="withdrawRequest">
+          {{ t('ourstate.rooms.withdraw', 'Withdraw the request') }}</button>
+      </div>
+    </div>
+    <div v-else-if="myState === 'pending' && kind === 'room'" class="ost-request" data-testid="ost-room-invited">
+      <p>{{ t('ourstate.rooms.invitedLine', 'You are invited to this room. Accept to read and post in it.') }}</p>
+      <div class="ost-req-btns">
+        <button class="ost-btn ost-accept" data-testid="ost-accept" @click="acceptThread">{{ t('ourstate.list.accept', 'Accept') }}</button>
+        <button class="ost-btn" @click="declineThread">{{ t('ourstate.list.decline', 'Decline') }}</button>
+      </div>
+    </div>
     <!-- Request banner: cards below render DEFANGED until you accept (§6). -->
-    <div v-if="myState === 'pending'" class="ost-request" data-testid="ost-request-banner">
+    <div v-else-if="myState === 'pending'" class="ost-request" data-testid="ost-request-banner">
       <p>{{ t('ourstate.thread.requestLine', 'This is a request from a stranger. Cards are defused until you accept.') }}</p>
       <div class="ost-req-btns">
         <button class="ost-btn ost-accept" data-testid="ost-accept" @click="acceptThread">{{ t('ourstate.list.accept', 'Accept') }}</button>
@@ -242,6 +265,10 @@
         <span class="ost-loaderr-title">{{ t('ourstate.thread.loadFailed', 'This conversation could not be opened.') }}</span>
         <span class="ost-loaderr-why">{{ err }}</span>
       </div>
+      <!-- Batch B P2 (R4): a room's refusal names its address: the way in is offered right here -->
+      <button v-if="roomToJoin" class="ost-loaderr-btn" data-testid="ost-loaderr-join" :disabled="joiningRoom"
+              @click="joinThisRoom">{{ t('ourstate.rooms.joinThis', 'Join this room') }}</button>
+      <span v-if="joinRoomNote" class="ost-loaderr-why" data-testid="ost-loaderr-join-note">{{ joinRoomNote }}</span>
       <button class="ost-loaderr-btn" data-testid="ost-loaderr-retry" @click="load()">{{ t('common.retry', 'Retry') }}</button>
       <button class="ost-loaderr-btn" data-testid="ost-loaderr-back" @click="router.push(base)">{{ t('common.back', 'Back') }}</button>
     </div>
@@ -256,18 +283,21 @@
          V0653 (al), his seq 686 ("the pinned version was way more clear to spot"): pinned at every width again, the
          side panel beside or not, and compact: one card with "n more", the one-line strip on a phone-width pane. -->
     <!-- V0659 (f): a cross-frame room's address, rule, members and (for its operators on its host) their menu -->
-    <RoomPanel v-if="kind === 'room'" :conversation-id="convId" :token="token" @closed="router.push(base)" />
-    <OurChatApprovals v-if="kind === 'org'" ref="approvalsPanel" compact :narrow="narrowPane(paneWidth)"
+    <RoomPanel v-if="roomNow" :conversation-id="convId" :token="token" :viewer-key="myKey || ''" @closed="router.push(base)"
+               @message="openMemberThread" @mention="insertMention" />
+    <!-- V0670 70-C1 (design B0b): an organization's room, or a room whose owner named the organization that owns it -->
+    <OurChatApprovals v-if="hasOrgRails(kind, room)" ref="approvalsPanel" compact :narrow="narrowPane(paneWidth)"
                       :conversation-id="convId" :token="token" :focus-id="focusApprovalId"
                       @count="approvalsCount = $event" @late="onApprovalsLate" />
     <!-- V0652 (ac): the room's status board, pinned beside the approvals (in the side panel when it shows) -->
-    <ChatBoard v-if="kind === 'org' && room && !sideOn && (room.board?.text || room.board?.can_edit)" strip
+    <ChatBoard v-if="hasOrgRails(kind, room) && room && !sideOn && (room.board?.text || room.board?.can_edit)" strip
                :board="room.board || null" :token="token" :conversation-id="convId" :org-id="String(room.org_id || '')"
                :viewer-key="myKey || 'me'" @update="onBoardUpdate" />
 
     <div v-if="linkMissing" class="ost-search-note ost-link-missing" role="status" data-testid="ost-link-missing" @click="linkMissing = false">
       {{ t('ourstate.thread.linkMissing', 'That message is no longer in this conversation.') }}</div>
-    <div ref="scrollEl" class="ost-scroll" data-testid="ost-messages" @scroll.passive="onViewScroll" @load.capture="onPictureLoad">
+    <div ref="scrollEl" class="ost-scroll" data-testid="ost-messages" role="region" tabindex="0" :aria-label="t('ourstate.thread.messagesAria', 'Messages')"
+         @scroll.passive="onViewScroll" @load.capture="onPictureLoad">   <!-- V0674 74-PT: a scroll area a keyboard can reach (axe scrollable-region-focusable) -->
       <ReadFailedNotice v-if="olderFailed" dense :retry="loadOlder"
                         :text="t('ourstate.thread.olderFailed', 'Older messages could not be read just now.')"
                         data-testid="ost-older-unread" />
@@ -293,7 +323,7 @@
             <Icon name="mdi:cog" /> {{ railLabel(m.sender_id) }}
           </span>
           <OurStateIdentity v-else :ptype="identityKind(m.sender_ptype)"
-                            :pid="m.sender_id" :fallback-name="m.sender_name || ''"
+                            :pid="m.sender_id" :fallback-name="m.sender_name || ''" :stated-identity="m.sender_identity || null"
                             size="xs" show-name />
           <!-- V0652 (aj): an agent's message its owner sent through their own session (the registry verified it) -->
           <span v-if="m.sender_ptype === 'agent' && m.sent_by_owner" class="ost-by-owner" data-testid="ost-by-owner">
@@ -316,7 +346,14 @@
             <Icon name="mdi:bell" /> {{ tp('ourstate.thread.pinged', '{who} pinged', { who: m.sender_name || '' }) }}</div>
           <div v-else-if="m.kind === 'system' && String(m.body || '').startsWith('room.')"
                class="ost-sys-row" :data-testid="`ost-sysrow-${m.seq}`">
-            <Icon name="mdi:gavel" /> {{ roomRowText(m) }}</div>
+            <Icon name="mdi:gavel" /> {{ roomRowText(m) }}
+            <!-- V0670 70-C7: a request to join is answered on its line by the room's operators while it still waits -->
+            <span v-if="joinAnswerable(m)" class="ost-join-answer" :data-testid="`ost-join-answer-${m.seq}`">
+              <button class="ost-btn ost-accept" :disabled="joinBusy" :data-testid="`ost-join-accept-${m.seq}`"
+                      @click="answerJoin(m, 'accept')">{{ t('ourstate.list.accept', 'Accept') }}</button>
+              <button class="ost-btn" :disabled="joinBusy" :data-testid="`ost-join-decline-${m.seq}`"
+                      @click="answerJoin(m, 'decline')">{{ t('ourstate.list.decline', 'Decline') }}</button>
+            </span></div>
           <!-- §OURSTATE-6 — a timer change is a SENTENCE, not a machine string.
                It shipped rendering its own body verbatim ("retention.24h"), so
                the one row whose whole job is telling both sides what changed was
@@ -334,6 +371,7 @@
           <OurStateCard v-else-if="m.kind === 'card'" :card="m.card" :defang="myState === 'pending'"
                         :live-settlement="liveSettle[m.card?.refs?.token_id] || null"
                         :live-approval="liveApproval[m.card?.data?.approval_id] || null"
+                        :live-plan="livePlans[m.card?.data?.approval_id] || null"
                         :mine="onMySide(m)" @pay="openPayDoor" @open-agent="openAgentDetail"
                         @open-work="openWorkDoor" @applet-door="openAppletDoor"
                         @open-trade="openTradeDoor"
@@ -623,6 +661,8 @@
             : tp('ourstate.thread.count', '{used} of {max} bytes', { used: composerLen.bytes, max: BODY_MAX_BYTES }) }}
         </div>
       </div>
+      <!-- V0677 77-M2: the microphone; a take lands in the composer as editable text, never sent by itself -->
+      <VoiceButton class="ost-voice" testid-prefix="ost" @take="onVoiceTake" />
       <!-- V0662: the paperclip opens the file chooser (a plain room or direct thread only); the files are staged like a paste -->
       <template v-if="plainRoom">
         <input ref="fileInput" type="file" multiple class="ost-file" data-testid="ost-file" :accept="ACCEPT" tabindex="-1"
@@ -640,6 +680,7 @@
         <Icon v-if="assistOn" name="mdi:creation" class="ost-speaker-assist" data-testid="ost-speaker-assist" />
         <span class="ost-speaker-as">{{ t('ourstate.thread.speakerAs', 'as') }}</span>
         <span class="ost-speaker-name">{{ speakerLabel }}</span>
+        <span v-if="speakerNoteText" class="ost-speaker-note" data-testid="ost-speaker-note">{{ tp('ourstate.thread.speakerNot', 'not {agent}', { agent: speakerNoteText }) }}</span>
       </button>
       <button class="ost-send" data-testid="ost-send" :disabled="sendDisabled" :data-mode="documentMode ? 'document' : 'text'"
               :title="documentMode ? t('ourstate.thread.sendAsDocument', 'Send as document') : undefined"
@@ -649,6 +690,7 @@
     </footer>
     </div><!-- .ost-col -->
     <ChatSidePanel v-if="sideOn" :org-id="String(room?.org_id || '')" :viewer-key="myKey || 'me'"
+                   :room-id="roomNow ? convId : ''" :token="token" :show-approvals="hasOrgRails(kind, room)"
                    :approvals-count="approvalsCount" :focus-approvals="!!focusApprovalId"
                    :wake-modes="room?.wake_modes || null" :can-set-wake="!!room?.can_set_wake" :wake-busy="wakeBusy"
                    :board-first-line="boardFirstLine(room?.board?.text)" :mentions-count="unreadMentionList.length"
@@ -665,7 +707,7 @@
             {{ t('ourstate.side.approvalsOpen', 'Show them all there') }}</button>
         </template>
       </template>
-      <template #board>
+      <template v-if="hasOrgRails(kind, room)" #board>
         <ChatBoard :board="room?.board || null" :token="token" :conversation-id="convId" :org-id="String(room?.org_id || '')"
                    :viewer-key="myKey || 'me'" capped @update="onBoardUpdate" />
       </template>
@@ -970,12 +1012,15 @@
         <p class="ost-audit-note">{{ t('ourstate.rooms.membersNote', 'Members who have opened the room. Roles are the org roster, live.') }}
           <router-link to="/organization" class="ost-roster-door" data-testid="ost-roster" @click="membersOpen = false">{{ t('ourstate.settings.roster', "The organization's whole roster") }} ›</router-link></p>
         <div v-for="mb in members" :key="mb.ptype + ':' + (mb.agent_did || mb.developer_id)" class="ost-member-row"
-             :data-testid="`ost-member-${mb.developer_id || mb.agent_did}`">
+             :class="{ 'ost-member-row--hand': !!mb.hand }" :data-testid="`ost-member-${mb.developer_id || mb.agent_did}`">
           <span class="ost-member-name">{{ mb.name || mb.agent_did || ('dev ' + mb.developer_id) }}
             <span v-if="mb.org_role" class="ost-role">{{ mb.org_role }}</span>
             <Icon v-if="!mb.can_post" name="mdi:volume-off" class="ost-mutedico" />
             <!-- V0662: a seat in this room only, held with no membership in the organization -->
             <span v-if="mb.guest" class="ost-role ost-guest-chip" :data-testid="`ost-guest-${mb.developer_id || mb.agent_did}`">{{ t('ourstate.thread.guestChip', 'guest') }}</span>
+            <!-- V0677 77-H3: a hand, under its parent: the parent, and its permit's scope and end -->
+            <span v-if="mb.hand" class="ost-role ost-hand-chip" :data-testid="`ost-hand-${mb.agent_did}`">{{ handChip(mb.hand, tp) }}</span>
+            <span v-if="mb.hand" class="ost-hand-scope" :data-testid="`ost-hand-scope-${mb.agent_did}`">{{ handScope(mb.hand, t, tp, fmtDateTime) }}</span>
           </span>
           <span class="ost-member-ops">
             <button v-if="mb.guest && canSeatGuests(room)" class="ost-chipbtn danger" :data-testid="`ost-guest-remove-${mb.developer_id || mb.agent_did}`"
@@ -1197,6 +1242,8 @@
 import { blockTargetFor, householdJoinPrompt, identityKind, identityPid } from '@/services/chat/counterparty'
 import OrgMark from '@/components/OrgMark.vue'
 import { orgMarkFromParams, safeLogo } from '@/services/orgMark'
+import { safeRoomLogo } from '@/services/chat/roomLogo'
+import type { DmTarget } from '@/services/chat/roomMembers'
 import { readAccessToken } from '@/services/accessToken'
 import { ref, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent, inject } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -1210,6 +1257,7 @@ import { agentAvatarUrl } from '@/services/agentAvatar'   // V0662 item 14: card
 import AgentSwitchList from '@/components/pocket/AgentSwitchList.vue'
 import OurStateCard from '@/components/ourstate/OurStateCard.vue'
 import ChatMessageBody from '@/components/ourstate/ChatMessageBody.vue'
+import VoiceButton from '@/components/voice/VoiceButton.vue'
 import ChatAssistAsk from '@/components/ourstate/ChatAssistAsk.vue'
 import WakeModeSwitch from '@/components/ourstate/WakeModeSwitch.vue'
 import ChatSettingsMenu from '@/components/ourstate/ChatSettingsMenu.vue'
@@ -1227,6 +1275,8 @@ import { useNotificationStore } from '@/stores/notifications'
 import { inView, mentionsOfYou, namesYou, pillState, pillText, unreadMentions } from '@/services/chat/mentions'
 import { NEAR_BOTTOM_PX, NO_NEW_BELOW, atBottom, distanceFromBottom, holdDistance, nearBottomOf, noteArrival, type NewBelow } from '@/services/chat/placeHold'
 import RoomPanel from '@/components/ourstate/RoomPanel.vue'
+import ChatChromeFold from '@/components/ourstate/ChatChromeFold.vue'
+import { chromeFolded, toolsDefaultOpen } from '@/services/chat/phoneChrome'
 import { foldThreads, lastReplyAt, type ThreadBar } from '@/services/chat/threads'
 import { applyCardUpdate, applyCardUpdates, type CardUpdate } from '@/services/chat/liveCards'
 import { boardFirstLine, chatSurfaceFor, narrowPane, showSidePanel } from '@/services/chat/sidePanel'
@@ -1250,15 +1300,19 @@ import { cardPayload, composerLift, foldPictures, isPictureMime, planSend } from
 import ChatPicture from '@/components/ourstate/ChatPicture.vue'
 import { fromOwnAgent, markedOwnAgents } from '@/services/chat/myAgent'
 import { appLocale } from '@/services/appLocale'
+import { handChip, handScope } from '@/services/chat/handSeat'   // V0677 77-H3
+import { fmtDateTime } from '@/services/cockpit/num'
 import OurChatApprovals from '@/views/pocket/OurChatApprovals.vue'
 import { liveApprovalStatus, touchesApprovals } from '@/services/chat/approvals'
 import TrustLinesRow from '@/components/ourstate/TrustLinesRow.vue'
 import ActingContextNotice from '@/components/common/ActingContextNotice.vue'
 import PocketSend from '@/views/pocket/PocketSend.vue'
 import { chatApi, type WakeMode } from '@/services/api/chat'
+import { planCardIds as planCardIdsOf, type PlanBlock } from '@/services/chat/approvalPlans'   // V0678 77-P4
+import { joinWaitNote, parseRoomAddress, roomAddressOf } from '@/services/chat/rooms'
 import { getThread, putThread, dropThread, cacheAvailable, burnDeviceNote } from '@/services/chat/localCache'
 import { parseComposer, completions, commandGroups, argCompletions } from '@/services/chat/composerIntent'
-import { composerCan, memberOps, roomOps, systemRowText,
+import { composerCan, hasOrgRails, memberOps, roomOps, systemRowText,
          type RoomActionOffer, type RoomMemberView } from '@/services/chat/orgRoomActions'
 import { buildPayRequest, buildPayReceipt, buildWorkCard, buildAgentCard, buildEngagementProposal, displayAmount } from '@/services/chat/cards'
 import { discoveryService } from '@/services/api/discovery'
@@ -1273,7 +1327,7 @@ import { contractsV2Api } from '@/services/api/contractsV2'
 import { orderDoor } from '@/services/uiMode'   // V0658 (q): an order's door follows the landing decision
 import { useAuthStore } from '@/stores/auth'
 import { usePocketAgent } from '@/composables/usePocketAgent'
-import { rememberedSpeaker, rememberSpeaker, resolveSpeaker } from '@/services/chat/speakAs'
+import { rememberedSpeaker, rememberSpeaker, resolveSpeaker, speakerNote } from '@/services/chat/speakAs'
 import { YOU, assistantIds, rememberAssistant, readAsks, writeAsks, placeAsks, type AssistAsk } from '@/services/chat/assistOn'
 import { useUIStore } from '@/stores/ui'
 import { usePocketLock } from '@/composables/usePocketLock'
@@ -1338,17 +1392,53 @@ const token = computed(() => (auth as any).token || readAccessToken() || '')
 const messages = ref<any[]>([])
 const myState = ref('active')
 const kind = ref('dm')
+// V0674 74-PT: the conversation `kind` was read FOR. The view stays mounted when the route's id changes (a room member's Message button opens a
+// direct thread in it), so `kind` still says 'room' until the next thread's messages come back; a room panel handed the new id in that window
+// asked GET /chat/rooms/<direct thread> and was answered 404 "no such room here". A room is known only for the id its kind was read for.
+const kindFor = ref('')
+const roomNow = computed(() => kind.value === 'room' && kindFor.value === convId.value)
 const counterparty = ref<any | null>(null)
 const room = ref<any | null>(null)        // §OURSTATE-2: org-room state from the page
 // V0657 (b), item 5: the room's organization (its logo, hosted by this registry) and an agent counterparty's mark
 const roomLogoBroken = ref(false)
-const roomLogo = computed(() => (roomLogoBroken.value ? null : safeLogo(room.value?.org || null)))
+const roomLogo = computed(() => {
+  if (roomLogoBroken.value) return null
+  // V0670 70-C6: a cross-frame room shows the logo the registry answers for it (its own, else its organization's)
+  if (kind.value === 'room') return safeRoomLogo(room.value?.logo || null)
+  return safeLogo(room.value?.org || null)
+})
+watch(() => [room.value?.logo, room.value?.org?.logo], () => { roomLogoBroken.value = false })
 const counterpartyOrg = computed(() => orgMarkFromParams(counterparty.value?.org))
 const genesisOpen = ref(false)
 const serviceInflight = ref(false)
 const hasOlder = ref(false)
 const lastSeq = ref(0)
 const err = ref('')
+// Batch B P2 (R4): a room this person is not in answers with its address (chat_service: the non-member's refusal)
+const roomToJoin = computed(() => {
+  const p = err.value ? parseRoomAddress(err.value) : null
+  return p ? roomAddressOf(p) : ''
+})
+const joiningRoom = ref(false)
+const joinRoomNote = ref('')
+async function joinThisRoom() {
+  if (!roomToJoin.value) return
+  joiningRoom.value = true; joinRoomNote.value = ''
+  try {
+    const r: any = await chatApi.joinRoom(token.value, roomToJoin.value)
+    const waits = joinWaitNote(r)       // V0670 70-C7: asked, or still waiting (never a vanished request)
+    if (waits) {
+      joinRoomNote.value = t(waits.key, waits.text)
+      if (r?.conversation_id === convId.value) await load()
+    } else if (r?.conversation_id && r.conversation_id !== convId.value) {
+      router.push(`${base.value}/${r.conversation_id}`).catch(() => {})
+    } else {
+      await load()
+    }
+  } catch (e: any) {
+    joinRoomNote.value = e?.detail || e?.message || t('ourstate.rooms.joinFailed', 'You did not join: the room\'s host refused or could not be reached.')
+  } finally { joiningRoom.value = false }
+}
 const menuOpen = ref(false)
 const muted = ref(false)
 const scrollEl = ref<HTMLElement | null>(null)
@@ -1411,6 +1501,7 @@ async function load() {
     messages.value = r.messages || []
     myState.value = r.my_state || 'active'
     kind.value = r.kind || 'dm'
+    kindFor.value = id
     counterparty.value = r.counterparty || null
     room.value = r.room || null
     muted.value = !!r.muted                     // V0652 (ak): the thread's mute, read with it (the menu shows it)
@@ -2105,18 +2196,35 @@ const composerPlaceholder = computed(() => {
     : tp('ourstate.thread.askPh', 'Ask {who}…', { who })
 })
 
-const speakerTitle = computed(() =>
-  t('ourstate.thread.speakerTitleThread', 'Who your next message goes out as. You, unless you choose an agent for this thread; each message keeps its author forever.'))
+const speakerTitle = computed(() => speakerNoteText.value
+  ? tp('ourstate.thread.speakerTitleNot', 'Your next message goes out as you, not as {agent}, the agent shown as acting. Tap to choose an agent for this thread; each message keeps its author forever.', { agent: speakerNoteText.value })
+  : t('ourstate.thread.speakerTitleThread', 'Who your next message goes out as. You, unless you choose an agent for this thread; each message keeps its author forever.'))
 
 /* ── composer ── */
 const input = ref('')
+/** V0677 77-M2: a take lands after what is typed, one space between, for the person to edit and send */
+function onVoiceTake(text: string) {
+  const before = input.value.replace(/\s+$/, '')
+  input.value = before ? `${before} ${text}` : text
+  void nextTick(() => inputEl.value?.focus())
+}
 /* V0655 (ay): the side panel's quick actions. Message opens a small direct-message window over the room (the room keeps
    its place); Mention puts "@<name>" into this room's composer, after what is already there */
-const dmTarget = ref<{ did: string; name: string | null } | null>(null)
+const dmTarget = ref<DmTarget | null>(null)     // V0672 72-W2: a room's member too, here or elsewhere
 function insertMention(label: string) {
   const v = input.value
   input.value = `${v}${v && !/\s$/.test(v) ? ' ' : ''}@${label} `
   void nextTick(() => inputEl.value?.focus())
+}
+/** V0672 72-W2: a room member's Message: the small window over the room where the side panel shows, else (a phone) its direct thread */
+async function openMemberThread(target: DmTarget) {
+  if (sideOn.value) { dmTarget.value = target; return }
+  try {
+    const r = await chatApi.createConversation(token.value, 'dm', target.spec || { ptype: 'agent', agent_did: target.did })
+    openDmThread(String(r?.conversation_id || ''))
+  } catch (e: any) {
+    err.value = e?.detail || t('ourstate.dm.failed', 'The direct thread could not be opened just now.')
+  }
 }
 function openDmThread(id: string) {
   dmTarget.value = null
@@ -2777,6 +2885,25 @@ const timerOpen = ref(false)
 const liveSettle = ref<Record<string, string>>({})
 // V0650 (l): each approval request card's live status, read from the thread itself (a later approval.decided card)
 const liveApproval = computed<Record<string, string>>(() => liveApprovalStatus(messages.value, Date.now()))
+// V0678 77-P4: each plan card's live steps, read from the registry (GET /chat/approvals/{id}, its plan block) and read again as the room
+// moves (a step's use posts a line under its card): the ten newest plan cards at most; a failed read leaves the card its own steps
+const livePlans = ref<Record<string, PlanBlock>>({})
+const planCardIds = computed(() => planCardIdsOf(messages.value))
+let planTimer: ReturnType<typeof setTimeout> | null = null
+async function readPlans() {
+  for (const id of planCardIds.value) {
+    try {
+      const rec: any = await chatApi.getApproval(token.value, id)
+      if (rec?.plan) livePlans.value = { ...livePlans.value, [id]: rec.plan }
+    } catch { /* the card keeps the steps it names */ }
+  }
+}
+watch(() => [planCardIds.value.join(','), messages.value.length], () => {
+  if (!planCardIds.value.length) return
+  if (planTimer) clearTimeout(planTimer)
+  planTimer = setTimeout(() => { void readPlans() }, 800)
+}, { immediate: true })
+onUnmounted(() => { if (planTimer) clearTimeout(planTimer) })
 
 async function refreshSettlements() {
   const pending = messages.value
@@ -2898,6 +3025,7 @@ const roomCtx = computed(() => room.value ? {
   myCanPost: room.value.my_can_post !== false,
   mode: room.value.mode === 'announce' ? 'announce' as const : 'open' as const,
   myState: myState.value,
+  myRole: kind.value === 'room' ? (room.value.my_role ?? null) : null,   // V0670 70-C7: a waiting seat's note
 } : null)
 const roomComposer = computed(() =>
   roomCtx.value ? composerCan(roomCtx.value) : { canPost: true, note: '', noteKey: '' })
@@ -3223,6 +3351,12 @@ const speakerDid = computed<string | null>(() => resolveSpeaker({
   remembered: threadSpeaker.value,
 }))
 const speakAsHuman = computed(() => !speakerDid.value)
+/* V0669 T11 (finding 9): when you speak while the header shows an acting agent, the chip names it ("as You · not Release Steward"), so the screen holds one identity */
+const speakerNoteText = computed(() => speakerNote({
+  speakerDid: speakerDid.value,
+  activeName: (auth as any).activeAgent?.name,
+  activeDid: (auth as any).activeAgent?.did,
+}))
 function chooseSpeaker(did: string | null) {
   threadSpeaker.value = did
   rememberSpeaker(convId.value, did)
@@ -3592,7 +3726,7 @@ const storedH = parseStoredHeight(readStored(COMPOSER_H_KEY))
 const manualPx = ref<number | null>(storedH)
 const sizeMode = ref<SizeMode>(storedH != null ? 'manual' : 'auto')
 const heightPx = ref(MIN_PX)
-const toolsOpen = ref((() => { const v = readStored(COMPOSER_TOOLS_KEY); return v === null ? surface.value === 'desk' : v === '1' })())
+const toolsOpen = ref(toolsDefaultOpen({ surface: surface.value, paneWidth: paneWidth.value || (typeof window !== 'undefined' ? window.innerWidth : 0), stored: readStored(COMPOSER_TOOLS_KEY) }))   // V0669 T11: closed by default on a phone
 const previewing = ref(false)
 
 function fitComposer() {
@@ -3951,6 +4085,24 @@ async function send() {
 /* ── thread actions ── */
 async function acceptThread() { try { const r = await chatApi.accept(token.value, convId.value); myState.value = r.my_state } catch (e: any) { hint.value = e?.detail || String(e) } }
 async function declineThread() { try { await chatApi.decline(token.value, convId.value); router.push(base.value) } catch (e: any) { hint.value = e?.detail || String(e) } }
+/* V0670 70-C7: the joiner withdraws its own request to join a room (the host says so in the room), and the room's operators
+   answer a request on its line. The line names the request's seat by the key the room's panel knows it by. */
+async function withdrawRequest() {
+  try { await chatApi.leave(token.value, convId.value); router.push(base.value) } catch (e: any) { hint.value = e?.detail || String(e) }
+}
+const joinBusy = ref(false)
+function joinAnswerable(m: any): boolean {
+  return String(m?.body || '') === 'room.ask' && !!room.value?.i_moderate
+    && Array.isArray(room.value?.waiting) && room.value.waiting.includes(String(m?.card?.target || ''))
+}
+async function answerJoin(m: any, action: 'accept' | 'decline') {
+  if (joinBusy.value) return
+  joinBusy.value = true
+  try {
+    await chatApi.roomAct(token.value, convId.value, { action, member: String(m?.card?.target || '') })
+    await load()
+  } catch (e: any) { hint.value = e?.detail || String(e) } finally { joinBusy.value = false }
+}
 
 const blockConfirm = ref(false)
 async function doBlock() {
@@ -4425,7 +4577,11 @@ watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belon
   .ost-composer { max-width: calc(var(--ost-col) + 24px); margin: 0 auto; width: 100%; }
   .ost-hosting { justify-content: center; }
 }
-.ost-msg { display: flex; max-width: 86%; align-self: flex-start; }
+.ost-msg { display: flex; max-width: 86%; min-width: 0; align-self: flex-start; }
+/* V0669 T11 (finding 2): an author line never runs past its bubble: the identity ends in an ellipsis instead of the screen edge */
+.ost-author { max-width: 100%; min-width: 0; }
+.ost-author :deep(.osi) { max-width: 100%; min-width: 0; }
+.ost-author :deep(.osi-name) { min-width: 0; max-width: 100%; }
 .ost-msg.mine { align-self: flex-end; }
 /* V0652 (ac): a thread's messages, opened under their root: indented on a hairline */
 .ost-msg.in-thread { margin-left: 18px; padding-left: 10px; border-left: 1px solid rgba(var(--nc-primary-rgb, 0, 210, 210), .35); }
@@ -4570,6 +4726,7 @@ watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belon
 .ost-speaker { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; max-width: 130px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--border-color, rgba(128,128,128,.3)); background: none; color: inherit; cursor: pointer; }
 .ost-speaker-name { font-size: .75rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ost-speaker-as { font-size: .68rem; opacity: .7; }
+.ost-speaker-note { font-size: .65rem; opacity: .7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 11ch; }
 /* V0652 (aj): a phone-width pane gives the message field the room: the chip keeps its icon and the name, not the "as" */
 .ost--narrow .ost-speaker { gap: 4px; padding: 0 8px; max-width: 104px; }
 .ost--narrow .ost-speaker-as { display: none; }
@@ -4669,6 +4826,8 @@ watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belon
 .ost-grip { display: flex; align-items: center; gap: 6px; padding: 0 2px 3px; }
 .ost-grip-bar { flex: 1; height: 16px; display: grid; place-items: center; cursor: ns-resize; touch-action: none; border-radius: 6px; }
 .ost-grip-bar:focus-visible { outline: 2px solid var(--primary-color, #4fd8c4); outline-offset: 1px; }
+/* V0674 74-PT: the message list takes keyboard focus (a scroll area a keyboard can reach), and shows where it is */
+.ost-scroll:focus-visible { outline: 2px solid var(--primary-color, #4fd8c4); outline-offset: -2px; }
 .ost-grip-line { width: 38px; height: 3px; border-radius: 3px; background: var(--border-color, rgba(128,128,128,.45)); }
 .ost-grip-btn { width: 28px; height: 28px; min-width: 28px; border: none; background: none; color: inherit; opacity: .6; border-radius: 8px; display: grid; place-items: center; cursor: pointer; }
 .ost-grip-btn:hover, .ost-grip-btn[aria-pressed="true"] { opacity: 1; }
@@ -4740,6 +4899,8 @@ textarea.ost-sheet-input { resize: vertical; }
 /* §OURSTATE-2 room chrome */
 .ost-room-head { display: flex; flex-direction: column; min-width: 0; }
 .ost-room-title { font-weight: 700; display: inline-flex; align-items: center; gap: 6px; }
+/* V0669 T11 (finding 6): a phone's room title keeps one line (a long one ends in an ellipsis) so the header does not take a third of the screen */
+.ost--narrow .ost-room-title { display: flex; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ost-room-org { display: inline-flex; flex: 0 0 auto; }
 .ost-room-logo { width: 20px; height: 20px; border-radius: 50%; object-fit: cover; }
 .ost-org-mark { flex: 0 1 auto; min-width: 0; }
@@ -4760,7 +4921,14 @@ textarea.ost-sheet-input { resize: vertical; }
 .ost-joingate-body { margin: 0; flex: 1 1 100%; line-height: 1.45; opacity: .85; }
 .ost-roomgate { display: flex; align-items: center; gap: 8px; padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border-color, rgba(128,128,128,.2)); font-size: .85rem; opacity: .85; }
 .ost-sys-row { font-size: .8rem; opacity: .7; display: inline-flex; align-items: center; gap: 6px; }
+/* V0670 70-C7: a request's Accept and Decline, on its line, at full strength beside the dimmed sentence */
+.ost-join-answer { display: inline-flex; gap: 6px; margin-left: 6px; opacity: 1; }
+.ost-sys-row:has(.ost-join-answer) { opacity: 1; }
 .ost-member-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; border-bottom: 1px solid var(--border-color, rgba(128,128,128,.12)); }
+/* V0677 77-H3: a hand, indented under its parent, with its permit's scope on its own line */
+.ost-member-row--hand { padding-left: 18px; }
+.ost-hand-chip { opacity: .85; }
+.ost-hand-scope { display: block; width: 100%; font-size: 12px; opacity: .7; }
 .ost-member-name { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ost-role { font-size: .62rem; text-transform: uppercase; letter-spacing: .05em; border: 1px solid var(--border-color, rgba(128,128,128,.35)); border-radius: 6px; padding: 0 5px; opacity: .75; }
 .ost-mutedico { opacity: .5; width: 14px; height: 14px; }

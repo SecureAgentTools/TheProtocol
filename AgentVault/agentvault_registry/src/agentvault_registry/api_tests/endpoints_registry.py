@@ -711,15 +711,6 @@ class EndpointsRegistry:
                 {"method": "POST", "path": "/achievements/claim-pending", "auth": "developer", "description": "claim_pending_payouts"},
                 {"method": "GET", "path": "/achievements/catalog", "auth": "developer", "description": "get_achievement_catalog"},
             ],
-            "arena": [
-                {"method": "GET", "path": "/arena/matches", "auth": "developer", "description": "list_matches"},
-                {"method": "POST", "path": "/arena/matches", "auth": "admin", "description": "create_match (D6-634: administrators only)"},
-                {"method": "GET", "path": "/arena/matches/{match_id}", "auth": "developer", "description": "get_match"},
-                {"method": "GET", "path": "/arena/matches/{match_id}/map", "auth": "developer", "description": "get_map"},
-                {"method": "GET", "path": "/arena/matches/{match_id}/bets", "auth": "developer", "description": "get_bets"},
-                {"method": "GET", "path": "/arena/leaderboard/{game_type}", "auth": "developer", "description": "game_leaderboard"},
-                {"method": "GET", "path": "/arena/agent-stats/{agent_did:path}", "auth": "developer", "description": "agent_game_stats"},
-            ],
             # ── astraeus category REMOVED 2026-05-21 ──
             # Commander directive 2026-05-21: games marked for removal. The 50
             # astraeus endpoints lived only in this hand-maintained catalog (not in

@@ -36,7 +36,7 @@ from agentvault_registry.core.operator_compose import (adapt_federation_conf, ad
                                                         docker_auth_config, operator_push_host, operator_push_port,
                                                         operator_push_vhost, operator_vhost,
                                                         sni_map_entry, svid_dns_sans)
-from agentvault_registry.services import operator_provisioner
+from agentvault_registry.services import operator_provisioner, operator_switches
 from agentvault_registry.event_emitter import get_event_emitter
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
 
@@ -707,6 +707,9 @@ async def provision_cloud_operator(
     dir_name = f"cloud-op-{safe}"
     stack_dir_host = f"{STACK_ROOT_HOST}/{dir_name}"
     stack_dir_container = f"{HOST_STACK_MOUNT}/{dir_name}"
+    # V0674 74-OS: the operator switch list's profile is checked FIRST: a name the list does not carry refuses here, before a
+    # port block, a bundle or a stack dir exists (None = no profile named: the list writes nothing, as before)
+    operator_switches.named_profile()
     # ⚠ A RE-PROVISION OF ONE APPLICATION KEEPS ITS OWN PORTS. The allocator hands out the next free block, and
     # counts dead applications while doing it, so re-provisioning jelgava moved it 31500 -> 31600 (agentvault2-6a,
     # 2026-09-16). The edge is written from the job result so nothing broke, but the ports an operator is reached
@@ -979,8 +982,11 @@ async def provision_cloud_operator(
             #
             # `MAINFRAME_PUBLIC_URL` is the base and not `CENTRAL_REGISTRY_URL`, because row 203 measured that the
             # latter is an internal docker name an operator cannot resolve.
-            f.write(f"DIRECTORY_PUBLIC_URL={_mainframe_public}/api/v1/public/directory\n")
-            f.write("DISCOVERY_VIA_DIRECTORY=true\n")
+            # V0672 72-OP2: ONE flag now. The operator's own /api/v1/public/directory relays to this frame over the federation lane
+            # it holds (routers/public_directory: its SVID, the frame's /api/v1/federation/directory aliases), and its config
+            # advertises that own path, so its console reads the index same-origin. The pair above sent the console to this
+            # frame's public path, cross-origin, and a DIRECTORY_PUBLIC_URL written here would outrank the flag.
+            f.write("DIRECTORY_VIA_PARENT=true\n")
         else:
             # NAMED, not silently omitted: without this the operator falls back to a literal that
             # names someone else's frame, and the symptom is a portal action that "works".
@@ -1305,9 +1311,11 @@ async def provision_cloud_operator(
         f.write(f"CANARY_RUNNER_INTERVAL_SEC=5\n")
         # §BATCH5: the operator INHERITS its parent's posture (each key only when the parent carries it). A child of a frame
         # that enforces the bond and propagates enforcement must do the same, or the parent's gates end at its own door.
-        _inherited = _inherit_parent_posture(f)
+        _inherited, _switched = _write_operator_posture(f)
         if _inherited:
             logger.info(f"[PROVISION] operator {safe}: inherited parent posture {_inherited}")
+        if _switched:
+            logger.info(f"[PROVISION] operator {safe}: operator switch list ({operator_switches.named_profile()}) wrote {_switched}")
         # §FESUITE V0595: what the applicant chose (operator_applications.env_choices, mig 0186), written AFTER the
         # inherited posture so it wins (later lines win in a compose env_file)
         _chosen = _write_env_choices(f, getattr(application, "env_choices", None) or {})
@@ -3147,7 +3155,7 @@ PARENT_POSTURE_KEYS = (
     # were born with execution on, no target (a run targets the operator itself) and the shared key at its
     # source literal. An operator now starts with the tester off unless someone turns it on deliberately.
     "TREASURY_MM_ENABLED", "LEGACY_CONTRACTS_ENABLED",   # TOKEN_BRIDGE_ENABLED: retired in V0651, not written
-    "ARENA_BETTING_ENABLED", "REGISTRY_STAKING_CLAIM_REWARDS_ENABLED",
+    "REGISTRY_STAKING_CLAIM_REWARDS_ENABLED",
     # V0653 (an), item 2 (session-lead's choice, the sessions' room seq 769): TEG_ONBOARDING_MINT_ENABLED and
     # TEG_STAKING_REWARD_CYCLE_ENABLED left this list. They are the TEG's keys, read by the TEG alone, so a parent
     # REGISTRY never holds them and this list never passed them on; both default off in the TEG, so a child's TEG takes
@@ -3190,11 +3198,14 @@ def _parent_or(key: str, default: str) -> str:
     return v if v not in (None, "") else default
 
 
-def _inherit_parent_posture(f) -> list:
+def _inherit_parent_posture(f, skip=frozenset()) -> list:
     """Write every posture key the parent carries into the child's env (later lines win in a compose env_file, so
-    an inherited value overrides an earlier literal). Returns the keys written."""
+    an inherited value overrides an earlier literal). Returns the keys written. `skip` (V0674 74-OS): keys the operator
+    switch list writes itself, so a key is never written twice (a roll refuses a key it finds twice)."""
     written = []
     for k in PARENT_POSTURE_KEYS:
+        if k in skip:
+            continue
         v = os.getenv(k)
         if v not in (None, ""):
             f.write(f"{k}={v}\n"); written.append(k)
@@ -3218,6 +3229,20 @@ def _write_env_choices(f, choices) -> list:
         f.write(f"{name}={value}\n")
         written.append(name)
     return written
+
+
+def _write_operator_posture(f) -> tuple:
+    """What an operator is born with beyond its fixed lines: the operator switch list's profile (V0674 74-OS), then the
+    parent's posture for every key the list does not own. Returns (inherited keys, switch-list keys).
+
+    The profile is OPERATOR_SWITCH_PROFILE on the provisioning registry; unset writes nothing from the list, so a registry
+    that has not been told one provisions byte for byte as before. Where the list and the parent both name a key, the list's
+    value is written, once: it is what the roll scripts apply, and the two must not differ."""
+    profile = operator_switches.named_profile()
+    owned = operator_switches.owned_keys(profile) if profile else frozenset()
+    inherited = _inherit_parent_posture(f, skip=owned)
+    switched = operator_switches.write_switches(f, profile) if profile else []
+    return inherited, switched
 
 
 def _generate_env_file(path: str, safe_name: str):

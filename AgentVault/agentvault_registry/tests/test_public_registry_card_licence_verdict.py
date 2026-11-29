@@ -71,7 +71,7 @@ async def test_self_reports_the_cards_own_derived_block(monkeypatch):
     card = _card("licensed")
     card["federation"]["licence"]["checked_at"] = CHECKED.isoformat()
 
-    async def fake_build(_db, sign=True):
+    async def fake_build(_db, sign=True, **_kw):   # V0677 77-K1: the route names the shape (version=)
         return card
 
     monkeypatch.setattr(rc, "build_registry_card", fake_build)
@@ -82,7 +82,7 @@ async def test_self_reports_the_cards_own_derived_block(monkeypatch):
 
 
 async def test_control_self_without_a_network_has_no_verdict(monkeypatch):
-    async def fake_build(_db, sign=True):
+    async def fake_build(_db, sign=True, **_kw):   # V0677 77-K1: the route names the shape (version=)
         return _card(None)
 
     monkeypatch.setattr(rc, "build_registry_card", fake_build)

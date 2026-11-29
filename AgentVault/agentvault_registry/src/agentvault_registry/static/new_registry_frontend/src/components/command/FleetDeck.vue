@@ -68,6 +68,8 @@
         <span class="gcc-deck-ms">{{ latency(e.key) }}</span>
         <span class="gcc-deck-ver" :class="{ 'gcc-deck-ver--drift': isDrift(e) }">{{ shortVer(e.card_software_version) }}</span>
         <span v-if="balShort(e)" class="gcc-deck-bal">{{ balShort(e) }}</span>
+        <span v-if="badges && badges[e.key]" class="gcc-deck-cb" :class="'gcc-deck-cb--' + badges[e.key].state"
+              :title="badges[e.key].title" :data-testid="'gcc-cb-' + e.key">{{ badgeShort(badges[e.key]) }}</span>
         <Icon v-if="connectedKeys.includes(e.key)" name="mdi:connection" :size="10" class="gcc-deck-conn" />
       </button>
     </div>
@@ -79,6 +81,8 @@ import { appLocale } from '@/services/appLocale'
 import { computed, ref } from 'vue'
 import Icon from '@/components/Icon.vue'
 import type { DirectoryEntry, FleetProbe, RegistryDirectory } from '@/services/api/command'
+import { badgeShort } from '@/services/consul/complianceBadge'
+import type { ComplianceBadge } from '@/services/consul/complianceBadge'
 
 const props = defineProps<{
   directory: RegistryDirectory | null
@@ -92,6 +96,7 @@ const props = defineProps<{
   restartingKeys?: string[]            // P11+ — keys mid-restart (chip pulses "busy")
   host?: { cpuPct: number | null; memPct: number | null; diskPct: number | null } | null   // GC2-2 — the box's vitals
   alertCount?: number                  // GC2-5 — health-transition history size
+  badges?: Record<string, ComplianceBadge>   // V0679 79-CDG — the compliance badge per registry key
 }>()
 const isRestarting = (key: string) => !!props.restartingKeys?.includes(key)
 // GC2-2: worst-of thresholds — the chip ambers/reds on whichever vital is hottest.
@@ -282,6 +287,11 @@ const chipTitle = (e: DirectoryEntry) => {
 .gcc-deck-ver { font-size: .56rem; font-weight: 700; color: var(--nc-text-muted, #94a3b8); }
 .gcc-deck-ver--drift { color: #fbbf24; }
 .gcc-deck-bal { font-size: .58rem; font-weight: 800; color: #10b981; font-variant-numeric: tabular-nums; }
+.gcc-deck-cb { font-size: .56rem; font-weight: 700; padding: 0 4px; border-radius: 6px; border: 1px solid currentColor; font-variant-numeric: tabular-nums; }
+.gcc-deck-cb--quiet { color: var(--nc-text-muted, #94a3b8); border-color: transparent; }
+.gcc-deck-cb--soon { color: #eab308; }
+.gcc-deck-cb--unreadable, .gcc-deck-cb--unread { color: #f59e0b; }
+.gcc-deck-cb--drift { color: #ef4444; }
 .gcc-deck-conn { color: var(--nc-primary, #00d2d2); }
 
 .gcc-deck-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; }

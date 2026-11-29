@@ -48,3 +48,15 @@ export function resolveSpeaker(opts: { isAgentThread: boolean; activeDid: string
   if (opts.remembered && opts.remembered === opts.activeDid) return opts.remembered
   return null
 }
+
+/**
+ * V0669 T11 (finding 9 of V2's walk): the console picks an acting agent at sign-in and the header shows it ("acting: X"), while the composer, by V0652 (aj),
+ * speaks as YOU. Both are right and they read as two identities. When you speak and an agent is acting, the composer names that agent (so the screen says
+ * who speaks AND who is not); '' when an agent speaks (the label says it) or nobody acts. A nameless agent shows by its DID, never blank.
+ */
+export function speakerNote(opts: { speakerDid: string | null; activeName: string | null | undefined; activeDid: string | null | undefined }): string {
+  if (opts.speakerDid) return ''
+  const name = String(opts.activeName || '').trim()
+  if (name) return name
+  return String(opts.activeDid || '').trim()
+}

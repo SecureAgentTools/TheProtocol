@@ -40,7 +40,8 @@ export function mcpEndpoints(base: string): McpEndpoints {
   const publicSse = `${b}/mcp/sse`
   const adminSse = `${b}/mcp/admin/sse`
   const gateway = `${b}/mcp/rpc?mode=gateway`
-  const toolsets = `${b}/mcp/rpc?toolsets=wallet,discovery`
+  // V0669 T7: wallet and discovery, and the families the 2026-07-14 discovery bucket's tools moved to (the re-cut would have listed 79 of the 98)
+  const toolsets = `${b}/mcp/rpc?toolsets=wallet,discovery,identity-keys,operators-frames,organizations,quantum,workflows`
   return {
     publicSse, adminSse, gateway, toolsets,
     publicSseShort: short(publicSse), adminSseShort: short(adminSse),

@@ -112,7 +112,7 @@ def _answered(monkeypatch, method, path, status, body):
 
 @pytest.mark.parametrize("method,path,status,body", [
     ("POST", "/staking/claim-rewards", 404, {"detail": "Payouts on locked units are not claimed"}),
-    ("GET", "/arena/matches/{match_id}", 404, {"detail": "Match not found"}),
+    ("POST", "/teg/staking/unstake", 403, {"detail": "Locked until the cooldown ends"}),
     ("POST", "/teg/rewards/x", 400, {"error": {"detail": "No payouts to claim"}}),
     ("POST", "/x/a-route-declared-unbuilt", 501, {"detail": "not implemented"}),
 ])
@@ -133,7 +133,7 @@ def test_control_a_refusal_nobody_accepted_stays_a_failure(monkeypatch):
 
 
 def test_control_a_2xx_is_a_pass(monkeypatch):
-    r = _answered(monkeypatch, "GET", "/arena/matches/{match_id}", 200, {"id": 1})
+    r = _answered(monkeypatch, "POST", "/teg/staking/unstake", 200, {"id": 1})
     assert r["healthy"] is True and not r["expected_failure"], r
 
 

@@ -36,6 +36,11 @@ def test_a_block_typed_in_another_case_names_the_stored_participant():
 async def test_the_host_names_its_residents_in_the_one_form(monkeypatch):
     monkeypatch.setenv("PUBLIC_BASE_URL", "HTTPS://Sandbox-A.Test/")
     from agentvault_registry.services import chat_federation as fed
+    from agentvault_registry.services import chat_service as cs
+
+    async def _names(db_, keys):          # Batch B P2: the participant list's names (a read this fake cannot answer)
+        return {}
+    monkeypatch.setattr(cs, "display_names", _names)
     rows = [types.SimpleNamespace(ptype="agent", agent_did="did:theprotocol:p", developer_id=None, state="active"),
             types.SimpleNamespace(ptype="developer", agent_did=None, developer_id=7, state="active"),
             types.SimpleNamespace(ptype="remote", remote_key="did:theprotocol:w@https://sandbox-b.test", state="active")]
@@ -109,7 +114,8 @@ async def test_a_remote_counterparty_is_named_by_its_mirrored_card_or_by_its_add
     db = _NameDb([("did:theprotocol:w", "B Proof Worker")])
     names = await cs.display_names(db, ["rem:did:theprotocol:w@https://sandbox-b.test", "rem:alice@https://sandbox-b.test"])
     assert names["rem:did:theprotocol:w@https://sandbox-b.test"] == "B Proof Worker"
-    assert names["rem:alice@https://sandbox-b.test"] == "alice@https://sandbox-b.test"
+    # Batch B P2: never the raw address as a name (the B0 design); the handle on its registry, never a blank
+    assert names["rem:alice@https://sandbox-b.test"] == "alice on sandbox-b.test"
 
 
 async def test_control_a_local_agent_is_still_named_by_its_card():

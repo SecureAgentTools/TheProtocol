@@ -288,7 +288,7 @@
                 <div v-if="t.contract_id" class="pt-meta-pair">
                   <span class="pt-meta-key">Contract</span>
                   <span class="pt-meta-val">
-                    <a :href="`#/contracts?id=${t.contract_id}`" class="pt-link">#{{ t.contract_id }}</a>
+                    <a :href="`#/guild/contracts?item=${t.contract_id}`" class="pt-link">#{{ t.contract_id }}</a>
                   </span>
                 </div>
               </div>

@@ -63,6 +63,23 @@ logger = logging.getLogger(__name__)
 # V0659 (g): the first retry after 1 s (a peer's restart, a dropped keep-alive), then the old ladder
 BACKOFF_SECONDS = (1, 5, 30, 120, 600, 1800, 3600)
 MAX_ATTEMPTS = 12          # ~about a day of trying, then it waits for a human
+# V0671 71-RM3 (L-O4's finding F): the statuses a far side's own app answers and will answer again to the same envelope (a bad request, no such account
+# or thread there, gone, too large, unprocessable). Named HERE and nowhere else; a delivery refused with one of them, as the peer's own JSON answer, is set
+# aside at once with its reason instead of backing off to the hour step and holding every later row of its thread behind it. Anything else (a 403 a peer may
+# allow later, a 429, a 5xx, a timeout, a proxy's page) is a passing failure and keeps the back-off and the order.
+PERMANENT_REFUSAL_STATUSES = (400, 404, 410, 413, 422)
+REFUSED_FOR_GOOD = "refused for good: "      # the start of the dead row's drop_reason (dropped_by NULL: nobody dropped it)
+
+
+def permanent_refusal(detail: str) -> bool:
+    """True when a delivery's failure detail ("HTTP <status>: <body>") is a permanent refusal: one of PERMANENT_REFUSAL_STATUSES whose body is the peer's own
+    JSON answer (an error object or a detail), not a proxy's or a gateway's page."""
+    import re as _re
+    m = _re.match(r"^HTTP (\d{3}): (.*)$", str(detail or ""), _re.S)
+    if not m or int(m.group(1)) not in PERMANENT_REFUSAL_STATUSES:
+        return False
+    body = m.group(2).lstrip()
+    return body.startswith("{") and ('"detail"' in body or '"error"' in body)
 DELIVER_TIMEOUT_S = 15.0
 OUTBOX_BATCH = 50
 
@@ -137,8 +154,37 @@ def remote_key(handle: str, base_url: str) -> str:
     """The ONE form of a remote principal's key: `id@origin`, lower-case. §TWOAGENT G1 step 4: every comparison of a
     key is exact (blocks, participant rows, pair keys, the relay record), so two spellings of one address were two
     principals: a block typed `x@https://Peer.example` matched nothing stored as `x@https://peer.example`. Handles are
-    unique regardless of case (the lower(handle) index) and DIDs are minted lower-case, so this names nobody new."""
-    return f"{str(handle).lstrip('@').lower()}@{origin(base_url)}"
+    unique regardless of case (the lower(handle) index) and DIDs are minted lower-case, so this names nobody new.
+
+    V0670 70-C12: a remote agent goes by its bare DID on the wire (the outbox keys it `remote_key(p.agent_did, ...)`), so
+    `agt:` before a DID, a LOCAL principal key's prefix (chat_service.principal_key), is not part of its address: an
+    invitation typed `agt:did:x@https://peer` and the agent's own join `did:x@https://peer` name one agent."""
+    h = str(handle).lstrip('@').lower()
+    if h.startswith("agt:did:"):
+        h = h[4:]
+    return f"{h}@{origin(base_url)}"
+
+
+def canonical_remote_key(key: Optional[str]) -> str:
+    """V0670 70-C12: a stored or presented remote key in the ONE form (see remote_key); a key with no `@` is not a remote
+    address and comes back as it was."""
+    k = str(key or "")
+    handle, sep, rest = k.rpartition("@")
+    if not sep or not handle:
+        return k
+    h = handle.lower()
+    if h.startswith("agt:did:"):
+        h = h[4:]
+    return f"{h}@{rest}"
+
+
+def remote_key_forms(key: Optional[str]) -> List[str]:
+    """V0670 70-C12: every form one remote principal's seat may be stored under: the one form first, then, for an agent,
+    the `agt:`-prefixed form a seat written before 70-C12 can carry (no data migration: a lookup matches either, and the
+    seat it finds is rewritten to the one form when it is touched)."""
+    canon = canonical_remote_key(key)
+    handle, sep, _ = canon.rpartition("@")
+    return [canon, f"agt:{canon}"] if sep and handle.startswith("did:") else [canon]
 
 
 def public_form(base: str) -> str:
@@ -249,19 +295,43 @@ def envelope_sender(msg: ChatMessage, sender_display: str, wire_id: Optional[str
             "registry": self_base_url()}
 
 
+def _host_logo(value: Any, host: str) -> Optional[str]:
+    """V0670 70-C6: a room's logo as its host states it, kept by a copy only when it is an https address on the host's own
+    origin (the host serves its rooms' logos and its organizations' from there), so a host cannot make its copies' members
+    load an image from a third party. Anything else is no logo."""
+    v = str(value or "").strip()
+    if not v or len(v) > 500 or not v.lower().startswith("https://"):
+        return None
+    p = urlparse(v)
+    if not p.netloc or any(c.isspace() for c in v) or origin(f"{p.scheme}://{p.netloc}") != origin(urlparse(host)._replace(path="").geturl()):
+        return None
+    return v
+
+
 def message_envelope(conv: Conversation, msg: ChatMessage, sender_display: str,
-                     participants: List[dict], sender_wire_id: Optional[str] = None) -> dict:
+                     participants: List[dict], sender_wire_id: Optional[str] = None,
+                     owner_key: Optional[str] = None, logo: Optional[str] = None, window: Optional[int] = None) -> dict:
     """The wire format. Deliberately flat and self-describing: a resident must
-    be able to mirror a thread it has never seen from a single delivery."""
+    be able to mirror a thread it has never seen from a single delivery.
+    Batch B P2: a room's head (topic, join rule) and its owner developer's wire key ride on every delivery, so a mirror
+    follows the host's word (its head went stale after a change)."""
+    conversation = {
+        "id": conv.id,
+        "kind": conv.kind,
+        "title": conv.title,
+        "participants": participants,
+    }
+    if conv.kind == "room":
+        conversation.update(topic=conv.topic, join_rule=conv.join_rule, owner_key=owner_key,
+                            agent_mtls_required=bool(getattr(conv, "agent_mtls_required", False)),   # Batch B P4
+                            files_stay_on_host=bool(getattr(conv, "files_stay_on_host", False)),     # V0674 74-AT: a copy then never fetches a file
+                            no_secrets=bool(getattr(conv, "no_secrets", False)),     # V0678 77-L7: a copy shows its host's rule
+                            logo=logo,   # V0670 70-C6: the logo the host shows, on its own origin (None: none)
+                            pack_retention_hours=window)   # V0673 73-P3: the window the owning organization's ENFORCED pack puts on the room (None: none)
     return {
         "v": 1,
         "host_registry": self_base_url(),
-        "conversation": {
-            "id": conv.id,
-            "kind": conv.kind,
-            "title": conv.title,
-            "participants": participants,
-        },
+        "conversation": conversation,
         "message": {
             "id": msg.id,
             "seq": int(msg.seq),
@@ -281,26 +351,174 @@ async def participant_wire(db: AsyncSession, conv: Conversation) -> List[dict]:
     rows = (await db.execute(select(ConversationParticipant).where(
         ConversationParticipant.conversation_id == conv.id))).scalars().all()
     base = self_base_url()
+    # Batch B P2: each member's display name and role ride along, so every copy names its members and knows its operators
+    names = await cs.display_names(db, [cs.part_key(p) for p in rows if p.ptype in ("developer", "agent")])
+    # V0670 70-C9: each local developer's own home statement; a remote seat's is what its home stated to this host
+    mine = await developers_stated_identity(db, [p.developer_id for p in rows if p.ptype == "developer"])
     out: List[dict] = []
     for p in rows:
         if p.ptype == "remote":
-            out.append({"ptype": "remote", "key": p.remote_key, "state": p.state})
+            seat = {"ptype": "remote", "key": p.remote_key, "state": p.state, "role": getattr(p, "role", None),
+                    "name": getattr(p, "display_name", None)}
+            if getattr(p, "remote_identity", None):
+                seat["identity"] = p.remote_identity
+            out.append(seat)
             continue
         if p.ptype == "developer":
             key = remote_key(await local_wire_id(db, "developer", p.developer_id), base)
         else:
             key = remote_key(p.agent_did, base)
-        out.append({"ptype": "remote", "key": key, "state": p.state})
+        seat = {"ptype": "remote", "key": key, "state": p.state, "role": getattr(p, "role", None),
+                "name": names.get(cs.part_key(p))}
+        if p.ptype == "developer" and mine.get(int(p.developer_id)):
+            seat["identity"] = mine[int(p.developer_id)]
+        out.append(seat)
     return out
 
 
+async def developers_stated_identity(db: AsyncSession, developer_ids: List[int]) -> Dict[int, dict]:
+    """V0670 70-C9: THIS registry's statement of its own developers' public identity ({developer id: block}, the public flare fields of the row); a developer
+    with no flare states nothing."""
+    ids = sorted({int(i) for i in developer_ids if i is not None})
+    if not ids:
+        return {}
+    from agentvault_registry.models import Developer
+    from agentvault_registry.services import chat_remote_identity as rid
+    out: Dict[int, dict] = {}
+    try:
+        rows = (await db.execute(select(Developer).where(Developer.id.in_(ids)))).scalars().all()
+        for d in rows:
+            block = rid.stated_by_home(d)
+            if block:
+                out[int(d.id)] = block
+    except Exception as e:  # noqa: BLE001 — a face is a label: a failed read states nothing, it never costs a line, a join or a delivery
+        logger.debug("[CHATFED] the stated identities of %s were not read: %s", ids, type(e).__name__)
+        return {}
+    return out
+
+
+async def stated_identity_of_sender(db: AsyncSession, sender_key: str) -> Optional[dict]:
+    """V0670 70-C9: the identity this registry states for the person whose wire key (handle@this registry) wrote a relayed line; None for an agent (drawn from its
+    card) or a key that is none of ours."""
+    parsed = parse_remote_key(sender_key or "")
+    if not parsed or parsed[0].lower().startswith("did:"):
+        return None
+    try:
+        dev = await _resolve_local_developer(db, parsed[0])
+    except Exception as e:  # noqa: BLE001 — a label: a failed lookup states nothing and never stops the relay
+        logger.debug("[CHATFED] the sender's stated identity was not read: %s", type(e).__name__)
+        return None
+    return (await developers_stated_identity(db, [dev])).get(int(dev)) if dev is not None else None
+
+
+async def _mention_pairs(db: AsyncSession, msg: ChatMessage) -> List[Tuple[str, str]]:
+    """A line's mentions as (wire key, the name as written): the host's own stored token for each."""
+    base = self_base_url()
+    out: List[Tuple[str, str]] = []
+    for m in cs._mentions_list(getattr(msg, "mentions", None)):
+        k = str(m.get("key") or "")
+        t, _, pid = k.partition(":")
+        try:
+            if t == "rem" and parse_remote_key(pid):
+                wire = pid
+            elif t == "dev":
+                wire = remote_key(await local_wire_id(db, "developer", int(pid)), base)
+            elif t == "agt":
+                wire = remote_key(await local_wire_id(db, "agent", m.get("agent_did") or pid), base)
+            else:
+                continue
+        except (ValueError, TypeError):
+            continue
+        out.append((wire, str(m.get("token") or "")))
+    return out[:50]
+
+
+async def mentions_wire(db: AsyncSession, msg: ChatMessage) -> List[str]:
+    """Batch B P2: a line's mentions as wire keys (id@registry), so a mirror knows whom the line names: a member there is
+    reached (for=me, wake modes) as on the host. The list is keys only, as an older copy reads it; the names ride beside it
+    (mention_names_wire)."""
+    return [k for k, _name in await _mention_pairs(db, msg)]
+
+
+async def mention_names_wire(db: AsyncSession, msg: ChatMessage) -> Dict[str, str]:
+    """V0670 70-C10: each mention's name as the host marked it ({wire key: name as written}), so a copy stores the same words
+    and marks the same mentions in the body. A mention the host stored no name for states none."""
+    return {k: name for k, name in await _mention_pairs(db, msg) if name}
+
+
+def _stated_name(names: Any, key: str) -> Optional[str]:
+    """V0670 70-C10: the name the host states for a listed key, when it is text of a name's length; anything else is no name (the id stays the token)."""
+    from agentvault_registry.services.chat_mentions import ALIAS_MAX
+    name = names.get(key) if isinstance(names, dict) else None
+    if not isinstance(name, str):
+        return None
+    name = name.strip()
+    return name if name and len(name) <= ALIAS_MAX else None
+
+
+async def mentions_from_wire(db: AsyncSession, keys: Any, names: Any = None) -> Optional[List[dict]]:
+    """Batch B P2: a delivery's mentions read back as this registry's keys: its own members as themselves, every other
+    member as a remote member; an unreadable key names nobody. None when the line names nobody.
+    V0670 70-C10: `names` ({key: name as written}, the host's) becomes each entry's token, so the copy marks the words the host
+    marked; a key with no stated name (an older host's keys-only list) keeps the id as its token, which marks nothing a wrong word."""
+    out: List[dict] = []
+    seen = set()
+    base = origin(self_base_url())
+    for k in (keys if isinstance(keys, list) else [])[:50]:
+        parsed = parse_remote_key(canonical_remote_key(str(k or "")))   # V0670 70-C12: one form
+        if not parsed:
+            continue
+        if parsed[1] == base:
+            own = await _resolve_local_principal(db, parsed[0])
+            if own is None:
+                continue
+            ptype, pid = own
+            key = cs.principal_key(ptype, pid)
+            entry = {"key": key, "ptype": ptype, "developer_id": int(pid) if ptype == "developer" else None,
+                     "agent_did": str(pid) if ptype == "agent" else None, "token": _stated_name(names, str(k)) or parsed[0]}
+        else:
+            rk = remote_key(parsed[0], parsed[1])
+            key = cs.principal_key("remote", rk)
+            entry = {"key": key, "ptype": "remote", "developer_id": None,
+                     "agent_did": parsed[0] if parsed[0].lower().startswith("did:") else None, "token": _stated_name(names, str(k)) or parsed[0]}
+        if key not in seen:
+            seen.add(key)
+            out.append(entry)
+    return out or None
+
+
+async def room_owner_wire_key(db: AsyncSession, conv: Conversation) -> Optional[str]:
+    """Batch B P2: a room hosted here states the developer behind its owner seat as its wire key (handle@this registry),
+    so a mirror can tell that developer's lines (which reach it as a remote sender's) and let them reach every member."""
+    if conv.kind != "room" or conv.host_registry:
+        return None
+    okey = await cs.room_owner_key(db, conv)
+    if not okey or not okey.startswith("dev:"):
+        return None
+    return remote_key(await local_wire_id(db, "developer", int(okey[4:])), self_base_url())
+
+
 async def enqueue_delivery(db: AsyncSession, conv: Conversation, msg: ChatMessage,
-                           sender_display: str) -> int:
+                           sender_display: str, as_line: Optional[str] = None,
+                           also_to: Optional[List[str]] = None) -> int:
     """Queue one message for every remote participant's home registry.
 
     Returns the number of rows enqueued. Commits nothing — the caller owns the
     transaction, because a delivery that exists without its message would be a
     promise about something that never happened.
+
+    V0670 70-C1: `as_line` sends the message as that plain text line instead (a rail-only card's line,
+    enqueue_rail_card_line): the same seq, sender and thread, never the card.
+
+    V0672 72-CF1: a rail-only card in any thread hosted here (a room, or a direct thread with someone on another registry:
+    a holding certificate) goes as its line whoever queues it. The send path's own hook queued the raw card before 70-C1's
+    line could, so the line stood aside; the copy refuses a rail-only card from a host, and that row held every later line of
+    the thread to that registry behind it. The rule is here because every path queues here.
+
+    V0670 70-C7: a ROOM's lines reach only the homes of its active seats. A seat that waits (a request to join, an invitation
+    not taken) or that left, was refused, removed or banned is told its outcome by the one line that decides it (`also_to`,
+    the act's own line: chat_rooms.OUTCOME_ACTIONS) and hears nothing else of the room: the joiner's home used to receive
+    the room while it waited, and a removed member's home kept receiving it.
     """
     if conv.host_registry:
         return 0        # we are a MIRROR; the host does the delivering
@@ -310,16 +528,43 @@ async def enqueue_delivery(db: AsyncSession, conv: Conversation, msg: ChatMessag
     if not parts:
         return 0
     targets = set()
+    mtls_room = cs.room_requires_agent_mtls(conv)
     for p in parts:
-        parsed = parse_remote_key(p.remote_key or "")
-        if parsed:
-            targets.add(parsed[1])
+        parsed = parse_remote_key(canonical_remote_key(p.remote_key))   # V0670 70-C12: an old agt: seat is an agent's
+        if not parsed:
+            continue
+        # Batch B P4: a remote agent's home receives a room that asks for agent mTLS only while its seat is active (its home
+        # vouched at the join): a seat invited back when the rule went on hears nothing until its home's next join
+        if mtls_room and parsed[0].lower().startswith("did:") and p.state != "active":
+            continue
+        if conv.kind == "room" and p.state != "active":
+            continue                    # V0670 70-C7: a room's lines go to its active seats' homes (and also_to, below)
+        targets.add(parsed[1])
+    if conv.kind == "room":
+        for home in also_to or []:
+            parsed_home = origin(home) if home else ""
+            if parsed_home and parsed_home != origin(self_base_url()):
+                targets.add(parsed_home)
     if not targets:
         return 0
     wire = await participant_wire(db, conv)
     sender_wire_id = (await local_wire_id(db, msg.sender_ptype, msg.sender_id)
                       if msg.sender_ptype in ("developer", "agent") else None)
-    payload = message_envelope(conv, msg, sender_display, wire, sender_wire_id)
+    logo = None
+    if conv.kind == "room":
+        from agentvault_registry.services import chat_rooms as _rooms
+        logo = await _rooms.stated_logo(db, conv)                           # V0670 70-C6
+    window = None
+    if conv.kind == "room":
+        from agentvault_registry.services import pack_rules as _packs
+        window = await _packs.pack_window_hours(db, conv)                  # V0673 73-P3
+    payload = message_envelope(conv, msg, sender_display, wire, sender_wire_id,
+                               owner_key=await room_owner_wire_key(db, conv), logo=logo, window=window)
+    payload["message"]["mentions"] = await mentions_wire(db, msg)    # Batch B P2
+    payload["message"]["mention_names"] = await mention_names_wire(db, msg)    # V0670 70-C10: the name as written, beside each key
+    _kind, line, _card = copy_shape(msg.kind, msg.card, as_line, host_label=host_label())
+    if line is not None:
+        payload["message"].update(kind="text", body=line, card=None)
     n = 0
     for base in sorted(targets):
         db.add(ChatFederationOutbox(
@@ -329,6 +574,72 @@ async def enqueue_delivery(db: AsyncSession, conv: Conversation, msg: ChatMessag
     if n:
         wake_after_commit(db)
     return n
+
+
+def copy_shape(kind: str, card: Any, as_line: Optional[str], *, host_label: str) -> Tuple[str, Optional[str], Any]:
+    """What a line's copy carries: (kind, the line of text that replaces it or None, its card). A line the caller asks to send
+    as text (as_line) is text, and so is every rail-only card (rail_card_line), approvals and choices included: a copy
+    validates a card as a peer, never as a rail (§TWOAGENT, tests/test_twoagent_chatfed_binding.py), so a host cannot place a
+    rail's record in a resident's thread. Pure."""
+    if as_line is not None:
+        return "text", as_line, None
+    ctype = str((card or {}).get("type") or "") if isinstance(card, dict) else ""
+    if kind == "card" and ctype in cs.RAIL_ONLY_CARDS:
+        return "text", rail_card_line(card, host_label), None
+    return kind, None, card
+
+#: V0670 70-C1: the record a rail-only card names, read in this order (the first present), so its line names it
+_RAIL_CARD_REF_KEYS = ("approval_id", "choice_id", "order_id", "code_change_id", "content_change_id", "engagement_id",
+                       "contract_id", "call_id", "certificate_id", "receipt_id")
+
+
+async def registry_name_of(db: AsyncSession, base: str) -> str:
+    """V0670 70-C7: one registry's name for a line or a banner (registry_display_names), else its host name. A label never
+    fails the act it labels, and a lookup that fails inside the act's transaction is rolled back to its own savepoint, so
+    it cannot poison the act."""
+    o = origin(base)
+    try:
+        async with db.begin_nested():
+            return (await registry_display_names(db, [o])).get(o) or urlparse(o).hostname or o
+    except Exception as e:  # noqa: BLE001 — a label
+        logger.debug("[CHATFED] registry name for %s skipped: %s", o, type(e).__name__)
+        return urlparse(o).hostname or o
+
+
+def host_label() -> str:
+    """This registry as a reader on another registry names it: its host."""
+    base = self_base_url()
+    return base.split("://", 1)[-1].rstrip("/") or base
+
+
+def rail_card_line(card: Optional[dict], label: str) -> str:
+    """V0670 70-C1 (design B0b; session-lead's call in the work room): a rail-only card as the plain line a room's copies on
+    other registries receive. A copy never takes a rail-only card (validate_card with rail_author=False refuses one, so a host
+    cannot forge one into a resident's thread): it reads what the card says and which record it names on its host, where
+    that record is checked. An ask says where it is decided. Pure."""
+    card = card if isinstance(card, dict) else {}
+    ctype = str(card.get("type") or "")
+    data = card.get("data") if isinstance(card.get("data"), dict) else {}
+    said = cs.preview_for("card", None, card) or ctype or "a card"
+    ref = next((str(data[k]) for k in _RAIL_CARD_REF_KEYS if data.get(k)), "")
+    where = f"decided on {label}" if ctype in ("approval.request", "choice.request") else f"on {label}"
+    return f"{said} ({ref + ', ' if ref else ''}{where})"
+
+
+async def enqueue_rail_card_line(db: AsyncSession, conv: Conversation, msg: ChatMessage, sender_display: str) -> int:
+    """V0670 70-C1: a rail-only card written in a room this registry hosts reaches every member's home as its plain line
+    (rail_card_line), in the card's own transaction. Rail writes never queued a delivery, so a cross-frame room's members on
+    other registries saw none of its approval cards, choices or Guild order cards. Nothing when the room is a copy, the
+    message is no rail-only card, or its caller queued this message itself."""
+    if conv.kind != "room" or conv.host_registry or msg.kind != "card":
+        return 0
+    if str((msg.card or {}).get("type") or "") not in cs.RAIL_ONLY_CARDS:
+        return 0
+    have = (await db.execute(select(ChatFederationOutbox.id).where(
+        ChatFederationOutbox.conversation_id == conv.id, ChatFederationOutbox.seq == int(msg.seq)).limit(1))).first()
+    if have is not None:
+        return 0
+    return await enqueue_delivery(db, conv, msg, sender_display, as_line=rail_card_line(msg.card, host_label()))
 
 
 # ---------------------------------------------------------------------------
@@ -518,8 +829,8 @@ async def _deliver_peer(target: Optional[Tuple[str, Dict[str, Any], Dict[str, st
         else:
             okd, detail = await _post_envelope(target[0], target[1], target[2], row.payload)
         out.append((row, okd, detail))
-        if not okd:
-            stopped.add(row.conversation_id)
+        if not okd and not permanent_refusal(detail):
+            stopped.add(row.conversation_id)         # V0671 71-RM3: a permanent refusal is set aside, so the rows after it go on in this pass
     return out
 
 
@@ -546,7 +857,7 @@ async def drain_outbox(db: AsyncSession, limit: int = OUTBOX_BATCH) -> dict:
             targets[base] = (None, e.detail)
     results = await asyncio.gather(*[_deliver_peer(targets[b][0], targets[b][1], rs) for b, rs in by_peer.items()])
 
-    delivered = failed = 0
+    delivered = failed = dead = 0
     now = datetime.datetime.now(datetime.timezone.utc)
     for row, okd, detail in (x for group in results for x in group):
         row.attempts = int(row.attempts or 0) + 1
@@ -554,13 +865,22 @@ async def drain_outbox(db: AsyncSession, limit: int = OUTBOX_BATCH) -> dict:
             row.delivered_at = now
             row.last_error = None
             delivered += 1
+        elif permanent_refusal(detail):
+            # V0671 71-RM3: set aside in the visible dead state the delivery panel's drop already is (dropped_at, a reason, nobody as the dropper); the thread's
+            # later rows no longer wait for it. The message stays on the host, and so does this row.
+            row.dropped_at = now
+            row.dropped_by = None
+            row.drop_reason = (REFUSED_FOR_GOOD + str(detail))[:500]
+            row.last_error = detail
+            dead += 1
+            logger.warning("[CHATFED] delivery %s seq %s to %s refused for good, set aside: %s", row.conversation_id, row.seq, row.peer_base_url, str(detail)[:160])
         else:
             idx = min(row.attempts - 1, len(BACKOFF_SECONDS) - 1)
             row.next_attempt_at = now + datetime.timedelta(seconds=BACKOFF_SECONDS[idx])
             row.last_error = detail
             failed += 1
     await db.commit()
-    return {"considered": len(rows), "delivered": delivered, "failed": failed,
+    return {"considered": len(rows), "delivered": delivered, "failed": failed, "dead": dead,
             "batch_limit": limit, "peers": len(by_peer)}
 
 
@@ -599,6 +919,117 @@ async def _we_relayed(host: str, remote_ref: str, client_ref: str, sender_key: s
         return False
 
 
+# ── V0670 70-C5 (order gwo_ef0a854f): a member's file in a thread another registry hosts ─────────────────────────────
+#
+# A file is stored where it was uploaded: on the member's home, in its copy of the thread. The card a resident relays
+# names that id, and the host, which stores and delivers the card, could not serve it (404 on the host: found in the work
+# room, where every long line chat_link sends is a file). The host now fetches the file ONCE from the member's home when
+# the card is relayed, through the federation lane both registries already speak (a response has no body cap there; a
+# request does), checks it against the card and stores it under the card's id. The home serves a file of a copy only to
+# that thread's host.
+
+def _media_ref(card: Optional[dict]) -> Optional[dict]:
+    """The media card's data when the card points at a file, else None."""
+    if isinstance(card, dict) and card.get("type") == "media" and isinstance(card.get("data"), dict) \
+            and card["data"].get("attachment_id"):
+        return card["data"]
+    return None
+
+
+async def attachment_for_host(db: AsyncSession, attachment_id: str, peer_identity: str) -> dict:
+    """HOME side: the stored file a thread's host asks for, served only to that host, only for a copy of a thread it hosts
+    (the file a resident sent into it), never a removed one. Raises cs.ChatError (404 unknown, 403 another caller, 410
+    removed or no longer on disk)."""
+    from agentvault_registry.services import chat_media
+    att = await chat_media.fetch(db, attachment_id)
+    if att is None:
+        raise cs.ChatError(404, "no such attachment")
+    conv = (await db.execute(select(Conversation).where(Conversation.id == att["conversation_id"]))).scalars().first()
+    if conv is None or not conv.host_registry or not await caller_is(db, peer_identity, conv.host_registry):
+        raise cs.ChatError(403, "only the host of the thread a file was sent into fetches it from its sender's registry")
+    if att["deleted_at"]:
+        raise cs.ChatError(410, "this file was removed")
+    import os as _os
+    if not _os.path.exists(att["path"]):
+        raise cs.ChatError(410, "this file is no longer stored here")
+    row = (await db.execute(sa_text("SELECT sha256 FROM chat_attachments WHERE id = :i"), {"i": att["id"]})).first()
+    return {**att, "sha256": row[0] if row else None}
+
+
+async def fetch_relayed_attachment(db: AsyncSession, sender_base: str, attachment_id: str, max_bytes: int) -> bytes:
+    """HOST side: one member's file from its home, through the federation lane (the active-peer allowlist and this
+    registry's SVID, as every chat leg). Read in chunks and given up past `max_bytes`, so a home cannot make the host hold
+    more than its own cap (413)."""
+    target, kwargs, headers = await federation_target(db, sender_base)
+    url = f"{target.rstrip('/')}/api/v1/federation/chat/attachments/{attachment_id}"
+    got = bytearray()
+    try:
+        async with peer_client(target, kwargs).stream("GET", url, headers=headers) as r:
+            if r.status_code != 200:
+                raise cs.ChatError(502, f"the sender's registry did not give the file ({r.status_code}); the message was NOT sent")
+            async for chunk in r.aiter_bytes():
+                got.extend(chunk)
+                if len(got) > max_bytes:
+                    raise cs.ChatError(413, f"files are limited to {max_bytes // (1024 * 1024)} MB here; the message was NOT sent")
+    except cs.ChatError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[CHATFED] file %s from %s not fetched: %s", attachment_id, sender_base, type(e).__name__)
+        raise cs.ChatError(502, "the sender's registry could not be reached for the file; the message was NOT sent")
+    return bytes(got)
+
+
+async def take_relayed_file(db: AsyncSession, conv: Conversation, sender_key: str, sender_base: str,
+                            card: Optional[dict]) -> Optional[dict]:
+    """HOST side, before a relayed card is stored: a media card's file is fetched from the sender's home and kept here
+    under the card's id (services/chat_media.store_relayed checks it), and the card is answered as it should be stored:
+    unchanged, or naming the row this thread already holds for those bytes. A file already kept (a retried relay) is
+    not fetched again. Any refusal raises cs.ChatError, and nothing is stored."""
+    data = _media_ref(card)
+    if data is None:
+        return card
+    from agentvault_registry.services import chat_media
+    aid = str(data["attachment_id"])
+    have = await chat_media.held(db, conv.id, aid)
+    if have is not None:
+        row = (await db.execute(sa_text("SELECT sha256 FROM chat_attachments WHERE id = :i"), {"i": aid})).first()
+        if row and row[0] == str(data.get("sha256") or "").lower():
+            return card
+        raise cs.ChatError(409, "that attachment id is held here for another file; the message was NOT sent")
+    raw = await fetch_relayed_attachment(db, sender_base, aid, chat_media.MAX_BYTES)
+    if isinstance(data.get("bytes"), int) and len(raw) != data["bytes"]:
+        raise cs.ChatError(422, "the file its home sent is not the size its card names; nothing was stored")
+    thread_state = "pending" if await cs.thread_is_request(db, conv.id) else "active"
+    try:
+        att = await chat_media.store_relayed(
+            db, conversation_id=conv.id, uploader_key=sender_key, attachment_id=aid, filename=str(data.get("name") or "file"),
+            declared_mime=str(data.get("mime") or ""), data=raw, sha256=str(data.get("sha256") or ""), thread_state=thread_state)
+    except Exception as e:  # noqa: BLE001 - chat_media's refusals are HTTPExceptions; the relay speaks ChatError
+        status = getattr(e, "status_code", None)
+        if status is None:
+            raise
+        raise cs.ChatError(int(status), str(getattr(e, "detail", "") or "the file was refused"))
+    if att["attachment_id"] == aid:
+        return card
+    return {**card, "data": {**data, "attachment_id": att["attachment_id"]}}
+
+
+async def _own_copy_of_file(db: AsyncSession, conv_id: str, card: Optional[dict]) -> Optional[dict]:
+    """COPY side: a delivered media card naming a file this registry does not hold for the thread, while it holds the
+    same bytes (its sha256) there under its own id, is stored naming that id (the host names its own row when it already
+    held the bytes), so the sender's home still serves the file it sent."""
+    data = _media_ref(card)
+    if data is None or not data.get("sha256"):
+        return card
+    from agentvault_registry.services import chat_media
+    if await chat_media.held(db, conv_id, str(data["attachment_id"])) is not None:
+        return card
+    row = (await db.execute(sa_text(
+        "SELECT id FROM chat_attachments WHERE conversation_id = :c AND sha256 = :s AND deleted_at IS NULL"),
+        {"c": conv_id, "s": str(data["sha256"]).lower()})).first()
+    return {**card, "data": {**data, "attachment_id": row[0]}} if row else card
+
+
 async def relay_to_host(db: AsyncSession, conv: Conversation, sender_key: str, sender_display: str, kind: str,
                         body: Optional[str], card: Optional[dict], client_ref: str) -> dict:
     """§TWOAGENT G1 (2026-09-23), RESIDENT side: hand a message one of OUR principals wrote in a mirrored thread to the
@@ -611,6 +1042,18 @@ async def relay_to_host(db: AsyncSession, conv: Conversation, sender_key: str, s
     target, kwargs, headers = await federation_target(db, conv.host_registry)
     payload = {"conversation_ref": conv.remote_ref, "sender_key": sender_key, "sender_display": sender_display,
                "kind": kind, "body": body, "card": card, "client_ref": client_ref}
+    stated = await stated_identity_of_sender(db, sender_key)       # V0670 70-C9: a person's home states their public identity with their line
+    if stated:
+        payload["sender_identity"] = stated
+    if cs.room_requires_agent_mtls(conv) or (sender_key or "").lower().startswith("did:"):
+        # Batch B P4: the home's word for its agent, which the host asks of every relayed post in such a room. V0672 72-CF3: an AGENT's post carries it
+        # whatever this copy believes of the rule (a copy hears of a rule switched on only with its next delivery or join; a seat the host kept at the
+        # moment the rule went on must post at once)
+        sk = parse_remote_key(sender_key or "")
+        if sk and sk[0].lower().startswith("did:"):
+            active, revoked_at = (await cs.agent_mtls_states(db, [sk[0]])).get(sk[0].lower(), (False, None))
+            payload["sender_mtls"] = {"enrolled": bool(active),
+                                      "revoked_at": revoked_at.isoformat() if revoked_at is not None else None}
     await _record_relay(conv.host_registry, conv.remote_ref, client_ref, sender_key)
     url = f"{target.rstrip('/')}/api/v1/federation/chat/relay-send"
     r = None
@@ -651,6 +1094,87 @@ async def relay_to_host(db: AsyncSession, conv: Conversation, sender_key: str, s
     raise cs.ChatError(502 if r.status_code >= 500 else r.status_code,
                        f"the thread's host registry refused the message ({r.status_code}: {detail}); it was NOT sent",
                        retry_after_s=wait)
+
+
+# V0671 71-RM1: a copy that asked its host for the room's rule within this many seconds does not ask again (an agent that retries a refused post
+# would otherwise cost the host one question per try)
+RULE_ASK_TTL_S = 3.0
+_RULE_ASKED: Dict[str, Tuple[float, bool]] = {}
+
+
+async def fetch_host_rule(db: AsyncSession, conv: Conversation) -> Optional[bool]:
+    """V0671 71-RM1, RESIDENT side: ask the room's HOST for its agent-mTLS rule as it stands now (GET .../rooms/{ref}/rule), and make this copy
+    follow it. Returns the host's answer, or None when it could not be had (unreachable, an older host without the route, an answer that is not the
+    rule): the caller then keeps the copy's own flag and says so. A copy is never moved to a rule the host did not state."""
+    if not conv.host_registry or not conv.remote_ref:
+        return None
+    import time
+    hit = _RULE_ASKED.get(conv.id)
+    if hit is not None and time.monotonic() - hit[0] < RULE_ASK_TTL_S:
+        return hit[1]
+    try:
+        target, kwargs, headers = await federation_target(db, conv.host_registry)
+        r = await peer_client(target, kwargs).get(f"{target.rstrip('/')}/api/v1/federation/chat/rooms/{conv.remote_ref}/rule", headers=headers)
+        if r.status_code != 200:
+            return None
+        said = (r.json() or {}).get("agent_mtls_required")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[CHATFED] asking %s for a room's rule failed: %s", conv.host_registry, type(e).__name__)
+        return None
+    if not isinstance(said, bool):
+        return None
+    if bool(getattr(conv, "agent_mtls_required", False)) != said:
+        conv.agent_mtls_required = said
+        await db.commit()   # the one column, kept now: a refused or admitted post commits nothing else, and the next caller must see the host's word
+    _RULE_ASKED[conv.id] = (time.monotonic(), said)
+    return said
+
+
+# V0671 71-RM2: the host asks an agent's HOME for the agent's mTLS word, and remembers the answer this long (a room's busiest agent costs one question a few
+# seconds, not one per line)
+WORD_TTL_S = 20.0
+_WORD_ASKED: Dict[Tuple[str, str], Tuple[float, Tuple[bool, Optional[str]]]] = {}
+
+
+async def ask_home_word(db: AsyncSession, home: str, dids: List[str], *, fresh: bool = False) -> Optional[Dict[str, Tuple[bool, Optional[str]]]]:
+    """V0671 71-RM2, HOST side: ask a registry for the mTLS word of ITS agents that hold a seat in a room this registry hosts
+    (POST .../agents/mtls). Returns {did (lower case): (enrolled, revoked_at)} for the agents it answered for, or None when the home could not be asked
+    (unreachable, an older registry without the route, an answer that is not a word): callers then keep what the agent's own post or join carried, and say
+    'unknown' where they show a state. The host never relies on the home's claim alone, and never invents a word. `fresh`: ignore what was remembered (V0672
+    72-CF3: a seat is given back on its home's word of THIS moment)."""
+    import time
+    want = sorted({str(d) for d in dids if d})
+    if not want:
+        return {}
+    now = time.monotonic()
+    out: Dict[str, Tuple[bool, Optional[str]]] = {}
+    ask: List[str] = []
+    for d in want:
+        hit = None if fresh else _WORD_ASKED.get((home, d.lower()))
+        if hit is not None and now - hit[0] < WORD_TTL_S:
+            out[d.lower()] = hit[1]
+        else:
+            ask.append(d)
+    if not ask:
+        return out
+    try:
+        target, kwargs, headers = await federation_target(db, home)
+        r = await peer_client(target, kwargs).post(f"{target.rstrip('/')}/api/v1/federation/chat/agents/mtls", headers=headers, json={"dids": ask[:100]})
+        if r.status_code != 200:
+            return None
+        agents = (r.json() or {}).get("agents")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[CHATFED] asking %s for its agents' mTLS word failed: %s", home, type(e).__name__)
+        return None
+    if not isinstance(agents, dict):
+        return None
+    for d, w in agents.items():
+        if isinstance(w, dict) and isinstance(w.get("enrolled"), bool):
+            word = (bool(w["enrolled"]), (str(w["revoked_at"]) if w.get("revoked_at") else None))
+            out[str(d).lower()] = word
+            if word[0] and not word[1] and not fresh:
+                _WORD_ASKED[(home, str(d).lower())] = (now, word)   # only an ACTIVE word is remembered: a lapse is asked again every time, so a re-enrolment counts at once
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -737,6 +1261,16 @@ async def announce_state_to_host(host_registry: str, remote_ref: str, participan
         body = {"conversation_ref": remote_ref, "participant_key": participant_key, "state": state}
         # §TWOAGENT G1 household seat: a join names the agent it goes through, the owner's display and its row's ref
         body.update({k: v for k, v in join.items() if k in ("household_of", "participant_display", "client_ref") and v})
+        # Batch B P4: an accept is a join: an agent's home gives its word for the agent's mTLS identity, as at rooms/join
+        pk = parse_remote_key(participant_key or "")
+        if state == "active" and pk and pk[0].lower().startswith("did:"):
+            try:
+                async with get_db_context() as db2:
+                    active, revoked_at = (await cs.agent_mtls_states(db2, [pk[0]])).get(pk[0].lower(), (False, None))
+                body["member_mtls"] = {"enrolled": bool(active),
+                                       "revoked_at": revoked_at.isoformat() if revoked_at is not None else None}
+            except Exception:  # noqa: BLE001 - no word: a room that asks for it refuses, any other room is unchanged
+                logger.debug("room accept: the agent's mTLS state could not be read", exc_info=True)
         url = f"{target.rstrip('/')}/api/v1/federation/chat/state"
         try:
             r = await peer_client(target, kwargs).post(url, headers=headers, json=body)
@@ -757,6 +1291,31 @@ async def announce_state_to_host(host_registry: str, remote_ref: str, participan
         return False
 
 
+async def tell_host_of_lapse(db: AsyncSession, conv: Conversation, actor: "cs.Actor") -> bool:
+    """RESIDENT -> HOST, V0674 release follow-through: this registry's own gate refused one of its AGENTS a post in its copy of a
+    room that asks for agent mTLS, so the post never reaches the host. The host is told the agent's word as a join carries it
+    (POST /federation/chat/state, state active, member_mtls), and on a lapse holds the seat (chat_rooms.seat_remote): it stops
+    receiving, as a withdrawn vouch at the host's relay route holds it (74-KS). Only a lapse travels; the post itself does not.
+    On the request's own session (the word, the host's address). Best effort: the refusal stands either way."""
+    if actor.ptype != "agent" or not actor.agent_did or not getattr(conv, "host_registry", None):
+        return False
+    try:
+        from agentvault_registry.services import chat_rooms as _rooms
+        word = await _rooms.local_vouching(db, actor)
+        if word is None or (word.get("enrolled") and not word.get("revoked_at")):
+            return False
+        key = remote_key(await local_wire_id(db, "agent", actor.agent_did), self_base_url())
+        target, kwargs, headers = await federation_target(db, conv.host_registry)
+        body = {"conversation_ref": conv.remote_ref, "participant_key": key, "state": "active", "member_mtls": word}
+        r = await peer_client(target, kwargs).post(f"{target.rstrip('/')}/api/v1/federation/chat/state", headers=headers, json=body)
+        if r.status_code not in (200, 201):
+            logger.info("[CHATFED] lapse for %s at %s answered %s", conv.remote_ref, conv.host_registry, r.status_code)
+        return r.status_code in (200, 201)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[CHATFED] lapse for %s not told to its host: %s", getattr(conv, "remote_ref", "?"), type(e).__name__)
+        return False
+
+
 async def mirror_thread_with(db: AsyncSession, actor: "cs.Actor",
                              key: str) -> Optional[Tuple[Conversation, ConversationParticipant]]:
     """The dm between this actor and `key` that the OTHER registry hosts, with the actor's row, or None.
@@ -770,14 +1329,14 @@ async def mirror_thread_with(db: AsyncSession, actor: "cs.Actor",
     me_id = str(actor.developer_id) if actor.ptype == "developer" else str(actor.agent_did or "")
     row = (await db.execute(sa_text("""
         SELECT c.id FROM conversations c
-        JOIN conversation_participants p ON p.conversation_id = c.id AND p.ptype = 'remote' AND p.remote_key = :k
+        JOIN conversation_participants p ON p.conversation_id = c.id AND p.ptype = 'remote' AND p.remote_key = ANY(:ks)
         JOIN conversation_participants me ON me.conversation_id = c.id AND me.ptype = :mt AND (
              (me.ptype = 'developer' AND me.developer_id::text = :mi)
           OR (me.ptype = 'agent' AND lower(me.agent_did) = lower(:mi)))
         WHERE c.host_registry IS NOT NULL AND c.kind = 'dm'
         ORDER BY c.created_at ASC
         LIMIT 1
-    """), {"k": key, "mt": actor.ptype, "mi": me_id})).first()
+    """), {"ks": remote_key_forms(key), "mt": actor.ptype, "mi": me_id})).first()
     if row is None:
         return None
     conv = (await db.execute(select(Conversation).where(Conversation.id == row[0]))).scalars().first()
@@ -845,7 +1404,7 @@ async def _seat_remote_owner(db: AsyncSession, conv: Conversation, parsed: Tuple
     ACTIVE agent participant the owner joins through (it vouches for its own residents, nobody else's)."""
     if parsed[0].lower().startswith("did:"):
         raise cs.ChatError(422, "a household join seats an OWNER (a developer); an agent joins by being addressed")
-    hh = parse_remote_key(household_of or "")
+    hh = parse_remote_key(canonical_remote_key(household_of))
     if not hh or not hh[0].lower().startswith("did:"):
         raise cs.ChatError(422, "household_of must name the agent participant the owner joins through (did@https://its.home)")
     if not await caller_is(db, peer_identity, hh[1]):
@@ -853,13 +1412,13 @@ async def _seat_remote_owner(db: AsyncSession, conv: Conversation, parsed: Tuple
     hh_key = remote_key(*hh)
     agent = (await db.execute(select(ConversationParticipant).where(
         ConversationParticipant.conversation_id == conv.id, ConversationParticipant.ptype == "remote",
-        ConversationParticipant.remote_key == hh_key))).scalars().first()
+        ConversationParticipant.remote_key.in_(remote_key_forms(hh_key))))).scalars().first()
     if agent is None or agent.state != "active":
         raise cs.ChatError(409, "the agent this owner joins through is not an active participant of the thread")
     joiner_key = remote_key(*parsed)
     row = (await db.execute(select(ConversationParticipant).where(
         ConversationParticipant.conversation_id == conv.id, ConversationParticipant.ptype == "remote",
-        ConversationParticipant.remote_key == joiner_key))).scalars().first()
+        ConversationParticipant.remote_key.in_(remote_key_forms(joiner_key))))).scalars().first()
     if row is not None and row.state == "active":
         return {"state": "active", "changed": False, "joined": False}
     if row is None:
@@ -869,6 +1428,7 @@ async def _seat_remote_owner(db: AsyncSession, conv: Conversation, parsed: Tuple
         await db.flush()
     else:
         row.state = "active"
+        row.remote_key = joiner_key          # V0670 70-C12: a seat found under an older form takes the one form
     msg = await post_household_join(db, conv, row, cs.principal_key("remote", joiner_key), (display or joiner_key)[:200],
                                     cs.principal_key("remote", hh_key), client_ref=client_ref)
     return {"state": "active", "changed": True, "joined": True, "seq": int(msg.seq)}
@@ -876,13 +1436,14 @@ async def _seat_remote_owner(db: AsyncSession, conv: Conversation, parsed: Tuple
 
 async def apply_remote_state(db: AsyncSession, conversation_ref: str, participant_key: str, state: str,
                              peer_identity: str, *, household_of: Optional[str] = None,
-                             participant_display: Optional[str] = None, client_ref: Optional[str] = None) -> dict:
+                             participant_display: Optional[str] = None, client_ref: Optional[str] = None,
+                             member_mtls: Optional[dict] = None) -> dict:
     """HOST side of `announce_state_to_host`: the resident's own home says its participant accepted or left. The
     caller must BE that participant's home (resolved from its SVID). An accept of a pending knock tells the
     knocker's owner, the same `chat.request.accepted` a local accept sends."""
     if state not in ("active", "left", "join"):
         raise cs.ChatError(422, "only an accept (active), a leave (left) or an owner's join travels between registries")
-    parsed = parse_remote_key(participant_key or "")
+    parsed = parse_remote_key(canonical_remote_key(participant_key))
     if not parsed:
         raise cs.ChatError(422, "participant_key must be id@https://their.registry")
     if not await caller_is(db, peer_identity, parsed[1]):
@@ -898,14 +1459,15 @@ async def apply_remote_state(db: AsyncSession, conversation_ref: str, participan
             raise cs.ChatError(422, "a household join does not apply to rooms")
         if state == "active":
             from agentvault_registry.services import chat_rooms as _rooms
-            head = await _rooms.seat_remote(db, conv.id, participant_key, participant_display, peer_identity)
+            head = await _rooms.seat_remote(db, conv.id, participant_key, participant_display, peer_identity,
+                                            member_mtls=member_mtls)
             return {"state": head["state"], "changed": True, "room": head}
     if state == "join":
         return await _seat_remote_owner(db, conv, parsed, household_of, participant_display, client_ref, peer_identity)
     part = (await db.execute(select(ConversationParticipant).where(
         ConversationParticipant.conversation_id == conv.id,
         ConversationParticipant.ptype == "remote",
-        ConversationParticipant.remote_key == participant_key))).scalars().first()
+        ConversationParticipant.remote_key.in_(remote_key_forms(participant_key))))).scalars().first()
     if part is None:
         raise cs.ChatError(404, "that participant is not in the thread")
     before = part.state
@@ -916,6 +1478,13 @@ async def apply_remote_state(db: AsyncSession, conversation_ref: str, participan
     if state == "active" and before not in ("pending", "left"):
         raise cs.ChatError(409, f"cannot accept a thread the participant is {before!r} in")
     part.state = state
+    if conv.kind == "room" and state == "left" and before != "left":
+        # V0670 70-C11: where the seat stopped (as set_state records it for a seat of this registry)
+        cs.mark_stopped(part, conv.last_seq if before == "active" else 0, before != "active")
+    if conv.kind == "room" and before == "pending" and state == "left" and getattr(part, "role", None) != "invited":
+        # V0670 70-C7: a request to join withdrawn from the joiner's copy, said in the room where its operators were asked
+        from agentvault_registry.services import chat_rooms as _rooms
+        await _rooms.note_withdrawn(db, conv, part)
     notice = cs.accepted_knock_notice(conv, before, state, part)
     await db.commit()
     if notice is not None:
@@ -968,6 +1537,27 @@ async def caller_is(db: AsyncSession, peer_identity: Optional[str], registry_url
     return caller is not None and bool(registry_url) and caller == await resolve_peer_name(db, registry_url)
 
 
+PACK_TIMER = "pack:host"          # retention_set_by on a copy whose timer is its host's pack window (no migration: the marker is the record)
+
+
+def _follow_pack_window(conv: Conversation, said: Any) -> None:
+    """V0673 73-P3: a copy keeps the window its host states (an organization's enforced pack on the room) as its timer: the shorter of it and a timer the copy has of its own
+    (a local timer stays, a shorter one wins); the host's silence clears only a timer this set (the marker), never one a member set. An older host states nothing and changes
+    nothing (the key is absent: the caller never gets here)."""
+    hours = said if isinstance(said, int) and not isinstance(said, bool) and said > 0 else None
+    ours = str(getattr(conv, "retention_set_by", None) or "") == PACK_TIMER
+    if hours is None:
+        if ours:
+            conv.retention_hours = None
+            conv.retention_set_by = None
+            conv.retention_set_at = None
+        return
+    if conv.retention_hours is None or ours or int(conv.retention_hours) > hours:
+        conv.retention_hours = hours
+        conv.retention_set_by = PACK_TIMER
+        conv.retention_set_at = datetime.datetime.now(datetime.timezone.utc)
+
+
 async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str) -> dict:
     """Mirror one delivered message. IDEMPOTENT: the same (conversation,
     remote_seq) lands once, and a repeat is reported as such rather than
@@ -1015,15 +1605,23 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
     # V0659 (f): in a room, each of our principals' seat is what the HOST says (pending for an invite, active once
     # accepted, left once removed), never a seat this registry decides.
     host_state: Dict[str, str] = {}
+    host_role: Dict[str, str] = {}
     for p in c_in.get("participants") or []:
         parsed_p = parse_remote_key(str(p.get("key") or ""))
         if parsed_p and parsed_p[1] == origin(base):
             host_state[parsed_p[0].lower()] = str(p.get("state") or "active")
+            host_role[parsed_p[0].lower()] = str(p.get("role") or "")
     handle_of: Dict[Any, str] = {}
 
     def _room_seat(handle: Optional[str]) -> str:
         st = host_state.get(str(handle or "").lower(), "active")
         return st if st in ("active", "pending", "left") else "left"
+
+    def _room_role(handle: Optional[str]) -> str:
+        # V0670 70-C7: a waiting seat is an invitation (its resident takes or declines it) or its own request to join (it
+        # waits for the host's operators, or withdraws it): the host's word, as for its state
+        h = str(handle or "").lower()
+        return "invited" if host_state.get(h) == "pending" and host_role.get(h) == "invited" else "member"
     for h in local_handles:
         if h.lower().startswith("did:"):
             arow = (await db.execute(sa_text("SELECT did, status FROM agents WHERE did = :d"), {"d": h})).first()
@@ -1078,27 +1676,80 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
             if conv is None:
                 raise cs.ChatError(500, "mirror create raced and could not recover")
 
+    if conv_kind == "room":
+        # Batch B P2: the host's head on every delivery (a mirror kept the title it was created with and the topic and rule of
+        # the join, so a change on the host never reached it), and the developer behind the room's owner as the host states
+        # it; the host vouches only for its own developers, so a key naming another registry is not kept
+        if "title" in c_in and c_in.get("title"):
+            conv.title = str(c_in.get("title"))[:200]
+        if "topic" in c_in:
+            conv.topic = (str(c_in.get("topic"))[:200] if c_in.get("topic") is not None else None)
+        if c_in.get("join_rule") in ("invited", "request", "anyone"):
+            conv.join_rule = c_in.get("join_rule")
+        if "agent_mtls_required" in c_in:             # Batch B P4: the rule the copy enforces for this registry's own agents
+            conv.agent_mtls_required = bool(c_in.get("agent_mtls_required"))
+        if "files_stay_on_host" in c_in:              # V0674 74-AT: the room keeps its files on its host; this copy does not fetch them
+            conv.files_stay_on_host = bool(c_in.get("files_stay_on_host"))
+        if "no_secrets" in c_in:                      # V0678 77-L7: a copy shows its host's rule (the host judges)
+            conv.no_secrets = bool(c_in.get("no_secrets"))
+        if "logo" in c_in:                            # V0670 70-C6: the logo the host shows, kept only from the host's own origin
+            conv.logo_url = _host_logo(c_in.get("logo"), host)
+        if "pack_retention_hours" in c_in:            # V0673 73-P3: the window the host's organization puts on the room; a copy keeps it as its own timer
+            _follow_pack_window(conv, c_in.get("pack_retention_hours"))
+        ok = parse_remote_key(str(c_in.get("owner_key") or ""))
+        conv.owner_key = (f"rem:{remote_key(ok[0], ok[1])}" if ok and ok[1] == origin(host) else None)
+
     # ── participants: ours as themselves, everyone else as remote ───────────
     rows_now = (await db.execute(select(ConversationParticipant).where(
         ConversationParticipant.conversation_id == conv.id))).scalars().all()
     have = {(p.ptype, p.developer_id, p.agent_did, p.remote_key) for p in rows_now}
+    stops: List[Tuple[ConversationParticipant, bool]] = []     # V0670 70-C11: residents this delivery stops
     if conv_kind == "room":
         # an existing seat follows the host's word on every delivery (an invite accepted, a member removed)
         for p in rows_now:
-            if p.ptype == "developer" and p.developer_id in handle_of:
-                p.state = _room_seat(handle_of[p.developer_id])
-            elif p.ptype == "agent" and p.agent_did in handle_of:
-                p.state = _room_seat(handle_of[p.agent_did])
-            elif p.ptype == "remote":
+            was = p.state
+            if p.ptype == "remote":
                 st = next((str(q.get("state") or "") for q in (c_in.get("participants") or [])
                            if str(q.get("key") or "") == p.remote_key), "")
                 if st in ("active", "pending", "left"):
                     p.state = st
+                continue
+            if p.ptype == "developer" and p.developer_id in handle_of:
+                handle = handle_of[p.developer_id]
+            elif p.ptype == "agent" and p.agent_did in handle_of:
+                handle = handle_of[p.agent_did]
+            else:
+                continue
+            st = _room_seat(handle)
+            if was == "left" and st == "active":
+                # V0670 70-C11: a resident that left is seated again only by its own join here (join_by_address), never by
+                # a delivery: one sent before the host heard the leave still names it active, and would undo the leave
+                continue
+            p.state = st
+            p.role = _room_role(handle)
+            if p.state == "left" and was != "left":
+                stops.append((p, was != "active"))      # V0670 70-C11: it reads up to the line that brought its stop
+    # Batch B P2: every remote seat keeps the name its home states (the participant list), new seats below too
+    from agentvault_registry.services import chat_remote_identity as _rid     # V0670 70-C9: the identity the host forwards, kept seat by seat
+    for q in (c_in.get("participants") or []):
+        qk = str(q.get("key") or "")
+        for p in rows_now:
+            if p.ptype == "remote" and p.remote_key == qk:
+                _rid.keep_on_seat(p, q.get("identity"), host, host)
+    wire_names = {str(q.get("key") or ""): cs.clean_display_name(q.get("name"))
+                  for q in (c_in.get("participants") or []) if isinstance(q, dict)}
+    for p in rows_now:
+        if p.ptype == "remote" and wire_names.get(p.remote_key or ""):
+            p.display_name = wire_names[p.remote_key]
     for did in resident_ids:
         if ("developer", did, None, None) not in have:
-            db.add(ConversationParticipant(
+            seat_row = ConversationParticipant(
                 conversation_id=conv.id, ptype="developer", developer_id=did,
-                role="member", state=_room_seat(handle_of.get(did)) if conv_kind == "room" else "active"))
+                role=_room_role(handle_of.get(did)) if conv_kind == "room" else "member",
+                state=_room_seat(handle_of.get(did)) if conv_kind == "room" else "active")
+            db.add(seat_row)
+            if conv_kind == "room" and seat_row.state == "left":
+                stops.append((seat_row, True))     # V0670 70-C11: a seat this copy never had in: only this line
     pending_agents: List[str] = []
     for ad in resident_agents:
         if ("agent", None, ad, None) not in have:
@@ -1109,8 +1760,12 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
             blocked = (await cs.blocks_between(db, cs.principal_key("agent", ad),
                                                cs.principal_key("remote", first_sender_key)))["a_blocks_b"]
             seat = "left" if blocked else (_room_seat(handle_of.get(ad)) if conv_kind == "room" else "pending")
-            db.add(ConversationParticipant(
-                conversation_id=conv.id, ptype="agent", agent_did=ad, role="member", state=seat))
+            seat_row = ConversationParticipant(
+                conversation_id=conv.id, ptype="agent", agent_did=ad,
+                role=_room_role(handle_of.get(ad)) if conv_kind == "room" else "member", state=seat)
+            db.add(seat_row)
+            if conv_kind == "room" and seat == "left":
+                stops.append((seat_row, True))     # V0670 70-C11: a seat this copy never had in: only this line
             if seat == "pending":
                 pending_agents.append(ad)
     for p in (c_in.get("participants") or []):
@@ -1122,7 +1777,9 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
             st = str(p.get("state") or "active") if conv_kind == "room" else "active"
             db.add(ConversationParticipant(
                 conversation_id=conv.id, ptype="remote", remote_key=key,
-                role="member", state=st if st in ("active", "pending", "left") else "left"))
+                role="member", state=st if st in ("active", "pending", "left") else "left",
+                display_name=cs.clean_display_name(p.get("name")),
+                remote_identity=(_rid.sanitize(p.get("identity")) if _rid.accepted(key, host, host) else None)))
     await db.flush()
 
     # ── the message, exactly once ───────────────────────────────────────────
@@ -1157,6 +1814,7 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
         reason = cs.validate_card(m_in.get("card"), rail_author=False)
         if reason:
             raise cs.ChatError(422, f"federated card refused: {reason}")
+        m_in = {**m_in, "card": await _own_copy_of_file(db, conv.id, m_in.get("card"))}     # V0670 70-C5
 
     seq = (await db.execute(sa_text(
         "UPDATE conversations SET last_seq = last_seq + 1, last_message_at = now(), "
@@ -1164,9 +1822,13 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
         {"cid": conv.id,
          "pv": cs.preview_for(kind, m_in.get("body"), m_in.get("card"))})).scalar_one()
 
+    for stopped_row, waiting in stops:
+        # V0670 70-C11: a resident the host's word stopped reads this copy up to and including the line that brought it
+        cs.mark_stopped(stopped_row, int(seq), waiting)
+    mentions = await mentions_from_wire(db, m_in.get("mentions"), m_in.get("mention_names"))     # Batch B P2: whom the line names, as our keys; V0670 70-C10: by the host's words
     msg = ChatMessage(
         id=str(uuid.uuid4()), conversation_id=conv.id, seq=int(seq),
-        sender_ptype=sender_ptype, sender_id=sender_local,
+        sender_ptype=sender_ptype, sender_id=sender_local, mentions=mentions,
         kind=kind, body=m_in.get("body"), card=m_in.get("card"),
         client_ref=str(m_in.get("client_ref") or f"fed-{remote_seq}"),
         remote_seq=remote_seq, origin_registry=host,
@@ -1194,5 +1856,8 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
             "seq": int(seq), "remote_seq": remote_seq,
             "residents": resident_ids, "resident_agents": resident_agents, "pending_agents": pending_agents,
             "sender_ptype": sender_ptype, "sender_local": sender_local,
-            "sender_display": sender.get("display_name") or sender_key,
-            "message_id": msg.id, "peer": peer_identity}
+            # V0669: the name the host stated, else the one this registry knows for that sender: never its raw key
+            "sender_display": cs.clean_display_name(sender.get("display_name"))
+            or (await cs.display_names(db, [cs.principal_key(sender_ptype, sender_local)])).get(
+                cs.principal_key(sender_ptype, sender_local)) or cs.remote_fallback_name(sender_key),
+            "message_id": msg.id, "peer": peer_identity, "mentions": mentions or []}

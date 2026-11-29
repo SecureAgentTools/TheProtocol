@@ -87,9 +87,8 @@ EXPECTED_EVENTS: Dict[tuple, List[Dict[str, Any]]] = {
     ("POST", "/onboard/create_agent"): [
         {"event_type": "AgentOnboarded"},
     ],
-    ("POST", "/agents/heartbeat"): [
-        {"event_type": "AgentHeartbeat"},
-    ],
+    # V0677 77-HB1: a heartbeat writes presence and is leaving the ledger (77-HB0, 77-HB2), so it expects no event here; the
+    # ledger-write check is /admin/ledger-probe's own LedgerProbe (Admin meta, below).
 
     # ----- Governance (governance.py uses emit_background) -----------------
     ("POST", "/governance/proposals"): [
@@ -169,6 +168,9 @@ EXPECTED_EVENTS: Dict[tuple, List[Dict[str, Any]]] = {
     # ----- Admin meta (foreground await) -----------------------------------
     ("POST", "/admin/projection-snapshot"): [
         {"event_type": "ProjectionSnapshot"},
+    ],
+    ("POST", "/admin/ledger-probe"): [
+        {"event_type": "LedgerProbe"},
     ],
     ("PUT", "/admin/event-emission-policies/{event_type}"): [
         {"event_type": "EventEmissionPolicyUpdated"},

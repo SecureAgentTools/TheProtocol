@@ -7,6 +7,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import fs from 'node:fs'
+import path from 'node:path'
 
 const h = vi.hoisted(() => ({ svc: {} as Record<string, ReturnType<typeof vi.fn>> }))
 vi.mock('@/services/api/organizationService', () => ({ organizationService: h.svc }))
@@ -117,4 +119,45 @@ describe('the guide reads only for the people it shows to', () => {
     await guide()
     expect(reads()).toEqual([1, 1, 1, 1, 1])
   })
+})
+
+// V0678 (the console proof fes-20261128T102442Z-b90d, lifecycle organization_mark_why): axe measured the guide's step text
+// at 3.36:1 (#5d6a7a on #0a141d, rgba(148,163,184,0.6) since the guide was written) on the settings tab. Which of its
+// steps axe can measure depends on where the page has scrolled (the others read "incomplete" over a gradient), so the
+// rule is held here, on every text the guide declares a colour for, over the page backgrounds measured on this page.
+describe('its texts read at least 4.5:1 on the organization page (the console proof\'s a11y check)', () => {
+  type RGB = [number, number, number]
+  type Paint = { rgb: RGB; a: number }
+  const css = fs.readFileSync(path.join(__dirname, 'OrgSetupChecklist.vue'), 'utf8')
+  function declared(selector: string): Paint | null {
+    const at = css.indexOf(`${selector} {`)
+    if (at < 0) return null
+    const block = css.slice(at, css.indexOf('}', at))
+    const m = block.match(/(?:^|[\s;{])color:\s*([^;]+);/)
+    if (!m) return null
+    const v = m[1].trim()
+    const rgba = v.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/)
+    if (rgba) return { rgb: [Number(rgba[1]), Number(rgba[2]), Number(rgba[3])], a: rgba[4] === undefined ? 1 : Number(rgba[4]) }
+    throw new Error(`a colour this test does not read: ${v}`)
+  }
+  const hexRgb = (x: string): RGB => [0, 2, 4].map((i) => parseInt(x.slice(1 + i, 3 + i), 16)) as RGB
+  const over = (fg: Paint, bg: RGB): RGB => fg.rgb.map((c, i) => Math.round(fg.a * c + (1 - fg.a) * bg[i])) as RGB
+  const lum = ([r, g, b]: RGB) => {
+    const lin = (c: number) => { const s = c / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4 }
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+  }
+  const ratio = (a: RGB, b: RGB) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05) }
+
+  // #0a141d is what axe resolved under the guide (its own tint is 3.5 % of the theme's primary); the tab panel is #0d1626 and
+  // axe measured #141d2d under the settings' logo controls (OrgMarkWhy.test.ts)
+  for (const page of ['#0a141d', '#0d1626', '#141d2d']) {
+    it(`each text over ${page}`, () => {
+      const under = hexRgb(page)
+      for (const sel of ['.osg-title', '.osg-step-title', '.osg-step--done .osg-step-title', '.osg-opt', '.osg-step-text']) {
+        const fg = declared(sel)
+        expect(fg, `${sel} declares its colour`).not.toBeNull()
+        expect(ratio(over(fg!, under), under), sel).toBeGreaterThanOrEqual(4.5)
+      }
+    })
+  }
 })

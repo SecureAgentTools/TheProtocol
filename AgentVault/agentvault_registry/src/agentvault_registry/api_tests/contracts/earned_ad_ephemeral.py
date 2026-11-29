@@ -51,11 +51,16 @@ anywhere else reads it unset: the safe answer.
              refresh): a move the registry shows and the event store never recorded is the drift a delta of 0.0 cannot
              see (CLAUDE.md PART 4):
                tegTreasuryReceive           1 unit back to the treasury (TreasurySlashReceived)
-               distributeFromFeeCollector   0.01 from the fee account to the agent; the run first pays a fee of
-                                            its own (V0651: 4 units from its agent to a second agent of its own,
-                                            the frame's transfer fee); a payout refused because another rail drew
-                                            on the account between the read and the payout is paid for again and
-                                            retried once, then NOT MEASURED, named (never a pass)
+               distributeFromFeeCollector   0.01 from the fee account to an agent of the run's own that holds nothing
+                                            else (V0671 71-T2); the run first pays a fee of its own (V0651: 4 units
+                                            from its agent to a second agent of its own, the frame's transfer fee) and
+                                            pays out AT ONCE, with no read of the shared fee account in between (a read
+                                            is a window another suite's fund-agent can empty the account in); the payout
+                                            is proved by the recipient's registry balance AND the ledger's projection of
+                                            it moving by the unit. A payout the TEG refuses as drained is paid for again
+                                            and tried again, up to PAYOUT_TRIES, then NOT MEASURED, named (never a pass);
+                                            the same disagreement on every try with the account reading enough each time
+                                            is red
              What the agent holds at the end goes back to the treasury, and the agent and its developer are removed
              (Throwaways.close). tegTreasuryIssue is not run, here or anywhere: minting is never automated (decision
              D9), so its row keeps that reason (the by-design reasons table). Why only there: a payout from the fee account is
@@ -577,21 +582,33 @@ async def lifecycle_earn_ephemeral_value(rpc: Any, parse: Any, bag: Any, outcome
         # drained is paid for again and tried again, up to PAYOUT_TRIES times; only then is the row NOT MEASURED, with
         # every read named. A refusal while the account still reads enough stays red (the read and the payout disagree).
         fee_agent = await t.agent(dev, "fee")
-        ok, fee, before, paid_why, drained, reads, ended = False, None, None, None, 0, [], "tries"
-        for i in range(PAYOUT_TRIES):
+        # V0671 71-T2 (V0670's pair proof on f66dd9d7fe3f: this row read NOT MEASURED on all four tries): the payout is proved by what the run caused, on an agent that
+        # holds nothing else, never by the shared fee account. The old shape read that account before the payout (and an agent's balance, which waits for the ledger)
+        # and gated the payout on the read: with the suites side by side every window between the run's own fee and the payout is one another rail's fund-agent
+        # can empty the account in. Now: the run pays its own fee and pays out AT ONCE, no read between; the recipient is an agent of the run's own, read once
+        # before the first try (it holds nothing, nothing but the payout reaches it), and the payout is proved by its registry balance AND the ledger's projection
+        # of it moving by exactly the unit. A refusal in the TEG's own words ("insufficient fee_collector balance") is another rail's draw: the run pays again and
+        # tries again, up to PAYOUT_TRIES; only then is the row NOT MEASURED, naming the refusals. The account is read AFTER a refusal only, to say what it held:
+        # a refusal on every try while the account read enough every time stays red (the read and the payout disagree), a mix is another rail's draw.
+        rcv = await t.agent(dev, "payout")
+        ok, paid_why, drained, enough, reads, ended = False, None, 0, 0, [], "tries"
+        before = (None, None)
+        if rcv.get("why"):
+            ended = "no_recipient"
+        else:
+            rdid, rowner = rcv["did"], rcv["owner_jwt"]
+            before = await _settled(rpc, parse, bag, rdid, rowner)
+            if None in before:
+                ended = "no_baseline"
+        for i in range(PAYOUT_TRIES if ended == "tries" else 0):
             n = "" if i == 0 else ("-again" if i == 1 else f"-again{i}")
             if i:
                 await asyncio.sleep(PAYOUT_PAUSE_SEC)
             paid_why = await _pay_a_fee(rpc, parse, bag, t, dev, ag, f"{tag}{n}", ag2=fee_agent)
-            fee = await _fee_held(bag, parse)
-            reads.append(fee)
-            if paid_why is not None or fee is None:
+            if paid_why is not None:
                 ended = "unpaid"
                 break
-            if fee < FEE_UNIT:
-                continue                       # drawn on before the read: pay again
-            before = await _settled(rpc, parse, bag, did, owner)
-            ok, _ = await effect(bag, parse, DISTRIBUTE, {"target_agent_did": did, "amount": str(FEE_UNIT),
+            ok, _ = await effect(bag, parse, DISTRIBUTE, {"target_agent_did": rdid, "amount": str(FEE_UNIT),
                                                           "reason": "manual_payout",
                                                           "reference_id": f"mcp-earn-payout-{tag}{n}"}, outcomes)
             if ok:
@@ -600,32 +617,30 @@ async def lifecycle_earn_ephemeral_value(rpc: Any, parse: Any, bag: Any, outcome
             if not _drained(outcomes.get(effect_name(DISTRIBUTE))):
                 ended = "refused"              # refused for another reason: the row says which, and stays red
                 break
+            drained += 1                       # drawn on between the run's fee and its payout: pay again
             now = await _fee_held(bag, parse)
-            if now is None or now >= FEE_UNIT:
-                ended = "refused"              # refused while the account reads enough: a finding, kept red
-                break
-            drained += 1                       # drawn on between the read and the payout: pay again
-        if ended == "unpaid":
-            effect_unmeasured(outcomes, DISTRIBUTE, f"this frame's fee account holds {fee} (read by getFeeCollectorInfo), "
-                                                    f"under the {FEE_UNIT} the step pays out"
-                                                    + (f", and the run's own fee was not paid: {paid_why}" if paid_why
-                                                       else ""))
+            reads.append(now)
+            if now is not None and now >= FEE_UNIT:
+                enough += 1
+        if ended == "no_recipient":
+            effect_unmeasured(outcomes, DISTRIBUTE, f"no agent of the run's own to pay out to: {rcv.get('why')}")
+        elif ended == "no_baseline":
+            effect_unmeasured(outcomes, DISTRIBUTE, f"the payout's recipient could not be read before the payout (registry {before[0]}, ledger {before[1]}), "
+                                                    f"so the move would not be shown")
+        elif ended == "unpaid":
+            effect_unmeasured(outcomes, DISTRIBUTE, f"the run's own fee was not paid: {paid_why}")
+        elif ended == "tries" and enough == PAYOUT_TRIES:
+            lc()._bugfind(outcomes, effect_name(DISTRIBUTE), "admin_effect",
+                          f"distributeFromFeeCollector: refused as drained on each of {PAYOUT_TRIES} tries while the fee account read {', '.join(str(r) for r in reads)} "
+                          f"after each: the read and the payout disagree")
         elif ended == "tries":
             effect_unmeasured(outcomes, DISTRIBUTE, (
                 f"the fee account was drawn on by another rail on each of the run's {PAYOUT_TRIES} tries, though the run "
-                f"paid a fee of its own before each (it read {', '.join(str(r) for r in reads)}; {drained} of the "
-                f"payouts were refused as drained): every fund-agent on this frame draws on the account first while "
+                f"paid a fee of its own and paid out at once ({drained} of the payouts were refused as drained; the account read "
+                f"{', '.join(str(r) for r in reads)} after them): every fund-agent on this frame draws on the account first while "
                 f"the suites run, so the payout could not be measured"))
         if ok:
-            await _moved(rpc, parse, bag, outcomes, DISTRIBUTE, did, owner, before, FEE_UNIT)
-            after_fee = await _fee_held(bag, parse)
-            row = outcomes.get(effect_name(DISTRIBUTE)) or {}
-            if row.get("healthy") and (after_fee is None or abs((fee - after_fee) - FEE_UNIT) > Decimal("0.000001")):
-                # other agents pay fees beside the run, so only a fee account that did not fall is a finding
-                if after_fee is None or after_fee >= fee:
-                    lc()._bugfind(outcomes, effect_name(DISTRIBUTE), "admin_effect",
-                                  f"distributeFromFeeCollector: the fee account read {fee} before and {after_fee} "
-                                  f"after paying {FEE_UNIT} out")
+            await _moved(rpc, parse, bag, outcomes, DISTRIBUTE, rdid, rowner, before, FEE_UNIT)
     finally:
         await t.close()
 

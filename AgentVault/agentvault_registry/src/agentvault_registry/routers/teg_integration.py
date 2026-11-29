@@ -120,6 +120,15 @@ FX_HELD_PHASES = ("swap_unknown", "egress_unknown", "egress_2pc_unknown", "redel
                   "refund_unknown")
 
 
+def swap_leg_keys(swap_id: str) -> Dict[str, str]:
+    """V0679 78-HS: a cross-currency swap's leg keys by their part (lock, credit, fee, refund), from services/fx_leg_keys.leg_key (the
+    one derivation; tests/test_fx_leg_keys_and_reserves_v0677.py holds the booth's own equal to it). The close of a held swap
+    (services/fx_held_close.py) and the keeper's refund of one read these, so they read and run the very legs the swap ran."""
+    from agentvault_registry.services.fx_leg_keys import leg_key
+    return {"lock": leg_key(swap_id, "leg1-lock"), "credit": leg_key(swap_id, "leg2-credit"), "fee": leg_key(swap_id, "leg2-fee"),
+            "refund": leg_key(swap_id, "refund")}
+
+
 def _canonical_amount(amount: Any) -> str:
     """One spelling per value (1.99 and 1.990000000000000000 alike), so a replay under an idempotency key carries the
     same request as the attempt it replays (the TEG compares the parameters it hashed for the key)."""
@@ -958,11 +967,14 @@ async def _fx_move_until_known(teg_base: str, admin_key: str, **move) -> Tuple[s
 def _emit_fx_event(event_type: str, *, swap_id: str, sender_did: str, receiver_did: str,
                    amount_in, source_currency: str, amount_out_net, fee, dest_currency: str,
                    rate, source_frame: str, dest_frame: str, source_teg: str, dest_teg: str,
-                   reason: Optional[str] = None) -> None:
+                   reason: Optional[str] = None, reserves: Optional[Dict[str, str]] = None) -> None:
     """Emit an FX audit event to the LOCAL ES. NOT a LedgerBalanceChanged → does
     not affect supply (the per-frame auditor only counts LedgerBalanceChanged kinds);
     this is the audit trail WS-E reads for value-conservation (I3).
-    `reason` (optional) records WHY a swap refunded (surfaced in the FX desk)."""
+    `reason` (optional) records WHY a swap refunded (surfaced in the FX desk).
+    `reserves` (optional, V0677 77-S1): the two reserve balances a pool-priced swap read before pricing
+    (`source_reserve`, `dest_reserve`), so the rate can be recomputed from the event and not only repeated; additive keys,
+    absent when the swap read no reserve (fixed rate)."""
     try:
         from agentvault_registry.event_emitter import get_event_emitter
         em = get_event_emitter()
@@ -978,6 +990,8 @@ def _emit_fx_event(event_type: str, *, swap_id: str, sender_did: str, receiver_d
                 "rate": str(rate), "source_frame": source_frame, "dest_frame": dest_frame,
                 "source_teg": source_teg, "dest_teg": dest_teg,
                 **({"refund_reason": str(reason)} if reason else {}),
+                **({"source_reserve": str(reserves["source_reserve"]), "dest_reserve": str(reserves["dest_reserve"])}
+                   if reserves else {}),
             },
             idempotency_key=f"{event_type}:{swap_id}",
         )
@@ -5885,6 +5899,7 @@ async def _fx_cross_currency_swap(
     # (it hosts the fee_collector); the source applies it, else falls back to own env.
     _dest_pool_pct = await _resolve_peer_fx_pool_pct(db, target_peer=target_peer)
     _split_src = "dest-card" if _dest_pool_pct is not None else "source-env"
+    _priced_reserves: Optional[Dict[str, str]] = None   # V0677 77-S1: the two reserves the pool priced from (pool only)
     if _mode == "pool":
         # Cross-frame constant-product AMM — price off BOTH reserves (x=AVT, y=BVT).
         try:
@@ -5894,6 +5909,7 @@ async def _fx_cross_currency_swap(
             # §REPATLANE (V0603): the swap prices before its first leg, so this refusal says that nothing moved
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                                 detail=internal_detail(e, f"FX pool: reserve read failed {NO_FUNDS_MOVED}", logger))
+        _priced_reserves = {"source_reserve": str(local_res), "dest_reserve": str(dest_res)}
         _src_is_avt = (source_currency == "AVT")
         x_avt = local_res if _src_is_avt else dest_res
         y_bvt = dest_res if _src_is_avt else local_res
@@ -5944,7 +5960,8 @@ async def _fx_cross_currency_swap(
                                      currency=source_currency, parked_at_did="@fx_reserve", phase="swap_unknown",
                                      origin_teg_id=local_teg_id, origin_registry_id=_get_local_registry_id(),
                                      receiver_did=xfer_req.receiver_did,
-                                     note=f"the source lock's outcome is not known ({why1}); {_src_held}")
+                                     note=f"the source lock's outcome is not known ({why1}); {_src_held}",
+                                     swap_stage="lock", dest_teg_id=target_teg_id, dest_registry_id=target_registry_id)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
                             detail=(f"FX leg1 (source lock) {OUTCOME_UNKNOWN}: held for a ledger read, nothing "
                                     f"refunded (swap {swap_id}, key={leg1_key}): {why1}"))
@@ -5965,7 +5982,8 @@ async def _fx_cross_currency_swap(
                                      currency=source_currency, parked_at_did="@fx_reserve", phase="swap_unknown",
                                      origin_teg_id=local_teg_id, origin_registry_id=_get_local_registry_id(),
                                      receiver_did=xfer_req.receiver_did,
-                                     note=f"the credit's outcome is not known ({credit_detail}); {_held}")
+                                     note=f"the credit's outcome is not known ({credit_detail}); {_held}",
+                                     swap_stage="credit", dest_teg_id=target_teg_id, dest_registry_id=target_registry_id)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
                             detail=(f"FX swap credit at destination {OUTCOME_UNKNOWN}: held for a ledger read, nothing "
                                     f"refunded (swap {swap_id}, credit key={credit_key}): {credit_detail}"))
@@ -5989,7 +6007,8 @@ async def _fx_cross_currency_swap(
                                      currency=source_currency, parked_at_did="@fx_reserve", phase="swap_unknown",
                                      origin_teg_id=local_teg_id, origin_registry_id=_get_local_registry_id(),
                                      receiver_did=xfer_req.receiver_did,
-                                     note=f"the credit was refused, the source refund {st_r} ({why_r}); {_held}")
+                                     note=f"the credit was refused, the source refund {st_r} ({why_r}); {_held}",
+                                     swap_stage="refund", dest_teg_id=target_teg_id, dest_registry_id=target_registry_id)
         _what = ("the source refund FAILED" if st_r == "refused"
                  else f"the source refund's outcome is not known {OUTCOME_UNKNOWN}")
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
@@ -6021,7 +6040,8 @@ async def _fx_cross_currency_swap(
                    receiver_did=xfer_req.receiver_did, amount_in=amount_in,
                    source_currency=source_currency, amount_out_net=amount_out_net, fee=fee,
                    dest_currency=dest_currency, rate=rate, source_frame=src_frame,
-                   dest_frame=dst_frame, source_teg=local_teg_id, dest_teg=target_teg_id)
+                   dest_frame=dst_frame, source_teg=local_teg_id, dest_teg=target_teg_id,
+                   reserves=_priced_reserves)
     try:
         _tx_hash = r1.json().get("transaction_id")
     except Exception:
@@ -6820,8 +6840,17 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
 
     # IRONKEY L2 spend gate (pre-escrow, Δ-safe): cross-registry → same_registry=False.
     # counterparty_did passed for the same reason as the local path (§SHOWCASEFED).
-    await enforce_agent_spend(db, sender_did, xfer_req.amount, same_registry=False,
-                              counterparty_did=xfer_req.receiver_did, request=request)
+    # Batch B P1 (O2): its refusal (the agent's spend policy, the org ceiling, a delegation caveat) comes before anything
+    # is dispatched, and says so (NO_FUNDS_MOVED): a payout staged through this sender (the Guild's verify and dispute
+    # payout, a contract's release) then goes back to escrow and can run again, instead of being held for an
+    # administrator as an answer that proves nothing (services/payout_outcome.stage_failure_outcome).
+    try:
+        await enforce_agent_spend(db, sender_did, xfer_req.amount, same_registry=False,
+                                  counterparty_did=xfer_req.receiver_did, request=request)
+    except HTTPException as exc:
+        if exc.status_code == 403 and isinstance(exc.detail, str) and NO_FUNDS_MOVED not in exc.detail:
+            raise HTTPException(status_code=403, detail=f"{exc.detail} {NO_FUNDS_MOVED}", headers=exc.headers) from exc
+        raise
 
     # §SUBAGENT-LIABILITY-V3 — the FOREIGN money-leg draws from the PRINCIPAL's purse. The IRONKEY spend
     # gate above ran on the ACTING agent (its caveats bind the spend, per the /teg/transfer template at
@@ -9067,7 +9096,9 @@ async def _record_fx_dead_letter(db: AsyncSession, *, route_id: str, origin_did:
                                  currency: str, parked_at_did: str, phase: str = "pre_conversion",
                                  origin_teg_id: Optional[str] = None,
                                  origin_registry_id: Optional[str] = None,
-                                 receiver_did: Optional[str] = None, note: Optional[str] = None) -> None:
+                                 receiver_did: Optional[str] = None, note: Optional[str] = None,
+                                 swap_stage: Optional[str] = None, dest_teg_id: Optional[str] = None,
+                                 dest_registry_id: Optional[str] = None) -> None:
     """Idempotently record funds parked at @fx_router by a failed-compensation route so the
     fx_router_keeper can refund the original sender (true auto-refund). One row per route_id;
     best-effort — NEVER raise into the hot path (the route already failed; this is bookkeeping).
@@ -9078,16 +9109,20 @@ async def _record_fx_dead_letter(db: AsyncSession, *, route_id: str, origin_did:
             """
             INSERT INTO fx_route_dead_letters
                 (id, route_id, origin_did, origin_teg_id, origin_registry_id, amount, currency,
-                 parked_at_did, phase, status, retries, receiver_did, last_error, created_at)
+                 parked_at_did, phase, status, retries, receiver_did, last_error, created_at,
+                 swap_stage, dest_teg_id, dest_registry_id)
             VALUES (:id, :route_id, :origin_did, :otid, :orid, :amount, :ccy,
-                    :parked, :phase, 'pending', 0, :receiver, :note, now())
+                    :parked, :phase, 'pending', 0, :receiver, :note, now(),
+                    :stage, :dtid, :drid)
             ON CONFLICT (route_id) DO NOTHING
             RETURNING id
             """
         ), {"id": str(uuid.uuid4()), "route_id": route_id, "origin_did": origin_did,
             "otid": origin_teg_id, "orid": origin_registry_id, "amount": str(amount),
             "ccy": currency, "parked": parked_at_did, "phase": phase,
-            "receiver": receiver_did, "note": (note or None) and str(note)[:480]})
+            "receiver": receiver_did, "note": (note or None) and str(note)[:480],
+            # V0679 78-HS: a held swap names where it stopped and where its credit runs (services/fx_held_close.py reads them)
+            "stage": swap_stage, "dtid": dest_teg_id, "drid": dest_registry_id})
         _inserted = _res.first() is not None
         await db.commit()
         if not _inserted:
@@ -9278,7 +9313,7 @@ def _rkeeper_cfg_dict(cfg) -> dict:
 @limiter.limit("600/minute")
 async def fx_dead_letters_list(
     request: Request,
-    status_filter: str = Query("pending", alias="status", pattern="^(pending|refunded|swept|failed|all)$"),
+    status_filter: str = Query("pending", alias="status", pattern="^(pending|refunded|swept|failed|closed|all)$"),
     limit: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
     admin: models.Developer = Security(security.require_admin_flag("admin_treasury")),
@@ -9311,10 +9346,51 @@ async def fx_dead_letters_list(
             "locally_refundable": r.phase == "pre_conversion",
             # §REPATLANE-2 (V0603): a paying leg whose outcome is not known; nothing refunds it on its own
             "held": r.phase in FX_HELD_PHASES,
+            # V0679 78-HS: where a held swap stopped, and its close on the ledger's own evidence (who, when, why, what each source said)
+            "swap_stage": getattr(r, "swap_stage", None),
+            "closed": ({"by": r.closed_by, "at": r.closed_at.isoformat(), "reason": r.closed_reason, "evidence": r.close_evidence}
+                       if getattr(r, "closed_at", None) else None),
         } for r in rows],
         "count": len(rows),
         "status_filter": status_filter,
     }
+
+
+class FxHeldCloseIn(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=300, description="Why this held swap is closed (kept on the row and in the audit)")
+
+
+@router.post("/fx/dead-letters/{dl_id}/close-held",
+             summary="Admin: close a held swap dead letter (swap_unknown) on the ledger's own evidence")
+@limiter.limit("30/minute")
+async def fx_dead_letter_close_held(
+    request: Request,
+    dl_id: str,
+    body: FxHeldCloseIn,
+    db: AsyncSession = Depends(get_db),
+    admin: models.Developer = Security(security.require_admin_flag("admin_treasury")),
+):
+    """Close a held swap dead letter (phase swap_unknown) on what the ledger itself holds, never on the caller's word. Each of the
+    swap's legs is read by its key on the TEG that ran it, and the legs on this frame in its event store beside it. Nothing moved:
+    the row closes, nothing owed. Only the lock moved: the row is handed to the keeper, which refunds the sender on the swap's own
+    refund leg. The credit moved: refused (409), the moved leg named. Anything not known now refuses and says what could not be read.
+    One conditional write after a second read; a second call is refused by name.
+
+    \f
+    V0679 78-HS (services/fx_held_close.py). A refusal answers its evidence beside its sentence, and is audited too."""
+    from fastapi.responses import JSONResponse
+    from ..services import fx_held_close as fhc
+    actor = f"developer:{admin.id}"
+    try:
+        return await fhc.close_held(db, dl_id, actor=actor, reason=body.reason)
+    except fhc.CloseRefused as e:
+        try:
+            from ..services.admin_audit import log_admin_action
+            await log_admin_action(db, action="fx.dead_letter.close_held", actor_id=actor, target_type="fx_route_dead_letter",
+                                   target_id=dl_id, outcome="refused", details={"code": e.code, "sentence": e.sentence[:300]})
+        except Exception:  # noqa: BLE001 — the refusal is answered whatever the audit row does
+            logger.warning("[FX-HELD] the audit row of a refused close of %s was not written", dl_id, exc_info=True)
+        return JSONResponse(status_code=e.status, content={"detail": f"{e.code}: {e.sentence}", "code": e.code, "evidence": e.evidence})
 
 
 async def _rkeeper_get_or_create(db: AsyncSession):
@@ -9501,6 +9577,18 @@ class TreasuryMintRequest(BaseModel):
         return str(val)
 
 
+async def _observe_issuance_gate() -> None:
+    """V0677 77-OI O3, in shadow: an operator's registry never issues units. Python's decision is the mainframe gate the route runs next
+    (core.mainframe_gate.is_mainframe); the policy is asked about this registry's own held licence (an operator licence: an operator).
+    Detached and never binding: it neither refuses nor admits anything."""
+    try:
+        from ..core import mainframe_gate as _mg
+        from .. import opa_invariants as _oi
+        _oi.observe_invariant_later("agentvault/invariants/issuance_ok", _oi.issuance_input, bool(_mg.is_mainframe()), "teg.treasury.mint")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 @router.post(
     "/treasury/mint",
     summary="Issue new units into this frame (admin)",
@@ -9508,7 +9596,8 @@ class TreasuryMintRequest(BaseModel):
     # env on cloud-ops is set to "disabled" by cloud_provisioner so a /token/issue
     # would already fail, but blocking here returns a cleaner 503 with an
     # actionable message instead of a deeper validation failure.
-    dependencies=[Depends(_mainframe_only_dep)],
+    # V0677 77-OI: the issuance invariant is observed FIRST, so a refused issue (a cloud operator) is observed too.
+    dependencies=[Depends(_observe_issuance_gate), Depends(_mainframe_only_dep)],
 )
 async def mint_tokens(
     request: TreasuryMintRequest,
@@ -10376,6 +10465,12 @@ async def cross_teg_treasury_fund(
                 f"{shortage} AVT to cover a shortfall. THIS INCREASES SUPPLY. "
                 f"(have {current_balance}, need {amount_dec})"
             )
+            try:   # V0677 77-OI O3, in shadow: this is the second place this registry asks its TEG to issue
+                from .. import opa_invariants as _oi
+                _oi.observe_invariant_later("agentvault/invariants/issuance_ok", _oi.issuance_input, True,
+                                            "teg.cross_teg_fund.mint_on_demand")
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 mint_resp = await client.post(
                     f"{TEG_API_BASE_URL}/api/v1/admin/token/issue",

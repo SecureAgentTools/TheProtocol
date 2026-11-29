@@ -292,7 +292,7 @@ async def test_the_org_door_passes_the_intended_worker_and_hashes_a_body_without
     async def _balance(did):
         return Decimal(100)
 
-    async def _post(body, agent, db):
+    async def _post(body, agent, db, **kw):               # V0669 T9: the door calls guild._post_order (it asks the room of the member)
         posted.append(body)
         return {"order_id": "gwo_org", "status": "open"}
     monkeypatch.setattr(orgs, "get_organization_with_permission", _nothing)
@@ -301,9 +301,9 @@ async def test_the_org_door_passes_the_intended_worker_and_hashes_a_body_without
     monkeypatch.setattr(cache, "idempotency_lookup", _lookup)
     monkeypatch.setattr(cache, "idempotency_store", _nothing)
     monkeypatch.setattr(mover, "agent_balance", _balance)
-    monkeypatch.setattr(guild, "post_order", _post)
+    monkeypatch.setattr(guild, "_post_order", _post)
     monkeypatch.setattr(admin_audit, "log_admin_action", _nothing)
-    dev = types.SimpleNamespace(id=6)
+    dev = types.SimpleNamespace(id=6, name="Dev Six")
     await orgs.post_org_work_order(orgs.OrgWorkOrderCreate(title="t", bounty="2", intended_worker_did=WORKER),
                                    org_id="org-s", idempotency_key="k-1", current_developer=dev, db=None)
     await orgs.post_org_work_order(orgs.OrgWorkOrderCreate(title="t", bounty="2"),

@@ -1050,6 +1050,14 @@ async def get_teg_summary(
     import os as _os
     _ccy = (_os.environ.get("FRAME_CURRENCY", "AVT") or "AVT").strip().upper() or "AVT"
 
+    # V0674 74-HB: what of the fleet's own units is held, each kind from its own store; display only (services/held_units)
+    from ..services.held_units import KINDS, held_by_agent
+    held = await held_by_agent(db, agents)
+    treasuries = held["excluded_treasuries"]
+    in_treasuries = [{"organization": treasuries[a.did], "agent_did": a.did, "liquid": str(a.liquid_balance)}
+                     for a in sorted(agents, key=lambda x: x.did) if a.did in treasuries]
+    held_total = held["totals"]["total"]
+
     return schemas.TEGSummaryResponse(
         total_liquid_balance=total_liquid,
         total_staked_balance=total_staked,
@@ -1058,6 +1066,14 @@ async def get_teg_summary(
         agent_count=len(agents),
         active_agent_count=active_count,
         currency=_ccy,
+        held={k: held["totals"][k] for k in (*KINDS, "total")},
+        total_held_balance=held_total,
+        total_with_held=total_liquid + held_total,
+        authorized_open=held["authorized_open"],
+        held_by_agent=held["by_agent"],
+        held_excludes_treasuries=len(treasuries),
+        liquid_in_treasuries=sum((a.liquid_balance for a in agents if a.did in treasuries), 0),
+        treasuries=in_treasuries,
     )
 # --- END ADDED ---
 
@@ -1279,6 +1295,90 @@ async def get_agent_balances_batch(
 # --- END ADDED ---
 
 
+# V0674 74-AM (Guild gwo_b05e831aef584442955a642d): the console reads several agents' metrics and deployments in ONE request.
+# A cockpit pane that read them one agent at a time sent 2 x its page size in a burst (55 agent-metrics reads, all 200) and
+# CrowdSec's http-crawl-non_statics banned the owner's phone for it. These two reads answer for agents the caller CREATED, up to
+# MAX_AGENT_BATCH of them, each exactly as its single read answers (the same builders); a DID that is not the caller's, or does
+# not exist, is named in `skipped` and nothing else about it (the two cases are not told apart). Same family and shape as
+# POST /me/agents/balances.
+MAX_AGENT_BATCH = 50
+
+
+def _batch_dids(request: Any) -> List[str]:
+    raw = request.get("agent_dids", []) if isinstance(request, dict) else None
+    if not isinstance(raw, list) or any(not isinstance(d, str) or not d for d in raw):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "agent_dids must be a list of agent DIDs")
+    dids = list(dict.fromkeys(raw))                      # one answer per agent, in the order asked
+    if len(dids) > MAX_AGENT_BATCH:
+        raise HTTPException(400, f"Maximum {MAX_AGENT_BATCH} agents per batch request")
+    return dids
+
+
+async def _own_agents(db: AsyncSession, dids: List[str], developer: models.Developer) -> List[models.Agent]:
+    if not dids:
+        return []
+    rows = await db.execute(select(models.Agent).where(models.Agent.did.in_(dids),
+                                                      models.Agent.creator_developer_id == developer.id))
+    by_did = {a.did: a for a in rows.scalars().all()}
+    return [by_did[d] for d in dids if d in by_did]
+
+
+@router.post("/me/agents/metrics", summary="Get Multiple Agents' Metrics")
+async def get_agent_metrics_batch(
+    request: Dict[str, Any] = Body(..., example={"agent_dids": ["did:cos:example1", "did:cos:example2"], "time_range": "24h"}),
+    db: AsyncSession = Depends(get_db),
+    current_developer: models.Developer = Depends(security.get_current_developer),
+) -> Any:
+    """Metrics for up to 50 of your own agents in one request: {"metrics": {did: <the answer of GET /agent-metrics/{did}>},
+    "skipped": [did, ...]}. `time_range` is one of 1h, 24h (default), 7d, 30d, all."""
+    from .metrics import TIME_RANGES, agent_metrics_batch
+    dids = _batch_dids(request)
+    time_range = request.get("time_range", "24h") if isinstance(request, dict) else "24h"
+    if time_range not in TIME_RANGES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"time_range must be one of {', '.join(TIME_RANGES)}")
+    agents = await _own_agents(db, dids, current_developer)
+    metrics = await agent_metrics_batch(db, agents, time_range)
+    return {"metrics": metrics, "skipped": [d for d in dids if d not in metrics]}
+
+
+_DEPLOYMENTS_BATCH_SQL = """
+    SELECT * FROM (
+        SELECT d.agent_did, d.id, d.deployment_type, d.environment, d.status,
+               d.started_at, d.completed_at, d.duration_seconds, d.error_message,
+               v.version, p.pipeline_name,
+               ROW_NUMBER() OVER (PARTITION BY d.agent_did ORDER BY d.started_at DESC) AS rn
+        FROM agent_deployments d
+        LEFT JOIN agent_versions v ON d.version_id = v.id
+        LEFT JOIN agent_pipelines p ON d.pipeline_id = p.id
+        WHERE d.agent_did IN :dids
+    ) t WHERE t.rn <= :limit ORDER BY t.agent_did, t.rn
+"""
+
+
+@router.post("/me/agents/deployments", summary="Get Multiple Agents' Recent Deployments")
+async def get_agent_deployments_batch(
+    request: Dict[str, Any] = Body(..., example={"agent_dids": ["did:cos:example1", "did:cos:example2"], "limit": 5}),
+    db: AsyncSession = Depends(get_db),
+    current_developer: models.Developer = Depends(security.get_current_developer),
+) -> Any:
+    """The newest deployments of up to 50 of your own agents in one request: {"deployments": {did: [<a row of
+    GET /agents/{did}/deployments>, newest first]}, "skipped": [did, ...]}. `limit` per agent: 1 to 10 (default 5)."""
+    from sqlalchemy import bindparam
+    from .agent_cicd import deployment_row_to_dict
+    dids = _batch_dids(request)
+    limit = request.get("limit", 5) if isinstance(request, dict) else 5
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "limit must be a whole number from 1 to 10")
+    agents = await _own_agents(db, dids, current_developer)
+    out: Dict[str, List[Dict[str, Any]]] = {a.did: [] for a in agents}
+    if agents:
+        stmt = text(_DEPLOYMENTS_BATCH_SQL).bindparams(bindparam("dids", expanding=True))
+        result = await db.execute(stmt, {"dids": [a.did for a in agents], "limit": limit})
+        for row in result:
+            out[row.agent_did].append(deployment_row_to_dict(row))
+    return {"deployments": out, "skipped": [d for d in dids if d not in out]}
+
+
 # §FEFRAME W3 (V0504): acting as your own agent needs no secret. A signed-in developer mints a short agent token for an
 # agent it created on THIS registry (the same claims /auth/agent/token issues, plus `via: owner` and the owner's id and
 # token_version: security.create_owner_session_token). It lives OWNER_SESSION_TOKEN_MINUTES (default 30) and only while
@@ -1329,6 +1429,28 @@ async def mint_owner_session_token(
                              details={"expires_in": lifetime})
     return schemas.OwnerSessionToken(access_token=token, expires_in=lifetime, agent_did=agent_did,
                                      registry_url=credential_home_url())
+
+
+# V0677 77-HB3 (DESIGN_2026-11-25_AGENT_REACHABILITY.md, core line 5; services/agent_reachability.py): the reading of an
+# agent its developer owns, and the durable list of the reading's changes
+@router.get("/me/agents/{agent_did}/reachability",
+            summary="The reachability reading of an agent you own and the list of its changes")
+async def get_my_agent_reachability(
+    agent_did: str = Path(..., description="The DID of an agent you created on this registry"),
+    limit: int = Query(50, ge=1, le=200, description="How many changes, newest first"),
+    before_id: Optional[int] = Query(None, ge=1, description="Only changes older than this one: the previous page's next_before_id"),
+    db: AsyncSession = Depends(get_db),
+    current_developer: models.Developer = Depends(security.get_current_developer),
+) -> Dict[str, Any]:
+    """The agent's reading now (reachable, quiet, not_reachable or unknown, with when it took that state, never a cause),
+    the changes of that reading newest first, each saying whether it was announced on the ledger, and the thresholds the
+    registry reads it by. Only the agent's own developer reads it here."""
+    from ..services import agent_reachability as _ar
+    owned = (await db.execute(select(models.Agent.id).where(
+        models.Agent.did == agent_did, models.Agent.creator_developer_id == current_developer.id))).first()
+    if owned is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found or not authorized")
+    return await _ar.reading_and_changes(db, agent_did, limit=limit, before_id=before_id)
 
 
 # --- ADDED: Agent deletion endpoint ---

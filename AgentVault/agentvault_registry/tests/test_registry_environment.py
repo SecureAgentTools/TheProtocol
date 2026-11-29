@@ -28,6 +28,25 @@ def _registry_config_fn() -> ast.AsyncFunctionDef:
     return fns[0]
 
 
+def _posture_reads():
+    """V0677 77-K1: registry-config takes its posture keys from services/registry_card_posture.posture_fields (the registry card's
+    posture block reads the same function): the key -> expression map of that function, and the names it imports."""
+    tree = ast.parse((SRC / "services" / "registry_card_posture.py").read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "posture_fields")
+    keys = {}
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Dict):
+            for k, v in zip(n.keys, n.values):
+                if isinstance(k, ast.Constant):
+                    keys[k.value] = ast.unparse(v)
+    imports = {(n.module, a.name, a.asname) for n in ast.walk(fn) if isinstance(n, ast.ImportFrom) for a in n.names}
+    route = _registry_config_fn()
+    spread = [ast.unparse(v) for r in ast.walk(route) if isinstance(r, ast.Return) and isinstance(r.value, ast.Dict)
+              for k, v in zip(r.value.keys, r.value.values) if k is None]
+    assert "await _posture_fields()" in spread
+    return keys, imports
+
+
 def test_registry_config_states_the_environment_from_the_one_function():
     fn = _registry_config_fn()
     keys = {}
@@ -36,9 +55,9 @@ def test_registry_config_states_the_environment_from_the_one_function():
             for k, v in zip(n.value.keys, n.value.values):
                 if isinstance(k, ast.Constant):
                     keys[k.value] = ast.unparse(v)
-    assert keys.get("environment") == "_registry_environment()", sorted(keys)
-    imports = {(n.module, a.name, a.asname) for n in ast.walk(fn) if isinstance(n, ast.ImportFrom) for a in n.names}
-    assert ("agentvault_registry.core.registry_environment", "registry_environment", "_registry_environment") in imports
+    posture, posture_imports = _posture_reads()
+    assert "environment" not in keys and posture.get("environment") == "registry_environment()", sorted(posture)
+    assert ("agentvault_registry.core.registry_environment", "registry_environment", None) in posture_imports
 
 
 @pytest.mark.parametrize("raw,said", [

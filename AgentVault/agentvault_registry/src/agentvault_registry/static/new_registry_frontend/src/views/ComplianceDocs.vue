@@ -197,6 +197,19 @@
     </div>
   </section>
 
+  <!-- ═══ FOR AN OUTSIDE AUDITOR ═══ (V0679 79-CP: what an auditor outside the network can use today, each with its documentation) -->
+  <section class="cp-sec" id="auditor">
+    <div class="cp-sec-head">
+      <h2 class="cp-h2">For an Outside Auditor</h2>
+      <p class="cp-sub">What an auditor outside the network can use today, each with its documentation. Start with <router-link to="/docs/45">the auditor's guide</router-link>.</p>
+    </div>
+    <div class="cp-rules">
+      <div class="cp-rule"><span class="cp-rule-check">&#x2713;</span><span>Audit grants: the side being audited opens a closed list of its records to one auditor, for a stated purpose and a limited time. Every read is written down before it is answered, and the auditor checks the evidence offline with nothing but the registry's public key, a release line's signed report included. <router-link to="/docs/42">Audit grants</router-link> &middot; <router-link to="/docs/45">The auditor's guide</router-link></span></div>
+      <div class="cp-rule"><span class="cp-rule-check">&#x2713;</span><span>A regulator's certificate, checked by anyone on the regulator's public page: its signature, the regulator's licence back to the network's genesis, its period and the regulator's signed withdrawal list, all in the reader's own browser. <router-link to="/docs/43">The regulator frame</router-link> &middot; <router-link to="/docs/44">For a regulator's officials</router-link></span></div>
+      <div class="cp-rule"><span class="cp-rule-check">&#x2713;</span><span>The independent supply auditor: it reads each frame's ledger itself and checks that every unit on it is accounted for, issued, moved or destroyed (delta 0), under the published Supply Audit Standard. <a href="https://auditor.theprotocol.cloud" target="_blank" rel="noopener">auditor.theprotocol.cloud</a> &middot; <a href="https://docs.theprotocol.cloud/reference/supply-audit-standard" target="_blank" rel="noopener">The Supply Audit Standard</a></span></div>
+    </div>
+  </section>
+
   <!-- ═══ WHAT'S NEXT ═══ -->
   <section class="cp-sec">
     <div class="cp-sec-head">
@@ -416,8 +429,13 @@ const roadmap: Array<{ text: string; done: boolean }> = [
   { done: true, text: 'IRONKEY delegation & attenuation, shipped (July 2026): on-behalf-of delegation with attributable authority, attenuable sub-agent capability permits clamped to issuer-current authority, and atomic per-permit spend budgets' },
   { done: false, text: 'Third-party ISO 42001 audit: planned (requires certified assessor engagement)' },
   { done: false, text: 'SOC 2 Type II: under consideration for the future' },
-  { done: true, text: 'Compliance packs for organizations\' release lines, as declarations: an organization\'s own policy values for a regulator (data residency, retention, approval thresholds, reporting), voted on and recorded in a signed per-release report an auditor can check offline; no rail reads a pack yet' },
-  { done: false, text: 'Compliance packs enforced by the rails: planned, not built' },
+  // V0676 76-CR: what is built today and what is switched on (journal 56's own words). V0679 79-CP: each says what production runs today, read on its
+  // public registry configs (2026-11-28), in words that do not rot; Rosa Regulator on production is done
+  { done: true, text: 'Compliance packs, enforced by the rails since V0673: an organization\'s own rules (data residency, retention, approval thresholds, reporting), voted by its members, act at the registry\'s rails in shadow (they record what they would have done) or in enforce (they act), and a reporting rule writes a signed report the organization can download. Built, and switched off on every production registry: switching them on is a separate decision, not made by a release' },
+  { done: true, text: 'Audit grants, since V0674: the side being audited opens a closed list of its records to one outside auditor, for one to thirty days and a stated purpose; every read is written down before it is answered, and both sides can check the reads offline. On production they are switched on at Rosa Regulator, the demonstration regulator frame, and off on EU, ASIA and their four operators' },
+  { done: true, text: 'Regulator certificates, since V0674: a public authority\'s regulator frame certifies another frame for named acts through a two-person decision, and anyone can check a certificate on the regulator\'s public page; since V0675 the authority\'s officials hold a permission of their own that allows exactly the regulator\'s acts and nothing else. On production, Rosa Regulator holds the regulator role and issues them; EU and ASIA receive them in shadow: each publishes the certificates it holds and gates nothing on them, and what they hold is Rosa\'s, marked demonstration; the four operators do not receive them' },
+  { done: false, text: 'A public authority on the network: not yet; the only regulators so far are demonstrations' },
+  { done: true, text: 'Rosa Regulator, a demonstration regulator on production since 2026-11-28: federated with EU and ASIA, her claim (Switzerland, financial) signed by EU as the network\'s genesis and marked demonstration, with two demonstration officials; her first certificate, to ASIA, went through the two-person rule and covers no regulated act' },
   { done: true, text: 'EU AI Act classification: TheProtocol is infrastructure, not a high-risk AI system' }
 ]
 </script>

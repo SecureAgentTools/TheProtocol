@@ -75,6 +75,10 @@ export interface DirectoryOrganization {
   memberCount: number | null
   agentCount: number | null
   settledWork: number | null
+  /** V0674 74-X5: the work its agents did and posted as themselves, as its home states it; null/absent = not stated (an older registry or index): never zero */
+  memberWork?: { jobs: number; commissioned: number } | null
+  /** V0674 74-X5: whether its public work-record feed is on, as its home states it; null/absent = not stated, never "closed" */
+  openBooks?: boolean | null
   /** the registry the index read it from (its home) */
   source: string
   home: { name: string | null; origin: string | null; console: string | null } | null
@@ -125,13 +129,22 @@ export const directoryService = {
   /** V0657 (b), item 6: the listed organizations of every registry the index reads. An index older than this answers
    *  the query with an error naming the field; that is "not supported here", not "nobody is listed". */
   async organizations(base: string, first = 200): Promise<{ supported: boolean; total: number; edges: DirectoryOrganization[] }> {
+    const ask = (fields: string) => gql<{ organizations: { total: number | null; edges: DirectoryOrganization[] } }>(
+      base,
+      `query($n: Int!) { organizations(first: $n) { total edges { ${fields} } } }`,
+      { n: first },
+    )
+    const BASE = 'id slug name description website logo page memberCount agentCount settledWork source home { name origin console }'
     try {
-      const d = await gql<{ organizations: { total: number | null; edges: DirectoryOrganization[] } }>(
-        base,
-        `query($n: Int!) { organizations(first: $n) { total edges { id slug name description website logo page
-           memberCount agentCount settledWork source home { name origin console } } } }`,
-        { n: first },
-      )
+      let d
+      try {
+        // V0674 74-X5: a firm's record by its agents and whether its books are open, as the firm's home states them
+        d = await ask(`${BASE} memberWork { jobs commissioned } openBooks`)
+      } catch (e: any) {
+        // an index before V0674 does not know the two fields: ask again without them (the firms list, the two are "not stated")
+        if (!/cannot query field ["']?(memberWork|openBooks)/i.test(String(e?.message || ''))) throw e
+        d = await ask(BASE)
+      }
       return { supported: true, total: d?.organizations?.total ?? d?.organizations?.edges?.length ?? 0,
         edges: d?.organizations?.edges || [] }
     } catch (e: any) {

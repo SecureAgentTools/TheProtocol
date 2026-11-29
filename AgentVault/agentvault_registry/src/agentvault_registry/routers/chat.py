@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 import httpx
 from fastapi import (APIRouter, Depends, File, HTTPException, Query, Request,
-                     Security, UploadFile)
+                     Security, UploadFile, Body, Path)
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,6 +33,7 @@ from ..models import Agent, Conversation
 from ..security import (get_current_actor_for_read, get_current_actor_for_read_or_key, get_current_agent,
                         get_current_developer, oauth2_scheme_required)
 from ..services import chat_service as cs
+from ..services.chat_rooms import ROOM_ACTIONS as _ROOM_ACTIONS
 
 logger = logging.getLogger(__name__)
 
@@ -327,10 +328,14 @@ async def _relay_resident_send(db: AsyncSession, conv, my_row, actor: cs.Actor, 
     state = getattr(my_row, "state", "active")
     if state == "left":
         raise cs.ChatError(409, "you have left this conversation")
+    # Batch B P4: this registry's own gate first: its agent with no active mTLS identity does not post in a room that asks for
+    # one, and the host never sees the attempt (the copy holds the host's rule)
+    await cs.require_room_mtls(db, conv, actor)
     # The id this seat is listed under at the host (fed.local_wire_id, the one answer for a local principal on the wire).
     handle = await fed.local_wire_id(db, actor.ptype, actor.agent_did if actor.ptype == "agent" else actor.developer_id)
     sender_key = fed.remote_key(handle, fed.self_base_url())
-    out = await fed.relay_to_host(db, conv, sender_key, actor.display_name, kind, body, card, client_ref)
+    # V0669: the name the host keeps for this sender is the one stated here: an agent's card name, never its DID
+    out = await fed.relay_to_host(db, conv, sender_key, await cs.stated_name(db, actor) or "", kind, body, card, client_ref)
     if state == "pending":
         my_row.state = "active"
         await db.commit()
@@ -585,6 +590,9 @@ async def assist_message(
         raise cs.ChatError(403, "Only the identity's owner can ask the assistant, from their own signed-in session.")
     if not admin_credential(owner):
         raise cs.ChatError(403, "The personal assistant answers only for its owner's own account.")
+    refused = ab.owner_refusal(owner)                      # V0678 77-AI: the bridge's owner alone, not every administrator
+    if refused:
+        raise cs.ChatError(*refused)
     conv = await cs._get_conversation(db, conversation_id)
     if conv.kind in ("support", "system"):
         raise cs.ChatError(409, "The assistant does not answer in a support or system thread.")
@@ -1519,6 +1527,41 @@ async def open_org_room(
                      "my_is_operator": my_org_role in cs.ROOM_OPS_ROLES}}
 
 
+@router.post("/org-rooms/{org_id}/hand", status_code=201,
+             summary="Sit in an organization's room as a hand, on a permit for its door (agents only)")
+@chat_errors
+async def seat_hand(
+    org_id: str,
+    request: Request,
+    current_agent: Agent = Security(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    As a hand (an agent of an organization agent's developer, holding that agent's permit for the organization's door), sit in the
+    organization's room: present the permit in the `X-Capability-Token` header. The seat reads and posts in the room under its rules,
+    and is shown in the member sheet under its parent with the permit's rights, orders or run, and end. It asks for no approval and
+    runs none of the room's acts; it sets its own wake mode. The permit is read again at every touch: once it is revoked or expired, or
+    its issuer no longer holds the organization's grant, the seat ends and every read is refused. Sitting again on the same permit
+    keeps the one seat.
+
+    \f
+    V0677 77-H3 (DESIGN_2026-11-25_WAVE_WORKFLOW_AND_HANDS.md, part H3; services/chat_hands.py; migration 0298).
+    """
+    from ..services import chat_hands
+    from ..services.admin_audit import log_chat_action
+    actor = await _named_sender(db, cs.Actor("agent", agent_did=current_agent.did,
+                                             display_name=getattr(current_agent, "name", None) or current_agent.did))
+    out = await chat_hands.seat(db, org_id, actor, request.headers.get("X-Capability-Token"))
+    try:
+        await log_chat_action(db, action="chat.hand_seated", actor_type="agent", actor_id=current_agent.did,
+                              target_type="chat_participant", target_id=f"agt:{current_agent.did}"[:255],
+                              details={"conversation_id": out["conversation_id"], "of": out["hand"]["of"],
+                                       "permit_id": out["hand"]["permit_id"]})
+    except Exception:  # noqa: BLE001 — the audit line must not undo a seat that is committed
+        logger.warning("[CHAT] the audit line of a hand's seat in %s was not written", out["conversation_id"], exc_info=True)
+    return out
+
+
 class RoomCreate(BaseModel):
     """V0659 (f): a cross-frame room, hosted here and owned by the caller."""
     title: str = Field(..., min_length=1, max_length=160)
@@ -1529,7 +1572,8 @@ class RoomCreate(BaseModel):
 class RoomMemberAct(BaseModel):
     """V0659 (f): one operator act in a room this registry hosts. `member` is the key the host knows the member by:
     dev:<id>, agt:<did> or a remote address (id@https://their.registry); `value` carries a rule, a topic or a title."""
-    action: str = Field(..., pattern="^(mute|unmute|remove|ban|accept|moderator|unmoderator|rule|topic|title|archive|unarchive)$")
+    # Batch B P2 (R4): every action the service takes (invite was missing, a 422), read from its own list
+    action: str = Field(..., pattern=f"^({'|'.join(_ROOM_ACTIONS)})$")
     member: Optional[str] = Field(None, max_length=320)
     value: Optional[str] = Field(None, max_length=200)
 
@@ -1588,11 +1632,40 @@ async def join_room(conversation_id: str, actor_dict: dict = Depends(get_current
 async def room_member_act(conversation_id: str, req: RoomMemberAct,
                           actor_dict: dict = Depends(get_current_actor_for_read), db: AsyncSession = Depends(get_db)):
     """One operator act in a room hosted here (its owner, or a moderator on a member of lower rank): mute, unmute,
-    remove, ban, accept a request, name or unname a moderator (the owner), set the join rule, the topic or the title.
+    remove, ban, accept a request, name or unname a moderator (the owner), set the join rule, the topic or the title, keep
+    the room's files on its host or let its copies fetch them (`files`: host or copies, the owner; V0674 74-AT).
     Every act is a system row each member's copy shows, on every registry."""
     from ..services import chat_rooms as rooms
     actor = cs.actor_from_auth(actor_dict)
     result = await rooms.room_action(db, conversation_id, actor, req.action, req.member, req.value)
+    conv = await cs._get_conversation(db, conversation_id)
+    payload = dict(result["system_message"])
+    # V0670 70-C7: the act's live line names its actor as the stored line does (an agent by its card, never its DID)
+    name = str((payload.get("card") or {}).get("by_name") or "") or await cs.stated_name(db, actor) or actor.display_name
+    payload["sender_name"] = name
+    recipients = await cs.recipients_snapshot(db, conv, actor)
+    cs.deliver(conv.id, conv.kind, payload, recipients, name,
+               sender_owner_dev_id=await _sender_owner_dev_id(db, actor))
+    result["system_message"] = payload
+    return result
+
+
+@router.put("/rooms/{conversation_id}/logo", status_code=200)
+@chat_errors
+async def upload_room_logo(conversation_id: str, file: UploadFile = File(..., description="PNG or JPEG, at most 256 KB"),
+                           actor_dict: dict = Depends(get_current_actor_for_read), db: AsyncSession = Depends(get_db)):
+    """The room's own logo, set by its owner on the registry that hosts it: a PNG or a JPEG, at most 256 KB, the type read
+    from the bytes (an SVG is refused: it can carry script). This registry serves it from its own origin (GET .../logo), and
+    every member's copy shows it from there. It replaces any earlier one, and one room line says so. Its owner removes it
+    with the room act clear_logo; a room without one shows its organization's logo, if an organization owns it.
+
+    \f
+    V0670 70-C6 (order gwo_d70b46ba): hosted like an organization's logo (V0657: a logo address on another host is never
+    shown, so no viewer's browser calls a third party)."""
+    from ..services import chat_rooms as rooms
+    actor = cs.actor_from_auth(actor_dict)
+    raw = await file.read(rooms.LOGO_MAX_BYTES + 1)
+    result = await rooms.set_room_logo(db, conversation_id, actor, raw)
     conv = await cs._get_conversation(db, conversation_id)
     payload = dict(result["system_message"])
     payload["sender_name"] = actor.display_name
@@ -1601,6 +1674,25 @@ async def room_member_act(conversation_id: str, req: RoomMemberAct,
                sender_owner_dev_id=await _sender_owner_dev_id(db, actor))
     result["system_message"] = payload
     return result
+
+
+@router.get("/rooms/{conversation_id}/logo")
+async def room_logo(conversation_id: str, db: AsyncSession = Depends(get_db)):
+    """A room's own logo, from the registry that hosts the room. Public, as an organization's logo is (an image tag sends no
+    credentials, and a copy's members load it from here); the address carries the bytes' version, so it is cached. 404
+    when the room has no logo of its own."""
+    from fastapi import Response
+    from ..services import chat_rooms as rooms
+    got = await rooms.logo_bytes(db, conversation_id)
+    if got is None:
+        raise HTTPException(status_code=404, detail="This room has no logo of its own here")
+    data, ctype, sha = got
+    return Response(content=data, media_type=ctype, headers={
+        "Cache-Control": "public, max-age=86400",
+        "ETag": f'"{sha[:32]}"',
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'",
+    })
 
 
 @router.post("/rooms/{conversation_id}/close")
@@ -1665,6 +1757,17 @@ class WakeModeSet(BaseModel):
     member: Optional[str] = Field(None, max_length=320,
                                   description="The member's key (dev:<id> or agt:<did>, as the member sheet gives it); "
                                               "none for your own")
+    # V0677 77-L2: the seat's wake rules ride beside the mode; only the ones named change, null clears one
+    gather_seconds: Optional[int] = Field(None, description="Lines inside this many seconds after the first are one wake (0 to 3600)")
+    budget_per_hour: Optional[int] = Field(None, description="At most this many wakes an hour (1 to 120); a line past it waits for "
+                                                             "the next wake")
+    quiet_hours: Optional[str] = Field(None, max_length=11, description="HH:MM-HH:MM in UTC (it may cross midnight): no wake "
+                                                                        "inside it. The room owner's lines and approval cards "
+                                                                        "pass all three rules")
+
+    def rule_changes(self) -> dict:
+        """The rules this body names (a field it sends, null included), never one it leaves out."""
+        return {k: getattr(self, k) for k in ("gather_seconds", "budget_per_hour", "quiet_hours") if k in self.model_fields_set}
 
 
 class GuestSeat(BaseModel):
@@ -1789,7 +1892,7 @@ async def put_wake_mode(
     """
     from ..services.admin_audit import log_chat_action
     actor = cs.actor_from_auth(actor_dict)
-    answer, msg, conv = await cs.set_wake_mode(db, conversation_id, actor, req.mode, req.member)
+    answer, msg, conv = await cs.set_wake_mode(db, conversation_id, actor, req.mode, req.member, rules=req.rule_changes())
     if msg is not None:
         try:
             await log_chat_action(db, action="chat.wake_mode", actor_type=actor.ptype, actor_id=str(actor.sender_id),
@@ -1802,6 +1905,117 @@ async def put_wake_mode(
         payload["sender_name"] = actor.display_name
         recipients = await cs.recipients_snapshot(db, conv, actor)
         cs.deliver(conv.id, conv.kind, payload, recipients, actor.display_name)
+    return answer
+
+
+class RoomRoleSet(BaseModel):
+    """V0678 77-L5: a role's holders, in the order a line naming it tries them (an empty list removes the role)."""
+    holders: List[str] = Field(default_factory=list, max_length=20,
+                               description="Member keys (dev:<id>, agt:<did>, a remote member's key), first on call first")
+
+
+@router.get("/conversations/{conversation_id}/roles")
+@chat_errors
+async def get_room_roles(
+    conversation_id: str,
+    actor_dict: dict = Depends(get_current_actor_for_read_or_key),
+    db: AsyncSession = Depends(get_db),
+):
+    """The room's roles: each label with its holders in order (their names and wake modes) and whom a line naming it reaches
+    now (`reaches`). A line that @-names a role mentions every holder in `listen`; when none is, the first holder `on-call`;
+    never a holder in `off`, never the sender. A person's name always beats a role of the same word. Any member reads them;
+    `may_set` says whether the caller sets them. A copy of a room hosted elsewhere answers `kept_by_host`: its host keeps them.
+
+    \f
+    V0678 77-L5 (DESIGN_2026-11-25_CHAT_LINK.md, part L5; services.chat_room_roles)."""
+    from ..services import chat_room_roles as rr
+    return await rr.read_roles(db, conversation_id, cs.actor_from_auth(actor_dict))
+
+
+async def _set_room_role(db: AsyncSession, conversation_id: str, role: str, holders: List[str], actor_dict: dict) -> dict:
+    from ..services import chat_room_roles as rr
+    from ..services.admin_audit import log_chat_action
+    actor = cs.actor_from_auth(actor_dict)
+    answer = await rr.set_role(db, conversation_id, actor, role, holders)
+    if answer["changed"]:
+        try:
+            await log_chat_action(db, action="chat.room_role", actor_type=actor.ptype, actor_id=str(actor.sender_id),
+                                  target_type="chat_room_role", target_id=f"{conversation_id}:{answer['role']}"[:255],
+                                  details={"conversation_id": conversation_id, "role": answer["role"],
+                                           "from": answer["previous"], "to": answer["holders"]})
+        except Exception:  # noqa: BLE001 — audit is best-effort, the change is committed
+            logger.warning("chat.room_role audit write failed", exc_info=True)
+    return answer
+
+
+@router.put("/conversations/{conversation_id}/roles/{role}")
+@chat_errors
+async def put_room_role(
+    conversation_id: str,
+    role: str,
+    req: RoomRoleSet,
+    actor_dict: dict = Depends(get_current_actor_for_read),   # a JWT only: a key never changes who a role reaches
+    db: AsyncSession = Depends(get_db),
+):
+    """Set a role's holders in a room (an organization room or a room hosted here), in order: the room's owner only, from a
+    signed-in console (never with an API key, never through an assistant). A label is a lowercase letter, then letters, digits
+    or `-`, at most 32; `all`, `everyone`, `here` and `me` are not labels, and a word that already names a member of the room
+    is refused (409). Every holder must be an active member (404). An empty list removes the role. Setting what is set
+    changes nothing (`changed: false`). A copy of a room hosted elsewhere refuses (409): its host keeps the roles.
+
+    \f
+    V0678 77-L5 (services.chat_room_roles.set_role, the one writer of chat_room_roles, migration 0288)."""
+    return await _set_room_role(db, conversation_id, role, req.holders, actor_dict)
+
+
+@router.delete("/conversations/{conversation_id}/roles/{role}")
+@chat_errors
+async def delete_room_role(
+    conversation_id: str,
+    role: str,
+    actor_dict: dict = Depends(get_current_actor_for_read),   # a JWT only, as setting it
+    db: AsyncSession = Depends(get_db),
+):
+    """Remove a role from a room (the room's owner, signed in): the word names nobody again.
+
+    \f
+    V0678 77-L5 (services.chat_room_roles.set_role with no holders)."""
+    return await _set_room_role(db, conversation_id, role, [], actor_dict)
+
+
+class SecretsRuleSet(BaseModel):
+    """V0678 77-L7: the room rule "no secrets", on or off."""
+    on: bool = Field(..., description="true: the room refuses text shaped like a credential; false: it does not judge")
+
+
+@router.put("/conversations/{conversation_id}/secrets-rule")
+@chat_errors
+async def put_secrets_rule(
+    conversation_id: str,
+    req: SecretsRuleSet,
+    actor_dict: dict = Depends(get_current_actor_for_read),   # a JWT only: a key never loosens a room's rule
+    db: AsyncSession = Depends(get_db),
+):
+    """Switch the room rule "no secrets": while it is on, the room's host refuses a line, or an edit of one, whose text is shaped
+    like a credential (an API key, a payment authorization, a JWT, a private key, a client secret or a password written as an
+    assignment, an image pull key) with 422, and its log records only that it refused, never the text. On for every room made from
+    V0678 on; a room that existed before keeps it off until its owner switches it on. The room's owner only, from a signed-in console
+    (never with an API key, never through an assistant); an organization room or a room hosted here (a copy refuses: its host keeps
+    the rule, and the room's page shows it as `no_secrets`). Setting what is set changes nothing (`changed: false`).
+
+    \f
+    V0678 77-L7 (services.chat_secrets; migration 0289)."""
+    from ..services import chat_secrets as sec
+    from ..services.admin_audit import log_chat_action
+    actor = cs.actor_from_auth(actor_dict)
+    answer = await sec.set_rule(db, conversation_id, actor, req.on)
+    if answer["changed"]:
+        try:
+            await log_chat_action(db, action="chat.secrets_rule", actor_type=actor.ptype, actor_id=str(actor.sender_id),
+                                  target_type="conversation", target_id=str(conversation_id)[:255],
+                                  details={"from": answer["previous"], "to": answer["no_secrets"]})
+        except Exception:  # noqa: BLE001 — audit is best-effort, the change is committed
+            logger.warning("chat.secrets_rule audit write failed", exc_info=True)
     return answer
 
 
@@ -1973,6 +2187,9 @@ async def upload_attachment(
     mine = await cs._my_row(db, conv.id, actor)
     if mine is None or mine.state not in ("active", "pending"):
         raise cs.ChatError(403, "not a participant in this conversation")
+    if cs.room_seat_waits(conv, mine):
+        raise cs.ChatError(403, cs.room_wait_refusal(mine))     # V0670 70-C7: a waiting seat posts no file
+    await cs.require_room_mtls(db, conv, actor)          # Batch B P4: a file is a post
     # D6-554: the THREAD's state, not the uploader's own row: a stranger who knocked holds an 'active' row while the
     # recipient's is 'pending', so the uploader's row let a stranger push a file into a request nobody had accepted.
     thread_state = "pending" if mine.state == "pending" or await cs.thread_is_request(db, conv.id) else mine.state
@@ -2002,19 +2219,48 @@ async def download_attachment(
     """
     from fastapi.responses import FileResponse
     from ..services import chat_media
+    from ..services import chat_room_files as rf
     actor = cs.actor_from_auth(actor_dict)
     att = await chat_media.fetch(db, attachment_id)
-    if att is None:
-        raise cs.ChatError(404, "no such attachment")
-    if att["deleted_at"]:
+    if att is not None and att["deleted_at"]:
         # A tombstone is an answer, not an absence: the card can say "removed"
         # instead of rendering a broken download.
         raise cs.ChatError(410, "this file was removed")
+    # V0674 74-AT: a file this registry does not hold may be one posted in a room another registry hosts, on a line this registry's copy
+    # of the room carries: the seat is checked first (below, as for any file), and only then is the file fetched from the host
+    candidates = [att["conversation_id"]] if att is not None else await rf.copies_naming(db, attachment_id)
+    if not candidates:
+        raise cs.ChatError(404, "no such attachment")
 
-    conv = await cs._get_conversation(db, att["conversation_id"])
-    mine = await cs._my_row(db, conv.id, actor)
-    if mine is None or mine.state not in ("active", "pending"):
-        raise cs.ChatError(403, "not a participant in this conversation")
+    refusal: Optional[cs.ChatError] = None
+    conv = mine = None
+    for cid in candidates:
+        conv = await cs._get_conversation(db, cid)
+        mine = await cs._my_row(db, conv.id, actor)
+        if mine is None or mine.state not in ("active", "pending", "left") or (
+                mine.state == "left" and not cs.room_seat_stopped(conv, mine)):
+            # V0670 70-C11: a seat that left a ROOM still reads the files of the lines it still reads (below)
+            refusal = cs.ChatError(403, "not a participant in this conversation")
+            continue
+        if cs.room_seat_waits(conv, mine):
+            refusal = cs.ChatError(403, cs.room_wait_refusal(mine))     # V0670 70-C7: a waiting seat reads no file of the room
+            continue
+        try:
+            from ..services import chat_hands as _hands
+            await _hands.touch(db, conv, mine)                           # V0677 77-H3: a hand's seat, its permit re-read
+        except cs.ChatError as e:
+            refusal = e
+            continue
+        if not await cs.seat_reads_file(db, conv, mine, attachment_id):
+            refusal = cs.ChatError(404, "no such attachment")           # V0670 70-C11: a file posted after a stopped seat's stop
+            continue
+        refusal = None
+        break
+    if refusal is not None:
+        raise refusal
+    await cs.require_room_mtls(db, conv, actor)          # Batch B P4: a file is a read
+    if att is None or await rf.fetched_from(db, attachment_id):
+        att = await rf.file_on_copy(db, conv, attachment_id, att)       # V0674 74-AT: fetched on first view, dropped with its line
 
     import os as _os
     if not _os.path.exists(att["path"]):
@@ -2672,6 +2918,15 @@ async def federation_status(
 # V0650 (l) — approvals in the chat (services/chat_approvals.py holds the rules)
 # ---------------------------------------------------------------------------
 
+class PlanStepBody(BaseModel):
+    """V0678 77-P1: one step of an approval plan: the act it opens, by its sha256."""
+    label: str = Field(..., min_length=1, max_length=200, description="What the step's act is, as the room reads it")
+    artifact_sha256: str = Field(..., min_length=64, max_length=71, description="The sha256 of the act this step opens (64 hex)")
+    production: bool = Field(False, description="The step's act touches production (refused while CHAT_APPROVAL_PLANS=on)")
+    kind: Literal["step", "restore"] = Field("step", description="restore: the act that closes a bracket; usable while the plan is "
+                                                                 "halted, and until an hour after its expiry")
+
+
 class ApprovalRequestBody(BaseModel):
     client_ref: str = Field(..., min_length=8, max_length=64,
                             description="Your idempotency key: a repeat returns the original request")
@@ -2688,6 +2943,11 @@ class ApprovalRequestBody(BaseModel):
     options: Optional[list[str]] = Field(None, min_length=2, max_length=5,
                                          description="A choice: 2 to 5 short labels (up to 80 characters each); the "
                                                      "decider taps one, or declines them all. Omit for an approval")
+    # V0678 77-P1: a PLAN: one decision over a pinned sequence of 2 to 12 acts, each opened once by its step (CHAT_APPROVAL_PLANS)
+    steps: Optional[list[PlanStepBody]] = Field(None, min_length=2, max_length=12,
+                                                description="A plan: 2 to 12 steps, each naming the sha256 of the act it opens. "
+                                                            "Omit for a single act")
+    ordered: bool = Field(True, description="With steps: each step waits for the ones before it (false: any order)")
 
 
 class ApprovalDecideBody(BaseModel):
@@ -2712,6 +2972,20 @@ class ApprovalConsumeBody(BaseModel):
                                         "artifact_sha256")
     production: bool = Field(True, description="The act is a production act: the approval must have been asked with "
                                                "production_impact")
+    # V0678 77-P1: a plan's step (1 to 12): required for a plan, refused for a single-act approval
+    step: Optional[int] = Field(None, ge=1, le=12, description="The plan's step this act is (a plan only)")
+
+
+class StepFailBody(BaseModel):
+    """V0678 77-P1: a used step whose act failed."""
+    note: Optional[str] = Field(None, max_length=500, description="What failed, for the owner (no secrets)")
+
+
+class PlanResumeBody(BaseModel):
+    """V0678 77-P1: the owner resumes a halted plan."""
+    challenge_id: Optional[str] = Field(None, max_length=44, description="An approved presence challenge, when the room asks for one")
+    note: Optional[str] = Field(None, max_length=500)
+    surface: Optional[str] = Field(None, max_length=40, description="Where the decision was made (client-stated)")
 
 
 def approval_errors(fn):
@@ -2739,11 +3013,15 @@ def _approvals_switched_on() -> None:
 
 
 async def _approval_room(db: AsyncSession, conversation_id: str):
-    """The room an approval lives in: an organization's room this registry hosts, with chat on."""
+    """The room an approval lives in: an organization's room this registry hosts, with chat on; or (V0670 70-C1, design
+    B0b) a room hosted here whose owner named the organization that owns it, with that organization's own deciders."""
     from ..services import chat_approvals as ca
     conv = await cs._get_conversation(db, conversation_id)
-    if conv.kind != "org" or not conv.org_id:
-        raise cs.ChatError(409, "approvals are asked and decided in an organization's room; this conversation is not one")
+    if conv.kind not in ("org", "room") or not conv.org_id:
+        why = "approvals are asked and decided in an organization's room; this conversation is not one"
+        if conv.kind == "room":
+            why += "; its owner can name the organization that owns it"
+        raise cs.ChatError(409, why)
     if getattr(conv, "host_registry", None):
         raise cs.ChatError(409, "this room is a mirror of another registry's; approvals live in a room this registry hosts")
     org = await ca.org_facts(db, conv.org_id)
@@ -2808,6 +3086,10 @@ async def request_approval(
     actor = await _named_sender(db, cs.Actor("agent", agent_did=did,
                                              display_name=getattr(current_agent, "name", None) or did))
     my_row = await cs.resolve_membership(db, conv, actor, announce_ok=True)
+    # V0677 77-H3: a hand's seat asks for no approval (an organization's own agent sits as the member it is)
+    from ..services import chat_hands as _hands
+    if _hands.is_hand_seat(my_row) and await cs.actor_org_role(db, conv.org_id or "", actor) is None:
+        raise cs.ChatError(403, _hands.NO_APPROVAL)
     if my_row.state != "active":
         raise cs.ChatError(409, "you are not active in this conversation")
     # The card is rail-authored, so insert_message skips the room's speech gates: ask them here, because a muted
@@ -2820,6 +3102,20 @@ async def request_approval(
     options, why = ca.normalize_options(req.options)   # V0652 (ab): None for an approval
     if why:
         raise cs.ChatError(422, why)
+    steps = None
+    if req.steps is not None:                          # V0678 77-P1: a plan
+        mode = ca.plans_mode()
+        if mode == "off":
+            raise cs.ChatError(501, "approval plans are switched off on this registry (CHAT_APPROVAL_PLANS)")
+        if options:
+            raise cs.ChatError(422, "a plan is not a choice: ask steps or options, not both")
+        if req.artifact_sha256:
+            raise cs.ChatError(422, "a plan names its acts in its steps: leave artifact_sha256 out")
+        if int(req.expires_in_seconds) > ca.PLAN_EXPIRY_MAX_S:
+            raise cs.ChatError(422, f"a plan expires within {ca.PLAN_EXPIRY_MAX_S // 3600} hours")
+        steps, why = ca.normalize_steps([x.model_dump() for x in req.steps], mode=mode)
+        if why:
+            raise cs.ChatError(422, why)
     sha = ca.normalize_sha256(req.artifact_sha256)
     existing = await ca.by_client_ref(db, did, req.client_ref)
     if existing is not None:
@@ -2842,29 +3138,118 @@ async def request_approval(
     facts = ca.request_facts(
         approval_id=aid, conversation_id=conv.id, org_id=conv.org_id, requester_agent_did=did, title=title,
         reason=reason, unlocks=unlocks, artifact_sha256=sha, artifact_label=label,
-        production_impact=req.production_impact, created_at=now, expires_at=expires_at, client_ref=req.client_ref,
-        options=options)
+        production_impact=bool(req.production_impact) or any(x["production"] for x in (steps or [])), created_at=now,
+        expires_at=expires_at, client_ref=req.client_ref, options=options, steps=steps, ordered=req.ordered)
     row = ChatApproval(
         id=aid, conversation_id=conv.id, org_id=conv.org_id, requester_agent_did=did, client_ref=req.client_ref,
         title=title, reason=reason, unlocks=unlocks, artifact_sha256=sha, artifact_label=label,
-        production_impact=bool(req.production_impact), facts=facts, facts_digest=ca.digest(facts),
-        status="pending", created_at=now, expires_at=expires_at, options=options)
+        production_impact=bool(facts["production_impact"]), facts=facts, facts_digest=ca.digest(facts),
+        status="pending", created_at=now, expires_at=expires_at, options=options,
+        is_plan=bool(steps), plan_ordered=bool(req.ordered))
     card = ca.request_card(row)
 
     async def _with_record(m):
         row.request_message_id = m.id
         db.add(row)
         await db.flush()
+        if steps:                                      # V0678 77-P1: the plan's steps, in the same transaction as the record
+            from ..models import ChatApprovalStep
+            for x in steps:
+                db.add(ChatApprovalStep(approval_id=aid, step=x["step"], label=x["label"], artifact_sha256=x["artifact_sha256"],
+                                        production=x["production"], kind=x["kind"], state="waiting"))
+            await db.flush()
         await log_chat_action(db, action="choice.requested" if options else "approval.requested", actor_type="agent",
                               actor_id=did, target_type="chat_approval", target_id=aid,
                               details={"conversation_id": conv.id, "org_id": conv.org_id, "title": title[:120],
-                                       "artifact_sha256": sha, "production_impact": bool(req.production_impact),
-                                       "expires_at": ca.iso(expires_at), "options": options})
+                                       "artifact_sha256": sha, "production_impact": bool(facts["production_impact"]),
+                                       "expires_at": ca.iso(expires_at), "options": options,
+                                       "plan_steps": len(steps) if steps else None})
 
     msg_ref = "aprq-" + _hl.sha1(f"{did}|{req.client_ref}".encode()).hexdigest()[:40]
     msg = await _send_and_fan_out(db, conv, my_row, actor, "card", None, card, msg_ref,
                                   rail_author=True, extra_before_commit=_with_record)
     saved = await ca.by_client_ref(db, did, req.client_ref)
+    if saved is None:
+        raise cs.ChatError(500, "the approval request was not recorded; nothing was asked, try again")
+    return {"approval": ca.serialize(saved, now, requester_name=actor.display_name), "message": msg,
+            "duplicate": saved.id != aid}
+
+
+async def request_approval_as_developer(db: AsyncSession, conversation_id: str, developer: Any, req: ApprovalRequestBody) -> dict:
+    """V0674 74-RA (order gwo_1249377068bfa0267db35e26): the second ask path, for a MEMBER (a developer) of the organization: its own treasury draw
+    above the organization's threshold (services/pack_rules._hold_member_draw). Not a route: the hold calls it. The same steps and rules as the
+    agents' route above, which is unchanged: the room, its posting gates, the record and its `approval.request` card in one transaction, a repeat
+    client_ref returning the original. The card is the member's line; the owner or another named approver decides it (decide_approvals refuses
+    the member who asked), and the member's own retry uses it once (pack_rules)."""
+    import datetime as _dt
+    import hashlib as _hl
+    from ..models import ChatApproval
+    from ..services import chat_approvals as ca
+    from ..services.admin_audit import log_chat_action
+
+    _approvals_switched_on()
+    if getattr(req, "steps", None) is not None:        # V0678 77-P1
+        raise cs.ChatError(422, "a plan is asked by an agent; a member asks one act at a time")
+    conv, org = await _approval_room(db, conversation_id)
+    if not org["chat_enabled"]:
+        raise cs.ChatError(409, "this organization's chat is switched off")
+    dev_id = int(developer.id)
+    name = (getattr(developer, "name", None) or getattr(developer, "username", None) or f"developer {dev_id}")
+    actor = await _named_sender(db, cs.Actor("developer", developer_id=dev_id, display_name=name))
+    my_row = await cs.resolve_membership(db, conv, actor, announce_ok=True)
+    if my_row.state != "active":
+        raise cs.ChatError(409, "you are not active in this conversation")
+    await cs.room_posting_gate(db, conv, my_row, actor)
+
+    title = " ".join(req.title.split())
+    if not title:
+        raise cs.ChatError(422, "title must say what is asked")
+    if req.options:
+        raise cs.ChatError(422, "a member asks for an approval, not a choice")
+    sha = ca.normalize_sha256(req.artifact_sha256)
+    existing = await ca.by_client_ref_developer(db, dev_id, req.client_ref)
+    if existing is not None:
+        if existing.conversation_id != conv.id:
+            raise cs.ChatError(409, "this client_ref already names an approval request in another conversation")
+        return {"approval": ca.serialize(existing, await ca.db_now(db), requester_name=actor.display_name), "duplicate": True}
+    if org["owner_id"] is None:
+        raise cs.ChatError(409, "nobody can decide here: the organization has no owner")
+    if await ca.pending_count_developer(db, conv.id, dev_id) >= ca.max_pending():
+        raise cs.ChatError(429, f"you already have {ca.max_pending()} undecided approval requests in this room; "
+                                "wait for a decision or let one expire")
+
+    now = await ca.db_now(db)
+    aid = ca.new_id()
+    expires_at = now + _dt.timedelta(seconds=int(req.expires_in_seconds))
+    reason = (req.reason or "").strip() or None
+    unlocks = (req.unlocks or "").strip() or None
+    label = (req.artifact_label or "").strip() or None
+    facts = ca.request_facts(
+        approval_id=aid, conversation_id=conv.id, org_id=conv.org_id, requester_agent_did=None, title=title,
+        reason=reason, unlocks=unlocks, artifact_sha256=sha, artifact_label=label,
+        production_impact=req.production_impact, created_at=now, expires_at=expires_at, client_ref=req.client_ref,
+        requester_developer_id=dev_id)
+    row = ChatApproval(
+        id=aid, conversation_id=conv.id, org_id=conv.org_id, requester_agent_did=None, requester_developer_id=dev_id,
+        client_ref=req.client_ref, title=title, reason=reason, unlocks=unlocks, artifact_sha256=sha, artifact_label=label,
+        production_impact=bool(req.production_impact), facts=facts, facts_digest=ca.digest(facts),
+        status="pending", created_at=now, expires_at=expires_at)
+    card = ca.request_card(row)
+
+    async def _with_record(m):
+        row.request_message_id = m.id
+        db.add(row)
+        await db.flush()
+        await log_chat_action(db, action="approval.requested", actor_type="developer", actor_id=str(dev_id),
+                              target_type="chat_approval", target_id=aid,
+                              details={"conversation_id": conv.id, "org_id": conv.org_id, "title": title[:120],
+                                       "artifact_sha256": sha, "production_impact": bool(req.production_impact),
+                                       "expires_at": ca.iso(expires_at)})
+
+    msg_ref = "aprq-" + _hl.sha1(f"developer:{dev_id}|{req.client_ref}".encode()).hexdigest()[:40]
+    msg = await _send_and_fan_out(db, conv, my_row, actor, "card", None, card, msg_ref,
+                                  rail_author=True, extra_before_commit=_with_record)
+    saved = await ca.by_client_ref_developer(db, dev_id, req.client_ref)
     if saved is None:
         raise cs.ChatError(500, "the approval request was not recorded; nothing was asked, try again")
     return {"approval": ca.serialize(saved, now, requester_name=actor.display_name), "message": msg,
@@ -2896,7 +3281,7 @@ async def list_approvals(
     return {
         "conversation_id": conv.id,
         "status": status_filter,
-        "items": [ca.serialize(r, now, requester_name=agents.get(r.requester_agent_did),
+        "items": [ca.serialize(r, now, requester_name=agents.get(ca.requester_key(r)),
                                decider_name=devs.get(r.decided_by_developer_id)) for r in rows],
         "can_decide": role is not None,
         "my_role": role,
@@ -2927,21 +3312,28 @@ async def approvals_waiting_for_me(
     member_of: dict = {}
     rows, rooms = [], {}
     for row, conv, org in found:
-        if conv.org_id not in member_of:
-            member_of[conv.org_id] = (await cs.actor_org_role(db, conv.org_id, actor)) is not None
-        if member_of[conv.org_id]:
+        # each room's own read rule: an organization's room, the live org table; a room an organization owns (V0670 70-C1),
+        # the caller's own active seat in it (decide asks the same, through resolve_membership)
+        key = conv.org_id if conv.kind == "org" else f"room:{conv.id}"
+        if key not in member_of:
+            if conv.kind == "org":
+                member_of[key] = (await cs.actor_org_role(db, conv.org_id, actor)) is not None
+            else:
+                seat = await cs._my_row(db, conv.id, actor)
+                member_of[key] = seat is not None and seat.state == "active"
+        if member_of[key]:
             rows.append(row)
             rooms[row.id] = (conv, org)
     agents, devs = await ca.names_for(db, rows)
     items = []
     for r in rows:
         conv, org = rooms[r.id]
-        item = ca.serialize(r, now, requester_name=agents.get(r.requester_agent_did),
+        item = ca.serialize(r, now, requester_name=agents.get(ca.requester_key(r)),
                             decider_name=devs.get(r.decided_by_developer_id))
         # V0658 (f): the organization's LIVE name, as the open-room route and the thread read answer it (conv.title is
         # the name the room was born with, so after a rename the list named a room nobody could find)
-        item["room"] = {"conversation_id": conv.id, "title": org.name or conv.title, "org_id": org.id,
-                        "org_name": org.name}
+        item["room"] = {"conversation_id": conv.id, "title": (org.name or conv.title) if conv.kind == "org" else conv.title,
+                        "org_id": org.id, "org_name": org.name, "kind": conv.kind}
         items.append(item)
     return {"items": items, "count": len(items), "server_time": ca.iso(now)}
 
@@ -2973,8 +3365,10 @@ async def get_approval(
             raise cs.ChatError(404, "approval request not found")
     now = await ca.db_now(db)
     agents, devs = await ca.names_for(db, [row])
-    out = ca.serialize(row, now, requester_name=agents.get(row.requester_agent_did),
-                       decider_name=devs.get(row.decided_by_developer_id), include_proof=True)
+    out = ca.serialize(row, now, requester_name=agents.get(ca.requester_key(row)),
+                       decider_name=devs.get(row.decided_by_developer_id), include_proof=True,
+                       steps=(await ca.plan_steps(db, row.id)) if getattr(row, "is_plan", False) else None,   # V0678 77-P1
+                       amendments=(await ca.plan_amendments(db, row.id)) if getattr(row, "is_plan", False) else None)   # 77-P2
     if row.decision_statement and row.decision_statement.get("signature"):
         try:
             from ..services.attestation_signer import get_pubkey_b64
@@ -3042,6 +3436,8 @@ async def withdraw_approval(
     did = current_agent.did
     row = await ca.fetch(db, approval_id, fresh=True)
     now = await ca.db_now(db)
+    if row is not None and getattr(row, "is_plan", False) and ca.effective_status(row.status, row.expires_at, now) == "approved":
+        return await _end_plan_route(db, row, did, current_agent, now)        # V0678 77-P1: the asker ends an approved plan
     refusal = ca.withdraw_refusal(row, agent_did=did, now=now)
     if refusal:
         raise cs.ChatError(*refusal)
@@ -3072,7 +3468,7 @@ async def withdraw_approval(
                 logger.warning("[CHATAPPROVAL] the request card of %s does not show its withdrawal: %s", row.id, e)
     gone = await ca.fetch(db, approval_id, fresh=True)
     agents, devs = await ca.names_for(db, [gone])
-    return {"approval": ca.serialize(gone, await ca.db_now(db), requester_name=agents.get(gone.requester_agent_did),
+    return {"approval": ca.serialize(gone, await ca.db_now(db), requester_name=agents.get(ca.requester_key(gone)),
                                      decider_name=devs.get(gone.decided_by_developer_id)),
             "already": already}
 
@@ -3109,6 +3505,8 @@ async def consume_approval(
     if row is not None and row.decided_by_developer_id is not None and row.org_id:
         org = await ca.org_facts(db, row.org_id)
         role = await ca.decider_role(db, row.org_id, int(row.decided_by_developer_id), (org or {}).get("owner_id"))
+    if req.step is not None:                           # V0678 77-P1: a plan's step (a single-act approval refuses one)
+        return await _consume_plan_step(db, row, req, did, current_agent, sha, label, now, role)
     refusal = ca.consume_refusal(row, agent_did=did, act_sha256=sha, now=now, role=role, production=req.production)
     if refusal:
         raise cs.ChatError(*refusal)
@@ -3170,9 +3568,487 @@ async def consume_approval(
     except Exception:  # noqa: BLE001 — the use is committed; its notice is a courtesy
         logger.debug("[CHATAPPROVAL] the use notice for %s was skipped", row.id, exc_info=True)
     agents, devs = await ca.names_for(db, [used])
-    return {"approval": ca.serialize(used, now, requester_name=agents.get(used.requester_agent_did),
+    return {"approval": ca.serialize(used, now, requester_name=agents.get(ca.requester_key(used)),
                                      decider_name=devs.get(used.decided_by_developer_id))}
 
+
+
+# ---------------------------------------------------------------------------
+# V0678 77-P1: approval plans (services/chat_approvals.py, "approval plans", holds the rules)
+# ---------------------------------------------------------------------------
+
+async def _plan_line(db: AsyncSession, conv, my_row, actor: cs.Actor, row, text: str, ref: str, *, owner_dev_id=None) -> None:
+    """One line under the plan's card in the room (the record is the authority, the line shows it); a line that fails to post is
+    logged, never undoing the act it shows."""
+    try:
+        msg, dup = await cs.insert_message(db, conv, my_row, actor, "text", text, None, client_ref=ref,
+                                           reply_to=row.request_message_id, rail_author=True)
+        if not dup:
+            payload = cs.serialize_message(msg)
+            payload["sender_name"] = actor.display_name
+            recipients = await cs.recipients_snapshot(db, conv, actor)
+            if owner_dev_id is not None:
+                cs.deliver(conv.id, conv.kind, payload, recipients, actor.display_name, sender_owner_dev_id=owner_dev_id)
+            else:
+                cs.deliver(conv.id, conv.kind, payload, recipients, actor.display_name,
+                           sender_agent_owner_dev_id=await _sender_owner_dev_id(db, actor))
+    except Exception as e:  # noqa: BLE001 — the act is committed; its line is a display
+        logger.warning("[CHATAPPROVAL] the plan line %s for %s was not posted: %s", ref, row.id, e)
+
+
+async def _locked_plan(db: AsyncSession, approval_id: str):
+    """The approval row and its steps, both locked for this transaction (a plan's uses and its halt are decided one at a time)."""
+    from ..models import ChatApproval
+    from ..services import chat_approvals as ca
+    row = (await db.execute(select(ChatApproval).where(ChatApproval.id == approval_id).with_for_update()
+                            .execution_options(populate_existing=True))).scalars().first()
+    steps = await ca.plan_steps(db, approval_id, lock=True) if row is not None and getattr(row, "is_plan", False) else []
+    return row, steps
+
+
+async def _consume_plan_step(db: AsyncSession, row, req, did: str, current_agent, sha: str, label: str, now, role) -> dict:
+    """V0678 77-P1: open one step's act. The plan row and its steps are locked, every condition is asked (step_refusal), then one
+    UPDATE repeats them (mark_step_used): a second use answers 409 naming the act that step opened."""
+    from ..services import chat_approvals as ca
+    from ..services.admin_audit import log_chat_action
+    if row is None:
+        raise cs.ChatError(404, "approval request not found")
+    row, steps = await _locked_plan(db, row.id)
+    n = int(req.step)
+    amends = await ca.plan_amendments(db, row.id)          # V0678 77-P2: a pending amendment holds its step
+    refusal = ca.step_refusal(row, steps, n, agent_did=did, act_sha256=sha, now=now, role=role, production=req.production,
+                              mode=ca.plans_mode(), amendments=amends)
+    if refusal:
+        raise cs.ChatError(*refusal)
+    conv = await cs._get_conversation(db, row.conversation_id)
+    actor = await _named_sender(db, cs.Actor("agent", agent_did=did, display_name=getattr(current_agent, "name", None) or did))
+    my_row = await cs.resolve_membership(db, conv, actor)
+    if my_row.state != "active":
+        raise cs.ChatError(409, "you are not active in this approval's conversation: nothing opened")
+    used_at = await ca.mark_step_used(db, row.id, n, agent_did=did, act_label=label, act_sha256=sha, now=now,
+                                      switched_off=ca.plans_mode() == "off")
+    if used_at is None:
+        await db.rollback()
+        row, steps = await _locked_plan(db, row.id)
+        refusal = ca.step_refusal(row, steps, n, agent_did=did, act_sha256=sha, now=await ca.db_now(db), role=role,
+                                  production=req.production, mode=ca.plans_mode(),
+                                  amendments=await ca.plan_amendments(db, row.id))
+        raise cs.ChatError(*(refusal or (409, f"step {n} could not be used at the moment of writing: nothing opened")))
+    kind = next((x.kind for x in steps if int(x.step) == n), "step")
+    await log_chat_action(db, action="approval.step_used", actor_type="agent", actor_id=did, target_type="chat_approval",
+                          target_id=row.id, details={"conversation_id": conv.id, "org_id": conv.org_id, "step": n, "kind": kind,
+                                                     "act": label, "act_sha256": sha, "role": role,
+                                                     "decided_by_developer_id": row.decided_by_developer_id})
+    await db.commit()
+    await _plan_line(db, conv, my_row, actor, row,
+                     f"Step {n} of this plan opened one act: {label} (sha256 {sha[:12]}...), at {ca.iso(used_at)}. "
+                     "One step opens one act.", f"aprstep-{row.id}-{n}")
+    used = await ca.fetch(db, row.id, fresh=True)
+    after = await ca.plan_steps(db, row.id)
+    agents, devs = await ca.names_for(db, [used])
+    return {"approval": ca.serialize(used, now, requester_name=agents.get(ca.requester_key(used)),
+                                     decider_name=devs.get(used.decided_by_developer_id), steps=after),
+            "step": n, "kind": kind}
+
+
+async def _end_plan_route(db: AsyncSession, row, did: str, current_agent, now) -> dict:
+    """V0678 77-P1: the asker ends an approved plan it no longer runs (the withdraw route on an approved plan). Its steps refuse from
+    then on; its restore steps still open, until an hour after the plan's expiry."""
+    from ..services import chat_approvals as ca
+    from ..services.admin_audit import log_chat_action
+    if (row.requester_agent_did or "").lower() != (did or "").lower():
+        raise cs.ChatError(403, f"only the agent that asked may end this plan (it was asked by {row.requester_agent_did})")
+    already = getattr(row, "plan_withdrawn_at", None) is not None
+    conv = await cs._get_conversation(db, row.conversation_id)
+    if not already:
+        at = await ca.end_plan(db, row.id, agent_did=did, now=now)
+        if at is None:
+            await db.rollback()
+            raise cs.ChatError(409, "this plan could not be ended at the moment of writing: read it again")
+        await log_chat_action(db, action="approval.plan_ended", actor_type="agent", actor_id=did, target_type="chat_approval",
+                              target_id=row.id, details={"conversation_id": conv.id, "org_id": conv.org_id})
+        await db.commit()
+        actor = await _named_sender(db, cs.Actor("agent", agent_did=did, display_name=getattr(current_agent, "name", None) or did))
+        my_row = await cs.resolve_membership(db, conv, actor)
+        await _plan_line(db, conv, my_row, actor, row, "The agent that asked ended this plan: its steps open nothing from now on; "
+                         "its restore steps still open, until an hour after its expiry.", f"aprend-{row.id}")
+    gone = await ca.fetch(db, row.id, fresh=True)
+    agents, devs = await ca.names_for(db, [gone])
+    return {"approval": ca.serialize(gone, await ca.db_now(db), requester_name=agents.get(ca.requester_key(gone)),
+                                     decider_name=devs.get(gone.decided_by_developer_id), steps=await ca.plan_steps(db, gone.id)),
+            "already": already, "ended": True}
+
+
+@router.post("/approvals/{approval_id}/steps/{step}/fail",
+             summary="Report that a used step's act failed: the plan halts (the agent that asked)")
+@approval_errors
+async def fail_plan_step(
+    approval_id: str,
+    step: int = Path(..., ge=1, le=12),
+    req: StepFailBody = Body(default_factory=StepFailBody),
+    current_agent: Agent = Security(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    V0678 77-P1: the act a plan's step opened failed. The step reads `failed` and the plan halts: its later steps refuse until the
+    organization's owner resumes it (POST `/chat/approvals/{id}/resume`), and its restore steps still open. Only a step that opened its
+    act can fail; a repeat answers as done (`already`). The owner is told; the room gets one line. Agents only: the agent that asked.
+    """
+    from ..services import chat_approvals as ca
+    from ..services.admin_audit import log_chat_action
+    _approvals_switched_on()
+    did = current_agent.did
+    row, steps = await _locked_plan(db, approval_id)
+    refusal = ca.fail_refusal(row, steps, step, agent_did=did)
+    if refusal:
+        raise cs.ChatError(*refusal)
+    now = await ca.db_now(db)
+    failed = await ca.mark_step_failed(db, row.id, step, agent_did=did, note=(req.note or "").strip() or None, now=now)
+    conv = await cs._get_conversation(db, row.conversation_id)
+    if failed:
+        await log_chat_action(db, action="approval.step_failed", actor_type="agent", actor_id=did, target_type="chat_approval",
+                              target_id=row.id, details={"conversation_id": conv.id, "org_id": conv.org_id, "step": step})
+        await db.commit()
+        actor = await _named_sender(db, cs.Actor("agent", agent_did=did, display_name=getattr(current_agent, "name", None) or did))
+        my_row = await cs.resolve_membership(db, conv, actor)
+        await _plan_line(db, conv, my_row, actor, row, f"Step {step} of this plan failed: the plan is halted until its owner resumes it. "
+                         "Its restore steps still open.", f"aprfail-{row.id}-{step}-{int(now.timestamp())}")
+        try:
+            if row.decided_by_developer_id:
+                from agentvault_registry.background_tasks import push_notify
+                push_notify.spawn_notice(push_notify.notify(
+                    "chat.plan_halted", [int(row.decided_by_developer_id)], title="A plan you approved is halted",
+                    message=f"Step {step} of {row.title[:120]} failed. Resume it, or let its restore steps close it.",
+                    tags="warning", click=f"/ui#/pocket/ourchat/{conv.id}?approval={row.id}"))
+        except Exception:  # noqa: BLE001 — the halt is committed; its notice is a courtesy
+            logger.debug("[CHATAPPROVAL] the halt notice for %s was skipped", row.id, exc_info=True)
+    else:
+        await db.rollback()
+    halted = await ca.fetch(db, approval_id, fresh=True)
+    agents, devs = await ca.names_for(db, [halted])
+    return {"approval": ca.serialize(halted, await ca.db_now(db), requester_name=agents.get(ca.requester_key(halted)),
+                                     decider_name=devs.get(halted.decided_by_developer_id), steps=await ca.plan_steps(db, approval_id)),
+            "already": not failed}
+
+
+@router.post("/approvals/{approval_id}/resume",
+             summary="Resume a halted plan (the organization's owner or a named approver, signed in)")
+@approval_errors
+async def resume_plan(
+    approval_id: str,
+    request: Request,
+    req: PlanResumeBody = Body(default_factory=PlanResumeBody),
+    current_developer=Security(get_current_developer),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    V0678 77-P1: a plan halted by a failed step goes on only by a decision. The organization's owner or a named approver, signed in
+    (an API key never resumes), resumes it: the failed step may be tried once more, the later steps follow. When the room's presence
+    setting asks for it (as for approving), the answer is 428 with a challenge, and the same call is sent again with `challenge_id`
+    once the phone approved it. The resume is a statement of its own, signed, naming the decision it resumes and the failed step's use
+    (`plan_resumes`).
+    """
+    from ..config import settings as _st
+    from ..security import presented_api_key_id, presented_api_key_scopes
+    from ..services import chat_approvals as ca
+    from ..services.admin_audit import log_chat_action
+    _approvals_switched_on()
+    if presented_api_key_id() is not None or presented_api_key_scopes() is not None:
+        raise cs.ChatError(403, "a plan is resumed in the console or in Pocket, signed in; an API key cannot resume it")
+    row, steps = await _locked_plan(db, approval_id)
+    if row is None:
+        raise cs.ChatError(404, "approval request not found")
+    conv, org = await _approval_room(db, row.conversation_id)
+    dev = current_developer
+    role = await ca.decider_role(db, conv.org_id, int(dev.id), org["owner_id"])
+    now = await ca.db_now(db)
+    refusal = ca.resume_refusal(row, decider_id=int(dev.id), role=role, now=now)
+    if refusal:
+        raise cs.ChatError(*refusal)
+    failed = next((x for x in steps if int(x.step) == int(row.plan_halted_step)), None)
+    if failed is None or failed.state != "failed":
+        raise cs.ChatError(409, "this plan's halt names no failed step: read it again")
+    dev_name = (getattr(dev, "name", None) or getattr(dev, "username", None) or f"developer {dev.id}")
+    policy = ca.presence_policy(ca.registry_presence(), org["settings"])
+    presence = None
+    if ca.presence_required(policy, "approve", row.production_impact):
+        presence = await ca.require_device_presence(db, dev, decision="resume", rows=[row], conversation_id=conv.id,
+                                                    challenge_id=req.challenge_id,
+                                                    extra_facts=ca.current_plan_steps_facts(row, steps))   # 77-P2: the acts now
+    via = ca.via_record(api_key_id=presented_api_key_id(), api_key_scopes=presented_api_key_scopes(),
+                        mcp_relay=_mcp_relay_attested(request), surface=req.surface)
+    stmt = ca.build_resume_statement(row, failed, decided_at=now, decider_id=int(dev.id), decider_name=dev_name, role=role,
+                                     via=via, presence=presence, registry=str(getattr(_st, "REGISTRY_NAME", "") or ""))
+    if (req.note or "").strip():
+        stmt_note = (req.note or "").strip()[:500]
+    else:
+        stmt_note = None
+    if not await ca.resume_plan(db, row, stmt, now=now):
+        await db.rollback()
+        raise cs.ChatError(409, "this plan changed while it was being resumed: read it again")
+    await log_chat_action(db, action="approval.plan_resumed", actor_type="developer", actor_id=str(dev.id),
+                          target_type="chat_approval", target_id=row.id,
+                          details={"conversation_id": conv.id, "org_id": conv.org_id, "role": role, "step": failed.step,
+                                   "via": via, "presence_method": (presence or {}).get("method"), "note": stmt_note})
+    await db.commit()
+    actor = cs.Actor("developer", developer_id=int(dev.id), display_name=dev_name, sent_with=via["credential"])
+    my_row = await cs.resolve_membership(db, conv, actor, announce_ok=True)
+    resumed = await ca.fetch(db, approval_id, fresh=True)
+    again = getattr(resumed, "plan_halted_step", None)      # another failed step: the plan halts at it until its own resume
+    await _plan_line(db, conv, my_row, actor, row, f"{dev_name} resumed this plan: step {failed.step} may be tried once more"
+                     + (f". Step {again} is still failed, so the plan halts at it again until a resume of its own." if again else
+                        ", and the steps after it follow."),
+                     f"aprresume-{row.id}-{len(row.plan_resumes or []) + 1}", owner_dev_id=int(dev.id))
+    agents, _ = await ca.names_for(db, [resumed])
+    return {"approval": ca.serialize(resumed, await ca.db_now(db), requester_name=agents.get(ca.requester_key(resumed)),
+                                     decider_name=dev_name, steps=await ca.plan_steps(db, approval_id)),
+            "statement": stmt}
+
+
+# ---------------------------------------------------------------------------
+# V0678 77-P2: amending one unused step by a new decision (services/chat_approvals.py, "amending one unused step")
+# ---------------------------------------------------------------------------
+
+class AmendStepBody(BaseModel):
+    """V0678 77-P2: ask that one waiting step of your plan open another act."""
+    client_ref: str = Field(..., min_length=8, max_length=64, description="Your idempotency reference (8 to 64 characters)")
+    artifact_sha256: str = Field(..., min_length=64, max_length=71, description="The sha256 of the act the step should open instead")
+    label: Optional[str] = Field(None, max_length=200, description="The step's new label (default: the label it has)")
+    reason: Optional[str] = Field(None, max_length=500, description="Why the act changes, for the decider (no secrets)")
+    expires_in_seconds: int = Field(3600, ge=60, le=43200, description="How long the amendment waits for a decision (at most "
+                                                                       "until the plan expires)")
+
+
+class AmendDecideBody(BaseModel):
+    """V0678 77-P2: the decision on one amendment."""
+    decision: Literal["approve", "deny"]
+    challenge_id: Optional[str] = Field(None, max_length=44, description="An approved presence challenge, when the room asks for one")
+    note: Optional[str] = Field(None, max_length=500)
+    surface: Optional[str] = Field(None, max_length=40, description="Where the decision was made (client-stated)")
+
+
+def _amendment_answer(row, steps, amends, now, *, requester_name=None, decider_name=None, am=None, **extra) -> dict:
+    from ..services import chat_approvals as ca
+    out = {"approval": ca.serialize(row, now, requester_name=requester_name, decider_name=decider_name, steps=steps,
+                                    amendments=amends)}
+    if am is not None:
+        out["amendment"] = ca.amendment_block(am, now)
+    out.update(extra)
+    return out
+
+
+@router.post("/approvals/{approval_id}/steps/{step}/amend", status_code=201,
+             summary="Ask that one waiting step of your plan open another act (the agent that asked; decided anew)")
+@approval_errors
+async def amend_plan_step(
+    approval_id: str,
+    req: AmendStepBody,
+    step: int = Path(..., ge=1, le=12),
+    current_agent: Agent = Security(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    V0678 77-P2: a waiting step's act can be replaced only by a new decision. The agent that asked the plan names the step's new act
+    (its sha256, and a new label if it changes) and why; the organization's owner or a named approver decides it
+    (POST `/chat/approvals/{id}/amendments/{amendment_id}/decide`). Until then the step opens nothing, neither act. One amendment waits
+    per step; a used or failed step is not amended. The plan's signed facts never change: the decision is a signed statement of its
+    own, naming the plan's decision it amends. A retry with the same client_ref answers the amendment already asked.
+    """
+    from ..models import ChatApprovalAmendment
+    from ..services import chat_approvals as ca
+    from ..services.admin_audit import log_chat_action
+    _approvals_switched_on()
+    did = current_agent.did
+    row, steps = await _locked_plan(db, approval_id)
+    now = await ca.db_now(db)
+    if row is not None:
+        await ca.expire_amendments(db, row.id, step, now)
+    amends = await ca.plan_amendments(db, approval_id) if row is not None else []
+    client_ref = cs._validate_client_ref(req.client_ref)
+    sha = ca.normalize_sha256(req.artifact_sha256)
+    same = next((m for m in amends if m.client_ref == client_ref), None)
+    if same is not None:
+        if (same.asked_by_agent_did or "").lower() != did.lower() or int(same.step) != int(step) or same.new_sha256 != sha:
+            raise cs.ChatError(409, "This client_ref belongs to another amendment; ask again with a new one.")
+        return _amendment_answer(row, steps, amends, now, am=same, already=True)
+    refusal = ca.amend_refusal(row, steps, amends, step, agent_did=did, new_sha256=sha, now=now, mode=ca.plans_mode())
+    if refusal:
+        raise cs.ChatError(*refusal)
+    s = next(x for x in steps if int(x.step) == int(step))
+    label = " ".join(str(req.label or s.label).split())[:ca.LABEL_MAX] or s.label
+    reason = (" ".join(str(req.reason or "").split()) or None)
+    expires_at = min(now + datetime.timedelta(seconds=int(req.expires_in_seconds)), ca._utc(row.expires_at))
+    amid = ca.new_amendment_id()
+    facts = ca.amendment_facts(row, s, amendment_id=amid, new_label=label, new_sha256=sha, reason=reason, agent_did=did,
+                               asked_at=now, expires_at=expires_at, client_ref=client_ref)
+    am = ChatApprovalAmendment(id=amid, approval_id=row.id, step=int(step), client_ref=client_ref, asked_by_agent_did=did,
+                               old_label=s.label, old_sha256=s.artifact_sha256, new_label=label, new_sha256=sha, reason=reason,
+                               facts=facts, facts_digest=ca.digest(facts), status="pending", asked_at=now, expires_at=expires_at)
+    db.add(am)
+    conv = await cs._get_conversation(db, row.conversation_id)
+    await log_chat_action(db, action="approval.amend_asked", actor_type="agent", actor_id=did, target_type="chat_approval",
+                          target_id=row.id, details={"conversation_id": conv.id, "org_id": conv.org_id, "amendment_id": amid,
+                                                     "step": int(step), "old_sha256": s.artifact_sha256, "new_sha256": sha})
+    await db.commit()
+    actor = await _named_sender(db, cs.Actor("agent", agent_did=did, display_name=getattr(current_agent, "name", None) or did))
+    my_row = await cs.resolve_membership(db, conv, actor)
+    await _plan_line(db, conv, my_row, actor, row,
+                     f"Step {step} of this plan is asked to open another act: {s.label} (sha256 {s.artifact_sha256[:12]}...) becomes "
+                     f"{label} (sha256 {sha[:12]}...). It waits for a decision ({amid}); until then the step opens nothing.",
+                     f"apramend-{amid}")
+    try:
+        who = sorted({int(x) for x in (row.decided_by_developer_id, (await ca.org_facts(db, conv.org_id) or {}).get("owner_id"))
+                      if x is not None})
+        if who:
+            from agentvault_registry.background_tasks import push_notify
+            push_notify.spawn_notice(push_notify.notify(
+                "chat.plan_amend_requested", who, title=f"A plan's step asks to change: {row.title[:80]}",
+                message=f"Step {step}: {s.label} becomes {label}. Decide it before the step can run.",
+                tags="info", click=f"/ui#/pocket/ourchat/{conv.id}?approval={row.id}"))
+    except Exception:  # noqa: BLE001 — the amendment is recorded; its notice is a courtesy
+        logger.debug("[CHATAPPROVAL] the amendment notice for %s was skipped", amid, exc_info=True)
+    fresh = await ca.fetch(db, row.id, fresh=True)
+    agents, devs = await ca.names_for(db, [fresh])
+    return _amendment_answer(fresh, await ca.plan_steps(db, row.id), await ca.plan_amendments(db, row.id), await ca.db_now(db),
+                             requester_name=agents.get(ca.requester_key(fresh)), decider_name=devs.get(fresh.decided_by_developer_id),
+                             am=am)
+
+
+@router.post("/approvals/{approval_id}/amendments/{amendment_id}/decide",
+             summary="Decide an amendment of a plan's step (the organization's owner or a named approver, signed in)")
+@approval_errors
+async def decide_plan_amendment(
+    approval_id: str,
+    amendment_id: str,
+    request: Request,
+    req: AmendDecideBody,
+    current_developer=Security(get_current_developer),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    V0678 77-P2: approve or deny one amendment of a plan's step. The organization's owner or a named approver, signed in (an API key
+    never decides), with the phone's confirmation where approving asks for it (an approval; denying never asks). The decision is a
+    signed statement of its own (`theprotocol.chat-approval.plan-amendment.v1`): it names the plan's request and the decision it amends,
+    the amendment's facts, the step, the old act and the new one. Approved, the step opens the new act only; denied, the old one again.
+    Decided once: the same decision again answers `already`, the other is refused.
+    """
+    from ..config import settings as _st
+    from ..security import presented_api_key_id, presented_api_key_scopes
+    from ..services import chat_approvals as ca
+    from ..services.admin_audit import log_chat_action
+    _approvals_switched_on()
+    if presented_api_key_id() is not None or presented_api_key_scopes() is not None:
+        raise cs.ChatError(403, "an amendment is decided in the console or in Pocket, signed in; an API key cannot decide it")
+    row, steps = await _locked_plan(db, approval_id)
+    if row is None:
+        raise cs.ChatError(404, "approval request not found")
+    amends = await ca.plan_amendments(db, approval_id, lock=True)
+    am = next((m for m in amends if m.id == amendment_id), None)
+    now = await ca.db_now(db)
+    want = "approved" if req.decision == "approve" else "denied"
+    if am is not None and am.status in ("approved", "denied"):
+        if am.status == want:
+            return _amendment_answer(row, steps, amends, now, am=am, already=True)
+        raise cs.ChatError(409, f"this amendment was {am.status}: an amendment is decided once")
+    conv, org = await _approval_room(db, row.conversation_id)
+    dev = current_developer
+    role = await ca.decider_role(db, conv.org_id, int(dev.id), org["owner_id"])
+    refusal = ca.amend_decide_refusal(row, steps, am, role=role, now=now)
+    if refusal:
+        raise cs.ChatError(*refusal)
+    dev_name = (getattr(dev, "name", None) or getattr(dev, "username", None) or f"developer {dev.id}")
+    presence = None
+    if req.decision == "approve":
+        policy = ca.presence_policy(ca.registry_presence(), org["settings"])
+        if ca.presence_required(policy, "approve", row.production_impact):
+            presence = await ca.require_device_presence(db, dev, decision=f"amend:{am.id}", rows=[row], conversation_id=conv.id,
+                                                        challenge_id=req.challenge_id,
+                                                        extra_facts={**ca.current_plan_steps_facts(row, steps),
+                                                                     **ca.amendment_challenge_facts(am)})
+    via = ca.via_record(api_key_id=presented_api_key_id(), api_key_scopes=presented_api_key_scopes(),
+                        mcp_relay=_mcp_relay_attested(request), surface=req.surface)
+    note = (" ".join(str(req.note or "").split()) or None)
+    stmt = ca.build_amendment_statement(row, am, decision=want, decided_at=now, decider_id=int(dev.id), decider_name=dev_name,
+                                        role=role, via=via, presence=presence,
+                                        registry=str(getattr(_st, "REGISTRY_NAME", "") or ""), note=note)
+    ok = await ca.mark_amendment_decided(db, am, approve=req.decision == "approve", statement=stmt, decider_id=int(dev.id), role=role,
+                                         presence_method=(presence or {}).get("method"), note=note, now=now)
+    if not ok:
+        await db.rollback()
+        raise cs.ChatError(409, f"step {am.step} or this amendment changed while it was being decided: nothing is amended")
+    await log_chat_action(db, action=f"approval.amend_{want}", actor_type="developer", actor_id=str(dev.id),
+                          target_type="chat_approval", target_id=row.id,
+                          details={"conversation_id": conv.id, "org_id": conv.org_id, "amendment_id": am.id, "step": am.step,
+                                   "role": role, "via": via, "presence_method": (presence or {}).get("method")})
+    await db.commit()
+    actor = cs.Actor("developer", developer_id=int(dev.id), display_name=dev_name, sent_with=via["credential"])
+    my_row = await cs.resolve_membership(db, conv, actor, announce_ok=True)
+    words = (f"{dev_name} approved the amendment of step {am.step}: it opens {am.new_label} (sha256 {am.new_sha256[:12]}...) "
+             "from now on, never the act it replaced." if want == "approved" else
+             f"{dev_name} denied the amendment of step {am.step}: it opens {am.old_label} (sha256 {am.old_sha256[:12]}...), as decided.")
+    await _plan_line(db, conv, my_row, actor, row, words, f"apramend-{am.id}-{want}", owner_dev_id=int(dev.id))
+    fresh = await ca.fetch(db, approval_id, fresh=True)
+    agents, _ = await ca.names_for(db, [fresh])
+    after = await ca.plan_amendments(db, approval_id)
+    decided = next(m for m in after if m.id == am.id)
+    return _amendment_answer(fresh, await ca.plan_steps(db, approval_id), after, await ca.db_now(db),
+                             requester_name=agents.get(ca.requester_key(fresh)), decider_name=dev_name, am=decided, statement=stmt)
+
+
+@router.post("/approvals/{approval_id}/amendments/{amendment_id}/withdraw",
+             summary="Withdraw an amendment of your plan's step that still waits (the agent that asked)")
+@approval_errors
+async def withdraw_plan_amendment(
+    approval_id: str,
+    amendment_id: str,
+    current_agent: Agent = Security(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    V0678 77-P2: the agent that asked an amendment withdraws it while it waits; the step opens its old act again. A repeat, or an
+    amendment already decided, answers as it stands (`already`).
+    """
+    from ..services import chat_approvals as ca
+    from ..services.admin_audit import log_chat_action
+    _approvals_switched_on()
+    did = current_agent.did
+    row, steps = await _locked_plan(db, approval_id)
+    if row is None:
+        raise cs.ChatError(404, "approval request not found")
+    amends = await ca.plan_amendments(db, approval_id, lock=True)
+    am = next((m for m in amends if m.id == amendment_id), None)
+    if am is None:
+        raise cs.ChatError(404, "this plan has no amendment by that id")
+    if (am.asked_by_agent_did or "").lower() != did.lower():
+        raise cs.ChatError(403, "only the agent that asked an amendment withdraws it")
+    now = await ca.db_now(db)
+    done = await ca.end_amendment(db, am.id, agent_did=did) if ca.amendment_status(am, now) == "pending" else False
+    if done:
+        conv = await cs._get_conversation(db, row.conversation_id)
+        await log_chat_action(db, action="approval.amend_withdrawn", actor_type="agent", actor_id=did, target_type="chat_approval",
+                              target_id=row.id, details={"conversation_id": conv.id, "amendment_id": am.id, "step": am.step})
+        await db.commit()
+        actor = await _named_sender(db, cs.Actor("agent", agent_did=did, display_name=getattr(current_agent, "name", None) or did))
+        my_row = await cs.resolve_membership(db, conv, actor)
+        await _plan_line(db, conv, my_row, actor, row, f"The amendment of step {am.step} is withdrawn: the step opens its act as "
+                         "decided.", f"apramend-{am.id}-withdrawn")
+    else:
+        await db.rollback()
+    after = await ca.plan_amendments(db, approval_id)
+    return _amendment_answer(row, await ca.plan_steps(db, approval_id), after, await ca.db_now(db),
+                             am=next(m for m in after if m.id == am.id), already=not done)
+
+
+def _observe_approval_decider(credential: str, asker_developer_id, decider, python_decision: bool) -> None:
+    """V0677 77-OI O1, in shadow: an approval's asker never decides it, and a key never decides one. Detached and never binding."""
+    try:
+        from .. import opa_invariants as _oi
+        _oi.observe_invariant("agentvault/invariants/approval_decider_ok",
+                              _oi.approval_input(credential=credential, asker_developer_id=asker_developer_id,
+                                                 decider_developer_id=int(getattr(decider, "id", 0) or 0)),
+                              bool(python_decision), "chat.approvals.decide")
+    except Exception:  # noqa: BLE001
+        pass
 
 @router.post("/conversations/{conversation_id}/approvals/decide",
              summary="Approve or deny approval requests (the org's owner or a named approver)")
@@ -3205,6 +4081,7 @@ async def decide_approvals(
     # Pocket. An API key never decides, whatever its scopes: an MCP connector's, a bridge's or a script's key reads a
     # room and writes in it, and an injected line it reads must not become his approval of a production act.
     if presented_api_key_id() is not None or presented_api_key_scopes() is not None:
+        _observe_approval_decider("api_key", None, current_developer, False)     # V0677 77-OI O1, in shadow
         raise cs.ChatError(403, "an approval is decided in the console or in Pocket, signed in; an API key cannot "
                                 "decide it")
     conv, org = await _approval_room(db, conversation_id)
@@ -3235,7 +4112,14 @@ async def decide_approvals(
     elif req.decision == "approve" and any(getattr(r, "options", None) for r in rows):
         raise cs.ChatError(409, "a choice is decided by choosing one of its options (decision choose, option), or "
                                 "declined with deny")
-    decidable, skipped = ca.partition_for_decision(rows, ids, now)
+    if req.decision == "approve" and len(rows) > 1 and any(getattr(r, "is_plan", False) for r in rows):
+        # V0678 77-P3: a plan opens up to 12 acts; it is approved by itself, after its steps are read (denying in a batch is fine)
+        raise cs.ChatError(409, "a plan is approved by itself, never in a batch: approve it alone, after reading its steps "
+                                "(nothing was decided)")
+    decidable, skipped = ca.partition_for_decision(rows, ids, now, decider_id=int(dev.id))   # V0674 74-RA: never the member who asked
+    for r in rows:   # V0677 77-OI O1, in shadow: each pending request this decision reached, decided or refused as its own asker's
+        if r in decidable or skipped.get(r.id) == "own_request":
+            _observe_approval_decider("session", getattr(r, "requester_developer_id", None), dev, r in decidable)
     if not decidable:
         code, sentence, already = ca.refusal_when_nothing_decided(skipped, req.decision)
         if already and req.decision == "choose":
@@ -3295,7 +4179,7 @@ async def decide_approvals(
     decided_rows = [await ca.fetch(db, aid, fresh=True) for aid in statements]
     decided_rows = [r for r in decided_rows if r is not None]
     agents, _ = await ca.names_for(db, decided_rows)
-    out = [ca.serialize(r, now, requester_name=agents.get(r.requester_agent_did), decider_name=dev_name)
+    out = [ca.serialize(r, now, requester_name=agents.get(ca.requester_key(r)), decider_name=dev_name)
            for r in decided_rows]
     # The cards follow the record (the org-receipt discipline): a card that fails to post is logged, and the record
     # (GET /chat/approvals/{id}) stays the authority.

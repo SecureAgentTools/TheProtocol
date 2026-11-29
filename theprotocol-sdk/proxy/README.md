@@ -32,7 +32,8 @@ carries that and nothing else.
 
 One file per proxy (`proxy.yaml`; see `proxy.example.yaml`): its sources, mappings, actions, sinks and limits. A secret
 is never written in it. Where the spec holds a credential it takes a reference: `env:NAME`, `file:/path` or
-`file:/path#KEY` (one line of a dotenv file, such as the starter's `.env.secret`). A literal secret is refused at load,
+`file:/path#KEY` (one key of the file: a JSON object's key, or one line of a dotenv file such as the starter's `.env.secret`;
+the file's own form decides). A literal secret is refused at load,
 with its path.
 
 ## What the core guarantees

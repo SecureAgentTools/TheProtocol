@@ -65,6 +65,12 @@ class AgentBalance:
     expected_status = [200, 404]
 
 
+@Endpoint(method="GET", path="/developers/me/agents/{agent_did}/reachability", auth="developer", category="developers", idempotent=True)
+class MyAgentReachability:
+    """V0677 77-HB3: an owned agent's reachability reading and the list of its changes (404 for an agent not yours)."""
+    expected_status = [200, 404]
+
+
 @Endpoint(method="GET", path="/developers/me/agents/{agent_did}", auth="developer", category="developers", idempotent=True)
 class MyAgentDetail:
     """Caller's agent detail."""

@@ -152,7 +152,7 @@ CASES += [
     ("NOT MEASURED: the unfiltered list is empty or unreadable, so no filter can be judged", "probe_not_measured"),
     ("NOT MEASURED: the sentinel's contract is an open offer, which any agent may read by design", "probe_not_measured"),
     # a step whose answer never arrived (V0545, mcp_lifecycles.lost_answer_sentence): its own family, not a probe's
-    ("NOT MEASURED: no HTTP status came back for theprotocol_getArenaMatchMap (the answer was lost in transit; the "
+    ("NOT MEASURED: no HTTP status came back for theprotocol_getOrganization (the answer was lost in transit; the "
      "server may have answered)", "transport_lost"),
     ("NOT MEASURED: no HTTP status came back for theprotocol_transferUnits (curl reached no server: 000)",
      "transport_lost"),

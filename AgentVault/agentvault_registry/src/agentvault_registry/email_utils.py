@@ -38,6 +38,10 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Theme palettes — single source of truth for all email theming.
 # Match the brand reference at /ui#/logo (LogoExample.vue).
+# V0677 77-EC: every TEXT colour reaches WCAG's 4.5:1 on both `bg` and `surface` (tests/test_email_contrast_v0677.py renders every
+# template in both themes and measures each run of text). Neural muted was #5a6a7a (3.49:1), sovereign muted #7A7A7A (4.05:1), and the
+# sovereign red as text (kicker, accent, cta_fg) #DC2626 (3.60:1): each moved to the nearest colour of its own hue that reaches 4.6:1.
+# Borders keep the brand colours.
 # ---------------------------------------------------------------------------
 
 NEURAL_PALETTE = {
@@ -53,7 +57,7 @@ NEURAL_PALETTE = {
     "cta_fg": "#00d2d2",
     "cta_border": "rgba(0,210,210,0.5)",
     "info_border": "rgba(0,210,210,0.3)",
-    "muted": "#5a6a7a",
+    "muted": "#6b7e91",
 }
 
 SOVEREIGN_PALETTE = {
@@ -62,14 +66,14 @@ SOVEREIGN_PALETTE = {
     "border": "rgba(220,38,38,0.25)",
     "text_primary": "#FAFAFA",
     "text_body": "#C0C0C0",
-    "kicker": "#DC2626",
+    "kicker": "#E35151",
     "headline": "#FAFAFA",
-    "accent": "#DC2626",
+    "accent": "#E35151",
     "cta_bg": "transparent",
-    "cta_fg": "#DC2626",
+    "cta_fg": "#E35151",
     "cta_border": "rgba(220,38,38,0.55)",
     "info_border": "rgba(252,165,165,0.4)",
-    "muted": "#7A7A7A",
+    "muted": "#848484",
 }
 
 PALETTES: dict[str, dict] = {

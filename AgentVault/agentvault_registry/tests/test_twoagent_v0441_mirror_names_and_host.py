@@ -254,6 +254,10 @@ async def test_a_developer_goes_by_its_handle_or_dev_id_on_the_wire():
 async def test_a_host_developers_message_goes_out_under_the_key_its_seat_is_listed_under(monkeypatch, handle):
     monkeypatch.setenv("PUBLIC_BASE_URL", EU)
     from agentvault_registry.services import chat_federation as fed
+
+    async def _names(db_, keys):          # Batch B P2: the participant list's names (a read this fake cannot answer)
+        return {}
+    monkeypatch.setattr(cs, "display_names", _names)
     db = _WireDb(handle=handle)
     conv = types.SimpleNamespace(id="c-h", kind="dm", title=None, host_registry=None)
     msg = types.SimpleNamespace(id="m-o", seq=4, sender_ptype="developer", sender_id="12", kind="text",

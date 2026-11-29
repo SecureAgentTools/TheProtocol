@@ -20,11 +20,11 @@ from agentvault_registry.services.registry_card_signer import SIGNED_CANONICAL_P
 def client(monkeypatch):
     builds = []
 
-    async def _build(db, sign=True):
+    async def _build(db, sign=True, **_kw):   # V0677 77-K1: the route names the shape (version=)
         builds.append(1)
         return {"registry_card_version": "0.6", "lifecycle": {"card_etag": "sha256:" + "a" * 64}}
 
-    async def _etag(db):
+    async def _etag(db, **_kw):
         return "sha256:" + "a" * 64
 
     async def _db():
@@ -32,7 +32,7 @@ def client(monkeypatch):
 
     monkeypatch.setattr(rc, "build_registry_card", _build)
     monkeypatch.setattr(rcb, "compute_serve_etag", _etag)
-    monkeypatch.setattr(rc, "_CARD_CACHE", {"etag": None, "body": None, "ts": 0.0, "version": None})
+    monkeypatch.setattr(rc, "_CARD_CACHE", {})   # V0677 77-K1: one slot per served shape
     app = FastAPI()
     app.include_router(rc.router)
     app.dependency_overrides[get_db] = _db

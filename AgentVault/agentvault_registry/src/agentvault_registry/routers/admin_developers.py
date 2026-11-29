@@ -141,6 +141,7 @@ def _to_admin_read(dev: models.Developer, agent_count: int = 0) -> schemas.Devel
         admin_enforcement=bool(getattr(dev, "admin_enforcement", False)),
         admin_federation=bool(getattr(dev, "admin_federation", False)),
         admin_platform=bool(getattr(dev, "admin_platform", False)),
+        admin_regulator=bool(getattr(dev, "admin_regulator", False)),      # V0675 75-RO
         agents_unlisted_by_default=bool(getattr(dev, "agents_unlisted_by_default", False)),
     )
 
@@ -1049,6 +1050,7 @@ async def update_admin_flags(
         "admin_enforcement",
         "admin_federation",
         "admin_platform",
+        "admin_regulator",      # V0675 75-RO: a regulator frame's officials' narrow flag
         # §FRAMELIC — the service-account marker travels the same rail: same guardrails,
         # same before/after audit event. It is not an admin GRANT, it is a posture.
         "agents_unlisted_by_default",

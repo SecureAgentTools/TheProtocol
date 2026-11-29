@@ -68,8 +68,10 @@ describe('agentApi.create', () => {
     expect(createUrl).toBe('/onboard/create_agent')
     const card = createBody.agent_card
     expect(card.humanReadableId).toBe('cafe-bot-1-unicode')
-    expect(card.supportedInterfaces[0].url).toBe('http://localhost:8000/agents/cafe-bot-1-unicode')
-    expect(card.url).toBe('http://localhost:8000/agents/cafe-bot-1-unicode')
+    // V0677 77-CA: no invented address (it was http://localhost:8000/agents/<slug>); the registry names its own frame's
+    // <public address>/agents/<humanReadableId>, so the slug above is the endpoint path there
+    expect(card.supportedInterfaces[0].url).toBe('')
+    expect(card.url).toBe('')
     // the name itself is the person's own words, untouched
     expect(card.name).toBe('  Café Bot #1? / ünïcode%  ')
   })
@@ -91,8 +93,8 @@ describe('agentApi.create', () => {
       h.post.mockClear()
       await agentApi.create({ name, description: 'An agent for a test', capabilities: [] } as any)
       const card = h.post.mock.calls[1][1].agent_card
-      // the endpoint path and the type hint carry the same handle
-      expect(card.supportedInterfaces[0].url).toBe(`http://localhost:8000/agents/${card.humanReadableId}`)
+      // the type hint carries the handle the registry builds the endpoint path from (77-CA: no address is sent)
+      expect(card.supportedInterfaces[0].url).toBe('')
       expect(h.post.mock.calls[0][1].agent_type_hint).toBe(card.humanReadableId)
       return card.humanReadableId as string
     }

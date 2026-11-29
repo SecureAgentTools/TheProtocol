@@ -124,7 +124,7 @@ ISSUERS: Dict[str, frozenset] = {
 OWNER_READ: Dict[str, frozenset] = {
     t: frozenset({"token:whsec", "field:secret", "field:webhook_secret", "field:signing_secret"})
     for t in ("theprotocol_getWebhook", "theprotocol_getMyWebhooks", "theprotocol_updateWebhook",
-              "theprotocol_listDeveloperWebhooks", "theprotocol_listDeveloperWebhooksAlt",
+              "theprotocol_listDeveloperWebhooks",
               "theprotocol_updatePipeline", "theprotocol_getMyCicdPipelines")
 }
 # Generic proxies: what they return is whatever they were pointed at.

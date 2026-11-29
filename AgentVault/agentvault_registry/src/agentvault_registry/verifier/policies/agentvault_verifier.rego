@@ -61,3 +61,26 @@ deletion_on_schedule := false if {
 	input.pending == true
 	input.now > input.requested_at + input.cooling_off_seconds + input.grace_seconds
 }
+
+# --- an organization's packs, read over the records (V0673 73-P7, DESIGN_2026-11-21_COMPLIANCE_PACKS_ACT.md section 3.7) -------------
+# Design 2's three coherence rules: rooms and payments (V0673 73-P7) and, once the card feed kept a served-log of what it put on the wire (V0674 74-X25), exports.
+
+# no room an organization owns keeps a message past its pack's enforced window plus one sweep.
+# input: {window_seconds, grace_seconds, oldest_age_seconds (null when the rooms hold no message)}
+default pack_rooms_coherent := false
+
+pack_rooms_coherent if is_null(input.oldest_age_seconds)
+
+pack_rooms_coherent if input.oldest_age_seconds <= input.window_seconds + input.grace_seconds
+
+# no payment at or above an enforced threshold settled without an approval released for it.
+# input: {threshold, settled_count: the payments of the organization's agents at or above it, matched_count: how many of them a release covers}
+default pack_payments_coherent := false
+
+pack_payments_coherent if input.matched_count == input.settled_count
+
+# no card of an organization was served in full to a peer whose region some enforced pack of it, as it stood when the row was written, does not name.
+# input: {served_count: the cards served in full, breach_count: how many of them went outside the regions}
+default pack_exports_coherent := false
+
+pack_exports_coherent if input.breach_count == 0

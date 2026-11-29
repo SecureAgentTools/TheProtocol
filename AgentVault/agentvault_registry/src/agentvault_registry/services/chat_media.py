@@ -133,21 +133,10 @@ async def _quota_used(db: AsyncSession, uploader_key: str) -> tuple[int, int]:
     return int(row[0] or 0), int(row[1] or 0)
 
 
-async def store(db: AsyncSession, *, conversation_id: str, uploader_key: str,
-                filename: str, declared_mime: str, data: bytes,
-                thread_state: str) -> dict:
-    """Validate, quota, hash, write, record. Returns the attachment row.
-
-    Order matters: every refusal that can be decided WITHOUT touching the disk
-    happens first, so a rejected upload costs a hash at most and never leaves a
-    file behind. `thread_state` is the THREAD's ('pending' while it is still a
-    request, chat_service.thread_is_request), never only the uploader's row.
-    """
-    if thread_state != "active":
-        # The §6 defanging, applied to files: a stranger cannot put anything on
-        # your device before you have accepted the conversation.
-        raise _err(409, "this conversation is still a request: files can be sent once it is accepted")
-
+def _checked_type(declared_mime: str, data: bytes) -> str:
+    """The checks a file passes before anything is written, whoever sends it (an upload here, or V0670 70-C5 a copy of
+    a member's file its home relays): not empty, within MAX_BYTES, an accepted type whose contents are what it says.
+    Returns the declared type, normalised."""
     size = len(data or b"")
     if size == 0:
         raise _err(422, "an empty file is not an attachment")
@@ -172,6 +161,26 @@ async def store(db: AsyncSession, *, conversation_id: str, uploader_key: str,
     elif sniffed != declared:
         raise _err(415, f"this file says {declared} but its contents are "
                         f"{sniffed or 'not a recognised image or PDF'}")
+    return declared
+
+
+async def store(db: AsyncSession, *, conversation_id: str, uploader_key: str,
+                filename: str, declared_mime: str, data: bytes,
+                thread_state: str) -> dict:
+    """Validate, quota, hash, write, record. Returns the attachment row.
+
+    Order matters: every refusal that can be decided WITHOUT touching the disk
+    happens first, so a rejected upload costs a hash at most and never leaves a
+    file behind. `thread_state` is the THREAD's ('pending' while it is still a
+    request, chat_service.thread_is_request), never only the uploader's row.
+    """
+    if thread_state != "active":
+        # The §6 defanging, applied to files: a stranger cannot put anything on
+        # your device before you have accepted the conversation.
+        raise _err(409, "this conversation is still a request: files can be sent once it is accepted")
+
+    size = len(data or b"")
+    declared = _checked_type(declared_mime, data)
 
     files, byts = await _quota_used(db, uploader_key)
     if files >= DAILY_FILES:
@@ -231,6 +240,116 @@ async def store(db: AsyncSession, *, conversation_id: str, uploader_key: str,
 
     return {"attachment_id": att_id, "filename": safe_filename(filename),
             "mime": declared, "bytes": size, "sha256": digest, "deduplicated": False, **shown}
+
+
+async def held(db: AsyncSession, conversation_id: str, attachment_id: str) -> Optional[dict]:
+    """V0670 70-C5: this thread's live attachment with that id whose file is on this registry's disk, else None."""
+    att = await fetch(db, attachment_id)
+    if att is None or att["deleted_at"] or str(att["conversation_id"]) != str(conversation_id):
+        return None
+    return att if os.path.exists(att["path"]) else None
+
+
+async def store_relayed(db: AsyncSession, *, conversation_id: str, uploader_key: str, attachment_id: str,
+                        filename: str, declared_mime: str, data: bytes, sha256: str, thread_state: str) -> dict:
+    """V0670 70-C5: keep a copy of a file a member on another registry sent into a thread hosted here, fetched from the
+    member's home, under the id the member's card names, so the card the host stores and delivers points at a file the
+    host serves. The same checks as an upload (the thread accepted, the type and size rules, the sender's daily quota),
+    and the bytes must be the card's: sha256 and length, or nothing is stored. Nothing is committed here: the row is the
+    relayed message's own transaction, so a message refused later leaves no row.
+    A thread already holding the same bytes under another id answers that row (one file per thread, as for an upload;
+    the caller names it on the card); an id held for other bytes or another thread is refused."""
+    if thread_state != "active":
+        raise _err(409, "this conversation is still a request: files can be sent once it is accepted")
+    aid = str(attachment_id or "")
+    if not aid or len(aid) > 36 or any(not (c.isalnum() or c == "-") for c in aid):
+        raise _err(422, "a relayed file needs the attachment id its card names")
+    declared = _checked_type(declared_mime, data)
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != str(sha256 or "").lower():
+        raise _err(422, "the file its home sent is not the file its card names (sha256 differs); nothing was stored")
+    size = len(data)
+
+    same_id = await fetch(db, aid)
+    if same_id is not None:
+        row = (await db.execute(sa_text("SELECT sha256 FROM chat_attachments WHERE id = :i"), {"i": aid})).first()
+        if str(same_id["conversation_id"]) == str(conversation_id) and row and row[0] == digest and not same_id["deleted_at"]:
+            return {"attachment_id": aid, "filename": same_id["filename"], "mime": same_id["mime"],
+                    "bytes": same_id["bytes"], "sha256": digest, "deduplicated": True}
+        raise _err(409, "that attachment id is held here for another file, or its file was removed")
+    existing = (await db.execute(sa_text("""
+        SELECT id, filename, mime, bytes, sha256 FROM chat_attachments
+        WHERE conversation_id = :c AND sha256 = :s AND deleted_at IS NULL
+    """), {"c": conversation_id, "s": digest})).first()
+    if existing is not None:
+        return {"attachment_id": existing[0], "filename": existing[1], "mime": existing[2],
+                "bytes": int(existing[3]), "sha256": existing[4], "deduplicated": True}
+
+    files, byts = await _quota_used(db, uploader_key)
+    if files >= DAILY_FILES:
+        raise _err(429, f"daily limit of {DAILY_FILES} files reached")
+    if byts + size > DAILY_BYTES:
+        raise _err(429, f"daily upload limit of {DAILY_BYTES // (1024 * 1024)} MB reached")
+
+    folder = DATA_ROOT / str(conversation_id)
+    path = folder / f"{digest}{ALLOWED_MIME[declared]}"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with open(path, "wb") as fh:          # before the row, as for an upload: a row never points at a missing file
+            fh.write(data)
+        os.chmod(path, 0o640)
+    except OSError as e:
+        logger.error("[CHATMEDIA] write failed for %s: %s", path, e)
+        raise _err(507, "this registry could not store the file just now")
+    await db.execute(sa_text("""
+        INSERT INTO chat_attachments
+          (id, conversation_id, uploader_key, filename, mime, bytes, sha256, storage_path)
+        VALUES (:i, :c, :u, :f, :m, :b, :s, :p)
+    """), {"i": aid, "c": conversation_id, "u": uploader_key, "f": safe_filename(filename), "m": declared,
+           "b": size, "s": digest, "p": str(path)})
+    return {"attachment_id": aid, "filename": safe_filename(filename), "mime": declared, "bytes": size,
+            "sha256": digest, "deduplicated": False}
+
+
+async def store_fetched(db: AsyncSession, *, conversation_id: str, attachment_id: str, host: str, filename: str,
+                        declared_mime: str, data: bytes, sha256: str) -> dict:
+    """V0674 74-AT: keep a file a room's HOST served to this registry's copy of the room (services/chat_room_files.file_on_copy), under the
+    id the message's card names, marked as the host's (uploader_key `host:<host>`), so the copy drops it with its message. The upload's type
+    rules and the card's sha256 hold, or nothing is stored (422); no sender's daily quota is spent (nobody here uploaded it), and the size cap
+    was the caller's (it read at most this registry's cap). The same bytes already held in the thread under another id answer that row (one
+    file per thread). Nothing is committed here: the caller's transaction."""
+    aid = str(attachment_id or "")
+    if not aid or len(aid) > 36 or any(not (c.isalnum() or c == "-") for c in aid):
+        raise _err(422, "a room's file needs the attachment id its card names")
+    declared = _checked_type(declared_mime, data)
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != str(sha256 or "").lower():
+        raise _err(422, "the file its host sent is not the file its card names (sha256 differs); nothing was stored")
+    existing = (await db.execute(sa_text("""
+        SELECT id, filename, mime, bytes, sha256 FROM chat_attachments
+        WHERE conversation_id = :c AND sha256 = :s AND deleted_at IS NULL
+    """), {"c": conversation_id, "s": digest})).first()
+    if existing is not None:
+        return {"attachment_id": existing[0], "filename": existing[1], "mime": existing[2],
+                "bytes": int(existing[3]), "sha256": existing[4], "deduplicated": True}
+    folder = DATA_ROOT / str(conversation_id)
+    path = folder / f"{digest}{ALLOWED_MIME[declared]}"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with open(path, "wb") as fh:          # before the row, as for an upload: a row never points at a missing file
+            fh.write(data)
+        os.chmod(path, 0o640)
+    except OSError as e:
+        logger.error("[CHATMEDIA] write failed for %s: %s", path, e)
+        raise _err(507, "this registry could not store the file just now")
+    await db.execute(sa_text("""
+        INSERT INTO chat_attachments
+          (id, conversation_id, uploader_key, filename, mime, bytes, sha256, storage_path)
+        VALUES (:i, :c, :u, :f, :m, :b, :s, :p)
+    """), {"i": aid, "c": conversation_id, "u": f"host:{host}", "f": safe_filename(filename), "m": declared,
+           "b": len(data), "s": digest, "p": str(path)})
+    return {"attachment_id": aid, "filename": safe_filename(filename), "mime": declared, "bytes": len(data),
+            "sha256": digest, "deduplicated": False}
 
 
 async def fetch(db: AsyncSession, attachment_id: str) -> Optional[dict]:

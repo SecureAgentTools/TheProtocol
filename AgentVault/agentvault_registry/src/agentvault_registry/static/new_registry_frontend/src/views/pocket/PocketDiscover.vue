@@ -102,6 +102,8 @@
                     :data-bond-status="it.reputation?.bond?.status || 'locked'"
                     :title="it.reputation?.bond?.status === 'matured' ? t('pocket.discover.bondMaturedTitle', 'Reputation bond matured: held in escrow by the home registry and past every maturity condition.') : t('pocket.discover.bondTitle', 'Reputation bond held in escrow by the home registry.')">
                 <Icon name="mdi:shield-account" /> {{ it.reputation?.bond?.status === 'matured' ? t('pocket.discover.bondMatured', 'Matured') : t('pocket.discover.bonded', 'Bonded') }}</span>
+              <!-- V0677 77-R6: the verified jobs above are the work for others; in-house and not-stated work beside them, never hidden -->
+              <span v-if="hasOtherWork(agentSplit(it.track_record))" class="pd-tag" data-testid="pd-split">{{ splitLine(agentSplit(it.track_record)!, tp) }}</span>
               <span v-if="it.track_record?.stars" class="pd-tag">★ {{ it.track_record.stars }}</span>
               <span v-if="it.track_record?.open_disputes" class="pd-tag pd-tag-warn">{{ tp('pocket.discover.openDisputes', '{n} open disputes', { n: it.track_record.open_disputes }) }}</span>
               <span class="pd-tag" :class="{ 'pd-tag-paid': it.is_paid }">{{ priceLabel(it) }}</span>
@@ -154,6 +156,7 @@ import { discoveryService } from '@/services/api/discovery'
 import { usePressHold } from '@/composables/usePressHold'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { useI18n } from '@/composables/useI18n'
+import { agentSplit, hasOtherWork, splitLine } from '@/services/trackRecord/workSplit'
 import { defineAsyncComponent } from 'vue'
 
 const props = defineProps<{ initialQ?: string; initialPricing?: '' | 'paid' | 'free' }>()

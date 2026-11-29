@@ -23,8 +23,8 @@
     service: {listen: 127.0.0.1:9108}
 
 A secret is never written in the spec. A value is a reference wherever the spec holds a credential: `env:NAME` (an
-environment variable), `file:/path` (a file's content) or `file:/path#KEY` (one KEY=value line of a dotenv file, such
-as the Agent Forge starter's .env.secret). That holds for identity.client_secret, every plugin field whose schema marks
+environment variable), `file:/path` (a file's content) or `file:/path#KEY` (one key of the file: a JSON object's key, or one
+KEY=value line of a dotenv file such as the Agent Forge starter's .env.secret; the file's own form decides). That holds for identity.client_secret, every plugin field whose schema marks
 it "x-secret", and every key whose name says it holds one (secret, password, token, api key, private key). A literal
 value there is refused at load, naming its path. The spec is checked against the core's schema and each plugin's config
 against the plugin's own config_schema.
@@ -135,7 +135,8 @@ def is_ref(value: Any) -> bool:
 
 def resolve(ref: str, *, base: Optional[Path] = None, environ: Optional[Mapping[str, str]] = None) -> str:
     """The value a reference names: `env:NAME` (an environment variable), `file:/path` (a file's content, stripped;
-    a relative path is read from the spec's folder)."""
+    a relative path is read from the spec's folder), `file:/path#KEY` (one key of it: a JSON object's key, or a KEY=value
+    line of a dotenv file; V0678 78-TV: the file's own form decides). An error names the reference's parts, never a value."""
     m = REF.match((ref or "").strip())
     if not m:
         raise SpecError([f"{ref!r} is not a reference (env:NAME or file:/path)"])
@@ -155,10 +156,30 @@ def resolve(ref: str, *, base: Optional[Path] = None, environ: Optional[Mapping[
         raise SpecError([f"the file {p} cannot be read: {e.strerror or e}"])
     if not key:
         return text.strip()
-    found = dotenv_value(text, key.strip())
+    key = key.strip()
+    obj = json_object(text)
+    if obj is not None:                       # a JSON object (an agent's credentials file): its key
+        if key not in obj:
+            raise SpecError([f"the file {p} has no key {key}"])
+        v = obj[key]
+        if isinstance(v, bool) or not isinstance(v, (str, int, float)):
+            raise SpecError([f"the file {p}'s key {key} holds no text ({'null' if v is None else type(v).__name__})"])
+        return str(v)
+    found = dotenv_value(text, key)
     if found is None:
-        raise SpecError([f"the file {p} has no line {key.strip()}=..."])
+        raise SpecError([f"the file {p} has no line {key}=..."])
     return found
+
+
+def json_object(text: str) -> Optional[Dict[str, Any]]:
+    """The file's JSON object, or None when the file is not one (a dotenv file, a bare value)."""
+    if not text.lstrip().startswith("{"):
+        return None
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
 
 
 def dotenv_value(text: str, key: str) -> Optional[str]:

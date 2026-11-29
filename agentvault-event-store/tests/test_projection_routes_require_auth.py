@@ -214,3 +214,47 @@ def test_the_public_supply_audit_stays_open(store):
     r = client.get("/api/v1/projections/supply-audit")
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "OK"
+
+
+# V0671 71-A4: the cut's two routes (settled seq, supply at a seq) are read like the balance dumps, and answer 404 while SUPPLY_CUT_ENABLED is off.
+CUTS = ["/api/v1/projections/settled-seq", "/api/v1/projections/supply-at?seq=5"]
+
+
+@pytest.mark.parametrize("path", CUTS)
+def test_the_cut_routes_refuse_an_anonymous_caller(store, monkeypatch, path):
+    monkeypatch.setenv("SUPPLY_CUT_ENABLED", "true")
+    client, ledger = store
+    r = client.get(path)
+    assert r.status_code == 403, r.text
+    assert ledger.statements == []
+
+
+@pytest.mark.parametrize("path", CUTS)
+def test_the_cut_routes_answer_404_while_the_switch_is_off(store, monkeypatch, path):
+    monkeypatch.delenv("SUPPLY_CUT_ENABLED", raising=False)
+    client, ledger = store
+    r = client.get(path, headers=through_terminator(ORIGIN))
+    assert r.status_code == 404, r.text
+    assert ledger.statements == []
+
+
+def test_the_cut_routes_reach_the_cut_when_on_and_carry_its_refusal(store, monkeypatch):
+    from src.services import supply_cut
+    monkeypatch.setenv("SUPPLY_CUT_ENABLED", "true")
+    seen = {}
+
+    async def settled(db, timeout_s=10.0, poll_s=0.05):
+        seen["timeout_s"] = timeout_s
+        return {"settled_seq": 41, "waited_for": 0, "waited_ms": 0}
+
+    async def supply_at(db, n, *, since=0, with_balances=False, settle_timeout_s=10.0):
+        raise supply_cut.CutRefusal(503, "unsettled", "seq 41 is not settled yet, retry", seq=41, still_open=1)
+    monkeypatch.setattr(supply_cut, "settled_seq", settled)
+    monkeypatch.setattr(supply_cut, "supply_at", supply_at)
+    client, _ledger = store
+    r = client.get("/api/v1/projections/settled-seq?timeout_s=3", headers=through_terminator(OPERATOR))
+    assert r.status_code == 200 and r.json()["settled_seq"] == 41 and seen["timeout_s"] == 3, r.text
+    r = client.get("/api/v1/projections/supply-at?seq=41", headers=through_terminator(ORIGIN))
+    assert r.status_code == 503 and r.json()["code"] == "unsettled" and r.headers.get("Retry-After") == "2", r.text
+    r = client.get("/api/v1/projections/settled-seq?timeout_s=31", headers=through_terminator(ORIGIN))
+    assert r.status_code == 422, r.text                  # the wait is capped at 30 s

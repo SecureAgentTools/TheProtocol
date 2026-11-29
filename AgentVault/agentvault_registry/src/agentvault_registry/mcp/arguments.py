@@ -85,6 +85,32 @@ def argument_problems(input_schema: Optional[Dict[str, Any]], arguments: Dict[st
     return out
 
 
+_TRUE_WORDS = {"true", "1", "yes"}
+
+
+def coerce_arguments(input_schema: Optional[Dict[str, Any]], arguments: Dict[str, Any]) -> Dict[str, Any]:
+    """V0669 (Batch B, the T9 review): the arguments as the tool must read them. argument_problems takes "false", "0" and
+    "no" (and 0) for a boolean, but took them as they came, so a tool's bool(accept) read the STRING "false" as True:
+    guildVerify (and the organization door's verify) accepted and paid when the caller rejected. A declared boolean that
+    arrives as one of those words or as 0 or 1 becomes the boolean it names; an argument whose schema also takes a string
+    keeps what was sent, and every other argument is untouched. A new dict: the caller's is not changed."""
+    props = (input_schema or {}).get("properties") or {}
+    out = dict(arguments or {})
+    for name, value in out.items():
+        spec = props.get(name)
+        if not isinstance(spec, dict) or isinstance(value, bool):
+            continue
+        t = spec.get("type")
+        types = set(t) if isinstance(t, list) else {t}
+        if "boolean" not in types or "string" in types or "integer" in types or "number" in types:
+            continue
+        if isinstance(value, str) and value.strip().lower() in _BOOL_WORDS:
+            out[name] = value.strip().lower() in _TRUE_WORDS
+        elif isinstance(value, int) and value in (0, 1):
+            out[name] = bool(value)
+    return out
+
+
 class ToolArgumentsRefused(TypeError):
     """Arguments that do not bind to the tool's own signature: the caller's -32602, raised BEFORE the tool runs.
 

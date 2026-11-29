@@ -91,7 +91,7 @@ async def test_a_connection_error_is_deferred_not_lost(enqueue, monkeypatch, cap
     with caplog.at_level(logging.WARNING, logger=ee.logger.name):
         ok = await em.emit(event_type="TokensTransferred", aggregate_id="did:a", data={"amount": "1"},
                            idempotency_key="xfer-1", max_retries=1, outcome=out)
-    assert ok is True
+    assert ok == True and ok.outcome == "deferred"   # noqa: E712 (79-EM: an EmitResult, truthy as the bool True was)
     assert len(enqueue) == 1 and enqueue[0][1] == "xfer-1" and enqueue[0][0]["event_type"] == "TokensTransferred"
     assert enqueue[0][0]["data"] == {"amount": "1"} and enqueue[0][0]["idempotency_key"] == "xfer-1"
     assert out["retryable"] is True and out["status"] is None and "store down" in out["error"]
@@ -102,11 +102,13 @@ async def test_a_connection_error_is_deferred_not_lost(enqueue, monkeypatch, cap
 async def test_a_503_is_deferred_and_a_400_is_not(enqueue, monkeypatch):
     em = _emitter(_Session(_Resp(503, "unavailable")), monkeypatch)
     out = {}
-    assert await em.emit(event_type="A2APaymentAuthorized", aggregate_id="did:b", data={}, idempotency_key="k503", max_retries=1, outcome=out) is True
+    ok = await em.emit(event_type="A2APaymentAuthorized", aggregate_id="did:b", data={}, idempotency_key="k503", max_retries=1, outcome=out)
+    assert ok == True and ok.outcome == "deferred"   # noqa: E712
     assert len(enqueue) == 1 and out["retryable"] is True and out["status"] == 503
     em = _emitter(_Session(_Resp(400, "bad event")), monkeypatch)
     out = {}
-    assert await em.emit(event_type="A2APaymentAuthorized", aggregate_id="did:b", data={}, idempotency_key="k400", max_retries=1, outcome=out) is False
+    ok = await em.emit(event_type="A2APaymentAuthorized", aggregate_id="did:b", data={}, idempotency_key="k400", max_retries=1, outcome=out)
+    assert ok == False and not ok and ok.outcome == "failed"   # noqa: E712
     assert len(enqueue) == 1, "a 4xx is never deferred: the store will never take it"
     assert out["retryable"] is False and out["status"] == 400
 
@@ -119,25 +121,25 @@ async def test_a_refused_outbox_row_leaves_the_emit_lost_as_before(monkeypatch, 
     em = _emitter(_Session(ConnectionError("store down")), monkeypatch)
     with caplog.at_level(logging.ERROR, logger=ee.logger.name):
         ok = await em.emit(event_type="TokensBridgeLocked", aggregate_id="btx", data={}, idempotency_key="k-refused", max_retries=1)
-    assert ok is False
+    assert ok == False and ok.outcome == "failed"   # noqa: E712
     assert any("Failed to emit event after 1 attempts" in r.getMessage() for r in caplog.records)
 
 
 async def test_defer_off_and_the_switch_off_never_enqueue(enqueue, monkeypatch):
     em = _emitter(_Session(ConnectionError("x")), monkeypatch)
-    assert await em.emit(event_type="T", aggregate_id="a", data={}, idempotency_key="k1", max_retries=1, defer=False) is False
+    assert (await em.emit(event_type="T", aggregate_id="a", data={}, idempotency_key="k1", max_retries=1, defer=False)).outcome == "failed"
     assert enqueue == []
     monkeypatch.setenv("ES_EMIT_OUTBOX_ENABLED", "false")
     em = _emitter(_Session(ConnectionError("x")), monkeypatch)
-    assert await em.emit(event_type="T", aggregate_id="a", data={}, idempotency_key="k2", max_retries=1) is False
+    assert (await em.emit(event_type="T", aggregate_id="a", data={}, idempotency_key="k2", max_retries=1)).outcome == "failed"
     assert enqueue == []
 
 
 async def test_a_success_and_a_409_never_touch_the_outbox(enqueue, monkeypatch):
     em = _emitter(_Session(_Resp(201)), monkeypatch)
-    assert await em.emit(event_type="T", aggregate_id="a", data={}, idempotency_key="k-201", max_retries=1) is True
+    assert (await em.emit(event_type="T", aggregate_id="a", data={}, idempotency_key="k-201", max_retries=1)).outcome == "stored"
     em = _emitter(_Session(_Resp(409, "duplicate")), monkeypatch)
-    assert await em.emit(event_type="T", aggregate_id="a", data={}, idempotency_key="k-409", max_retries=1) is True
+    assert (await em.emit(event_type="T", aggregate_id="a", data={}, idempotency_key="k-409", max_retries=1)).outcome == "stored"
     assert enqueue == []
 
 
@@ -155,6 +157,10 @@ def test_the_drainer_decides_by_the_emitters_outcome():
     assert st["dead_at"] == now and st["attempts"] == 720, "the budget parks the row"
     st = od.next_state(0, False, {}, 720, now)
     assert st["dead_at"] == now, "an empty outcome (refused before any attempt) is not retryable"
+    # V0679 79-EM: a stored answer closes the row delivered; a policy refusal is truthy too, and closes it dead, the refusal named
+    assert od.next_state(3, ee.EmitResult("stored"), {}, 720, now) == {"delivered_at": now}
+    st = od.next_state(2, ee.EmitResult("refused", "emit_from_registry=false"), {"blocked_by_policy": True}, 720, now)
+    assert st == {"attempts": 3, "dead_at": now, "last_error": "refused by the emission policy (emit_from_registry=false): not stored"}, st
 
 
 def test_the_backoff_ladder():

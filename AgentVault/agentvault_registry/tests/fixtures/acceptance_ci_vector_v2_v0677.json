@@ -1,0 +1,518 @@
+{
+ "about": "V0677 77-A3b (DESIGN_2026-11-25_AGREED_TESTS.md, 'a test names its own control'; order gwo_b7e05450b4aa02b8b5ac7f78): the ci kind's second shared vector, for an agreement that names its tests and their control; the same file byte for byte in AgentVault (agentvault_registry/tests/fixtures/) and in the stack (scripts/codecheck/), each pinning its SHA-256. The registry (services/acceptance_ci, services/acceptance.sign_verdict) and the host checker (scripts/codecheck/code_change_check.py) give exactly these digests, bytes, outcomes and words. Each case's outcome and words were written by hand from the rule; the checker's rule was asked and agreed before the file was written. The key is the first vector's TEST key (from its fixed seed), never a real one.",
+ "agreement": {
+  "binding": {
+   "rail": "guild_work_order",
+   "ref": "gwo_77a3bvector00000000000",
+   "seq": null,
+   "spec_digest": "sha256:78779471bebbfa7b13667f4ccce30bf328bdf51d8dcc4db9054684ec4ceccfb5"
+  },
+  "checker": {
+   "kind": "host_checker"
+  },
+  "kind": "ci",
+  "on_pass": "gate",
+  "params": {
+   "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+   "checks": [
+    "ci / sanity (push)",
+    "ci / image-build (push)"
+   ],
+   "control": {
+    "kind": "base"
+   },
+   "paths": [
+    "agentvault_registry/src/agentvault_registry/services/",
+    "agentvault_registry/tests/",
+    "docs/grün/"
+   ],
+   "repository": "theprotocol/AgentVault",
+   "tests": [
+    "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set",
+    "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]"
+   ]
+  },
+  "type": "theprotocol.acceptance/1",
+  "verdict_within_hours": 72
+ },
+ "agreement_digest": "sha256:7310978cfe32ca8717e7331d21ee80e7b632c3e77feefa2a244e69c72d100ff4",
+ "commit_digest": "sha256:3caffed00a06edd80b6f27ca46607d3bc5057dfbe3e803d96b6bde62130af80f",
+ "deliverable": {
+  "commits": [
+   {
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "repo": "theprotocol/AgentVault"
+   }
+  ],
+  "text": "delivered"
+ },
+ "delivery_digest": "sha256:995227c6ff0609d46f8f5315959d7df8246323b4f82e540670d391cb791ad6ce",
+ "evidence": {
+  "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+  "checks": {
+   "ci / image-build (push)": "success",
+   "ci / sanity (push)": "success"
+  },
+  "ci_state": "success",
+  "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+  "control": {
+   "kind": "base"
+  },
+  "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+  "outside": [],
+  "outside_count": 0,
+  "repository": "theprotocol/AgentVault",
+  "runner_image": "sha256:f2eaab5b1b0b2a42f732d08aa41d8c54f206b948beb3f1ee5ce94cf8a1d739ea",
+  "secret_findings": 0,
+  "tests": {
+   "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "passed",
+   "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "passed"
+  },
+  "touched_count": 2,
+  "type": "theprotocol.acceptance-ci-evidence/2",
+  "under_control": {
+   "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "failed",
+   "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "error"
+  }
+ },
+ "evidence_digest": "sha256:3fbe833fa617c2a88bf4e489cf6a0b9f911ce0fd3197d6e075321eef25521385",
+ "public_key_b64": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+ "rule_cases": [
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "success"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "control": {
+     "kind": "base"
+    },
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "runner_image": "sha256:f2eaab5b1b0b2a42f732d08aa41d8c54f206b948beb3f1ee5ce94cf8a1d739ea",
+    "secret_findings": 0,
+    "tests": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "passed",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "passed"
+    },
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/2",
+    "under_control": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "failed",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "error"
+    }
+   },
+   "name": "every named test passes on the commit and fails under the control (failed, error)",
+   "outcome": "passed",
+   "reasons": [
+    "2 named check(s) green; 2 touched path(s), each inside the declared ones; no secret shape",
+    "2 named test(s) pass on the commit and fail under the control"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "success"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "control": {
+     "kind": "base"
+    },
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "runner_image": "sha256:f2eaab5b1b0b2a42f732d08aa41d8c54f206b948beb3f1ee5ce94cf8a1d739ea",
+    "secret_findings": 0,
+    "tests": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "passed",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "passed"
+    },
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/2",
+    "under_control": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "timed_out",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "failed"
+    }
+   },
+   "name": "timed out under the control is failing there",
+   "outcome": "passed",
+   "reasons": [
+    "2 named check(s) green; 2 touched path(s), each inside the declared ones; no secret shape",
+    "2 named test(s) pass on the commit and fail under the control"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "success"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "control": {
+     "kind": "base"
+    },
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "runner_image": "sha256:f2eaab5b1b0b2a42f732d08aa41d8c54f206b948beb3f1ee5ce94cf8a1d739ea",
+    "secret_findings": 0,
+    "tests": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "passed",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "passed"
+    },
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/2",
+    "under_control": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "passed",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "passed"
+    }
+   },
+   "name": "both pass under the control too",
+   "outcome": "no_control",
+   "reasons": [
+    "2 of 2 named test(s) pass under the control too: they prove nothing"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "success"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "control": {
+     "kind": "base"
+    },
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "runner_image": "sha256:f2eaab5b1b0b2a42f732d08aa41d8c54f206b948beb3f1ee5ce94cf8a1d739ea",
+    "secret_findings": 0,
+    "tests": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "passed",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "passed"
+    },
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/2",
+    "under_control": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "failed",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "passed"
+    }
+   },
+   "name": "one passes under the control too",
+   "outcome": "no_control",
+   "reasons": [
+    "1 of 2 named test(s) pass under the control too: they prove nothing"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "success"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "control": {
+     "kind": "base"
+    },
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "runner_image": "sha256:f2eaab5b1b0b2a42f732d08aa41d8c54f206b948beb3f1ee5ce94cf8a1d739ea",
+    "secret_findings": 0,
+    "tests": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "failed",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "passed"
+    },
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/2",
+    "under_control": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "not_run",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "not_run"
+    }
+   },
+   "name": "one fails on the commit",
+   "outcome": "failed",
+   "reasons": [
+    "1 of 2 named test(s) do not pass on the delivered commit"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "success"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "control": {
+     "kind": "base"
+    },
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "runner_image": "sha256:f2eaab5b1b0b2a42f732d08aa41d8c54f206b948beb3f1ee5ce94cf8a1d739ea",
+    "secret_findings": 0,
+    "tests": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "error",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "timed_out"
+    },
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/2",
+    "under_control": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "not_run",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "not_run"
+    }
+   },
+   "name": "one errors and one times out on the commit",
+   "outcome": "failed",
+   "reasons": [
+    "2 of 2 named test(s) do not pass on the delivered commit"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "success"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "control": {
+     "kind": "base"
+    },
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "runner_image": "sha256:f2eaab5b1b0b2a42f732d08aa41d8c54f206b948beb3f1ee5ce94cf8a1d739ea",
+    "secret_findings": 0,
+    "tests": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "passed",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "not_run"
+    },
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/2",
+    "under_control": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "not_run",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "not_run"
+    }
+   },
+   "name": "one did not run on the commit",
+   "outcome": "could_not_check",
+   "reasons": [
+    "1 of 2 named test(s) did not run on the delivered commit"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "success"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "control": {
+     "kind": "base"
+    },
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "runner_image": "sha256:f2eaab5b1b0b2a42f732d08aa41d8c54f206b948beb3f1ee5ce94cf8a1d739ea",
+    "secret_findings": 0,
+    "tests": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "passed",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "passed"
+    },
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/2",
+    "under_control": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "failed",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "not_run"
+    }
+   },
+   "name": "one did not run under the control",
+   "outcome": "could_not_check",
+   "reasons": [
+    "1 of 2 named test(s) did not run under the control"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "success"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "control": {
+     "kind": "base"
+    },
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [
+     "elsewhere/x.py"
+    ],
+    "outside_count": 1,
+    "repository": "theprotocol/AgentVault",
+    "runner_image": "sha256:f2eaab5b1b0b2a42f732d08aa41d8c54f206b948beb3f1ee5ce94cf8a1d739ea",
+    "secret_findings": 0,
+    "tests": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "passed",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "passed"
+    },
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/2",
+    "under_control": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "failed",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "error"
+    }
+   },
+   "name": "the first version's rule comes first: a touched path outside",
+   "outcome": "failed",
+   "reasons": [
+    "1 touched path(s) outside the declared ones"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "failure"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "control": {
+     "kind": "base"
+    },
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "runner_image": "sha256:f2eaab5b1b0b2a42f732d08aa41d8c54f206b948beb3f1ee5ce94cf8a1d739ea",
+    "secret_findings": 0,
+    "tests": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "passed",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "passed"
+    },
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/2",
+    "under_control": {
+     "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set": "failed",
+     "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]": "error"
+    }
+   },
+   "name": "the first version's rule comes first: a named check red",
+   "outcome": "failed",
+   "reasons": [
+    "the check 'ci / sanity (push)' is failure"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {},
+    "ci_state": null,
+    "commit": null,
+    "control": {
+     "kind": "base"
+    },
+    "merge_base": null,
+    "outside": [],
+    "outside_count": null,
+    "repository": "theprotocol/AgentVault",
+    "runner_image": null,
+    "secret_findings": null,
+    "tests": {},
+    "touched_count": null,
+    "type": "theprotocol.acceptance-ci-evidence/2",
+    "under_control": {}
+   },
+   "name": "no commit: no facts, no test ran",
+   "outcome": "could_not_check",
+   "reasons": [
+    "the delivery names no single full commit of the agreed repository"
+   ]
+  }
+ ],
+ "rule_params": {
+  "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+  "checks": [
+   "ci / sanity (push)",
+   "ci / image-build (push)"
+  ],
+  "control": {
+   "kind": "base"
+  },
+  "paths": [
+   "agentvault_registry/src/agentvault_registry/services/",
+   "agentvault_registry/tests/",
+   "docs/grün/"
+  ],
+  "repository": "theprotocol/AgentVault",
+  "tests": [
+   "agentvault_registry/tests/test_backlog_v0677.py::test_the_switch_is_off_unless_set",
+   "agentvault_registry/tests/test_x_v0677.py::Test::test_y[1]"
+  ]
+ },
+ "signed_bytes_sha256": "4cd83ef6d08a5aca2681214e8e0d5ed7f8020770867d3914989ff665a23866df",
+ "test_key_seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+ "verdict_digest": "sha256:526edb4c99ccf8368ade502db69452ec3926264111c8a6367ed5f5b5e329a167",
+ "verdict_signed": {
+  "agreement_digest": "sha256:7310978cfe32ca8717e7331d21ee80e7b632c3e77feefa2a244e69c72d100ff4",
+  "checker": {
+   "kind": "host_checker"
+  },
+  "delivery_digest": "sha256:995227c6ff0609d46f8f5315959d7df8246323b4f82e540670d391cb791ad6ce",
+  "evidence_digest": "sha256:3fbe833fa617c2a88bf4e489cf6a0b9f911ce0fd3197d6e075321eef25521385",
+  "outcome": "passed",
+  "reason": "2 named check(s) green; 2 touched path(s), each inside the declared ones; no secret shape; 2 named test(s) pass on the commit and fail under the control",
+  "signature": {
+   "algorithm": "Ed25519",
+   "public_key": {
+    "crv": "Ed25519",
+    "kty": "OKP",
+    "x": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"
+   },
+   "value": "knVXuS5SXAcI9Qy7M9W_8Ocl0RCBJkBDzioiOu-CpzIo2Tk8olO7-S1xoZeWJ8Q8adYVE49uWW6Za9U1A-z2BA"
+  },
+  "signed_at": "2026-11-25T20:00:00Z",
+  "type": "theprotocol.acceptance-verdict/1"
+ },
+ "verdict_unsigned": {
+  "agreement_digest": "sha256:7310978cfe32ca8717e7331d21ee80e7b632c3e77feefa2a244e69c72d100ff4",
+  "checker": {
+   "kind": "host_checker"
+  },
+  "delivery_digest": "sha256:995227c6ff0609d46f8f5315959d7df8246323b4f82e540670d391cb791ad6ce",
+  "evidence_digest": "sha256:3fbe833fa617c2a88bf4e489cf6a0b9f911ce0fd3197d6e075321eef25521385",
+  "outcome": "passed",
+  "reason": "2 named check(s) green; 2 touched path(s), each inside the declared ones; no secret shape; 2 named test(s) pass on the commit and fail under the control",
+  "signed_at": "2026-11-25T20:00:00Z",
+  "type": "theprotocol.acceptance-verdict/1"
+ }
+}

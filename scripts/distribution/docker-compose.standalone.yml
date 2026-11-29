@@ -65,6 +65,7 @@ services:
       OPA_ENABLED: ${OPA_ENABLED:-true}
       OPA_ENFORCE: ${OPA_ENFORCE:-false}
       OPA_URL: http://opa:8181
+      OPA_TIMEOUT_SECONDS: ${OPA_TIMEOUT_SECONDS:-1.0}
       MAIL_SERVER: ${MAIL_SERVER:-smtp.example.com}
       MAIL_PORT: ${MAIL_PORT:-587}
       MAIL_USERNAME: ${MAIL_USERNAME:-}

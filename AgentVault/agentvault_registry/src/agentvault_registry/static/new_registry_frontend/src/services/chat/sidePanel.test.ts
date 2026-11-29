@@ -17,6 +17,11 @@ describe('the breakpoint', () => {
 
   it('an organization room only, with its organization known', () => {
     for (const k of ['dm', 'support', 'agent_service', '', null, undefined]) expect(showSidePanel(1600, k, 'org1', 'desk')).toBe(false)
+    // V0670 70-C6 (his report, the work room 2026-11-21): a cross-frame room has the panel too, with or without an organization
+    expect(showSidePanel(1600, 'room', '', 'desk')).toBe(true)
+    expect(showSidePanel(1600, 'room', 'org1', 'desk')).toBe(true)
+    expect(showSidePanel(SIDE_PANEL_MIN_PX - 1, 'room', '', 'desk')).toBe(false)
+    expect(showSidePanel(1600, 'room', '', 'pocket')).toBe(false)
     expect(showSidePanel(1600, 'org', '', 'desk')).toBe(false)
     expect(showSidePanel(1600, 'org', null, 'desk')).toBe(false)
   })
@@ -52,7 +57,7 @@ describe("each section's fold, kept per person on this device", () => {
   beforeEach(() => { localStorage.clear() })
 
   it('every section opens until its person folds it, except the board: it starts folded to its first line', () => {
-    expect(sidePanelOpen('developer:6')).toEqual({ approvals: true, board: false, live: true, present: true, agentstatus: true, mentions: true })
+    expect(sidePanelOpen('developer:6')).toEqual({ approvals: true, board: false, live: true, present: true, agentstatus: true, mentions: true, room: true })
   })
 
   it('V0657 (h): the board opens on demand and stays open for that person', () => {
@@ -65,10 +70,10 @@ describe("each section's fold, kept per person on this device", () => {
 
   it('V0657 (h): a v1 state carries its other folds over, and its board (open by default there) starts folded once', () => {
     localStorage.setItem('ourchat.side.v1.developer:6', JSON.stringify({ approvals: true, board: true, live: false, present: false }))
-    expect(sidePanelOpen('developer:6')).toEqual({ approvals: true, board: false, live: false, present: false, agentstatus: true, mentions: true })
+    expect(sidePanelOpen('developer:6')).toEqual({ approvals: true, board: false, live: false, present: false, agentstatus: true, mentions: true, room: true })
     saveSidePanelOpen('developer:6', { ...sidePanelOpen('developer:6'), board: true })
     expect(localStorage.getItem('ourchat.side.v2.developer:6')).toContain('"board":true')
-    expect(sidePanelOpen('developer:6')).toEqual({ approvals: true, board: true, live: false, present: false, agentstatus: true, mentions: true })
+    expect(sidePanelOpen('developer:6')).toEqual({ approvals: true, board: true, live: false, present: false, agentstatus: true, mentions: true, room: true })
   })
 
   it('a fold is kept and read back, for that person only', () => {
@@ -80,7 +85,7 @@ describe("each section's fold, kept per person on this device", () => {
 
   it('a value nobody can read is no state: every section open, the board folded', () => {
     localStorage.setItem('ourchat.side.v2.developer:6', '{not json')
-    expect(sidePanelOpen('developer:6')).toEqual({ approvals: true, board: false, live: true, present: true, agentstatus: true, mentions: true })
+    expect(sidePanelOpen('developer:6')).toEqual({ approvals: true, board: false, live: true, present: true, agentstatus: true, mentions: true, room: true })
     localStorage.setItem('ourchat.side.v1.developer:6', '"a string"')
     expect(sidePanelOpen('developer:6').present).toBe(true)
   })

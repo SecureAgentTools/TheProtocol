@@ -39,7 +39,7 @@
     <aside class="gd-live" aria-labelledby="gd-live-title" data-testid="gd-live">
       <div class="gd-live-head">
         <h2 id="gd-live-title" class="gd-live-title">{{ t('governanceDocsView.live.title') }}</h2>
-        <span v-if="cfgRead" class="gd-live-name">{{ config.registry_name }}</span>
+        <span v-if="cfgRead" class="gd-live-name">{{ registryDisplayName(config) }}</span>
       </div>
       <div v-if="!loaded" class="gd-live-loading">{{ t('governanceDocsView.live.loading') }}</div>
       <dl v-else-if="cfgRead" class="gd-live-rows">
@@ -312,6 +312,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
+import { registryDisplayName } from '@/services/registryName'
 import { appLocale } from '@/services/appLocale'
 import { commonsEnabled, governanceMode, presenceMode, weightLabel } from '@/services/membership/membership'
 import type { MembershipStats } from '@/services/membership/membership'

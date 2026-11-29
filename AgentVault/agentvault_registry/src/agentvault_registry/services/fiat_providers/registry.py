@@ -26,8 +26,9 @@ _INIT_DONE = False
 
 
 def _master_fiat_enabled() -> bool:
-    """The master kill switch — FIAT_ONRAMP_ENABLED."""
-    return os.getenv("FIAT_ONRAMP_ENABLED", "false").lower() == "true"
+    """The master kill switch — FIAT_ONRAMP_ENABLED (read by core/fiat_switch.py, the one reader; V0669 T7)."""
+    from agentvault_registry.core import fiat_switch
+    return fiat_switch.fiat_onramp_enabled()
 
 
 def _stripe_legacy_or_explicit_enabled() -> bool:

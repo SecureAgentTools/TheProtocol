@@ -165,21 +165,27 @@ def _resolve_caller(identity: str) -> Optional[dict]:
     """Match an authenticated federation identity to a relay-authorised caller.
 
     Accepts the full SPIFFE id or the operator DID tail, because a license-authed
-    caller arrives as the synthetic `spiffe://…/service/registry-<did>` while an
-    mTLS caller arrives as its real SVID. Matching both means the allowlist does
-    not have to encode which auth mode a node happens to use.
+    caller arrives as the synthetic `spiffe://…/service/registry-<did>` (an operator) or
+    `spiffe://…/service/frame-registry/<trust domain>` (a frame, core/licence_identity.py)
+    while an mTLS caller arrives as its real SVID. Matching both means the allowlist does
+    not have to encode which auth mode a node happens to use. A frame licence's caller is
+    matched in each spelling its identity has worn, so an entry written for the spelling
+    before V0677 still names it.
     """
     callers = _callers()
     if not callers:
         return None
-    candidates = {identity}
+    from agentvault_registry.core.licence_identity import licence_identity_forms
+    # an ORDERED list, the exact identity first (V0677 77-XP, the second review): with entries for more than one spelling, a set's
+    # order (per-process string hashing) chose which entry, and so which base_url and which per-caller counters, a worker used
+    candidates = [identity] + sorted(set(licence_identity_forms(identity)) - {identity})
     path = urlparse(identity).path or ""
     tail = path.rsplit("/", 1)[-1] if path else ""
     if tail:
-        candidates.add(tail)
+        candidates.append(tail)
         if tail.startswith("registry-"):
-            candidates.add(tail[len("registry-"):])
-    for key in candidates:
+            candidates.append(tail[len("registry-"):])
+    for key in dict.fromkeys(candidates):
         entry = callers.get(key)
         if isinstance(entry, dict) and str(entry.get("base_url") or "").strip():
             return {

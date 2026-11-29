@@ -41,7 +41,15 @@ export interface RenderOptions {
   /** V0662: the label of a code block's copy button. Absent, a code block is the bare `<pre><code>` it always was; present,
    *  it is wrapped with a language label and a button, so only a caller that wires the click (codeCopy.ts) asks for one. */
   copyLabel?: string
+  /** V0671 71-R1: the word each callout block carries, in the viewer's language; absent, the English default. */
+  calloutLabels?: Partial<Record<CalloutKind, string>>
 }
+
+/** V0671 71-R1: a message's blocks of colour, with restraint: `::: info`, `::: tip`, `::: warn`, `::: decision` ... `:::`. Each carries its WORD, so colour is
+ *  never the only thing that says what it is (and a reader who cannot tell the colours still reads it). */
+export const CALLOUT_KINDS = ['info', 'tip', 'warn', 'decision'] as const
+export type CalloutKind = typeof CALLOUT_KINDS[number]
+export const CALLOUT_WORDS: Record<CalloutKind, string> = { info: 'Info', tip: 'Tip', warn: 'Warning', decision: 'Decision' }
 
 function escapeRe(s: string): string { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }
 
@@ -84,6 +92,34 @@ function makeMd(): MarkdownItInstance {
     return true
   })
 
+  // V0671 71-R1: a table cell that is ONLY a status word is that chip (a state column reads at a glance); a cell with other words stays text
+  md.core.ruler.push('cm_cell_chips', (state: any) => {
+    const toks = state.tokens
+    for (let i = 1; i < toks.length; i++) {
+      if (toks[i].type !== 'inline' || (toks[i - 1].type !== 'td_open' && toks[i - 1].type !== 'th_open')) continue
+      const kids = toks[i].children
+      if (!kids || kids.length !== 1 || kids[0].type !== 'text') continue
+      const word = String(kids[0].content || '').trim()
+      if (!(STATUS_TAGS as readonly string[]).includes(word)) continue
+      const chip = new state.Token('html_inline', '', 0)
+      chip.content = inlineChip(word as StatusTag)
+      toks[i].children = [chip]
+    }
+    return true
+  })
+
+  // V0671 71-R1: callout blocks, `::: info` ... `:::` (and tip, warn, decision), each opening with its word. The container emits only what this returns.
+  for (const kind of CALLOUT_KINDS) {
+    md.use(container as any, kind, {
+      validate: (params: string) => params.trim() === kind,
+      render: (tokens: any[], idx: number, _options: any, env: any) => {
+        if (tokens[idx].nesting !== 1) return '</div></div>\n'
+        const word = (env as RenderOptions)?.calloutLabels?.[kind] || CALLOUT_WORDS[kind]
+        return `<div class="cm-callout cm-callout-${kind}"><span class="cm-callout-word">${md.utils.escapeHtml(word)}</span><div class="cm-callout-body">\n`
+      },
+    })
+  }
+
   // V0662: `::: details Why` ... `:::` is a collapsible section, closed until opened. The summary is the rest of the
   // opening line, escaped; the container emits only what this function returns, so it writes no attribute of its own.
   md.use(container as any, 'details', {
@@ -116,6 +152,11 @@ function makeMd(): MarkdownItInstance {
   return md
 }
 
+/** The chip as inline HTML: the message's own chip classes, so it is drawn like the one a message opens with; its word is its text. */
+function inlineChip(tag: StatusTag): string {
+  return `<span class="cm-chip cm-inline-chip cm-chip-${tag.toLowerCase()}">${tag}</span>`
+}
+
 function decorate(raw: string, env: RenderOptions, esc: (s: string) => string): string {
   const me = new Set((env.meLabels || []).filter(Boolean).map((l) => l.toLowerCase()))
   const known = (env.mentionLabels || []).filter(Boolean)
@@ -131,6 +172,14 @@ function decorate(raw: string, env: RenderOptions, esc: (s: string) => string): 
       parts.push({ at, end: at + 1 + label.length,
         html: `<span class="${mine ? 'cm-mention cm-me' : 'cm-mention'}">${esc('@' + label)}</span>` })
     }
+  }
+  // V0671 71-R1: a bracketed status word ANYWHERE in a message is the same chip the message's opening word is: "step one [DONE], step two [FAIL]"
+  const chipRe = new RegExp(`\\[(${STATUS_TAGS.join('|')})\\]`, 'g')
+  let c: RegExpExecArray | null
+  while ((c = chipRe.exec(raw))) {
+    const at = c.index
+    if (parts.some((p) => at < p.end && at + c![0].length > p.at)) continue
+    parts.push({ at, end: at + c[0].length, html: inlineChip(c[1] as StatusTag) })
   }
   let m: RegExpExecArray | null
   ID_RE.lastIndex = 0

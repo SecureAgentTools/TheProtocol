@@ -71,6 +71,11 @@ _ADMIN = "sandbox-A-admin"
 # Entries marked `# observed` have live rows in the EventStore and are the ones
 # the shape contract below actually reads.
 _UNCOVERED_BASELINE: Set[str] = {
+    # ── V0677 77-HB3 2026-11-27 (session-code, agent reachability) ───────────
+    # An agent's reachability reading changed (services/agent_reachability: the evaluator over its two stamps, at most one
+    # change an hour per agent): it fires when an agent goes quiet or comes back, which no sweep provokes. Coverage DEBT:
+    # the sandbox proof of HB3 reads it (an agent stopped past its window, then heard again).
+    "AgentReachabilityChanged",          # V0677 77-HB3: an agent's reading changed (reachable, quiet, not_reachable)
     # ── V0658 (k) 2026-11-07 (session-code, one slash order) ─────────────────
     # One audit record per move a slash makes (services/slash_order): fires only when a slash moves units, which no
     # sweep provokes. Coverage DEBT: the sandbox drive of (k) reads them (a peer's slash request on the pair, then each
@@ -148,6 +153,12 @@ _UNCOVERED_BASELINE: Set[str] = {
     # drift is an admin's decision, and a tester that took it would silence the drift monitor on the frame it tests.
     # The MCP tester measures the refusal (a hash the peer does not publish) and the unchanged path, which emit nothing.
     "ComplianceBaselineAccepted",
+    # V0679 79-CD0 (services/compliance_checks): a compliance check's change of state. 79-CD0 registers no check, so nothing emits them
+    # on a live frame yet; each check's own order (79-CDL onward) drives them and takes them out of this baseline.
+    "ComplianceCheckCleared",
+    "ComplianceCheckDrift",
+    "ComplianceCheckSoon",
+    "ComplianceCheckUnreadable",
     "ComplianceDryRunDrift",
     "CompliancePollCycleCompleted",  # observed
     "ContractCancelled",
@@ -252,8 +263,6 @@ _UNCOVERED_BASELINE: Set[str] = {
     "federation.emission_policy_updated",
     "federation.peer_added",
     "frame_federation.revoked",
-    "game.invite",
-    "game.started",
     "operator.application_revoked",
     "stake.completed",
     "supply.invariant_breach",

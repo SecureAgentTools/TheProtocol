@@ -17,6 +17,7 @@ import { useI18n } from '@/composables/useI18n'
 import { useUIStore } from '@/stores/ui'
 import { organizationService } from '@/services/api/organizationService'
 import { guildApi } from '@/services/api/guild'
+import { commissionerOf, heldPayout } from '@/services/organizations/agentDoor'
 
 const { t } = useI18n()
 const uiStore = useUIStore()
@@ -26,7 +27,10 @@ const props = defineProps<{
   canManage: boolean
   /** The viewer's own procurement cap ('' = unlimited) — shown on the form. */
   myCap?: string
+  /** the organization's agents by DID: the commissioner and the agent a payout is held with are shown by name where the page knows it */
+  agentNames?: Record<string, string>
 }>()
+const agentLabel = (did: string): string => (props.agentNames && props.agentNames[did]) || '…' + did.slice(-8)
 
 const loading = ref(true)
 const orders = ref<any[]>([])
@@ -194,6 +198,15 @@ onMounted(load)
             <span class="owo-chip" :class="'owo-chip--' + o.status">{{ o.status }}</span>
             <span class="owo-bounty">{{ fmt(o.bounty) }} {{ o.currency }}</span>
             <span v-if="o.status === 'open'" class="owo-bids">{{ o.bid_count }} {{ t('orgWork.bids', 'bids') }}</span>
+            <!-- V0669 T17: the agent that commissioned the order (the developer door's orders have none) and a payout held with it for an administrator -->
+            <span v-if="commissionerOf(o)" class="owo-commissioner" :data-testid="'owo-commissioner-' + o.id"
+                  :title="t('orgWork.commissionerTip', 'Posted by this agent, with the organization\'s commissioning grant') + ': ' + commissionerOf(o)">
+              {{ t('orgWork.commissioner', 'by agent') }} {{ agentLabel(commissionerOf(o)) }}
+            </span>
+            <span v-if="heldPayout(o).held" class="owo-held" :data-testid="'owo-held-' + o.id"
+                  :title="t('orgWork.heldTip', 'A payout to a worker on another registry was held with an agent of the organization: an administrator ends it (replay or return) through that agent')">
+              {{ t('orgWork.held', 'payout held') }}{{ heldPayout(o).amount ? ' · ' + fmt(heldPayout(o).amount) : '' }}{{ heldPayout(o).by ? ' · ' + t('orgWork.heldWith', 'with') + ' ' + agentLabel(heldPayout(o).by) : '' }}
+            </span>
           </span>
         </button>
 
@@ -254,6 +267,9 @@ onMounted(load)
 
 <style scoped>
 .owo-root { margin-top: 28px; }
+/* V0669 T17: the commissioner and the held payout on an order row */
+.owo-commissioner { font-size: 0.72rem; opacity: .75; white-space: nowrap; }
+.owo-held { font-size: 0.72rem; padding: 1px 6px; border-radius: 999px; border: 1px solid #c9a227; color: #e2c35a; white-space: nowrap; }
 .owo-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
 .owo-title {
   display: flex; align-items: center; gap: 8px;

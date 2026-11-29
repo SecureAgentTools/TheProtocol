@@ -299,8 +299,11 @@ def test_missing_fixtures_and_an_open_offer_are_named_skips():
 
 
 def test_owner_values_carried_ignores_the_question_the_clock_and_enum_words():
-    owner = {"id": "org-77", "name": "Phase3 Org 1700000002", "status": "active", "generated_at": NOW, "n": 5}
-    echo = {"id": "org-77", "status": "active", "generated_at": NOW, "n": 5}
+    # the clock is read HERE: the rule ignores a timestamp within 15 minutes of the probe, and the module's NOW is as old as the collection
+    # (the V0673 build's 43-minute suite reached this test past its minute 15 and failed it; a run measured in the built image)
+    now = datetime.now(timezone.utc).isoformat()
+    owner = {"id": "org-77", "name": "Phase3 Org 1700000002", "status": "active", "generated_at": now, "n": 5}
+    echo = {"id": "org-77", "status": "active", "generated_at": now, "n": 5}
     assert L.owner_values_carried(owner, echo, ["org-77"]) == (0, 1)
     assert L.owner_values_carried(owner, {"name": "Phase3 Org 1700000002"}, ["org-77"]) == (1, 1)
     assert L.owner_values_carried({"created_at": OLD}, {"created_at": OLD}, []) == (1, 1), "an old timestamp is the object's"

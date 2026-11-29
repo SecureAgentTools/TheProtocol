@@ -841,6 +841,11 @@ class Library:
             parent = await self.s.template(t["forked_from_template_id"]) if t.get("forked_from_template_id") else None
             bps = int(parent.get("fork_share_bps") or 0) if parent else 0
             share = (price * bps / Decimal(10000)).quantize(_Q, rounding=ROUND_DOWN) if bps > 0 else Decimal(0)
+            # V0669 T1b: buying is a spend: the buyer's IRONKEY spend policy, a gate like the ones above, before the record
+            # exists, so a refusal leaves nothing to withdraw. A retry of a recorded purchase (its deposit left unconfirmed)
+            # finishes as recorded, under the same deposit key, and is not asked again: asking it again could refuse a
+            # purchase whose units already moved (a one-time approval used by the first attempt).
+            await self.s.spend_check(buyer, price, t.get("price_currency"), t["owner_agent_did"])
             await self.s.insert_pending_purchase({
                 "template_id": tid, "buyer_did": buyer, "price": price, "share": share,
                 "currency": t.get("price_currency"), "author_did": t["owner_agent_did"],
@@ -1154,6 +1159,19 @@ class DbStore:
         except HTTPException as e:
             if e.status_code == 403:
                 raise LibraryRefusal(403, "enforced", str(e.detail)) from None
+            raise
+
+    async def spend_check(self, did: str, amount: Decimal, currency: Optional[str], payee: str) -> None:
+        """security.enforce_agent_spend for the buyer, as at every money door: off passes, shadow logs, enforce refuses
+        above the agent's policy (per transaction, the rolling day, the approval step-up, its organization's ceiling),
+        returned as the library's refusal. No request: the purchase routes take no capability token."""
+        from fastapi import HTTPException
+        from ..security import enforce_agent_spend
+        try:
+            await enforce_agent_spend(self.db, did, amount, currency=currency, counterparty_did=payee, same_registry=True)
+        except HTTPException as e:
+            if e.status_code == 403:
+                raise LibraryRefusal(403, "spend_policy", f"{e.detail}: nothing moved") from None
             raise
 
     async def bond_gate(self, did: str) -> None:

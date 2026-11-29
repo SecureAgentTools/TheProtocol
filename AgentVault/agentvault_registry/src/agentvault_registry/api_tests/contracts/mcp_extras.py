@@ -1,6 +1,6 @@
 """MCP server + MCP OAuth extras (AAA+ Phase IV-A, 2026-05-21).
 
-NOTE: MCP game subservers (/mcp/td/*, /mcp/snake/*, etc.) are EXCLUDED via overrides.yaml.
+NOTE: the MCP root routes (/mcp/*) are EXCLUDED via overrides.yaml.
 This module covers the core MCP server (rpc/sse/tools) + MCP OAuth discovery.
 """
 from __future__ import annotations

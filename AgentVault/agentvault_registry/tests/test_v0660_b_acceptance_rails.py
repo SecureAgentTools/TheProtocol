@@ -301,7 +301,8 @@ def _calls_before(fn: ast.AsyncFunctionDef, call: str, marker: str) -> bool:
 
 def test_the_verify_and_release_steps_ask_the_gate_before_they_claim_the_money():
     guild = ast.parse((_SRC / "routers" / "guild.py").read_text())
-    verify = next(n for n in ast.walk(guild) if isinstance(n, ast.AsyncFunctionDef) and n.name == "verify")
+    # the verify's body (Batch B P1: the route and the organization's agent door call it)
+    verify = next(n for n in ast.walk(guild) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_verify")
     src = ast.unparse(verify)
     gate = "settlement_gate(db, 'guild_work_order', oid)"
     assert src.count(gate) == 1

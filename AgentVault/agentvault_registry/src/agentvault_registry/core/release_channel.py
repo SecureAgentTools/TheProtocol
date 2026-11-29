@@ -194,8 +194,10 @@ def running_versions() -> Dict[str, Any]:
     """What THIS registry runs: its kit version when the image was built by the kit, and its software version."""
     out: Dict[str, Any] = {"kit_version": None, "software_version": None}
     try:
-        from agentvault_registry.core.registry_identity import BUNDLED_IMAGE_TAG
-        out["software_version"] = BUNDLED_IMAGE_TAG
+        # V0677 77-K1 (design 7, K3): the one reader the registry card uses too (IMAGE_TAG, then the legacy alias, then the
+        # image's own BUNDLED_IMAGE_TAG), so the card and the release page never state two versions
+        from agentvault_registry.core.registry_identity import get_software_version
+        out["software_version"] = get_software_version() or None
     except Exception:  # noqa: BLE001
         pass
     try:

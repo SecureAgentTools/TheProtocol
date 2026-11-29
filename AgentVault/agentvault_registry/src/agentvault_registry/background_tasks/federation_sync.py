@@ -1776,6 +1776,15 @@ class FederationSyncWorker(BackgroundWorker):
                 except Exception as fan_e:
                     logger.warning(f"[RegistryCardFanout] cycle error: {fan_e}")
 
+                # V0672 72-OP3: a peer row that names this registry itself (an echo written before the fan-out recognised its own
+                # card) is deactivated with a reason, never deleted; its own step, after the cards, so it costs them nothing
+                try:
+                    from ..services.peer_self_rows import deactivate_self_rows
+                    async with AsyncSessionLocal() as _self_db:
+                        await deactivate_self_rows(_self_db)
+                except Exception as self_e:  # noqa: BLE001
+                    logger.warning(f"[PeerSelf] the self-row pass failed: {self_e}")
+
                 # §FEDLICENCE (2026-09-28) — the licence verdicts, AFTER the cards were refreshed (a peer's verdict is
                 # read from its freshly verified card). Its own step: it can never cost the card sync above.
                 try:
@@ -2192,7 +2201,13 @@ class FederationSyncWorker(BackgroundWorker):
         from ..crud import crud_peer_registry
         from ..services import registry_card_validator
 
-        rc_url = _to_registry_dialable_url(peer.base_url.rstrip('/')) + '/.well-known/registry-card.json'
+        # V0677 77-K1: ask for the newest shape this release knows; a peer on an older release ignores the parameter and
+        # answers its default (0.6), which is accepted the same way (the validator and the signature check read the card's
+        # own version and its own signed_canonical). A stored tag from the other shape never matches, so a peer's first
+        # answer after an upgrade is a 200, never a 304 that keeps the old shape.
+        from ..services.registry_card_versions import REGISTRY_CARD_PULL_VERSION
+        rc_url = (_to_registry_dialable_url(peer.base_url.rstrip('/')) + '/.well-known/registry-card.json'
+                  + '?version=' + REGISTRY_CARD_PULL_VERSION)
 
         # Use prior etag for If-None-Match.
         headers = dict(extra_headers)
@@ -2564,6 +2579,11 @@ class FederationSyncWorker(BackgroundWorker):
 
         total_received = 0
         total_upserted = 0
+        # V0674 74-X2 (design 3, 3.2): in mode own the pull stores the dialled peer's OWN card only (into that peer's row) and inserts no
+        # name; a peer still in mode full sends its whole cache, and every other entry is passed over (counted, never stored).
+        from ..services import registry_card_fanout as _fanout
+        own_mode = _fanout.mode() == "own"
+        passed_over = 0
 
         for parent in direct_peers:
             # Skip peers without an mTLS-routable base_url
@@ -2721,6 +2741,11 @@ class FederationSyncWorker(BackgroundWorker):
                             _sel_pn(models.PeerRegistry).where(_or_pn(*_match))
                             .order_by(models.PeerRegistry.id).limit(1)
                         )).scalars().first()
+                        if own_mode and (peer_row is None or peer_row.id != parent.id):
+                            # V0674 74-X2: not the dialled peer's own card: no new row, no relayed copy over a third registry's row
+                            _fanout_refused("mode_own_new_name" if peer_row is None else "mode_own_third_registry")
+                            passed_over += 1
+                            continue
                         if peer_row is None:
                             # §FEDSYNCTRUTH (2026-09-03) — a NEW peer row is created only under a name
                             # the peer itself answers to (not a container label; equal to the card's
@@ -2843,8 +2868,9 @@ class FederationSyncWorker(BackgroundWorker):
 
         if total_received > 0 or total_upserted > 0:
             logger.info(
-                "[RegistryCardFanout] received=%d upserted=%d (across %d direct peer(s))",
+                "[RegistryCardFanout] received=%d upserted=%d (across %d direct peer(s))%s",
                 total_received, total_upserted, len(direct_peers),
+                f"; mode own passed over {passed_over}" if own_mode else "",
             )
 
     async def _ingest_carried_stock_card(

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { registryLogo } from '@/services/peerAssets'
 import { safeExternalUrl } from '@/utils/safeUrl'
 import { appLocale } from '@/services/appLocale'
 // SovereignRegistryCard — reusable, read-only viewer for a v0.4 Registry Card.
@@ -12,6 +13,13 @@ import { registryCardView, type RegistrySourceEnvelope } from '@/services/api/re
 import { licenceLabel as licLabel, licenceOk as licOk, licenceRow } from '@/services/licenceVerdict'
 import FlareEncirclement from '@/components/common/FlareEncirclement.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
+import RegistryCardView from '@/components/registry/RegistryCardView.vue'
+import RegistryPlate from '@/components/registry/RegistryPlate.vue'
+import DemonstrationAuthorityFrame from '@/components/registry/DemonstrationAuthorityFrame.vue'
+import { regulationLines, regulatorDomains } from '@/services/registryCard/regulation'
+import { useRegistryConfig } from '@/composables/useRegistryConfig'
+import { useCardPlate } from '@/services/registryCard/usePlate'
+import { useI18n } from '@/composables/useI18n'
 
 // §VCSIGN: lazy — this component rides inside the GPU views' stacks, and the
 // attestation modal only matters after a click on a countersigned chip.
@@ -20,6 +28,7 @@ const ContractAttestationModal = defineAsyncComponent(() =>
 
 import { useFederationTopology } from '@/composables/useFederationTopology'
 import { hasAdminFlag } from '@/composables/usePermissions'
+import { cardCertificates } from '@/services/regulatory'
 import { useAuthStore } from '@/stores/auth'
 
 const props = defineProps<{
@@ -28,6 +37,7 @@ const props = defineProps<{
   fallbackName?: string | null // shown in the header while loading
 }>()
 const emit = defineEmits<{ 'update:show': [v: boolean] }>()
+const { t } = useI18n()
 
 const loading = ref(false)
 const error = ref<string | null>(null)
@@ -64,16 +74,11 @@ const card = computed<any>(() => env.value?.card || {})
 const ident = computed(() => card.value.identity || {})
 const op = computed(() => card.value.operator || {})
 const vis = computed(() => card.value.visual || {})
-const caps = computed(() => card.value.capabilities || {})
-const fees = computed(() => card.value.fees || {})
 const fed = computed(() => card.value.federation || {})
 // §FEDLICENCE (2026-09-28): the derived, signed network licence (and on an operator its own operator licence)
 const lic = computed(() => ((fed.value as any).licence || {}) as Record<string, any>)
 const opLic = computed(() => (lic.value.operator || null) as Record<string, any> | null)
-const pol = computed(() => card.value.policy || {})
-const econ = computed(() => card.value.economic || {})
 const stats = computed(() => card.value.stats || {})
-const links = computed(() => card.value.links || {})
 const commit = computed(() => card.value.commitments || {})
 const life = computed(() => card.value.lifecycle || {})
 // The registry's OWN declaration of the feature scope it runs, signed into its card.
@@ -82,8 +87,9 @@ const juris = computed<any>(() => (card.value as any)?.compliance?.jurisdiction_
 // REGAUTH (card v0.6): declared regulated actions + recorded regulatory
 // authorizations. Authorizations publish even without a profile (they are an
 // attestation in their own right), so the section keys on either.
-const regActions = computed<[string, any][]>(() => Object.entries(juris.value?.regulated_actions || {}))
 const regAuths = computed<any[]>(() => (card.value as any)?.compliance?.regulatory_authorizations || [])
+// V0674 74-RF2: the regulator(s) this frame's card names: the regulatory certificates it publishes, read from the card (services/regulatory.ts); not verified here
+const regCerts = computed(() => cardCertificates(card.value))
 // §VCSIGN: the countersigned chip opens the attestation contract, fetched from
 // the card's OWN registry, and re-verifies its digest in this browser.
 const attestShow = ref(false)
@@ -176,6 +182,21 @@ function openAttestation(a: any) {
 const lifeStatus = computed(() => String((card.value.lifecycle || {}).status || '').toLowerCase())
 const isQuarantined = computed(() => lifeStatus.value.includes('quarantin') || lifeStatus.value === 'blacklisted')
 const sig = computed(() => card.value.signature || {})
+// V0677 77-KP: the card's plates, each certificate checked in this browser (an unopened card fetches nothing)
+const plate = useCardPlate(computed(() => (env.value?.card ? env.value.card : null)))
+// V0679 79-JP: everything that can be regulated, each with this registry's state and who holds it (services/registryCard/regulation.ts); a demonstration
+// authority's lines are drawn in its caution frame (DemonstrationAuthorityFrame)
+// V0679 79-JS: the acts and domains in this registry's own catalogue (registry-config `regulation_catalogue`), its copy for an older registry
+const { config: regCfg } = useRegistryConfig()
+const regCatalogue = computed(() => (regCfg.value as any)?.regulation_catalogue)
+const regLines = computed(() => regulationLines(card.value, regCerts.value.certificates, plate.plates.value, Date.now(), regCatalogue.value))
+const regDomains = computed(() => regulatorDomains(regCatalogue.value))
+const REG_STATE: Record<string, string> = {
+  held: t('sovereignRegistryCard.regulation.held', 'held'),
+  held_demonstration: t('sovereignRegistryCard.regulation.heldDemo', 'held from a demonstration authority'),
+  recorded: t('sovereignRegistryCard.regulation.recorded', 'authorization recorded by the operator'),
+  none: t('sovereignRegistryCard.regulation.none', 'none held'),
+}
 
 const headerName = computed(() =>
   ident.value.display_name || ident.value.registry_name || env.value?.name || props.fallbackName || 'Registry')
@@ -196,26 +217,15 @@ const heroTint = computed(() => ({
   background: `radial-gradient(120% 160% at 0% 0%, ${orbG.value}22, transparent 55%),
                linear-gradient(110deg, ${orbC.value}1f, transparent 62%)`,
 }))
-// §2026-06-14 — the card's icon_url is stored same-origin-relative; when this modal
-// shows a PEER's card from another registry the relative path 404s against the viewer's
-// origin → the avatar falls back to initials. Resolve a relative icon against the card's
-// OWN host (scheme+hostname from identity.public_url — port dropped; icons serve on 443)
-// so the peer's avatar (e.g. Frame-B's Saul) renders here exactly like the hover does.
-const resolvedIconUrl = computed<string | undefined>(() => {
-  const u = vis.value.icon_url
-  if (!u) return undefined
-  if (/^https?:\/\//i.test(u)) return u
-  const pu = ident.value.public_url
-  if (u.startsWith('/') && pu) {
-    try { const p = new URL(pu); return `${p.protocol}//${p.hostname}${u}` } catch { /* fall through */ }
-  }
-  return u
-})
+// T10 (Batch B P5 O2): the card's logo is drawn by NAME from this registry's route (services/peerAssets.registryLogo) when the card is a PEER's: a registry's icon_url is a
+// path on its own origin, and this modal used to draw an absolute card icon as it was (every reader's browser dialled it) and a relative one against the card's public host
+// (a refused address for a peer on this host). The registry's own card (the local source) keeps its own origin.
+const resolvedIconUrl = computed<string | undefined>(() =>
+  registryLogo(props.peerName, vis.value.icon_url, ident.value.public_url, isLocalSource.value))   // the source's name as the topology knows it, never the card's own claim (a relayed row could carry the same)
 
 // ── formatting helpers ───────────────────────────────────────────────────────
 function dt(v: any): string { if (!v) return '—'; try { return new Date(v).toLocaleString(appLocale()) } catch { return String(v) } }
 function pct(v: any): string { return (v === null || v === undefined || v === '') ? '—' : `${v}%` }
-function yn(v: any): string { return v === true ? 'Yes' : v === false ? 'No' : '—' }
 function shortHash(h: any): string { return typeof h === 'string' && h.length > 16 ? h.slice(0, 16) + '…' : String(h || '—') }
 function val(v: any): string {
   if (v === null || v === undefined || v === '') return '—'
@@ -227,8 +237,6 @@ function val(v: any): string {
   }
   return String(v)
 }
-function arr(v: any): string[] { return Array.isArray(v) ? v.filter(x => x !== null && x !== undefined && x !== '') : [] }
-function hostBase(): string { return (env.value?.base_url || ident.value.public_url || '').replace(/^https?:\/\//, '') }
 const copied = ref(false)
 async function copy(s?: string | null) { try { if (s) { await navigator.clipboard.writeText(s); copied.value = true; setTimeout(() => copied.value = false, 1200) } } catch { /* ignore */ } }
 </script>
@@ -277,6 +285,8 @@ async function copy(s?: string | null) { try { if (s) { await navigator.clipboar
                 <span v-if="ident.software_version" class="rcm-hpill" :title="'Software version'">{{ ident.software_version }}</span>
                 <span v-if="ident.founded_at" class="rcm-hpill" :title="'Founded'">since {{ new Date(ident.founded_at).getFullYear() }}</span>
               </div>
+              <!-- V0677 77-KP: the plate, drawn only from a certificate (or a regulator frame's licence) that verified in this browser -->
+              <RegistryPlate :plates="plate.plates.value" :frame="plate.frame.value" />
             </div>
             <div class="rcm-hero-right">
               <!-- §TRUSTWIRE (2026-09-10) — OUR observed trust in this peer. It sits apart from the
@@ -305,132 +315,61 @@ async function copy(s?: string | null) { try { if (s) { await navigator.clipboar
             <div v-else-if="error" class="rcm-state rcm-state--err">{{ error }}</div>
 
             <template v-else-if="env">
-              <p v-if="card.description" class="rcm-desc">{{ card.description }}</p>
-              <div v-if="arr(card.tags).length" class="rcm-chips">
-                <span v-for="t in arr(card.tags)" :key="t" class="rcm-chip">{{ t }}</span>
-              </div>
-
               <div v-if="isQuarantined" class="rcm-quarantine" role="alert">
                 <strong>{{ lifeStatus.toUpperCase() }}</strong>
                 <span>This registry is severed from the federated economic rails.<template v-if="life.quarantine_reason"> Reason: {{ life.quarantine_reason }}.</template></span>
               </div>
 
               <div class="rcm-grid">
-                <!-- Identity -->
-                <section class="rcm-sec">
-                  <h3 class="rcm-sec-h"><i class="rcm-bar rcm-bar--id"></i>Identity</h3>
+                <!-- V0677 77-KC: the card's own fields are drawn once, whole, by RegistryCardView below. What stays here is this
+                     registry's view of the card: its licence verdict (from our own peer row for a peer), never the card's claim. -->
+                <section class="rcm-sec" v-if="licRow || (opLic && opLic.hash)" data-testid="rcm-our-view">
+                  <h3 class="rcm-sec-h"><i class="rcm-bar rcm-bar--fed"></i>{{ t('sovereignRegistryCard.ourView', 'Our view') }}</h3>
                   <dl>
-                    <div class="rcm-row"><dt>Registry</dt><dd>{{ val(ident.registry_name) }}</dd></div>
-                    <div class="rcm-row"><dt>Trust domain</dt><dd class="rcm-mono">{{ val(ident.trust_domain) }}</dd></div>
-                    <div class="rcm-row"><dt>Tier</dt><dd>{{ val(ident.tier) }}</dd></div>
-                    <div class="rcm-row"><dt>Software</dt><dd class="rcm-mono">{{ val(ident.software_version) }}</dd></div>
-                    <div class="rcm-row"><dt>SPIFFE</dt><dd class="rcm-mono rcm-trunc" :title="ident.spiffe_id">{{ val(ident.spiffe_id) }}</dd></div>
-                    <div class="rcm-row" v-if="ident.public_url"><dt>Public URL</dt><dd><a :href="safeExternalUrl(ident.public_url)" target="_blank" rel="noopener" class="rcm-link">{{ hostBase() }} ↗</a></dd></div>
-                    <div class="rcm-row"><dt>Founded</dt><dd>{{ dt(ident.founded_at) }}</dd></div>
-                  </dl>
-                </section>
-
-                <!-- Operator -->
-                <section class="rcm-sec" v-if="op.display_name || op.bio || op.company || op.url || op.support_contact">
-                  <h3 class="rcm-sec-h"><i class="rcm-bar rcm-bar--op"></i>Operator</h3>
-                  <dl>
-                    <div class="rcm-row"><dt>Name</dt><dd>{{ val(op.display_name) }}</dd></div>
-                    <div class="rcm-row" v-if="op.company"><dt>Company</dt><dd>{{ val(op.company) }}</dd></div>
-                    <div class="rcm-row" v-if="op.location_label"><dt>Location</dt><dd>{{ val(op.location_label) }}</dd></div>
-                    <div class="rcm-row" v-if="op.url"><dt>Website</dt><dd><a :href="safeExternalUrl(op.url)" target="_blank" rel="noopener" class="rcm-link">{{ op.url }} ↗</a></dd></div>
-                    <div class="rcm-row" v-if="op.github_url"><dt>GitHub</dt><dd><a :href="safeExternalUrl(op.github_url)" target="_blank" rel="noopener" class="rcm-link">{{ op.github_url }} ↗</a></dd></div>
-                    <div class="rcm-row" v-if="op.support_contact"><dt>Support</dt><dd class="rcm-mono">{{ val(op.support_contact) }}</dd></div>
-                    <div class="rcm-row" v-if="op.operator_since"><dt>Since</dt><dd>{{ dt(op.operator_since) }}</dd></div>
-                  </dl>
-                  <p v-if="op.bio" class="rcm-bio">{{ op.bio }}</p>
-                </section>
-
-                <!-- Capabilities -->
-                <section class="rcm-sec">
-                  <h3 class="rcm-sec-h"><i class="rcm-bar rcm-bar--cap"></i>Capabilities</h3>
-                  <dl>
-                    <div class="rcm-row"><dt>Federation</dt><dd>{{ yn(caps.federation_enabled) }}</dd></div>
-                    <div class="rcm-row"><dt>Issuance</dt><dd>{{ val(caps.minting_capability) }}</dd></div>
-                    <div class="rcm-row"><dt>Bridge</dt><dd>{{ val(caps.bridge_capability) }}</dd></div>
-                    <div class="rcm-row"><dt>Fiat on-ramp</dt><dd>{{ yn(caps.fiat_onramp_enabled) }}</dd></div>
-                  </dl>
-                  <div class="rcm-chips rcm-chips--tight" v-if="arr(caps.a2a_versions_supported).length || arr(caps.supports_payment_protocol).length">
-                    <span v-for="a in arr(caps.a2a_versions_supported)" :key="'a2a'+a" class="rcm-chip rcm-chip--dim">A2A {{ a }}</span>
-                    <span v-for="p in arr(caps.supports_payment_protocol)" :key="'pp'+p" class="rcm-chip rcm-chip--dim">{{ p }}</span>
-                    <span v-for="z in arr(caps.zkp_phases_enabled)" :key="'zkp'+z" class="rcm-chip rcm-chip--dim">ZKP {{ z }}</span>
-                  </div>
-                </section>
-
-                <!-- Economics & Fees -->
-                <section class="rcm-sec rcm-sec--fx">
-                  <h3 class="rcm-sec-h"><i class="rcm-bar rcm-bar--fx"></i>Economics &amp; Fees</h3>
-                  <div class="rcm-ccy-row">
-                    <span class="rcm-ccy-badge">{{ val(fees.settlement_currency) }}</span>
-                    <span class="rcm-ccy-cap">settlement currency</span>
-                    <span v-if="fees.fx?.enabled" class="rcm-fxon">⇄ FX on</span>
-                  </div>
-                  <dl>
-                    <div class="rcm-row"><dt>Intra fee</dt><dd>{{ pct(fees.intra_registry?.base_rate_percent) }} <span class="rcm-dim">(max {{ pct(fees.intra_registry?.max_rate_percent) }})</span></dd></div>
-                    <div class="rcm-row"><dt>Cross fee</dt><dd>{{ pct(fees.cross_registry?.base_rate_percent) }} → {{ val(fees.cross_registry?.fee_recipient) }}</dd></div>
-                    <div class="rcm-row"><dt>Supply</dt><dd><span class="rcm-supply" :class="econ.supply_invariant_status === 'OK' ? 'rcm-ok' : 'rcm-dim'"><i class="rcm-supply-dot" :class="econ.supply_invariant_status === 'OK' ? 'rcm-supply-dot--ok' : ''"></i>{{ val(econ.supply_invariant_status) }}</span> <span class="rcm-dim" v-if="econ.supply_invariant_delta !== undefined">Δ {{ val(econ.supply_invariant_delta) }}</span></dd></div>
-                    <div class="rcm-row" v-if="econ.total_circulating"><dt>Circulating</dt><dd>{{ val(econ.total_circulating) }}</dd></div>
-                    <div class="rcm-row" v-if="econ.external_auditor_endpoint"><dt>Auditor</dt><dd><a :href="safeExternalUrl(econ.external_auditor_endpoint)" target="_blank" rel="noopener" class="rcm-link rcm-trunc">{{ econ.external_auditor_endpoint }} ↗</a></dd></div>
-                  </dl>
-                  <p v-if="econ.supply_note" class="rcm-note">{{ econ.supply_note }}</p>
-                </section>
-
-                <!-- Federation -->
-                <section class="rcm-sec">
-                  <h3 class="rcm-sec-h"><i class="rcm-bar rcm-bar--fed"></i>Federation</h3>
-                  <dl>
-                    <div class="rcm-row"><dt>Protocol</dt><dd>{{ val(fed.protocol_version) }}</dd></div>
-                    <div class="rcm-row"><dt>Issuing authority</dt><dd>{{ yn(fed.is_genesis_registry) }}</dd></div>
-                    <div class="rcm-row"><dt>Sovereign frame</dt><dd>{{ yn(fed.is_sovereign_frame) }}</dd></div>
-                    <div class="rcm-row"><dt>Active peers</dt><dd>{{ val(fed.active_peer_count) }}</dd></div>
-                    <!-- §FEDLICENCE (2026-09-28): three different licences meet on this card, so each row names its own. The
-                         old unsigned status string is the legacy federation key's; the network licence below is the
-                         derived, issuer-signed one; Commitments' row is the SOFTWARE licence (AGPL). -->
-                    <div class="rcm-row" v-if="fed.license_status"><dt>Legacy licence</dt><dd>{{ val(fed.license_status) }}</dd></div>
+                    <!-- §FEDLICENCE (2026-09-28): three different licences meet on this card, so each row names its own. -->
                     <div class="rcm-row" v-if="licRow" data-testid="rcm-licence"><dt>Network licence</dt><dd :title="licRow.hint"><span :class="LIC_TONE_CLASS[licRow.tone]" data-testid="rcm-licence-verdict">{{ licRow.text }}</span><span class="rcm-dim" v-if="!licIsSelf"> · our verdict</span><span class="rcm-dim" v-if="licIsSelf && lic.plan && lic.state !== 'genesis'"> · {{ lic.plan }}</span><span class="rcm-dim" v-if="licIsSelf && lic.issuer && lic.state !== 'genesis'"> · signed by {{ lic.issuer }}</span></dd></div>
                     <div class="rcm-row" v-if="licRow && licRow.cardSays" data-testid="rcm-licence-card-says"><dt>As the card states</dt><dd><span class="rcm-dim">{{ licRow.cardSays }}</span><span class="rcm-dim" v-if="lic.plan && lic.state !== 'genesis'"> · {{ lic.plan }}</span><span class="rcm-dim" v-if="lic.issuer && lic.state !== 'genesis'"> · signed by {{ lic.issuer }}</span></dd></div>
-                    <div class="rcm-row" v-if="lic.hash"><dt>Licence hash</dt><dd class="rcm-mono" :title="lic.hash">{{ shortHash(lic.hash) }}</dd></div>
-                    <div class="rcm-row" v-if="lic.expires_at"><dt>Licence expires</dt><dd>{{ String(lic.expires_at).slice(0, 10) }}</dd></div>
                     <div class="rcm-row" v-if="opLic && opLic.hash" data-testid="rcm-operator-licence"><dt>Operator licence</dt><dd><span :class="licIsSelf && licOk(opLic.state) ? 'rcm-ok' : 'rcm-dim'">{{ licLabel(opLic.state) }}</span><span class="rcm-dim" v-if="opLic.plan"> · {{ opLic.plan }}</span> <span class="rcm-mono rcm-dim" :title="opLic.hash">{{ shortHash(opLic.hash) }}</span><span class="rcm-dim" v-if="!licIsSelf"> · as the card states</span></dd></div>
                   </dl>
-                  <div class="rcm-chips rcm-chips--tight" v-if="arr(fed.supported_auth_methods).length">
-                    <span v-for="m in arr(fed.supported_auth_methods)" :key="m" class="rcm-chip rcm-chip--dim">{{ m }}</span>
-                  </div>
                 </section>
 
-                <!-- Network stats -->
-                <section class="rcm-sec rcm-sec--net" v-if="stats.agent_count !== undefined || stats.developer_count !== undefined">
-                  <h3 class="rcm-sec-h"><i class="rcm-bar rcm-bar--stat"></i>Network</h3>
-                  <div class="rcm-stats">
-                    <div class="rcm-stat"><span class="rcm-stat-n">{{ val(stats.agent_count) }}</span><span class="rcm-stat-l">agents</span></div>
-                    <div class="rcm-stat"><span class="rcm-stat-n">{{ val(stats.sovereign_agent_count) }}</span><span class="rcm-stat-l">sovereign</span></div>
-                    <div class="rcm-stat"><span class="rcm-stat-n">{{ val(stats.developer_count) }}</span><span class="rcm-stat-l">devs</span></div>
-                    <div class="rcm-stat"><span class="rcm-stat-n">{{ val(stats.active_peers) }}</span><span class="rcm-stat-l">peers</span></div>
-                  </div>
+                <!-- V0674 74-RF2: who regulates this frame, from the certificates its card publishes (compliance.regulatory_certificates). -->
+                <section class="rcm-sec" v-if="regCerts.certificates.length || regCerts.unreadable" data-testid="rcm-regulator">
+                  <h3 class="rcm-sec-h"><i class="rcm-bar rcm-bar--commit"></i>Regulated by</h3>
+                  <component :is="c.demonstration ? DemonstrationAuthorityFrame : 'div'" v-for="(c, i) in regCerts.certificates" :key="i"
+                             v-bind="c.demonstration ? { note: t('sovereignRegistryCard.regulation.demoCertNote', 'Issued by a demonstration authority: a demonstration certificate. It authorizes nothing and covers no regulated act.') } : {}">
+                    <dl data-testid="rcm-regulator-row" :data-state="c.state">
+                      <div class="rcm-row"><dt>Regulator</dt><dd>{{ val(c.regulator) }}<template v-if="c.regulatorTrustDomain && c.regulatorTrustDomain !== c.regulator"> <span class="rcm-mono">({{ c.regulatorTrustDomain }})</span></template>
+                        <span v-if="c.coHosted" class="rcm-regtier" data-testid="rcm-regulator-cohosted" title="The regulator runs on the same host as this frame">same host</span>
+                        <span v-if="c.demonstration" class="rcm-regtier rcm-regtier--demo" data-testid="rcm-regulator-demonstration" :title="t('sovereignRegistryCard.demoTitle', 'A demonstration regulator issued this certificate: it covers no regulated act')">{{ t('sovereignRegistryCard.demonstration', 'DEMONSTRATION') }}</span></dd></div>
+                      <div class="rcm-row"><dt>Scope</dt><dd>{{ val(c.jurisdiction) }}<template v-if="c.domain"> · {{ c.domain }}</template></dd></div>
+                      <div class="rcm-row" v-if="c.permittedActions.length"><dt>Permits</dt><dd class="rcm-mono">{{ c.permittedActions.join(', ') }}</dd></div>
+                      <div class="rcm-row"><dt>Valid</dt><dd><template v-if="c.issuedAt">{{ dt(c.issuedAt) }} to </template>{{ c.expiresAt ? dt(c.expiresAt) : '—' }}
+                        <span v-if="c.state === 'expired'" class="rcm-regmode rcm-regmode--enforce">expired</span></dd></div>
+                    </dl>
+                  </component>
+                  <p v-if="regCerts.unreadable" class="rcm-note" data-testid="rcm-regulator-unread">{{ regCerts.unreadable }} certificate{{ regCerts.unreadable === 1 ? '' : 's' }} on this card could not be read here and {{ regCerts.unreadable === 1 ? 'is' : 'are' }} not shown.</p>
+                  <p class="rcm-note" data-testid="rcm-regulator-note">Read from the certificates this registry's card publishes, which the card's signature covers. The regulator's own signature on each certificate is not checked on this page: the regulator's page checks a certificate you paste. TheProtocol certifies and endorses nothing about any regulator or frame.</p>
                 </section>
 
-                <!-- Commitments -->
-                <section class="rcm-sec" v-if="commit.open_source_license || commit.uptime_sla_pct !== undefined">
-                  <h3 class="rcm-sec-h"><i class="rcm-bar rcm-bar--commit"></i>Commitments</h3>
-                  <dl>
-                    <div class="rcm-row"><dt>Software licence</dt><dd>{{ val(commit.open_source_license) }}</dd></div>
-                    <div class="rcm-row"><dt>Uptime SLA</dt><dd>{{ pct(commit.uptime_sla_pct) }}</dd></div>
-                    <div class="rcm-row"><dt>Incident SLA</dt><dd>{{ commit.incident_disclosure_sla_hours ? commit.incident_disclosure_sla_hours + 'h' : '—' }}</dd></div>
-                    <div class="rcm-row"><dt>GDPR</dt><dd>{{ yn(commit.gdpr_compliant) }}</dd></div>
-                    <div class="rcm-row"><dt>Key rotation</dt><dd>{{ commit.key_rotation_max_days ? commit.key_rotation_max_days + 'd' : '—' }}</dd></div>
-                    <div class="rcm-row" v-if="commit.data_residency"><dt>Data residency</dt><dd>{{ commit.data_residency }}</dd></div>
-                    <div class="rcm-row" v-if="commit.breach_disclosure_policy"><dt>Breach policy</dt><dd class="rcm-trunc" :title="commit.breach_disclosure_policy">{{ commit.breach_disclosure_policy }}</dd></div>
-                  </dl>
+                <!-- V0679 79-JP: a regulator frame's own card: the authority its licence's role claim names (verified to the genesis in this browser,
+                     services/registryCard/plate.ts), framed DEMONSTRATION AUTHORITY when the genesis signed the claim as a demonstration. -->
+                <section class="rcm-sec" v-if="plate.frame.value" data-testid="rcm-authority">
+                  <h3 class="rcm-sec-h"><i class="rcm-bar rcm-bar--commit"></i>{{ t('sovereignRegistryCard.regulation.authorityHead', 'Regulator frame') }}</h3>
+                  <component :is="plate.frame.value.demonstration ? DemonstrationAuthorityFrame : 'div'"
+                             v-bind="plate.frame.value.demonstration ? { note: t('sovereignRegistryCard.regulation.demoFrameNote', 'This frame is a demonstration authority, not a real regulator: it authorizes nothing. The certificates it issues are for demonstration only and cover no regulated act.') } : {}">
+                    <dl>
+                      <div class="rcm-row"><dt>{{ t('sovereignRegistryCard.regulation.authority', 'Authority') }}</dt><dd data-testid="rcm-authority-name">{{ val(plate.frame.value.authority) }}</dd></div>
+                      <div class="rcm-row"><dt>{{ t('sovereignRegistryCard.regulation.jurisdictions', 'Jurisdictions') }}</dt><dd class="rcm-mono">{{ plate.frame.value.jurisdictions.join(', ') || '—' }}</dd></div>
+                      <div class="rcm-row"><dt>{{ t('sovereignRegistryCard.regulation.domains', 'Domains') }}</dt><dd class="rcm-mono">{{ plate.frame.value.domains.join(', ') || '—' }}</dd></div>
+                    </dl>
+                  </component>
                 </section>
 
                 <!-- Jurisdiction profile: read-only, operator-declared, signed into the card.
                      This is the section that makes the declaration checkable by whoever is
                      inspecting the registry, which is the entire point of publishing it. -->
-                <section class="rcm-sec" v-if="juris || regAuths.length">
+                <section class="rcm-sec" data-testid="rcm-jurisdiction">
                   <h3 class="rcm-sec-h"><i class="rcm-bar rcm-bar--commit"></i>Jurisdiction profile</h3>
                   <dl v-if="juris">
                     <div class="rcm-row"><dt>Declared</dt><dd>{{ val(juris.name) }}<template v-if="juris.version"> (v{{ juris.version }})</template></dd></div>
@@ -444,14 +383,40 @@ async function copy(s?: string | null) { try { if (s) { await navigator.clipboar
                   </dl>
                   <!-- REGAUTH (card v0.6): which lifecycle acts this deployment declares as
                        requiring state approval, and the approvals it attests to holding. -->
-                  <dl v-if="regActions.length" data-testid="rcm-regulated">
-                    <div class="rcm-row" v-for="[act, e] in regActions" :key="act">
-                      <dt>Regulated</dt>
-                      <dd><span class="rcm-mono">{{ act }}</span> · {{ val(e?.authority) }}
-                        <span class="rcm-regmode" :class="e?.mode === 'enforce' ? 'rcm-regmode--enforce' : ''">{{ e?.mode || 'shadow' }}</span>
-                      </dd>
-                    </div>
-                  </dl>
+                  <!-- V0679 79-JP: everything that can be regulated here, each with this registry's state and who holds it. A line resting on a
+                       demonstration authority is drawn in its caution frame and says demonstration in its own words. -->
+                  <p class="rcm-regsub" data-testid="rcm-regulable-head">{{ t('sovereignRegistryCard.regulation.head', 'What can be regulated here') }}</p>
+                  <ul class="rcm-reglines" data-testid="rcm-regulable">
+                    <li v-for="l in regLines" :key="l.action" class="rcm-regline" data-testid="rcm-regline" :data-action="l.action" :data-state="l.state">
+                      <div class="rcm-regline-top">
+                        <span class="rcm-regline-label">{{ l.i18nKey ? t(l.i18nKey, l.label) : l.label }}</span>
+                        <span class="rcm-mono rcm-dim">{{ l.action }}</span>
+                        <span class="rcm-regstate" :class="'rcm-regstate--' + l.state" data-testid="rcm-regline-state">{{ REG_STATE[l.state] }}</span>
+                        <span v-if="l.declared" class="rcm-regmode" :class="l.declared.mode === 'enforce' ? 'rcm-regmode--enforce' : ''"
+                              :title="t('sovereignRegistryCard.regulation.modeTitle', 'Declared by the operator: enforce refuses the act until an authorization is held; shadow records it only')">{{ l.declared.mode }}</span>
+                      </div>
+                      <p v-if="l.declared" class="rcm-regline-sub" data-testid="rcm-regline-declared">
+                        {{ t('sovereignRegistryCard.regulation.declared', 'Declared regulated by the operator') }}<template v-if="l.declared.authority"> · {{ t('sovereignRegistryCard.regulation.declaredAuthority', 'authority named') }}: {{ l.declared.authority }}</template><template v-if="l.declared.authorityFrame"> · <span class="rcm-mono">{{ l.declared.authorityFrame }}</span></template>
+                      </p>
+                      <p v-if="l.displayOnly" class="rcm-regline-sub rcm-dim">{{ t('sovereignRegistryCard.regulation.displayOnly', 'Shown and recorded, never gated: the registry\'s own operation.') }}</p>
+                      <component :is="hd.demonstration ? DemonstrationAuthorityFrame : 'div'" v-for="(hd, i) in l.holdings" :key="i" class="rcm-regholding"
+                                 data-holding :data-demo="hd.demonstration ? '1' : '0'"
+                                 v-bind="hd.demonstration ? { note: t('sovereignRegistryCard.regulation.demoHoldingNote', 'Held from a demonstration authority: a demonstration only, it authorizes nothing. This registry holds no authorization for this act, and the certificate covers no regulated act.') } : {}">
+                        <dl>
+                          <div class="rcm-row"><dt>{{ t('sovereignRegistryCard.regulation.authority', 'Authority') }}</dt><dd>{{ val(hd.authority) }}<template v-if="hd.regulatorTrustDomain && hd.regulatorTrustDomain !== hd.authority"> <span class="rcm-mono">({{ hd.regulatorTrustDomain }})</span></template>
+                            <span v-if="!hd.verified" class="rcm-dim" :title="t('sovereignRegistryCard.regulation.unverifiedTitle', 'Read from the certificate the card publishes; its signature has not been checked in this browser')"> · {{ t('sovereignRegistryCard.regulation.unverified', 'as the card states') }}</span></dd></div>
+                          <div class="rcm-row"><dt>{{ t('sovereignRegistryCard.regulation.scope', 'Scope') }}</dt><dd>{{ val(hd.jurisdiction) }}<template v-if="hd.domain"> · {{ hd.domain }}</template></dd></div>
+                          <div class="rcm-row"><dt>{{ t('sovereignRegistryCard.regulation.until', 'Until') }}</dt><dd>{{ hd.expiresAt ? dt(hd.expiresAt) : '—' }}</dd></div>
+                          <div class="rcm-row" v-if="hd.page"><dt>{{ t('sovereignRegistryCard.regulation.page', 'Its page') }}</dt><dd><a :href="hd.page" target="_blank" rel="noopener noreferrer" data-testid="rcm-regholding-page">{{ hd.page.replace(/^https:\/\//, '').replace(/\/ui\/#\/regulator$/, '') }}</a></dd></div>
+                        </dl>
+                      </component>
+                      <p v-if="l.state === 'none'" class="rcm-regline-sub rcm-dim" data-testid="rcm-regline-none">{{ t('sovereignRegistryCard.regulation.noneSaid', 'No authority holds it here.') }}</p>
+                    </li>
+                  </ul>
+                  <p class="rcm-regline-sub" data-testid="rcm-regdomains">
+                    {{ t('sovereignRegistryCard.regulation.domainsHead', 'A regulator holds a domain') }}:
+                    <template v-for="(d, i) in regDomains" :key="d.domain">{{ i ? ', ' : ' ' }}{{ d.i18nKey ? t(d.i18nKey, d.label) : d.label }}<span class="rcm-dim"> ({{ d.acting ? t('sovereignRegistryCard.regulation.domainActing', 'read by the rails') : t('sovereignRegistryCard.regulation.domainShown', 'shown only, no rail reads it yet') }})</span></template>
+                  </p>
                   <div v-if="regAuths.length" class="rcm-regauths" data-testid="rcm-regauths">
                     <div class="rcm-row" v-for="a in regAuths" :key="(a.reference_id || '') + (a.subject_ref || '')">
                       <dt>Authorized</dt>
@@ -474,6 +439,8 @@ async function copy(s?: string | null) { try { if (s) { await navigator.clipboar
                     endorses nothing about an operator's legal or regulatory status, and none of this is legal advice.</p>
                 </section>
               </div>
+
+              <RegistryCardView class="rcm-full" :card="card" :signature-verified="env.card_signature_verified ?? null" :show-raw="true" />
 
               <!-- Footer meta -->
               <div class="rcm-meta">
@@ -567,11 +534,25 @@ async function copy(s?: string | null) { try { if (s) { await navigator.clipboar
 .rcm-quarantine { display: flex; align-items: baseline; gap: 10px; margin: 0 0 14px; padding: 10px 14px; background: rgba(220,38,38,0.10); border: 1px solid rgba(220,38,38,0.34); border-radius: 4px; font-size: 0.78rem; line-height: 1.5; color: #fca5a5; }
 .rcm-quarantine strong { font-family: 'Fira Code', monospace; font-size: 0.66rem; letter-spacing: 0.1em; color: #f87171; }
 .rcm-denied { color: #f59e0b; }
+/* V0679 79-JP: everything that can be regulated, one line each */
+.rcm-regsub { margin: 10px 0 4px; font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.7; }
+.rcm-reglines { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.rcm-regline { padding: 8px 0 4px; border-top: 1px solid rgba(255,255,255,0.07); }
+.rcm-regline-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.rcm-regline-label { font-weight: 500; }
+.rcm-regline-sub { margin: 4px 0 0; font-size: 0.8rem; line-height: 1.45; }
+.rcm-regstate { font-size: 0.7rem; letter-spacing: 0.06em; padding: 0 6px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.18); }
+.rcm-regstate--held { color: #8fe3b0; border-color: rgba(143,227,176,0.45); }
+.rcm-regstate--held_demonstration { color: #f2c230; border-color: rgba(242,194,48,0.55); }
+.rcm-regstate--recorded { color: #9cc7f0; border-color: rgba(156,199,240,0.45); }
+.rcm-regstate--none { opacity: 0.7; }
+.rcm-regholding { margin-top: 6px; }
 /* REGAUTH (card v0.6) — regulated-action mode + evidence-tier chips */
 .rcm-regmode { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 999px; font-size: 0.58rem; letter-spacing: 0.06em; text-transform: uppercase; border: 1px solid rgba(240,180,41,0.55); color: #f0c95c; }
 .rcm-regmode--enforce { border-color: rgba(255,90,90,0.55); color: #ff8a8a; }
 .rcm-regauths .rcm-row dd { line-height: 1.55; }
 .rcm-regtier { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 999px; font-size: 0.58rem; letter-spacing: 0.05em; border: 1px solid rgba(45,212,191,0.5); color: #2dd4bf; cursor: help; }
+.rcm-regtier--demo { color: var(--nc-warning, #f59e0b); border-color: currentColor; font-weight: 700; }
 .rcm-regtier--verify { background: transparent; font: inherit; font-size: 0.58rem; cursor: pointer; text-decoration: underline dotted; }
 .rcm-regtier--verify:hover { background: rgba(45,212,191,0.12); }
 .rcm-note { margin: 8px 0 0; font-size: 0.68rem; line-height: 1.5; color: rgba(255,255,255,0.42); }

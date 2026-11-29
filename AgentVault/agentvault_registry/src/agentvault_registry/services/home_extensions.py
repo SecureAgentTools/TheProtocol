@@ -29,7 +29,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from . import enforcement_propagation as _ep
 from . import listing_propagation as _lp
 from . import org_mark as _om
+from . import reachability_card as _rc
 from . import reputation_bond as _rb
+from . import declared_links as _dl          # V0677 77-R5: the declared links of the agent's owner and organization
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +40,8 @@ HOME_EXTENSION_URIS = frozenset({
     _ep.ENFORCEMENT_EXTENSION_URI,
     _lp.LISTING_EXTENSION_URI,
     _om.ORG_EXTENSION_URI,           # V0657 (b): the agent's organization, only its home states it
+    _rc.REACHABILITY_EXTENSION_URI,  # V0677 77-HB5: the reachability reading, only its home holds the stamps
+    _dl.EXTENSION_URI,               # V0677 77-R5: the declared links of its owner and its organization, both homes confirmed
 })
 
 
@@ -75,7 +79,8 @@ def strip_home_extensions(card_data: Any) -> Any:
 
 def _derived(card_data: Dict[str, Any], did: Optional[str], bond: Optional[Dict[str, Any]],
              enforcement: Optional[Dict[str, Any]], listing: Optional[Dict[str, Any]],
-             org: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+             org: Optional[Dict[str, Any]] = None, reach: Optional[Dict[str, Any]] = None,
+             links: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     out = dict(strip_home_extensions(card_data))
     if not did:
         return out                      # no agent to state anything about: the owner's copies are dropped, nothing added
@@ -83,6 +88,8 @@ def _derived(card_data: Dict[str, Any], did: Optional[str], bond: Optional[Dict[
     out = _ep.inject_extension(out, enforcement)
     out = _lp.inject_extension(out, listing)
     out = _om.inject_extension(out, org)
+    out = _rc.inject_extension(out, reach)
+    out = _dl.inject_extension(out, links)
     return out
 
 
@@ -101,10 +108,12 @@ async def derive_for_read(db: AsyncSession, card_data: Any, did: Optional[str]) 
         enforcement = await _ep.card_state(db, did)
         listing = await _lp.card_state(db, did)
         org = await _om.card_state(db, did)
+        reach = await _rc.card_state(db, did)
+        links = await _dl.card_state(db, did)               # V0677 77-R5: nothing is read while DECLARED_LINKS_ENABLED is off
     except Exception as e:  # noqa: BLE001
         logger.warning("[HOMEEXT] %s: the home extensions could not be read (%s); served without them", did, e)
         return _derived(card_data, None, None, None, None)
-    return _derived(card_data, did, bond, enforcement, listing, org)
+    return _derived(card_data, did, bond, enforcement, listing, org, reach, links)
 
 
 async def derive_for_read_batch(db: AsyncSession, items: List[Dict[str, Any]], dids: Sequence[Optional[str]]) -> None:
@@ -120,6 +129,8 @@ async def derive_for_read_batch(db: AsyncSession, items: List[Dict[str, Any]], d
     enfs: Dict[str, Dict[str, Any]] = {}
     lsts: Dict[str, Dict[str, Any]] = {}
     orgs: Dict[str, Dict[str, Any]] = {}
+    reaches: Dict[str, Dict[str, Any]] = {}
+    dls: Dict[str, Dict[str, Any]] = {}
     failed = False
     if wanted:
         try:
@@ -127,6 +138,8 @@ async def derive_for_read_batch(db: AsyncSession, items: List[Dict[str, Any]], d
             enfs = await _ep.card_states(db, wanted)
             lsts = await _lp.card_states(db, wanted)
             orgs = await _om.card_states(db, wanted)
+            reaches = await _rc.card_states(db, wanted)
+            dls = await _dl.card_states(db, wanted)
         except Exception as e:  # noqa: BLE001
             failed = True
             logger.warning("[HOMEEXT] a page of %d native cards: the home extensions could not be read (%s); served without them",
@@ -134,7 +147,8 @@ async def derive_for_read_batch(db: AsyncSession, items: List[Dict[str, Any]], d
     for i in idxs:
         did = None if failed else dids[i]
         items[i]["card_data"] = _derived(items[i]["card_data"], did, bonds.get(did or ""), enfs.get(did or ""),
-                                         lsts.get(did or ""), orgs.get(did or ""))
+                                         lsts.get(did or ""), orgs.get(did or ""), reaches.get(did or ""),
+                                         dls.get(did or ""))
 
 
 __all__ = ["HOME_EXTENSION_URIS", "is_native", "strip_home_extensions", "derive_for_read", "derive_for_read_batch"]

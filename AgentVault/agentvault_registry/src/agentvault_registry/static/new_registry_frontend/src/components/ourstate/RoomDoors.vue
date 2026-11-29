@@ -38,7 +38,7 @@
 import { computed, ref, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
 import { chatApi, type RoomJoinRule } from '@/services/api/chat'
-import { parseRoomAddress } from '@/services/chat/rooms'
+import { joinWaitNote, parseRoomAddress, roomAddressOf } from '@/services/chat/rooms'
 import { useI18n } from '@/composables/useI18n'
 
 const props = defineProps<{ token: string; joinAddress?: string | null }>()
@@ -78,9 +78,14 @@ async function openRoom() {
 async function joinRoom() {
   busy.value = true; error.value = ''; note.value = ''
   try {
-    const r = await chatApi.joinRoom(props.token, address.value.trim())
-    if (r?.state === 'pending') {
-      note.value = t('ourstate.rooms.waiting', 'Asked: the room\'s operators decide, and it shows here once they accept.')
+    const parsed = parseRoomAddress(address.value)
+    const r = await chatApi.joinRoom(props.token, parsed ? roomAddressOf(parsed) : address.value.trim())
+    const waits = joinWaitNote(r)       // V0670 70-C7: asked, or still waiting (never a vanished request)
+    if (waits) {
+      note.value = t(waits.key, waits.text)
+    } else if (!r?.conversation_id) {
+      // Batch B P2 (R4): never open /ourchat/undefined ("could not be opened" after a join that went through)
+      note.value = t('ourstate.rooms.joinedOpenFromList', 'You joined: the room is in your list.')
     } else {
       address.value = ''; mode.value = ''
       emit('opened', r.conversation_id)

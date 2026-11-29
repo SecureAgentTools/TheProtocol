@@ -7,7 +7,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import type { FullConfig, FullResult, Reporter, Suite, TestCase, TestResult } from '@playwright/test/reporter'
+import type { FullConfig, FullResult, Reporter, Suite, TestCase, TestError, TestResult } from '@playwright/test/reporter'
 import type { StepRow } from './steps'
 import { STEPS_ATTACHMENT, CAPTURE_ATTACHMENT } from './names'
 import { OUT_DIR, RUN_ID, FRAME_LABEL, PREFIX } from './env'
@@ -126,6 +126,25 @@ class FesuiteReporter implements Reporter {
     this.note(`${lifecycle}${tag}: ${result.status} in ${(result.duration / 1000).toFixed(1)} s, ${rows.length} step(s)`)
   }
 
+  /**
+   * An error outside every test (agentvault2-d3, 2026-10-31): a global setup that failed, a spec file that could not load,
+   * a worker that died between tests. Each stops tests that then never report, so it is a failed row of its own: before,
+   * a run whose global setup failed wrote "completed: 0 of 0 measured steps healthy", which the nightly read as CLEAN
+   * (measured on a target that did not answer, 2026-10-31). Always kind 'bug', whatever its cause: it is never a call the
+   * host dropped inside a measurement (those are 'env', which the nightly leaves standing) but measurements that never
+   * ran. A run with --pass-with-no-tests that matched nothing calls no onError and stays a run of no rows.
+   */
+  onError(error: TestError): void {
+    const where = error.location ? ` (${path.basename(error.location.file)}:${error.location.line})` : ''
+    const said = clip(`${error.message || error.value || 'an error outside every test'}${where}`)
+    const n = this.rows.filter((r) => r.tool.startsWith('ui:suite.global_error')).length
+    this.rows.push({
+      tool: `ui:suite.global_error${n ? `_${n + 1}` : ''}`, tier: 'ui:developer', healthy: false, skipped: false,
+      status: 'fail', elapsed: 0, error: said, skip_reason: null, response_excerpt: null, kind: 'bug',
+    })
+    this.note(`an error outside every test: ${said}`)
+  }
+
   onEnd(result: FullResult): void {
     const finished = new Date()
     const measured = this.rows.filter((r) => !r.skipped)
@@ -157,6 +176,7 @@ class FesuiteReporter implements Reporter {
         lifecycles: this.lifecycles.length,
         lifecycles_passed: this.lifecycles.filter((l) => l.status === 'passed').length,
         env_drops: sum('env_drops'),
+        interception_drops: sum('interception_drops'),
         requests: sum('requests'),
         console_errors: sum('console_errors'),
         page_errors: sum('page_errors'),

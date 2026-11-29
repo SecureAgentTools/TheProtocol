@@ -15,8 +15,7 @@ from __future__ import annotations
 
 from typing import Iterable, List
 
-from ..core import legacy_surfaces, staking_gate
-from ..core.games import OFF_SENTENCE as GAMES_OFF_SENTENCE, games_enabled
+from ..core import fiat_switch, staking_gate
 from ..core.quantum_mode import quantum_workloads_mode
 
 _P = "theprotocol_"
@@ -32,46 +31,57 @@ NEEDS_STAKING_PAYOUTS = frozenset(_P + n for n in (
 
 NEEDS_STAKING_PROMPTS = frozenset({"lock_units"})
 
-# Arena betting is a retired surface where ARENA_BETTING_ENABLED is off (core/legacy_surfaces.py, D8): its bet reads are
-# not listed there (2026-10-25); the route refuses with the surface's sentence.
-NEEDS_ARENA_BETTING = frozenset({_P + "getArenaMatchBets"})
-
-# V0666 the games switch (core/games.py): where GAMES_ENABLED is off the game routes are not mounted, so the game tools are
-# neither LISTED nor DISPATCHED (dispatchable() below; unlike the other switches here, whose unlisted tools still execute
-# and are refused by their route, these would only reach an unknown route).
-NEEDS_GAMES = frozenset(_P + n for n in (
-    "listArenaMatches", "getArenaMatch", "getArenaMatchBets", "getArenaMatchMap", "getArenaLeaderboard",
-    "getArenaAgentStats", "createArenaMatch",
-))
-
 # V0660 (a): the quantum workload extension's reads are listed where QUANTUM_WORKLOADS_MODE is shadow or on (core/
 # quantum_mode.py); under off, the source default, the listing is what it was before V0660 and the routes refuse.
 NEEDS_QUANTUM_WORKLOADS = frozenset(_P + n for n in (
     "discoverQuantumAgents", "getQuantumWorkload", "getQuantumWorkloadSchema",
+    "getQuantumAcceptance",   # V0677 77-DQ: the acceptance rail's read (routers/quantum_acceptance.py answers under the same switch)
 ))
 
 
+# V0669 T7 (design B2): the six fiat tools are listed only where the on-ramp is on (routers/fiat_onramp.py reads FIAT_ONRAMP_ENABLED per
+# call, default false); on the public network it is off and the routes answer 503, so a listed fiat tool was a door that never opens.
+# Listing is what a client is told, never what it may try: an unlisted fiat tool still executes and its route answers with its own sentence.
+NEEDS_FIAT = frozenset(_P + n for n in (
+    "getFiatTiers", "getFiatProviders", "getFiatQuote", "getFiatPurchaseSession", "getMyFiatPurchases", "getFiatStatsPublic",
+))
+
+
+# V0671 71-A5: the auditor's four reads are listed only where AUDIT_GRANTS_MODE is on (services/audit_grants.enabled); under off, the source default, every audit route
+# answers 404 and a listed tool would be a door that never opens. Listing is what a client is told: an unlisted one still executes and its route refuses.
+NEEDS_AUDIT_GRANTS = frozenset(_P + n for n in ("listAuditGrants", "getAuditGrant", "listAuditGrantReads", "getAuditGrantRead"))
+
+# V0677 77-A7: the agreed-test tools are listed only where GUILD_ACCEPTANCE_MODE is shadow or on (services/acceptance.mode, the function the
+# acceptance routes and the settlement gate read); under off, the source default, every acceptance route answers 403 and a listed tool would
+# be a door that never opens. Listing is what a client is told: an unlisted one still executes and its route refuses with the switch's sentence.
+NEEDS_GUILD_ACCEPTANCE = frozenset(_P + n for n in ("agreeAcceptanceTest", "fileAcceptanceVerdict", "getAcceptanceTest"))
+
+# V0677 77-B4: the Backlog's tools are listed only where CODE_BACKLOG_ENABLED is on (services/backlog.enabled, the function its routes
+# read); under off, the source default, every backlog route answers 403 and a listed tool would be a door that never opens. Listing is what
+# a client is told: an unlisted one still executes and its route refuses with the switch's sentence.
+NEEDS_CODE_BACKLOG = frozenset(_P + n for n in ("listBacklog", "getBacklogItem", "proposeBacklogItem", "raiseBacklogHand",
+                                                "scheduleBacklogItem", "dropBacklogItem"))
+
+
 def listed(name: str) -> bool:
-    if name in NEEDS_GAMES and not games_enabled():
-        return False
+    if name in NEEDS_CODE_BACKLOG:
+        from ..services import backlog
+        return backlog.enabled()
+    if name in NEEDS_AUDIT_GRANTS:
+        from ..services import audit_grants
+        return audit_grants.enabled()
+    if name in NEEDS_GUILD_ACCEPTANCE:
+        from ..services import acceptance
+        return acceptance.mode() != "off"
+    if name in NEEDS_FIAT:
+        return fiat_switch.fiat_onramp_enabled()
     if name in NEEDS_STAKING:
         return staking_gate.staking_enabled()
     if name in NEEDS_STAKING_PAYOUTS:
         return staking_gate.staking_rewards_enabled()
-    if name in NEEDS_ARENA_BETTING:
-        return legacy_surfaces.surface_enabled("ARENA_BETTING_ENABLED")
     if name in NEEDS_QUANTUM_WORKLOADS:
         return quantum_workloads_mode() != "off"
     return True
-
-
-def dispatchable(name: str) -> bool:
-    """Whether tools/call may run the tool: every tool, except a game tool where GAMES_ENABLED is off."""
-    return not (name in NEEDS_GAMES and not games_enabled())
-
-
-def not_dispatchable_sentence(name: str) -> str:
-    return f"Tool not found: '{name}': {GAMES_OFF_SENTENCE[0].lower() + GAMES_OFF_SENTENCE[1:]}"
 
 
 def filter_listed(schemas: Iterable[dict]) -> List[dict]:

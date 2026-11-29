@@ -29,8 +29,8 @@ notifies nobody.
 ## Images
 
 Release images are published to `images.theprotocol.cloud/theprotocol/<name>:<version>` for the six components
-(`registry`, `teg-layer`, `event-store`, `auditor`, `directory`, `cert-writer`), pullable without a login once the
-channel is open, and `:stable` follows the newest release. They are built from the kit tarball the same document
+(`registry`, `teg-layer`, `event-store`, `auditor`, `directory`, `cert-writer`), pullable without a login, and
+`:stable` follows the newest release. They are built from the kit tarball the same document
 names; the image labels carry the kit version and the tree digest, so an image and a tarball can be matched.
 `build.sh` in the kit builds the same images from the kit's source when you prefer that.
 

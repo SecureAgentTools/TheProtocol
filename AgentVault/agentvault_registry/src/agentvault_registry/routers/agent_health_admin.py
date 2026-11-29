@@ -9,6 +9,9 @@ Aggregates BOTH registry-a and frame-b-registry via Prom `registry_id`.
                                           agents by last_health bucket
   GET /admin/agent-health/transitions  — recent state transitions (in-memory
                                           ring buffer, newest first)
+  GET /admin/agent-health/reachability — V0677 77-HB3: the durable list of the
+                                          agents' reachability changes, newest
+                                          first, and how many read each state
 """
 from __future__ import annotations
 
@@ -216,3 +219,18 @@ async def transitions_endpoint(
         "total_returned": len(transitions),
         "filters_applied": {"limit": limit},
     }
+
+
+@router.get("/reachability", summary="The agents' reachability changes, newest first")
+async def reachability_endpoint(
+    agent_did: Optional[str] = Query(None, description="One agent's changes only"),
+    limit: int = Query(100, ge=1, le=500),
+    before_id: Optional[int] = Query(None, ge=1, description="Only changes older than this one: the previous page's next_before_id"),
+    db: AsyncSession = Depends(get_db),
+    _admin: models.Developer = Security(security.require_admin_flag("admin_platform")),
+):
+    """V0677 77-HB3 (services/agent_reachability.py): the durable list of the agents' reachability changes, every
+    agent's or one agent's, newest first, each saying whether it was announced on the ledger, with how many agents read
+    each state now. The probe's own verdict transitions stay at /transitions."""
+    from ..services import agent_reachability as _ar
+    return await _ar.changes_page(db, did=agent_did, limit=limit, before_id=before_id)

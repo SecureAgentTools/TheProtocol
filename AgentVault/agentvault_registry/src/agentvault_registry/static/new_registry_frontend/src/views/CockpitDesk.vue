@@ -33,7 +33,7 @@ import { useCockpitLayouts } from '@/composables/useCockpitLayouts'
 import { usePrivacy } from '@/composables/usePrivacy'
 import { useAuthStore } from '@/stores/auth'
 import { hasAdminFlag, type AdminAction } from '@/composables/usePermissions'
-import { PANES, type PaneContext } from '@/components/cockpit/paneRegistry'
+import { PANES, paneServed, type PaneContext } from '@/components/cockpit/paneRegistry'
 import { useDeskArrange } from '@/composables/useDeskArrange'
 import DeskBoard from '@/components/cockpit/DeskBoard.vue'
 import DeskAttention from '@/components/cockpit/DeskAttention.vue'
@@ -60,7 +60,9 @@ const { hidden: moneyHidden, toggle: toggleMoney } = usePrivacy()
 
 /* §DASHARRANGE (2026-09-02) — the arrange brain is `useDeskArrange`, shared with the
  * dashboard's DeskArea; this view owns persistence (named layouts) and the header. */
-const arrange = useDeskArrange(() => layouts.active.value)
+// V0672 72-OP1: a pane this deployment cannot serve is missing on the whole desk: not drawn, not offered, not counted. `ctx` is defined below
+// (the offer reads it when the board asks, never during setup).
+const arrange = useDeskArrange(() => layouts.active.value, { offer: id => paneServed(id, ctx.value) })
 
 
 /**

@@ -31,7 +31,7 @@ test('account_deletion_request_and_cancel', async ({ page, context, steps, api, 
     await openRoute(page, '/mission-control')
     const banner = page.locator('.pdb-cta')
     await expect(banner, 'the pending-deletion banner rides every page').toBeVisible()
-    await a11y(page, 'pending-deletion-banner')
+    await a11y(page, 'pending-deletion-banner', { scope: '.pdb-banner' })
     return 'the banner is up on mission control'
   })
 

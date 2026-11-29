@@ -1,0 +1,90 @@
+{
+ "issue_201": {
+  "expires_in_seconds": 900,
+  "invite_example": "inv_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "keys": [
+   "expires_at",
+   "invite"
+  ],
+  "status": 201
+ },
+ "redeem_200": {
+  "body": {
+   "agent_did": "did:theprotocol:ri-code",
+   "redeemed_at": "2026-11-27T14:00:00+00:00",
+   "role": "code",
+   "rooms": [
+    {
+     "address": "room:room-s@https://eu.invites.example",
+     "conversation_id": "room-s",
+     "hosted_here": true,
+     "kind": "org",
+     "seat": "made",
+     "wake_mode": "on-call",
+     "wake_mode_set": true,
+     "wake_mode_was": "listen"
+    },
+    {
+     "address": "room:room-r@https://eu.invites.example",
+     "conversation_id": "room-r",
+     "hosted_here": true,
+     "kind": "room",
+     "seat": "held",
+     "wake_mode": "listen",
+     "wake_mode_kept": "the agent held this seat before the invite: its wake mode is kept (its owner sets it in the console's pass, or the agent with PUT .../wake)",
+     "wake_mode_set": false
+    }
+   ],
+   "wake_rules_waiting": {
+    "budget_per_hour": 12,
+    "gather_seconds": 60,
+    "quiet_hours": null,
+    "waits_for": "77-L2, the seat's wake rules: today's wake setter takes the mode alone"
+   }
+  },
+  "status": 200
+ },
+ "refusals": {
+  "already_used": {
+   "detail": "already_used: this invite was used at 2026-11-27T14:12:34.701086+00:00: an invite seats once, and its owner issues a new one",
+   "status": 409
+  },
+  "cannot_seat": {
+   "detail": "cannot_seat: room room-r: the room's rule gives the agent no seat here (the room says to the agent: you are not a member of this room: join it by its address room:room-r@https://eu.invites.example)",
+   "status": 403
+  },
+  "expired": {
+   "detail": "expired: this invite expired at 2026-11-27T14:12:33.809380+00:00: its owner issues a new one",
+   "status": 410
+  },
+  "no_such_invite": {
+   "detail": "no_such_invite: this registry gave out no such invite",
+   "status": 404
+  },
+  "no_such_room": {
+   "detail": "no_such_room: room room-elsewhere: no such room on this registry",
+   "status": 404
+  },
+  "not_this_agent": {
+   "detail": "not_this_agent: this invite seats another agent: it is redeemed with the token of the agent it names",
+   "status": 403
+  },
+  "not_your_agent": {
+   "detail": "not_your_agent: no agent of yours on this registry has this DID: an invite is issued by the agent's owner, signed in",
+   "status": 403
+  },
+  "switched_off": {
+   "detail": "session invites are switched off on this registry (CHAT_SESSION_INVITES_ENABLED)",
+   "status": 403
+  },
+  "too_many_open": {
+   "detail": "too_many_open: you hold 20 unused invites: one is used or expires (in at most 15 minutes) before another is issued",
+   "status": 429
+  },
+  "unknown_role": {
+   "detail": "unknown_role: role is one of lead, code, test, release, watch",
+   "status": 422
+  }
+ },
+ "source": "AgentVault v0677/si-session-invites 797fb4b2c, the routes' own answers (captured by session-volume, 77-SI split)"
+}

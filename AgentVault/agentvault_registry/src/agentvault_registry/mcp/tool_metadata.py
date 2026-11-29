@@ -128,7 +128,13 @@ ANNOTATION_OVERRIDES: Dict[str, Dict[str, bool]] = {
     "oauthIntrospect":                 {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     "oauthRevoke":                     {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
     "oauthFederationTrustList":        {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
-    "mcpPassthroughGetAgentProfile":   {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    # V0669 T9 (O5): the organization's agent door: the order's cancel and the held payout's ending cannot be taken back
+    "guildOrgCancel": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    "guildOrgEndHeldPayout": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    # V0677 77-WF3: a run's cancel and a step's skip cannot be taken back; starting a run twice posts nothing twice
+    "cancelWorkflow": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    "skipWorkflowStep": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    "startWorkflow": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     # Writes that must NOT read as destructive-by-stem, or vice versa
     "restoreFromUpload": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},  # overwrites live state
     "runAllApiTests":    {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},  # heavy; exec-gated (V0051)
@@ -145,6 +151,8 @@ ANNOTATION_OVERRIDES: Dict[str, Dict[str, bool]] = {
     # V0650 (l): a decision is final (a repeat of the same decision answers already: true), and it may unlock what an
     # agent asked for, so a client should confirm it; a request repeats idempotently on its client_ref
     "decideChatApproval":  {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    # V0677 77-LM: a wait reads what reaches the caller and changes nothing ("wait" is no read verb by its stem)
+    "waitForMe": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     "requestChatApproval": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     # V0660 (k): closing a settlement is final (a second close answers 409), so a client should confirm it
     "closeDisputeSettlement": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
@@ -258,6 +266,7 @@ TASK_TOOLS_PUBLIC = frozenset({
     "tegCrossRegistryTransferDirect", "crossTegBalanceSync",
     "exportTegTransactions", "agentBulkExport", "triggerFederationSync",
     "agentBuilderGenerate",
+    "waitForMe",   # V0677 77-LM: 25-second syncs inside a task of up to 15 minutes
 })
 TASK_TOOLS_ADMIN = frozenset({
     "testApiFlow", "testApiCategory", "runAllDiagnostics", "federationDriftScan",

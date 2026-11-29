@@ -13,6 +13,13 @@ than the cap, in bounded batches so a year of rows never holds a lock for long.
   AUDIT_RETENTION_INTERVAL_SECONDS=86400      (daily)
   AUDIT_RETENTION_BATCH=5000                  (rows per DELETE)
   AUDIT_RETENTION_MAX_BATCHES=200             (per cycle; the rest waits for tomorrow, counted)
+
+V0673 73-P4 (design 2 section 3.3, his answer 1): an organization's compliance pack may SHORTEN this for its own records (retention.audit_log_days,
+a maximum, never past the cap above): the security audit rows its agents wrote, the rows its active members wrote on the organization, and its
+org_compliance_events go on its window (purge_org_windows; read through services/pack_rules, COMPLIANCE_PACKS_MODE); every other row keeps the cap.
+
+V0671 71-A1: the read log of the audit grants (`audit_grant_reads`, every read served under a grant) is an audit record under the same rule, so the
+same cycle deletes its rows past the same cap (EXTRA_TABLES; its `read_at` is timezone-aware, so its cutoff is bound aware).
 """
 from __future__ import annotations
 
@@ -20,7 +27,7 @@ import asyncio
 import logging
 import os
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Dict, Optional, Tuple
 
 from sqlalchemy import text
 
@@ -31,6 +38,9 @@ logger = logging.getLogger(__name__)
 WORKER_ID = "audit_retention_worker"
 TABLE = "security_audit_logs"
 TIMESTAMP_COLUMN = "timestamp"
+# (table, timestamp column, whether the column is timezone-aware): the other audit records under the same 12-month rule
+EXTRA_TABLES = (("audit_grant_reads", "read_at", True), ("audit_openings", "requested_at", True),   # V0671 71-A7: sealed openings too
+                ("org_card_exports", "at", True))                                                   # V0674 74-X25: the card feed's served-log
 
 
 def _enabled() -> bool:
@@ -46,6 +56,15 @@ def _int(name: str, default: int, floor: int = 1) -> int:
 
 def retention_days() -> int:
     return _int("AUDIT_LOG_RETENTION_DAYS", 365)
+
+
+def purge_statement_for(table: str, column: str):
+    """The same bounded DELETE for another audit table of EXTRA_TABLES (its names are constants of this module, never input)."""
+    return text(
+        f'DELETE FROM {table} WHERE id IN ('
+        f'SELECT id FROM {table} WHERE "{column}" < :cutoff '
+        f'ORDER BY "{column}" ASC LIMIT :batch)'
+    )
 
 
 def purge_statement():
@@ -92,8 +111,118 @@ async def purge_once() -> dict:
             text(f'SELECT count(*) FROM {TABLE} WHERE "{TIMESTAMP_COLUMN}" < :cutoff'),
             {"cutoff": cutoff},
         )).scalar_one()
+        extra: dict = {}
+        aware_cutoff = cutoff.replace(tzinfo=timezone.utc)
+        for table, column, is_aware in EXTRA_TABLES:
+            n_table, n_batches = 0, 0
+            try:
+                while n_batches < max_batches:
+                    res = await db.execute(purge_statement_for(table, column),
+                                           {"cutoff": aware_cutoff if is_aware else cutoff, "batch": batch})
+                    await db.commit()
+                    n = res.rowcount if res.rowcount is not None and res.rowcount >= 0 else 0
+                    n_batches += 1
+                    n_table += n
+                    if n < batch:
+                        break
+            except Exception as e:  # noqa: BLE001 — a registry before its migration has no such table: the main purge stands
+                await db.rollback()
+                logger.warning("[AuditRetentionWorker] %s not purged: %s", table, type(e).__name__)
+                n_table = -1
+            extra[table] = n_table
+        try:  # V0673 73-P4: the organizations' shorter windows, after the cap (a failure here never undoes the cap's work)
+            org_windows = await purge_org_windows(db, batch=batch, max_batches=max_batches)
+        except Exception as e:  # noqa: BLE001
+            await db.rollback()
+            logger.warning("[AuditRetentionWorker] organization windows not purged: %s", type(e).__name__)
+            org_windows = {"error": type(e).__name__}
     return {"deleted": deleted, "batches": batches, "remaining_past_cap": int(remaining or 0),
-            "retention_days": retention_days(), "cutoff": cutoff.isoformat()}
+            "retention_days": retention_days(), "cutoff": cutoff.isoformat(), "also_deleted": extra, "org_windows": org_windows}
+
+
+# V0673 73-P4: the rows that are an organization's own: its agents', and its active members' (as developers, never as platform admins: an
+# admin's act on the organization is the frame's record and keeps the cap) on the organization itself
+ORG_ROWS = ('"timestamp" < :cutoff AND ((actor_type = \'agent\' AND lower(actor_id) = ANY(:dids)) '
+            'OR (target_type = \'organization\' AND target_id = :org AND actor_type IN (\'dev\', \'developer\') '
+            'AND actor_id = ANY(:members)))')
+
+
+def org_purge_statement():
+    """The same bounded DELETE, for one organization's own rows past its pack's window (the test pins its shape)."""
+    return text(f'DELETE FROM {TABLE} WHERE id IN (SELECT id FROM {TABLE} WHERE {ORG_ROWS} ORDER BY "{TIMESTAMP_COLUMN}" ASC LIMIT :batch)')
+
+
+# V0674 74-RB: the organization's own tables its window also covers, (table, its timezone-aware time column, the summary's key). Each is keyed
+# by org_id and indexed on (org_id, time) and has an id; the names are constants of this module, never input.
+ORG_TABLES = (("org_compliance_events", "at", "events"),
+              ("org_card_exports", "at", "exports"))      # V0674 74-X25: the card feed's served-log, in the same batches (74-RB)
+
+
+def org_table_purge_statement(table: str, column: str):
+    """The same bounded DELETE for one organization's rows of an ORG_TABLES table past its window, oldest first."""
+    return text(f'DELETE FROM {table} WHERE id IN (SELECT id FROM {table} WHERE org_id = :o AND "{column}" < :cutoff '
+                f'ORDER BY "{column}" ASC LIMIT :batch)')
+
+
+async def capped_delete(db, statement, params: Dict[str, Any], *, batch: int, max_batches: int) -> Tuple[int, bool]:
+    """V0674 74-RB: one bounded DELETE run in batches, each its own short transaction, at most max_batches a run. Answers (rows deleted, whether
+    the cap stopped it: the next run continues where this one stopped)."""
+    deleted, batches = 0, 0
+    while batches < max_batches:
+        res = await db.execute(statement, {**params, "batch": batch})
+        await db.commit()
+        n = res.rowcount if res.rowcount is not None and res.rowcount >= 0 else 0
+        deleted += n
+        batches += 1
+        if n < batch:
+            return deleted, False
+    return deleted, True
+
+
+async def purge_org_windows(db, *, now: Optional[datetime] = None, batch: int = 5000, max_batches: int = 200) -> dict:
+    """Each organization whose pack keeps its audit records shorter than the cap: enforce deletes its own rows past its window, shadow counts
+    them. {org_id: {mode, days, pack, audit, events}}; a window at or past the cap is the cap's work and is left to it.
+    V0674 74-RB: every delete runs in bounded batches, one short transaction each, at most max_batches a run (capped_delete); a run that stopped
+    at the cap names which of its deletes did (`capped`) and the next run continues them. Shadow counts every row past the window, uncapped."""
+    from ..services import pack_rules
+    out: dict = {}
+    cap = retention_days()
+    for w in await pack_rules.audit_windows(db):
+        if w["days"] >= cap:
+            continue
+        cutoff = cutoff_for(now, w["days"])
+        org = w["org_id"]
+        dids = [str(r[0]).lower() for r in (await db.execute(
+            text("SELECT did FROM agents WHERE organization_id = :o"), {"o": org})).all()]
+        members = [str(r[0]) for r in (await db.execute(
+            text("SELECT developer_id FROM organization_members WHERE organization_id = :o AND is_active = true"), {"o": org})).all()]
+        p = {"cutoff": cutoff, "dids": dids, "org": org, "members": members}
+        aware = {"o": org, "cutoff": cutoff.replace(tzinfo=timezone.utc)}
+        if w["mode"] != "enforce":
+            row: Dict[str, Any] = {"mode": "shadow", "days": w["days"], "pack": w["pack"],
+                                   "audit": int((await db.execute(text(f"SELECT count(*) FROM {TABLE} WHERE {ORG_ROWS}"), p)).scalar_one() or 0)}
+            for table, column, key in ORG_TABLES:
+                row[key] = int((await db.execute(text(f'SELECT count(*) FROM {table} WHERE org_id = :o AND "{column}" < :cutoff'),
+                                                 aware)).scalar_one() or 0)
+            out[org] = row
+            logger.warning("[AuditRetentionWorker] would delete org=%s days=%d %s (shadow)", org, w["days"],
+                           " ".join(f"{k}={row[k]}" for k in row if k not in ("mode", "days", "pack")))
+            continue
+        row = {"mode": "enforce", "days": w["days"], "pack": w["pack"]}
+        capped = []
+        row["audit"], hit = await capped_delete(db, org_purge_statement(), p, batch=batch, max_batches=max_batches)
+        if hit:
+            capped.append("audit")
+        for table, column, key in ORG_TABLES:
+            row[key], hit = await capped_delete(db, org_table_purge_statement(table, column), aware, batch=batch, max_batches=max_batches)
+            if hit:
+                capped.append(key)
+        if capped:
+            row["capped"] = capped
+            logger.warning("[AuditRetentionWorker] org=%s stopped at the per-run cap (%d batches of %d) for %s: the next run continues",
+                           org, max_batches, batch, ", ".join(capped))
+        out[org] = row
+    return out
 
 
 class AuditRetentionWorker:

@@ -447,7 +447,7 @@ const GROUP_DEFS: GroupDef[] = [
   {
     name: 'Developer Tools',
     icon: 'code',
-    rule: /^(developers|webhooks|notifications|support|ourchat_chat|assistant|circuits|gödel_forge|downloads|tutorial|showcase|arena_spectator|exchange$|agora_card|phone_fabric|device_push|mcp_audit_log|legal)/,
+    rule: /^(developers|webhooks|notifications|support|ourchat_chat|assistant|circuits|gödel_forge|downloads|tutorial|showcase|exchange$|agora_card|phone_fabric|device_push|mcp_audit_log|legal)/,
     categories: ['developers', 'utils', 'websocket', 'funding_requests'],
     description: 'APIs, developer utilities and funding'
   },

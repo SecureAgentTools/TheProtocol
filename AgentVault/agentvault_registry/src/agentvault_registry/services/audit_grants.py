@@ -1,0 +1,812 @@
+"""V0671 71-A1 (order gwo_bc797b0dc3a1650e20590841): the audit grant, a read authority for a party that owns nothing.
+
+DESIGN_2026-11-21_REGULATOR_FRAME_AUDITOR_RAIL.md section 3.1, with its revision 2 governing (points 6, 7 and 8). The audited party gives an auditor (a
+developer of this registry) the right to READ one scope for at most 30 days: a developer for themself, an organization's owner for the organization.
+`AUDIT_GRANTS_MODE` (off | on, default off): off, every route of the rail answers 404 and nothing is written.
+
+The rules, each in one place here:
+  - Who issues: the developer for their own scope; the organization's owner for the organization; for the frame-wide scopes (V0671 71-A2, his
+    answer 6) one administrator holding admin_platform, with a presence proof at issue (the two-factor step-up, services/liability.py
+    verify_totp_for_dev), signed in or with an admin-scoped key. Who sees and revokes on the audited side: the same developer; the organization's
+    owners and admins; for a frame-wide grant, the frame's platform administrators. The grantee sees the grant and may end it too.
+  - A read is served only when the grant is live (not revoked, not expired), the caller IS its grantee, the read is in the scope's closed list (READS),
+    the grant is under its hourly cap, and the issuer still holds the authority it granted (re-derived at every read, never snapshotted: an owner who
+    is no longer an owner has granted nothing). OPA asks the same question beside Python (policy agentvault.audit, a mirror); in enforce it can only
+    refuse more.
+  - A read reuses what already exists and builds no second assembler (revision 2 point 6): the developer scope serves the owner's own export
+    (routers/developers.py, export_my_account) and the ledger events of their own agents (routers/teg_transactions.py's helpers); the organization
+    scope serves the organization's own routes, called as its issuing owner.
+  - Never in any answer: an e-mail address, a password, a key, a client secret, TOTP material, a token, a direct message (`withheld`): removed by key
+    name and by value shape before anything leaves, whatever the reused read returned.
+  - Every served read writes one row into audit_grant_reads BEFORE the answer leaves; a read that cannot be logged is not served (503), as the code
+    passport's disclosure row (services/code_passport.py).
+  - The audited party is told when a grant is issued for it and on the first read of each day; the grantee when it receives one.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import logging
+import os
+import re
+import secrets
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+FRAME_SCOPES = ("frame_money", "frame_compliance")
+SCOPES = ("developer", "organization") + FRAME_SCOPES
+FRAME_REF = "frame"                          # a frame-wide grant's scope_ref: this registry
+PRESENCE_KEY = "registry:audit:presence:"    # V0671 71-A2H: the used codes and the wrong-code counts, in the shared store
+PRESENCE_USED_SECONDS = 180                  # a code is accepted across three 30-second steps (90 s); remembered for twice that
+PRESENCE_LOCK_SECONDS = 900                  # wrong codes counted for 15 minutes; AUDIT_PRESENCE_MAX_FAILS (5) of them lock issuing
+MAX_DAYS = 30
+PURPOSE_MAX = 500
+REFERENCE_MAX = 200
+REASON_MAX = 240
+ID_PREFIX = "agr_"
+NOT_FOUND = "Not Found"
+ORG_AUDITED_ROLES = ("owner", "admin")       # see and revoke an organization's grants
+ORG_ISSUING_ROLES = ("owner",)               # issue one (the design's least authority)
+
+
+class AuditRefusal(Exception):
+    """A refusal the route answers with its status, a short code and a sentence (the code-change rail's shape)."""
+
+    def __init__(self, status: int, code: str, sentence: str, headers: Optional[Dict[str, str]] = None) -> None:
+        super().__init__(sentence)
+        self.status, self.code, self.sentence, self.headers = status, code, sentence, headers or {}
+
+
+def mode() -> str:
+    v = (os.getenv("AUDIT_GRANTS_MODE", "off") or "off").strip().lower()
+    return v if v in ("off", "on") else "off"
+
+
+def enabled() -> bool:
+    return mode() == "on"
+
+
+def default_rate_per_hour() -> int:
+    try:
+        return max(1, min(600, int(os.getenv("AUDIT_GRANT_RATE_PER_HOUR", "60") or 60)))
+    except ValueError:
+        return 60
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _aware(v: Optional[dt.datetime]) -> Optional[dt.datetime]:
+    if v is None:
+        return None
+    return v if v.tzinfo is not None else v.replace(tzinfo=dt.timezone.utc)
+
+
+def _iso(v: Any) -> Any:
+    return v.isoformat() if hasattr(v, "isoformat") else v
+
+
+def new_id() -> str:
+    return ID_PREFIX + secrets.token_hex(16)
+
+
+# ---- what never leaves ------------------------------------------------------------------------------------------------
+
+NEVER_KEYS = frozenset({
+    "email", "password", "hashed_password", "secret", "client_secret", "hashed_client_secret", "token", "access_token", "refresh_token",
+    "api_key", "plain_api_key", "private_key", "totp_secret", "two_fa_secret", "recovery_keys", "recovery_codes", "backup_codes",
+    "notification_prefs",
+})
+NEVER_PARTS = ("email", "password", "secret", "private_key", "totp")
+NEVER_SUFFIXES = ("_token", "_api_key")
+# a value of one of these shapes is a credential, whatever its key says (developer API keys, payment tokens, capability tokens, pull grants, keys)
+_SECRET_VALUE = re.compile(r"^(avreg_|apt_|att_|dpg_|dpt_)[A-Za-z0-9_-]{8,}|-{5}BEGIN [A-Z ]*PRIVATE KEY-{5}")
+_EMAIL_VALUE = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
+WITHHELD = "[withheld]"
+
+
+def _never_key(k: Any) -> bool:
+    n = str(k).lower()
+    return n in NEVER_KEYS or any(p in n for p in NEVER_PARTS) or n.endswith(NEVER_SUFFIXES)
+
+
+def withheld(obj: Any) -> Any:
+    """The answer without anything an audit grant never serves: keys by name dropped, credential- and e-mail-shaped values replaced."""
+    if isinstance(obj, dict):
+        return {k: withheld(v) for k, v in obj.items() if not _never_key(k)}
+    if isinstance(obj, list):
+        return [withheld(v) for v in obj]
+    if isinstance(obj, str) and (_SECRET_VALUE.search(obj) or _EMAIL_VALUE.match(obj.strip())):
+        return WITHHELD
+    return obj
+
+
+def count_rows(data: Any) -> int:
+    """How many rows an answer carries: a list's length, or the longest list of records (mappings) among a mapping's values, never a list of words
+    (the export's own `not_included` note); one for a single object."""
+    if isinstance(data, list):
+        return len(data)
+    if isinstance(data, dict):
+        lists = [len(v) for v in data.values() if isinstance(v, list) and all(isinstance(x, dict) for x in v)]
+        return max(lists) if lists else 1
+    return 0 if data is None else 1
+
+
+def params_digest(params: Dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(params or {}, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+def _plain(result: Any) -> Any:
+    """A reused route's answer as plain JSON data (a Response's body, a model, a list of models). A route that answered with a refusal (a
+    response of status 400 or more: its switch is off, its subject is gone) is that refusal, never data."""
+    from fastapi.encoders import jsonable_encoder
+    from starlette.responses import Response
+    if isinstance(result, Response) and int(getattr(result, "status_code", 200) or 200) >= 400:
+        try:
+            body = json.loads(result.body)
+        except (ValueError, AttributeError):
+            body = {}
+        body = body if isinstance(body, dict) else {}
+        raise AuditRefusal(int(result.status_code), str(body.get("code") or "refused"), str(body.get("detail") or "the read was refused"))
+    if isinstance(result, Response):
+        try:
+            return json.loads(result.body)
+        except (ValueError, AttributeError):
+            return None
+    return jsonable_encoder(result)
+
+
+# ---- the reads: a closed list per scope -----------------------------------------------------------------------------------
+
+ReadFn = Callable[[Any, Any, Any], Awaitable[Any]]      # (db, grant, issuer developer) -> data
+
+
+async def _developer_account(db: Any, grant: Any, issuer: Any) -> Any:
+    """The owner's own account export (Art. 20), minus what a grant never serves: the e-mail, notification and saved preferences, the support desk's
+    conversations, and the webhook addresses (an address can carry a secret)."""
+    from agentvault_registry.routers.developers import export_my_account
+    body = _plain(await export_my_account(current_developer=issuer, db=db)) or {}
+    if isinstance(body, dict):
+        for k in ("preferences", "support_tickets"):
+            body.pop(k, None)
+        if isinstance(body.get("profile"), dict):
+            body["profile"].pop("email", None)
+            body["profile"].pop("notification_prefs", None)
+        for h in body.get("webhooks") or []:
+            if isinstance(h, dict):
+                h.pop("url", None)
+        body["served_under"] = "audit grant"
+    return body
+
+
+async def _developer_transactions(db: Any, grant: Any, issuer: Any) -> Any:
+    """The ledger events of the owner's own agents, as the transaction export reads them (its helpers), never every account's: the scope is always the
+    owner's agents, even when the owner is a treasury administrator."""
+    from sqlalchemy import select
+    from agentvault_registry import models
+    from agentvault_registry.routers import teg_transactions as tt
+    dids = {d for (d,) in (await db.execute(select(models.Agent.did).where(models.Agent.creator_developer_id == issuer.id))).all() if d}
+    events: Any = [] if not dids else await tt._es_get("/api/v1/events/", params={"limit": 10000})
+    if events is None:
+        raise AuditRefusal(503, "ledger_unreachable", "the ledger did not answer; nothing was served", {"Retry-After": "30"})
+    if isinstance(events, dict):
+        events = events.get("items", events.get("events", []))
+    out = []
+    for evt in events or []:
+        if evt.get("event_type", "") not in tt._TX_TYPES or not tt._in_scope(evt, dids):
+            continue
+        data = evt.get("data", {}) or {}
+        out.append({"id": str(evt.get("id", "")), "event_type": evt.get("event_type"), "aggregate_id": evt.get("aggregate_id", ""),
+                    "from": data.get("from", data.get("agent_did", "")), "to": data.get("to", data.get("agent_did", "")),
+                    "amount": str(data.get("amount", "0")), "timestamp": evt.get("timestamp", ""), "data": data})
+    return {"agents": sorted(dids), "transactions": out, "total": len(out), "source": "event_store"}
+
+
+def _org_actor(issuer: Any) -> Dict[str, Any]:
+    return {"kind": "developer", "developer": issuer}
+
+
+async def _org_members(db: Any, grant: Any, issuer: Any) -> Any:
+    from agentvault_registry.routers.organizations import list_organization_members
+    return _plain(await list_organization_members(actor=_org_actor(issuer), org_id=grant.scope_ref, db=db))
+
+
+async def _openings(db: Any, grant: Any, issuer: Any) -> Any:
+    """V0671 71-A7: the grant's delivered ZKP openings, sealed to the grant's opening key (services/audit_openings.py)."""
+    from agentvault_registry.services import audit_openings
+    return await audit_openings.read_openings(db, grant, issuer)
+
+
+async def _org_agents(db: Any, grant: Any, issuer: Any) -> Any:
+    from agentvault_registry.routers.organizations import list_organization_agents
+    return _plain(await list_organization_agents(actor=_org_actor(issuer), org_id=grant.scope_ref, team_id=None, db=db))
+
+
+async def _org_teams(db: Any, grant: Any, issuer: Any) -> Any:
+    from agentvault_registry.routers.organizations import list_teams
+    return _plain(await list_teams(org_id=grant.scope_ref, current_developer=issuer, db=db))
+
+
+async def _org_trail(db: Any, grant: Any, issuer: Any) -> Any:
+    from agentvault_registry.routers.organizations import get_org_audit
+    return _plain(await get_org_audit(org_id=grant.scope_ref, event_types=None, limit=500, current_developer=issuer, db=db))
+
+
+async def _org_treasury(db: Any, grant: Any, issuer: Any) -> Any:
+    from agentvault_registry.routers.organizations import get_org_treasury_account
+    return _plain(await get_org_treasury_account(org_id=grant.scope_ref, current_developer=issuer, db=db))
+
+
+async def _org_work_orders(db: Any, grant: Any, issuer: Any) -> Any:
+    from agentvault_registry.routers.organizations import list_org_work_orders
+    return _plain(await list_org_work_orders(org_id=grant.scope_ref, limit=200, current_developer=issuer, db=db))
+
+
+async def _org_release_lines(db: Any, grant: Any, issuer: Any) -> Any:
+    from agentvault_registry.routers.code_distributions import list_for_org
+    return _plain(await list_for_org(org_id=grant.scope_ref, developer=issuer, db=db))
+
+
+async def _org_content_changes(db: Any, grant: Any, issuer: Any) -> Any:
+    from agentvault_registry.routers.content_changes import list_changes
+    return _plain(await list_changes(code_distribution=None, state=None, kind=None, organization_id=grant.scope_ref, limit=200,
+                                     developer=issuer, db=db))
+
+
+async def _frame_supply(db: Any, grant: Any, issuer: Any) -> Any:
+    """This frame's supply verdict, as its own event store states it (the store helper the transaction export uses)."""
+    from agentvault_registry.routers import teg_transactions as tt
+    out = await tt._es_get("/api/v1/projections/supply-audit")
+    if out is None:
+        raise AuditRefusal(503, "ledger_unreachable", "the ledger did not answer; nothing was served", {"Retry-After": "30"})
+    return out
+
+
+async def _frame_balances(db: Any, grant: Any, issuer: Any) -> Any:
+    """The balances by DID, as the store projects them (the admin read, routers/admin_health.py): DIDs only, no account table."""
+    from agentvault_registry.routers.admin_health import get_eventstore_balances
+    return _plain(await get_eventstore_balances(current_developer=issuer))
+
+
+async def _frame_emission_policy(db: Any, grant: Any, issuer: Any) -> Any:
+    from agentvault_registry.routers.admin_health import get_event_emission_policies
+    return _plain(await get_event_emission_policies(current_developer=issuer, db=db))
+
+
+async def _frame_jurisdiction(db: Any, grant: Any, issuer: Any) -> Any:
+    from agentvault_registry.routers.admin_jurisdiction import get_jurisdiction_profile
+    return _plain(await get_jurisdiction_profile(db=db, admin=issuer))
+
+
+async def _frame_regulatory_authorizations(db: Any, grant: Any, issuer: Any) -> Any:
+    from agentvault_registry.routers.admin_jurisdiction import list_regulatory_authorizations
+    return _plain(await list_regulatory_authorizations(include_revoked=True, action=None, db=db, admin=issuer))
+
+
+async def _frame_code_changes(db: Any, grant: Any, issuer: Any) -> Any:
+    """The governed code changes with their checker records and ballots (public on the governing registry; the same read)."""
+    from agentvault_registry.routers.code_changes import list_changes
+    return _plain(await list_changes(state=None, limit=200, code_distribution=None, upstream=False, db=db, reader=issuer))
+
+
+_FRAME_MONEY: Dict[str, Tuple[ReadFn, str]] = {
+    "supply": (_frame_supply, "this frame's supply verdict, from its own ledger"),
+    "balances": (_frame_balances, "the balances by DID (DIDs only)"),
+    "emission_policy": (_frame_emission_policy, "the event emission policy"),
+}
+
+READS: Dict[str, Dict[str, Tuple[ReadFn, str]]] = {
+    "developer": {
+        "account": (_developer_account, "the account's own export: profile, agents and cards, API-key and webhook metadata, memberships, purchases, legal acceptances"),
+        "transactions": (_developer_transactions, "the ledger events of the account's own agents"),
+        "openings": (_openings, "the attestation openings delivered under this grant, sealed to its opening key"),
+    },
+    "organization": {
+        "members": (_org_members, "the members: names and roles"),
+        "agents": (_org_agents, "the organization's agents"),
+        "teams": (_org_teams, "its teams"),
+        "trail": (_org_trail, "its audit trail (the organization's own events)"),
+        "treasury": (_org_treasury, "its treasury account and live balance"),
+        "work_orders": (_org_work_orders, "its Guild work orders"),
+        "release_lines": (_org_release_lines, "its release lines (where this registry governs code)"),
+        "content_changes": (_org_content_changes, "its content changes, its compliance packs among them"),
+        "openings": (_openings, "the attestation openings delivered under this grant, sealed to its opening key"),
+    },
+    "frame_money": dict(_FRAME_MONEY),
+    "frame_compliance": {
+        **_FRAME_MONEY,
+        "jurisdiction": (_frame_jurisdiction, "the frame's jurisdiction profile"),
+        "regulatory_authorizations": (_frame_regulatory_authorizations, "its recorded regulatory authorizations, revoked ones included"),
+        "code_changes": (_frame_code_changes, "the governed code changes, with their checker records and ballots"),
+    },
+}
+
+
+def read_list(scope_kind: str) -> List[Dict[str, str]]:
+    return [{"name": k, "reads": v[1]} for k, v in READS.get(scope_kind, {}).items()]
+
+
+# ---- the store -----------------------------------------------------------------------------------------------------------
+
+async def _org_role(db: Any, org_id: str, developer_id: Optional[int]) -> Optional[str]:
+    from sqlalchemy import select
+    from agentvault_registry import models
+    if developer_id is None:
+        return None
+    row = (await db.execute(select(models.OrganizationMember.role).where(
+        models.OrganizationMember.organization_id == org_id,
+        models.OrganizationMember.developer_id == int(developer_id),
+        models.OrganizationMember.is_active.is_(True)))).first()
+    return str(row[0]).lower() if row and row[0] is not None else None
+
+
+async def _developer(db: Any, developer_id: Optional[int]) -> Any:
+    from sqlalchemy import select
+    from agentvault_registry import models
+    if developer_id is None:
+        return None
+    return (await db.execute(select(models.Developer).where(models.Developer.id == int(developer_id)))).scalar_one_or_none()
+
+
+def _usable(dev: Any) -> bool:
+    return dev is not None and getattr(dev, "deleted_at", None) is None and not bool(getattr(dev, "is_suspended", False))
+
+
+async def _grant(db: Any, grant_id: str) -> Any:
+    from sqlalchemy import select
+    from agentvault_registry import models
+    if not str(grant_id or "").startswith(ID_PREFIX):
+        return None
+    return (await db.execute(select(models.AuditGrant).where(models.AuditGrant.id == grant_id))).scalar_one_or_none()
+
+
+def live(grant: Any, now: Optional[dt.datetime] = None) -> bool:
+    now = now or _now()
+    return grant is not None and grant.revoked_at is None and _aware(grant.expires_at) > now
+
+
+def state_of(grant: Any, now: Optional[dt.datetime] = None) -> str:
+    if grant.revoked_at is not None:
+        return "revoked"
+    return "live" if live(grant, now) else "expired"
+
+
+async def _audited_side(db: Any, grant: Any, developer_id: Optional[int]) -> bool:
+    """Whether this developer is the audited party of the grant: the developer of a developer scope; an owner or admin of an organization scope."""
+    if developer_id is None:
+        return False
+    if grant.scope_kind == "developer":
+        return str(grant.scope_ref) == str(int(developer_id))
+    if grant.scope_kind == "organization":
+        return await _org_role(db, grant.scope_ref, developer_id) in ORG_AUDITED_ROLES
+    if grant.scope_kind in FRAME_SCOPES:
+        return holds_platform(await _developer(db, developer_id))
+    return False
+
+
+def holds_platform(dev: Any) -> bool:
+    """The authority a frame-wide grant needs and keeps needing: admin_platform (a legacy full admin holds every flag), on a live account."""
+    return _usable(dev) and bool(getattr(dev, "is_admin", False) or getattr(dev, "admin_platform", False))
+
+
+async def _audited_people(db: Any, grant: Any) -> List[int]:
+    from sqlalchemy import select
+    from agentvault_registry import models
+    if grant.scope_kind == "developer":
+        return [int(grant.scope_ref)]
+    if grant.scope_kind in FRAME_SCOPES:
+        from sqlalchemy import or_
+        devs = (await db.execute(select(models.Developer).where(
+            or_(models.Developer.is_admin.is_(True), models.Developer.admin_platform.is_(True))))).scalars().all()
+        return sorted({int(d.id) for d in devs if holds_platform(d)})
+    rows = (await db.execute(select(models.OrganizationMember.developer_id).where(
+        models.OrganizationMember.organization_id == grant.scope_ref,
+        models.OrganizationMember.is_active.is_(True),
+        models.OrganizationMember.role.in_(ORG_AUDITED_ROLES)))).all()
+    return sorted({int(r[0]) for r in rows if r[0] is not None})
+
+
+def public(grant: Any, now: Optional[dt.datetime] = None) -> Dict[str, Any]:
+    return {"id": grant.id, "scope_kind": grant.scope_kind, "scope_ref": grant.scope_ref, "grantee_developer_id": grant.grantee_developer_id,
+            "grantee_remote_registry": grant.grantee_remote_registry, "grantee_remote_identity": grant.grantee_remote_identity,
+            "purpose": grant.purpose, "reference": grant.reference, "granted_by_developer_id": grant.granted_by_developer_id,
+            "created_at": _iso(grant.created_at), "expires_at": _iso(grant.expires_at), "revoked_at": _iso(grant.revoked_at),
+            "revoked_by_developer_id": grant.revoked_by_developer_id, "revoke_reason": grant.revoke_reason, "rate_per_hour": grant.rate_per_hour,
+            "read_count": int(grant.read_count or 0), "last_read_at": _iso(grant.last_read_at), "state": state_of(grant, now),
+            "presence_method": getattr(grant, "presence_method", None),
+            "reads_available": read_list(grant.scope_kind)}
+
+
+def _require_enabled() -> None:
+    if not enabled():
+        raise AuditRefusal(404, "not_found", NOT_FOUND)
+
+
+def _text(v: Any, limit: int) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]", " ", str(v or "")).strip()[:limit]
+
+
+async def issue(db: Any, actor: Any, body: Dict[str, Any]) -> Dict[str, Any]:
+    from agentvault_registry import models
+    _require_enabled()
+    scope = str(body.get("scope_kind") or "").strip().lower()
+    if scope not in SCOPES:
+        raise AuditRefusal(422, "scope_kind", f"a grant's scope is one of {', '.join(SCOPES)}")
+    presence = None
+    if scope in FRAME_SCOPES:
+        ref, presence = FRAME_REF, await _frame_presence(db, actor, body)
+    elif scope == "developer":
+        ref = str(actor.id)
+        if body.get("scope_ref") not in (None, "", ref, actor.id):
+            raise AuditRefusal(403, "not_your_scope", "a developer grants reads of their own account only")
+    else:
+        ref = str(body.get("scope_ref") or "").strip()
+        if not ref:
+            raise AuditRefusal(422, "scope_ref", "an organization grant names the organization")
+        if await _org_role(db, ref, actor.id) not in ORG_ISSUING_ROLES:
+            raise AuditRefusal(403, "not_owner", "only the organization's owner grants reads of the organization")
+    purpose = _text(body.get("purpose"), PURPOSE_MAX)
+    if not purpose:
+        raise AuditRefusal(422, "purpose", "a grant states its purpose (1 to 500 characters)")
+    try:
+        days = int(body.get("expires_in_days"))
+    except (TypeError, ValueError):
+        raise AuditRefusal(422, "expires_in_days", f"a grant lasts 1 to {MAX_DAYS} days")
+    if not 1 <= days <= MAX_DAYS:
+        raise AuditRefusal(422, "expires_in_days", f"a grant lasts 1 to {MAX_DAYS} days")
+    remote = await _remote_grantee(db, body)
+    grantee = None
+    if remote is None:
+        grantee = await _resolve_grantee(db, body)
+        if grantee is None or not _usable(grantee):
+            raise AuditRefusal(404, "no_grantee", "no active developer of this registry by that id or handle")
+        if int(grantee.id) == int(actor.id):
+            raise AuditRefusal(422, "self", "a grant goes to someone else: you read your own data already")
+    now = _now()
+    row = models.AuditGrant(
+        id=new_id(), scope_kind=scope, scope_ref=ref, grantee_developer_id=int(grantee.id) if grantee is not None else None,
+        grantee_remote_registry=remote[0] if remote else None, grantee_remote_trust_domain=remote[1] if remote else None,
+        grantee_remote_identity=remote[2] if remote else None, purpose=purpose,
+        reference=_text(body.get("reference"), REFERENCE_MAX) or None, granted_by_developer_id=int(actor.id), created_at=now,
+        expires_at=now + dt.timedelta(days=days), rate_per_hour=default_rate_per_hour(), read_count=0, presence_method=presence)
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    if grantee is not None:      # a remote auditor learns of it from the one who gave it (their home is not told by this registry)
+        _notice("audit.grant_received", [int(grantee.id)], title="You hold an audit grant",
+                message=f"Read access to a {scope} for {days} days: {purpose[:120]}")
+    if scope == "organization":
+        # V0674 74-GN: every active member is told, not only the owners and admins (who held the older, shorter notice)
+        await _tell_org_members_opened(db, row, actor, grantee, remote)
+    else:
+        others = [d for d in await _audited_people(db, row) if d != int(actor.id)]
+        if others:
+            _notice("audit.grant_issued", others, title="An audit grant was issued",
+                    message=f"Read access to your {scope} for {days} days: {purpose[:120]}")
+    return public(row, now)
+
+
+async def _tell_org_members_opened(db: Any, row: Any, actor: Any, grantee: Any, remote: Any) -> None:
+    """V0674 74-GN: the opening notice to every active member but the issuer and the grantee. Never in the caller's way."""
+    try:
+        from agentvault_registry.services import audit_grant_notices as gn
+        people = await gn.members_to_tell(db, row.scope_ref, exclude=[int(actor.id), int(grantee.id) if grantee is not None else None])
+        if not people:
+            return
+        title, body = gn.opened_notice(row, await gn.org_name(db, row.scope_ref), gn.grantee_label(row, grantee))
+        _notice(gn.OPENED, people, title=title, message=body)
+    except Exception:  # noqa: BLE001
+        logger.warning("[AUDIT] the members of %s were not told of grant %s", row.scope_ref, row.id, exc_info=True)
+
+
+async def _tell_org_members_ended(db: Any, grant: Any, actor: Any, *, withdrawn: bool) -> None:
+    """V0674 74-GN: the closing notice (withdrawn by an owner or admin, or closed early by the grantee) to every active member but the actor."""
+    try:
+        from agentvault_registry.services import audit_grant_notices as gn
+        people = await gn.members_to_tell(db, grant.scope_ref, exclude=[int(actor.id)])
+        if not people:
+            return
+        grantee = await _developer(db, grant.grantee_developer_id) if grant.grantee_developer_id is not None else None
+        title, body = gn.ended_notice(grant, await gn.org_name(db, grant.scope_ref), gn.grantee_label(grant, grantee), withdrawn=withdrawn)
+        _notice(gn.ENDED, people, title=title, message=body)
+    except Exception:  # noqa: BLE001
+        logger.warning("[AUDIT] the members of %s were not told that grant %s ended", grant.scope_ref, grant.id, exc_info=True)
+
+
+async def _frame_presence(db: Any, actor: Any, body: Dict[str, Any]) -> str:
+    """A frame-wide grant: one administrator holding admin_platform, with the two-factor step-up checked now (his answer 6). The account is read
+    afresh (its flags and its second factor), never taken from the caller's object; an API key without admin scope issues none."""
+    from agentvault_registry import security
+    from agentvault_registry.services import liability
+    me = await _developer(db, actor.id)
+    if not holds_platform(me):
+        raise AuditRefusal(403, "not_platform_admin", "a frame-wide grant is issued by an administrator holding admin_platform")
+    if not security.api_key_grants_admin():
+        raise AuditRefusal(403, "key_scope", "this key may not issue a frame-wide grant: sign in, or use a key with admin scope")
+    if not (getattr(me, "two_fa_enabled", False) and getattr(me, "totp_secret", None)):
+        raise AuditRefusal(412, "two_factor_required", "a frame-wide grant needs a presence proof: turn on two-factor sign-in first")
+    # V0671 71-A2H: a code proves presence ONCE, and wrong codes are counted. verify_totp_for_dev accepts a code across three 30-second
+    # steps, so the same code could open a second grant inside that span, and nothing limited the attempts of a stolen admin session.
+    # Both live in the shared store (every worker sees them); without it no frame-wide grant is issued (fail closed).
+    r = await _presence_store()
+    if r is None:
+        raise AuditRefusal(503, "presence_unchecked", "this registry cannot check that a code is used once right now: try again shortly",
+                           {"Retry-After": "30"})
+    fails_key = f"{PRESENCE_KEY}fail:{me.id}"
+    fails = int(await r.get(fails_key) or 0)
+    if fails >= presence_max_fails():
+        wait = max(int(await r.ttl(fails_key) or 0), 1)
+        raise AuditRefusal(429, "presence_locked", f"too many wrong codes: a frame-wide grant can be issued again in {wait // 60 + 1} minutes",
+                           {"Retry-After": str(wait)})
+    code = str(body.get("totp_code") or "").strip()
+    if not liability.verify_totp_for_dev(me, code):
+        if int(await r.incr(fails_key)) == 1:
+            await r.expire(fails_key, PRESENCE_LOCK_SECONDS)
+        raise AuditRefusal(403, "presence_failed", "the two-factor code did not verify: no grant was issued")
+    used_key = f"{PRESENCE_KEY}used:{me.id}:{hashlib.sha256(code.encode()).hexdigest()}"
+    if not await r.set(used_key, "1", nx=True, ex=PRESENCE_USED_SECONDS):
+        raise AuditRefusal(403, "presence_replayed", "this code was used already: wait for the next one (a code proves presence once)")
+    await r.delete(fails_key)
+    return "totp"
+
+
+async def _presence_store() -> Any:
+    from agentvault_registry.background_tasks.leader import get_redis
+    try:
+        return await get_redis()
+    except Exception:  # noqa: BLE001 — an unreachable store is no store: the caller refuses
+        return None
+
+
+def presence_max_fails() -> int:
+    try:
+        return max(1, min(20, int(os.getenv("AUDIT_PRESENCE_MAX_FAILS", "5") or 5)))
+    except ValueError:
+        return 5
+
+
+async def _remote_grantee(db: Any, body: Dict[str, Any]) -> Optional[Tuple[str, Optional[str], str]]:
+    """V0671 71-A3: an auditor on another registry, named by that registry and their id there: (the peer's own name, its trust domain, the id).
+    The registry must be an ACTIVE peer whose licence verdict is not refused; their reads arrive over the passport lane with their home's card."""
+    from sqlalchemy import func, select
+    from agentvault_registry import models
+    from .federation_licence import REFUSED_STATES
+    reg = str(body.get("grantee_remote_registry") or "").strip()
+    ident = _text(body.get("grantee_remote_identity"), 255)
+    if not reg and not ident:
+        return None
+    if not (reg and ident):
+        raise AuditRefusal(422, "remote_grantee", "an auditor on another registry is named by that registry and their id there")
+    peer = (await db.execute(select(models.PeerRegistry).where(func.lower(models.PeerRegistry.name) == reg.lower(),
+                                                               models.PeerRegistry.status == "ACTIVE"))).scalars().first()
+    if peer is None:
+        raise AuditRefusal(404, "no_peer", f"{reg} is not an active peer of this registry")
+    if str(getattr(peer, "licence_state", "") or "") in REFUSED_STATES:
+        raise AuditRefusal(403, "licence_refused", f"{peer.name}'s federation licence is {peer.licence_state}")
+    return str(peer.name), (getattr(peer, "trust_domain", None) or None), ident
+
+
+async def _resolve_grantee(db: Any, body: Dict[str, Any]) -> Any:
+    from sqlalchemy import func, select
+    from agentvault_registry import models
+    if body.get("grantee_developer_id") not in (None, ""):
+        try:
+            return await _developer(db, int(body["grantee_developer_id"]))
+        except (TypeError, ValueError):
+            return None
+    handle = str(body.get("grantee_handle") or "").strip().lstrip("@").lower()
+    if not handle or not hasattr(models.Developer, "handle"):
+        return None
+    return (await db.execute(select(models.Developer).where(func.lower(models.Developer.handle) == handle))).scalar_one_or_none()
+
+
+async def list_for(db: Any, actor: Any) -> Dict[str, Any]:
+    from sqlalchemy import or_, select
+    from agentvault_registry import models
+    _require_enabled()
+    org_ids = [r[0] for r in (await db.execute(select(models.OrganizationMember.organization_id).where(
+        models.OrganizationMember.developer_id == actor.id, models.OrganizationMember.is_active.is_(True),
+        models.OrganizationMember.role.in_(ORG_AUDITED_ROLES)))).all()]
+    conds = [(models.AuditGrant.scope_kind == "developer") & (models.AuditGrant.scope_ref == str(actor.id))]
+    if org_ids:
+        conds.append((models.AuditGrant.scope_kind == "organization") & (models.AuditGrant.scope_ref.in_([str(o) for o in org_ids])))
+    if holds_platform(await _developer(db, actor.id)):
+        conds.append(models.AuditGrant.scope_kind.in_(FRAME_SCOPES))
+    now = _now()
+    about = (await db.execute(select(models.AuditGrant).where(or_(*conds)).order_by(models.AuditGrant.created_at.desc()).limit(200))).scalars().all()
+    held = (await db.execute(select(models.AuditGrant).where(models.AuditGrant.grantee_developer_id == actor.id)
+                             .order_by(models.AuditGrant.created_at.desc()).limit(200))).scalars().all()
+    return {"about_me": [public(g, now) for g in about], "held": [public(g, now) for g in held]}
+
+
+def answer_digest(answer: Any) -> str:
+    """V0671 71-A6: sha256 of an answer as its reader receives it: FastAPI's JSON encoding of it, then the attestation bundle's canonical form
+    (sorted keys, tight separators, JSON's ASCII escaping). A reader recomputes it from the body it parsed (theprotocol-sdk's audit evidence
+    check does)."""
+    from fastapi.encoders import jsonable_encoder
+    return hashlib.sha256(json.dumps(jsonable_encoder(answer), sort_keys=True, separators=(",", ":"))
+                          .encode("utf-8")).hexdigest()
+
+
+async def reads_of(db: Any, grant_id: str, limit: int = 500) -> List[Dict[str, Any]]:
+    from sqlalchemy import select
+    from agentvault_registry import models
+    rows = (await db.execute(select(models.AuditGrantRead).where(models.AuditGrantRead.grant_id == grant_id)
+                             .order_by(models.AuditGrantRead.read_at.desc(), models.AuditGrantRead.id.desc()).limit(limit))).scalars().all()
+    return [{"read_name": r.read_name, "endpoint": r.endpoint, "params_sha256": r.params_sha256, "rows_returned": r.rows_returned,
+             "reader_developer_id": r.reader_developer_id, "reader_remote": getattr(r, "reader_remote", None),
+             "answer_sha256": getattr(r, "answer_sha256", None), "read_at": _iso(r.read_at)}
+            for r in rows]
+
+
+async def detail(db: Any, actor: Any, grant_id: str) -> Dict[str, Any]:
+    _require_enabled()
+    grant = await _grant(db, grant_id)
+    if grant is None or not (grant.grantee_developer_id == actor.id or await _audited_side(db, grant, actor.id)):
+        raise AuditRefusal(404, "not_found", NOT_FOUND)       # a grant's existence is not disclosed to anyone else
+    return {**public(grant), "reads": await reads_of(db, grant.id)}
+
+
+async def revoke(db: Any, actor: Any, grant_id: str, reason: Any) -> Dict[str, Any]:
+    _require_enabled()
+    grant = await _grant(db, grant_id)
+    audited = grant is not None and await _audited_side(db, grant, actor.id)
+    if grant is None or not (audited or grant.grantee_developer_id == actor.id):
+        raise AuditRefusal(404, "not_found", NOT_FOUND)
+    if grant.revoked_at is not None:
+        raise AuditRefusal(409, "already_revoked", "this grant was revoked already")
+    grant.revoked_at = _now()
+    grant.revoked_by_developer_id = int(actor.id)
+    grant.revoke_reason = _text(reason, REASON_MAX) or ("returned by the grantee" if not audited else "revoked")
+    await db.commit()
+    await db.refresh(grant)
+    if grant.scope_kind == "organization":
+        await _tell_org_members_ended(db, grant, actor, withdrawn=audited)      # V0674 74-GN: every active member, in place of the owners-and-admins notice
+    elif not audited:
+        _notice("audit.grant_issued", await _audited_people(db, grant), title="An audit grant was returned",
+                message="The grantee ended its read access.")
+    return public(grant)
+
+
+# ---- the read path -------------------------------------------------------------------------------------------------------
+
+async def _issuer_still_holds(db: Any, grant: Any) -> Any:
+    """The issuer's authority re-derived now: a developer scope's own developer, an organization scope's issuer while it is still an owner."""
+    issuer = await _developer(db, grant.granted_by_developer_id)
+    if issuer is None or getattr(issuer, "deleted_at", None) is not None:
+        return None
+    if grant.scope_kind == "developer":
+        return issuer if str(issuer.id) == str(grant.scope_ref) else None
+    if grant.scope_kind == "organization":
+        return issuer if await _org_role(db, grant.scope_ref, issuer.id) in ORG_ISSUING_ROLES else None
+    if grant.scope_kind in FRAME_SCOPES:
+        return issuer if holds_platform(issuer) else None
+    return None
+
+
+async def _reads_last_hour(db: Any, grant_id: str) -> int:
+    from sqlalchemy import func, select
+    from agentvault_registry import models
+    since = _now() - dt.timedelta(hours=1)
+    return int((await db.execute(select(func.count(models.AuditGrantRead.id)).where(
+        models.AuditGrantRead.grant_id == grant_id, models.AuditGrantRead.read_at >= since))).scalar() or 0)
+
+
+async def _log_read(db: Any, grant: Any, read_name: str, endpoint: str, params: Dict[str, Any], rows: int, reader_id: Optional[int],
+                    reader_remote: Optional[str] = None, answer_sha256: Optional[str] = None, now: Optional[dt.datetime] = None) -> None:
+    from agentvault_registry import models
+    now = now or _now()
+    db.add(models.AuditGrantRead(grant_id=grant.id, read_name=read_name, endpoint=endpoint[:300], params_sha256=params_digest(params),
+                                 rows_returned=int(rows), reader_developer_id=int(reader_id) if reader_id is not None else None,
+                                 reader_remote=reader_remote[:255] if reader_remote else None, answer_sha256=answer_sha256, read_at=now))
+    grant.read_count = int(grant.read_count or 0) + 1
+    grant.last_read_at = now
+    await db.commit()
+
+
+async def _same_home(db: Any, grant: Any, home: str, verified: Optional[Dict[str, Any]]) -> bool:
+    """V0673 73-F3: is the home a relayed read arrived from the home the grant names? By the home's VERIFIED trust domain (the presenter's
+    SVID, its card checked against that row's keys: code_passport.bind_home), never by a display name, and only between FRAMES: the rule is
+    code_passport.same_home, one copy for the audit and code lanes since V0674 74-PB (session-lead's review, work room seq 983). A grant
+    stored without its home's trust domain is matched once by its row's name, then completed with the verified trust domain (saved with the
+    read's row)."""
+    from sqlalchemy import select
+    from agentvault_registry import models
+    from .code_passport import plain_trust_domain, same_home
+
+    td = plain_trust_domain((verified or {}).get("trust_domain"))
+    if (verified and td and not plain_trust_domain(grant.grantee_remote_trust_domain)
+            and str(grant.grantee_remote_registry or "").casefold() == str(home or "").casefold()):
+        grant.grantee_remote_trust_domain = td
+
+    async def row_type(name: str) -> Optional[str]:
+        return (await db.execute(select(models.PeerRegistry.peer_type).where(models.PeerRegistry.name == name))).scalar_one_or_none()
+    return await same_home(verified, home, grant.grantee_remote_registry, grant.grantee_remote_trust_domain, row_type)
+
+
+async def serve_read(db: Any, actor: Any, grant_id: str, read_name: str, *, endpoint: str, params: Optional[Dict[str, Any]] = None,
+                     remote: Optional[Tuple[str, str]] = None, remote_home: Optional[Dict[str, Any]] = None) -> Any:
+    """One read under a grant: every check, then the answer withheld of what never leaves, then its row in the read log, then the answer.
+    `actor` is a developer of this registry; or `remote` = (their home registry, their id there) for a read relayed over the passport lane
+    (V0671 71-A3, services/audit_passport.py), whose card the caller has verified and bound to its presenting home."""
+    from agentvault_registry.opa_shadow import shadow_check
+    _require_enabled()
+    params = dict(params or {})
+    grant = await _grant(db, grant_id)
+    if remote is not None:
+        home, ref = remote
+        is_grantee = (grant is not None and grant.grantee_remote_identity is not None
+                      and str(grant.grantee_remote_identity) == str(ref)
+                      and await _same_home(db, grant, home, remote_home))
+        reader_id, reader_remote = None, f"{ref}@{home}"
+    else:
+        is_grantee = grant is not None and grant.grantee_developer_id is not None and int(grant.grantee_developer_id) == int(actor.id)
+        reader_id, reader_remote = int(actor.id), None
+    if grant is None or not is_grantee:
+        raise AuditRefusal(404, "not_found", NOT_FOUND)
+    now = _now()
+    grant_live = live(grant, now)
+    in_scope = read_name in READS.get(grant.scope_kind, {})
+    issuer = await _issuer_still_holds(db, grant) if grant_live else None
+    python_allow = bool(grant_live and in_scope and is_grantee and issuer is not None)
+    allow = await shadow_check("agentvault/audit/allow", {
+        "grant_live": grant_live, "is_grantee": is_grantee, "read_in_scope": in_scope, "issuer_holds": issuer is not None,
+        "method": "GET", "scope_kind": grant.scope_kind}, python_allow, label="audit_grant")
+    if not grant_live:
+        raise AuditRefusal(403, state_of(grant, now), f"this grant is {state_of(grant, now)}")
+    if not in_scope:
+        raise AuditRefusal(403, "out_of_scope", f"a {grant.scope_kind} grant reads only: {', '.join(READS.get(grant.scope_kind, {}))}")
+    if issuer is None:
+        raise AuditRefusal(403, "issuer_lapsed", "the authority that issued this grant no longer holds: it grants nothing")
+    if not allow:
+        raise AuditRefusal(403, "policy", "refused by the frame's policy")
+    if await _reads_last_hour(db, grant.id) >= int(grant.rate_per_hour or default_rate_per_hour()):
+        raise AuditRefusal(429, "rate", f"this grant reads at most {grant.rate_per_hour} times an hour", {"Retry-After": "300"})
+    fn = READS[grant.scope_kind][read_name][0]
+    data = withheld(await fn(db, grant, issuer))
+    previous = _aware(grant.last_read_at)
+    # V0671 71-A6: the answer is whole before its row is written, and the row records its digest (the evidence manifest signs it)
+    answer = {"grant_id": grant.id, "read": read_name, "served_at": now.isoformat(), "data": data}
+    digest = answer_digest(answer)
+    try:
+        await _log_read(db, grant, read_name, endpoint, params, count_rows(data), reader_id, reader_remote,
+                        answer_sha256=digest, now=now)
+    except Exception as e:  # noqa: BLE001 — a read that cannot be logged is not served
+        logger.warning("[AUDIT] read of grant %s not logged, so not served: %s", grant.id, type(e).__name__)
+        _observe_read_logged(grant.id, digest, False)
+        try:
+            await db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        raise AuditRefusal(503, "read_not_logged", "this read could not be written to the grant's read log, so it is not served",
+                           {"Retry-After": "30"})
+    _observe_read_logged(grant.id, digest, True)
+    if previous is None or previous.date() != now.date():
+        _notice("audit.grant_read", await _audited_people(db, grant), title="Your audit grant was read",
+                message=f"First read today under a {grant.scope_kind} grant ({read_name}).")
+    return answer
+
+
+def _observe_read_logged(grant_id: str, digest: str, served: bool) -> None:
+    """V0677 77-OI O5, in shadow: an audit-grant read is answered only after its log row exists. The row is read back from the read log on a
+    session of its own, after the commit; detached and never binding."""
+    try:
+        from agentvault_registry import opa_invariants as _oi
+        _oi.observe_invariant_later("agentvault/invariants/audit_read_logged_ok", _oi.audit_read_input(grant_id, digest), served, "audit.read")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _notice(type_key: str, developer_ids: List[int], *, title: str, message: str) -> None:
+    """In-app and as the person's preferences say (the notification catalog's types audit.*); never in the caller's way."""
+    if not developer_ids:
+        return
+    try:
+        from agentvault_registry.background_tasks import push_notify
+        push_notify.spawn_notice(push_notify.notify(type_key, developer_ids, title=title, message=message, tags="eyes",
+                                                    click="/ui/#/settings?tab=audit"))
+    except Exception:  # noqa: BLE001
+        logger.debug("[AUDIT] notice %s not sent", type_key, exc_info=True)

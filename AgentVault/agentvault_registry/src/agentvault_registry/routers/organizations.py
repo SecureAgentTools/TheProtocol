@@ -4,7 +4,7 @@ Organizations and Teams API Router
 Provides REST API endpoints for managing organizations, teams, and memberships.
 """
 
-from typing import List, Optional, Dict, Any, Annotated, NamedTuple
+from typing import List, Optional, Dict, Any, Annotated, NamedTuple, Union
 import logging
 import types
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Path, Body, Security, Header, Request, UploadFile
@@ -27,7 +27,9 @@ from agentvault_registry.services.organization_service import (
 from agentvault_registry.security import get_current_developer, get_current_developer_optional, get_current_actor_for_read
 from agentvault_registry.security import get_current_actor_for_read_or_key
 from agentvault_registry.services import org_actor
+from agentvault_registry.services.org_audit import audited, body_names, names_of, result_id   # V0669 T6: the organization's audit trail at every door
 from agentvault_registry.services import org_mark
+from agentvault_registry.services import work_types as _work_types   # V0677 77-A10: an organization's order names its test at the door
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
 
 logger = logging.getLogger(__name__)
@@ -86,6 +88,7 @@ class OrganizationResponse(BaseModel):
     limits: Dict[str, int]
     member_count: Optional[int] = None
     team_count: Optional[int] = None
+    agent_count: Optional[int] = None    # V0669 T6: the agents assigned to the organization (it answered null while 7 were assigned)
     # §ORGPOCKET (2026-08-28) — what the caller IS here, and whether something is
     # waiting on them. Both were only knowable by extra per-org round trips.
     my_role: Optional[str] = None
@@ -241,6 +244,16 @@ def _listed(org) -> bool:
 # The caller of a route an agent may use as well (V0657 (b), item 8): a person's login or key, or an agent's token. What
 # each may do is org_actor.org_authority's: a person by the membership role, an agent by its live organization grant.
 OrgCaller = Annotated[dict, Depends(get_current_actor_for_read_or_key)]
+
+async def _agent_counts(db: AsyncSession, org_ids: List[str]) -> Dict[str, int]:
+    """V0669 T6: {organization id: agents assigned to it}, one grouped query for the whole list. GET /organizations/{id} answered agent_count null while 7 agents were assigned."""
+    if not org_ids:
+        return {}
+    rows = (await db.execute(sa_text(
+        "SELECT organization_id, count(*) AS n FROM agents WHERE organization_id = ANY(:ids) GROUP BY organization_id"), {"ids": list(org_ids)})).all()
+    return {str(r[0]): int(r[1]) for r in rows}
+
+
 
 
 async def _authority(db: AsyncSession, org_id: str, actor: dict, people: Optional[str], agents: Optional[str] = None,
@@ -419,6 +432,7 @@ async def get_organization(
         # §DOCSFIX D6-502: active rows only, as the list route counts them (a deleted team keeps an inactive row)
         member_count=sum(1 for m in org_with_relations.members if m.is_active) if org_with_relations else 0,
         team_count=sum(1 for t in org_with_relations.teams if t.is_active) if org_with_relations else 0,
+        agent_count=(await _agent_counts(db, [str(org.id)])).get(str(org.id), 0),
         logo=(await _logo_paths(db, [org.id])).get(str(org.id)),
         listed=_listed(org),
     )
@@ -463,6 +477,7 @@ async def get_organization_by_slug(
 
 
 @router.put("/{org_id}", response_model=OrganizationResponse)
+@audited("OrganizationUpdated", extra=body_names("org_update"))
 async def update_organization(
     actor: OrgCaller,
     org_id: str = Path(..., description="Organization ID"),
@@ -483,7 +498,7 @@ async def update_organization(
     patch = fields.pop("settings", None)
     was_name, was_listed = current.name, _listed(current)
     if patch is not None:
-        fields["settings"] = await _merged_settings(db, current, org_id, patch)
+        fields["settings"] = await _merged_settings(db, current, org_id, patch, who)
     # the mark its agents' cards carry moves when the name or the listing does: touched in the same commit
     from agentvault_registry.services.org_policy import listed_public
     if (fields.get("name") not in (None, was_name)) or (
@@ -517,7 +532,48 @@ async def update_organization(
     )
 
 
-async def _merged_settings(db: AsyncSession, org: Organization, org_id: str, patch: Any) -> Dict[str, Any]:
+async def _refuse_agent_limits(db: AsyncSession, who, org_id: str, current: Any, patch: Any, *, entry_only: bool = False) -> None:
+    """V0674 74-TO: an agent's write to the spend limits only tightens (org_policy.agent_limit_refusal). A refusal is on the organization's audit
+    trail (`org.settings_refused`, outcome denied) and answers 403 naming the rule; nothing is written. A person's write is never asked."""
+    if who is None or who.kind != "agent":
+        return
+    from agentvault_registry.services import org_policy
+    why = org_policy.agent_limit_refusal(current, patch, entry_only=entry_only)
+    if why:
+        await org_actor.audit(db, who, "settings_refused", org_id, outcome="denied",
+                              details={"keys": sorted(k for k in (patch or {}) if str(k).startswith("procurement_limit")), "reason": why})
+        raise HTTPException(status_code=403, detail=why)
+
+
+PRESENCE_OWNER_RULE = "presence for approval cards (chat_approvals.presence) is set by the organization's owner, a person"
+
+
+async def _refuse_presence_write(db: AsyncSession, who, org_id: str, current: Any, patch: Any) -> None:
+    """V0674 74-CP: `chat_approvals.presence` is the owner's, a person's: a CHANGE of it by an agent (whatever its grant), an admin person or a
+    member is refused 403 and nothing is written; a value below the frame's floor (CHAT_APPROVAL_PRESENCE) is refused 422, because an
+    organization asks for more presence than the frame, never less (chat_approvals.presence_policy takes the stricter either way). A patch
+    that repeats the stored value changes nothing and passes (the console's settings form saves every field it shows)."""
+    if not isinstance(patch, dict) or "chat_approvals" not in patch:
+        return
+    block = patch.get("chat_approvals") if isinstance(patch.get("chat_approvals"), dict) else {}
+    stored = (((current or {}).get("chat_approvals") or {}) if isinstance((current or {}).get("chat_approvals"), dict) else {}).get("presence")
+    if str(block.get("presence") or "") == str(stored or ""):
+        return
+    if who is None or who.kind != "developer" or who.level != "owner":
+        if who is not None and who.kind == "agent":
+            await org_actor.audit(db, who, "settings_refused", org_id, outcome="denied",
+                                  details={"keys": ["chat_approvals"], "reason": PRESENCE_OWNER_RULE})
+        raise HTTPException(status_code=403, detail=PRESENCE_OWNER_RULE)
+    from agentvault_registry.services import chat_approvals as _ca
+    asked = str(block.get("presence") or "")
+    floor = _ca.registry_presence()
+    if asked and _ca._PRESENCE_RANK.get(asked, 0) < _ca._PRESENCE_RANK.get(floor, 0):
+        raise HTTPException(status_code=422, detail=(
+            f"this registry's floor for approval presence is {floor} (CHAT_APPROVAL_PRESENCE): an organization can ask for more "
+            f"presence than the registry, never less ({asked!r} asked)"))
+
+
+async def _merged_settings(db: AsyncSession, org: Organization, org_id: str, patch: Any, who=None) -> Dict[str, Any]:
     """`org`'s settings with `patch` applied: the one way organizations.settings is written, for PUT /{org_id}/settings
     and the `settings` of PUT /{org_id}. The patch is validated against the catalog (org_policy, 422 on refusal), the
     intake agent against the database, then deep-merged (liability by sub-key). Keys the patch does not name are kept,
@@ -541,7 +597,12 @@ async def _merged_settings(db: AsyncSession, org: Organization, org_id: str, pat
         if not row[1] or str(row[1]) != str(org_id):
             raise HTTPException(status_code=422,
                                 detail="intake_agent_did: agent is not assigned to this organization")
-    merged = dict(org.settings or {})
+    # V0670 70-C2: merged onto the row as it stands under its lock, never onto the copy read with the authority: two saves
+    # of different keys at the same moment both land (the second waits for the first's commit and reads it)
+    current = (await db.execute(select(Organization.settings).where(Organization.id == org_id).with_for_update())).scalar()
+    await _refuse_agent_limits(db, who, org_id, current if isinstance(current, dict) else (org.settings or {}), patch)
+    await _refuse_presence_write(db, who, org_id, current if isinstance(current, dict) else (org.settings or {}), patch)   # V0674 74-CP
+    merged = dict(current if isinstance(current, dict) else (org.settings or {}))
     for k, v in patch.items():
         if k == "liability" and isinstance(v, dict):
             cur = dict(merged.get("liability") or {})
@@ -550,6 +611,17 @@ async def _merged_settings(db: AsyncSession, org: Organization, org_id: str, pat
         else:
             merged[k] = v
     return merged
+
+
+async def _procurement_day(db: AsyncSession, org) -> dict:
+    """The day budget and what is committed in the last 24 hours (services/org_treasury.day_committed, the sum the post's day check reads). The limit is None when none is
+    set; committed is 0 for an organization without a treasury of its own."""
+    from agentvault_registry.services import org_policy
+    from agentvault_registry.services.org_treasury import day_committed
+    limit = org_policy.procurement_day_limit(org.settings or {})
+    treasury = getattr(org, "treasury_agent_did", None)
+    committed = await day_committed(db, treasury) if treasury else 0
+    return {"limit": None if limit is None else str(limit), "committed": str(committed), "window_hours": 24}
 
 
 @router.get("/{org_id}/settings", summary="Org configurable settings + catalog + registry posture")
@@ -562,6 +634,7 @@ async def get_organization_settings(
     current liability posture, so the UI can show that org policy is TIGHTEN-ONLY on top of it."""
     from agentvault_registry.services import org_policy
     from agentvault_registry.config import settings as app_settings
+    from agentvault_registry.services.chat_approvals import registry_presence as _approval_floor
     org, _who = await _authority(db, org_id, actor, None)
     reg_mode = (getattr(app_settings, "LIABILITY_MODE", "off") or "off").lower()
     reg_thr = float(getattr(app_settings, "LIABILITY_PRESENCE_THRESHOLD_AVT", 0) or 0)
@@ -572,13 +645,18 @@ async def get_organization_settings(
         "org_id": org.id,
         "settings": org.settings or {},
         "catalog": org_policy.ORG_SETTING_CATALOG,
-        "registry": {"liability_mode": reg_mode, "presence_threshold_avt": reg_thr},
+        "registry": {"liability_mode": reg_mode, "presence_threshold_avt": reg_thr,
+                     # V0674 74-CP: the floor an organization's chat_approvals.presence tightens on top of (CHAT_APPROVAL_PRESENCE)
+                     "approval_presence": _approval_floor()},
         "owner_id": org.owner_id,
         "pending_ownership_transfer": pending,
+        # V0669 T17: the commissioning budget per day beside what the organization's orders have committed in the last 24 hours (the post's own sum)
+        "procurement_day": await _procurement_day(db, org),
     }
 
 
 @router.put("/{org_id}/settings", summary="Update org configurable settings (admin/owner, tighten-only)")
+@audited("OrganizationSettingsChanged", extra=lambda kw, out: {"keys": names_of(kw.get("patch"))})
 async def update_organization_settings(
     actor: OrgCaller,
     org_id: str = Path(..., description="Organization ID"),
@@ -590,7 +668,7 @@ async def update_organization_settings(
     validates shape + range. Turning the listing (`public_listing`) on or off moves the mark on the agents' cards."""
     org, who = await _authority(db, org_id, actor, "admin", "owner")
     was_listed = _listed(org)
-    merged = await _merged_settings(db, org, org_id, patch)
+    merged = await _merged_settings(db, org, org_id, patch, who)
     from agentvault_registry.services.org_policy import listed_public
     if listed_public(merged) != was_listed:
         await org_mark.touch_org_cards_no_commit(db, org_id)      # in the settings' own commit
@@ -600,6 +678,101 @@ async def update_organization_settings(
     if who.kind == "agent":
         await org_actor.audit(db, who, "settings", org_id, details={"keys": sorted(patch or {})})
     return {"org_id": org_id, "settings": updated.settings or {}}
+
+
+class ProcurementLimitIn(BaseModel):
+    amount: Union[str, int, float] = Field(..., description="A decimal >= 0 in this registry's currency (0 = unlimited for this member or agent)")
+
+
+# V0670 70-C2: ONE entry of procurement_limits per call, written by one UPDATE of the row, so two owners saving different
+# entries at the same moment both land and a save of one entry touches no other (the whole PUT replaced the map, and its
+# merge read the map before the other save's commit). The map is computed as jsonb from the row the UPDATE locks (Postgres
+# re-reads a row another transaction changed before updating it) and stored back as the column's json; a value that is not
+# a map is read as an empty one. Returns the stored settings, or None when no active organization has the id.
+_LIMITS_MAP = ("CASE WHEN jsonb_typeof(COALESCE(settings::jsonb, '{}'::jsonb) -> 'procurement_limits') = 'object' "
+               "THEN settings::jsonb -> 'procurement_limits' ELSE '{}'::jsonb END")
+_SETTINGS_MAP = "CASE WHEN jsonb_typeof(settings::jsonb) = 'object' THEN settings::jsonb ELSE '{}'::jsonb END"
+
+
+async def _write_procurement_limit(db: AsyncSession, org_id: str, key: str, amount: Optional[str]) -> Optional[Dict[str, Any]]:
+    entry = (f"{_LIMITS_MAP} || jsonb_build_object(CAST(:k AS text), CAST(:v AS text))" if amount is not None
+             else f"{_LIMITS_MAP} - CAST(:k AS text)")
+    params = {"o": org_id, "k": key, **({"v": amount} if amount is not None else {})}
+    row = (await db.execute(sa_text(
+        f"UPDATE organizations SET settings = jsonb_set({_SETTINGS_MAP}, '{{procurement_limits}}', {entry})::json, "
+        "updated_at = now() WHERE id = :o AND is_active = true RETURNING settings::text"), params)).first()
+    if row is None:
+        return None
+    import json as _json
+    return _json.loads(row[0]) if row[0] else {}
+
+
+def _limit_key(key: str) -> str:
+    """The entry's key as the map holds it (a member's developer id or an agent's DID), refused in the map's own words."""
+    from agentvault_registry.services import org_policy
+    k = (key or "").strip()
+    ok, err = org_policy.validate_org_settings_patch({"procurement_limits": {k: "0"}})
+    if not ok:
+        raise HTTPException(status_code=422, detail=err)
+    return k
+
+
+@router.put("/{org_id}/settings/procurement-limits/{key}",
+            summary="Set ONE procurement limit (admin/owner): a member's developer id or an agent's DID -> per-transaction cap")
+@audited("OrganizationSettingsChanged", extra=lambda kw, out: {"keys": ["procurement_limits"], "entry": str(kw.get("key") or "")})
+async def set_procurement_limit(
+    actor: OrgCaller,
+    org_id: str = Path(..., description="Organization ID"),
+    key: str = Path(..., max_length=120, description="A member's developer id, or one of the organization's agents' DID"),
+    body: ProcurementLimitIn = Body(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Set one entry of `procurement_limits` and no other: the per-transaction cap on treasury draws by this member, or on
+    the work this agent commissions for the organization (0 = unlimited for it). Two saves of different entries at the same
+    moment both land; two saves of the same entry leave one of them. The settings PUT still replaces the whole map."""
+    from agentvault_registry.services import org_policy
+    _org, who = await _authority(db, org_id, actor, "admin", "owner")
+    k = _limit_key(key)
+    amount = str(body.amount).strip()
+    ok, err = org_policy.validate_org_settings_patch({"procurement_limits": {k: amount}})
+    if not ok:
+        raise HTTPException(status_code=422, detail=err)
+    if who.kind == "agent":                                    # V0674 74-TO: read under the row's lock, as the write below takes it
+        cur = (await db.execute(select(Organization.settings).where(Organization.id == org_id).with_for_update())).scalar()
+        await _refuse_agent_limits(db, who, org_id, cur, {"procurement_limits": {k: amount}}, entry_only=True)
+    stored = await _write_procurement_limit(db, org_id, k, amount)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    if who.kind == "agent":
+        await org_actor.audit(db, who, "settings", org_id, details={"keys": ["procurement_limits"], "entry": k})
+    await db.commit()
+    return {"org_id": org_id, "key": k, "amount": amount, "settings": stored}
+
+
+@router.delete("/{org_id}/settings/procurement-limits/{key}",
+               summary="Remove ONE procurement limit (admin/owner); the default binds that member or agent again")
+@audited("OrganizationSettingsChanged", extra=lambda kw, out: {"keys": ["procurement_limits"], "entry": str(kw.get("key") or "")})
+async def remove_procurement_limit(
+    actor: OrgCaller,
+    org_id: str = Path(..., description="Organization ID"),
+    key: str = Path(..., max_length=120, description="A member's developer id, or one of the organization's agents' DID"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Remove one entry of `procurement_limits` and no other (the default binds that member or agent again). Removing an
+    entry the map does not hold answers `removed: false`, so a retry is safe."""
+    _org, who = await _authority(db, org_id, actor, "admin", "owner")
+    k = _limit_key(key)
+    before = (await db.execute(select(Organization.settings).where(Organization.id == org_id).with_for_update())).scalar()
+    held = isinstance(before, dict) and isinstance(before.get("procurement_limits"), dict) and k in before["procurement_limits"]
+    if held and who.kind == "agent":                           # V0674 74-TO: removing an entry lets the default bind: a person decides
+        await _refuse_agent_limits(db, who, org_id, before, {"procurement_limits": {}})
+    stored = await _write_procurement_limit(db, org_id, k, None)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    if who.kind == "agent":
+        await org_actor.audit(db, who, "settings", org_id, details={"keys": ["procurement_limits"], "entry": k})
+    await db.commit()
+    return {"org_id": org_id, "key": k, "removed": bool(held), "settings": stored}
 
 
 @router.delete("/{org_id}")
@@ -660,6 +833,7 @@ async def delete_organization(
 # --- Team Endpoints ---
 
 @router.post("/{org_id}/teams", response_model=TeamResponse)
+@audited("OrganizationTeamCreated", extra=result_id("id"))
 async def create_team(
     org_id: str = Path(..., description="Organization ID"),
     team_data: TeamCreate = Body(...),
@@ -796,6 +970,7 @@ async def get_team(
 
 
 @router.put("/{org_id}/teams/{team_id}", response_model=TeamResponse)
+@audited("OrganizationTeamUpdated")
 async def update_team(
     org_id: str = Path(..., description="Organization ID"),
     team_id: str = Path(..., description="Team ID"),
@@ -836,6 +1011,7 @@ async def update_team(
 
 
 @router.delete("/{org_id}/teams/{team_id}")
+@audited("OrganizationTeamDeleted")
 async def delete_team(
     org_id: str = Path(..., description="Organization ID"),
     team_id: str = Path(..., description="Team ID"),
@@ -1073,6 +1249,7 @@ async def list_organization_invitations(
 
 
 @router.delete("/{org_id}/invitations/{invitation_id}", summary="Withdraw a pending invitation")
+@audited("OrganizationInvitationRevoked")
 async def revoke_organization_invitation(
     actor: OrgCaller,
     org_id: str = Path(..., description="Organization ID"),
@@ -1256,6 +1433,7 @@ async def accept_invitation(
 
 
 @router.post("/{org_id}/teams/{team_id}/members")
+@audited("OrganizationTeamMemberAdded")
 async def add_team_member(
     org_id: str = Path(..., description="Organization ID"),
     team_id: str = Path(..., description="Team ID"),
@@ -1306,6 +1484,7 @@ async def add_team_member(
 
 
 @router.delete("/{org_id}/teams/{team_id}/members/{developer_id}")
+@audited("OrganizationTeamMemberRemoved")
 async def remove_team_member(
     org_id: str = Path(..., description="Organization ID"),
     team_id: str = Path(..., description="Team ID"),
@@ -1483,6 +1662,7 @@ async def update_org_member_role(
 
 @router.put("/{org_id}/members/{developer_id}/approver", response_model=MemberResponse,
             summary="Name or un-name an approver of the room's approval requests (owner only)")
+@audited("OrganizationApproverChanged")
 async def update_org_member_approver(
     org_id: str = Path(..., description="Organization ID"),
     developer_id: int = Path(..., description="The member to name or un-name"),
@@ -1891,8 +2071,46 @@ async def get_org_treasury_account(
     }
 
 
+@router.get("/{org_id}/compliance-reports", summary="The organization's signed compliance reports and each reporting pack's state")
+async def list_org_compliance_reports(
+    org_id: str = Path(..., description="Organization ID"),
+    current_developer: Annotated[Developer, Security(get_current_developer)] = None,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    V0673 73-P6: each of the organization's packs with a `reporting` rule (its mode on this frame, interval, label, its last report and its
+    state: `current`, `due`, `overdue` (a whole interval late: a warning, never a refusal), or `shadow` (counted, nothing written)), and the
+    reports the registry wrote, newest first. Any member may read it. Download a report with GET .../compliance-reports/{report_id}.
+    """
+    org = await get_organization_with_permission(org_id, current_developer, db)
+    from agentvault_registry.services import pack_report
+    return await pack_report.organization_reports(db, org)
+
+
+@router.get("/{org_id}/compliance-reports/{report_id}",
+            summary="One signed compliance report, exactly as signed (check it offline with the registry's published keys)")
+async def get_org_compliance_report(
+    org_id: str = Path(..., description="Organization ID"),
+    report_id: int = Path(..., ge=1, description="The report's id"),
+    current_developer: Annotated[Developer, Security(get_current_developer)] = None,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    V0673 73-P6: the signed envelope ({envelope_version, registry_spiffe_id, kind, subject, digest, report, signature}). `digest` is the
+    sha256 of the report's canonical JSON; `signature` is EdDSA with the registry's card key over {registry_spiffe_id, kind, subject,
+    digest}, kid `<spiffe_id>#<rotation_seq>`, its key published at /.well-known/registry-jwks.json. Any member may read it.
+    """
+    await get_organization_with_permission(org_id, current_developer, db)
+    from agentvault_registry.services import pack_report
+    envelope = await pack_report.report_envelope(db, org_id, report_id)
+    if envelope is None:
+        raise HTTPException(status_code=404, detail="No such report for this organization")
+    return envelope
+
+
 @router.post("/{org_id}/treasury", status_code=201,
              summary="Give the organization its own keyless treasury account (owner only)")
+@audited("OrganizationTreasuryCreated")
 async def create_org_treasury_account(
     org_id: str = Path(..., description="Organization ID"),
     current_developer: Annotated[Developer, Security(get_current_developer)] = None,
@@ -1998,6 +2216,8 @@ async def fund_org_agent(
         raise HTTPException(status_code=403, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    except HTTPException:
+        raise                   # V0674 74-RA: a refusal raised before any move (the compliance hold's 409, its approval named) reaches the member whole
     except Exception as exc:  # noqa: BLE001
         logger.error("[ORGTREASURY] fund failed org=%s: %r", org_id, exc)
         # §LEDGERGATE (V0598): the gate refuses only the leg INTO the escrow, the first: nothing moved
@@ -2098,6 +2318,8 @@ async def sweep_org_treasury_route(
         raise HTTPException(status_code=403, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    except HTTPException:
+        raise                   # V0674 74-RA: a refusal raised before any move reaches the caller whole, never as a 502
     except Exception as exc:  # noqa: BLE001
         logger.error("[ORGTREASURY] sweep failed org=%s: %r", org_id, exc)
         # §LEDGERGATE (V0598): the gate refuses only the leg INTO the escrow, the first: nothing moved
@@ -2147,6 +2369,16 @@ class OrgWorkOrderCreate(BaseModel):
     stake_required: Optional[float] = Field(None, ge=0)
     # V0650 (f): the agent the task is meant for (a flag on the order, never a gate); checked by the Guild's post.
     intended_worker_did: Optional[str] = Field(None, max_length=120)
+    # V0669 T9 (O4): a room the posting member takes part in and may post in: the order shows there as a live card. Asked of the MEMBER, before the escrow.
+    room_id: Optional[str] = Field(None, max_length=36, description="A room you take part in and may post in: the order shows in it as a card.")
+    # V0677 77-A10: the order's agreed test, named at posting by the member acting through the door (services/work_types.py); documented
+    # where agreed tests are served
+    test: _work_types.served_field(Optional[Dict[str, Any]]) = Field(None, description=_work_types.DOOR_TEST_MEMBER)
+
+
+class OrgWorkRoomIn(BaseModel):
+    """V0669 T9 (O4): the room an organization's order shows in, named after posting (the developer door's twin of the agent door's)."""
+    room_id: str = Field(..., min_length=1, max_length=36, description="A room you take part in and may post in.")
 
 
 class OrgWorkAwardIn(BaseModel):
@@ -2190,6 +2422,7 @@ async def _org_order_or_404(db: AsyncSession, oid: str, treasury_did: str) -> di
 
 @router.post("/{org_id}/work-orders",
              summary="Commission Guild work as the organization, with the bounty from its treasury")
+@audited("OrganizationWorkOrderPosted", extra=result_id("order_id"))
 async def post_org_work_order(
     payload: OrgWorkOrderCreate,
     org_id: str = Path(...),
@@ -2220,20 +2453,32 @@ async def post_org_work_order(
         raise HTTPException(status_code=422, detail="bounty must be > 0")
 
     treasury_agent = await _org_poster_or_raise(db, org_id)
-    try:
-        await _procurement_cap_or_raise(db, org_id, current_developer.id, amt)
-    except ProcurementCapExceeded as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
 
     body_dict = payload.model_dump()
     if body_dict.get("intended_worker_did") is None:   # V0650 (f): a body without it hashes as it did on V0649
         body_dict.pop("intended_worker_did", None)
+    if body_dict.get("room_id") is None:               # V0669 T9: and a body without a room hashes as it did on V0668
+        body_dict.pop("room_id", None)
+    if body_dict.get("test") is None:                  # V0677 77-A10: and a body without a test as it did on V0676
+        body_dict.pop("test", None)
     me = developer_caller(current_developer.id)   # D6-777: the key is this member's, not the organization's
     cached, idem_err = await idempotency_lookup(f"org_work_order:{org_id}", idem, body_dict, principal=me)
     if idem_err:
         raise HTTPException(status_code=422, detail=idem_err)
     if cached is not None:
         return cached
+    if payload.test is not None:
+        # V0677 77-A10: the member names the test for the organization: refused while agreed tests are off, and its attestor no relation of
+        # the member (the treasury's own relation is services/acceptance's, at the post)
+        await _work_types.member_may_name(db, payload.test, developer_id=current_developer.id)
+    # The limits after the replay check (Batch B P1, O3): a replay answers the order it made, never a refusal from a day
+    # budget that now counts that order. The day check takes a lock per organization that _post_order's commit, in this
+    # same transaction, releases: nothing between here and that commit may commit or roll back.
+    try:
+        await _procurement_cap_or_raise(db, org_id, current_developer.id, amt,
+                                        commissioning_poster=treasury_agent.did)
+    except ProcurementCapExceeded as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
 
     from agentvault_registry.services.exchange_service import mover
     bal = await mover.agent_balance(treasury_agent.did)
@@ -2246,9 +2491,12 @@ async def post_org_work_order(
         title=payload.title, spec=payload.spec, bounty=float(amt),
         currency=payload.currency, required_skills=payload.required_skills,
         min_reputation=payload.min_reputation, deadline_seconds=payload.deadline_seconds,
-        stake_required=payload.stake_required, intended_worker_did=payload.intended_worker_did,
+        stake_required=payload.stake_required, intended_worker_did=payload.intended_worker_did, room_id=payload.room_id,
     )
-    res = await _guild.post_order(order_body, treasury_agent, db)
+    # V0669 T9 (O4): the room is asked of the posting MEMBER (a developer principal), the poster of the order stays the treasury. The refusal comes before the escrow;
+    # the card is posted after the commit (guild._post_order, as the agent door does it).
+    res = await _guild._post_order(order_body, treasury_agent, db, room_principal=_member_actor(current_developer),
+                                   **_work_types.post_kwargs(payload.test))
     res["org_id"] = org_id
     res["poster_did"] = treasury_agent.did
 
@@ -2266,6 +2514,31 @@ async def post_org_work_order(
     return res
 
 
+def _member_actor(dev):
+    """The chat principal of a developer, for the Guild's room check (it asks whether this person takes part in the room and may post in it)."""
+    from agentvault_registry.services import chat_service as _cs
+    return _cs.Actor("developer", developer_id=dev.id, display_name=getattr(dev, "name", None) or f"dev {dev.id}")
+
+
+@router.post("/{org_id}/work-orders/{oid}/room",
+             summary="Name the room the organization's work order shows in (org admin)")
+@audited("OrganizationWorkOrderRoomNamed")
+async def name_org_work_order_room(
+    body: OrgWorkRoomIn,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    current_developer: Annotated[Developer, Security(get_current_developer)] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Name the room one of the organization's orders shows in, for an order posted without one: a room you take part in and may post in. One room per order;
+    the Guild's rules for naming a room apply (the same refusals as the post's `room_id`)."""
+    await get_organization_with_permission(org_id, current_developer, db, "admin")
+    treasury_agent = await _org_poster_or_raise(db, org_id)
+    await _org_order_or_404(db, oid, treasury_agent.did)
+    from agentvault_registry.routers import guild as _guild
+    return await _guild._name_order_room(oid, _guild.OrderRoomIn(room_id=body.room_id), treasury_agent, db, room_principal=_member_actor(current_developer))
+
+
 @router.get("/{org_id}/work-orders",
             summary="Work orders this organization commissioned (members)")
 async def list_org_work_orders(
@@ -2279,10 +2552,23 @@ async def list_org_work_orders(
     if await org_treasury_source(db, org_id) != "org":
         return {"orders": [], "total": 0, "treasury_agent_did": None}
     treasury = await resolve_org_treasury_did(db, org_id)
+    # V0669 T17: the commissioner (the agent that posted: the `posted` event's actor when it is not the treasury itself, which the developer door's orders have) and
+    # a payout HELD with the commissioning agent (an xf_stage_retained event no settle or return followed, the order in a state that waits on it): what the
+    # organization's console shows beside each order. Reads only.
     rows = (await db.execute(sa_text(
         "SELECT id, title, bounty, currency, status, worker_did, deadline, created_at, settled_at, "
-        "(SELECT count(*) FROM guild_bids b WHERE b.order_id = o.id AND b.status = 'open') AS bid_count "
-        "FROM guild_work_orders o WHERE poster_did = :p ORDER BY created_at DESC LIMIT :n"
+        "(SELECT count(*) FROM guild_bids b WHERE b.order_id = o.id AND b.status = 'open') AS bid_count, "
+        "(SELECT e.actor_did FROM guild_order_events e WHERE e.order_id = o.id AND e.event_type = 'posted' "
+        "   AND e.actor_did IS NOT NULL AND e.actor_did <> o.poster_did ORDER BY e.seq LIMIT 1) AS commissioner_did, "
+        "(h.seq IS NOT NULL) AS payout_held, "
+        "CASE WHEN h.seq IS NOT NULL THEN h.payload->>'amount' END AS held_payout_amount, "
+        "CASE WHEN h.seq IS NOT NULL THEN h.payload->>'stage_agent' END AS held_by_did "
+        "FROM guild_work_orders o "
+        "LEFT JOIN LATERAL (SELECT x.seq, x.payload FROM guild_order_events x WHERE x.order_id = o.id AND x.event_type = 'xf_stage_retained' "
+        "   AND o.status IN ('settling', 'disputed', 'resolving') "
+        "   AND NOT EXISTS (SELECT 1 FROM guild_order_events y WHERE y.order_id = o.id AND y.seq > x.seq AND y.event_type IN ('settled', 'stage_returned')) "
+        "   ORDER BY x.seq DESC LIMIT 1) h ON true "
+        "WHERE poster_did = :p ORDER BY created_at DESC LIMIT :n"
     ), {"p": treasury, "n": limit})).mappings().all()
     return {"orders": [dict(r) for r in rows], "total": len(rows),
             "treasury_agent_did": treasury}
@@ -2290,6 +2576,7 @@ async def list_org_work_orders(
 
 @router.post("/{org_id}/work-orders/{oid}/award",
              summary="Award a bid on the organization's work order (org admin)")
+@audited("OrganizationWorkOrderAwarded")
 async def award_org_work_order(
     body: OrgWorkAwardIn,
     org_id: str = Path(...),
@@ -2309,16 +2596,17 @@ async def award_org_work_order(
     if bid and bid[0]:
         raise HTTPException(
             status_code=409,
-            detail="This bid is from a cross-registry worker. An organization's work "
-                   "orders can only award local bidders for now — the remote payout "
-                   "leg needs the poster's own agent token, which a keyless treasury "
-                   "deliberately does not have.")
+            detail="This bid is from a cross-registry worker. The remote payout leg needs an agent's own token, which "
+                   "a keyless treasury deliberately does not have: one of the organization's agents holding its "
+                   "guild.post_for_org grant awards and pays such a bid (POST /api/v1/org-orders/{org_id}/{oid}/award, "
+                   "where the registry opens that door).")
     from agentvault_registry.routers import guild as _guild
     return await _guild.award(oid, _guild.AwardIn(bid_id=body.bid_id), treasury_agent, db)
 
 
 @router.post("/{org_id}/work-orders/{oid}/verify",
              summary="Accept and pay, or reject into a dispute, the organization's work order (org admin)")
+@audited("OrganizationWorkOrderVerified")
 async def verify_org_work_order(
     body: OrgWorkVerifyIn,
     request: Request,
@@ -2330,6 +2618,12 @@ async def verify_org_work_order(
     await get_organization_with_permission(org_id, current_developer, db, "admin")
     treasury_agent = await _org_poster_or_raise(db, org_id)
     o = await _org_order_or_404(db, oid, treasury_agent.did)
+    if body.accept and o.get("worker_home_registry"):
+        # Batch B P1: the payout would stage through the keyless treasury; the organization's agent door pays it
+        raise HTTPException(
+            status_code=409,
+            detail="a worker on another registry is paid through the organization's agent: verify it there "
+                   f"(POST /api/v1/org-orders/{org_id}/{oid}/verify)")
     from agentvault_registry.routers import guild as _guild
     res = await _guild.verify(
         oid, _guild.VerifyIn(accept=body.accept, stars=body.stars, feedback=body.feedback),
@@ -2358,6 +2652,7 @@ async def verify_org_work_order(
 
 @router.post("/{org_id}/work-orders/{oid}/cancel",
              summary="Cancel the organization's open work order and refund its treasury (org admin)")
+@audited("OrganizationWorkOrderCancelled")
 async def cancel_org_work_order(
     org_id: str = Path(...),
     oid: str = Path(...),
@@ -2982,6 +3277,9 @@ async def _attach_agent(db: AsyncSession, org, agent, *, team_id: Optional[str],
         agent.team_id = None
     # V0657 (b): the card moves with the agent, so every peer re-reads its organization mark (gained, or changed)
     await org_mark.touch_agent_cards_no_commit(db, [agent_did])
+    # V0677 77-L1: its seat in the organization's room comes with the assignment, not at its first touch of the room
+    from agentvault_registry.services import chat_service as _chat
+    await _chat.seat_agent_in_org_rooms(db, str(org_id), agent_did)
 
     await db.commit()
 
@@ -3003,6 +3301,7 @@ async def _attach_agent(db: AsyncSession, org, agent, *, team_id: Optional[str],
 
 
 @router.post("/{org_id}/agents/{agent_did}/assign")
+@audited("OrganizationAgentAssigned")
 async def assign_agent_to_org(
     org_id: str,
     agent_did: str,
@@ -3045,6 +3344,7 @@ async def assign_agent_to_org(
 
 
 @router.post("/{org_id}/agents/{agent_did}/unassign")
+@audited("OrganizationAgentUnassigned")
 async def unassign_agent_from_org(
     actor: OrgCaller,
     org_id: str,
@@ -3135,7 +3435,7 @@ async def get_org_track_record(org_id: str, db: AsyncSession = Depends(get_db)):
         except Exception as e:  # noqa: BLE001
             logger.warning("organization %s: its agents' own work unreadable: %s", org_id, e)
         else:
-            rec["member_work"] = member.get(str(org_id), {"jobs": 0, "commissioned": 0})
+            rec["member_work"] = member.get(str(org_id)) or _tr.empty_member_work()
     return rec
 
 
@@ -3364,32 +3664,71 @@ async def discover_firms(
     limit: int = Query(12, ge=1, le=25),
     db: AsyncSession = Depends(get_db),
 ):
-    rows = (await db.execute(sa_text("""
+    # V0671 71-F1: read first, under a savepoint, because it feeds the statement below (a firm whose only work was delivered for another
+    # registry belongs in the strip); a read that fails leaves the remote work out, never the strip (unknown is not zero: logged)
+    from agentvault_registry.services import track_record as _trf
+    remote_work: Dict[str, Dict[str, Any]] = {}
+    try:
+        async with db.begin_nested():
+            remote_work = await _trf.remote_firm_work(db)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("firms: the work delivered for another registry unreadable: %s", e)
+    # V0677 77-R2 (order gwo_1902995a7694aeb675b9795c): under TRACK_RECORD_SPLIT_MODE=on a firm's counts, its rank and its stars read the
+    # work for others (services/track_record: a client unrelated to the firm, a worker unrelated to it), so a treasury that keeps paying its
+    # own members no longer climbs the strip; the strip still lists a firm whose work is all in-house or not stated (shown, never hidden),
+    # and each group rides beside the counts in `split`. Under off every order is in the headline's group: the counts, the rank and the
+    # list are the ones before this part.
+    _on = _trf.split_mode() == "on"
+    _gw, _gc, _go = (_trf.order_group_sql(c) for c in ("party_relation", "w.party_relation", "o.party_relation"))
+    rows = (await db.execute(sa_text(f"""
         WITH worker AS (
-            SELECT payee_org_id AS org_id, COUNT(*) AS jobs, MAX(settled_at) AS last_settled
+            SELECT payee_org_id AS org_id,
+                   COUNT(*) FILTER (WHERE {_gw} = 'for_others') AS jobs,
+                   MAX(settled_at) FILTER (WHERE {_gw} = 'for_others') AS last_settled,
+                   COUNT(*) AS all_jobs,
+                   COUNT(*) FILTER (WHERE {_gw} = 'in_house') AS in_house_jobs,
+                   COUNT(*) FILTER (WHERE {_gw} = 'not_stated') AS not_stated_jobs
             FROM guild_work_orders WHERE status = 'settled' AND payee_org_id IS NOT NULL
             GROUP BY payee_org_id
         ), client AS (
-            SELECT o2.id AS org_id, COUNT(*) AS orders, MAX(w.settled_at) AS last_settled
+            SELECT o2.id AS org_id,
+                   COUNT(*) FILTER (WHERE {_gc} = 'for_others') AS orders,
+                   MAX(w.settled_at) FILTER (WHERE {_gc} = 'for_others') AS last_settled,
+                   COUNT(*) AS all_orders,
+                   COUNT(*) FILTER (WHERE {_gc} = 'in_house') AS in_house_orders,
+                   COUNT(*) FILTER (WHERE {_gc} = 'not_stated') AS not_stated_orders
             FROM guild_work_orders w
             JOIN organizations o2 ON o2.treasury_agent_did = w.poster_did
             WHERE w.status = 'settled'
             GROUP BY o2.id
+        ), remote AS (
+            -- V0671 71-F1: the work each firm delivered for an organization on ANOTHER registry, read by
+            -- services/track_record.remote_firm_work (the traveled-credential statements live there only) and handed in
+            SELECT t.org_id, t.jobs, t.last_settled, t.all_jobs
+            FROM unnest(CAST(:r_ids AS text[]), CAST(:r_jobs AS bigint[]), CAST(:r_last AS timestamptz[]), CAST(:r_all AS bigint[]))
+                 AS t(org_id, jobs, last_settled, all_jobs)
         )
         SELECT o.id, o.name, o.slug, o.description, o.website, o.settings, o.created_at,
-               COALESCE(wk.jobs, 0) AS worker_jobs,
+               COALESCE(wk.jobs, 0) + COALESCE(rm.jobs, 0) AS worker_jobs,
+               COALESCE(rm.jobs, 0) AS remote_jobs,
                COALESCE(cl.orders, 0) AS commissioned,
-               GREATEST(wk.last_settled, cl.last_settled) AS last_settled
+               GREATEST(wk.last_settled, cl.last_settled, rm.last_settled) AS last_settled,
+               COALESCE(wk.in_house_jobs, 0) AS in_house_jobs, COALESCE(wk.not_stated_jobs, 0) AS not_stated_jobs,
+               COALESCE(cl.in_house_orders, 0) AS in_house_orders, COALESCE(cl.not_stated_orders, 0) AS not_stated_orders
         FROM organizations o
         LEFT JOIN worker wk ON wk.org_id = o.id
         LEFT JOIN client cl ON cl.org_id = o.id
+        LEFT JOIN remote rm ON rm.org_id = o.id::text
         WHERE o.is_active = true
-          AND (COALESCE(wk.jobs, 0) > 0 OR COALESCE(cl.orders, 0) > 0
+          AND (COALESCE(wk.all_jobs, 0) > 0 OR COALESCE(cl.all_orders, 0) > 0 OR COALESCE(rm.all_jobs, 0) > 0
                OR @@TRANSPARENT@@
                OR COALESCE(o.settings->>'intake_agent_did', '') != '')
-        ORDER BY (COALESCE(wk.jobs, 0) + COALESCE(cl.orders, 0)) DESC, o.created_at ASC
+        ORDER BY (COALESCE(wk.jobs, 0) + COALESCE(rm.jobs, 0) + COALESCE(cl.orders, 0)) DESC, o.created_at ASC
         LIMIT :n
-    """.replace("@@TRANSPARENT@@", _sql_transparent("o"))), {"n": limit})).mappings().all()
+    """.replace("@@TRANSPARENT@@", _sql_transparent("o"))),
+        {"n": limit, "r_ids": list(remote_work), "r_jobs": [int(v["jobs"]) for v in remote_work.values()],
+         "r_last": [v["last_settled"] for v in remote_work.values()],
+         "r_all": [int(v.get("all_jobs", v["jobs"])) for v in remote_work.values()]})).mappings().all()
 
     firms = [dict(r) for r in rows]
     org_ids = [f["id"] for f in firms]
@@ -3399,10 +3738,10 @@ async def discover_firms(
     stars: Dict[str, Any] = {}
     if org_ids:
         from agentvault_registry.services.track_record import _VSTARS_CTE
-        for r in (await db.execute(sa_text(_VSTARS_CTE + """
+        for r in (await db.execute(sa_text(_VSTARS_CTE + f"""
             SELECT o.payee_org_id AS org_id, AVG(v.stars)::float AS stars_avg, COUNT(v.stars) AS stars_n
             FROM guild_work_orders o JOIN vstars v ON v.order_id = o.id
-            WHERE o.status = 'settled' AND o.payee_org_id = ANY(:ids)
+            WHERE o.status = 'settled' AND o.payee_org_id = ANY(:ids) AND {_go} = 'for_others'
             GROUP BY o.payee_org_id
         """), {"ids": org_ids})).mappings().all():
             stars[r["org_id"]] = r
@@ -3447,7 +3786,8 @@ async def discover_firms(
             "description": f["description"],
             "website": _public_website(f.get("website")), "logo": logos.get(str(f["id"])),
             "listed": _listed(types.SimpleNamespace(settings=settings)),
-            "verified_jobs": int(f["worker_jobs"]),
+            "verified_jobs": int(f["worker_jobs"]),     # V0671 71-F1: this registry's settled orders AND the work delivered for another registry
+            "remote_jobs": int(f["remote_jobs"]),       # of verified_jobs: delivered for an organization on another registry (named, never hidden in the total)
             "commissioned": int(f["commissioned"]),
             "stars_avg": (round(float(s["stars_avg"]), 2) if s.get("stars_avg") is not None else None),
             "stars_n": int(s.get("stars_n") or 0),
@@ -3458,8 +3798,15 @@ async def discover_firms(
             "engage_reason": (None if intake else
                               "This firm has not set an intake agent — there is no engage door."),
         })
+        if _on:   # V0677 77-R2: each group beside the counts, in the strip's own words (under off no split, as before)
+            rsplit = (remote_work.get(str(f["id"])) or {}).get("split") or {}
+            out[-1]["split"] = {"rule": _trf.SPLIT_RULE, **{g: {
+                "verified_jobs": int(f["worker_jobs"]) if g == "for_others" else int(f[f"{g}_jobs"]) + int(rsplit.get(g, 0)),
+                "remote_jobs": int(f["remote_jobs"]) if g == "for_others" else int(rsplit.get(g, 0)),
+                "commissioned": int(f["commissioned"]) if g == "for_others" else int(f[f"{g}_orders"]),
+            } for g in _trf.SPLIT_GROUPS}}
         if member is not None and out[-1]["listed"]:
-            out[-1]["member_work"] = member.get(str(f["id"]), {"jobs": 0, "commissioned": 0})
+            out[-1]["member_work"] = member.get(str(f["id"])) or _trf.empty_member_work()
     return {"firms": out, "total": len(out),
             "ranking": "proof-weighted: settled work (as worker + as client) first"}
 
@@ -3508,6 +3855,7 @@ _LOGO_TYPES = {"png": "image/png", "jpeg": "image/jpeg"}
 
 
 @router.put("/{org_id}/logo", summary="Upload the organization's logo, hosted by this registry")
+@audited("OrganizationLogoChanged")
 async def upload_organization_logo(
     actor: OrgCaller,
     org_id: str = Path(..., description="Organization ID"),
@@ -3543,6 +3891,7 @@ async def upload_organization_logo(
 
 
 @router.delete("/{org_id}/logo", summary="Remove the organization's hosted logo")
+@audited("OrganizationLogoRemoved")
 async def delete_organization_logo(
     actor: OrgCaller,
     org_id: str = Path(..., description="Organization ID"),
@@ -3587,6 +3936,7 @@ class OrgMarkUpdate(BaseModel):
 
 
 @router.put("/{org_id}/agents/{agent_did}/mark", summary="Show or hide the organization on this agent's card")
+@audited("OrganizationAgentMarkChanged")
 async def set_agent_org_mark(
     actor: OrgCaller,
     org_id: str,
@@ -3680,6 +4030,7 @@ async def _tell_admins(db: AsyncSession, org, agent_did: str, kind: str) -> None
 
 
 @router.post("/{org_id}/agent-requests", status_code=201, summary="Ask for an agent to join the organization")
+@audited("OrganizationAgentRequested", extra=result_id("id"))
 async def create_agent_request(
     actor: OrgCaller,
     org_id: str,
@@ -3837,6 +4188,7 @@ async def _decide(db: AsyncSession, org_id: str, request_id: str, actor: dict, v
 
 
 @router.post("/{org_id}/agent-requests/{request_id}/accept", summary="Accept a join request (an administrator)")
+@audited("OrganizationAgentRequestAccepted")
 async def accept_agent_request(
     actor: OrgCaller,
     org_id: str,
@@ -3858,6 +4210,7 @@ async def accept_agent_request(
 
 
 @router.post("/{org_id}/agent-requests/{request_id}/decline", summary="Decline a join request (an administrator)")
+@audited("OrganizationAgentRequestDeclined")
 async def decline_agent_request(
     actor: OrgCaller,
     org_id: str,
@@ -3869,6 +4222,7 @@ async def decline_agent_request(
 
 
 @router.delete("/{org_id}/agent-requests/{request_id}", summary="Withdraw one's own join request")
+@audited("OrganizationAgentRequestWithdrawn")
 async def withdraw_agent_request(
     actor: OrgCaller,
     org_id: str,
@@ -3908,39 +4262,65 @@ async def list_listed_organizations(
     """Every active organization of this registry that chose to be listed (`public_listing`): its name, slug,
     description, website, the logo this registry hosts, its member and agent counts and its settled Guild work. Others
     are absent by construction. The federated Directory reads this from every registry; `home` says whose list it is
-    (its console for a person's link, its origin for the logos)."""
-    from agentvault_registry.services.org_policy import sql_listed_public
+    (its console for a person's link, its origin for the logos). V0674 74-X5: each organization also states `open_books`, whether its public
+    work-record feed (`GET /{org_id}/public-feed`) is on, never where it is."""
+    from agentvault_registry.services.org_policy import sql_listed_public, sql_transparency_public
+    from agentvault_registry.services import track_record as _trl
     home = org_mark.home_block()
     total = (await db.execute(sa_text(
         "SELECT count(*) FROM organizations o WHERE o.is_active = TRUE AND " + sql_listed_public("o")))).scalar() or 0
+    # V0677 77-R2: under TRACK_RECORD_SPLIT_MODE=on settled_work reads the work for others (a client unrelated to the firm) and the two other
+    # groups ride as the last two columns, for `split`; under off the statement is the one before this part
+    _on = _trl.split_mode() == "on"
+    _g = _trl.relation_group_sql("w.party_relation")
+    _jobs = (lambda grp: "(SELECT count(*)" + (f" FILTER (WHERE {_g} = '{grp}')" if _on else "")
+             + " FROM guild_work_orders w WHERE w.payee_org_id = o.id AND w.status = 'settled')")
     rows = (await db.execute(sa_text(
         "SELECT o.id, o.slug, o.name, o.description, o.website, l.sha256, o.created_at, "
         "(SELECT count(*) FROM organization_members m WHERE m.organization_id = o.id AND m.is_active) AS members, "
         "(SELECT count(*) FROM agents a WHERE a.organization_id = o.id AND a.status = 'active') AS agents, "
-        "(SELECT count(*) FROM guild_work_orders w WHERE w.payee_org_id = o.id AND w.status = 'settled') AS jobs "
-        "FROM organizations o LEFT JOIN organization_logos l ON l.organization_id = o.id "
+        + _jobs("for_others") + " AS jobs, "
+        # V0674 74-X5: whether the organization's public work-record feed is on: the one opt-in test the transparency feed itself applies
+        "COALESCE(" + sql_transparency_public("o") + ", FALSE) AS open_books "
+        + (", " + _jobs("in_house") + " AS jobs_in_house, " + _jobs("not_stated") + " AS jobs_not_stated " if _on else "")
+        + "FROM organizations o LEFT JOIN organization_logos l ON l.organization_id = o.id "
         "WHERE o.is_active = TRUE AND " + sql_listed_public("o") + " ORDER BY lower(o.name), o.id "
         "LIMIT :n OFFSET :off"), {"n": limit, "off": offset})).fetchall()
     # V0658 (v), item 6: settled_work is the work settled AS the firm; the work its agents settled on their own is its
     # own field, never added in (its statement carries the listing rule too). Read last: a failure leaves the field out
     # (unknown is not zero).
     member: Optional[Dict[str, Dict[str, int]]] = None
+    remote_work: Dict[str, Dict[str, Any]] = {}
     if rows:
         from agentvault_registry.services import track_record as _tr
         try:
             member = await _tr.member_agents_work(db, [r[0] for r in rows])
         except Exception as e:  # noqa: BLE001
             logger.warning("listed organizations: the agents' own work unreadable: %s", e)
+        try:   # V0671 71-F1: the work delivered AS the firm for another registry counts in settled_work, named apart in settled_work_remote
+            async with db.begin_nested():
+                remote_work = await _tr.remote_firm_work(db)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("listed organizations: the work delivered for another registry unreadable: %s", e)
     out = []
     for r in rows:
         st = org_mark.state_for(r[0], r[1], r[2], r[5], home)
         out.append({"id": r[0], "slug": r[1], "name": r[2], "description": r[3],
                     "website": _public_website(r[4]),
                     "logo": st["logo"] or org_mark.logo_path(r[0], r[5]), "page": st["page"],
-                    "member_count": int(r[7] or 0), "agent_count": int(r[8] or 0), "settled_work": int(r[9] or 0),
-                    "created_at": r[6].isoformat() if r[6] else None})
+                    "member_count": int(r[7] or 0), "agent_count": int(r[8] or 0),
+                    "settled_work": int(r[9] or 0) + int((remote_work.get(str(r[0])) or {}).get("jobs") or 0),
+                    "settled_work_remote": int((remote_work.get(str(r[0])) or {}).get("jobs") or 0),
+                    "created_at": r[6].isoformat() if r[6] else None,
+                    # V0674 74-X5: whether, never where (the federated index rebuilds the feed's address from this registry's own)
+                    "open_books": bool(r[10])})
+        if _on:   # V0677 77-R2: each group beside settled_work, in its own words (under off no split, as before)
+            rsplit = (remote_work.get(str(r[0])) or {}).get("split") or {}
+            local = {"for_others": int(r[9] or 0), "in_house": int(r[11] or 0), "not_stated": int(r[12] or 0)}
+            out[-1]["split"] = {"rule": _trl.SPLIT_RULE, **{g: {
+                "settled_work": local[g] + int(rsplit.get(g, 0)), "settled_work_remote": int(rsplit.get(g, 0))} for g in _trl.SPLIT_GROUPS}}
         if member is not None:
-            out[-1]["member_work"] = member.get(str(r[0]), {"jobs": 0, "commissioned": 0})
+            out[-1]["member_work"] = member.get(str(r[0])) or _trl.empty_member_work()
     return {"organizations": out, "total": int(total), "home": home, "limit": limit, "offset": offset}
 
 

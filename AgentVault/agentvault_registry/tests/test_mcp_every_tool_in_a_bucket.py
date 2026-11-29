@@ -38,8 +38,8 @@ def test_selecting_every_bucket_lists_the_whole_catalog():
 
 def test_the_contract_tools_list_with_their_family():
     """The bucket a caller would look in: the milestone tools beside acceptContract, the Forge beside the CI/CD tools."""
-    payments = {s["name"] for s in tc.filter_schemas(server.ALL_TOOL_SCHEMAS, {"payments-a2a", "core"})}
+    payments = {s["name"] for s in tc.filter_schemas(server.ALL_TOOL_SCHEMAS, {"contracts", "core"})}    # V0669 T7: contracts have their own bucket
     assert {"theprotocol_acceptContract", "theprotocol_submitContractMilestone",
             "theprotocol_releaseContractMilestone", "theprotocol_getContractV2"} <= payments
-    lifecycle = {s["name"] for s in tc.filter_schemas(server.ALL_TOOL_SCHEMAS, {"dev-lifecycle", "core"})}
+    lifecycle = {s["name"] for s in tc.filter_schemas(server.ALL_TOOL_SCHEMAS, {"cicd-bundles", "core"})}
     assert {"theprotocol_createVersion", "theprotocol_runForgeEval", "theprotocol_getForgeStatus"} <= lifecycle

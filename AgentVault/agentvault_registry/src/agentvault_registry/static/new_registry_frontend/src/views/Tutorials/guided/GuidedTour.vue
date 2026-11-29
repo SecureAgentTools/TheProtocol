@@ -24,7 +24,7 @@ const tour = useGuidedTourStore()
  * so it is where the wallet agent is explained and created. The tour resumes by itself. */
 const uiStore = useUIStore()
 const auth = useAuthStore()
-const { t } = useI18n()
+const { t, tp } = useI18n()
 // §FESUITE V0597: a tour's {unit} is the frame's own unit (tourUnit.ts)
 const { localCurrency } = useCurrency()
 const walletLines = computed(() => walletSentence(t))
@@ -307,8 +307,8 @@ function onCta() {
   <!-- Contextual launcher pill (off-tour, on tour-relevant routes) -->
   <Teleport to="body">
     <div v-if="!tour.isActive && suggested" class="gt-pill" :style="{ '--tc': suggested.accent }">
-      <button class="gt-pill-go" @click="tour.start(suggested.id)"><Icon :name="suggested.icon" /> Take the {{ withUnit(suggested.title, localCurrency) }} tour</button>
-      <button class="gt-pill-x" @click="dismissSuggested" aria-label="Dismiss">✕</button>
+      <button class="gt-pill-go" @click="tour.start(suggested.id)"><Icon :name="suggested.icon" /> {{ tp('guidedTour.pill.take', 'Take the {title} tour', { title: withUnit(suggested.title, localCurrency) }) }}</button>
+      <button class="gt-pill-x" @click="dismissSuggested" :aria-label="t('guidedTour.pill.dismiss', 'Dismiss')">✕</button>
     </div>
   </Teleport>
 </template>

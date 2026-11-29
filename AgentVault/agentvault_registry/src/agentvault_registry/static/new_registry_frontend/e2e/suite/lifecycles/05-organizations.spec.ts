@@ -71,7 +71,9 @@ test('organization_full_life', async ({ page, context, steps, api, a11y, openAs 
     await a11y(page, 'org-invite-form')
     await email.fill(member.email)
     const sent = page.waitForResponse((r) => r.url().includes(`/organizations/${orgId}/invite`) && r.request().method() === 'POST')
-    await page.locator('.tp-btn--primary').filter({ hasText: /invite|send/i }).click()
+    // V0657 (b) put a second primary "send" on the same page (org-agent-propose-send, a member proposes an agent): the
+    // invite's own button is the one in the invite modal, the one that holds the email field
+    await page.locator('.tp-modal', { has: email }).locator('.tp-btn--primary').filter({ hasText: /invite|send/i }).click()
     const resp = await sent
     expect(resp.status()).toBeLessThan(300)
     // The token travels in the invitation mail; the suite reads it from the invite's own answer, never stores it.
@@ -84,7 +86,7 @@ test('organization_full_life', async ({ page, context, steps, api, a11y, openAs 
   await steps.run('member-accepts-in-their-own-browser', 'ui:developer', async () => {
     const other = await openAs(member.token)
     await other.goto(`${new URL(page.url()).origin}/ui/#/organizations/invitations/${inviteToken}/accept`)
-    await other.locator('[data-testid="legal-reconsent-later"]').click({ timeout: 8_000 }).catch(() => {})
+    // the re-consent prompt over this page (an account registered over the API) is answered by openAs's handler
     await other.locator('[data-testid="oi-accept"]').click()
     await expect(other.locator('[data-testid="oi-joined"]')).toBeVisible()
     const r = await api.json('GET', `/api/v1/organizations/${orgId}/members`, { token: owner.token })

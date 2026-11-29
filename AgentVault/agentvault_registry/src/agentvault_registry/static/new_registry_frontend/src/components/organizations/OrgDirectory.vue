@@ -12,7 +12,7 @@
     <ul v-else class="odir__grid">
       <li v-for="o in local" :key="'l:' + o.id" class="odir__card" data-testid="org-directory-local" :data-slug="o.slug"
           :class="{ 'odir__card--on': highlight && o.slug === highlight }">
-        <OrgCardBody :org="o" :logo="safeLogo({ logo: o.logo || null, home: localHome }) || undefined" />
+        <OrgCardBody :firm="firmFromListed(o, localHome)" />
       </li>
     </ul>
 
@@ -25,8 +25,7 @@
     <ul v-else class="odir__grid">
       <li v-for="o in federation" :key="'f:' + o.source + ':' + o.id" class="odir__card" data-testid="org-directory-fed"
           :data-slug="o.slug || ''">
-        <OrgCardBody :org="o" :logo="safeLogo({ logo: o.logo, home: o.home }) || undefined" :home-name="o.home?.name || o.source"
-                     :page="o.page || undefined" />
+        <OrgCardBody :firm="firmFromDirectory(o)" />
       </li>
     </ul>
   </section>
@@ -38,9 +37,7 @@ import { useI18n } from '@/composables/useI18n'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
 import { organizationService, type ListedOrganization } from '@/services/api/organizationService'
 import { directoryService, type DirectoryOrganization } from '@/services/api/directory'
-import { safeLogo } from '@/services/orgMark'
-import { agentsWork, agentsWorkIsNone } from '@/services/firmCounts'
-import { safeExternalUrl } from '@/utils/safeUrl'
+import { byAgentsNotStated, countLine, firmFromDirectory, firmFromListed, settledBlock, type FirmCard } from '@/services/firmCard'
 
 defineProps<{ highlight?: string | null }>()
 const { t, tp } = useI18n()
@@ -60,53 +57,44 @@ const federation = computed(() => allFed.value.filter((o) => {
   return !(mine.name && (o.home?.name === mine.name || o.source === mine.name))
 }))
 
-function countsLine(o: { member_count?: number; agent_count?: number; settled_work?: number;
-  memberCount?: number | null; agentCount?: number | null; settledWork?: number | null }): string {
-  const m = o.member_count ?? o.memberCount
-  const a = o.agent_count ?? o.agentCount
-  const w = o.settled_work ?? o.settledWork
-  const parts: string[] = []
-  if (typeof m === 'number') parts.push(tp('orgDirectory.members', '{n} members', { n: m }))
-  if (typeof a === 'number') parts.push(tp('orgDirectory.agents', '{n} agents', { n: a }))
-  // V0658 (v), item 6: this is the work settled AS the firm; its agents' own work is a line of its own (memberWorkLine)
-  if (typeof w === 'number' && w > 0) {
-    parts.push(w === 1 ? t('orgDirectory.workOne', '1 job settled as the firm')
-      : tp('orgDirectory.work', '{n} jobs settled as the firm', { n: w }))
-  }
-  return parts.join(' · ')
+/** V0670 70-V5: this card reads the SAME model as Discovery's Firms strip (services/firmCard.ts): a firm of this registry from its listed answer, a firm of
+ *  another from the federated index, each with its home, logo, website and the one compact block of settled work (delivered and commissioned said once). */
+function homeLine(f: FirmCard): string {
+  const head = f.remote ? tp('firmsLane.home', 'On {home}', { home: f.homeName || t('firmsLane.homeUnknown', 'another registry') }) : ''
+  return [head, countLine(f, t, tp)].filter(Boolean).join(' · ')
 }
 
-/** V0666: the settled work the organization's agents did and posted (this registry's list answers it as `member_work`, by
- *  the organization each agent belonged to at the award), never added into the firm's count; nothing when they have none
- *  or the answer does not say (a list row stays short: the Firms page says why a zero is a zero). */
-function memberWorkLine(o: { member_work?: { jobs?: number; commissioned?: number } | null }): string {
-  const w = agentsWork(o.member_work)
-  if (!w || agentsWorkIsNone(w)) return ''
-  return tp('orgDirectory.agentsWork', 'By its agents: {d} jobs delivered, {c} commissioned', { d: w.jobs, c: w.commissioned })
-}
+const MEMBER_TIP = () => t('orgDirectory.memberTip', 'Guild work its agents did or posted as themselves, not as the firm. Counted by the organization each belonged to when the order was awarded, shown apart from the firm\'s own count.')
 
 const OrgCardBody = defineComponent({
-  props: { org: { type: Object, required: true }, logo: { type: String, default: null },
-    homeName: { type: String, default: null }, page: { type: String, default: null } },
+  props: { firm: { type: Object, required: true } },
   setup(p) {
     const broken = ref(false)
     return () => {
-      const o: any = p.org
-      const site = typeof o.website === 'string' && /^https?:\/\//i.test(o.website) ? safeExternalUrl(o.website) : undefined
-      const href = typeof p.page === 'string' && /^https?:\/\//i.test(p.page) ? safeExternalUrl(p.page) : undefined
+      const f = p.firm as FirmCard
+      const blk = settledBlock(f)
+      const row = (label: string, a: string, b: string, id?: string, title?: string) =>
+        h('div', { class: 'odir__srow', ...(id ? { 'data-testid': id } : {}), ...(title ? { title } : {}) }, [h('span', { class: 'odir__slabel' }, label), h('span', null, a), h('span', null, b)])
       return h('div', { class: 'odir__body' }, [
-        h('div', { class: 'odir__logo' }, p.logo && !broken.value
-          ? [h('img', { src: p.logo, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onError: () => { broken.value = true } })]
+        h('div', { class: 'odir__logo' }, f.logo && !broken.value
+          ? [h('img', { src: f.logo, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onError: () => { broken.value = true } })]
           : [h('span', { 'aria-hidden': 'true' }, '◈')]),
         h('div', { class: 'odir__text' }, [
-          href ? h('a', { class: 'odir__name', href, target: '_blank', rel: 'noopener noreferrer' }, o.name)
-            : h('span', { class: 'odir__name' }, o.name),
-          o.description ? h('span', { class: 'odir__desc' }, o.description) : null,
-          h('span', { class: 'odir__meta' }, [countsLine(o), p.homeName ? ` · ${p.homeName}` : ''].join('')),
-          memberWorkLine(o) ? h('span', { class: 'odir__members', 'data-testid': 'org-directory-member-work',
-            title: t('orgDirectory.memberTip', 'Guild work its agents did or posted as themselves, not as the firm. Counted by the organization each belonged to when the order was awarded, shown apart from the firm\'s own count, never added to it.') },
-          memberWorkLine(o)) : null,
-          site ? h('a', { class: 'odir__site', href: site, target: '_blank', rel: 'noopener noreferrer nofollow' }, site) : null,
+          f.pageUrl ? h('a', { class: 'odir__name', href: f.pageUrl, target: '_blank', rel: 'noopener noreferrer' }, f.name)
+            : h('span', { class: 'odir__name' }, f.name),
+          f.description ? h('span', { class: 'odir__desc' }, f.description) : null,
+          h('span', { class: 'odir__meta', 'data-testid': 'org-directory-home' }, homeLine(f)),
+          (blk.asFirm || blk.byAgents)
+            ? h('div', { class: 'odir__settled', 'data-testid': 'org-directory-settled' }, [
+              h('div', { class: 'odir__srow odir__shead' }, [h('span', { class: 'odir__slabel' }, t('firmsLane.settled', 'Settled work')),
+                h('span', null, t('firmsLane.delivered', 'delivered')), h('span', null, t('firmsLane.commissionedCol', 'commissioned'))]),
+              blk.asFirm ? row(t('firmsLane.asFirm', 'As the firm'), String(blk.asFirm.delivered), blk.asFirm.commissioned === null ? '–' : String(blk.asFirm.commissioned)) : null,
+              blk.byAgents ? row(t('firmsLane.memberLabel', 'By its agents'), String(blk.byAgents.delivered), String(blk.byAgents.commissioned), 'org-directory-member-work', MEMBER_TIP()) : null,
+              // V0674 74-X5: a remote firm whose home states nothing of its agents' work: "not stated", which is not "none"
+              byAgentsNotStated(f) ? row(t('firmsLane.memberLabel', 'By its agents'), t('firmsLane.notStated', 'not stated'), '', 'org-directory-member-unstated',
+                t('firmsLane.notStatedTip', 'This firm\'s home registry does not state the work its agents did (an older registry, or a read that failed). That is not the same as none.')) : null,
+            ]) : null,
+          f.website ? h('a', { class: 'odir__site', href: f.website, target: '_blank', rel: 'noopener noreferrer nofollow' }, f.website) : null,
         ]),
       ])
     }
@@ -153,6 +141,10 @@ defineExpose({ loadLocal, loadFederation })
 .odir__card { border: 1px solid var(--border-color, rgba(128,128,128,.25)); border-radius: 10px; padding: 12px; }
 .odir__card--on { border-color: var(--nc-primary, #4fd8c4); }
 :deep(.odir__body) { display: flex; gap: 10px; min-width: 0; }
+:deep(.odir__settled) { display: grid; gap: 3px; margin-top: 6px; }
+:deep(.odir__srow) { display: grid; grid-template-columns: minmax(84px, 1.3fr) 1fr 1fr; gap: 8px; font-size: .72rem; }
+:deep(.odir__shead) { opacity: .75; font-size: .62rem; text-transform: uppercase; letter-spacing: .06em; }
+:deep(.odir__snone) { grid-column: 2 / -1; }
 :deep(.odir__logo) { flex: 0 0 40px; width: 40px; height: 40px; border-radius: 10px; overflow: hidden; display: flex;
   align-items: center; justify-content: center; background: rgba(128,128,128,.1); }
 :deep(.odir__logo img) { width: 100%; height: 100%; object-fit: cover; }

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useBallotUnit } from '@/composables/useBallotUnit'
+const { figure: ballotFigure } = useBallotUnit()   // V0669 T2: a ballot's votes in the unit of the proposal
 import { appLocale } from '@/services/appLocale'
 import Icon from '@/components/Icon.vue'
 import { ref, computed, onMounted, onErrorCaptured, watch } from 'vue'
@@ -722,19 +724,19 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="ad-root">
+  <div class="agd-root">
 
     <!-- ── Caught render error (surfaced by onErrorCaptured) ───────────── -->
-    <div v-if="boundaryError" class="ad-boundary-error">
-      <div class="ad-boundary-title">
-        <span class="ad-boundary-dot" />
+    <div v-if="boundaryError" class="agd-boundary-error">
+      <div class="agd-boundary-title">
+        <span class="agd-boundary-dot" />
         AGENT DETAILS RENDER ERROR
       </div>
-      <pre class="ad-boundary-msg">{{ boundaryError }}</pre>
-      <div class="ad-boundary-actions">
-        <button class="ad-boundary-btn" @click="boundaryError = null">Dismiss</button>
-        <button class="ad-boundary-btn" @click="() => { boundaryError = null; loadAgent() }">Retry Load</button>
-        <button class="ad-boundary-btn" @click="router.push({ name: 'my-agents' })">← Back to Fleet</button>
+      <pre class="agd-boundary-msg">{{ boundaryError }}</pre>
+      <div class="agd-boundary-actions">
+        <button class="agd-boundary-btn" @click="boundaryError = null">Dismiss</button>
+        <button class="agd-boundary-btn" @click="() => { boundaryError = null; loadAgent() }">Retry Load</button>
+        <button class="agd-boundary-btn" @click="router.push({ name: 'my-agents' })">← Back to Fleet</button>
       </div>
     </div>
 
@@ -743,50 +745,50 @@ onMounted(async () => {
          a downstream computed/template throws inside the agent branch.
          When the full content loads, the agent branch's own topbar takes
          visual primacy. -->
-    <div v-if="!agent || loading" class="ad-safety-header">
-      <button class="ad-back-btn" @click="router.push({ name: 'my-agents' })">← My Fleet</button>
-      <div class="ad-safety-id">
-        <span class="ad-safety-label">AGENT</span>
-        <code class="ad-safety-did">{{ route.params.agentId }}</code>
+    <div v-if="!agent || loading" class="agd-safety-header">
+      <button class="agd-back-btn" @click="router.push({ name: 'my-agents' })">← My Fleet</button>
+      <div class="agd-safety-id">
+        <span class="agd-safety-label">AGENT</span>
+        <code class="agd-safety-did">{{ route.params.agentId }}</code>
       </div>
     </div>
 
     <!-- ── Loading ─────────────────────────────────────────────────────── -->
-    <div v-if="loading" class="ad-loading">
+    <div v-if="loading" class="agd-loading">
       <div class="loading-ring" />
       <span>Resolving agent identity…</span>
     </div>
 
     <!-- ── Not Found ───────────────────────────────────────────────────── -->
-    <div v-else-if="notFound" class="ad-notfound">
+    <div v-else-if="notFound" class="agd-notfound">
       <div class="nf-glyph">◌</div>
       <h3>Agent not found</h3>
       <p>No agent matched identifier: <code>{{ route.params.agentId }}</code></p>
-      <button class="ad-back-btn" @click="router.push({ name: 'my-agents' })">← Back to Fleet</button>
+      <button class="agd-back-btn" @click="router.push({ name: 'my-agents' })">← Back to Fleet</button>
     </div>
 
     <!-- ── Agent Content ───────────────────────────────────────────────── -->
     <template v-else-if="agent">
 
       <!-- Top bar -->
-      <div class="ad-topbar">
-        <button class="ad-back-btn" @click="router.push({ name: 'my-agents' })">← My Fleet</button>
-        <div class="ad-breadcrumb">
+      <div class="agd-topbar">
+        <button class="agd-back-btn" @click="router.push({ name: 'my-agents' })">← My Fleet</button>
+        <div class="agd-breadcrumb">
           <span class="bc-sep">/</span>
           <span class="bc-agent">Agent</span>
           <span class="bc-sep">/</span>
           <span class="bc-name">{{ agentName }}</span>
         </div>
-        <div class="ad-topbar-right">
+        <div class="agd-topbar-right">
           <!-- §FESUITE — the card is its owner's to edit (PUT /agent-cards/{did} refuses anyone else, admins included):
                a non-owner used to get EDIT and SAVE, and a "Could not save" after typing. -->
           <template v-if="isListingOwner">
-            <button v-if="!isEditing" class="ad-edit-btn" @click="startEdit">EDIT</button>
+            <button v-if="!isEditing" class="agd-edit-btn" @click="startEdit">EDIT</button>
             <template v-else>
-              <button class="ad-save-btn" :disabled="isSaving" @click="saveEdit">
+              <button class="agd-save-btn" :disabled="isSaving" @click="saveEdit">
                 {{ isSaving ? 'SAVING…' : 'SAVE' }}
               </button>
-              <button class="ad-cancel-btn" @click="isEditing = false">CANCEL</button>
+              <button class="agd-cancel-btn" @click="isEditing = false">CANCEL</button>
             </template>
           </template>
         </div>
@@ -794,35 +796,35 @@ onMounted(async () => {
 
       <!-- §FESUITE — someone else's agent: say whose view this is (its public card), so "My Fleet" above does not
            read as this person's own. -->
-      <p v-if="authStore.user && !isListingOwner" class="ad-notmine" role="note" data-testid="agd-not-yours">
+      <p v-if="authStore.user && !isListingOwner" class="agd-notmine" role="note" data-testid="agd-not-yours">
         {{ t('agentDetails.notYours', "This agent belongs to another developer: you see its public card. Editing it and its owner's pages stay with them.") }}
       </p>
 
       <!-- Identity Header -->
-      <div class="ad-header">
-        <div class="ad-identity">
-          <div class="ad-status-row">
-            <span class="ad-status-dot" :style="{ background: statusColor(agent.status) }" />
-            <span class="ad-status-text">{{ agent.status?.toUpperCase() }}</span>
-            <span class="ad-last-active">{{ t('agentDetailsView.lastActive', { ago: formatTimeAgo(agent.last_active_at) }) }}</span>
+      <div class="agd-header">
+        <div class="agd-identity">
+          <div class="agd-status-row">
+            <span class="agd-status-dot" :style="{ background: statusColor(agent.status) }" />
+            <span class="agd-status-text">{{ agent.status?.toUpperCase() }}</span>
+            <span class="agd-last-active">{{ t('agentDetailsView.lastActive', { ago: formatTimeAgo(agent.last_active_at) }) }}</span>
           </div>
 
           <div v-if="!isEditing">
-            <h1 class="ad-name">{{ agentName }}</h1>
+            <h1 class="agd-name">{{ agentName }}</h1>
           </div>
           <div v-else class="edit-field-group">
             <input v-model="editForm.name" class="edit-input edit-input--name" placeholder="Agent name" />
           </div>
 
-          <div class="ad-did-row">
-            <code class="ad-did">{{ agent.did }}</code>
+          <div class="agd-did-row">
+            <code class="agd-did">{{ agent.did }}</code>
             <button class="copy-btn" @click="copyText(agent.did)">
               {{ copiedText === agent.did ? '✓' : '⧉' }}
             </button>
             <ZKPVerifiedBadge :agent-did="agent.did" />
           </div>
-          <div class="ad-client-row">
-            <code class="ad-client-id">{{ agent.client_id }}</code>
+          <div class="agd-client-row">
+            <code class="agd-client-id">{{ agent.client_id }}</code>
             <button class="copy-btn" @click="copyText(agent.client_id)">
               {{ copiedText === agent.client_id ? '✓' : '⧉' }}
             </button>
@@ -830,13 +832,13 @@ onMounted(async () => {
         </div>
 
         <!-- Financial + Reputation summary -->
-        <div class="ad-summary-cards">
-          <div class="ad-sum-card ad-sum-card--liquid">
+        <div class="agd-summary-cards">
+          <div class="agd-sum-card agd-sum-card--liquid">
             <span class="sum-label">{{ t('agentDetailsView.summary.liquid') }}</span>
             <span class="sum-value">◎ {{ formatAVT(agent.liquid_balance || 0) }}</span>
             <span class="sum-sub">{{ localCurrency }}</span>
           </div>
-          <div class="ad-sum-card ad-sum-card--staked">
+          <div class="agd-sum-card agd-sum-card--staked">
             <span class="sum-label">{{ t('agentDetailsView.summary.staked') }}</span>
             <span class="sum-value">◉ {{ formatAVT(agent.staked_balance || 0) }}</span>
             <span class="sum-sub">{{ localCurrency }}</span>
@@ -846,12 +848,12 @@ onMounted(async () => {
                rendered as "2.255M", so a quarter of the header repeated its
                neighbour to four significant figures. A tile that always agrees
                with the tile beside it is not a fourth fact. -->
-          <div v-if="totalDiffers" class="ad-sum-card ad-sum-card--total">
+          <div v-if="totalDiffers" class="agd-sum-card agd-sum-card--total">
             <span class="sum-label">TOTAL</span>
             <span class="sum-value">{{ formatAVT(totalBalance) }}</span>
             <span class="sum-sub">{{ localCurrency }}</span>
           </div>
-          <div class="ad-sum-card ad-sum-card--rep">
+          <div class="agd-sum-card agd-sum-card--rep">
             <span class="sum-label">REPUTATION</span>
             <span class="sum-value" :style="{ color: repTier.color }">
               {{ repTier.label }}
@@ -867,7 +869,7 @@ onMounted(async () => {
            Every fact here is one the page already holds or fetches at mount; a
            number that is not known yet renders as an em dash rather than a zero,
            because a confident 0 is a lie about an unfinished fetch. -->
-      <div class="ad-glance" data-testid="ad-glance">
+      <div class="agd-glance" data-testid="ad-glance">
         <span class="glance-item"><i>{{ t('agentDetails.gSeen', 'last seen') }}</i>{{ agent.last_active_at ? formatTimeAgo(agent.last_active_at) : '—' }}</span>
         <span v-if="canSeeAuthz" class="glance-item"><i>{{ t('agentDetails.gRoles', 'roles') }}</i>{{ authz ? (authz.roles.length ? authz.roles.map((r: string) => roleLabel(r, t)).join(', ') : t('agentDetails.gNoRoles', 'none')) : '—' }}</span>
         <span v-if="canSeeAuthz" class="glance-item"><i>{{ t('agentDetails.gCeiling', 'per-tx ceiling') }}</i>{{ spendCeiling }}</span>
@@ -875,18 +877,18 @@ onMounted(async () => {
         <span class="glance-item"><i>{{ t('agentDetails.gHands', 'spawned') }}</i>{{ handCount === null ? '—' : handCount }}</span>
       </div>
 
-      <div class="ad-tabs">
+      <div class="agd-tabs">
         <button
           v-for="tab in visibleTabs"
           :key="tab"
-          class="ad-tab"
-          :class="{ 'ad-tab--active': activeTab === tab }"
+          class="agd-tab"
+          :class="{ 'agd-tab--active': activeTab === tab }"
           @click="activeTab = tab"
         >{{ tabLabel(tab) }}</button>
       </div>
 
       <!-- ── Tab Content ─────────────────────────────────────────────── -->
-      <div class="ad-tab-content">
+      <div class="agd-tab-content">
 
         <!-- OVERVIEW ──────────────────────────────────────────────────── -->
         <div v-if="activeTab === 'card'" class="tab-body">
@@ -1157,8 +1159,8 @@ onMounted(async () => {
               </div>
               <div class="gov-title">{{ p.title }}</div>
               <div class="gov-stats">
-                <span class="gov-stat gov-stat--for">▲ {{ p.votes_for || 0 }} for</span>
-                <span class="gov-stat gov-stat--against">▼ {{ p.votes_against || 0 }} against</span>
+                <span class="gov-stat gov-stat--for">▲ {{ ballotFigure(p.votes_for, p.tally_weight_mode) }} for</span>
+                <span class="gov-stat gov-stat--against">▼ {{ ballotFigure(p.votes_against, p.tally_weight_mode) }} against</span>
                 <span class="gov-stat gov-stat--voters">{{ p.total_voters || 0 }} voters</span>
                 <span class="gov-stat gov-stat--end">ends {{ formatTimeAgo(p.end_timestamp) }}</span>
               </div>
@@ -1439,7 +1441,7 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.ad-root {
+.agd-root {
   min-height: 100vh;
   padding: 2rem 2.5rem;
   /* Transparent so DashboardLayout's animated dot grid + scan beam +
@@ -1448,7 +1450,7 @@ onMounted(async () => {
   color: #e2e8f0;
   font-family: system-ui, -apple-system, sans-serif;
 }
-.ad-safety-header {
+.agd-safety-header {
   display: flex; gap: 16px; align-items: center;
   padding: 10px 14px; margin-bottom: 18px;
   background: rgba(13, 22, 38, 0.7);
@@ -1457,52 +1459,52 @@ onMounted(async () => {
   font-family: 'IBM Plex Mono', monospace;
 }
 
-.ad-boundary-error {
+.agd-boundary-error {
   margin-bottom: 18px; padding: 14px 16px; border-radius: 10px;
   background: rgba(255, 77, 106, 0.10);
   border: 1px solid rgba(255, 77, 106, 0.6);
   color: #ffb3c1;
   font-family: 'IBM Plex Mono', monospace;
 }
-.ad-boundary-title {
+.agd-boundary-title {
   display: flex; align-items: center; gap: 10px;
   font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase;
   color: #ff4d6a; font-weight: 700;
   margin-bottom: 10px;
 }
-.ad-boundary-dot { width: 10px; height: 10px; border-radius: 50%; background: #ff4d6a; box-shadow: 0 0 10px rgba(255,77,106,0.8); }
-.ad-boundary-msg {
+.agd-boundary-dot { width: 10px; height: 10px; border-radius: 50%; background: #ff4d6a; box-shadow: 0 0 10px rgba(255,77,106,0.8); }
+.agd-boundary-msg {
   margin: 0 0 12px; padding: 10px 12px;
   background: rgba(0,0,0,0.4); border: 1px solid rgba(255, 77, 106, 0.2);
   border-radius: 6px; color: #ffd1d9;
   font-size: 11px; max-height: 200px; overflow: auto;
   white-space: pre-wrap; word-break: break-word;
 }
-.ad-boundary-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.ad-boundary-btn {
+.agd-boundary-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.agd-boundary-btn {
   background: rgba(255,77,106,0.15); border: 1px solid rgba(255,77,106,0.5);
   color: #ff8da3; padding: 6px 14px; border-radius: 5px; cursor: pointer;
   font-family: 'IBM Plex Mono', monospace; font-size: 11px;
 }
-.ad-boundary-btn:hover { background: rgba(255,77,106,0.3); color: #fff; }
-.ad-safety-label {
+.agd-boundary-btn:hover { background: rgba(255,77,106,0.3); color: #fff; }
+.agd-safety-label {
   font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase;
   color: rgba(var(--nc-primary-rgb), 0.85);
   margin-right: 8px;
 }
-.ad-safety-did {
+.agd-safety-did {
   font-size: 12px; color: #c8d8e8;
   background: rgba(255,255,255,0.04); padding: 3px 8px; border-radius: 4px;
   word-break: break-all;
 }
-.ad-safety-id { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; flex: 1; }
-.ad-loading, .ad-notfound {
+.agd-safety-id { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; flex: 1; }
+.agd-loading, .agd-notfound {
   display: flex; flex-direction: column; align-items: center;
   justify-content: center; padding: 80px 20px; gap: 16px;
   color: rgba(200, 216, 232, 0.85); text-align: center;
 }
 .nf-glyph { font-size: 3rem; color: rgba(var(--nc-primary-rgb), 0.55); }
-.ad-loading > span, .ad-notfound > p, .ad-notfound > h3 {
+.agd-loading > span, .agd-notfound > p, .agd-notfound > h3 {
   font-family: 'IBM Plex Mono', monospace;
 }
 .loading-ring {
@@ -1513,29 +1515,29 @@ onMounted(async () => {
 }
 .loading-ring--sm { width: 14px; height: 14px; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.ad-notfound code {
+.agd-notfound code {
   font-family: 'IBM Plex Mono', monospace;
   background: rgba(255,255,255,0.04); padding: 2px 8px; border-radius: 4px;
 }
-.ad-topbar {
+.agd-topbar {
   display: flex; align-items: center; gap: 12px;
   margin-bottom: 1.5rem; flex-wrap: wrap;
 }
-.ad-back-btn {
+.agd-back-btn {
   background: none; border: 1px solid rgba(var(--nc-primary-rgb),0.15); border-radius: 5px;
   padding: 6px 14px; cursor: pointer; font-size: 0.75rem;
   font-family: 'IBM Plex Mono', monospace;
   color: rgba(var(--nc-primary-rgb),0.6); transition: all 0.15s;
 }
-.ad-back-btn:hover { border-color: rgba(var(--nc-primary-rgb),0.4); color: rgba(var(--nc-primary-rgb),0.9); }
-.ad-breadcrumb {
+.agd-back-btn:hover { border-color: rgba(var(--nc-primary-rgb),0.4); color: rgba(var(--nc-primary-rgb),0.9); }
+.agd-breadcrumb {
   display: flex; align-items: center; gap: 6px;
   font-family: 'IBM Plex Mono', monospace; font-size: 0.72rem;
   color: rgba(148,163,184,0.4);
 }
 .bc-sep { color: rgba(var(--nc-primary-rgb),0.2); }
 .bc-name { color: rgba(226,232,240,0.6); }
-.ad-topbar-right { margin-left: auto; display: flex; gap: 8px; }
+.agd-topbar-right { margin-left: auto; display: flex; gap: 8px; }
 /* §AGENTCOCKPIT — credentials block + the status note under the edit form */
 .ov-creds { margin-top: 1.1rem; }
 .ov-cred-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 8px; }
@@ -1549,9 +1551,9 @@ onMounted(async () => {
 .od-note { font-size: 0.68rem; opacity: 0.55; margin-top: 2px; }
 
 /* §AGENTCOCKPIT T3 — the per-tab wrappers had markup and NO rule (all seven of
-   them, plus .ad-tab-content), which is why every tab body sat flush against the
+   them, plus .agd-tab-content), which is why every tab body sat flush against the
    tab row with no rhythm of its own. One rule, not seven. */
-.ad-tab-content { padding-top: .25rem; }
+.agd-tab-content { padding-top: .25rem; }
 /* ⚠ `.tab-tx`, `.tab-gov`, `.tab-disp`, `.tab-caps`, `.tab-metrics`,
    `.tab-lineage` deliberately carry NO rule: they are SELECTOR HOOKS that six
    existing batteries target (checked before touching them). Layout comes from
@@ -1565,7 +1567,7 @@ onMounted(async () => {
 .tab-card--doc { padding-top: 0; }
 
 /* the at-a-glance strip: five facts, one line */
-.ad-glance {
+.agd-glance {
   display: flex; flex-wrap: wrap; gap: .35rem 1.4rem;
   padding: .55rem 0 .7rem; margin-bottom: .2rem;
   border-bottom: 1px solid rgba(148,163,184,0.12);
@@ -1575,50 +1577,50 @@ onMounted(async () => {
 .glance-item i { font-style: normal; text-transform: uppercase; letter-spacing: .08em;
   font-size: .6rem; color: rgba(148,163,184,0.65); }
 
-.ad-edit-btn, .ad-save-btn, .ad-cancel-btn {
+.agd-edit-btn, .agd-save-btn, .agd-cancel-btn {
   padding: 6px 16px; border-radius: 5px; cursor: pointer;
   font-family: 'IBM Plex Mono', monospace; font-size: 0.72rem;
   letter-spacing: 0.08em; transition: all 0.15s;
 }
-.ad-edit-btn {
+.agd-edit-btn {
   background: rgba(var(--nc-primary-rgb),0.08); border: 1px solid rgba(var(--nc-primary-rgb),0.25);
   color: rgba(var(--nc-primary-rgb),0.8);
 }
-.ad-edit-btn:hover { background: rgba(var(--nc-primary-rgb),0.15); }
-.ad-save-btn {
+.agd-edit-btn:hover { background: rgba(var(--nc-primary-rgb),0.15); }
+.agd-save-btn {
   background: rgba(16,185,129,0.1); border: 1px solid rgba(16,185,129,0.3);
   color: rgba(16,185,129,0.9);
 }
-.ad-save-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.ad-cancel-btn {
+.agd-save-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.agd-cancel-btn {
   background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);
   color: rgba(148,163,184,0.6);
 }
-.ad-header {
+.agd-header {
   display: flex; gap: 2rem; align-items: flex-start;
   margin-bottom: 2rem; flex-wrap: wrap;
 }
-.ad-identity { flex: 1; min-width: 0; }
-.ad-status-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.ad-status-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-.ad-status-text {
+.agd-identity { flex: 1; min-width: 0; }
+.agd-status-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.agd-status-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.agd-status-text {
   font-family: 'IBM Plex Mono', monospace; font-size: 0.62rem; letter-spacing: 0.12em;
   color: rgba(148,163,184,0.5);
 }
-.ad-last-active {
+.agd-last-active {
   margin-left: auto; font-family: 'IBM Plex Mono', monospace;
   font-size: 0.62rem; color: rgba(148,163,184,0.3);
 }
-.ad-name {
+.agd-name {
   font-family: 'IBM Plex Mono', monospace; font-size: 1.75rem; font-weight: 700;
   letter-spacing: 0.06em; color: #e2e8f0; margin: 0 0 8px;
 }
-.ad-did-row, .ad-client-row {
+.agd-did-row, .agd-client-row {
   display: flex; align-items: center; gap: 8px;
   font-family: 'IBM Plex Mono', monospace; margin-bottom: 4px;
 }
-.ad-did { font-size: 0.72rem; color: rgba(var(--nc-primary-rgb),0.5); word-break: break-all; }
-.ad-client-id { font-size: 0.68rem; color: rgba(148,163,184,0.35); }
+.agd-did { font-size: 0.72rem; color: rgba(var(--nc-primary-rgb),0.5); word-break: break-all; }
+.agd-client-id { font-size: 0.68rem; color: rgba(148,163,184,0.35); }
 .copy-btn {
   background: none; border: none; cursor: pointer;
   color: rgba(var(--nc-primary-rgb),0.3); font-size: 0.8rem;
@@ -1646,13 +1648,13 @@ onMounted(async () => {
   border-radius: 5px; color: #e2e8f0; outline: none;
   padding: 5px 10px; font-family: 'IBM Plex Mono', monospace; font-size: 0.75rem;
 }
-.ad-summary-cards { display: flex; gap: 1rem; flex-wrap: wrap; align-self: flex-start; }
-.ad-sum-card {
+.agd-summary-cards { display: flex; gap: 1rem; flex-wrap: wrap; align-self: flex-start; }
+.agd-sum-card {
   background: rgba(255,255,255,0.03); border: 1px solid rgba(var(--nc-primary-rgb),0.1);
   border-radius: 8px; padding: 14px 18px; text-align: center; min-width: 100px;
   transition: border-color 0.2s;
 }
-.ad-sum-card:hover { border-color: rgba(var(--nc-primary-rgb),0.2); }
+.agd-sum-card:hover { border-color: rgba(var(--nc-primary-rgb),0.2); }
 .sum-label {
   display: block; font-family: 'IBM Plex Mono', monospace;
   font-size: 0.55rem; letter-spacing: 0.12em;
@@ -1660,21 +1662,21 @@ onMounted(async () => {
 }
 .sum-value { display: block; font-family: 'IBM Plex Mono', monospace; font-size: 1.05rem; font-weight: 700; margin-bottom: 2px; }
 .sum-sub { display: block; font-size: 0.6rem; color: rgba(148,163,184,0.3); }
-.ad-sum-card--liquid .sum-value { color: rgba(var(--nc-primary-rgb),0.9); }
-.ad-sum-card--staked .sum-value { color: rgba(99,179,237,0.85); }
-.ad-sum-card--total .sum-value { color: rgba(226,232,240,0.7); }
-.ad-tabs {
+.agd-sum-card--liquid .sum-value { color: rgba(var(--nc-primary-rgb),0.9); }
+.agd-sum-card--staked .sum-value { color: rgba(99,179,237,0.85); }
+.agd-sum-card--total .sum-value { color: rgba(226,232,240,0.7); }
+.agd-tabs {
   display: flex; gap: 0; border-bottom: 1px solid rgba(var(--nc-primary-rgb),0.1);
   margin-bottom: 1.5rem; overflow-x: auto;
 }
-.ad-tab {
+.agd-tab {
   padding: 10px 20px; background: none; border: none; cursor: pointer;
   font-family: 'IBM Plex Mono', monospace; font-size: 0.68rem; letter-spacing: 0.1em;
   color: rgba(148,163,184,0.4); transition: all 0.15s; white-space: nowrap;
   border-bottom: 2px solid transparent; margin-bottom: -1px;
 }
-.ad-tab:hover { color: rgba(148,163,184,0.7); }
-.ad-tab--active { color: rgba(var(--nc-primary-rgb),0.9); border-bottom-color: rgba(var(--nc-primary-rgb),0.7); }
+.agd-tab:hover { color: rgba(148,163,184,0.7); }
+.agd-tab--active { color: rgba(var(--nc-primary-rgb),0.9); border-bottom-color: rgba(var(--nc-primary-rgb),0.7); }
 .tab-section-header { display: flex; align-items: center; gap: 12px; margin-bottom: 1rem; }
 .tsh-title {
   font-family: 'IBM Plex Mono', monospace; font-size: 0.65rem; letter-spacing: 0.14em;
@@ -1895,7 +1897,7 @@ onMounted(async () => {
 .ov-bond-stats { display: flex; gap: 1.2rem; flex-wrap: wrap; font-size: 0.75rem; opacity: 0.85; }
 .ov-bond-actions { display: flex; flex-direction: column; gap: 0.4rem; align-items: flex-start; }
 .ov-bond-error { color: #f87171; }
-.ad-notmine {
+.agd-notmine {
   margin: 0 0 0.75rem; padding: 0.55rem 0.8rem; border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 6px;
   color: #c3ccd8; font-size: 0.8rem; background: rgba(148, 163, 184, 0.06);
 }

@@ -692,12 +692,16 @@ async def dispatch_webhook_for_agents(
     agent_dids: List[str],
     *,
     source_label: str = "endpoint",
+    name_agents: Optional[str] = None,
 ) -> int:
     """Owner-scoped webhook fan-out (A1, 2026-07-24): resolve the creator developer
     of each DID and emit the event scoped to each distinct owner. The standard
     primitive for the per-tenant lifecycle events (agent.*, staking.*, contract.*,
     dispute.*) that used to be subscribable-but-never-fired. Best-effort — a
-    lookup/dispatch failure logs and never disturbs the calling flow."""
+    lookup/dispatch failure logs and never disturbs the calling flow.
+    V0678 77-L6: `name_agents` (a key) adds to each owner's copy of the event the DIDs among `agent_dids` that owner
+    created, in the order given, so an owner with several agents in a conversation knows which one an event is for;
+    another owner's agents are never named in it. Without it every owner gets the event as before."""
     total = 0
     try:
         from agentvault_registry.database import get_db_context
@@ -707,12 +711,19 @@ async def dispatch_webhook_for_agents(
             return 0
         async with get_db_context() as db:
             rows = (await db.execute(_text(
-                "SELECT DISTINCT creator_developer_id FROM agents WHERE did = ANY(:d) "
+                "SELECT did, creator_developer_id FROM agents WHERE did = ANY(:d) "
                 "AND creator_developer_id IS NOT NULL"
-            ), {"d": dids})).scalars().all()
-        for dev_id in rows:
+            ), {"d": dids})).all()
+        owned: Dict[int, List[str]] = {}
+        for did, dev_id in rows:
+            owned.setdefault(int(dev_id), []).append(did)
+        for dev_id, theirs in owned.items():
+            data = event_data
+            if name_agents:
+                order = {d: i for i, d in enumerate(dids)}
+                data = {**event_data, name_agents: sorted(set(theirs), key=lambda d: order.get(d, 0))}
             total += await dispatch_webhook_event(
-                event_type, event_data, source_label=source_label, developer_id=int(dev_id))
+                event_type, data, source_label=source_label, developer_id=dev_id)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[ReactorHelper:{source_label}] {event_type} owner-scoped dispatch failed: {e}")
     return total

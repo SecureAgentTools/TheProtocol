@@ -8,6 +8,9 @@ the ones nobody templated — and this lane's halves turned out to be TWO env va
 can already read its parent's index through the parent's own public proxy (measured live before the code was
 written: health 200 and graphql 200 from inside cloud-op-amsterdam-registry, unauthenticated).
 
+V0672 72-OP2: the two values became ONE flag, DIRECTORY_VIA_PARENT: the operator reads the index through its own registry, which
+relays to its frame over the federation lane, and its console reads it same-origin (tests/test_operator_directory_v0672.py).
+
 Structural: the provisioner is an async function against a live host, so the ENV BLOCK is parsed rather than run.
 Control: both tests RED against the pre-fix source via OPDIST_SRC.
 """
@@ -29,23 +32,19 @@ def _provisioner() -> str:
     return path.read_text(encoding="utf-8")
 
 
-def test_the_operator_env_carries_both_halves_of_the_lane():
-    """Both, or neither is worth writing: the registry ANDs the flag with the address and the console ANDs them
-    again, which is how shipping two of three halves still rendered nothing in §FRAMELIC."""
+def test_the_operator_env_carries_the_one_flag_of_the_lane():
+    """V0672 72-OP2: one flag writes every half (the relay through the operator's own registry, its advertised same-origin
+    address, the console's strip). The §OPDIST pair is gone: a DIRECTORY_PUBLIC_URL here would outrank the flag and point the
+    operator's console at the frame's public path, cross-origin."""
     src = _provisioner()
-    assert 'f.write(f"DIRECTORY_PUBLIC_URL=' in src, "the operator must be told where the index is"
-    assert 'f.write("DISCOVERY_VIA_DIRECTORY=true' in src, "and that it may use it"
+    assert 'f.write("DIRECTORY_VIA_PARENT=true' in src, "the operator must be told to read its frame's index through itself"
+    assert 'f.write(f"DIRECTORY_PUBLIC_URL=' not in src and 'f.write("DISCOVERY_VIA_DIRECTORY=true' not in src
 
 
-def test_the_address_is_the_public_one_an_operator_can_resolve():
-    """§MTLSGAP row 203 measured that CENTRAL_REGISTRY_URL is an internal docker name an operator cannot resolve,
-    and the whole point of MAINFRAME_PUBLIC_URL is to be the one it can."""
+def test_the_flag_is_written_only_where_the_parent_is_known():
+    """The relay needs the parent lane, which finds the parent by its public host (MAINFRAME_PUBLIC_URL among them): the flag
+    sits inside the https-only branch, where that host is real."""
     src = _provisioner()
-    line = next(l for l in src.splitlines() if "DIRECTORY_PUBLIC_URL=" in l)
-    assert "_mainframe_public" in line, f"the index address must be the public base: {line.strip()}"
-    assert "CENTRAL_REGISTRY_URL" not in line
-    assert "/api/v1/public/directory" in line, "the parent's own proxy path, the one its console uses"
-    # and it must sit inside the https-only branch, or an operator gets an address that cannot work
     body = src[src.index('if _mainframe_public.startswith("https://"):'):]
-    assert body.index("DIRECTORY_PUBLIC_URL=") < body.index("else:"), (
+    assert body.index("DIRECTORY_VIA_PARENT=true") < body.index("else:"), (
         "the lane must be written only where the public base is real")

@@ -160,7 +160,7 @@ def test_a_list_without_its_own_signature_is_dropped(monkeypatch):
 def test_the_digest_a_reconciler_pulls_carries_the_list(monkeypatch):
     _keys(monkeypatch)
 
-    async def _resolve(db, v):
+    async def _resolve(db, v, **_kw):          # V0677 77-XP: the mirror's reads pass licence_ok
         return "asia" if "asia" in (v or "").lower() else None
     monkeypatch.setattr(xf, "enabled", lambda: True)
     monkeypatch.setattr(xf, "resolve_peer_name", _resolve)

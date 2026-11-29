@@ -3,7 +3,14 @@
 // by vectors made by running that Python (path.vectors.json); the registry decides again at every step.
 export const REPOSITORY = 'theprotocol/AgentVault'
 export const CONSOLE_PREFIX = 'agentvault_registry/src/agentvault_registry/static/new_registry_frontend/src/'
-export const OPEN_PATHS: Record<string, string[]> = { [REPOSITORY]: [CONSOLE_PREFIX] }
+// T13 (Batch B P6-9): the public repository (the code host's theprotocol/TheProtocol; the registry names it `public:` + that). A contribution arrives as a branch of the
+// person's FORK of it, and its open paths are the console's src under the repository's AgentVault folder (CODE_CHANGE_OPEN_PATHS on EU, 2026-11-17). The registry
+// decides again at the press: where it does not open the repository, its own sentence is shown.
+export const PUBLIC_REPOSITORY = 'public:theprotocol/TheProtocol'
+export const PUBLIC_PREFIX = 'AgentVault/' + CONSOLE_PREFIX
+export const OPEN_PATHS: Record<string, string[]> = { [REPOSITORY]: [CONSOLE_PREFIX], [PUBLIC_REPOSITORY]: [PUBLIC_PREFIX] }
+/** A fork as the code host names it: owner/name. */
+export const FORK = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+$/
 export const MAX_PATHS = 50
 export const MAX_PATH_LEN = 300
 
@@ -24,10 +31,11 @@ export const isForbidden = (p: string): boolean => FORBIDDEN.test(p)
 export const isSensitive = (p: string): boolean => SENSITIVE.test(p)
 export const isCommitId = (v: string): boolean => SHA.test(v)
 
-/** Whether a change may name these paths in this phase, and whether it is sensitive. A refusal says why (the registry's own sentence). */
-export function checkPaths(repository: string, paths: unknown[]): PathCheck {
+/** Whether a change may name these paths in this phase, and whether it is sensitive. A refusal says why (the registry's own sentence). `open` is what the
+ *  registry answered (GET /code-changes-open-paths, V0670 70-C4); without it, the open paths this console knows. */
+export function checkPaths(repository: string, paths: unknown[], open?: Record<string, string[]> | null): PathCheck {
   const no = (reason: string): PathCheck => ({ ok: false, reason, sensitive: false, paths: [] })
-  const prefixes = OPEN_PATHS[repository]
+  const prefixes = (open || OPEN_PATHS)[repository]
   if (!prefixes) return no(`the repository ${pyRepr(repository)} is not open to proposals in this phase`)
   if (!paths.length) return no('no paths: name the files or directories the change touches')
   if (paths.length > MAX_PATHS) return no(`more than ${MAX_PATHS} paths`)

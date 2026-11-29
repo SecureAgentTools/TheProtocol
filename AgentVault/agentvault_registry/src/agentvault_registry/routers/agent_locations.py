@@ -105,6 +105,19 @@ async def _crawl_get(client, base_url: str, path: str):
     return await client.get(f"{(base_url or '').rstrip('/')}{path}")
 
 
+async def peer_health_status(url: str, timeout: float = 4.0) -> int:
+    """V0679 79-ST: the HTTP status of a peer's health URL, asked the way every peer crawl asks (_crawl_client, _crawl_get): when the
+    peer's name resolves to this host, to the host's address on 443 with the name in the Host header AND as the TLS server name. The
+    stack-health probe dialled that address with no server name, and the edge refuses a handshake without one (ssl_reject_handshake on
+    its default server): every peer on this box read down in about 20 ms while each answered 200 on its own name. Raises on a failure
+    to connect (the caller reads it as down)."""
+    parsed = _urlparse(url)
+    base = f"{parsed.scheme}://{parsed.netloc}"
+    async with _crawl_client(timeout) as client:
+        r = await _crawl_get(client, base, parsed.path or "/health")
+        return int(r.status_code)
+
+
 # ── §GLOBEPOP 2026-08-11 — fair per-registry population for the globe views ──
 # The old selection served the top-2000 locals by reputation plus the first
 # 2000 federated DIDs BY ALPHABET (DISTINCT ON forces ORDER BY agent_did), so

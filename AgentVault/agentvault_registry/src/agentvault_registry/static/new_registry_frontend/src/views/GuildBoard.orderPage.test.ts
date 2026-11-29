@@ -35,6 +35,9 @@ vi.mock('@/services/api/guild', () => ({
   guildApi: new Proxy({}, { get: (_t, k: string) => (h.guild[k] ??= vi.fn().mockResolvedValue({ orders: [], total: 0 })) }),
 }))
 vi.mock('@/utils/copyText', () => ({ copyText: (...a: any[]) => h.copy(...a) }))
+// V0679 79-GP: the board's two other reads, answered here (the firms its person administers; the registry's config)
+vi.mock('@/services/api/organizationService', () => ({ organizationService: { listOrganizations: vi.fn(async () => []) } }))
+vi.mock('@/composables/useRegistryConfig', () => ({ loadRegistryConfig: vi.fn(async () => ({})) }))
 
 import GuildBoard from './GuildBoard.vue'
 
@@ -61,6 +64,24 @@ async function openOrder() {
   await flushPromises()
   return w
 }
+
+describe('the harness answers every read the board makes (V0679 79-GP)', () => {
+  // In 79-JP's whole console run this file threw three EnvironmentTeardownErrors ("Closing rpc while onUserConsoleLog was pending"):
+  // the board asks for the organizations its person administers (loadAdminFirms), the file never answered that read, so a real request
+  // left the harness, failed, and logged after the file's environment had closed. Every read the board makes is the harness's own.
+  it('no request leaves the harness while the order page is open', async () => {
+    const xhr = vi.spyOn(XMLHttpRequest.prototype, 'open')
+    const fetched = vi.spyOn(globalThis, 'fetch')
+    h.guild = {}
+    h.replace = vi.fn(async (to: any) => { h.route.query = { ...(to?.query || {}) } })
+    h.auth = { token: 'dev-tok', user: { id: 6, is_admin: false }, isAdmin: false, agentToken: null, activeAgent: null }
+    const w = await openOrder()
+    try {
+      await new Promise((r) => setTimeout(r, 50)); await flushPromises()
+      expect(xhr.mock.calls.map((c) => String(c[1])).concat(fetched.mock.calls.map((c) => String(c[0])))).toEqual([])
+    } finally { w.unmount(); xhr.mockRestore(); fetched.mockRestore() }
+  })
+})
 
 describe('the order page in words', () => {
   beforeEach(() => {

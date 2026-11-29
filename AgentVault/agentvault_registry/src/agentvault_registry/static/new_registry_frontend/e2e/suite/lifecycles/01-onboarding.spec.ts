@@ -5,7 +5,7 @@
  * wrong password refused without ending anything.
  */
 import { test, expect } from '../support/fixtures'
-import { ledger, newPassword } from '../support/accounts'
+import { ledger, newPassword, reconsentPassed } from '../support/accounts'
 import { uniqueName } from '../support/env'
 import { currentRoute, firstOf, loginWithForm, openRoute, settle, signedIn, toast } from '../support/ui'
 
@@ -77,8 +77,11 @@ test('onboarding_register_login_logout @first-visit', async ({ page, steps, api,
     const landed = await loginWithForm(page, email, password)
     expect(await signedIn(page)).toBe(true)
     expect(landed).not.toMatch(/^\/login/)
-    // A person who accepted the terms a minute ago must not be asked to accept them again.
+    // A person who accepted the terms a minute ago must not be asked to accept them again. The suite answers the prompt
+    // wherever it stands in the way (loginWithForm, the page's locator handler), so an empty screen proves nothing here:
+    // the count of its answers is the measurement.
     await expect(page.locator('[data-testid="legal-reconsent-later"]')).toHaveCount(0)
+    expect(reconsentPassed(page), 'the console asked again for the terms this person accepted a minute ago').toBe(0)
     return `landed on ${landed}`
   })
 

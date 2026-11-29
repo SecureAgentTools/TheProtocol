@@ -265,7 +265,7 @@ async def admin_request(
         auth     : Must be admin developer context
         method   : HTTP method — GET | POST | PUT | DELETE | PATCH
         endpoint : Registry path, e.g. /api/v1/admin/dashboard
-        body     : Optional JSON request body (for POST/PUT/PATCH)
+        body     : Optional JSON request body (for POST/PUT/PATCH, and a DELETE whose route reads one)
         params   : Optional query parameters dict
 
     Returns:
@@ -320,7 +320,12 @@ async def admin_request(
             if method == "GET":
                 resp = await client.get(url, params=params, headers=headers)
             elif method == "DELETE":
-                resp = await client.delete(url, params=params, headers=headers)
+                # V0669 C6: client.delete takes no body, so a route that reads one (DELETE /admin/developers/{id} and its
+                # confirm_email) answered 422 through the bridge; a DELETE without a body is sent as before
+                if body is not None:
+                    resp = await client.request("DELETE", url, json=body, params=params, headers=headers)
+                else:
+                    resp = await client.delete(url, params=params, headers=headers)
             elif method == "POST":
                 resp = await client.post(url, json=body, params=params, headers=headers)
             elif method == "PUT":
@@ -3717,7 +3722,7 @@ ADMIN_TOOL_SCHEMAS = [
                 },
                 "body": {
                     "type": "object",
-                    "description": "JSON request body (for POST/PUT/PATCH)"
+                    "description": "JSON request body (for POST/PUT/PATCH, and a DELETE whose route reads one)"
                 },
                 "params": {
                     "type": "object",

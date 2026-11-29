@@ -647,69 +647,116 @@ def _listed_name(container) -> str:
     return str(getattr(container, "name", None) or "")
 
 
-def _stats_for_one_container(container) -> Optional[Tuple[str, Dict[str, Any]]]:
-    """Collect stats for a single container. Blocks ~1-2s on Docker daemon.
+# V0674 74-DS: the wait between the two readings of the host's one sampling pass (see _read_twice)
+STATS_SAMPLE_GAP_SEC = 1.0
+_sleep = time.sleep
 
-    Returns (container_name, stats_dict) or None if collection fails.
-    Extracted as a worker function so the outer collector can parallelize
-    across containers via a ThreadPoolExecutor.
+
+def _stats_for_one_container(container) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """Collect stats for a single container from ONE document that carries both readings (stream=False).
+
+    Returns (container_name, stats_dict) or None if collection fails. The runner's rows come through here (the runner
+    samples for itself); the socket route samples the whole host at once (_read_twice) and shapes each container with
+    _shape_container_stats.
     """
     try:
-        container_stats = container.stats(stream=False)
-
-        # CPU percentage
-        cpu_delta = container_stats["cpu_stats"]["cpu_usage"]["total_usage"] - \
-                    container_stats["precpu_stats"]["cpu_usage"]["total_usage"]
-        system_cpu_delta = container_stats["cpu_stats"]["system_cpu_usage"] - \
-                           container_stats["precpu_stats"]["system_cpu_usage"]
-        number_cpus = len(container_stats["cpu_stats"]["cpu_usage"].get("percpu_usage", [])) or 1
-        cpu_percentage = 0.0
-        if system_cpu_delta > 0 and cpu_delta > 0:
-            cpu_percentage = (cpu_delta / system_cpu_delta) * number_cpus * 100.0
-
-        # Memory
-        memory_usage = container_stats["memory_stats"].get("usage", 0)
-        memory_limit = container_stats["memory_stats"].get("limit", 1)
-        memory_percentage = (memory_usage / memory_limit) * 100 if memory_limit > 0 else 0
-
-        # Network
-        networks = container_stats.get("networks", {})
-        network_rx = sum(net.get("rx_bytes", 0) for net in networks.values())
-        network_tx = sum(net.get("tx_bytes", 0) for net in networks.values())
-
-        # Block I/O
-        blkio_stats = container_stats.get("blkio_stats", {})
-        io_service_bytes = blkio_stats.get("io_service_bytes_recursive", []) or []
-        disk_read = sum(stat.get("value", 0) for stat in io_service_bytes if stat.get("op") == "Read")
-        disk_write = sum(stat.get("value", 0) for stat in io_service_bytes if stat.get("op") == "Write")
-
-        return _listed_name(container), {
-            "id": container.short_id,
-            "status": container.status,
-            "cpu": {"percentage": round(cpu_percentage, 2), "cores": number_cpus},
-            "memory": {
-                "usage_bytes": memory_usage,
-                "limit_bytes": memory_limit,
-                "percentage": round(memory_percentage, 2),
-                "usage_mb": round(memory_usage / (1024 * 1024), 2),
-                "limit_mb": round(memory_limit / (1024 * 1024), 2),
-            },
-            "network": {
-                "rx_bytes": network_rx,
-                "tx_bytes": network_tx,
-                "rx_mb": round(network_rx / (1024 * 1024), 2),
-                "tx_mb": round(network_tx / (1024 * 1024), 2),
-            },
-            "disk": {
-                "read_bytes": disk_read,
-                "write_bytes": disk_write,
-                "read_mb": round(disk_read / (1024 * 1024), 2),
-                "write_mb": round(disk_write / (1024 * 1024), 2),
-            },
-        }
+        return _shape_container_stats(container, container.stats(stream=False))
     except Exception as exc:
         logger.warning(f"[docker-stats] container {_listed_name(container) or '?'} stats failed: {exc!r}")
         return None
+
+
+def _shape_container_stats(container, container_stats) -> Tuple[str, Dict[str, Any]]:
+    """The view's arithmetic over one stats document (cpu_stats against precpu_stats): CPU, memory, network, disk."""
+    # CPU percentage
+    cpu_delta = container_stats["cpu_stats"]["cpu_usage"]["total_usage"] - \
+                container_stats["precpu_stats"]["cpu_usage"]["total_usage"]
+    system_cpu_delta = container_stats["cpu_stats"]["system_cpu_usage"] - \
+                       container_stats["precpu_stats"]["system_cpu_usage"]
+    number_cpus = len(container_stats["cpu_stats"]["cpu_usage"].get("percpu_usage", [])) or 1
+    cpu_percentage = 0.0
+    if system_cpu_delta > 0 and cpu_delta > 0:
+        cpu_percentage = (cpu_delta / system_cpu_delta) * number_cpus * 100.0
+
+    # Memory
+    memory_usage = container_stats["memory_stats"].get("usage", 0)
+    memory_limit = container_stats["memory_stats"].get("limit", 1)
+    memory_percentage = (memory_usage / memory_limit) * 100 if memory_limit > 0 else 0
+
+    # Network
+    networks = container_stats.get("networks", {})
+    network_rx = sum(net.get("rx_bytes", 0) for net in networks.values())
+    network_tx = sum(net.get("tx_bytes", 0) for net in networks.values())
+
+    # Block I/O
+    blkio_stats = container_stats.get("blkio_stats", {})
+    io_service_bytes = blkio_stats.get("io_service_bytes_recursive", []) or []
+    disk_read = sum(stat.get("value", 0) for stat in io_service_bytes if stat.get("op") == "Read")
+    disk_write = sum(stat.get("value", 0) for stat in io_service_bytes if stat.get("op") == "Write")
+
+    return _listed_name(container), {
+        "id": container.short_id,
+        "status": container.status,
+        "cpu": {"percentage": round(cpu_percentage, 2), "cores": number_cpus},
+        "memory": {
+            "usage_bytes": memory_usage,
+            "limit_bytes": memory_limit,
+            "percentage": round(memory_percentage, 2),
+            "usage_mb": round(memory_usage / (1024 * 1024), 2),
+            "limit_mb": round(memory_limit / (1024 * 1024), 2),
+        },
+        "network": {
+            "rx_bytes": network_rx,
+            "tx_bytes": network_tx,
+            "rx_mb": round(network_rx / (1024 * 1024), 2),
+            "tx_mb": round(network_tx / (1024 * 1024), 2),
+        },
+        "disk": {
+            "read_bytes": disk_read,
+            "write_bytes": disk_write,
+            "read_mb": round(disk_read / (1024 * 1024), 2),
+            "write_mb": round(disk_write / (1024 * 1024), 2),
+        },
+    }
+
+
+def _read_twice(containers) -> list:
+    """V0674 74-DS: two ONE-SHOT readings of every container with ONE wait between them: [(container, document | None)].
+
+    The Engine API's stream=false makes the daemon take two readings about a second apart for each container it is asked
+    about, so a pool of 16 paid that wait once per round of 16 (25 containers read in 6.6 s here, and 30.8 s beside a
+    console proof). A one-shot read answers at once with the counters so far: every container is read, the host waits
+    ONCE, every container is read again, and the first reading stands in for precpu_stats. A container that fails
+    either reading is None (skipped, as before): one that vanished costs its own row, never the route.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    if not containers:
+        return []
+
+    def read(c):
+        try:
+            return c.stats(stream=False, one_shot=True)
+        except Exception as exc:  # noqa: BLE001 — one container's failure is its own row
+            logger.warning(f"[docker-stats] container {_listed_name(c) or '?'} stats failed: {exc!r}")
+            return None
+
+    def one_pass():
+        with ThreadPoolExecutor(max_workers=min(16, len(containers))) as pool:
+            return list(pool.map(read, containers))
+
+    first = one_pass()
+    _sleep(STATS_SAMPLE_GAP_SEC)
+    second = one_pass()
+    out = []
+    for c, a, b in zip(containers, first, second):
+        if a is None or b is None:
+            out.append((c, None))
+            continue
+        doc = dict(b)
+        doc["precpu_stats"] = a.get("cpu_stats") or {}
+        out.append((c, doc))
+    return out
 
 
 def _collect_docker_stats_sync() -> Dict[str, Any]:
@@ -725,7 +772,6 @@ def _collect_docker_stats_sync() -> Dict[str, Any]:
     (returns the value calculated since last call); harmless when polled
     every refresh tick (>1s apart) which is the common dashboard cadence.
     """
-    from concurrent.futures import ThreadPoolExecutor
     from agentvault_registry.services import host_observe as _ho
 
     # §F6 WP6.2 slice 2: CONTAINER_OBSERVE_VIA=runner reads THIS frame's own compose project through the frame runner (it
@@ -744,13 +790,22 @@ def _collect_docker_stats_sync() -> Dict[str, Any]:
         candidates = [c for c in client.containers.list(sparse=True) if 'agentvault' in _listed_name(c).lower()]
 
     stats: Dict[str, Any] = {}
-    if candidates:
-        with ThreadPoolExecutor(max_workers=min(16, len(candidates))) as pool:
-            for outcome in pool.map(_stats_for_one_container, candidates):
-                if outcome is None:
-                    continue
-                name, container_stats = outcome
-                stats[name] = container_stats
+    if source == "runner":
+        # the runner has already sampled its project (tools/frame-runner op_container_stats): its rows carry both readings
+        for c in candidates:
+            outcome = _stats_for_one_container(c)
+            if outcome is not None:
+                stats[outcome[0]] = outcome[1]
+    else:
+        for c, doc in _read_twice(candidates):
+            if doc is None:
+                continue
+            try:
+                name, container_stats = _shape_container_stats(c, doc)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"[docker-stats] container {_listed_name(c) or '?'} stats failed: {exc!r}")
+                continue
+            stats[name] = container_stats
 
     # Host system stats — psutil.cpu_percent(interval=0) is non-blocking.
     host_stats = {
@@ -3857,6 +3912,44 @@ async def admin_svid_refresh(
     if not ok:
         raise HTTPException(status_code=503, detail=message)
     return {"ok": True, "message": message, "spiffe_id": svid_client.spiffe_id}
+
+
+@router.post("/ledger-probe", summary="Write one ledger probe event and return its key (the ledger-write check)")
+async def ledger_probe(
+    body: Optional[Dict[str, Any]] = Body(None),
+    current_developer: models.Developer = Security(security.require_admin_flag("admin_treasury")),
+):
+    """V0677 77-HB1 (DESIGN_2026-11-25_AGENT_REACHABILITY.md, part HB1): the ledger-write check's own event.
+
+    The production roll's gate and the testers used to prove that this registry's event store takes a write by sending an
+    AgentHeartbeat; heartbeats are leaving the ledger. This writes ONE `LedgerProbe` (registry only, skipped by the projection: it
+    moves nothing) under a fresh key, straight to the store (never the outbox), and returns the key. Only the store says whether it
+    landed: the emitter answers true for a write its policy refused, so the answer names a refusal when the emitter saw one and the
+    caller reads the store by the key. An optional `note` (at most 200 characters) is kept in the event; nothing else is taken."""
+    from agentvault_registry.event_emitter import get_event_emitter
+    note = str((body or {}).get("note") or "")[:200]
+    probe_id = uuid.uuid4().hex
+    key = f"ledger-probe-{probe_id}"
+    outcome: Dict[str, Any] = {}
+    answered = await get_event_emitter().emit(
+        event_type="LedgerProbe",
+        aggregate_id=f"ledger-probe:{probe_id}",
+        aggregate_type="System",
+        data={"probe_id": probe_id, "note": note, "by_developer": getattr(current_developer, "id", None)},
+        idempotency_key=key,
+        max_retries=1,
+        defer=False,
+        outcome=outcome,
+    )
+    return {
+        "event_type": "LedgerProbe",
+        "aggregate_id": f"ledger-probe:{probe_id}",
+        "idempotency_key": key,
+        "emitter_answered": bool(answered),
+        "blocked_by_policy": bool(outcome.get("blocked_by_policy")),
+        "store_status": outcome.get("status"),
+        "read_back": "the event store alone says whether it landed: read it by this idempotency_key",
+    }
 
 
 # Export router

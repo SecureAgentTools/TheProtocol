@@ -28,6 +28,7 @@ RAIL = {
     "guild.order.live": "Guild rail",          # V0652 (aa)
     "code.change.live": "code changes rail",   # V0666 D3
     "content.change.live": "code changes rail",   # V0667 D5b
+    "compliance.report": "compliance report rail",   # V0674 74-RC
 }
 
 

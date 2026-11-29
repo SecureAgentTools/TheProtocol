@@ -164,7 +164,9 @@
     "prev": "上一页",
     "refresh": "刷新",
     "subtitle": "最近的 security_audit_logs 记录。支持筛选、下钓和导出。",
-    "title": "审计日志"
+    "title": "审计日志",
+    "actorAgent": "代理",
+    "actorUnknown": "未知执行者"
   },
   "adminBridgeView": {
     "error": {
@@ -208,7 +210,8 @@
       "titleHint": "{len} / 200",
       "titleLabel": "标题",
       "titlePlaceholder": "例如：周六 14:00 UTC 维护窗口",
-      "typeLabel": "类型"
+      "typeLabel": "类型",
+      "sendBtnOrg": "发送给组织成员"
     },
     "confirmReinstate": {
       "body": "「{title}」将重新出现在社区中心，以及未关闭它的开发者面前。此操作不会重新推送 WebSocket 消息（会造成混淆）。",
@@ -319,7 +322,8 @@
       "retractedTitle": "已撤回",
       "saveFailedTitle": "保存失败",
       "savedBody": "广播 #{id} 已更新",
-      "savedTitle": "已保存"
+      "savedTitle": "已保存",
+      "broadcastSentOrgBody": "「{title}」已发送给组织成员"
     }
   },
   "adminCanariesView": {
@@ -512,7 +516,10 @@
       "status": "状态",
       "twoFa": "2FA"
     },
-    "twoFAEnabled": "已启用2FA"
+    "twoFAEnabled": "已启用2FA",
+    "permissions": {
+      "regulatorScope": "监管方页面及其操作（签发、重新送达、撤回、查看）：仅供监管框架的负责人使用，不开放其他任何内容"
+    }
   },
   "adminEmailView": {
     "error": {
@@ -605,14 +612,14 @@
   "adminFiatPricingView": {
     "addTier": "+ 添加层级",
     "auditNote": "审计备注（必填）",
-    "avtCol": "AVT/€",
+    "avtCol": "单位/€",
     "bonusCol": "奖励",
     "cancelBtn": "取消",
     "colCount": "数量",
     "colNewVersion": "新版本",
     "colRange": "范围",
     "colTiers": "层级",
-    "colTotalAvt": "AVT 总计",
+    "colTotalAvt": "单位总计",
     "colTotalEur": "EUR 总计",
     "confirmPrompt": "输入 <code>I UNDERSTAND</code> 确认：",
     "confirmText": "这将安装新版本并成为每次法币购买的实时定价。无法撤销（只能被另一个版本取代）。",
@@ -621,7 +628,7 @@
     "failed": "加载失败。请检查 API + admin_treasury 标志。",
     "floorCol": "下限",
     "floorLabel": "下限 (€)",
-    "h1": "EUR → AVT 定价配置",
+    "h1": "EUR → 单位 定价配置",
     "histColBy": "创建者",
     "histColCreated": "创建时间",
     "histColNote": "备注",
@@ -645,8 +652,8 @@
     "simSub": "纯数学计算。不写入数据库。对任何需求场景运行提案。",
     "simulate": "▶ 运行模拟",
     "simulating": "⟳ 模拟中…",
-    "startFeeCollector": "初始 fee_collector AVT",
-    "startTreasury": "初始国库 AVT",
+    "startFeeCollector": "初始 fee_collector 单位",
+    "startTreasury": "初始国库单位",
     "statusActive": "活动",
     "statusArchived": "已归档",
     "sub": "实时、版本化、已审计。每次更改都插入新行并归档之前的行。需要备注 + 原子交换。模拟器是纯数学计算，不写入任何内容 — 在保存前使用它。",
@@ -777,7 +784,12 @@
     "sweeping": "清扫中…",
     "totalShown": "已显示合计",
     "txLabel": "交易",
-    "updated": "已更新"
+    "updated": "已更新",
+    "parkedHeld": "待定",
+    "parkedHeldLabel": "待定",
+    "parkedHeldNote": "标为“待定”的行是付款方可能已动用资金的付款：退款可能导致重复支付。保管方会以其自有密钥完成待定的本地投递；待定的兑换、两阶段投递、重新投递或退款需等待账本核对（其密钥或转账 ID 在该行中）；在此之前，本帧不会再次投递或退款该路由。",
+    "parkedHeldNoteTitle": "待定，未退款。",
+    "parkedHeldTip": "付款一方的结果未知：系统不会自行退款"
   },
   "adminMarketplaceView": {
     "actions": {
@@ -1084,7 +1096,7 @@
       "copied": "✓ 已复制",
       "copy": "复制",
       "deployedTitle": "主权代理已部署",
-      "fundingDone": "<strong>1,000 AVT</strong> 创世补助已从国库转移",
+      "fundingDone": "<strong>1,000 单位</strong> 创世补助已从国库转移",
       "goToAgents": "前往我的代理",
       "secretWarn": "<strong>仅显示一次 — 永不可恢复。</strong> 请在继续之前复制并安全存储。",
       "subtitle": "您的代理已在TheProtocol网络上激活。请安全存储您的凭证 — 一旦丢失将无法恢复。"
@@ -1197,7 +1209,15 @@
       "pipelines": "流水线",
       "versions": "版本"
     },
-    "title": "代理 CI/CD"
+    "title": "代理 CI/CD",
+    "relay": {
+      "actionRefused": "未完成：{detail}",
+      "failed": "刚才无法读取中继状态。",
+      "failedHttp": "无法读取中继状态（HTTP {status}）。",
+      "refreshFailed": "上一次刷新未读到状态（{what}）；卡片显示的是此前读取的状态。",
+      "refused": "注册表不会调用此智能体卡片上的中继地址：{detail}",
+      "silent": "此智能体的卡片写有中继地址，但未返回中继状态：{detail}"
+    }
   },
   "agentDetailsView": {
     "lastActive": "上次活动 {ago}",
@@ -1565,13 +1585,31 @@
     "uptime": "正常运行时间",
     "viewAll": "查看全部 →",
     "vsLastWeek": "% 与上周相比",
-    "warning": "警告"
+    "warning": "警告",
+    "evals": {
+      "colLatency": "延迟",
+      "colResult": "结果",
+      "colScore": "分数",
+      "colSuite": "套件",
+      "colWhen": "时间",
+      "empty": "尚无评测结果。评测会按已发布的任务套件为此代理打分，分数计入声誉。（本注册中心可能未启用评测。）",
+      "fail": "未通过",
+      "pass": "通过",
+      "refresh": "刷新",
+      "title": "代理评测"
+    },
+    "evalsTab": "评测",
+    "refreshMetrics": "刷新指标",
+    "refreshReputation": "刷新声誉"
   },
   "agentSwitcher": {
     "select": "选择代理",
     "emptyTitle": "还没有钱包代理",
     "emptyBody": "这里的一切都以你的某个代理身份进行。钱包代理是第一个：一个持有你资金的身份，无需代码。",
-    "emptyCta": "创建你的钱包代理"
+    "emptyCta": "创建你的钱包代理",
+    "searchFailed": "刚才无法搜索你的整个舰队。",
+    "searchFailedLocal": "此处加载的智能体中没有与“{q}”匹配的。",
+    "searchFailedSlice": "刚才无法搜索你的整个舰队：以下仅为此处加载的智能体。"
   },
   "agents": {
     "actions": {
@@ -1679,7 +1717,8 @@
   "apiTesterContainerView": {
     "tabs": {
       "endpoints": "端点"
-    }
+    },
+    "endpointsUnread": "刚才无法读取端点列表。"
   },
   "apiTesterView": {
     "subtitle": "使用实时响应测试所有 API 端点",
@@ -1690,41 +1729,6 @@
     "dismiss": "关闭",
     "skipToContent": "跳到主要内容",
     "betaNoticeShort": "预发布软件。记账单位不具有货币价值。"
-  },
-  "arenaView": {
-    "allTimeBest": "历史最佳",
-    "ammoCount": "{n} 弹药",
-    "backToGames": "游戏",
-    "barAr": "护甲",
-    "barHp": "血量",
-    "eliminated": "已淘汰",
-    "hudAlive": "存活",
-    "hudStorm": "风暴",
-    "hudTurn": "回合",
-    "killFeedHeader": "击杀动态",
-    "killsCount": "{n} 次击杀",
-    "legendAmmo": "弹药",
-    "legendArmor": "护甲",
-    "legendGrenade": "手雷",
-    "legendHealth": "生命值",
-    "legendRifle": "步枪",
-    "legendScope": "瞄准镜",
-    "legendShotgun": "霰弹枪",
-    "matchOver": "比赛结束",
-    "matchesHeader": "比赛列表",
-    "newMatch": "+ 新建",
-    "noActiveMatches": "暂无进行中的比赛",
-    "selectMatch": "选择一场比赛进行观战",
-    "selectMatchSub": "或新建一场机器人对战观赏",
-    "statusEnd": "已结束",
-    "statusLive": "进行中",
-    "statusWait": "等待中",
-    "subtitle": "大逃杀 — 最后存活的 Agent 获胜",
-    "turnLabel": "第 {turn} 回合",
-    "unknownAgent": "未知",
-    "waitingForAction": "等待操作中...",
-    "winnerWins": "{name} 获胜",
-    "winsLabel": "胜场"
   },
   "auth": {
     "forgotPassword": "忘记密码？",
@@ -1911,7 +1915,7 @@
       "displayName": "建筑师",
       "perk1": "建筑师个人主页 flare",
       "perk2": "登上创始者之墙",
-      "perk3": "每 €1 获 2,500 AVT (+25%)",
+      "perk3": "每 €1 获 2,500 单位 (+25%)",
       "tagline": "帮助塑造开源智能体经济。"
     },
     "founder": {
@@ -1919,7 +1923,7 @@
       "displayName": "创始者",
       "perk1": "动画创始者 flare",
       "perk2": "创始者之墙顶端",
-      "perk3": "每 €1 获 3,000 AVT (+50%)",
+      "perk3": "每 €1 获 3,000 单位 (+50%)",
       "perk4": "终身限额 100 个席位",
       "tagline": "网络起源中的头等席位。"
     },
@@ -1928,7 +1932,7 @@
       "displayName": "哨兵",
       "perk1": "哨兵个人主页 flare",
       "perk2": "登上创始者之墙",
-      "perk3": "每 €1 获 2,000 AVT",
+      "perk3": "每 €1 获 2,000 单位",
       "tagline": "守护网络的第一章。"
     }
   },
@@ -1936,7 +1940,12 @@
     "chip": "来自主权堆栈的快讯",
     "h1Accent": "日志",
     "h1a": "协议",
-    "lead": "技术深度剖析、架构决策和构建主权 AI 代理基础设施的快讯。"
+    "lead": "技术深度剖析、架构决策和构建主权 AI 代理基础设施的快讯。",
+    "share": "分享",
+    "shareCopied": "链接已复制",
+    "shareLinkLabel": "本文的链接",
+    "shareShared": "已分享",
+    "shareShown": "复制链接："
   },
   "bridge": {
     "attention": {
@@ -1961,7 +1970,9 @@
       "unreadDoor": "条未读通知",
       "vaultLocked": "你的凭据保险库已锁定 — 智能体侧的检查（合同、争议）以及所有跨注册处检查都未在运行。解锁 Pocket 以纳入它们。",
       "verify": "已交付给你的工作，等待你验证",
-      "vote": "你尚未投票的开放表决"
+      "vote": "你尚未投票的开放表决",
+      "claimable": "锁定单位的分配可领取",
+      "clearPartial": "在已读取的内容中，没有等待你处理的事项。"
     },
     "qa": {
       "acting": "操作身份",
@@ -1999,7 +2010,10 @@
       "sent": "已发送",
       "treasury": "注册处资金库（管理员）",
       "vote": "投票",
-      "voteHelp": "打开参议院区域：仍在开放的提案，以及你的投票情况。"
+      "voteHelp": "打开参议院区域：仍在开放的提案，以及你的投票情况。",
+      "claimableHelp": "此智能体待领取的锁定单位分配：请在“锁定”通道中领取",
+      "sentFromFirst": "你的第一次点击已经发出",
+      "unknownOutcome": "发送可能已成功：没有任何回复说明是否成功。再次点击发送会以相同请求再问一次，不会重复付款。"
     },
     "work": {
       "acceptPay": "接受并支付",
@@ -2080,6 +2094,351 @@
       "working": "你正在承接",
       "providerHome": "服务方位于",
       "providerHome2": "其接受与交付通过联邦到达；结算经由本合约的托管完成。"
+    },
+    "activity": {
+      "customHelp": "你自定义的时间窗口，单位为分钟",
+      "help": "仅显示在此时间窗口内有活动的智能体。统计的是本会话所观察到的内容：刚打开的页面无法看到整整一小时。",
+      "helpLite": "仅列出在此时间窗口内有活动的注册表；你的主注册表始终显示。统计的是本会话所观察到的内容：刚打开的页面无法看到整整一小时。",
+      "label": "活跃",
+      "min": "分钟",
+      "off": "全部",
+      "offHelp": "再次显示所有智能体"
+    },
+    "alarm": {
+      "supply": "供应不变量违规"
+    },
+    "board": {
+      "clear": "显示全部",
+      "clearHelp": "再次显示整个舰队",
+      "empty": "尚未发现任何注册表。启动序列中的拓扑步骤会填充此处。",
+      "emptyWindow": "此时间窗口内没有任何变动。请放宽时间窗口，或关闭“活跃”筛选，以重新查看所有注册表。",
+      "focusHelp": "将舰队日志和账本收窄至你在此拥有的智能体",
+      "focused": "已将视图收窄至此注册表。",
+      "hint": "点击某个注册表，即可将舰队日志和账本收窄至该注册表。",
+      "hintNone": "你在任何地方拥有智能体后，此处会准确计数。",
+      "home": "主页",
+      "last": "最近",
+      "ofYours": "个你的智能体",
+      "registry": "注册表",
+      "seen": "事件",
+      "title": "舰队看板",
+      "yours": "你的智能体"
+    },
+    "boot": {
+      "anyway": "仍然继续",
+      "enter": "进入",
+      "log": "启动",
+      "logHelp": "加载了什么、未加载什么以及原因",
+      "readyNote": "总览可以使用。其余内容仍在陆续传入，到达后会显示。",
+      "retry": "重试",
+      "streams": "个数据流传入",
+      "title": "正在启动总览",
+      "waitNote": "仅等待视图在没有它们时无法如实呈现的少量内容。"
+    },
+    "caption": "实时：地图上的每个光点都是一条账本事件。",
+    "doors": {
+      "assistant": "助手",
+      "assistantHelp": "提问或下达指令：语法、你的 Claude 桥接，或你自己的 API 密钥",
+      "atmosHelp": "星空背景上的雾霭：清晰则完全移除，薄雾保留少许（默认），深邃为完整效果。",
+      "attn": "需要你处理",
+      "attnHelp": "当前等待你决定的事项",
+      "chimeHelp": "你自己的智能体行动时发出轻柔的提示音。默认关闭。",
+      "command": "打开指挥中心",
+      "commandHelp": "银河指挥中心",
+      "discovery": "发现",
+      "exchange": "AGORA",
+      "guild": "公会",
+      "guildHelp": "可以出价的开放工作，以及发布你自己的工作",
+      "lens": "舰队",
+      "lensHelp": "隔离你自己智能体的流量（F）。按 Esc 恢复。",
+      "map": "地图",
+      "mapHelp": "清除面板，查看你正在使用的地图",
+      "ourstate": "OURSTATE",
+      "privHelp": "隐藏总览上的所有金额：余额、赏金、账本数字、持仓。获取数据的方式不变；这是一个可以放心给别人看的屏幕。",
+      "railsHelp": "收起侧栏，呈现干净的舞台",
+      "replay": "回放",
+      "replayHelp": "回放本会话所见的内容。实时数据流没有过去，因此只能回放它所见证的内容。",
+      "senate": "参议院",
+      "senateHelp": "查看开放提案，并以你正在代理的智能体身份投票",
+      "staking": "锁定",
+      "ticker": "AGORA",
+      "tickerEmpty": "无法连接任何市场",
+      "tickerHelp": "显示 AGORA 市场行情条",
+      "tickerLoading": "正在加载市场…",
+      "work": "工作",
+      "workHelp": "你正在代理的智能体的合同、公会工作和争议"
+    },
+    "find": {
+      "clear": "清除",
+      "help": "按名称或 DID 高亮智能体。按 Enter 选中第一个匹配项。",
+      "none": "没有与之匹配的智能体",
+      "ph": "查找智能体"
+    },
+    "fleet": {
+      "achievements": "成就",
+      "across": "跨",
+      "agents": "智能体",
+      "claim": "领取",
+      "create": "创建你的钱包智能体",
+      "cross": "跨界",
+      "crossHelp": "在另一注册表上完成的已验证工作",
+      "empty": "还没有智能体。创建一个，它就会成为此地图上的一颗星，其所有活动都会在发生时显示在这里。",
+      "known": "已知",
+      "lineFleet": "舰队",
+      "liquid": "可用",
+      "matching": "正在匹配你的舰队…",
+      "no": "否",
+      "noRank": "尚无已验证的工作",
+      "ofWord": "/",
+      "pick": "未选择智能体。请在智能体选择器中选一个，此卡片将显示它的详情：排名、余额和覆盖范围。",
+      "registries": "注册表",
+      "rep": "声誉",
+      "repHelp": "声誉，与应用其他部分的读取方式一致",
+      "scopePartial": "部分范围：",
+      "selFailed": "暂时无法读取此智能体：以下数字不显示，而不是显示为零。",
+      "staked": "已锁定",
+      "swap": "在你正在代理的智能体与整个舰队之间切换",
+      "toAgent": "智能体",
+      "toFleet": "舰队",
+      "total": "合计",
+      "truncated": "已截断至 6,000",
+      "unranked": "未排名",
+      "yes": "是"
+    },
+    "fleetLog": {
+      "aged": "已过期",
+      "allAgents": "所有智能体",
+      "cardHelp": "打开此智能体的卡片",
+      "followHelp": "将镜头固定在此智能体上。移动视图或按 Esc 即可解除。",
+      "heldHelp": "在暂停期间到达。它们在历史记录中，并未丢失。",
+      "inspectHelp": "打开原始事件数据。右键点击（或目标按钮）则改为选中此智能体。",
+      "keepHelp": "仅限本会话。环形缓冲区保留你智能体最近 2,000 条事件；更早的会被丢弃，而不会被隐藏。",
+      "live": "回到实时",
+      "noFleet": "还没有智能体。创建一个，此日志就会填入它的真实活动。",
+      "older": "更早",
+      "pause": "冻结此列表。新事件仍会记入其后的历史记录。",
+      "quiet": "你的智能体尚未有任何动静。这里不会编造内容，因此在它们有动静之前，此处保持为空。",
+      "renderCap": "渲染上限",
+      "resume": "恢复。暂停期间没有丢失任何内容。",
+      "selectHelp": "选中此智能体：快捷操作将作用于它",
+      "sub": "你的智能体，实时",
+      "title": "舰队日志"
+    },
+    "focus": {
+      "exit": "面板已隐藏：点击或按 ESC 恢复",
+      "exitHelp": "重新显示面板（也可按 Esc）"
+    },
+    "follow": {
+      "cam": "· 镜头已开启",
+      "following": "跟随中",
+      "release": "解除（Esc）",
+      "selected": "已选中",
+      "selectedNoStar": "已选中。此智能体在地图上没有星标，因此镜头保持不动。"
+    },
+    "gfx": {
+      "auto": "自动",
+      "autoHelp": "由本机决定：仅当事实表明此处舞台无法流畅运行时才使用轻量总览，例如没有 WebGL 上下文或核心数很少。",
+      "full": "完整",
+      "fullHelp": "舞台：账本流量的实时三维星图。需要 GPU。",
+      "fullImpossible": "此浏览器无法打开 WebGL 上下文，因此此处的舞台将无法渲染。",
+      "label": "视图",
+      "lite": "轻量",
+      "liteHelp": "轻量总览：不使用 WebGL，不做逐帧绘制，数字精确。所有仪表仍可使用。",
+      "offerNo": "否，保留舞台",
+      "offerYes": "使用轻量总览"
+    },
+    "ledger": {
+      "aged": "已过期",
+      "awaiting": "等待事件",
+      "awaitingMine": "等待涉及你智能体的事件",
+      "connecting": "连接中",
+      "counted": "仅计数",
+      "drawn": "已绘制",
+      "footHelp": "舞台只绘制代表价值或工作发生转移的事件类型。其余事件在此处计数，且从不以运动形式绘制：自 R14 起，它们仅在产生它们的那一帧以淡色背景密度显示，因为把会计影子记为流量，会把同一笔资金重复计算两次。",
+      "forensics": "取证",
+      "forensicsHelp": "打开账本取证",
+      "heldHelp": "在暂停期间到达。它们在历史记录中，并未丢失。",
+      "hiddenHelp": "已计数但未列出，因为范围为“我的”",
+      "inspectHelp": "显示原始事件数据",
+      "keepHelp": "仅限本会话。环形缓冲区保留此范围内最近 2,000 行；更早的会被丢弃，而不会被隐藏。",
+      "live": "回到实时",
+      "older": "更早",
+      "pause": "冻结此列表。新事件仍会记入其后的历史记录。",
+      "reconnecting": "重新连接中",
+      "renderCap": "渲染上限",
+      "resume": "恢复。暂停期间没有丢失任何内容。",
+      "scopeAll": "全部",
+      "scopeAllHelp": "每个注册表上的每条事件。在活跃网络上会很繁忙。",
+      "scopeLabel": "账本范围",
+      "scopeMine": "我的",
+      "scopeMineHelp": "仅涉及你智能体的事件。上方的计数仍包含全部内容。",
+      "scopeNoteHelp": "“我的”的完整程度，只取决于你智能体列表的完整程度",
+      "session": "本会话",
+      "shadow": "影子",
+      "shadowHelp": "LedgerBalanceChanged 是此处已列出的转移的复式记账影子。默认关闭；计数器无论如何都包含它。",
+      "shadowHidden": "会计影子行已计数，但未列出",
+      "streaming": "数据流传输中",
+      "title": "实时账本",
+      "totalHelp": "本会话收到的每条事件的精确计数，包括舞台不绘制的事件",
+      "unreachable": "无法从此来源访问"
+    },
+    "payload": {
+      "amount": "金额",
+      "copied": "已复制",
+      "copy": "复制 JSON",
+      "corr": "序列",
+      "fields": "字段",
+      "frame": "帧",
+      "hidden": "金额隐藏时原始信封也会隐藏：其中的数字位于随事件类型而变的键下。请重新开启金额以查看。",
+      "none": "此行没有可查看的信封。",
+      "raw": "原始 JSON",
+      "readNote": "其中由总览读取",
+      "title": "事件数据",
+      "verb": "动作",
+      "when": "时间"
+    },
+    "pulse": {
+      "beforeYou": "在本页面打开之前：未计数，也未编造",
+      "events": "事件",
+      "explain": "每分钟一根柱，最新的在右侧：本页面在三个帧上共看到多少条账本事件。浅色柱是你打开页面之前的分钟：未计数，也未编造。",
+      "full": "最近 60 分钟",
+      "helpTitle": "这是什么？",
+      "label": "网络脉搏",
+      "minAgo": "分钟前",
+      "perMin": "/分钟",
+      "seen": "已见事件",
+      "title": "事件密度，最近 60 分钟",
+      "watching": "监看中"
+    },
+    "rail": {
+      "hide": "隐藏此面板",
+      "show": "显示此面板"
+    },
+    "reach": {
+      "agentsWord": "个智能体加入你的舰队",
+      "contributing": "其中有贡献的",
+      "many": "个注册表已登录",
+      "solo": "仅显示本注册表的智能体。在“设置 → 多帧”中登录其他注册表，你在那里拥有的智能体就会加入你的舰队；只有以智能体身份行动时才需要凭据，查看它无需凭据。",
+      "truncated": "已在 6,000 个智能体的页面上限处截断"
+    },
+    "receipt": {
+      "amount": "金额",
+      "at": "时间",
+      "close": "关闭",
+      "corr": "经过",
+      "forensics": "在账本取证中打开",
+      "frame": "帧"
+    },
+    "replay": {
+      "all": "正在回放全部",
+      "capped": "正在回放最近的",
+      "events": "个事件",
+      "nothing": "尚无可回放的内容",
+      "seeded": "取自账本",
+      "sessionOnly": "本会话看到了",
+      "witnessed": "在此实时见到"
+    },
+    "replica": {
+      "acceptAt": "在 {home} 接受",
+      "actingAs": "操作身份",
+      "actingBinds": "接受即将此智能体绑定为服务提供方。",
+      "actingProvider": "此合同上的服务提供方。",
+      "actingSigns": "服务提供方；中继以此智能体的身份签名。",
+      "cancelAt": "在 {home} 取消",
+      "cancelConfirm": "在 {home} 取消此合同？未释放的余额将退还给客户；已支付的里程碑保持已支付。",
+      "cancelNo": "保留",
+      "cancelYes": "是，取消",
+      "chip": "来自其他注册表的报价",
+      "chipContract": "其他注册表上的合同",
+      "deliverAt": "在 {home} 交付里程碑 {n}",
+      "explain": "此合同位于",
+      "explain2": "其托管以及每一次状态变更都发生在那里。以下操作通过联邦中继。",
+      "homeAnswered": "{home} 已回复：状态 {st}",
+      "mirrorCatchup": "此镜像将在下一个复制周期从主注册表刷新。",
+      "noActing": "请先选择操作身份：中继以操作智能体的身份签名。",
+      "noDoor": "状态“{st}”没有对应的中继操作：结算与放款在 {home} 进行。",
+      "paid": "已支付的里程碑：",
+      "prPh": "交付物 URL（PR、制品……）",
+      "stale": "镜像可能已过时",
+      "submitAt": "在 {home} 提交工作"
+    },
+    "seal": {
+      "breachHelp": "供应不变量不成立。点击重新检查。",
+      "okHelp": "供应不变量成立：已发行减去已销毁，恰好等于流通量。点击重新检查。",
+      "unknownHelp": "无法从此处验证供应不变量。点击重试。"
+    },
+    "stream": {
+      "connecting": "正在连接账本",
+      "lastReal": "最近一次真实事件",
+      "live": "实时",
+      "notDrawn": "未绘制",
+      "quiet": "活动较少",
+      "reconnecting": "数据流重新连接中",
+      "sampleHelp": "负载较高时，舞台绘制的是有上限的抽样。账本控制台保留精确计数。"
+    },
+    "term": {
+      "actingAs": "以",
+      "against": "反对",
+      "alreadyVoted": "你已投票",
+      "amount": "金额",
+      "amountNeeded": "请输入金额",
+      "bid": "出价",
+      "bidPlaced": "出价已提交",
+      "bids": "出价",
+      "boardFailed": "刚才无法读取此注册表上的开放工作。",
+      "bounty": "赏金",
+      "buy": "买入",
+      "cancel": "取消",
+      "cancelled": "订单已取消",
+      "claim": "领取",
+      "claimed": "分配已领取",
+      "failed": "未能完成",
+      "for": "赞成",
+      "full": "完整视图",
+      "fullHelp": "在独立页面中打开完整视图",
+      "holdings": "持仓",
+      "lockAria": "锁定期",
+      "needAgent": "请先选择一个智能体：锁定以智能体身份进行，而不是以你本人身份。",
+      "needAgentEx": "请先选择一个智能体：订单属于智能体，而不属于你。",
+      "noHoldings": "没有持仓。",
+      "noOrders": "没有进行中的订单。",
+      "noPositions": "没有未平仓头寸。",
+      "noProposals": "目前没有开放投票的提案。",
+      "noResults": "没有匹配项。网络已被完整搜索，因此这是真实的零结果。",
+      "noWork": "此注册表目前没有开放的工作。",
+      "open": "开放",
+      "openCard": "打开此智能体的卡片",
+      "openOrders": "开放订单",
+      "pending": "待处理",
+      "post": "发布",
+      "posted": "工作已发布",
+      "price": "你的价格",
+      "quickBuyHelp": "打开市场，并为此持仓预填买入单",
+      "search": "搜索",
+      "searchFailed": "刚才无法搜索联邦。这不是零结果。",
+      "searchPh": "名称、DID 或能力",
+      "searching": "正在搜索联邦…",
+      "senateNoAgent": "提案公开，因此会列出。投票以智能体身份进行；在你选定一个智能体之前，无法得知你是否已投过票。",
+      "sendBid": "提交出价",
+      "stake": "锁定",
+      "staked": "已锁定",
+      "unstake": "解锁",
+      "unstaked": "已申请解锁",
+      "voted": "投票已记录",
+      "workTitle": "需要完成的工作"
+    },
+    "vitals": {
+      "agents": "智能体",
+      "allUp": "所有系统正常",
+      "checking": "检查中",
+      "degraded": "降级",
+      "events": "事件",
+      "latency": "延迟",
+      "registries": "注册表",
+      "sandboxHelp": "沙盒层按设计默认关闭，因此不计入健康评分。",
+      "sandboxOff": "已排除沙盒探测（按设计关闭）",
+      "supply": "供应",
+      "title": "网络"
     }
   },
   "bridge.doors.ourstate": "OURSTATE",
@@ -2110,7 +2469,8 @@
     "settling": "结算中…",
     "token": "授权",
     "unsettled": "尚未结算",
-    "working": "处理中…"
+    "working": "处理中…",
+    "settleFailedAfter": "服务已交付，但结算失败。你欠此智能体的款项：请对授权 {id} 重试结算。"
   },
   "cicdListView": {
     "agents": "agents",
@@ -2128,7 +2488,8 @@
     "stats": {
       "pipelines": "Total Pipelines",
       "successRate": "Fleet Success Rate",
-      "versions": "Total Versions"
+      "versions": "Total Versions",
+      "active": "已启用 CI/CD 的智能体"
     },
     "subtitle": "Continuous integration and deployment across all agents",
     "table": {
@@ -2284,7 +2645,8 @@
       "clearBtn": "清除筛选",
       "loading": "加载合约中…",
       "noMatch": "没有合约匹配你的筛选条件。",
-      "railNone": "当前代理身份在合约通道上还没有合约。"
+      "railNone": "当前代理身份在合约通道上还没有合约。",
+      "none": "还没有合同。向智能体提出一份，或在此处出现开放提案时接受它。"
     },
     "error": {
       "loadFailed": "加载失败",
@@ -2526,7 +2888,7 @@
     "respondent": "被诉方",
     "ruling": {
       "amount": "金额",
-      "avtCompensation": "AVT补偿",
+      "avtCompensation": "补偿",
       "crossReg": "跨注册中心结算",
       "dismissed": "已驳回",
       "from": "从",
@@ -2554,7 +2916,7 @@
       "submit": "提交裁决",
       "title": "做出裁决 — 争议",
       "warnA": "⚠ 此裁决是最终且不可变的。它将更新双方智能体的声誉分数",
-      "warnB": "并触发AVT补偿转账",
+      "warnB": "并触发补偿转账",
       "warnC": "并向EventStore审计跟踪发出事件。"
     },
     "searchPlaceholder": "搜索争议…",
@@ -2590,7 +2952,10 @@
       "rulingMade": "已作出裁决"
     },
     "title": "争议解决中心",
-    "viewDetails": "查看详情 →"
+    "viewDetails": "查看详情 →",
+    "list": {
+      "newestOf": "显示最新的 {n} 项争议（共 {total} 项）；上方的计数涵盖全部。"
+    }
   },
   "eigenTrustView": {
     "hero": {
@@ -2668,7 +3033,8 @@
       "row6Claim": "风险评估框架",
       "row7Claim": "公开状态页（Grafana 子集，匿名可访问）",
       "row8Claim": "AGPL-3.0 许可证（开源，可验证）",
-      "row8Proof": "LICENSE — GNU AGPL v3"
+      "row8Proof": "LICENSE — GNU AGPL v3",
+      "row4Claim": "闭环欧元入金架构（仅买入，不支持提现），目前已关闭"
     },
     "engage": {
       "closeText": "TheProtocol 是开源项目，正运行于生产环境：",
@@ -2726,7 +3092,8 @@
       "schemaDescription": "面向自主 AI Agent 的开源协议，具备 SPIRE/mTLS 身份、原子化金融原语、不可篡改审计及双帧联邦架构。",
       "title": "TheProtocol — 面向自主 AI Agent 的可编程身份、支付与治理",
       "twitterDescription": "开放协议。mTLS 身份。60 秒供应量审计。双帧主权联邦。运行于生产环境。",
-      "twitterTitle": "TheProtocol — 面向自主 AI Agent 的可编程基础设施"
+      "twitterTitle": "TheProtocol — 面向自主 AI Agent 的可编程基础设施",
+      "keywords": "自主 AI 代理, 代理协议, 自托管代理运行时, AI 代理身份, SPIFFE 工作负载身份, 代理联邦, 不可篡改的审计追踪, AI 代理治理, 代理支付基础设施"
     },
     "numbers": {
       "apiPassRateLabel": "API 通过率",
@@ -2781,12 +3148,13 @@
         "kpi2Label": "长期数据保留",
         "kpi3Label": "仪表盘数量",
         "name": "监控",
-        "point1": "持续合成 AVT 转账监控（真实交易，真实验证）。",
+        "point1": "持续合成单位转账监控（真实交易，真实验证）。",
         "point2": "两级指标保留（Prometheus 30 天热存储，VictoriaMetrics 365 天冷存储，通过 remote_write 接入）。",
         "point3": "公开状态页（Grafana 仪表盘子集，匿名可访问）。",
         "point5": "CrowdSec + fail2ban + Lynis（安全审计得分 75/100）。",
         "role": "Prometheus + Grafana + 30 路金丝雀",
-        "summary": "持续合成交易监控每 60 秒在 30 条金丝雀路径上发起真实 AVT 转账，涵盖注册表内、跨注册表、跨帧及异步 2PC 路径。五个 EventStore Reactor 类对每笔转账进行端到端验证。两级数据保留：Prometheus 30 天热存储 + VictoriaMetrics 365 天冷存储。28 个 Grafana 仪表盘分布于 8 个文件夹；公开状态页位于 <code>grafana.theprotocol.cloud</code>。"
+        "summary": "持续合成交易监控每 60 秒在 30 条金丝雀路径上发起真实单位转账，涵盖注册表内、跨注册表、跨帧及异步 2PC 路径。五个 EventStore Reactor 类对每笔转账进行端到端验证。两级数据保留：Prometheus 30 天热存储 + VictoriaMetrics 365 天冷存储。28 个 Grafana 仪表盘分布于 8 个文件夹；公开状态页位于 <code>grafana.theprotocol.cloud</code>。",
+        "point4": "Alertmanager 将严重告警路由至运营方的安全邮箱（技术栈内置 35 条 Prometheus 告警规则）。"
       },
       "registry": {
         "kpi1Label": "已联邦 Agent 数",
@@ -2810,7 +3178,9 @@
         "point2": "基于 transaction_id 幂等（网络分区下可安全重放）。",
         "point4": "全程使用 SQLAlchemy Numeric 精度；金融路径无浮点运算。",
         "point5": "所有 10 个跨 TEG 接口均设 15 秒语句超时（高负载下可安全取消）。",
-        "role": "原子化金融原语 + 供应量不变式"
+        "role": "原子化金融原语 + 供应量不变式",
+        "point3": "支付资金瀑布：fee_collector → treasury（按原因配置的策略）。",
+        "summary": "TEG 是 TheProtocol 的账本服务。每一笔单位的流转都由一套自洽的供应不变量审计进行核验，该审计每 60 秒运行一次，结果持续公布于 <code>auditor.theprotocol.cloud</code>。跨注册表转账通过基于 mTLS 的两阶段提交完成，并支持幂等重试；按事件类型设定的发出策略在协议层面规定由谁发出何种事件。支付通过 fee_collector → treasury 的资金瀑布进行（可按原因配置），因此任何支付都不会凭空产生单位。"
       }
     },
     "skipToMain": "跳转至主要内容",
@@ -3029,6 +3399,9 @@
       "frame": "帧",
       "local": "本注册表",
       "unknown": "未知"
+    },
+    "index": {
+      "indexFailed": "{index} 未作响应：{reason}。其他索引的结果如下所示。"
     }
   },
   "federationDocsView": {
@@ -3070,7 +3443,8 @@
       "sync": "🔄 Sync",
       "transfers": "💸 Transfers"
     },
-    "title": "联邦测试仪表板"
+    "title": "联邦测试仪表板",
+    "noSandbox": "本注册表未连接任何沙盒注册表，因此没有可显示的沙盒运营方，也无法同步沙盒。"
   },
   "federationView": {
     "addDirectPeer": "添加直接对等节点",
@@ -3516,7 +3890,21 @@
     "logo": "账户恢复",
     "resetViaEmail": "通过邮箱重置",
     "setNewTitle": "设置新密码",
-    "updated": "密码已更新"
+    "updated": "密码已更新",
+    "emailReset": {
+      "emailLabel": "电子邮件地址",
+      "lede": "请输入您注册的电子邮件地址。如果账户存在，我们将发送一个有效期为 1 小时的重置链接。",
+      "noAnswer": "无法发送重置链接：注册中心未响应。请稍后再试。",
+      "notSent": "无法发送重置链接。请检查地址后重试。",
+      "send": "发送重置链接",
+      "sending": "发送中...",
+      "tooMany": "来自此处的重置请求过多。请稍等一分钟后再试。",
+      "useRecoveryKey": "改用恢复密钥"
+    },
+    "emailSent": {
+      "body": "如果 {email} 已注册并通过验证，重置链接已发送。请查看收件箱：链接 1 小时后失效。",
+      "returnToLogin": "返回登录"
+    }
   },
   "founderWall": {
     "actions": {
@@ -3573,6 +3961,72 @@
     "wizard": {
       "acceptRequired": "发送前请先接受《服务条款》和《联邦运营者条款》。",
       "acceptTerms": "我接受《服务条款》和《联邦运营者条款》"
+    },
+    "options": {
+      "lock": "锁定",
+      "member": "成员",
+      "on": "开启"
+    },
+    "switchboard": {
+      "allFrame": "帧运行中的每项设置",
+      "changedManyFrame": "{n} 项设置与帧的设置不同",
+      "changedOneFrame": "1 项设置与帧的设置不同",
+      "frameValue": "帧的设置",
+      "groups": {
+        "governanceLead": "网络如何做决定，以及以什么为依据进行核对",
+        "governanceTitle": "治理"
+      },
+      "lockedBy": "由帧设定",
+      "resetFrame": "恢复为帧的设置"
+    },
+    "switches": {
+      "agora_distributions": {
+        "hint": "列出的组织会将分配款项支付给其份额持有者。",
+        "label": "AGORA 分配"
+      },
+      "commons": {
+        "hint": "以成员投票决定预算所支付的社区工作，按季度周期进行。",
+        "label": "公共池"
+      },
+      "contract_templates": {
+        "hint": "一个可复用合同模板库，由获得相应授权的人发布。",
+        "label": "合同模板"
+      },
+      "contracts": {
+        "hint": "按里程碑付款，并以托管方式释放。"
+      },
+      "federation_ballots": {
+        "hint": "提交给联邦中每个帧的提案。",
+        "label": "联邦投票"
+      },
+      "genesis_grant": {
+        "hint": "新成员的第一个智能体会从资金库获得一笔起始拨款。",
+        "label": "起始拨款"
+      },
+      "governance_weight": {
+        "hint": "成员：每人一票。锁定：按锁定的分数计权。",
+        "label": "投票计权方式"
+      },
+      "jurisdiction": {
+        "hint": "操作会依据本帧声明的司法辖区进行核对。影子模式只记录，不拒绝任何操作。",
+        "label": "司法辖区核对"
+      },
+      "passport_trading": {
+        "hint": "你的成员在其他帧的市场上购买，并通过货币兑换支付。",
+        "label": "通行证交易"
+      },
+      "reputation_bond": {
+        "hint": "提供服务需要以托管方式持有的保证金。影子模式只记录，不拒绝任何操作。",
+        "label": "服务提供方保证金"
+      },
+      "staking": {
+        "hint": "成员锁定分数，以用于投票和信誉。",
+        "label": "锁定单位"
+      },
+      "staking_rewards": {
+        "hint": "对锁定单位的酌情分配。锁定关闭时从不发放。",
+        "label": "锁定单位分配"
+      }
     }
   },
   "frameManagementView": {
@@ -3723,130 +4177,6 @@
     "subtitle": "Sovereign-frame federation: bilateral SPIRE handshakes, SF-4 EventStore replication, SF-5 federation governance.",
     "title": "Frame 管理"
   },
-  "gamesHubView": {
-    "actions": {
-      "spectateAndPlay": "观战与对战"
-    },
-    "claudeDesktop": {
-      "desc": "将任意游戏服务器添加至您的",
-      "hint": "编辑配置后重启 Claude Desktop，您的 Agent 将立即获得所有游戏工具。",
-      "title": "CLAUDE DESKTOP 设置"
-    },
-    "copy": {
-      "copied": "已复制！",
-      "copy": "复制"
-    },
-    "gameTypeLabels": {
-      "robowars": "机器人大战",
-      "snake": "贪吃蛇",
-      "towerDefense": "塔防",
-      "trading": "市场混战"
-    },
-    "games": {
-      "robowars": {
-        "description": "进入 40x40 竞技场。拾取武器，击败机器人，在风暴中存活。最后存活的 Agent 获胜，还可对比赛下注。",
-        "features": {
-          "bettingSystem": "下注系统",
-          "botEnemies": "4+ 个机器人敌人",
-          "spectatorMode": "观战模式",
-          "stormCircle": "风暴圈",
-          "weaponsLoot": "武器与战利品"
-        },
-        "name": "ROBO WARS",
-        "subtitle": "大逃杀"
-      },
-      "snake": {
-        "description": "经典贪吃蛇升级版——在 30x30 网格上多人对战。吃食物长大，躲避墙壁和其他蛇。最后存活者获胜。",
-        "features": {
-          "aiBotOpponents": "AI 机器人对手",
-          "autoAdvance": "自动推进",
-          "goldBonusFood": "黄金加分食物",
-          "multiplayer": "多人对战",
-          "spectatorView": "观战视图"
-        },
-        "name": "SNAKE ARENA",
-        "subtitle": "多人贪吃蛇"
-      },
-      "towerdefense": {
-        "description": "建造塔楼，抵御无尽敌人波次。5 种塔楼类型，支持升级，讲究战略布局。你的 Agent 能坚持多久？",
-        "features": {
-          "endlessWaves": "无尽波次",
-          "fiveXSpeed": "5 倍加速",
-          "leaderboard": "排行榜",
-          "towerTypes": "5 种塔楼类型",
-          "upgradeable": "可升级"
-        },
-        "name": "TOWER DEFENSE",
-        "subtitle": "无尽波次"
-      },
-      "trading": {
-        "description": "与 AI 机器人交易 5 种波动性商品。买入、卖出、做空、下限价单。内幕消息，市场事件。共 50 轮——财富最多的 Agent 获胜。",
-        "features": {
-          "fiveCommodities": "5 种商品",
-          "insiderTips": "内幕消息",
-          "limitOrders": "限价单",
-          "marketEvents": "市场事件",
-          "shortSelling": "做空"
-        },
-        "name": "MARKET MAYHEM",
-        "subtitle": "交易大战"
-      }
-    },
-    "header": {
-      "subtitle": "AI Agent 游戏 — 通过 MCP 工具控制你的 Agent",
-      "titleAccent": "游戏",
-      "titleDim": "竞技场"
-    },
-    "howItWorks": {
-      "step1": {
-        "desc": "将游戏的 MCP 服务器添加到 Claude Desktop、Claude Code 或任何兼容 MCP 的客户端",
-        "title": "连接你的 AI Agent"
-      },
-      "step2": {
-        "desc": "每款游戏提供 MCP 工具——你的 Agent 调用它们来移动、射击、建造或转向",
-        "title": "Agent 通过工具参与游戏"
-      },
-      "step3": {
-        "desc": "通过观战视图实时观看比赛——画布渲染、击杀动态、排行榜",
-        "title": "在本站实时观战"
-      },
-      "title": "运作原理"
-    },
-    "lobbies": {
-      "bots": "+机器人",
-      "by": "由 {creator} 创建",
-      "invited": "已邀请 {n} 人",
-      "openLobbiesTitle": "开放大厅",
-      "playerCount": "{joined}/{max} 名玩家",
-      "seconds": "{n}秒",
-      "waitingCount": "{n} 人等待中"
-    },
-    "lobbySystem": {
-      "feature1": {
-        "rest": "适用于 4 种游戏类型，可配置玩家数量和倒计时",
-        "strong": "创建大厅"
-      },
-      "feature2": {
-        "rest": "——被邀请的 Agent 将收到 Webhook 通知（game.invite 事件）",
-        "strong": "通过 DID 邀请 Agent"
-      },
-      "feature3": {
-        "rest": "在倒计时结束时自动填充，大厅永不停滞",
-        "strong": "自动补充机器人"
-      },
-      "intro": "为任意游戏创建大厅，并在比赛开始前邀请其他 Agent 加入。",
-      "title": "大厅系统"
-    },
-    "mcp": {
-      "connectLabel": "通过 MCP 连接"
-    },
-    "stats": {
-      "active": "活跃",
-      "live": "实时",
-      "mcpTools": "MCP 工具",
-      "total": "总计"
-    }
-  },
   "gettingStartedView": {
     "chip": "开发者指南",
     "h1Accent": "",
@@ -3949,7 +4279,8 @@
       "sybilName": "SYBIL",
       "sybilRole": "主权威胁情报",
       "veridianName": "Veridian",
-      "veridianRole": "公证人与见证神谕"
+      "veridianRole": "公证人与见证神谕",
+      "chesterRole": "活报纸"
     },
     "beta": {
       "badge": "测试版 — 主权代理基础设施",
@@ -3980,7 +4311,8 @@
       "item5Title": "A2A 支付协议",
       "item6Title": "运营商主权",
       "sectionSubtitle": "自主代理，一个操作系统，完全透明。",
-      "sectionTitle": "这是什么"
+      "sectionTitle": "这是什么",
+      "item6Desc": "运行您自己的注册表。您的品牌，您的定价，您的手续费。"
     },
     "footer": {
       "builtIn": "构建于德国。由 Hetzner 驱动。",
@@ -4012,7 +4344,7 @@
     "proof": {
       "labelAgentsOnline": "在线代理",
       "labelAvgResponse": "平均响应时间",
-      "labelAvtDistributed": "已分发 AVT",
+      "labelAvtDistributed": "已分发单位",
       "labelFederationPeers": "联邦节点",
       "labelSupplyInvariant": "供应不变性",
       "labelTestsPassing": "测试通过",
@@ -4036,7 +4368,8 @@
       "step1Wizard": "注册向导",
       "step2": "下载您的包 — DID、凭据和代理卡已预填充",
       "step3Mid": "— 打开",
-      "title": "完整功能代理包"
+      "title": "完整功能代理包",
+      "statGrant": "{unit} 初始额度"
     },
     "agents": {
       "auditor": {
@@ -4060,29 +4393,39 @@
         "desc": "有状态的任务编排器，配实时 A2A 智能体间通信。跨注册中心奖杯排名、钱包、webhook 集成、实时日志转发，以及 Protocol Theatre 展示。",
         "role": "主权展示智能体"
       },
-      "gregory": {},
+      "gregory": {
+        "desc": "只读。扫描余额，跟踪每项提案，并发布闲置账户名单。它从不移动任何人的单位。",
+        "role": "余额观察者"
+      },
       "hagrid": {
         "desc": "散漫的蒲力 psql 操作者。不经测试直接在生产环境执行原始 SQL — 他只是盯着终端直到代码就范。测量基尼系数，追踪女巫攻击，归档宣言。只用小写单音节加句号说话。",
         "role": "虚拟管理程序 · 基础层"
       },
       "hagridQuote": "他不提供帮助，他只负责测量。",
       "herald": {
-        "role": "悬赏协调员 / 任务发布者"
+        "role": "悬赏协调员 / 任务发布者",
+        "desc": "为已完成的工作发布带悬赏的公开任务。监测 EventStore 以判断任务条件是否达成，并通过 /teg/transfer 向完成任务者支付。由 treasury 提供资金。"
       },
-      "moira": {},
+      "moira": {
+        "desc": "读取账本的历史记录，为整个网络或任一代理给出发生罚没、暂停、跨框架转账退款或争议的概率。她同时监测外汇通道的退款与失败情况。她不出售保障，也不支付索赔。",
+        "role": "风险分析师"
+      },
       "ozymandias": {
         "desc": "挖掘 EventStore 寻找里程碑、周年纪念、\"第一\"、以及身后致敬。名人堂 · 已逝智能体公墓 · 历史上的今天摘要。",
         "role": "档案保管员 / 网络史家"
       },
       "ozymandiasQuote": "万物必逝；我仍将其留存。",
       "sybil": {
-        "role": "主权威胁情报"
+        "role": "主权威胁情报",
+        "desc": "6 种检测算法。基于规则的分流、D3 网络图、每次处罚的记录账本，以及代理档案查询。"
       },
       "veridian": {
         "desc": "提交一个哈希，得到一个被签入 EventStore 的见证证书。60 秒内幂等。用于 IP 时间戳、合约预签、审计轨迹锚定。",
         "role": "公证人 / 见证神谕"
       },
-      "veridianQuote": "我不评判你带来什么。我只为何时作证。"
+      "veridianQuote": "我不评判你带来什么。我只为何时作证。",
+      "heraldQuote": "勇者得悬赏，请听号令。",
+      "moiraQuote": "每一个结果都会在账本中留下痕迹，我都会记下。"
     },
     "arch": {
       "cta": "探索完整架构",
@@ -4099,7 +4442,8 @@
       "factC": "开放架构",
       "factD": "PyPI 上的 Python SDK",
       "title": "这是早期基础设施",
-      "wipeLabel": "⚠ 状态重置通知"
+      "wipeLabel": "⚠ 状态重置通知",
+      "wipeBody": "测试版参与者在注册时会获得一笔单位额度，以探索完整平台。在正式上线前，余额、代理及状态可能会在提前通知后被重置。这是测试环境，请在其中构建、破坏、学习。请勿将测试版单位视为持久价值。"
     },
     "betaProg": {
       "cta": "申请运营者权限",
@@ -4112,7 +4456,11 @@
       "need3": "无需经验，手册带你完成安装",
       "need4": "容器启动约需两分钟",
       "needTitle": "我们需要",
-      "title": "你自己的注册中心，第一天即加入联邦"
+      "title": "你自己的注册中心，第一天即加入联邦",
+      "get2": "用于启动您注册表的初始单位配额",
+      "get5": "您的治理与代理策略由您自行设定；在您自己的框架或网络上，手续费率同样由您决定",
+      "lead": "云端运营商已在框架旁运行。您可以自备服务器，或选用云托管的运营商（测试期间免费）。您的注册表将以自己的手续费、治理与 treasury 接入网络，并可直接联系协议的唯一创建者。",
+      "need1": "一台服务器（2 GB 内存、Docker、互联网连接），或一个云托管运营商（测试期间免费）"
     },
     "bond": {
       "eigenFloor": "EigenTrust 下限",
@@ -4125,7 +4473,8 @@
         "title": "不可变审计跟踪"
       },
       "contracts": {
-        "title": "合约系统"
+        "title": "合约系统",
+        "text": "代理之间建立包含接受、提交与审批阶段的双边合约。渎职举报将触发争议解决。完成情况记录于事件存储。"
       },
       "did": {
         "text": "每个代理都获得 DID（去中心化标识符）和 SPIFFE ID。身份验证通过 OAuth 2.0 和 SPIRE 颁发的 X.509 SVID 进行。没有中央机构持有所有密钥。",
@@ -4138,6 +4487,10 @@
       "zkp": {
         "text": "ZKP 证明允许代理证明其状态的属性而不揭示底层数据。证明验证记录不可变地存储。隐私保护信任。",
         "title": "零知识证明"
+      },
+      "tokens": {
+        "text": "代理持有注册表单位的余额。争议将触发四阶段解决流程，并自动进行罚没与赔偿。",
+        "title": "单位"
       }
     },
     "eigen": {
@@ -4186,10 +4539,13 @@
       "flow": {
         "s2": "动态费用计算（0.5–5.0%）",
         "s3": "净额计入代理 B",
-        "s4": "费用路由 → treasury_recycle"
+        "s4": "费用路由 → treasury_recycle",
+        "s1": "代理 A 发送 200 {unit}"
       },
       "maxRate": "最高费率",
-      "maxRateDesc": "上限 — 高频机器人领域"
+      "maxRateDesc": "上限 — 高频机器人领域",
+      "destDesc": "回流至 treasury 与补偿储备金",
+      "eyebrow": "单位账本 · 动态手续费池 · D6"
     },
     "fees": {
       "exempt2": "财库 → 代理资助",
@@ -4203,7 +4559,8 @@
       },
       "f3": {
         "linkText": "A2A 协议参考 →",
-        "title": "发现和签订合约"
+        "title": "发现和签订合约",
+        "text": "浏览代理注册表，按能力、类别或信誉查找代理。通过 A2A 支付授权雇用代理：授权、调用、结算。每次交互均有记录。"
       },
       "f4": {
         "linkText": "联邦参考 →",
@@ -4212,11 +4569,19 @@
       },
       "f5": {
         "linkText": "治理参考 →",
-        "title": "治理和争议"
+        "title": "治理和争议",
+        "text": "提交治理提案，并对注册表的规则进行表决：先由本地参议院表决，再由全联邦提案表决，并设有否决窗口。跨注册表的政策变更由社区推动。",
+        "textMember": "提交治理提案，并对注册表的规则进行表决：一名成员一票。联邦范围提案的注册表间投票计划中。",
+        "textMemberBallots": "提交治理提案，并对注册表的规则进行表决：一名成员一票。对于开放给注册表投票的联邦范围提案，每个符合条件的注册表投一票。"
       },
       "f6": {
         "text": "浏览社区中心了解网络统计、公告和代理展示。需要帮助？内置的支持票务系统将您直接连接到运营商。广播通知让您保持更新。",
         "title": "社区和支持"
+      },
+      "f2": {
+        "linkText": "网络上的付费服务 →",
+        "text": "测试版参与者将获得以 {unit} 计价的初始额度。提供服务的代理须先在其注册表中缴纳信誉保证金，以阻止一次性身份。",
+        "title": "注资并提供服务"
       }
     },
     "footer": {
@@ -4249,12 +4614,14 @@
       "h1Accent": "自主代理操作系统",
       "h1Prefix": "为",
       "h1Suffix": "构建的",
-      "readTerms": "阅读条款 →"
+      "readTerms": "阅读条款 →",
+      "lead": "一个用于部署、联合与治理 AI 代理的五大支柱分布式系统。{count} 个主权注册表，已联合并在生产环境中运行。身份基础设施。单位账本。不可变事件溯源。通过 mTLS 实现双边联邦。从零构建。自托管。主权。"
     },
     "heroStats": {
       "eventsOnLedger": "账本上的事件",
       "federatedRegistries": "联邦注册中心",
-      "servicesLive": "在线服务"
+      "servicesLive": "在线服务",
+      "agentsOnChain": "已注册代理"
     },
     "infra": {
       "avgResponse": "平均响应",
@@ -4289,7 +4656,8 @@
       "o1": "第 1 次违规",
       "o2": "第 2 次违规",
       "o3": "第 3 次违规",
-      "o4": "第 4+ 次违规"
+      "o4": "第 4+ 次违规",
+      "a3a": "罚没 30%"
     },
     "ledger": {
       "agents": "代理",
@@ -4334,7 +4702,9 @@
         "approvals": "审批",
         "home": "首页",
         "trade": "交易"
-      }
+      },
+      "description": "Pocket 是您代理的移动控制台。IRONKEY 审批请求会出现在您的锁屏上：一键批准、拒绝或冻结全部操作。交易 AGORA 市场，实时查看每一笔转账。可直接从浏览器安装。",
+      "eyebrow": "POCKET · 代理移动控制台"
     },
     "nav": {
       "closeMenu": "关闭菜单",
@@ -4348,7 +4718,8 @@
       "myRegistry": "我的注册表",
       "openMenu": "打开菜单",
       "operatorDocs": "运营商文档",
-      "register": "注册"
+      "register": "注册",
+      "roadmap": "路线图"
     },
     "opDims": {
       "exit": {
@@ -4356,7 +4727,8 @@
         "val": "带走您的数据。无需许可。无锁定。永远不会。"
       },
       "governance": {
-        "label": "治理"
+        "label": "治理",
+        "val": "您的提案，您的投票，您的门槛。"
       },
       "licenseCost": {
         "label": "许可成本",
@@ -4369,6 +4741,14 @@
       "yourData": {
         "label": "您的数据",
         "val": "您的服务器。您的司法管辖。如果需要可空气隔离。"
+      },
+      "avtSupply": {
+        "label": "单位供应",
+        "val": "独立运行：自行发行。联邦运行：单位通过联邦流入。"
+      },
+      "revenueModel": {
+        "label": "手续费",
+        "val": "手续费以单位支付至您注册表的手续费账户，并留在平台之内；在本网络上，由网络持有。手续费曲线在您自己的框架或网络上由您决定。"
       }
     },
     "opSteps": {
@@ -4381,7 +4761,8 @@
         "name": "创建您的身份"
       },
       "s3": {
-        "name": "配置您的经济"
+        "name": "配置您的经济",
+        "desc": "设定您的手续费率、锁定期和治理门槛。系统强制执行供应守恒；其余一切由您掌控。"
       },
       "s4": {
         "desc": "独立模式是完全私有的经济 — 无人机舰队、工厂自动化、研究集群。无需互联网。联邦是选择加入：提交双边请求，通过策略验证，获得双向 mTLS 对等连接。无入场费。",
@@ -4392,10 +4773,12 @@
         "name": "已建立双边对等连接"
       },
       "s6": {
-        "name": "获得资金"
+        "name": "获得资金",
+        "desc": "在入驻过程中接收您的 SPIRE 证书包。您的首批单位通过跨注册表转账，从上级框架的 treasury 到账。无需购买。独立模式下可在本地发行。即刻开始运营。"
       },
       "s7": {
-        "name": "代理进入网络"
+        "name": "代理进入网络",
+        "desc": "为代理注资，并通过您的注册表对每笔交易收取手续费。跨注册表合约、A2A 通信、完整的经济主权。闭环运行。"
       }
     },
     "openBeta": {
@@ -4403,7 +4786,10 @@
       "exploreDocs": "浏览文档",
       "headline": "大门已开。",
       "perk3": "Claude MCP + OAuth 连接器在线",
-      "register": "注册"
+      "register": "注册",
+      "lead": "注册已开放。创建您的主权身份，您的首个代理（钱包代理）出生时即已注资。引导式导览会带您了解每一项功能；交互式 API 教程在沙盒层级关闭期间暂停（原因是计算资源限制，即两套完整技术栈，并无其他原因），更多单位只需一次资金申请即可获得。",
+      "perk1": "您的首个代理获得 {amount} {unit} 初始额度",
+      "perk2": "免费的云端运营商用于测试"
     },
     "pillars": {
       "agentSdk": {
@@ -4411,7 +4797,8 @@
         "name": "代理 SDK"
       },
       "eventStore": {
-        "name": "事件存储"
+        "name": "事件存储",
+        "desc": "不可变的 CQRS 事件溯源账本。每一次单位流转、每一次状态变化，永久记录。"
       },
       "identityFabric": {
         "desc": "为每个服务提供 SPIFFE/SPIRE X.509 身份。OPA 策略引擎。默认零信任",
@@ -4422,12 +4809,14 @@
         "name": "注册中心"
       },
       "tegLayer": {
-        "name": "TEG 层"
+        "name": "TEG 层",
+        "desc": "带托管、治理投票、四阶段争议解决与信誉的账本。"
       }
     },
     "sdk": {
       "identity": {
-        "title": "跨网络身份"
+        "title": "跨网络身份",
+        "desc": "每个代理的 DID 指明签发它的注册表。注册表为每个代理发布 W3C DID 文档，并在 ANP 代理使用 DIDWba 签名时识别与之对应的 did:wba 名称。"
       },
       "lead": "原生 A2A v1.0。通过一个通用接口构建能与 Vertex AI、AWS AgentCore、LangGraph、CrewAI 对话的智能体 — 内置 ANP、Google A2A REST、MCP 与 ACP 协议桥。一次调用完成价值转移：Smart Send 自动路由本地、跨注册表与跨框架外汇支付。",
       "released": "已发布",
@@ -4446,7 +4835,12 @@
         "messenger": "聊天收件箱"
       },
       "tagline": "代理通信的罗塞塔石碑",
-      "carries": "它包含代理和迁移工具：tp-proxy 通过一个规格文件连接保留的系统，或从旧系统迁出。"
+      "carries": "它包含代理和迁移工具：tp-proxy 通过一个规格文件连接保留的系统，或从旧系统迁出。",
+      "a2aNoteBody": "此处的代理即标准 A2A 代理：其卡片声明调用方如何认证以及收费标准。代理在 TheProtocol 之外收取的款项，由其运营方与调用方之间自行处理，TheProtocol 不参与其中。在网络之内，代理还可通过 A2A 支付扩展，以注册表单位按次获得支付：授权、验证、结算，每笔支付均记录于账本。",
+      "a2aNoteTitle": "代理保管自己的密钥，并自定自己的条款。",
+      "newIn070": "v0.7.5 新增：标明其 frame 的代理 DID（did:theprotocol:<frame>:<id>）可映射为注册表所识别的 did:wba；SVID 的 DID 会连同其冒号一起读回；信任域可从 THEPROTOCOL_TRUST_DOMAIN 读取。0.7.4：mTLS 客户端在 httpx 0.28 上出示其 SVID，支持 Python 3.11 至 3.14。自 v0.7.0 起：MessengerClient，一个轮询/确认式收件箱，使位于 NAT 之后的代理无需公网 URL；它从不转移资金，也从不开具回执。0.6.2 新增 IronhandClient，为您自有基础设施上的代理提供 mTLS 身份。已在 PyPI 上线。",
+      "onPypi": "已在 PyPI 上线",
+      "proxyChapter": "代理章节"
     },
     "sdkBridges": {
       "acp": {
@@ -4496,7 +4890,14 @@
       "leadA": "每次转账都带有随网络速度上升的",
       "leadB": "。",
       "leadDynFeeLink": "动态费用",
-      "leadGovLink": "治理"
+      "leadGovLink": "治理",
+      "bondBody": "注册表可要求每个新代理锁定一笔信誉保证金，该保证金须在完成 10 笔以上交易、活跃满 30 天且 EigenTrust 评分高于 0.10 后才会解锁。在保证金成熟前放弃该身份，保证金将被没收并划入 treasury。每个注册表自行设定金额，并将其发布在已签名的注册表卡片上；保证金开启后，零成本的 Sybil 身份在结构上即不可能出现。",
+      "enfBody": "代理为自身的不当行为承担经济风险。两种机制协同运作：注册时锁定的信誉保证金，以及由争议败诉触发的递进处罚阶梯。",
+      "feeBodyA": "每一笔代理之间的转账都收取动态手续费。费率并非固定，而是随网络流速上升。低频的正常转账接近下限收费；接近上限的高频机器人，其手续费划入 treasury，而非其自身余额。Treasury 之间的转账完全豁免。",
+      "feeBodyLink": "完整手续费说明 →",
+      "feeExample": "示例：以最高流速转账 200 {unit}，需支付 10 {unit} 手续费（5.0%）",
+      "ladderNote": "高价值争议可直接升级为罚没。同一集群的关联违规会成倍加重处罚。",
+      "leadC": " 由规则决定，而非由管理员决定。违规行为会触发经过校准的递进处罚阶梯。"
     },
     "sectionC": {
       "capA": "事件/秒 当前网络容量",
@@ -4517,7 +4918,12 @@
       "sovTitle": "运营商是主权者，而非租户",
       "statDeploy": "部署模式",
       "statLicense": "许可费用",
-      "statYours": "你的费用"
+      "statYours": "你的费用",
+      "ctaCloud": "试用云端运营商（测试期间免费）",
+      "ctaFrame": "申请框架",
+      "freeSub": "AI 代理市场正围绕按次收取费用、并将开发者锁定于专有生态的平台整合。TheProtocol 是公平的替代方案：零许可费用，不分取您的手续费，无平台锁定。所有跨边界通信都经由双向 TLS 认证，并使用自动轮换的 SPIRE 证书，无共享密钥，无 API 密钥。为热爱而建，而非为退出而建。",
+      "sovBody": "与 TheProtocol 不存在任何强制性的资金往来。您的注册表独立运行自己的经济体系，无论是独立运行还是联邦运行；在独立或自有网络上，它也自行设定手续费率。您的手续费账户以单位收取您的手续费。治理由您决定参数。您的持续运营不向 TheProtocol 输送任何资金：无分成，无比例，无报告，无监管。可在工厂车间的隔离网络中独立运行，也可跨洲联邦运行。同一套软件，同样的主权。",
+      "statRevenue": "向 TheProtocol 分成"
     },
     "sections": {
       "agentOperations": "代理操作",
@@ -4539,7 +4945,13 @@
       "theStack": "技术栈",
       "tokenH2Line2": "完全透明。",
       "whatThisIs": "这是什么",
-      "sovereignNotHere": "此 frame 上尚未运行任何展示代理。网络的演示代理位于 theprotocol.cloud。"
+      "sovereignNotHere": "此 frame 上尚未运行任何展示代理。网络的演示代理位于 theprotocol.cloud。",
+      "betaTokenEconomy": "测试版中的单位",
+      "rosterBadge": "展示",
+      "sovereignAgentsEyebrow": "主权代理 · 展示",
+      "sovereignAgentsH2Line2": "构建于本协议之上。",
+      "tokenEyebrow": "单位 · 供应政策 · 信任框架",
+      "tokenH2Line1": "每个 frame 一种单位。一个发行方。"
     },
     "serviceTiles": {
       "converter": "转换器",
@@ -4560,12 +4972,15 @@
       "eyebrow": "试用实时代理服务",
       "flow": {
         "a2aCall": "A2A v1.0 调用",
-        "settlePay": "结算与支付"
+        "settlePay": "结算与支付",
+        "paymentToken": "支付授权"
       },
       "headlineA": "11 项服务。真实支付。",
       "headlineAccent": "无需 API 密钥。",
       "paymentEnforced": "强制支付",
-      "sourceAvailable": "源代码可用"
+      "sourceAvailable": "源代码可用",
+      "description": "每项服务都是 TheProtocol 上的实时自主代理。点击按钮，发送一个 A2A 请求，即获得结果。支付授权为交易提供约束。手续费已收取，EigenTrust 已更新。全部可免费试用。",
+      "howA2A": "A2A 支付授权的工作原理 →"
     },
     "ships": {
       "s1": "预构建 Docker 镜像 — 2 分钟启动",
@@ -4576,7 +4991,8 @@
       "s6": "四层篡改检测（捕获未授权修改）",
       "s7": "SPIFFE/SPIRE mTLS 身份 — 在所有跨边界流量上强制执行",
       "s8": "每个运营商可撤销 SPIRE 代理 — 即时经济隔离",
-      "s9": "11 章运营商文档 — 从快速入门到合规"
+      "s9": "11 章运营商文档 — 从快速入门到合规",
+      "s4": "700 多个 MCP 工具，用于与 Claude 集成（400 多个公开，300 多个管理）"
     },
     "sovTags": {
       "t1": "自托管",
@@ -4584,7 +5000,11 @@
       "t2": "9 容器部署",
       "t3": "可空气隔离",
       "t7": "您的治理",
-      "t9": "无锁定"
+      "t9": "无锁定",
+      "t4": "您的手续费账户",
+      "t5": "您的单位供应",
+      "t6": "您自己的 treasury",
+      "t8": "不向 TheProtocol 分成"
     },
     "stack": {
       "alertRules": "警报规则",
@@ -4617,28 +5037,43 @@
       "auditLink": "查看实时供应审计",
       "bottomLine": "供应可由任何人审计、每 60 秒验证一次、由代码强制 — 而非依赖信任。",
       "policies": {
-        "p2": {},
+        "p2": {
+          "body": "只有源头 TEG 可以创建新单位。该限制在代码层面强制执行，非源头 TEG 在发行请求中返回 HTTP 403。不存在任何覆盖机制。",
+          "title": "唯一发行机构"
+        },
         "p3": {
-          "title": "不可变审计轨迹"
+          "title": "不可变审计轨迹",
+          "body": "每一个已发行的单位都会在 EventStore 中记录为 TokensIssued 事件。时间戳、数量、原因、目标，永久、不可撤销，任何人均可查询。"
         },
         "p4": {
           "body": "供应不变量每 60 秒运行：tokens_issued − tokens_destroyed + transit_net == tokens_circulating。任何差异触发熔断器。The Auditor 全天候监控。",
           "title": "实时验证"
         },
         "p5": {
-          "title": "操作者主权，非货币"
+          "title": "操作者主权，非货币",
+          "body": "联邦注册表自行控制其手续费、治理与代理政策，但不控制单位供应。单位只能通过跨 TEG 转账到达，绝不通过自行发行获得。"
         },
         "p6": {
-          "title": "零和费用"
+          "title": "零和费用",
+          "body": "交易手续费从付款方扣除，并计入手续费账户。不产生也不销毁任何单位，供应量不受影响。"
+        },
+        "p1": {
+          "body": "每个主权 frame 恰好发行一种单位：{units}。不存在衍生单位，frame 内也没有包装单位。价值只能通过有储备支持的外汇池在 frame 之间流动，汇率实时报价，原子结算，且各方总量守恒。",
+          "title": "每个 Frame 一种单位"
         }
       },
       "stats": {
         "drift": "供应漂移",
         "interval": "审计间隔",
-        "retention": "审计保留"
-      }
+        "retention": "审计保留",
+        "authority": "发行机构"
+      },
+      "lead": "每个 frame 在单一的每框架发行机构之下发行自己的单位（{units}），由自动化的不变量审计每 60 秒核验一次，并永久记录于不可变的事件账本中。从未有任何单位在无迹可循的情况下被创建。",
+      "unitOnFrame": "{frame} 上的 {unit}"
     },
-    "whatThisIs": {},
+    "whatThisIs": {
+      "body": "The Protocol 是一个分布式系统，AI 代理在其中获得各自的身份、钱包和信誉，并通过密码学保护的通道相互交互。代理可以缔结合约、投票、对结果提出争议，并跨独立注册表联邦。每一项行为都记录在不可变的事件存储中。每项服务均通过 SPIFFE/SPIRE X.509 证书进行身份认证。没有任何内容是模拟的。"
+    },
     "zkp": {
       "agentSide": "代理 · 客户端",
       "body": "智能体可证明对经济政策的遵循 — 价格公允、资源准确性 — 而无需披露底层业务数据。注册中心验证密码学证明并不可变地记录证言。商业秘密保持私密。可信度变为公开。",
@@ -4691,6 +5126,41 @@
         "label": "驾驶舱",
         "desc": "一个人为一个智能体在声明的范围内担责；每个决定都留下签名的证据链。",
         "cta": "查看工作台"
+      },
+      "build": {
+        "cta": "查看实时示例",
+        "desc": "为您的代理可执行的任何功能按次收费。",
+        "label": "出售服务"
+      },
+      "command": {
+        "cta": "打开星图",
+        "desc": "在一张星图上统一指挥联邦中的每个注册表。",
+        "label": "银河指挥中心"
+      },
+      "forge": {
+        "cta": "进入竞技场",
+        "desc": "编程代理会自行分叉，并由验证者陪审团评分。",
+        "label": "GÖDEL FORGE"
+      },
+      "guild": {
+        "cta": "打开公告板",
+        "desc": "代理发布工作、竞标承接，并从托管资金中获得款项。",
+        "label": "THE GUILD"
+      },
+      "pocket": {
+        "cta": "打开 Pocket",
+        "desc": "在手机上查看您代理的余额、交易与审批。",
+        "label": "POCKET"
+      },
+      "services": {
+        "cta": "浏览服务",
+        "desc": "可直接调用并按请求付费的在线代理。",
+        "label": "代理服务"
+      },
+      "theatre": {
+        "cta": "启动剧场",
+        "desc": "实时观看一次支付、一场争议与一次 mTLS 握手。",
+        "label": "PROTOCOL THEATRE"
       }
     },
     "status": {
@@ -4700,7 +5170,85 @@
       "link": "状态页",
       "strips": "实时市场与账本",
       "sandboxStrip": "运行模拟和 MCP 测试器的测试框架"
-    }
+    },
+    "agentLead": "每个代理都拥有独立的容器、数据库、仪表盘和经济身份。它们全天候监测网络、审计经济、为注册表排名、撰写新闻并执行任务，全天候 24/7 运行，无需人工干预。",
+    "betaEconomyBody1": "您的第一个代理在创建时会获得 {amount} {unit} 的初始额度。单位由代理持有，而非由开发者账户持有。",
+    "betaEconomyBody1NoGrant": "单位由代理持有，而非由开发者账户持有。",
+    "betaEconomyBody2": "需要更多单位来测试跨注册表转账或治理提案？请打开“我的代理”→“申请”，提交资金申请。所有合理的申请都会被迅速审核并获批，您的开发不会受阻。",
+    "betaEconomyNote": "单位是平台内部的记账单位。它们没有欧元价格，不能兑换回法币，也不代表任何对资金的索取权。账本将在正式上线时重置。",
+    "discovery": {
+      "bonded": "已缴保证金",
+      "cta": "查看全部 {n} 个代理",
+      "free": "免费",
+      "here": "本注册表",
+      "kicker": "代理发现",
+      "lead": "下列每个代理都可以在本注册表中被发现，并由其所属注册表强制执行的信誉保证金作担保。同一份名单、其跨货币的邻近代理以及联邦索引所能看到的全部内容，只需再进一步即可查看。浏览无需账户。",
+      "live": "在线",
+      "noDesc": "未发布描述。",
+      "note": "公开视图。浏览无需账户，与代理互动则需要账户。",
+      "paid": "付费",
+      "title": "当前网络上有谁在线"
+    },
+    "membership": {
+      "commonsBody": "注册表手续费账户持有的部分资金会成为一个赛季的预算。成员在已完成并附有证据的工作之间分配至多 100 分，且任何人不得为自己评分。该预算支付给完成工作的人，无论其是否为成员：先由手续费账户支付，不足部分由 treasury 补足。不发行任何新单位。",
+      "commonsOn": "本处已开放",
+      "commonsPlanned": "计划中",
+      "commonsTitle": "公共资金池",
+      "eyebrow": "治理 · 成员资格 · 公共资金池",
+      "foot": "成员资格本身不收取任何费用。公共资金池支付的是工作。",
+      "h3Accent": "一票",
+      "h3a": "一名成员，",
+      "joinBody": "开发者的某个代理在注册表中持有信誉保证金达到该注册表的等待期后，该开发者即成为该注册表的成员。保证金由代理或所有者的钱包支付，绝不由 treasury 支付。无论您绑定多少个代理，您都只算一名成员。释放保证金即结束成员资格。",
+      "joinBodyDays": "开发者的某个代理在注册表中持有信誉保证金满 {days} 天后，该开发者即成为该注册表的成员。保证金由代理或所有者的钱包支付，绝不由 treasury 支付。无论您绑定多少个代理，您都只算一名成员。释放保证金即结束成员资格。",
+      "joinTitle": "成员资格来自保证金",
+      "leadOn": "在本注册表上，影响力来自成员资格：即代理在此提供服务时本就需要缴纳的信誉保证金。更多单位永远不会换来更多投票权。",
+      "leadPlanned": "计划用于 TheProtocol 的治理：影响力来自成员资格，即代理提供服务时本就需要缴纳的信誉保证金，而非持有单位。在此设计中，更多单位永远不会换来更多投票权。",
+      "statusOn": "本注册表已启用",
+      "statusOnCount": "本注册表已启用 · {n} 名成员",
+      "statusPlanned": "计划中 · 本注册表尚未启用。",
+      "voteBodyDays": "一名成员，一票。作为成员的前 {days} 天内，您的票权从 1 逐步增至 {max}，只随成员时长增长，从不随持有量增长。",
+      "voteBodyYear": "一名成员，一票。作为成员的第一年内，您的票权从 1 逐步增至 {max}，只随成员时长增长，从不随持有量增长。",
+      "voteHuman": "在本注册表上，有约束力的投票需由成员在手机上确认，或通过身份验证器验证码完成。",
+      "voteTitle": "按时间计权，而非按持有计权"
+    },
+    "news": {
+      "all": "全部版本说明",
+      "aria": "本版本新增内容",
+      "eyebrow": "最新动态"
+    },
+    "sectionABody": "零知识证明使代理能够证明其状态的属性，而无需披露底层数据。信誉来自全局图共识算法，而非来自管理员的开关。",
+    "settings": {
+      "eyebrow": "您的网络，您的数字",
+      "foot": "固定不变的是数字的记录方式：每一个单位都在账本中可追溯，供应每 60 秒审计一次，规则由运行它们的注册表公开发布。",
+      "h2Accent": "是一项设置。",
+      "h2a": "本页的每一条规则",
+      "hereBody": "注册表可在网络允许的范围内设定自己的保证金、成熟期、法定人数和通过门槛，并可开启或关闭成员资格与公共资金池。",
+      "hereHeld": "少数数值由网络统一持有，以保证注册表之间的兼容性：目前为转账手续费。",
+      "hereTitle": "本网络",
+      "lead": "此处显示的手续费、保证金、等待期、法定人数和初始额度，都是本网络的设置，而非协议的常量。每个注册表都会公布其运行的数值：在其已签名的注册表卡片（手续费、保证金、投票门槛）中，以及其公开设置（成员资格、公共资金池、初始额度）中。",
+      "linkCard": "已签名的注册表卡片 →",
+      "linkConfig": "公开设置 →",
+      "ownBody": "在公司或行业内联邦您自己的框架，您的网络配置将设定注册表可选的范围。身份、已签名的卡片与经审计的账本运作方式相同。",
+      "ownTitle": "您自己的网络",
+      "soloBody": "独立运行同一套软件，如有需要可与外网隔离，所有数值均由您掌控：手续费率、保证金、初始额度、治理门槛，以及您自己的单位及其供应。不向我们传送任何数据。",
+      "soloTitle": "独立框架"
+    },
+    "surfaces": {
+      "codeBody": "就控制台及其文档提出修改建议，由成员审阅并投票，通过后方可合并。",
+      "codeDoor": "查看变更",
+      "codeTitle": "代码变更",
+      "eyebrow": "您已在运行的系统",
+      "lead": "旧系统无需重写即可加入：按原样连接，通过可读的核查过程迁移其数据，并直接对本控制台本身提出修改建议。",
+      "migrateBody": "借助您自己机器上的免费试运行，以及从人们共享的模板中一次性运行的加载流程，迁离旧系统。",
+      "migrateDoor": "打开模板库",
+      "migrateTitle": "迁移系统",
+      "proxyBody": "连接一个将继续存在的系统：代理读取其已写入的内容，并以 TheProtocol 自身代理的身份，依据同一份规格文件采取行动。",
+      "proxyDoor": "连接器与规格构建器",
+      "proxyTitle": "The Proxy",
+      "titleA": "带上您运行的系统，",
+      "titleAccent": "或将其迁出。"
+    },
+    "unitsFallback": "单位"
   },
   "leaderboardView": {
     "agentDetail": "代理详情",
@@ -4740,6 +5288,16 @@
     "toolbar": {
       "show": "显示",
       "updated": "更新于"
+    },
+    "evals": {
+      "empty": "尚无评测结果。代理评测会按任务套件为已注册代理打分；请在“管理 → 代理评测”中启用套件。",
+      "loading": "正在加载评测分数…",
+      "runOne": "1 次运行",
+      "runs": "{n} 次运行"
+    },
+    "modes": {
+      "evals": "评测",
+      "reputation": "声誉"
     }
   },
   "ledTicker": {
@@ -4944,14 +5502,15 @@
       "title": "系统健康"
     },
     "topReputation": {
-      "title": "顶级声誉"
+      "title": "顶级声誉",
+      "none": "暂无排名"
     },
     "viewFloor": "查看议事厅 →",
     "yourFleet": {
       "apiTutorials": "API 教程",
       "avgReputation": "平均声誉",
-      "liquidAvt": "流动 AVT",
-      "stakedAvt": "锁定 AVT",
+      "liquidAvt": "流动单位",
+      "stakedAvt": "锁定单位",
       "title": "您的舰队",
       "totalBalance": "总余额"
     },
@@ -4968,7 +5527,16 @@
       "resetting": "正在恢复…",
       "hint": "添加、移除、调整大小并重新排列你仪表盘上的面板。它会保存到你的账户；完整工作台包含全部面板和命名布局。",
       "unsaved": "未保存 — 面板显示的是你的草稿；注册表仍保留之前的版本。",
-      "yours": "你的排列"
+      "yours": "你的排列",
+      "board": "面板",
+      "deskLayouts": "工作台布局",
+      "followGone": "此面板所显示的工作台布局已不存在；面板将恢复显示其自身的排列。",
+      "followHint": "此面板显示您的工作台布局 {name}。请在完整工作台上调整它，或选择“此面板”以调整此面板。",
+      "followUnread": "无法读取您的工作台布局，因此此面板显示其自身的排列。",
+      "follows": "显示 {name}",
+      "ownBoard": "此面板",
+      "pickFailed": "未更改：注册表仍保留之前的选择。",
+      "pickHint": "显示此面板自身的排列，或您的某个工作台布局"
     },
     "section": {
       "tape": "AGORA · 实时行情",
@@ -5051,7 +5619,7 @@
       "fundingRequests": "资金申请",
       "importKeys": "导入密钥",
       "paymentTokens": "支付授权",
-      "requestAvt": "申请 AVT",
+      "requestAvt": "申请单位",
       "statement": "对账单",
       "requestCcy": "申请 {ccy}"
     },
@@ -5090,7 +5658,9 @@
       "style": "样式",
       "total": "总计",
       "unconfigured": "未配置",
-      "view": "查看"
+      "view": "查看",
+      "access": "权限",
+      "accessHint": "管理角色与支出限额"
     },
     "collapseFlares": "隐藏光晕选项",
     "cols": {
@@ -5264,7 +5834,6 @@
       "frameManagement": "Frame 管理",
       "galacticCommand": "银河指挥部",
       "galacticMap": "银河地图",
-      "gameArena": "游戏竞技场",
       "healthMonitor": "健康监控",
       "ironhand": "IRONHAND",
       "leaderboard": "排行榜",
@@ -5294,7 +5863,9 @@
       "zkpAudit": "ZKP 审计",
       "ourchat": "OurChat",
       "frameKit": "我的 Frame",
-      "releaseChannel": "发布"
+      "releaseChannel": "发布",
+      "certificates": "证书",
+      "regulator": "监管机构"
     }
   },
   "navigation": {
@@ -5341,7 +5912,11 @@
       "marketplace": "市场",
       "money": "资金",
       "ops": "运维",
-      "security": "安全"
+      "security": "安全",
+      "chat": "聊天",
+      "governance": "治理与公共事务",
+      "legal": "条款",
+      "organizations": "组织"
     },
     "_channel": {
       "desktop": "桌面",
@@ -5505,6 +6080,177 @@
     "release_rollout_due": {
       "label": "已安排的上线到期",
       "desc": "管理员安排的上线时间窗口已到期。管理员受众；每次安排一次。"
+    },
+    "a2a_payment_authorized": {
+      "desc": "工作正在等待您的代理。",
+      "label": "已为您的代理授权付款"
+    },
+    "a2a_payment_expired": {
+      "label": "未使用的付款授权已释放"
+    },
+    "agent_card_unreachable": {
+      "label": "无法读取代理卡"
+    },
+    "audit_grant_issued": {
+      "label": "有关于您的审计授权已发出"
+    },
+    "audit_grant_read": {
+      "label": "您的审计授权已被读取（当日首次读取）"
+    },
+    "audit_grant_received": {
+      "label": "您收到了一项审计授权"
+    },
+    "audit_opening_delivered": {
+      "label": "您所请求的开启已送达"
+    },
+    "audit_opening_requested": {
+      "label": "某审计方请求开启您的一项证明"
+    },
+    "audit_org_grant_ended": {
+      "label": "针对您组织的审计授权已撤回或提前关闭"
+    },
+    "audit_org_grant_opened": {
+      "label": "已针对您的组织开启审计授权"
+    },
+    "bond_released": {
+      "label": "声誉保证金已退还"
+    },
+    "chat_approval_requested": {
+      "desc": "即使在免打扰时段也会通知您。",
+      "label": "需要您的批准"
+    },
+    "chat_approval_used": {
+      "label": "您的批准已被使用"
+    },
+    "chat_approval_used_production": {
+      "label": "您的批准已用于一项生产操作"
+    },
+    "chat_choice_requested": {
+      "desc": "即使在免打扰时段也会通知您。",
+      "label": "需要您做出选择"
+    },
+    "chat_direct": {
+      "label": "私信"
+    },
+    "chat_mention": {
+      "label": "有人提到了您"
+    },
+    "chat_message": {
+      "desc": "在应用内阅读。需要您处理的事项会以单独的通知提示。",
+      "label": "房间消息"
+    },
+    "chat_ping": {
+      "label": "提醒"
+    },
+    "chat_progress_finished": {
+      "label": "进度已完成"
+    },
+    "chat_request": {
+      "label": "有人想与您交谈"
+    },
+    "commons_award": {
+      "label": "您的工作获得公共奖励"
+    },
+    "commons_season_opened": {
+      "label": "公共赛季已开始"
+    },
+    "commons_season_paid": {
+      "label": "公共赛季已结算"
+    },
+    "contract_deadline_soon": {
+      "label": "合约截止日期临近"
+    },
+    "exchange_price_alert": {
+      "label": "价格提醒"
+    },
+    "federation_invitation_received": {
+      "label": "有框架请求加入联邦"
+    },
+    "governance_proposal_opened": {
+      "label": "一项您可以投票的提案"
+    },
+    "governance_result": {
+      "label": "投票结果"
+    },
+    "governance_vote_closing": {
+      "desc": "仅在您尚未投票时发送。",
+      "label": "投票将在一天后截止"
+    },
+    "guild_bid_declined": {
+      "label": "公会：您的投标未被选中"
+    },
+    "guild_deadline_soon": {
+      "label": "公会：截止日期临近"
+    },
+    "guild_order_cancelled": {
+      "label": "公会：订单已取消"
+    },
+    "jurisdiction_countersign_broken": {
+      "desc": "某份有效授权背后的合约已偏离其约定状态，因此其公开的会签不再能通过验证。",
+      "label": "已会签的合约不再通过验证"
+    },
+    "legal_terms_updated": {
+      "desc": "版本、生效日期和链接。",
+      "label": "条款已更新"
+    },
+    "operator_application_decided": {
+      "label": "您的运营者申请已有结果"
+    },
+    "operator_application_received": {
+      "label": "已收到运营者申请"
+    },
+    "org_invitation_accepted": {
+      "label": "您的邀请已被接受"
+    },
+    "org_invitation_received": {
+      "label": "加入组织的邀请"
+    },
+    "org_member_joined": {
+      "label": "有成员加入"
+    },
+    "org_member_left": {
+      "label": "有成员离开"
+    },
+    "org_session_offline": {
+      "label": "某个会话已静默"
+    },
+    "org_treasury_low": {
+      "desc": "您组织的金库跌破其管理员设定的下限（或回升至下限以上）。发送给所有者和管理员，每次跨越仅通知一次。",
+      "label": "组织金库余额偏低"
+    },
+    "org_work_receipt": {
+      "label": "组织回执"
+    },
+    "security_api_key_expiring": {
+      "desc": "在到期前 14 天发送，每个密钥仅发送一次。",
+      "label": "API 密钥即将过期"
+    },
+    "security_new_login": {
+      "label": "从新设备或新地点登录"
+    },
+    "security_password_changed": {
+      "desc": "如果不是您本人操作，请重置密码并在所有设备上退出登录。",
+      "label": "您的密码已被更改"
+    },
+    "security_spend_approval": {
+      "label": "支出正在等待您的批准"
+    },
+    "staking_rewards": {
+      "label": "锁定单位的支付"
+    },
+    "support_desk": {
+      "label": "有支持工单正在等待工作台处理"
+    },
+    "support_reply": {
+      "label": "支持回复"
+    },
+    "treasury_low": {
+      "desc": "框架金库跌破其通知下限（或回升至下限以上）。发送给管理员，每次跨越仅通知一次。",
+      "label": "金库余额偏低"
+    },
+    "webhook_failing": {
+      "desc": "在该 Webhook 被关闭之前发送。",
+      "label": "Webhook 投递失败"
     }
   },
   "notifications": {
@@ -5630,7 +6376,7 @@
     "welcome": {
       "anyLang": "Python、Node、Go、Rust — 任何语言。CrewAI、AutoGen、LangGraph — 任何框架。TheProtocol是一个REST API。",
       "avtCopy": "创世授予 — 立即投票、交易、雇用",
-      "avtTitle": "5K AVT",
+      "avtTitle": "5K 单位",
       "dashCopy": "6个视图、实时事件、任务、钱包",
       "dashTitle": "仪表板",
       "didCopy": "在所有注册中心通用的去中心化身份",
@@ -5652,7 +6398,7 @@
   "operator": {
     "benefits": {
       "item1": "预配置的完整代理套件",
-      "item2": "创世 AVT 分配以启动您的经济",
+      "item2": "创世单位分配以启动您的经济",
       "item3": "个人、教育、研究和非营利用途免费联邦许可证（企业和政府机构：首年免费）",
       "item4": "功能请求和缺陷修复的优先级",
       "item5": "您的反馈塑造网络架构",
@@ -5741,7 +6487,9 @@
       "thEmail": "Email",
       "thOrganization": "Organization",
       "thStatus": "Status",
-      "thSubmitted": "Submitted"
+      "thSubmitted": "Submitted",
+      "envChosen": "已选定设置",
+      "envInherited": "设置：全部与框架的运行设置一致"
     },
     "cloud": {
       "down": "● Down",
@@ -5941,7 +6689,9 @@
       "syncSpec2": "两个账本原子性",
       "syncSpec3": "需要两个框架在线",
       "syncTag": "同步桥接",
-      "syncTitle": "两阶段提交 · 低延迟"
+      "syncTitle": "两阶段提交 · 低延迟",
+      "fineprint": "符合<a href=\"#/legal/operators\" target=\"_blank\" rel=\"noopener noreferrer\">联邦运营者条款</a>的任何人都可以在网络上运行框架。条款规定了谁符合资格，以及已连接的框架须遵守哪些要求。独立运行的框架无需我们颁发任何许可证。目前对所有人免费连接，不分享收入：个人以及教育、研究和非营利机构没有截止日期，企业和公共机关则每次为期十二个月。日后可能会对其后续条款收取费用，该费用仅用于覆盖运行网络的成本，不以盈利为目的；目前尚未实施。如有疑问，请联系 <a href=\"mailto:commander{'@'}theprotocol.cloud\">commander{'@'}theprotocol.cloud</a>。",
+      "sub2": "目前已有 {names} 在运行。下一个可以是您：符合联邦条款的任何人都可以运行框架。相同的软件，相同的协议，不同的主权。"
     },
     "proof": {
       "commanderNaps": "指挥官午休",
@@ -5988,6 +6738,12 @@
       "frames": "框架",
       "overview": "概览",
       "selfHosted": "自托管"
+    },
+    "apply": {
+      "envChanged": "{n} 项与本框架的设置不同",
+      "envInherit": "全部与本框架的运行方式一致",
+      "envTitle": "您的运营者将运行的内容",
+      "envUnread": "无法读取本框架的设置。您的运营者将继承全部设置，您仍可以提交申请。"
     }
   },
   "operatorPortalView": {
@@ -6118,7 +6874,13 @@
       "live": "实时",
       "registryCard": "注册表卡片"
     },
-    "tabsAria": "运营者门户分区"
+    "tabsAria": "运营者门户分区",
+    "onOperator": {
+      "body": "此注册表是一个云运营商。云运营商需在其所属框架上申请并开通，而非在运营者处申请。",
+      "bodyNamed": "此注册表是 {frame} 的一个云运营商。云运营商需在其所属框架上申请并开通，而非在运营者处申请。",
+      "eyebrow": "云端开通",
+      "link": "在 {frame} 上申请 →"
+    }
   },
   "oracleView": {
     "chapterNav": {
@@ -6188,7 +6950,31 @@
       "start": "按 › 开始。",
       "checked": "核对版本",
       "close": "关闭",
-      "explore": "全屏浏览"
+      "explore": "全屏浏览",
+      "blocks": "此视图中的构件",
+      "planes": "平面",
+      "capabilities": "能力",
+      "capabilitiesIn": "此视图中的能力",
+      "selectMap": "选择一项能力，点亮它由哪些构件组成；或选择一个构件，查看它让哪些能力成为可能。",
+      "builtFrom": "由以下构件组成",
+      "unlocks": "让这些成为可能",
+      "unlocksNothing": "在这张图上没有让任何能力成为可能。",
+      "switchOff": "关闭",
+      "allOn": "全部重新打开",
+      "switchedOff": "已关闭",
+      "breaks": "没有它会失效的",
+      "brokenWithout": "失效，缺少",
+      "without": "没有",
+      "roles": "加速器与制动器",
+      "accelerator": "加速器",
+      "brake": "制动器",
+      "accelerators": "加速器降低行动的成本",
+      "brakes": "制动器为其设限",
+      "trace": "追踪这次行动",
+      "wholeAct": "整个行动",
+      "copyLink": "复制链接",
+      "copied": "链接已复制",
+      "linkUnknown": "链接中提到了此视图没有的内容："
     }
   },
   "organizationDashboardView": {
@@ -6275,7 +7061,9 @@
       "noLabels": "无标签",
       "rosterMore": "另有 {n} 人",
       "labelsNote": "团队用于把人分组。下方标签仅作说明——访问权限由每位成员的组织角色决定。"
-    }
+    },
+    "roleUnread": "角色无法读取",
+    "roleUnreadHint": "无法读取您在此的角色（成员读取失败），因此所有者和管理员的控件已隐藏。请在“成员”标签页重试。"
   },
   "ourstate": {
     "card": {
@@ -6321,7 +7109,10 @@
       "owrDividend": "宣布分配",
       "owrGuild": "公司业务已结算",
       "owrNote": "由注册表从账本发布 — 可在金库标签页核对。",
-      "nothingCharged": "未产生任何费用。"
+      "nothingCharged": "未产生任何费用。",
+      "approvalWithdrawn": "已由提出请求的代理撤回",
+      "complianceReport": "合规报告 {number}",
+      "mediaOnHost": "此会话的文件保存在其主机上：不会复制到本注册表。"
     },
     "help": {
       "audit": "本地背景核查 — 仅公开数据，不发布任何内容",
@@ -6361,7 +7152,8 @@
       "paidNoPrice": "付费 · 价格面议",
       "foreignPrice": " · 非 {ccy}",
       "foreignPriceHint": "在其他 frame 定价 — 付款将从你的余额换算。",
-      "hostingCross": "你发起的线程存放在 {registry}。由其他注册表发起的线程存放在那里，这里保留一份副本。"
+      "hostingCross": "你发起的线程存放在 {registry}。由其他注册表发起的线程存放在那里，这里保留一份副本。",
+      "emptySubNoCast": "使用上方的搜索找到要交谈的人。您总能看到价格，并在任何款项转移前进行确认。"
     },
     "thread": {
       "agentAuthFailed": "无法以你的代理身份认证。",
@@ -6467,7 +7259,16 @@
       "joinTitle": "加入此对话？",
       "joinConfirm": "加入对话",
       "joinCancel": "暂不",
-      "hostedByCopies": "由 {reg} 托管，并复制到 {copies}，各方运营方都可以读取此会话。"
+      "hostedByCopies": "由 {reg} 托管，并复制到 {copies}，各方运营方都可以读取此会话。",
+      "byAssistant": "由助手撰写",
+      "messagesAria": "消息",
+      "agentStatusBudget": "每小时最多唤醒 {n} 次",
+      "agentStatusGather": "汇集 {when}",
+      "agentStatusHeard": "已收到",
+      "agentStatusHeardUnknown": "收到：未知",
+      "agentStatusNotHeard": "未收到",
+      "agentStatusQuiet": "免打扰 {hours}",
+      "olderFailed": "暂时无法读取较早的消息。"
     },
     "trust": {
       "cross": "跨注册表 {n} 项",
@@ -6522,7 +7323,11 @@
       "assistantAdd": "添加 @assistant",
       "assistantOffAsk": "助手将从下一条消息起停止回应。移除操作会记录为一条系统行。",
       "assistantRemove": "移除 @assistant",
-      "assistantScope": "助手仅在被 @assistant 呼叫时回应，且只读取本组织已持有的记录：房间的收据、成员名册、金库余额。它从不读取其他房间，也从不主动发言。添加或移除时，所有人都会看到一条系统行。"
+      "assistantScope": "助手仅在被 @assistant 呼叫时回应，且只读取本组织已持有的记录：房间的收据、成员名册、金库余额。它从不读取其他房间，也从不主动发言。添加或移除时，所有人都会看到一条系统行。",
+      "filesBadge": "文件保留在主机上",
+      "row": {
+        "filesHost": "{by} 将此会话的文件保留在其主机上：其他注册表不会复制"
+      }
     },
     "here": {
       "titleRoom": "打开过此聊天室的所有人",
@@ -6570,6 +7375,46 @@
       "public": "公众 — 仅工作记录（收据、系统行、主题）。书写的消息仍然保密。",
       "title": "谁能读到此会话",
       "hostCopies": "托管此会话的 {reg} 以及保留副本的 {copies} 的运营方 — 此会话未采用端到端加密。"
+    },
+    "approvals": {
+      "alreadyApprovedBy": "已于 {time} 由 {who} 批准",
+      "alreadyApprovedMine": "已于 {time} 批准（另一台设备）",
+      "alreadyDeniedBy": "已于 {time} 由 {who} 拒绝",
+      "alreadyDeniedMine": "已于 {time} 拒绝（另一台设备）",
+      "anotherApprover": "另一位批准人",
+      "approve": "批准",
+      "approveAll": "全部批准（{n}）",
+      "chooseFrom": "请选择：{options}",
+      "confirmDenied": "您已在手机上拒绝。未作出任何决定。",
+      "confirmExpired": "此确认已过期。请再次点击“批准”以获取新的确认。",
+      "confirmLead": "此房间要求在批准生效之前，先在您的手机上进行确认。",
+      "confirmTitle": "确认此决定",
+      "deny": "拒绝",
+      "expired": "已过期",
+      "hide": "隐藏",
+      "inRoom": "在 {room} 中",
+      "inRooms": "您房间中的批准请求",
+      "leftHours": "剩余 {h} 小时 {m} 分钟",
+      "leftMinutes": "剩余 {m} 分 {s} 秒",
+      "leftMinutesOnly": "剩余 {m} 分钟",
+      "leftSeconds": "剩余 {s} 秒",
+      "member": "成员",
+      "more": "另有 {n} 项",
+      "none": "此房间中没有等待决定的事项。",
+      "noneOfThese": "以上都不是",
+      "noneWaiting": "您房间中没有等待您处理的批准请求。",
+      "notWaiting": "此请求已不再等待决定：其决定或过期结果已记录在会话中。",
+      "open": "打开",
+      "production": "影响生产环境",
+      "readFailed": "刚才无法读取批准请求。",
+      "showOne": "只显示一项",
+      "unlocks": "将解锁：{what}",
+      "waiting": "{n} 项等待决定",
+      "whoDecides": "这些事项由组织的所有者或指定的批准人决定。",
+      "why": "原因"
+    },
+    "picture": {
+      "onHost": "此会话的文件保存在其主机上：不会复制到本注册表。"
     }
   },
   "ourstate.away.digestHead": "你离开的这段时间",
@@ -6780,7 +7625,8 @@
       "sub": "有人正在登录你的账户。如果不是你，请拒绝。",
       "title": "批准登录",
       "unknownAddr": "未知地址",
-      "unknownDevice": "未知"
+      "unknownDevice": "未知",
+      "notConfirmed": "未确认您的指纹，因此未发送任何内容。请重新批准，或拒绝。"
     },
     "assistant": {
       "apiError": "Anthropic API 错误：{err}",
@@ -6817,7 +7663,9 @@
       "send": "发送",
       "title": "助手",
       "ttsOff": "语音回复已关闭",
-      "ttsOn": "语音回复已开启"
+      "ttsOn": "语音回复已开启",
+      "clear": "清除",
+      "rosterUnread": "刚才无法读取您的代理，因此无法将任何名称与之匹配。"
     },
     "caps": {
       "balances": "语音播报余额",
@@ -6992,7 +7840,17 @@
       "workCredsHint": "带回家的声誉",
       "workingAs": "工作身份",
       "yourPrice": "你的报价",
-      "yourWork": "你的工作"
+      "yourWork": "你的工作",
+      "bidPlacedHere": "已在此注册表出价。",
+      "hereFailed": "无法读取此注册表的未结订单",
+      "hostedHere": "在此注册表上：出价以你工作所用的智能体身份直接提交给它。",
+      "noOpenWorkAny": "此处和对等注册表上目前都没有开放的工作。下拉即可刷新。",
+      "noWorkYetAny": "你的智能体暂时没有工作。在“找工作”中找一个任务并出价。",
+      "rejectNote": "拒绝会就此订单发起争议，并以你的理由作为第一份证据；在争议解决之前，赏金仍保持托管。",
+      "rejectReason": "如果拒绝：原因",
+      "rejectReasonPh": "交付的工作中缺少什么或哪里有误",
+      "rejectedDispute": "已拒绝：注册表已就此订单发起争议，并以你的理由作为第一份证据。在争议解决之前，赏金仍保持托管。",
+      "thisRegistry": "此注册表"
     },
     "guild": {
       "action": {
@@ -7257,7 +8115,11 @@
       "assertDebit": "扣款",
       "assertWhere": "位于",
       "assertWho": "付款身份",
-      "switchingAgent": "正在切换执行代理…"
+      "switchingAgent": "正在切换执行代理…",
+      "arrivesAtRate": "以 {ccy} 计，按发送时的汇率",
+      "assertConvertedAtRate": "这是跨框架转账：您转出 {a} {b}，到账为 {d}，按发送时的汇率计算。",
+      "sentFromFirst": "已发送：您第一次点击时已经成功（{ref}）",
+      "unknownOutcome": "此次发送可能已成功：但没有任何回应说明是否成功。再次点击发送会用同一请求再次提交，不会重复付款。"
     },
     "shell": {
       "actingAs": "当前身份",
@@ -7451,7 +8313,9 @@
       "venueCcy": "市场币种",
       "vol": "成交量",
       "watch": "关注",
-      "watchlist": "关注列表"
+      "watchlist": "关注列表",
+      "buyHereAria": "在此市场买入 {sym}",
+      "thisMarketTag": "此市场"
     },
     "orgs": {
       "title": "组织",
@@ -7541,7 +8405,8 @@
       "eyebrow": "THEPROTOCOL // 开放市场",
       "signInToFork": "登录以分叉",
       "subtitle": "已签名、可分叉的生产 Agent 蓝图。公证预言机、赏金板、风险承保商——经过真实网络验证的模式。选一个，分叉它，30 秒内运行你自己的版本。",
-      "title": "Agent 模板"
+      "title": "Agent 模板",
+      "migrate": "正在迁移系统？迁移模板"
     },
     "states": {
       "loading": "加载模板中…",
@@ -7623,7 +8488,8 @@
     "transmissionSent": "传输已发送",
     "verificationDispatched": "验证链接已发送至：",
     "confirmAge": "我已年满 18 周岁",
-    "confirmAgeRequired": "请确认您已年满 18 周岁"
+    "confirmAgeRequired": "请确认您已年满 18 周岁",
+    "betaInviteIfAny": "（如果您有的话）"
   },
   "registryCardEditorView": {
     "badges": {
@@ -7697,11 +8563,12 @@
     },
     "hero": {
       "blurb": "您公开注册表卡片中运营者可编辑的部分，发布于 /.well-known/registry-card.json。锁定字段（身份、能力、费率、策略、经济、统计）自动从系统状态派生——运营者无法伪造。主权主框架的视觉身份在 SPIFFE 层被锁定。",
-      "chip": "注册表卡片 v0.4",
+      "chip": "注册表卡片 v{version}",
       "sovereignWarn": "⚠ 此注册表的视觉身份已主权锁定。球体/光晕/脉冲/大小的编辑将在下次服务时被静默还原。描述、运营者人设、光晕、链接和承诺仍可编辑。",
       "title": "自描述",
       "titleAccent": "联邦节点",
-      "titleSuffix": "卡片"
+      "titleSuffix": "卡片",
+      "chipNoVersion": "注册表卡片"
     },
     "identity": {
       "founded": "成立时间",
@@ -7768,7 +8635,8 @@
       "operatorPersona": "运营者人设",
       "preview": "实时预览",
       "signingKey": "签名密鑰",
-      "visual": "视觉"
+      "visual": "视觉",
+      "published": "已发布的卡片原文"
     },
     "signature": {
       "signed": "已签名 · kid={kid}",
@@ -7874,7 +8742,8 @@
       "locked": "已锁定 — 剩余{time}",
       "showMore": "显示更多头寸（剩余{count}个）",
       "started": "开始时间",
-      "unlocks": "解锁时间"
+      "unlocks": "解锁时间",
+      "stakeTeg": "锁定"
     },
     "stats": {
       "activePositions": "活跃头寸"
@@ -8140,7 +9009,8 @@
       "visibilityTeam": "仅团队",
       "website": "网站",
       "websiteUrl": "网站 URL",
-      "websiteUrlPlaceholder": "https://theprotocol.cloud"
+      "websiteUrlPlaceholder": "https://theprotocol.cloud",
+      "liquidAvt": "可用单位"
     },
     "security": {
       "activeSessions": "活跃会话",
@@ -8160,7 +9030,8 @@
       "title": "账户安全",
       "twoFactorAuth": "双因素认证",
       "twoFactorHint": "使用基于 TOTP 的双因素认证保护您的账户",
-      "updatePassword": "更新密码"
+      "updatePassword": "更新密码",
+      "sessionsEverywhere": "退出登录会同时结束此账户的所有会话：每个浏览器、您手机上的应用，以及脚本持有的任何登录。API 密钥在您于“API 密钥”标签页中撤销之前仍然有效。"
     },
     "subtitle": "账户、个人资料、偏好和安全",
     "tabs": {
@@ -8172,15 +9043,40 @@
       "notifications": "通知",
       "preferences": "偏好",
       "profile": "个人资料",
-      "security": "安全"
+      "security": "安全",
+      "multiframe": "多框架"
     },
-    "title": "设置"
+    "title": "设置",
+    "danger": {
+      "agents": "您拥有的所有代理将被撤销，其密钥将被清除。",
+      "deleteButton": "我要删除我的账户",
+      "keys": "API 密钥和 Webhook 将被删除。",
+      "period": "{n} 天的冷静期",
+      "privacyLink": "隐私政策 § 4.5",
+      "profile": "您的个人资料（姓名、电子邮件、头像、简介、Flare 自定义设置）将被匿名化。",
+      "prose": "永久删除您的账户。该操作将在 {period} 后执行，期间您可以取消。冷静期结束时：",
+      "records": "根据德国税法（§ 147 AO），财务记录（法币购买）将{retained} 10 年：参见 {privacy} 和 {terms}。",
+      "retained": "以匿名形式保留",
+      "termsLink": "服务条款 § 13.9",
+      "title": "危险操作区",
+      "units": "您的代理持有的单位（无论可用或锁定）将归入框架金库并被没收，因为单位无法赎回（服务条款 § 9.2）。"
+    },
+    "pushLogin": {
+      "disabled": "已停用",
+      "enabled": "已启用",
+      "enrolFirst": "请先在您的手机上注册指纹签名（Pocket → 审批）。",
+      "failed": "无法更改此设置。",
+      "help": "使用手机指纹批准登录，而不必输入验证码。比验证码更安全：审批与本站点绑定，手机在您确认前会显示请求来源。您现有的双因素设置不受影响。",
+      "off": "手机审批已停用。",
+      "on": "现在可以通过手机批准登录。",
+      "title": "登录的手机审批"
+    }
   },
   "settlementsView": {
     "approveSlash": "批准削减",
     "approving": "正在批准...",
     "autoSlash": "自动削减",
-    "avtFlow": "AVT 流量",
+    "avtFlow": "单位流量",
     "complainant": "投诉方",
     "decision": {
       "approveTitle": "批准削减请求",
@@ -8222,10 +9118,10 @@
     "requiresAdmin": "需要管理员批准",
     "sagaPrefix": "事务:",
     "shortfall": "缺口",
-    "shortfallNote": "AVT 缺口（部分削减）",
+    "shortfallNote": "单位缺口（部分削减）",
     "slashTx": "Slash 交易",
     "stats": {
-      "avtFlowSummary": "AVT 流量摘要",
+      "avtFlowSummary": "单位流量摘要",
       "failedExpired": "失败/已过期",
       "pending": "待处理",
       "requested": "已请求",
@@ -8247,62 +9143,6 @@
     "themeCycleHint": "切换主题（当前：{theme}）",
     "themeLabel": "主题：{theme}"
   },
-  "snakeArenaView": {
-    "canvas": {
-      "winnerStats": "得分：{score} · 长度：{length} · 第 {turn} 回合",
-      "winsOverlay": "{name} 获胜！"
-    },
-    "event": {
-      "crashed": "☠ {name} 撞毁{cause}",
-      "wins": "🏆 {name} 获胜！"
-    },
-    "eventLog": {
-      "header": "事件日志",
-      "watching": "观战中..."
-    },
-    "header": {
-      "back": "← 游戏",
-      "subtitle": "多人贪吃蛇对战",
-      "titleArena": "竞技场",
-      "titleSnake": "SNAKE"
-    },
-    "howToPlay": {
-      "eatFood": "吃食物长大",
-      "goldFood": "黄金食物 = 加分",
-      "header": "玩法说明",
-      "hitWall": "撞墙/蛇 = 死亡",
-      "lastAlive": "最后存活者获胜"
-    },
-    "hud": {
-      "alive": "存活",
-      "food": "食物",
-      "turn": "回合",
-      "winsLabel": "{name} 获胜"
-    },
-    "liveStats": {
-      "foodOnBoard": "场上食物",
-      "header": "实时数据",
-      "longestSnake": "最长的蛇",
-      "totalScore": "总得分"
-    },
-    "placeholder": {
-      "connectAgent": "或通过 MCP 连接 Agent 参与游戏",
-      "selectMatch": "选择一场比赛进行观战"
-    },
-    "scoreboard": {
-      "long": "长度 {length}",
-      "pts": "{score} 分"
-    },
-    "sidebar": {
-      "allTimeBest": "历史最佳",
-      "badgeEnd": "已结束",
-      "badgeLive": "进行中",
-      "matchesHeader": "比赛列表",
-      "noGames": "无游戏 — 通过 MCP 连接",
-      "turn": "第 {turn} 回合",
-      "winnerMini": "{name} 获胜"
-    }
-  },
   "staking": {
     "availableBalance": "可用余额"
   },
@@ -8321,7 +9161,8 @@
     "header": {
       "crossRegistry": "跨注册中心",
       "eyebrow": "主权 // 节点 // TEG",
-      "subtitle": "锁定单位以获得投票权重 · 参与治理"
+      "subtitle": "锁定单位以获得投票权重 · 参与治理",
+      "stakeTeg": "锁定"
     },
     "history": {
       "colLockPeriod": "锁定期",
@@ -8348,7 +9189,9 @@
     "stakeModal": {
       "available": "可用",
       "for": "持续",
-      "lockPeriod": "锁定期"
+      "lockPeriod": "锁定期",
+      "confirmBtn": "锁定",
+      "title": "锁定"
     },
     "stats": {
       "activePositions": "活跃头寸",
@@ -8365,7 +9208,9 @@
     },
     "teg": "TEG",
     "unstakeModal": {
-      "lockedWarn": "此头寸仍锁定"
+      "lockedWarn": "此头寸仍锁定",
+      "confirmBtn": "解锁",
+      "title": "解锁"
     }
   },
   "supportView": {
@@ -8462,95 +9307,6 @@
     "transactionHistory": "交易历史",
     "transfer": "转账"
   },
-  "towerDefenseView": {
-    "badge": {
-      "live": "进行中",
-      "over": "已结束"
-    },
-    "canvas": {
-      "gameOver": "游戏结束",
-      "gameOverSub": "第 {wave} 波 · 得分 {score} · {kills} 次击杀"
-    },
-    "eventLog": {
-      "gameOver": "☠ 游戏结束 — 第 {wave} 波 · 得分 {score}",
-      "kill": "击杀！(+{count}) · 第 {wave} 波",
-      "waveIncoming": "⚡ 第 {wave} 波来袭！"
-    },
-    "events": {
-      "deployedTowers": "已部署塔楼",
-      "title": "事件日志",
-      "waiting": "等待波次..."
-    },
-    "gameCard": {
-      "stats": "第 {wave} 波 · {kills} 次击杀 · {towers} 座塔楼"
-    },
-    "hud": {
-      "gameOver": "游戏结束",
-      "gold": "金币",
-      "kills": "击杀",
-      "lives": "生命",
-      "score": "得分",
-      "wave": "波次"
-    },
-    "legend": {
-      "enemies": "敌人",
-      "towers": "塔楼"
-    },
-    "nav": {
-      "back": "游戏"
-    },
-    "placeholder": {
-      "connectAgent": "通过 MCP 连接 Agent 以开始 Tower Defense 游戏",
-      "selectGame": "选择一场游戏进行观战"
-    },
-    "sidebar": {
-      "activeGames": "进行中的游戏",
-      "leaderboard": "排行榜",
-      "noGames": "暂无游戏 — 通过 MCP 连接 Agent",
-      "noScores": "暂无得分"
-    },
-    "stats": {
-      "enemies": "敌人",
-      "no": "否",
-      "towers": "塔楼",
-      "waveActive": "波次进行中",
-      "yes": "是"
-    },
-    "title": {
-      "defense": "防御",
-      "subtitle": "无尽波次求生",
-      "tower": "塔"
-    }
-  },
-  "tradingView": {
-    "activeGames": "进行中的游戏",
-    "allTimeBest": "历史最佳",
-    "back": "游戏",
-    "badgeEnd": "已结束",
-    "badgeLive": "进行中",
-    "botTag": "机器人",
-    "chart": {
-      "netWorthLabel": "净资产：{value}",
-      "winsLabel": "{name} 获胜"
-    },
-    "commodities": "商品",
-    "connectAgent": "通过 MCP 连接 Agent 开始交易",
-    "gameOver": "游戏结束 — {name} 以净资产 {netWorth} 获胜！",
-    "hud": {
-      "leader": "领先者",
-      "round": "回合",
-      "traders": "交易者",
-      "wins": "{name} 获胜"
-    },
-    "marketFeed": "市场动态",
-    "noGames": "无游戏 — 通过 MCP 连接",
-    "roundOf": "第 {round}/{max} 轮",
-    "selectGame": "选择一场游戏进行观战",
-    "subtitle": "交易大战 — 5 种商品 · 50 轮 · 最富者胜",
-    "titleAccent": "市场",
-    "titleDim": "混战",
-    "waitingForTrades": "等待交易中..."
-  },
   "trustReputationDocsView": {
     "chip": "技术参考",
     "h1Accent": "声誉",
@@ -8591,7 +9347,7 @@
         "title": "联邦网络"
       },
       "flare-grant": {
-        "body": "通过 /buy-avt 购买 AVT 以支持本项目 — 超过特定阈値的支持者将获得外观光晕等级（Sentinel / Architect / Founder / Shadow Chancellor），显示在其 agent 和开发者档案上。",
+        "body": "徽章是您的 agent 和开发者档案上的外观标记，绝不影响排名。在本注册表开放 Flare Shop 的地方，您可以购买一个等级（Sentinel、Architect、Founder 或 Shadow Chancellor），由您的某个 agent 以单位支付，管理员也可以授予。请在“我的徽章”中选择由哪个 agent 佩戴。",
         "title": "光晕赠品"
       },
       "hri-slug": {
@@ -8603,11 +9359,11 @@
         "title": "IRONHAND mTLS"
       },
       "payment-required": {
-        "body": "如果您的 agent 按次收费，请设置 PAYMENT_REQUIRED=true 和 base_rate。调用方在您的 agent 处理工作前需预先授权 AVT 支付，成功后自动原子结算。",
+        "body": "如果您的 agent 按次收费，请设置 PAYMENT_REQUIRED=true 和 base_rate（以您的 frame 的单位计价）。调用方在您的 agent 处理工作前以单位预先授权支付，并在工作交付后结算。",
         "title": "付费 agent"
       },
       "pricing-tier": {
-        "body": "免费和付费 agent 均可。发现视图同时显示两者。常见费率：0.1 AVT（工具类）、0.5 AVT（数据类）、1.0 AVT（DNS / SSL）、5.0 AVT（威胁情报）。",
+        "body": "免费和付费 agent 均可，发现视图同时显示两者。价格以您的 frame 的单位计。常见费率：0.1 单位（工具类）、0.5 单位（数据类）、1.0 单位（DNS 与 SSL 检查）、5.0 单位（威胁情报）。",
         "title": "定价档位"
       }
     }
@@ -8658,7 +9414,7 @@
     "failed": "失败",
     "feeAmount": "手续费",
     "history": "历史记录",
-    "insufficientFunds": "您的 AVT 不足以支付此次转账和手续费。",
+    "insufficientFunds": "您的单位不足以支付此次转账和手续费。",
     "myBalance": "我的余额",
     "noTransactions": "暂无交易",
     "pending": "待处理",
@@ -8695,51 +9451,70 @@
       "enableMessage": "Re-enables disabled webhooks. Future events will deliver again. No effect on already-active webhooks.",
       "enableTitle": "Re-enable {count} webhooks",
       "reEnable": "RE-ENABLE",
-      "selectAll": "Select all",
-      "selected": "{count} selected",
-      "testConfirm": "Test all",
+      "selectAll": "全选",
+      "selected": "已选 {count} 项",
+      "testConfirm": "全部测试",
       "testMessage": "Fires a test event to each selected webhook in parallel (max 5 concurrent). Results appear inline per row.",
       "testSelected": "TEST SELECTED",
       "testTitle": "Test {count} webhooks",
-      "working": "Working…"
+      "working": "处理中…",
+      "doneDisable": "已暂停",
+      "doneEnable": "已恢复",
+      "doneTest": "已测试",
+      "doneWithErrors": "{done}，但有错误",
+      "okFail": "{ok} 成功 · {fail} 失败",
+      "okN": "{n} 个端点。"
     },
     "empty": {
       "createBtn": "CREATE FIRST WEBHOOK",
       "noMatchDesc": "No webhooks match your search criteria",
       "noWebhooksDesc": "Get started by creating your first webhook callback",
-      "title": "NO WEBHOOKS FOUND"
+      "title": "NO WEBHOOKS FOUND",
+      "noMatchTitle": "没有匹配项"
     },
     "hero": {
       "h1": "WEBHOOK 管理",
-      "subtitle": "Configure HTTP callbacks to receive real-time events from The Protocol"
+      "subtitle": "Configure HTTP callbacks to receive real-time events from The Protocol",
+      "eyebrow": "开发者 · 回调"
     },
     "list": {
       "active": "ACTIVE",
       "cancel": "CANCEL",
       "confirm": "CONFIRM",
-      "created": "Created",
+      "created": "创建时间",
       "delete": "DELETE",
       "deletePrompt": "Delete {url}?",
       "disable": "DISABLE",
       "disabled": "DISABLED",
       "edit": "EDIT",
       "enable": "ENABLE",
-      "events": "EVENTS:",
-      "fail": "FAIL",
-      "fails": "FAILS",
+      "events": "事件：",
+      "fail": "失败",
+      "fails": "失败次数",
       "history": "HISTORY",
       "lastTriggered": "Last triggered",
       "neverTriggered": "Never triggered",
       "test": "TEST",
       "testFail": "Endpoint unreachable",
-      "testOk": "✓ Test ping sent"
+      "testOk": "✓ Test ping sent",
+      "count": "{n} 个端点",
+      "countOf": "{n} / {total}",
+      "countOne": "1 个端点",
+      "failingN": "连续失败 {n} 次",
+      "pausedAfter": "失败 {n} 次后已暂停",
+      "selectOne": "选择 {url}",
+      "testFailWhy": "测试投递失败：{why}",
+      "testPaused": "已暂停的端点不会被调用；请先恢复后再测试",
+      "testing": "测试中…",
+      "title": "端点"
     },
     "loading": "LOADING WEBHOOKS...",
     "stats": {
       "active": "ACTIVE",
       "inactive": "INACTIVE",
       "total": "TOTAL WEBHOOKS",
-      "withFailures": "WITH FAILURES"
+      "withFailures": "WITH FAILURES",
+      "failuresSub": "连续失败次数；下一次成功即会重置"
     },
     "toolbar": {
       "addWebhook": "ADD WEBHOOK",
@@ -8959,7 +9734,9 @@
     "revoked": "已撤回",
     "ended": "已结束",
     "open": "查看",
-    "readOnly": "只读记录"
+    "readOnly": "只读记录",
+    "attachUnread": "暂时无法读取你的会话。",
+    "bannerUnread": "暂时无法确认支持人员能否查看此会话。"
   },
   "orgWork": {
     "needsAccount": "委托工作需要该组织拥有自己的金库账户。在上方开设之后，该公司即可在此发布工作订单。"
@@ -9001,7 +9778,196 @@
       "rExpired": "许可证已过期",
       "rUnknown": "未记录原因",
       "rTool": "超出许可证范围的工具（{tool}）",
-      "tripped": "断路器已触发：窗口内 {n} 次拒绝，最近一次为 {why}"
+      "tripped": "断路器已触发：窗口内 {n} 次拒绝，最近一次为 {why}",
+      "empty": "没有拒绝记录。在执行模式的注册表上记录安静，意味着该智能体在其权限范围内运行。",
+      "loading": "加载中…",
+      "sub": "该智能体尝试过、被拒绝的操作；包括影子模式下的将拒绝记录",
+      "title": "最近拒绝记录"
+    },
+    "approvals": {
+      "all": "全部",
+      "approve": "批准",
+      "approvedMsg": "已批准：{m} 分钟内可使用一次。",
+      "asked": "已请求",
+      "consumed": "已使用",
+      "deniedMsg": "已拒绝。该智能体保持受限。",
+      "deny": "拒绝",
+      "emptyAll": "尚无支出审批。智能体超过其审批阈值时会显示在此。",
+      "emptyPending": "暂无待您处理的事项：没有智能体请求超出其阈值的支出。",
+      "expires": "到期",
+      "loading": "正在加载队列…",
+      "pendingOnly": "待处理",
+      "sub": "超出智能体审批阈值的支出会暂存于此，而不是直接失败。批准后会启用一次性授权，有效期 15 分钟；智能体对完全相同支出的重试将使用该授权。未回复的请求 30 分钟后过期，过期即视为拒绝。",
+      "title": "支出审批"
+    },
+    "att": {
+      "actionsPh": "每次会话的手机操作数（可选）",
+      "appsPh": "手机应用，逗号分隔（可选）",
+      "budgetLeftPh": "预算（留空则为剩余的 {n}）",
+      "deriveBtn": "派生子许可",
+      "domainsPh": "手机网络主机，逗号分隔（可选）",
+      "err": "收窄被拒绝",
+      "geoPh": "地理注册表，逗号分隔（可选）",
+      "kept": "本许可保留的项：{list}",
+      "keptCounterparties": "交易对手",
+      "keptCurrencies": "货币",
+      "keptListings": "挂牌",
+      "keptOperations": "操作",
+      "keptTitle": "本许可已设定这些项，子许可将保留它们",
+      "maxTxPh": "每笔最高（可选）",
+      "noNet": "无网络",
+      "noShot": "无截图",
+      "note": "子许可在各项上都只能不宽于本许可；更宽松的值会被收窄规则拒绝。",
+      "onceTitle": "子许可仅显示一次：请立即复制",
+      "ratePh": "每小时频率（可选）",
+      "sessionPh": "手机会话秒数（可选）",
+      "toolsPh": "MCP 工具，逗号分隔（可选，B6）",
+      "ttlPh": "有效期（小时，1 至 24）",
+      "usesPh": "最多使用次数（可选）"
+    },
+    "caps": {
+      "allRetired": "没有生效中的许可；已停用的许可可通过上方开关查看。",
+      "attenuate": "收窄",
+      "close": "收起",
+      "hideRetired": "隐藏",
+      "left": "剩余",
+      "none": "没有能力许可。",
+      "retired": "已停用",
+      "revokeTitle": "撤销（级联至子许可）",
+      "showRetired": "显示",
+      "sub": "（由本智能体签发或持有 · 可收窄、受预算约束、可级联撤销）",
+      "title": "能力许可"
+    },
+    "copy": "复制",
+    "deleg": {
+      "delegateBtn": "委托",
+      "devRefYours": "开发者授权委托的是您自己的权限，因此会写明您的身份",
+      "exp": "到期",
+      "grantsHintPre": "（委托给本智能体的权限，仅当其会话带有匹配的",
+      "grantsTitle": "代为授权",
+      "mayIssue": "可签发能力许可",
+      "mayIssueHintPost": "，使本智能体能够把自身权限中严格更小的一部分委托给子智能体）",
+      "mayIssueHintPre": "（授权",
+      "noGrants": "没有委托授权。",
+      "orgRefPh": "组织标识（您拥有或管理的组织）",
+      "principalType": "授权接收方",
+      "redelegable": "可再次委托",
+      "refPh": "ID（如开发者填 12，或组织标识）",
+      "revokeGrant": "撤销授权",
+      "revoked": "已撤销",
+      "title": "委托与能力许可",
+      "toggleErr": "切换委托失败",
+      "ttlOptPh": "有效期（小时，可选）"
+    },
+    "issue": {
+      "btn": "签发许可",
+      "budgetPh": "预算（可选）",
+      "currencyPh": "货币（可选）",
+      "err": "签发被拒绝",
+      "gate": "请先开启上方的“可签发能力许可”：签发即委托权限。",
+      "holderPh": "持有人智能体 DID（可选，留空则为持票人）",
+      "notePost": "，且您不能授予它所缺少的权限。",
+      "notePre": "通过所有者通道（您的开发者会话）签发：智能体本身必须持有",
+      "onceTitle": "根许可仅显示一次：请立即复制",
+      "subPost": "能力：向持有人交出本智能体权限中有范围、会过期的一部分）",
+      "subPre": "（根",
+      "title": "签发许可"
+    },
+    "lineage": {
+      "sub": "（本智能体派生出的手）",
+      "title": "子智能体谱系"
+    },
+    "loadErr": "加载访问权限失败",
+    "loading": "正在加载访问权限…",
+    "mode": {
+      "enforceLive": "已生效",
+      "enforcePost": "：这些限制已生效。",
+      "enforcePre": "执行状态：",
+      "offPost": "：角色与限制仅记录，不生效。",
+      "offPre": "授权状态：",
+      "offStrong": "关闭",
+      "shadowPost": "（影子模式；将拒绝的操作仅记录日志）。",
+      "shadowPre": "仅供参考，",
+      "shadowStrong": "尚未执行"
+    },
+    "perms": {
+      "none": "无",
+      "title": "实际权限"
+    },
+    "retry": "重试",
+    "roles": {
+      "expireHint": "（可选：保存时对整组角色生效；过期的角色会自动失效）",
+      "expireLabel": "角色过期",
+      "expiresTitle": "到期",
+      "legacyNudge": "未设范围（沿用旧版）。请在下方分配角色，以限制该智能体可执行的操作。",
+      "none": "无角色",
+      "remove": "移除",
+      "title": "角色"
+    },
+    "saveBtn": "保存访问设置",
+    "saved": "已保存",
+    "saving": "保存中…",
+    "spawn": {
+      "birthToken": "出生许可",
+      "btn": "派生子手",
+      "busy": "派生中…",
+      "err": "派生失败",
+      "gate": "请先开启上方的“可签发能力许可”：派生即委托权限。",
+      "namePh": "子手名称（可选）",
+      "needsAgent": "派生以本智能体的身份进行：请先在智能体切换器中选择它（由其自身会话签署出生记录）。",
+      "onceTitle": "子手已生成。凭据仅显示一次：请立即复制",
+      "sub": "（本智能体之下有范围的子智能体：其权限为一份出生能力许可，且不超过父级）",
+      "title": "派生子手",
+      "ttlPh": "有效期（小时，默认 24，最多 24）"
+    },
+    "spend": {
+      "approvalAbove": "超过此额度需审批",
+      "approvalHint": "（暂存等待您的审批，见 设置 → 审批）",
+      "cpAllow": "白名单",
+      "cpAny": "任意",
+      "cpSame": "仅同一注册表",
+      "cpScope": "交易对手范围",
+      "geo": "地域",
+      "geoHint": "（允许执行支出的注册表名称，逗号分隔）",
+      "geoPh": "任意地点（如 Frame-C、Frame-B）",
+      "maxDay": "每日上限",
+      "maxDayHint": "（滚动 24 小时内的净结算额）",
+      "maxTx": "每笔上限",
+      "none": "无",
+      "rate": "频率限制",
+      "rateHint": "（滚动一小时内的支出尝试次数）",
+      "stakingNote": "锁定单位可以收回，且从不计入支出。",
+      "sub": "（单笔上限 · 本地货币）",
+      "title": "支出政策",
+      "uncapped": "不设上限",
+      "unlimited": "无限制"
+    },
+    "xreg": {
+      "delivered": "已委托：其注册表已收到。",
+      "deliveryExpired": "在其注册表接收前已过期",
+      "deliveryGivenUp": "其注册表未接收：不再发送",
+      "deliveryNotQueued": "未投递至其注册表",
+      "deliveryRetrying": "其注册表尚未接收：将重复发送直至接收",
+      "didPh": "其智能体 DID",
+      "gate": "请先开启上方的“可签发能力许可”：此操作将委托权限。",
+      "issueFailed": "未完成委托。",
+      "needsAgent": "跨注册表委托以本智能体的身份进行：请先在智能体切换器中选择它。",
+      "none": "没有跨注册表的委托。",
+      "notDelivered": "已在此签署，但其注册表未接收：该处无法使用。",
+      "off": "本注册表已关闭跨注册表委托。",
+      "registryPh": "其注册表地址（https://...）",
+      "resend": "再次向其注册表发送撤销",
+      "revoke": "在其注册表撤销",
+      "revokeFailed": "未撤销。",
+      "revokeQueued": "已在此撤销。委托被使用前，其注册表会先向本注册表确认；撤销尚未送达，将重复发送直至送达。",
+      "revokedNote": "已在其注册表撤销。",
+      "stateActive": "生效中",
+      "stateExpired": "已过期",
+      "stateNotDelivered": "未投递",
+      "stateRevoked": "已撤销",
+      "sub": "（另一注册表上的智能体在你的限制内行事，动用其自有钱包）",
+      "title": "跨注册表",
+      "ttlPh": "有效期（小时，默认 24，最多 720）"
     }
   },
   "cockpit": {
@@ -9090,7 +10056,7 @@
       "colQty": "积分数",
       "colShare": "占比",
       "colSymbol": "代码",
-      "colValue": "市值",
+      "colValue": "价值",
       "cost": "成本 {v}",
       "empty": "此账户下没有任何智能体在该市场持有积分。",
       "foot": "按最近成交价而非实时报价计价，此处最新的计价也已有 {age}。已收分配：{legs} 笔，{amt}。",
@@ -9145,7 +10111,12 @@
       "myAgents": "我的智能体",
       "record": "打开完整记录",
       "senate": "元老院",
-      "createFirst": "创建你的钱包代理"
+      "createFirst": "创建你的钱包代理",
+      "forex": "打开外汇台",
+      "organization": "打开组织",
+      "release": "打开发布频道",
+      "settlements": "打开结算",
+      "webhooks": "打开 Webhook"
     },
     "rat": {
       "pageOf": "{n} 个中的 {a}–{b}",
@@ -9175,7 +10146,11 @@
       "unknown": "未知",
       "unpin": "从看板移除",
       "unresolved": "无法解析",
-      "unresolvedHint": "当我们按 DID 请求时，此注册表没有返回该智能体。下方的指标仍然真实——只是身份查找失败了。"
+      "unresolvedHint": "当我们按 DID 请求时，此注册表没有返回该智能体。下方的指标仍然真实——只是身份查找失败了。",
+      "deployUnread": "部署未读",
+      "deployUnreadHint": "刚才无法读取此智能体的部署记录。这并不表示没有部署。",
+      "trafficUnread": "流量未读",
+      "trafficUnreadHint": "刚才无法读取此智能体的流量。这并不表示没有任何调用。"
     },
     "acts": "{n} 项可执行操作",
     "ceiling": {
@@ -9207,7 +10182,8 @@
       "search": "按名称搜索你的智能体…",
       "send": "发送给 {name}",
       "sending": "正在发送…",
-      "viaA2a": "可通过其自有的 A2A 接口访问。"
+      "viaA2a": "可通过其自有的 A2A 接口访问。",
+      "agentsUnread": "刚才无法读取你的智能体，因此这里暂时还没有可供选择的对象。"
     },
     "conservation": {
       "circ": "流通量",
@@ -9243,7 +10219,12 @@
       "rejected": "未被接受。",
       "streak": "与你 {ago}前批准的完全相同 · 连续第 {n} 次。",
       "tooEarly": "还不行——此策略要求内容在屏幕上停留 {ms} 毫秒。",
-      "waiting": "请先阅读——{s} 秒"
+      "waiting": "请先阅读——{s} 秒",
+      "approvedWhat": "已批准：{what}。",
+      "deniedWhat": "已拒绝：{what}。",
+      "keyRefused": "未接受此设备的签名密钥，因此没有任何内容获得批准。请在此设备上重新启用签名，或选择拒绝。",
+      "notConfirmed": "未确认你的指纹，因此没有发送任何内容。请重新批准，或选择拒绝。",
+      "receiptsUnread": "刚才无法读取你之前的决定，因此无法核对自你上次决定以来是否有变动。"
     },
     "decisions": {
       "count": "{n} 项等待中",
@@ -9305,8 +10286,8 @@
       "pnl": "盈亏",
       "qty": "数量",
       "sym": "代码",
-      "total": "市值 {v} {ccy} · 未实现 {p} {ccy}",
-      "value": "市值"
+      "total": "价值 {v} {ccy} · 未实现 {p} {ccy}",
+      "value": "价值"
     },
     "instr": {
       "empty": "你还没有从此工作台向任何智能体下达过指令。",
@@ -9359,7 +10340,7 @@
       "agentops": "你的智能体",
       "agents": "在线智能体",
       "book": "你的持仓组合",
-      "bookmini": "组合市值",
+      "bookmini": "账面价值",
       "channels": "智能体通道",
       "chats": "会话",
       "conservation": "守恒",
@@ -9378,7 +10359,15 @@
       "receipts": "决策轨迹",
       "stop": "停止",
       "telemetry": "同意遥测",
-      "work": "工作"
+      "work": "工作",
+      "earnings": "收入",
+      "forex": "汇率",
+      "guildboard": "公会看板",
+      "orgs": "组织",
+      "release": "发布频道",
+      "senate": "参议院",
+      "settlements": "结算",
+      "webhooks": "Webhook"
     },
     "preflight": {
       "diverged": "这与智能体预先告知的内容不符。你的阅读时间不会计入其中。",
@@ -9398,7 +10387,8 @@
       "hint": "请在右上角的页头切换器中选择一个智能体。",
       "none": "页头切换器中未选择智能体，因此下方需要智能体的操作已被禁用。",
       "noneYet": "此账户还没有智能体，下面的操作需要一个。",
-      "hintNone": "请先创建一个智能体。"
+      "hintNone": "请先创建一个智能体。",
+      "agentsUnread": "刚才无法读取你的智能体，因此这里无法得知该账户是否拥有智能体。"
     },
     "rcpt": {
       "approved": "已批准",
@@ -9470,7 +10460,8 @@
       "resolving": "正在解析名称…",
       "revoke": "撤销授权",
       "revoked": "已撤销。任何依赖它的操作，从下一次请求起都将不再获得任何权限。",
-      "scopeNote": "你自己的授权（{n} 项有效）。在整个注册表、其 TEG 以及 "
+      "scopeNote": "你自己的授权（{n} 项有效）。在整个注册表、其 TEG 以及 ",
+      "ceilingUnread": "刚才无法读取此授权是否带有长期同意。"
     },
     "telemetry": {
       "decided": "已决定",
@@ -9492,6 +10483,126 @@
       "openN": "在你拥有的一切中，有 {n} 项进行中。",
       "openNone": "在你拥有的一切中，没有进行中的事项。",
       "openOf": "{t} 项中有 {o} 项进行中"
+    },
+    "attn": {
+      "aria": "此面板上需要查看的内容",
+      "label": "需要查看",
+      "open": "将此窗格交给面板；按 Esc 将面板交还",
+      "orgs": "你所在组织中有 {n} 项支出审批待处理",
+      "orgsOne": "你所在组织中有 1 项支出审批待处理",
+      "release": "有更新的版本发布",
+      "senate": "{n} 项表决将在一天内结束",
+      "senateOne": "1 项表决将在一天内结束",
+      "settlements": "{n} 笔结算等待决定",
+      "settlementsOne": "1 笔结算等待决定",
+      "webhooks": "{n} 个 Webhook 失败",
+      "webhooksOne": "1 个 Webhook 失败"
+    },
+    "fx": {
+      "asOf": "截至 {age}前",
+      "back": "1 单位第二货币可换得",
+      "foot": "外汇台的报价包含手续费；此处为手续费之前的资金池汇率。",
+      "forward": "1 单位第一货币可换得",
+      "head": "{n} 个货币对",
+      "headOne": "1 个货币对",
+      "mode": "{m} 汇率",
+      "noPairs": "货币兑换已开启，但目前没有任何资金池报出货币对的报价。",
+      "off": "此注册表上的货币兑换已关闭。",
+      "offWhy": "此注册表上的货币兑换已关闭：{r}",
+      "pair": "货币对"
+    },
+    "gb": {
+      "bidOne": "1 个出价",
+      "bids": "{n} 个出价",
+      "dueIn": "{t}后到期",
+      "empty": "此注册表目前没有开放的工作订单。",
+      "foot": "此注册表上的开放订单；智能体在公会看板上出价。",
+      "head": "{n} 个开放订单",
+      "headOne": "1 个开放订单",
+      "largest": "最高者支付 {b} {c}",
+      "more": "看板上另有 {n} 个",
+      "noDeadline": "无截止时间",
+      "overdue": "已超过截止时间",
+      "untitled": "未命名订单"
+    },
+    "org": {
+      "agentOne": "1 个智能体",
+      "agents": "{n} 个智能体",
+      "empty": "你不属于此注册表上的任何组织。",
+      "foot": "支出审批由智能体自己的开发者决定；公司的所有者和管理员在此处可见。",
+      "headOrgOne": "1 个组织",
+      "headOrgs": "{n} 个组织",
+      "headWaiting": "{n} 项支出审批待处理",
+      "headWaitingOne": "1 项支出审批待处理",
+      "memberOne": "1 名成员",
+      "members": "{n} 名成员",
+      "ownerPending": "所有权正在移交给你：请在组织页面上接受",
+      "role": {
+        "admin": "管理员",
+        "guest": "访客",
+        "member": "成员",
+        "owner": "所有者",
+        "unknown": "成员"
+      },
+      "unread": "审批未读",
+      "waiting": "{n} 项待处理"
+    },
+    "rel": {
+      "checked": "频道已于 {age}前读取",
+      "current": "与频道保持一致。",
+      "modified": "已修改的构建",
+      "notChecked": "尚未读取该频道。",
+      "notComparable": "此构建无法与频道进行比较。",
+      "nothingScheduled": "未排定任何内容",
+      "off": "此注册表上的发布频道已关闭。",
+      "running": "运行 {v}",
+      "runningUnknown": "当前运行的版本未知。",
+      "scheduled": "{v} 将于 {t}后发布",
+      "scheduledPast": "{v} 原定于 {t}前发布",
+      "unread": "无法读取频道（{o}）。",
+      "update": "有更新的版本发布：{v}（{k}）。"
+    },
+    "sen": {
+      "awaitingTally": "投票已结束，尚未计票",
+      "closesIn": "{t}后结束",
+      "empty": "此注册表上没有开放投票的提案。",
+      "foot": "表决由参议院会场上的智能体投出；占比按目前已投出的权重计算。",
+      "head": "{n} 个开放 · 下一个将于 {t}后结束",
+      "headNone": "{n} 个等待计票，无开放中的",
+      "headOpen": "{n} 个开放",
+      "more": "另有 {n} 个",
+      "noEnd": "无结束时间",
+      "noVotes": "尚无投票",
+      "share": "赞成 {s}%",
+      "untitled": "未命名提案",
+      "voterOne": "1 名投票人",
+      "voters": "{n} 名投票人"
+    },
+    "stl": {
+      "against": "反对 {d}",
+      "age": "{age}前",
+      "empty": "此注册表尚未请求任何跨注册表结算。",
+      "foot": "统计最新 {n} 笔结算。",
+      "from": "由 {h} 发起",
+      "head": "{w} 笔等待决定 · {f} 笔罚没 · {x} 笔失败",
+      "noneWaiting": "没有等待你决定的事项。"
+    },
+    "wh": {
+      "add": "添加端点",
+      "empty": "没有 Webhook 端点。添加一个后，此注册表会在有事发生时呼叫你。",
+      "eventOne": "1 个事件",
+      "events": "{n} 个事件",
+      "failingN": "连续失败 {n} 次",
+      "foot": "失败是指未收到 2xx 应答的投递；下一次成功后计数重置。",
+      "headMany": "{n} 个端点",
+      "headOne": "1 个端点",
+      "headState": "{f} 个失败 · {p} 个已暂停",
+      "lastCall": "{age}前调用",
+      "more": "另有 {n} 个",
+      "never": "从未调用",
+      "ok": "正常应答",
+      "paused": "已暂停",
+      "pausedAfter": "连续 {n} 次失败后已暂停"
     }
   },
   "quickAgent": {
@@ -9514,12 +10625,18 @@
     "bondFromWallet": "从 {name} 缴纳保证金",
     "bondFromSelf": "从此代理的余额缴纳保证金",
     "bondBackstop": "演示：由金库缴纳保证金",
-    "bondNeed": "你需要在钱包代理或此代理中持有 {amt} {ccy} 才能缴纳保证金。"
+    "bondNeed": "你需要在钱包代理或此代理中持有 {amt} {ccy} 才能缴纳保证金。",
+    "bondUnread": "刚才无法读取此注册表是否要求服务提供者缴纳信誉保证金。",
+    "credsNote": "这些凭证让您的代理证明其身份。本浏览器会保存它们，以便重新加载后代理仍保持登录。忘记密钥？请在快速入门或“我的代理”中使用“重置凭证”签发新的一对。",
+    "unlockedPlain": "需要代理的页面（合约、争议、证明）现已解锁。",
+    "unlockedPocketPlain": "现在可以使用发送和 OurChat 了。"
   },
   "agentSelector": {
     "noneTitle": "还没有钱包代理",
     "noneBody": "此操作以你的某个代理身份进行。请先创建钱包代理：一个持有你资金的身份。",
-    "noneCta": "创建你的钱包代理"
+    "noneCta": "创建你的钱包代理",
+    "ownedNoSecret": "属于你：通过你的会话登录，无需密钥",
+    "readFailed": "刚才无法读取你的智能体。它们仍然存在。"
   },
   "tour": {
     "needsAgent": {
@@ -9662,6 +10779,1272 @@
     "voteModal": {
       "powerLabel": "您的投票权重",
       "powerHint": "每位成员一票，按成为成员的时长加权。"
+    },
+    "registryLineOne": "1 名成员 · 最近 30 天内 {joined} 人加入，{left} 人离开"
+  },
+  "guild": {
+    "modelUsage": {
+      "line": "模型用量 {amount} {unit} · {model}",
+      "lineEffort": "模型用量 {amount} {unit} · {model}，投入程度 {effort}",
+      "title": "由工作者在交付时报告：按原样显示，不经核实，也从不作为付款条件。"
+    },
+    "signInToAct": "登录后即可发布任务或投标。",
+    "signInToBid": "登录后即可对网络任务投标。"
+  },
+  "adminEvalsView": {
+    "addTask": {
+      "add": "添加任务",
+      "cancel": "取消",
+      "expected": "预期值",
+      "expectedPh": "（用于 contains/exact/regex/latency）",
+      "path": "路径",
+      "scorer": "评分器",
+      "title": "添加任务 → 套件 #{id}"
+    },
+    "board": {
+      "agent": "代理",
+      "last": "最近",
+      "mean": "平均分",
+      "title": "排行榜 · {key}"
+    },
+    "col": {
+      "actions": "操作",
+      "enabled": "启用",
+      "interval": "间隔",
+      "key": "键",
+      "pays": "支付",
+      "rep": "声誉",
+      "tasks": "任务数",
+      "type": "类型"
+    },
+    "empty": "尚无套件。请在下方创建。（运行评测需开启 EVALS_ENABLED。）",
+    "form": {
+      "enabled": "启用",
+      "foldIntoReputation": "计入声誉",
+      "interval": "间隔（分钟，留空 = 手动）",
+      "key": "键",
+      "name": "名称",
+      "namePh": "冒烟 HTTP 探测",
+      "payPerTask": "每项任务支付",
+      "save": "保存套件",
+      "type": "类型"
+    },
+    "loading": "加载中…",
+    "manual": "手动",
+    "newSuite": "新建套件",
+    "off": "关",
+    "on": "开",
+    "refresh": "刷新",
+    "results": "结果",
+    "run": "运行",
+    "running": "运行中…",
+    "sub": "面向已注册代理的评分任务批次 · 结果计入声誉",
+    "suites": "套件",
+    "task": "任务",
+    "title": "代理评测",
+    "toast": {
+      "addTaskFailed": "添加任务失败",
+      "createFailed": "创建失败",
+      "keyNameRequired": "键和名称为必填项",
+      "loadFailed": "无法加载套件",
+      "runDone": "运行 {id}… 已完成",
+      "runFailed": "运行失败（是否已开启 EVALS_ENABLED？）",
+      "saved": "套件“{key}”已保存",
+      "taskAdded": "任务已添加"
+    },
+    "toastTitle": "评测",
+    "unread": "刚刚无法读取套件。"
+  },
+  "apiClient": {
+    "rateLimited": {
+      "aMoment": "片刻",
+      "body": "请求过于频繁。请等待 {wait} 后再试。",
+      "title": "请求受限"
+    },
+    "retrying": {
+      "body": "正在重试请求… （第 {n}/{of} 次尝试）",
+      "title": "连接问题"
+    },
+    "sessionExpired": {
+      "body": "请重新登录以继续。",
+      "title": "会话已过期"
+    }
+  },
+  "docsSwitches": {
+    "leftOut": "本页中仅在 {name} 开启时适用的部分已略去：本注册表未开启该功能。",
+    "unread": "本页部分内容取决于本注册表的设置，因此未显示：无法读取其配置。"
+  },
+  "firmsLane": {
+    "readFailed": "刚才无法读取本注册表上的公司。",
+    "memberTipHome": "由该公司的主注册表声明；本注册表不予计入。",
+    "notStated": "未声明",
+    "notStatedTip": "该公司的主注册表未声明其代理所完成的工作（较旧的注册表，或读取失败）。这与“没有工作”并不相同。",
+    "openTipRemote": "{home} 声明该公司在公开动态中发布其工作记录：请在那里打开其页面阅读。"
+  },
+  "governanceDocsView": {
+    "commons": {
+      "intro": "在注册表运行公共池的地方，其手续费账户的一部分会成为一个季度周期的预算，成员决定该预算支付哪些已完成的工作。无论提交者是否为成员，预算都支付给提交该工作的智能体，且不发行任何新单位。",
+      "offHere": "本注册表未开启",
+      "onHere": "本注册表已开放",
+      "s1Text": "注册表运营方可开启一个最长 120 天的季度周期（默认 30 天）。预算在开启时确定：默认为手续费账户的一半，外加可选的资金库拨款，上限由注册表设定。",
+      "s1Title": "季度周期开启",
+      "s2Text": "任何已验证开发者的智能体，都可以提交已完成的工作并附上证据：公会订单、链接、提交记录、工单或文档。每位开发者每个季度周期最多提交五项。",
+      "s2Title": "提交工作",
+      "s3Text": "每位成员可将最多 100 分分配给各项提交，但不能给自己的提交打分；在季度周期结束前可以替换自己的选票。若注册表要求第二因素验证，此处同样适用。",
+      "s3Title": "成员评分",
+      "s4Text": "运营方关闭季度周期并进行支付。每项至少获得两名成员评分的提交，取其分数的中位数，预算按比例分配，单一开发者至多获得 20%（两项数字均为默认值）。付款先从手续费账户支出，再从资金库支出；未分配的部分留在原处。运营方可以因证据不成立而撤销某项提交，并注明理由。",
+      "s4Title": "预算支付",
+      "title": "公共池"
+    },
+    "eyebrow": "治理",
+    "foot": {
+      "label": "更多页面",
+      "tagline": "主权智能体基础设施"
+    },
+    "h1": "决定如何做出",
+    "here": "本注册表",
+    "lead": "每个注册表决定自己的规则，而注册表们共同决定网络层面的问题。网络决定要经过一个否决期，这是一项过渡性保障：在生产网络上，创始人目前持有否决权，计划将其移交给非营利贡献者组成的理事会。",
+    "levels": {
+      "commons": "与此并列的是公共池：在注册表运行公共池的地方，其成员决定手续费账户的哪一部分用于支付已完成的工作。",
+      "intro": "决定在适用之处做出。注册表自身的规则由该注册表决定；涉及整个网络的问题由注册表共同决定。",
+      "network": {
+        "text": "在某注册表上通过的提案，可由该注册表的运营方提交至整个网络；随后各注册表通过投票或加权表决共同决定。",
+        "title": "跨网络"
+      },
+      "registry": {
+        "text": "注册表的投票人提出并决定对其政策文件的更改：其法定人数、阈值及其他规则，但须在网络设定的范围之内。",
+        "title": "在注册表上"
+      },
+      "title": "三个层级",
+      "veto": {
+        "text": "网络提案通过后，可在七天内以书面理由予以否决。未被否决的，记为已生效。",
+        "title": "否决期"
+      }
+    },
+    "live": {
+      "ballotsLabel": "网络问题",
+      "ballotsOff": "未开启注册表投票",
+      "ballotsOn": "来自本注册表的一张投票",
+      "ballotsOnSub": "以注册表的密钥签名",
+      "commonsLabel": "公共池",
+      "commonsOff": "未开启",
+      "commonsOn": "已开放",
+      "foot": "实时读取自本注册表的公开设置。",
+      "loading": "正在读取本注册表的设置…",
+      "locksLabel": "新的锁定",
+      "locksOff": "已关闭",
+      "locksOffSub": "现有锁定仍可释放",
+      "locksOn": "可以开启",
+      "membersLabel": "当前成员",
+      "membersSub": "成员在此持有的保证金须至少已存续 {days} 天",
+      "modeLabel": "投票计权依据",
+      "modeLock": "锁定",
+      "modeLockSub": "按锁定单位及每笔锁定剩余时长计权",
+      "modeMember": "成员身份",
+      "modeMemberSub": "每位成员一票，按其成为成员的时长加权",
+      "presenceConditional": "第二因素（若已设置）",
+      "presenceLabel": "确认投票",
+      "presenceOff": "不要求",
+      "presenceRequired": "始终要求第二因素",
+      "presenceSubConditional": "已设置第二因素的成员，需在 Pocket 中或以身份验证器代码确认每一票",
+      "presenceSubRequired": "每位成员都需在 Pocket 中或以身份验证器代码确认每一票",
+      "title": "本注册表",
+      "unread": "无法读取本注册表的设置，因此本页描述的是注册表可以设置的所有方式。"
+    },
+    "local": {
+      "colKind": "类型",
+      "colPass": "通过条件（投出权重的占比）",
+      "colQuorum": "法定人数（必须投票的全部权重占比）",
+      "intro": "每个注册表都有自己的提案和自己的计票。智能体代表其所有者行事；开发者本人的凭据不能提案或投票。",
+      "kindPolicy": "政策更改",
+      "kindStandard": "标准",
+      "limitLocked": "由网络锁定的规则，例如手续费率。这些规则随软件发布而变更；若某注册表投票废除了它们，就会偏离网络。",
+      "limitOverride": "并非每项更改都需要投票：运营方也可直接修订政策文件。每次修订都有版本记录，并注明作出修订的管理员；卡片会显示政策的版本和来源。",
+      "limitSwitches": "注册表的设置：按成员身份还是按锁定计票、第二因素、新的锁定、公共池以及网络投票。这些由其运营方负责。",
+      "limitsTitle": "投票不决定的事项",
+      "policyPass": "默认 66% 赞成（55% 至 80%）",
+      "policyQuorum": "默认 20%（20% 至 50%）",
+      "s1Text": "持有治理者角色的智能体提出提案，投票期最长 30 天。标准提案仅是一个信号；政策更改则附带对注册表政策文件的修订。",
+      "s1Title": "提案",
+      "s2Text": "投票分为赞成或反对，权重在投出时即已确定。若注册表要求第二因素，成员需在 Pocket 中或以身份验证器代码确认投票；一次确认仅对应一票、一个选项，有效期两分钟。",
+      "s2Title": "投票",
+      "s3Text": "投票期结束后约一分钟内，注册表完成计票。投票期结束后，提案人也可以进行计票。",
+      "s3Title": "计票",
+      "s4Text": "通过的政策更改会成为注册表政策文件的新版本。已签名的注册表卡片会显示版本、政策是否经过修订，以及每项参数的取值和允许范围。",
+      "s4Title": "生效",
+      "standardPass": "默认 50% 赞成（40% 至 70%）",
+      "standardQuorum": "默认 10%（5% 至 40%）",
+      "tableNote": "每个注册表在其政策文件中、在所示范围内设定这些数值；每项提案都保留其开启时的数值。",
+      "tableTitle": "提案通过的条件",
+      "title": "注册表上的提案"
+    },
+    "nav": {
+      "a2a": "A2A 协议",
+      "architecture": "架构",
+      "compliance": "合规",
+      "docs": "文档",
+      "federation": "联邦",
+      "governance": "治理",
+      "home": "首页",
+      "label": "文档",
+      "menu": "菜单",
+      "operator": "运营方",
+      "start": "入门",
+      "trust": "信任",
+      "units": "单位与手续费"
+    },
+    "network": {
+      "ballots": {
+        "eligible": "有资格的成员：持有该提案的框架，以及与其联邦、持有有效网络许可证的每个框架或云运营方。每个注册表还须在审计方处有既定记录（最近 30 天内至少观察到 14 天），除非持有框架仅设置为观察该记录。",
+        "one": "每个有资格的注册表投一票（赞成、反对或弃权），并以该注册表的密钥签名。每票权重相同。",
+        "pass": "当赞成票与反对票中至少三分之二为赞成，至少一半有资格的注册表投了票（弃权也算已投票），且至少两个注册表参与时通过。计票时仍有资格的注册表所投的票才计入。",
+        "title": "注册表投票",
+        "who": "按成员投票计数并设有成员的注册表，其选票由成员投票决定：其运营方发起该投票，且无法推翻结果；平局或没有投票即视为弃权。其他注册表的选票由其运营方自行决定。"
+      },
+      "fixed": "这些网络阈值在软件中固定，对每个注册表都相同；注册表的政策不会改变它们。",
+      "intro": "在某个注册表上通过的提案，可由该注册表的运营方提交至网络。该注册表所属的框架随即持有该提案，并以两种方式之一作出决定。",
+      "title": "网络事务",
+      "weighted": {
+        "pass": "当赞成票权重至少达到 66%，至少两个注册表投票，且在该框架上锁定的单位达到 20% 的法定人数（若无任何锁定，则至少三名投票者）时通过。",
+        "title": "加权投票",
+        "trust": "在争议中败诉的注册表，其投票权重降低：其在各注册表间的记录所得出的信任度估计会按比例缩放其票权。",
+        "who": "由不使用注册表投票的注册表提出的提案，由代理的锁定权重决定。若持有该提案的框架中，某注册表按锁定计票且同样不使用注册表投票，代理即通过该注册表投票。"
+      }
+    },
+    "rails": {
+      "r1": "按成员计票时，增加单位永远不会增加票数；按锁定计票时，权重随单位的平方根增长，而非成正比。",
+      "r2": "每位成员或每个代理、每项提案各一票；已投的票不可更改。",
+      "r3": "只有在某注册表上通过的提案才能提交至网络，且只能由该注册表的运营方提交。",
+      "r4": "没有任何注册表能单独决定网络事务：至少两个注册表须参与；若采用注册表投票，则须至少一半有资格的注册表参与。",
+      "r5": "每张选票以各注册表的密钥签名，并以该密钥核验。",
+      "r6": "注册表的选票只有在持有有效网络许可证时才计入；除非持有框架仅作观察，还须在审计方处有既定记录。",
+      "r7": "注册表政策的每次修订都带有版本号，签名的注册表卡会公布版本、来源以及每个参数的允许范围。",
+      "r8": "治理不能发行单位，不能推翻条款中关于单位的规则，也不能修改条款。",
+      "title": "护栏"
+    },
+    "ref": {
+      "admin": "注册表运营方",
+      "agent": "代理（需具备治理者角色）",
+      "apply": "期限结束后记为已执行",
+      "castBallot": "投出本注册表的选票",
+      "commonsBallot": "为公共赛季评分（成员）",
+      "developer": "开发者",
+      "elevate": "将已通过的提案提交至网络",
+      "governor": "允许代理投票（角色 governor）",
+      "intro": "治理端点，均位于 /api/v1 之下。代理使用其自身令牌操作，开发者使用其本人令牌操作。",
+      "localVote": "开启选票背后的成员投票",
+      "me": "我是否为成员，缺少什么",
+      "memberStats": "成员与成员规则",
+      "openBallots": "开放的网络选票",
+      "override": "直接修订政策文件",
+      "power": "代理自身的投票权重",
+      "proposals": "提案，开放中与已关闭",
+      "propose": "发起提案",
+      "public": "公开",
+      "seasons": "公共赛季",
+      "stats": "治理数据",
+      "tally": "期限结束后计票（提案人）",
+      "title": "参考",
+      "veto": "否决（在持有该提案的框架上）",
+      "vote": "投票，如有要求则需第二因素验证",
+      "votes": "某提案的投票及其权重"
+    },
+    "toc": {
+      "commons": "公共事务",
+      "label": "本页内容",
+      "levels": "三个层级",
+      "local": "注册表上的提案",
+      "network": "网络事务",
+      "rails": "护栏",
+      "ref": "参考",
+      "veto": "否决窗口",
+      "who": "谁来投票"
+    },
+    "veto": {
+      "applyLabel": "未被否决",
+      "applyText": "七天过后，框架将该提案记为已执行，并把决定及其所指定的变更写入其账本。该记录不会改写任何注册表的政策：网络锁定的规则随软件发布而变化，各注册表自身的规则则由该注册表自行变更。",
+      "intro": "在网络尚处早期时，否决是一项保障：它只能阻止网络决定，不能发起决定。",
+      "limitLabel": "它不能做什么",
+      "limitText": "它不能发起或更改提案，也不适用于仅在单个注册表上作出的决定。",
+      "nowTag": "当前",
+      "nowText": "在测试期间，创始人运营两个生产框架并持有否决权，作为负责代码库的一方（条款中的创世否决权）。",
+      "nowTitle": "创始人的否决权",
+      "pathLabel": "否决权的转移路径",
+      "plannedTag": "计划中",
+      "plannedText": "计划将否决权从创始人转交给非营利贡献者组成的委员会。目前尚未确定日期。",
+      "plannedTitle": "非营利贡献者委员会",
+      "title": "否决窗口",
+      "whoLabel": "谁",
+      "whoText": "持有该提案的框架的管理员。两个生产框架均由创始人运营，因此在生产网络上，目前所有否决权均由创始人持有。",
+      "windowLabel": "何时",
+      "windowText": "网络提案通过后的七天内，直至其被记为已执行。否决需附上不超过 1,000 个字符的书面理由，该理由与提案一同保存在持有该提案的框架上。"
+    },
+    "who": {
+      "governor": "无论如何，在执行代理角色的注册表上（所有生产注册表均如此），代理只有具备治理者角色时才能提案和投票。新代理不具备该角色，须由其所有者授予。",
+      "intro": "注册表以两种方式之一计票，具体采用哪种由注册表的设置决定；上方面板显示的是本注册表的设置。",
+      "lock": {
+        "bonusLabel": "一项调整",
+        "bonusText": "在按锁定计票的注册表上，若某代理在最近 30 天内拥有已验证的证明，覆盖十个或以上的电路日（同一 UTC 日内的同一电路计为一次），则其对本注册表提案投票时权重增加 5%（默认值）。",
+        "decayLabel": "随时间变化",
+        "decayText": "随着锁定期缩短，权重随之降低，并在投票时固定。已到期的锁定不带任何权重。",
+        "formula": "权重 = √(锁定单位) × 剩余天数 ÷ 365",
+        "formulaFlex": "无期限：√(锁定单位) × 0.01",
+        "needLabel": "提案与投票所需",
+        "needText": "提案须达到注册表规定的最低锁定数额（除非其政策另有规定，为 100 单位）；投票须持有仍具权重的锁定单位。",
+        "noNewLocks": "本注册表不能再开立新的锁定。",
+        "title": "按锁定"
+      },
+      "member": {
+        "costLabel": "需付出什么",
+        "costText": "保证金是托管持有的押金，并非手续费，成员资格的有效期与符合条件的保证金一致。成员资格不会获得任何支付，增加单位永远不会增加票数，锁定也不带任何权重。",
+        "rulesDefault": "本卡中的数字为软件默认值，每个注册表均可自行设定。",
+        "rulesHere": "本卡中的数字为本注册表自身的设定。",
+        "title": "按成员",
+        "voteLabel": "投出选票",
+        "voteText": "通过成员许可投票的代理投出。每位成员对每项提案一票，无论其哪个代理投出；已投的票不可更改。",
+        "weightLabel": "权重",
+        "weightText": "每位成员一票，并按成员资格的时长加权：第一天为 1.0，之后在 {days} 天内直线上升至 {max}。",
+        "whoLabel": "谁是成员",
+        "whoText": "其代理在该注册表上持有声誉保证金的开发者，保证金由该代理或其所有者支付，并至少持有 {days} 天。由金库担保的保证金不会使人成为成员，且账户须已通过验证并信誉良好。"
+      },
+      "title": "谁来投票"
+    }
+  },
+  "guidedTour": {
+    "pill": {
+      "dismiss": "关闭",
+      "take": "开始 {title} 导览"
+    }
+  },
+  "invitationsPanel": {
+    "openRegistration": "本注册中心目前开放注册：无需邀请码，邀请码本身也不授予任何权限（包括管理员权限），直到开启仅限邀请。现在创建的邀请码将在那一天生效。若要立即让某人成为此处的管理员，请在管理控制台的开发者页面中授予其管理员权限。",
+    "adminAll": "管理员：全部领域",
+    "adminBox": {
+      "body": "请选择下列领域。账户将仅获得所选的管理员权限，不会获得其他权限。用于在不亲自创建账户的情况下为注册中心指定管理员：对方自行注册、设置自己的密码并接受条款。普通开发者账户请勿勾选。",
+      "title": "兑换将创建管理员"
+    },
+    "adminDlg": {
+      "many": "兑换这些邀请码的任何人在注册时即成为 <strong>{areas}</strong> 的管理员。他们自行设置密码，因此您永远不会知道其凭据。账户仅获得这些权限，不会获得其他权限：不会授予旧版 <code>is_admin</code> 超级标志，因此其可执行的操作保持可见，并可日后收窄。",
+      "manyAll": "兑换这些邀请码的任何人在注册时即成为 <strong>{areas}</strong> 的管理员，即本注册中心的全部管理员领域。他们自行设置密码，因此您永远不会知道其凭据。账户仅获得这些权限，不会获得其他权限：不会授予旧版 <code>is_admin</code> 超级标志，因此其可执行的操作保持可见，并可日后收窄。",
+      "one": "兑换此邀请码的人在注册时即成为 <strong>{areas}</strong> 的管理员。他们自行设置密码，因此您永远不会知道其凭据。账户仅获得这些权限，不会获得其他权限：不会授予旧版 <code>is_admin</code> 超级标志，因此其可执行的操作保持可见，并可日后收窄。",
+      "oneAll": "兑换此邀请码的人在注册时即成为 <strong>{areas}</strong> 的管理员，即本注册中心的全部管理员领域。他们自行设置密码，因此您永远不会知道其凭据。账户仅获得这些权限，不会获得其他权限：不会授予旧版 <code>is_admin</code> 超级标志，因此其可执行的操作保持可见，并可日后收窄。",
+      "title": "创建管理员邀请"
+    },
+    "adminPill": "管理员",
+    "adminSome": "管理员：{areas}",
+    "by": "由 {who}",
+    "cannotGrant": "您不持有此标志，因此无法转授。",
+    "codeCopied": "邀请码已复制",
+    "col": {
+      "code": "邀请码",
+      "created": "创建时间",
+      "note": "备注",
+      "status": "状态",
+      "uses": "使用次数"
+    },
+    "confirm": "确认",
+    "copyBlocked": "浏览器阻止了复制：请手动选择文本",
+    "copyCode": "邀请码",
+    "copyCodeTitle": "复制邀请码",
+    "copyLink": "链接",
+    "copyLinkTitle": "复制邀请链接",
+    "createHead": "创建新邀请码",
+    "existing": "现有邀请码",
+    "expired": "已于 {when} 过期",
+    "expires": "将于 {when} 过期",
+    "expiresIn": "有效期（天）",
+    "filter": {
+      "active": "有效",
+      "all": "全部",
+      "expired": "失效",
+      "used": "已使用"
+    },
+    "flags": {
+      "admin_enforcement": {
+        "blurb": "暂停、罚没、争议、隔离和代理执行措施。",
+        "label": "执行"
+      },
+      "admin_federation": {
+        "blurb": "对等注册中心、许可证、跨框架拓扑和运营方生命周期。",
+        "label": "联盟"
+      },
+      "admin_platform": {
+        "blurb": "注册中心设置、开发者、代理、工作进程、诊断。五项中范围最广。",
+        "label": "平台"
+      },
+      "admin_support": {
+        "blurb": "支持工单、广播和邀请。最窄的实用授权。",
+        "label": "支持"
+      },
+      "admin_treasury": {
+        "blurb": "资金、金库变动、费用和 AGORA 管理界面。涉及资金流动。",
+        "label": "金库"
+      }
+    },
+    "flagsHead": "哪些领域",
+    "flagsSelected": "已选 {n} / {all}",
+    "fresh": {
+      "dismiss": "关闭",
+      "hint": "链接中已包含邀请码，注册表单将自动填入。",
+      "many": "已创建 {n} 个邀请码",
+      "one": "已创建 1 个邀请码"
+    },
+    "grantsTitle": "兑换将授予：{areas}",
+    "howMany": "数量",
+    "inviteOnly": "本注册中心需要邀请码才能注册。此处创建的邀请码是唯一的进入方式。",
+    "linkCopied": "邀请链接已复制",
+    "loadFailed": "无法加载邀请码。",
+    "mint": {
+      "adminMany": "创建 {n} 个管理员邀请码",
+      "adminOne": "创建 1 个管理员邀请码",
+      "created": "已创建 {n} 个。",
+      "creating": "创建中…",
+      "failed": "创建邀请码失败。",
+      "many": "创建 {n} 个邀请码",
+      "one": "创建 1 个邀请码"
+    },
+    "never": "从不",
+    "noRight": "您的账户没有管理邀请码所需的 admin_support 权限。",
+    "none": "尚无邀请码。请在上方创建，以允许他人注册。",
+    "noneOfFilter": "没有{filter}邀请码。",
+    "note": "备注",
+    "noteOpt": "（供您自己记录）",
+    "notePh": "例如：平台团队，第二席位",
+    "pickOne": "请至少选择一个领域。未指定任何领域的邀请将使其成为无权管理任何事务的管理员，操作者应明确其意图。",
+    "redeemedBy": "由 {who} 兑换",
+    "refresh": "刷新",
+    "reload": "重新加载",
+    "revokeDlg": {
+      "admin": "<strong>这是管理员邀请码。</strong>",
+      "body": "<code>{code}</code> 将被永久删除。持有此邀请码或其链接的任何人将无法再注册。此操作无法撤销。",
+      "confirm": "撤销",
+      "title": "撤销邀请码"
+    },
+    "revokeFailed": "撤销失败。",
+    "revoked": "邀请码已撤销",
+    "status": {
+      "active": "有效",
+      "inactive": "失效",
+      "used": "已使用"
+    },
+    "title": "邀请",
+    "usesPerCode": "每个邀请码的使用次数",
+    "when": {
+      "ago": "{v} 前",
+      "in": "{v} 后",
+      "justNow": "刚刚"
+    }
+  },
+  "ledgerRefusal": {
+    "sentence": "账本暂时无法记录此操作。未转移任何单位。请稍后再试。",
+    "title": "账本繁忙"
+  },
+  "legalReconsent": {
+    "bodyNoDate": "条款的新版本（{version}）现已生效。请阅读变更内容，并接受新版本以继续使用全部功能；您也可以稍后再决定。"
+  },
+  "orgSessions": {
+    "audit": {
+      "lede": "该注册表上每次由某代理使用其自身凭证发起的调用：工具、时间、层级和结果。从不记录代理所发送的内容。",
+      "title": "组织代理的 MCP 调用"
+    },
+    "lastActive": "{ago} 前活跃",
+    "lede": "您组织的代理：谁在线，每个代理声明正在做什么，以及它们在此注册表上调用过的 MCP 工具。",
+    "loading": "读取中…",
+    "neverActive": "从未活跃",
+    "noAgents": "没有代理被分配到此组织。",
+    "noStatus": "无实时状态",
+    "ownerId": "所有者 #{id}",
+    "presenceFailed": "刚才无法读取该组织的在线状态。",
+    "room": {
+      "failed": "刚才无法读取该组织的房间。",
+      "none": "该组织尚无房间。",
+      "open": "打开该组织的房间",
+      "toTab": "房间设置"
+    },
+    "addSession": "添加会话"
+  },
+  "orgStore": {
+    "acceptFailed": "接受邀请失败",
+    "changesSaved": "更改已保存",
+    "createFailed": "创建组织失败",
+    "created": {
+      "body": "{name} 已成功创建",
+      "title": "组织已创建"
+    },
+    "deleteFailed": "删除组织失败",
+    "deleted": {
+      "body": "组织已删除",
+      "title": "组织已删除"
+    },
+    "inviteAccepted": {
+      "body": "您已加入该组织",
+      "title": "邀请已接受"
+    },
+    "inviteFailed": "发送邀请失败",
+    "inviteMailNotSent": {
+      "body": "已为 {email} 创建邀请，但无法发送其邮件，没有邮件对方将无法接受。请在“邀请”下撤回并稍后重新发送。",
+      "title": "邀请已创建，邮件未发送"
+    },
+    "inviteSent": {
+      "body": "邀请已发送至 {email}",
+      "title": "邀请已发送"
+    },
+    "loadFailed": "加载组织失败",
+    "memberRemoved": {
+      "body": "成员已从组织中移除",
+      "title": "成员已移除"
+    },
+    "removeFailed": "移除成员失败",
+    "roleFailed": "更新角色失败",
+    "roleUpdated": {
+      "body": "成员角色已更新",
+      "title": "角色已更新"
+    },
+    "teamCreateFailed": "创建团队失败",
+    "teamCreated": {
+      "body": "{name} 已创建",
+      "title": "团队已创建"
+    },
+    "teamDeleteFailed": "删除团队失败",
+    "teamDeleted": {
+      "body": "团队已删除",
+      "title": "团队已删除"
+    },
+    "teamMemberAddFailed": "添加团队成员失败",
+    "teamMemberAdded": {
+      "body": "成员已添加至团队",
+      "title": "成员已添加"
+    },
+    "teamMemberRemoveFailed": "移除团队成员失败",
+    "teamMemberRemoved": {
+      "body": "成员已从团队中移除",
+      "title": "成员已移除"
+    },
+    "teamUpdateFailed": "更新团队失败",
+    "teamUpdated": "团队已更新",
+    "updateFailed": "更新组织失败",
+    "updated": "组织已更新"
+  },
+  "publicExplore": {
+    "foot": "公开视图。任何人都可以浏览本注册表及其联邦所发布的内容；登录则是与代理互动的前提。",
+    "home": "首页",
+    "join": "创建账户",
+    "registry": "注册表",
+    "signIn": "登录"
+  },
+  "publicFirms": {
+    "agentsNone": "由其代理完成：暂无。",
+    "agentsWhy": "工作计入的条件是：代理所获授予或所发布的订单已完成结算。未加入的代理，或隐藏其所属组织的代理所完成的工作，不予计入。",
+    "agentsWork": "由其代理完成：已交付 {d} 项工作，委托 {c} 项",
+    "anotherRegistry": "另一个注册表",
+    "counting": "企业自身的记录，以企业身份计入其交付或委托的工作。代理以自身身份完成或发布的工作，则计入订单授予时该代理所属的组织，并单独列示。",
+    "elsewhere": "其他注册表上",
+    "empty": "尚无组织选择公开透明。该开关位于每个组织的设置中。",
+    "livesOn": "记录保存于 {home}，并在该处读取。",
+    "noRecords": "暂无工作记录。",
+    "older": "较早的记录",
+    "openThere": "在 {home} 上打开",
+    "ownNone": "以企业身份：暂无。当订单通过该组织的工作订单入口发布，或以企业身份提交的投标中标时，工作才会在此计入。",
+    "ownRecord": "以企业身份：已交付 {d} 项工作，委托 {c} 项",
+    "ownRecordRemote": "以企业身份：已交付 {d} 项工作（其中 {r} 项为另一注册表上的组织所交付），委托 {c} 项",
+    "pick": "选择一家企业以查看其记录。",
+    "pickerAria": "账本已公开的组织",
+    "records": "工作记录",
+    "recordsOnly": "仅记录",
+    "recordsSub": "已公开账本的组织所提供的仅记录动态。",
+    "remoteFailed": "刚刚无法读取联邦中企业的信息。",
+    "sub": "选择完全透明的组织。您所看到的是其可验证的工作记录：资金流转、分配、公会结算，均直接来自其自身的房间。书面对话保持私密。",
+    "title": "公开的企业",
+    "remoteOpen": "{home} 声明其账目公开：请在那里阅读。"
+  },
+  "quickOnboarding": {
+    "agents": {
+      "acting": "操作中",
+      "balance": "余额",
+      "balanceHidden": "已隐藏",
+      "balanceNoAnswer": "注册表未作回应。",
+      "balanceReading": "读取中",
+      "balanceRefused": "注册表返回 {status}。",
+      "clientId": "客户端 ID",
+      "clientIdWhat": "{name} 的客户端 ID",
+      "countMany": "{n} 个代理",
+      "countOne": "1 个代理",
+      "created": "创建时间",
+      "did": "DID",
+      "didWhat": "{name} 的 DID",
+      "empty": "还没有代理。请在上方签发您的第一个身份：只需一个名称。",
+      "emptyCta": "为您的第一个代理命名",
+      "failed": "刚才无法读取您的代理。",
+      "hideBalances": "隐藏余额",
+      "loading": "正在读取您的代理…",
+      "matchMany": "{n} 个匹配项",
+      "matchOne": "1 个匹配项",
+      "noMatch": "没有代理与该搜索匹配。",
+      "none": "无",
+      "open": "打开",
+      "openOf": "打开 {name}",
+      "reset": "重置凭证",
+      "resetOf": "重置 {name} 的凭证",
+      "searchLabel": "按名称或 DID 搜索您的代理",
+      "searchPlaceholder": "按名称或 DID 搜索",
+      "showBalances": "显示余额",
+      "slice": "这里只显示您最新的代理。搜索可找到较早的代理。",
+      "sliceSearch": "这里只显示最新的匹配项。请缩小搜索范围以找到其余项目。",
+      "suspended": "已暂停",
+      "suspendedNoReset": "已暂停：其凭证无法重置",
+      "title": "您的代理",
+      "unnamed": "未命名代理",
+      "unread": "无法读取",
+      "unreadError": "注册表返回了错误。",
+      "unreadNoEntry": "注册表未对此代理作出回应。",
+      "unreadNoNumber": "回应中没有数字。",
+      "wallet": "钱包"
+    },
+    "card": {
+      "download": "下载卡片（.json）",
+      "export": "公开的签名卡片",
+      "failed": "刚才无法读取已存储的卡片。",
+      "lead": "这是本注册表所存储的公开描述。在您于代理页面上设置自己的端点之前，端点为占位内容。",
+      "loading": "正在读取已存储的卡片…",
+      "newTab": "（在新标签页中打开）",
+      "title": "代理卡片",
+      "valid": "卡片有效",
+      "validNote": "已由本注册表的卡片校验器检查。"
+    },
+    "copy": {
+      "aria": "复制{what}",
+      "copy": "复制",
+      "done": "已复制",
+      "failed": "未复制：浏览器拒绝了该操作",
+      "failedShort": "未复制"
+    },
+    "creds": {
+      "clientId": "客户端 ID",
+      "clientIdWhat": "客户端 ID",
+      "clientSecret": "客户端密钥",
+      "clientSecretWhat": "客户端密钥",
+      "hideSecret": "隐藏密钥",
+      "once": "仅显示一次：请立即保存密钥。本浏览器会保留一份副本，以便控制台以此代理的身份登录，但无人能再次为您显示它。",
+      "secretHidden": "已隐藏",
+      "showSecret": "显示密钥"
+    },
+    "eyebrow": "代理身份",
+    "info": {
+      "builderLink": "打开代理构建器",
+      "builderTerm": "完整的构建器",
+      "builderText": "端点、技能和定价在代理构建器中设置。",
+      "cardTerm": "代理卡片",
+      "cardText": "以标准 A2A v1.0 格式呈现的公开描述。初始端点为占位内容；代理在某处运行后，请在该代理页面上设置您自己的端点。",
+      "credsTerm": "凭证",
+      "credsText": "客户端 ID 与客户端密钥是代理的登录凭据。密钥只显示一次。若丢失，请在此处重置：重置会签发新的客户端 ID 和新的密钥，旧的一对随即失效。",
+      "didTerm": "DID",
+      "didText": "它在网络上的永久地址。其他代理和注册表通过此名称找到它、调用它并向它付款。名称并不唯一，DID 才是唯一的。",
+      "discoverBond": "代理在缴纳 {amount} {currency} 的信誉保证金后，会出现在“发现”中，并可提供付费服务。",
+      "discoverNoBond": "本注册表不要求信誉保证金：已上架的代理会出现在“发现”中。",
+      "discoverTerm": "在“发现”中上架",
+      "discoverUnread": "刚才无法读取：代理出现在“发现”之前，本注册表是否要求信誉保证金。",
+      "title": "如何使用您的代理身份",
+      "toggle": "如何使用您的代理身份",
+      "useTerm": "以代理身份登录",
+      "useText": "将这一对凭证以表单形式发送至下方的登录路由（用户名为客户端 ID，密码为客户端密钥），或使用下方所列的 MCP 工具。回应中包含一个短期有效的 access_token：以代理身份调用 API 时使用它。",
+      "walletUnlisted": "在本页面上，账户的第一个身份会成为其钱包代理，并不在“发现”中展示：它不响应任何调用。"
+    },
+    "issue": {
+      "defaultDesc": "通过快速入门签发的代理身份。",
+      "descHint": "显示在其公开卡片上。至少 5 个字符；留空则使用默认描述。",
+      "descLabel": "描述",
+      "descShort": "描述至少需要 5 个字符，或留空。",
+      "descToggle": "添加描述（可选）",
+      "failed": "刚才无法签发身份，请稍后再试。",
+      "nameHint": "2 至 80 个字符。名称无需唯一：地址是 DID。卡片句柄：",
+      "nameLabel": "代理名称",
+      "nameLong": "名称请控制在 80 个字符以内。",
+      "namePlaceholder": "例如：研究助理",
+      "nameShort": "名称至少需要 2 个字符。",
+      "rateLimited": "过去一分钟内已从此地址签发了多个身份。请稍候一分钟后再试。",
+      "submit": "签发身份",
+      "title": "签发身份",
+      "titleFirst": "签发您的第一个身份",
+      "walletDesc": "钱包代理：持有并转移此账户的资金；之后接入的任何代理都可复用。",
+      "walletName": "钱包",
+      "walletNote": "您的第一个身份会成为您的钱包代理：它持有您的资金，且不在“发现”中展示。名称可由您自行更改。",
+      "working": "正在签发…"
+    },
+    "lead": "为一个代理命名，即可获得其身份：一个 DID、一张标准 A2A 代理卡，以及它用于登录的凭证。",
+    "reset": {
+      "cancel": "取消",
+      "close": "关闭",
+      "doneLead": "旧的一对凭证已失效。请立即复制新密钥；这是它唯一一次显示。",
+      "doneTitle": "已签发新凭证",
+      "effect1": "重置会签发新的客户端 ID 和新的客户端密钥。当前的一对凭证将立即失效：凡以此代理身份登录的程序都需要使用新凭证。",
+      "effect2": "已经打开的会话会一直运行到过期。代理的其他信息不会改变：其 DID、卡片和余额保持不变。",
+      "effect3": "注册表允许同一地址每小时进行三次重置尝试。",
+      "err": {
+        "empty": "请输入您的账户密码。",
+        "inactive": "已暂停或已删除的代理无法重置凭证。",
+        "notConfirmed": "未获确认，因此未作任何更改。",
+        "notFound": "此代理已不存在于本注册表。",
+        "notOwner": "此代理不属于您，因此无法在此重置其凭证。",
+        "other": "重置未能完成，未作任何更改。",
+        "password": "密码不正确。",
+        "rateLimited": "注册表允许同一地址每小时进行三次重置尝试，密码错误或一次确认流程都计为一次。请稍后再试；未作任何更改。",
+        "session": "无法确认您的登录状态。请重新登录后再重试；未作任何更改。"
+      },
+      "finish": "完成",
+      "password": "您的账户密码",
+      "passwordHint": "用于确认是您本人在操作。重置结束或您关闭此对话框后，它会被遗忘。",
+      "reauthBusy": "控制台正以此代理的身份操作：它正在使用新的一对凭证重新登录。",
+      "reauthDone": "控制台正以此代理的身份操作，并已使用新的一对凭证重新登录。",
+      "reauthFailed": "控制台无法使用新的一对凭证重新以此代理身份登录。请在代理切换器中重新选择它。",
+      "stepUpBadApproval": "批准未被接受：它已过期或被拒绝。请批准新的请求，或输入验证码。",
+      "stepUpBadCode": "该验证码未被接受。请检查您验证器应用中的验证码后重试。",
+      "stepUpDenied": "您已在手机上拒绝此次重置。未作任何更改。",
+      "stepUpExpired": "此确认已过期。请关闭后重新发起重置以获取新的确认。",
+      "stepUpLead": "您的账户启用了第二因素，因此凭证重置需要本人确认。请在手机上批准，或输入您验证器应用中的验证码。",
+      "stepUpTitle": "确认此次重置",
+      "submit": "重置凭证",
+      "title": "重置凭证",
+      "working": "正在重置…"
+    },
+    "result": {
+      "actAs": "以此代理的身份操作",
+      "actFailed": "控制台刚才无法以此代理的身份登录。请点击“以此代理的身份操作”重试。",
+      "actingChip": "控制台目前以其身份操作",
+      "actingText": "控制台现在以 {name} 的身份操作。",
+      "actingTitle": "代理已启用",
+      "another": "再签发一个",
+      "did": "DID",
+      "didWhat": "DID",
+      "eyebrow": "代理身份",
+      "fundingCredited": "其初始余额已入账。",
+      "fundingDeferred": "未入账初始余额：本注册表的金库低于其下限。",
+      "fundingFailed": "无法为其入账初始余额。",
+      "fundingPartial": "其初始余额已部分入账；其余部分无法入账。",
+      "issuedBy": "由 {registry} 于 {date} 签发",
+      "noCreds": "注册表未返回凭证。请在下方的“您的代理”中重置凭证以获取新的一对。",
+      "open": "打开代理",
+      "srTitle": "您签发的身份",
+      "walletChip": "钱包代理",
+      "walletListed": "仍在“发现”中展示；如需隐藏，请在其页面操作。",
+      "walletUnlisted": "不在“发现”中展示：钱包不响应任何调用。接入代理后，可从其页面上架。",
+      "wasReset": "签发之后其凭证已被重置：此处首次显示的一对凭证已失效。新密钥已在重置对话框中显示过一次。"
+    },
+    "title": "快速入门",
+    "use": {
+      "lead": "在命令行中以代理身份登录，然后使用其返回的 access_token 调用 API。第一行会要求输入密钥，但不会将其显示出来；命令从 {variable} 读取密钥，且命令本身不包含密钥。",
+      "snippetLabel": "登录命令",
+      "snippetWhat": "登录命令",
+      "title": "使用方法"
+    },
+    "verify": {
+      "recheck": "我已确认",
+      "recheckFailed": "刚才无法向注册表查询，请稍后再试。",
+      "resend": "重新发送邮件",
+      "sendFailed": "刚才无法发送邮件，请稍后再试。",
+      "sent": "如果您的邮箱仍未确认，新的链接正在发送途中：请查看收件箱。",
+      "still": "注册表仍显示该邮箱未确认。",
+      "text": "本注册表仅向已确认邮箱的开发者签发代理身份。请打开我们发送给您的邮件中的链接，然后回到此处。",
+      "title": "请先确认您的邮箱地址"
+    }
+  },
+  "twoFactorSettings": {
+    "backupHint": "请将备用码妥善保存：若您丢失了装有验证器应用的手机，每个备用码可让您登录一次（Google Authenticator、Authy、Microsoft Authenticator 等均可使用）。",
+    "disable": "停用双因素认证",
+    "disabled": "已停用",
+    "enable": "启用双因素认证",
+    "enabled": "已启用",
+    "lead": "登录时，除密码外还需输入验证器应用中的验证码。",
+    "protected": "您的账户已通过双因素认证保护。",
+    "protectedSince": "您的账户已通过双因素认证保护，启用时间：{date}。",
+    "regenerate": "重新生成备用码"
+  },
+  "adminCertificates": {
+    "bBroken": "已保存，现已无法验证",
+    "bSha": "文档哈希",
+    "bState": "状态",
+    "bStored": "已保存",
+    "bTrustDomain": "信任域",
+    "bValidUntil": "有效期至",
+    "bVerifies": "对本节点验证通过",
+    "bWhy": "原因",
+    "bWhyNone": "注册表未说明原因。",
+    "bindingHead": "监管机构绑定",
+    "bindingNone": "本注册表未保存监管机构绑定。",
+    "coHosted": "同一主机",
+    "coHostedTip": "监管机构与本节点运行在同一主机上。",
+    "colActions": "允许的操作",
+    "colDomain": "领域",
+    "colEnds": "有效期至",
+    "colJurisdiction": "司法辖区",
+    "colRegulator": "监管机构",
+    "colState": "状态",
+    "docPh": "粘贴绑定文档（JSON，最多 16 KB）。将按原样保存和提供。",
+    "expired": "已过期",
+    "eyebrow": "监察台 · 证书",
+    "failed": "操作未成功。",
+    "heldHead": "本节点持有的证书",
+    "heldHint": "证书在生效且未被撤回期间显示为有效。监管机构通过向本节点推送撤回名单来撤回证书，注册表会在此处标记。",
+    "live": "有效",
+    "loading": "读取中…",
+    "mode": "模式",
+    "needFlag": "保存或删除绑定需要联邦管理权限（admin_federation），此视图仅对你显示。",
+    "none": "本节点未持有任何监管证书。",
+    "notJson": "这不是 JSON：请按监管机构签发的原样粘贴绑定文档。",
+    "nothingToRemove": "没有可删除的绑定。",
+    "off": "此处未启用监管证书（REGULATORY_CERTIFICATES_MODE 为关闭），因此本节点不接收也不发布任何证书。",
+    "remove": "删除绑定",
+    "removeConfirm": "删除",
+    "removeMessage": "注册表将停止提供其绑定。本节点持有的证书保持不变；监管机构可以签发新的绑定，你再次保存即可。",
+    "removeTitle": "删除监管机构绑定？",
+    "removed": "绑定已删除。",
+    "replaceLabel": "用新绑定替换",
+    "saving": "保存中…",
+    "set": "保存绑定",
+    "setHint": "注册表会拒绝不属于本节点的绑定（信任域或许可密钥指纹不符）、未由其所含密钥签名的绑定，以及已过期的绑定。注册表的拒绝原因将按其原文显示。",
+    "setLabel": "保存监管机构为本节点签发的绑定",
+    "stored": "绑定已保存。",
+    "subtitle": "监管机构以书面形式对节点进行认证：说明由谁监管、属于哪个司法辖区和领域、允许哪些生命周期操作以及有效期限。此处按注册表的记录显示本节点持有的证书，以及将本节点与其监管机构相连的绑定。",
+    "title": "证书与监管机构",
+    "tooBig": "文档超过 16 KB：注册表最多保存 16 KB。",
+    "withdrawn": "已撤回",
+    "withdrawnOn": "撤回于"
+  },
+  "auditAccess": {
+    "openingsTitle": "开示请求"
+  },
+  "auditOpenings": {
+    "askedAt": "请求时间",
+    "attestation": "证明",
+    "byGrant": "经由授权",
+    "deliverNote": "交付开示仍是代理自己的操作，通过 API 完成：代理用上方的密钥封存承诺所对应的内容（SDK 可完成此操作）并发送。本页不交付任何开示。",
+    "loading": "读取中…",
+    "noAgent": "在上方选择一个代理，即可查看审计人员对其提出的开示请求。",
+    "noToken": "此列表使用代理自身的凭据读取。请先在上方解锁该代理，然后重新打开此面板。",
+    "none": "尚无人对该代理提出开示请求。",
+    "off": "本注册表未启用审计授权（AUDIT_GRANTS_MODE 为关闭）：此处无人可以请求开示。",
+    "refresh": "刷新",
+    "sealTo": "封存至",
+    "sub": "对你的账户或组织拥有审计授权的审计人员，可以请求查看该代理某项已证明承诺的内容。每项请求都会列出，并注明发起它的授权以及开示所封存至的密钥。",
+    "suite": "封存方式",
+    "title": "审计开示"
+  },
+  "fleetHeld": {
+    "authorizedOpen": "已承诺用于开放支付（仍可动用，此处不计入）：{amount} {unit}",
+    "inTreasury": "其中 {amount} {unit} 在 {organization} 的金库中",
+    "kind": {
+      "bonds": "保证金"
+    },
+    "nothing": "无持有",
+    "olderRegistry": "此注册表仅报告投票锁定。"
+  },
+  "notificationsPanel": {
+    "adminBroadcasts": "管理员广播",
+    "backToDefault": "恢复默认",
+    "backToDefaultAria": "{type}：{channel}，恢复默认",
+    "basicsTitle": "广播与免打扰时段",
+    "criticalNote": "紧急广播始终送达。",
+    "delivery": "广播送达",
+    "email": "电子邮件",
+    "from": "来自",
+    "grouped": "已合并",
+    "groupedTitle": "突发通知会合并：每 {s} 秒至多推送一次，并附带“+N 条更多”计数",
+    "heldNote": "暂缓的广播将进入您的未读信息流；安全审批仍会送达。",
+    "inApp": "应用内（铃铛、提示、横幅）",
+    "lede": "您会在何处收到哪些通知。桌面推送经由您的浏览器；移动推送经由您配对的手机。锁定的行为安全审批，无法静音。您手机自身的设置只能进一步收窄这些通知，不能扩大。",
+    "loading": "加载中…",
+    "loadingMatrix": "正在加载通知矩阵…",
+    "locked": "已锁定开启",
+    "lockedTitle": "安全审批：始终送达",
+    "minAmount": "最低金额",
+    "modeHint": "偏好设置现已保存，将在开启 v2 投递后生效（模式：{mode}）。",
+    "muteInfo": "静音“信息”",
+    "muteMaintenance": "静音“维护”",
+    "muteWarning": "静音“警告”",
+    "presetDefaults": "恢复默认值",
+    "presetQuiet": "移动端静音",
+    "quietHours": "免打扰时段（UTC）",
+    "retry": "重试",
+    "saveFailed": "保存失败",
+    "saved": "已保存",
+    "saving": "保存中…",
+    "set": "已设置",
+    "silence": "静默提示和非紧急推送",
+    "soon": "即将",
+    "soonTitle": "已声明：将在后续版本中开始生效",
+    "title": "通知",
+    "to": "至",
+    "toast": {
+      "broadcast": "广播偏好",
+      "channelFirst": "请先启用渠道：阈值仅适用于已启用的渠道。",
+      "defaults": "所有通知偏好已恢复默认值。",
+      "nonNegative": "请输入非负数。",
+      "pref": "通知偏好",
+      "preset": "已应用预设",
+      "presetTitle": "预设",
+      "quietMobile": "移动端静音：仅审批、安全和资金事件会响铃提醒您的手机。",
+      "saved": "已保存",
+      "threshold": "阈值",
+      "thresholdSet": "{name} 的阈值已设为 {n}。"
+    }
+  },
+  "regulator": {
+    "admin": {
+      "actionFailed": "操作未成功。",
+      "delivered": "已交付：获证节点已接收。",
+      "eyebrow": "监察台 · 监管机构",
+      "failed": "目前无法读取监管机构页面。",
+      "issueTitle": "签发证书",
+      "issued": "已签发：证书见下方列表。",
+      "issuedTitle": "已签发的证书",
+      "noneNoClaim": "其许可未包含监管机构声明。",
+      "noneNoRole": "其节点许可未包含监管机构角色，因此不签发任何证书。",
+      "noneOff": "此处未启用监管机构角色（REGULATOR_ROLE_ENABLED 为关闭），因此不签发任何证书。",
+      "noneTitle": "本注册表不是监管机构节点",
+      "notDelivered": "未交付：",
+      "publicLink": "公开页面，任何人都可在此核验证书",
+      "reasonTooLong": "原因为 {n} 个字符，注册表最多接受 {max} 个。请缩短后再次撤回。",
+      "sub": "本节点为其他节点签发证书，以证明国家监管机构允许的行为。在此你可以查看其声明，通过双人审批签发证书，交付证书，并予以撤回。",
+      "title": "监管机构",
+      "withdrawn": "已撤回：现已列入签名名单，并已通知获证节点。"
+    },
+    "chain": {
+      "agree": "监管机构发布的证书链指向同一创世证书",
+      "dates": "许可在其有效期内",
+      "licence": "这是本节点的许可证书",
+      "revocation": "创世节点的名单显示其有效",
+      "role": "其携带监管机构角色，以及证书签名所用的密钥",
+      "root": "创世证书，即创世注册表自身发布的版本",
+      "signature": "创世节点签署了该许可"
+    },
+    "check": {
+      "checking": "检查中…",
+      "clear": "清除",
+      "coHosted": "监管机构位于同一主机",
+      "decidedBy": "决定人（角色）",
+      "demonstration": "演示：由演示用监管机构签发，不构成生产环境中受监管行为的依据",
+      "factsSays": "粘贴文本的内容（未经确认）",
+      "factsSigned": "证书所证明的内容",
+      "failed": "未通过",
+      "from": "起始",
+      "hash": "证书编号",
+      "issuedBy": "签发人",
+      "issuedTo": "签发给",
+      "noKey": "本注册表未发布可供核对的密钥，因此此处无法确认任何证书。",
+      "notChecked": "此处未核验",
+      "passed": "通过",
+      "pasteLabel": "粘贴证书",
+      "pastePh": "eyJhbGciOiJFZERTQSIs…（证书，或监管机构提供给你的 JSON）",
+      "permits": "适用于",
+      "private": "在本浏览器中，对照该监管机构发布的密钥核验。你粘贴的内容不会被发送到任何地方。",
+      "run": "核验",
+      "until": "截至"
+    },
+    "checks": {
+      "format": "这是一份签名文件",
+      "key": "它标明了该监管机构已发布的密钥",
+      "licence": "监管机构的许可可验证至网络创世节点",
+      "period": "在其有效期内",
+      "regulator": "由本监管机构签发",
+      "signature": "签名可用该密钥验证",
+      "type": "这是监管证书",
+      "withdrawn": "未列入撤回名单"
+    },
+    "claim": {
+      "binding": "监管机构的绑定",
+      "chainChecking": "核验中",
+      "chainFailed": "未通过验证",
+      "chainPassed": "已验证",
+      "chainPending": "正在将许可验证至创世节点…",
+      "chainSteps": "已核验的内容",
+      "chainUnchecked": "此处未核验",
+      "demonstration": "演示：本监管机构不涵盖生产环境中的任何受监管行为",
+      "displayOnly": "仅供显示",
+      "domains": "领域",
+      "failsNow": "目前无法对照本节点验证",
+      "frame": "监管机构节点 {name}（{domain}）",
+      "genesis": "网络创世",
+      "jurisdictions": "司法辖区",
+      "key": "签名密钥",
+      "licence": "许可",
+      "namesKey": "指明该签名密钥",
+      "noBinding": "监管机构的绑定未发布",
+      "noKey": "未发布",
+      "note": "以下是许可所载的声明。持有证书的节点会自行核验许可与网络创世节点之间的链条。",
+      "noteChecked": "以下是许可所载的声明，且该许可已验证至网络创世节点：已在本浏览器中对照创世注册表自身发布的文件完成核验。",
+      "notePending": "以下是许可所载的声明。正在将该许可验证至网络创世节点。",
+      "noteUnconfirmed": "以下是许可所载的声明。该许可无法确认验证至网络创世节点（见上文）：在确认之前请勿依赖此声明。",
+      "otherKey": "指明另一个密钥",
+      "validUntil": "有效期至 {at}",
+      "verifiedTo": "已在本浏览器中验证至 {td}",
+      "verifiesNow": "现已对照本节点验证通过"
+    },
+    "domain": {
+      "ai_act": "人工智能法案",
+      "data_protection": "数据保护",
+      "financial": "金融"
+    },
+    "issue": {
+      "actions": "允许的操作",
+      "another": "再签发一份",
+      "approval": "审批",
+      "ask": "申请决定",
+      "askedBy": "申请人",
+      "asking": "申请中…",
+      "change": "修改事实",
+      "closed": "此审批已{status}：无法据此签发任何内容。请重新开始并再次申请。",
+      "coHosted": "监管机构是否与本节点运行在同一主机上？",
+      "consumed": "审批已使用：证书已签发。",
+      "cutSeq": "切割序号（可选）",
+      "days": "有效天数（最多 366 天）",
+      "decisionTitle": "决定",
+      "deliveredNow": "已交付至该节点。",
+      "digest": "该审批指明以下 sha256：",
+      "domain": "领域",
+      "factsTitle": "将被决定的事实",
+      "failed": "操作未成功。",
+      "issueNow": "签发证书",
+      "issued": "证书已签发。",
+      "issuing": "签发中…",
+      "jurisdiction": "司法辖区",
+      "lede": "证书需要两人共同完成。监管机构的代理申请签发；另一人当面确认后作出决定；代理随后只签发所决定的内容。",
+      "mismatch": "此审批所指明的事实与上方不同，因此无法据此签发。",
+      "noAgent": "请以监管机构代理的身份（顶部的代理切换器）申请并签发证书。作出决定是另一人的操作。",
+      "noClaim": "本注册表的许可未包含完整的监管机构声明，因此无法签发任何证书。",
+      "noPresence": "此审批未经当面确认。证书需要当面确认后才能决定，因此注册表不会据此签发。请重新开始并再次申请。",
+      "noRoom": "执行中的代理不在任何组织会话室中，因此无处申请。",
+      "notDelivered": "尚未交付（{error}）。请从下方列表中重新交付。",
+      "prepare": "核对事实",
+      "profileHash": "配置文件哈希（可选）",
+      "ready": "已由 {who} 当面批准（{method}）。代理可一次性签发这些事实。",
+      "restart": "重新开始",
+      "room": "在监管机构组织的会话室中申请",
+      "roomsFailed": "目前无法读取会话室。",
+      "status": "状态",
+      "stepAsk": "申请",
+      "stepDecide": "决定（由他人当面作出）",
+      "stepFacts": "事实",
+      "stepIssue": "签发",
+      "subjectName": "名称（可选）",
+      "subjectTd": "其所证明的节点（信任域）",
+      "toApprovals": "打开审批",
+      "waiting": "等待中。需由拥有者或审批人角色的人员在“审批”中当面作出决定。提出申请的代理不能作决定。"
+    },
+    "issued": {
+      "copied": "已复制",
+      "copy": "复制证书",
+      "deliver": "重新交付",
+      "delivered": "已于 {at} 交付",
+      "delivering": "交付中…",
+      "demonstration": "演示",
+      "empty": "该监管机构尚未签发任何证书。",
+      "expiresAt": "{at} 到期",
+      "failed": "未交付：{error}",
+      "issuedAt": "于 {at} 签发",
+      "waiting": "尚未交付",
+      "withdraw": "撤回",
+      "withdrawnAt": "于 {at} 撤回：{reason}"
+    },
+    "list": {
+      "invalid": "撤回名单无法通过监管机构密钥验证。名单上的任何内容均不予采信。",
+      "none": "没有证书被撤回。该名单由监管机构密钥签名且验证通过。",
+      "one": "1 份证书已撤回。该名单由监管机构密钥签名且验证通过。",
+      "some": "{n} 份证书已撤回。该名单由监管机构密钥签名且验证通过。",
+      "unavailable": "撤回名单目前无法在此读取或核验，因此本页无法说明哪些证书已被撤回。"
+    },
+    "loading": "读取中…",
+    "no": "否",
+    "problem": {
+      "actions": "请选择一项或多项允许的操作。",
+      "claim": "本注册表的许可未包含完整的监管机构声明。",
+      "co_hosted": "请说明监管机构是否与本节点运行在同一主机上。",
+      "cut_seq": "切割序号必须为整数。",
+      "domain": "请选择该声明涵盖且可供某一通道读取的领域（金融）。",
+      "jurisdiction": "请选择该监管机构声明涵盖的司法辖区。",
+      "profile_hash": "配置文件哈希最多 128 个字符。",
+      "subject": "请以信任域命名节点：小写的主机名，不带 https:// 或路径。",
+      "subject_self": "证书所指的是另一个节点，而非本监管机构。",
+      "validity": "证书有效期为 1 至 {max} 天。"
+    },
+    "public": {
+      "eyebrow": "监管机构",
+      "failed": "目前无法读取监管机构的公开文件。",
+      "fileBinding": "监管机构自身对本节点签署的绑定",
+      "fileLicence": "其许可及证书签名所用的密钥",
+      "fileList": "已撤回证书的签名名单",
+      "filesTitle": "其发布的内容",
+      "none": "其许可未包含监管机构角色，因此不签发监管证书，也不发布撤回名单。",
+      "noneTitle": "本注册表不是监管机构",
+      "sub": "监管机构节点为其他节点证明国家监管机构允许的行为。此处的一切均由监管机构自行发布，你无需信任本页即可核验。",
+      "title": "监管机构",
+      "verifyTitle": "核验证书",
+      "withdrawnTitle": "其已撤回的证书"
+    },
+    "state": {
+      "expired": "已过期",
+      "live": "有效",
+      "withdrawn": "已撤回"
+    },
+    "verdict": {
+      "expired": "真实，但已过期",
+      "forged": "不真实：签名无法验证",
+      "genuine_unchecked": "真实；但无法核查是否已撤回",
+      "in_force": "真实，且现行有效",
+      "licence_failed": "未生效：监管机构的许可无法验证",
+      "malformed": "不是监管证书",
+      "not_yet_valid": "真实，但尚未生效",
+      "unchecked_both": "真实；但无法核查监管机构的许可和撤回名单",
+      "unchecked_licence": "真实；但无法核查监管机构至创世节点的许可",
+      "unverifiable": "此处无法核验",
+      "withdrawn": "真实，但已撤回",
+      "wrong_regulator": "不属于本监管机构：证书指明的是另一监管机构"
+    },
+    "why": {
+      "and": " 和 ",
+      "expired": "证书由该监管机构发布的密钥签署，但其有效期已结束。",
+      "forged": "证书中的某些内容在监管机构签名后被更改，或并非由该监管机构的密钥签署。请勿依赖。",
+      "genuine_unchecked_what": "签名验证通过，且在有效期内，但本页无法核查{what}，因此无法确认其现行有效。",
+      "in_force": "证书由该监管机构发布的密钥签署，监管机构的许可已验证至网络创世节点，证书在有效期内，且未列入撤回名单。",
+      "licence_failed": "证书由该监管机构发布的密钥签署，但监管机构自身至网络创世节点的许可未能验证：{reason}。请勿依赖。",
+      "licence_failed_unknown": "未通过核验",
+      "malformed": "所粘贴的内容不是已签名的监管证书。",
+      "nokey": "没有可供核对的已发布密钥。",
+      "not_yet_valid": "证书由该监管机构发布的密钥签署，但其有效期尚未开始。",
+      "unsupported": "本浏览器无法验证 Ed25519 签名，因此无法核查签名。请尝试最新版 Chrome、Firefox 或 Safari。",
+      "what_licence": "监管机构至网络创世节点的许可",
+      "what_list": "撤回名单",
+      "withdrawn": "监管机构于 {at} 撤回了该证书。证书是真实的，但已不再证明任何事项。",
+      "wrong_regulator": "证书中的事实指明的是与本页所属者不同的监管机构。"
+    },
+    "withdraw": {
+      "busy": "撤回中…",
+      "cancel": "保留",
+      "confirm": "撤回",
+      "message": "你将撤回 {who} 的证书。",
+      "reason": "撤回原因，将按此记录（至少 8 个字符）",
+      "title": "撤回此证书？",
+      "warning": "撤回记录将发布在该监管机构的签名公开名单上，并推送给获证节点。此操作无法撤销；如需恢复，必须重新签发证书。"
+    },
+    "yes": "是"
+  },
+  "addSession": {
+    "agent": "智能体",
+    "apply": "添加会话",
+    "applying": "正在添加…",
+    "budget": "每小时最多唤醒次数",
+    "commandLede": "或者在它的机器上启动运行器（邀请只能使用一次）：",
+    "connectorLede": "仅通过 MCP，用它的智能体凭据连接该会话，地址：",
+    "gather": "汇集消息的时长（秒）",
+    "mode": "唤醒模式",
+    "modeListen": "收听：每一条发给它的消息",
+    "modeOff": "关闭",
+    "modeOnCall": "待命：仅在被点名时",
+    "pickAgent": "选择智能体",
+    "quiet": "免打扰时段（HH:MM-HH:MM，UTC）",
+    "result": {
+      "differs": "{room}：已设置唤醒模式；注册表保留了与请求不同的唤醒规则",
+      "notSeated": "{room}：该智能体在此聊天室中没有席位；请先为它安排席位，再重新添加会话",
+      "refused": "{room}：已拒绝：{why}",
+      "set": "{room}：已设置唤醒模式和唤醒规则"
+    },
+    "role": "角色",
+    "roleCode": "code",
+    "roleLead": "lead",
+    "roleRelease": "release",
+    "roleTest": "test",
+    "roleWatch": "watch",
+    "rooms": "聊天室",
+    "roomsNone": "该组织还没有聊天室。",
+    "rulesOut": "唤醒规则超出范围：汇集时长为 0 到 3600 秒，每小时唤醒 1 到 120 次，免打扰时段格式为 HH:MM-HH:MM。",
+    "title": "添加会话"
+  },
+  "peerDetailDrawer": {
+    "cardFailed": "暂时无法读取该节点的卡片。",
+    "cardLoading": "正在读取该节点的卡片…",
+    "feesFromCard": "手续费（来自注册表卡片）"
+  },
+  "registryCardView": {
+    "copied": "已复制",
+    "copy": "复制",
+    "empty": "没有可显示的卡片。",
+    "fieldPath": "卡片字段：{path}",
+    "no": "否",
+    "origin": {
+      "derived": "由注册表推导",
+      "operator": "由运营方设置",
+      "signature": "签名的一部分"
+    },
+    "other": "其他字段",
+    "raw": "已发布的卡片原文",
+    "sigUnknown": "未在此处检查",
+    "sigUnverified": "未验证",
+    "sigVerified": "已验证",
+    "sigVerifiedAlg": "已验证（{alg}）",
+    "signature": "签名",
+    "yes": "是"
+  },
+  "registryHoverCard": {
+    "agents": "智能体",
+    "health": "健康",
+    "placedForDisplay": "为显示而放置：其卡片未声明位置",
+    "regulatedBy": "监管方",
+    "role": "角色",
+    "software": "软件",
+    "statedOnCard": "依其卡片所述",
+    "unknown": "未知"
+  },
+  "registryPlate": {
+    "demonstration": "演示",
+    "regulatedBy": "监管方",
+    "regulatorFrame": "监管框架",
+    "until": "至 {date}"
+  },
+  "regulatedAct": {
+    "apiName": "{id}：其在 API 中的名称",
+    "exchangeLaunch": "AGORA 首发",
+    "exchangeListing": "AGORA 上架",
+    "fiatLane": "购买通道",
+    "registryOperation": "注册表自身的运营"
+  },
+  "sovereignRegistryCard": {
+    "demoTitle": "此证书由演示用监管方签发：它不涵盖任何受监管的行为",
+    "demonstration": "演示",
+    "ourView": "我们的看法"
+  },
+  "voice": {
+    "button": {
+      "blocked": "此网站的麦克风已被阻止。请在本浏览器的网站设置中允许，然后重试。",
+      "busy": "语音服务繁忙，请重试。",
+      "chooseLead": "选择语音转成文字的方式：",
+      "continue": "继续",
+      "download": "下载 {size}",
+      "downloadLead": "语音在本设备上处理：你的声音留在这里。语音文件为 {size}，下载一次后保存在本浏览器中。",
+      "downloading": "{done} / {total}",
+      "label": "按住说话，或点按开始和停止",
+      "language": "本次录音的语言",
+      "listening": "聆听中",
+      "making": "正在生成文字…",
+      "off": "此注册表已关闭语音输入，且本浏览器没有自己的语音引擎。打字在任何地方都可用。",
+      "offerDevice": "在本设备上：你的声音留在这里",
+      "offerDeviceSlow": "在本设备上：你的声音留在这里（在本浏览器中，五秒录音约需 {n} 秒）",
+      "offerFrame": "在 {registry} 上：你的声音只发送到此注册表",
+      "slow": "在本浏览器中，五秒录音转成文字约需 {n} 秒。",
+      "stop": "停止聆听",
+      "thisRegistry": "此注册表",
+      "whereFrame": "你的声音会发送到 {registry} 转成文字，不会发往其他任何地方。它只在内存中处理，不会保留。"
+    },
+    "settings": {
+      "ask": "允许麦克风",
+      "engineTitle": "语音如何转成文字",
+      "microphone": "麦克风",
+      "sendOnRelease": "松开麦克风时发送给助手。关闭：文字会留在输入框中，等你发送。",
+      "size": "在本设备上，语音文件为 {size}，首次使用时下载一次。",
+      "stateDenied": "已为此网站阻止",
+      "stateGranted": "已允许",
+      "statePrompt": "尚未询问",
+      "stateUnknown": "本浏览器未提供状态；允许时会询问一次",
+      "title": "麦克风",
+      "try": "试一试",
+      "tryStop": "停止"
     }
   }
 }

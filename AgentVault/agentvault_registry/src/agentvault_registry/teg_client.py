@@ -614,6 +614,20 @@ class TEGClient:
             logger.error(f"TEG connection error: {str(e)}")
             raise TEGClientError(f"Failed to connect to TEG Layer: {str(e)}")
     
+    async def get_gates(self) -> Dict[str, Any]:
+        """V0677 77-K5: the gates this TEG runs, as it states them (GET /api/v1/gates: the ledger gate's mode and whether
+        it is inert, the partner rule's mode). Raises TEGClientError when the TEG does not answer 200."""
+        try:
+            response = await self._client.get(f"{self.base_url}{self.api_prefix}/gates", timeout=3.0)
+        except httpx.RequestError as e:
+            raise TEGClientError(f"Failed to connect to TEG Layer: {type(e).__name__}")
+        if response.status_code != 200:
+            raise TEGClientError(f"TEG gates query failed with status {response.status_code}")
+        data = response.json()
+        if not isinstance(data, dict):
+            raise TEGClientError("TEG gates answer is not an object")
+        return data
+
     async def get_treasury_info(self) -> Dict[str, Any]:
         """Get treasury information.
         

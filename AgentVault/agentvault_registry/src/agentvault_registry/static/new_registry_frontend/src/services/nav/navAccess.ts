@@ -23,7 +23,8 @@ export interface RouteResolver {
   resolve: (path: string) => { meta?: Record<string, unknown>; matched?: unknown[] }
 }
 
-const FLAGS: readonly AdminAction[] = ['platform', 'federation', 'enforcement', 'treasury', 'support']
+// V0675 75-RO: 'regulator' (a regulator frame's officials; platform admin also holds it) gets its own sub-group, last
+const FLAGS: readonly AdminAction[] = ['platform', 'federation', 'enforcement', 'treasury', 'support', 'regulator']
 
 export function routeRule(router: RouteResolver, path: string): RouteRule {
   let meta: Record<string, unknown> = {}

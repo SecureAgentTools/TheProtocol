@@ -1389,7 +1389,7 @@ body:not(.is-mobile) .mobile-only { display: none !important; }
   .nc-table { min-width: max-content; }
 
   /* Generic admin/data table wrappers across the codebase use a
-     `*-table-wrap` class convention (.ad-table-wrap, .aa-table-wrap,
+     `*-table-wrap` class convention (.devs-table-wrap, .aa-table-wrap,
      .opm-table-wrap, .frm-table-wrap, .ih-table-wrap, .cicd-table-wrap,
      etc.). Several have overflow:hidden which clips the table on phones.
      Switch to horizontal scroll at <768 so users can pan to see all

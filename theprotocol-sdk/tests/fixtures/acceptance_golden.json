@@ -1,0 +1,94 @@
+{
+ "about": "V0677 77-A7: an agreed test's three documents as a registry records and serves them, made with the registry's own canonical JSON (AgentVault services/quantum_receipts.py) and its agreed-test rules (services/acceptance.py), with a fixed test key derived from seed_phrase (sha256 of it is the Ed25519 private key; never a real checker's). AgentVault's tests/test_acceptance_golden_vector_v0677.py recomputes every value with the registry's own functions.",
+ "seed_phrase": "theprotocol.acceptance golden vector, V0677 77-A7: a test key, never a real checker's",
+ "named_agreement": {
+  "kind": "attested",
+  "checker": {
+   "kind": "agent",
+   "did": "did:theprotocol:6f1e3c2a-9b8d-4e7f-a1c2-b3d4e5f60718"
+  },
+  "verdict_within_hours": 48
+ },
+ "acceptance_read": {
+  "mode": "on",
+  "agreement": {
+   "agreement": {
+    "type": "theprotocol.acceptance/1",
+    "kind": "attested",
+    "params": {},
+    "checker": {
+     "kind": "agent",
+     "did": "did:theprotocol:6f1e3c2a-9b8d-4e7f-a1c2-b3d4e5f60718"
+    },
+    "on_pass": "gate",
+    "verdict_within_hours": 48,
+    "binding": {
+     "rail": "guild_work_order",
+     "ref": "gwo_5e1d2c3b4a5f60718293a4b5",
+     "seq": null,
+     "spec_digest": "sha256:dc2e557d018a25efa000c751082b1e1fd7930aabdfa3a12bb6bd836e9599c7c6"
+    }
+   },
+   "agreement_digest": "sha256:db2b2cb9b82dd82ce829fdcd4d90eeedd05dbe1ae0ddd56c5066859db703c161"
+  },
+  "verdicts": [
+   {
+    "verdict": {
+     "type": "theprotocol.acceptance-verdict/1",
+     "agreement_digest": "sha256:db2b2cb9b82dd82ce829fdcd4d90eeedd05dbe1ae0ddd56c5066859db703c161",
+     "delivery_digest": "sha256:8ee7a843098663e2fd5e4e50ff68006df1ec2f5a9f6b6cdeb27df0365a0f7854",
+     "outcome": "passed",
+     "evidence_digest": "sha256:b76eecee34f1144a1d8587729abc85b2147495675b8629586b821d14bfffee59",
+     "checker": {
+      "kind": "agent",
+      "did": "did:theprotocol:6f1e3c2a-9b8d-4e7f-a1c2-b3d4e5f60718"
+     },
+     "signed_at": "2026-11-25T18:00:00+00:00",
+     "signature": {
+      "algorithm": "Ed25519",
+      "public_key": {
+       "kty": "OKP",
+       "crv": "Ed25519",
+       "x": "6MVeFfszEC52uM8M_YWyVscj4SITc_Bli64BTcYiEpA"
+      },
+      "value": "c8aGrjieL2tsy-mxa67xzVgKLCHEYEcd3VWuTwHkZO8bilE74kC_CrzY9-ApCg9PQolefliNGsHFlznvG0nSAg"
+     }
+    },
+    "verdict_digest": "sha256:6047339336ddb660c819470665e7e39fa023ce965c342213ed14d68b6e3ec21e"
+   }
+  ]
+ },
+ "order_read": {
+  "order": {
+   "id": "gwo_5e1d2c3b4a5f60718293a4b5",
+   "title": "Translate the attached text to German",
+   "spec": "A complete German translation of the attached text; an independent reviewer checks it against the original.",
+   "poster_did": "did:theprotocol:0b9e4a1c-2d3f-4e5a-8b6c-7d8e9f0a1b2c",
+   "worker_did": "did:theprotocol:3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+   "status": "submitted",
+   "bounty": 25.0,
+   "currency": "ECU",
+   "deliverable": {
+    "uri": "https://example.org/work/translation-de.md"
+   }
+  }
+ },
+ "attestor_key": {
+  "agent_did": "did:theprotocol:6f1e3c2a-9b8d-4e7f-a1c2-b3d4e5f60718",
+  "public_key_jwk": {
+   "kty": "OKP",
+   "crv": "Ed25519",
+   "x": "6MVeFfszEC52uM8M_YWyVscj4SITc_Bli64BTcYiEpA"
+  },
+  "algorithm": "EdDSA",
+  "extension_uri": "https://theprotocol.cloud/extensions/v1/auth/did-jwt-self-signed"
+ },
+ "expect": {
+  "spec_digest": "sha256:dc2e557d018a25efa000c751082b1e1fd7930aabdfa3a12bb6bd836e9599c7c6",
+  "agreement_digest": "sha256:db2b2cb9b82dd82ce829fdcd4d90eeedd05dbe1ae0ddd56c5066859db703c161",
+  "delivery_digest": "sha256:8ee7a843098663e2fd5e4e50ff68006df1ec2f5a9f6b6cdeb27df0365a0f7854",
+  "verdict_digest": "sha256:6047339336ddb660c819470665e7e39fa023ce965c342213ed14d68b6e3ec21e",
+  "signature_value": "c8aGrjieL2tsy-mxa67xzVgKLCHEYEcd3VWuTwHkZO8bilE74kC_CrzY9-ApCg9PQolefliNGsHFlznvG0nSAg",
+  "public_key_x": "6MVeFfszEC52uM8M_YWyVscj4SITc_Bli64BTcYiEpA"
+ }
+}

@@ -2237,6 +2237,7 @@ async def fx_move(
             amount=request.amount,
             fee_amount=Decimal("0"),
             attached_message=ref,
+            entry_ref=request.idempotency_key,   # V0677 77-S1: the leg's own key is its journal reference (LBC `ref`)
         )
     except IntegrityError:
         # uq_teg_tx_fxref_live (migration 0006): a concurrent attempt with the same

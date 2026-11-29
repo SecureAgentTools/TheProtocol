@@ -32,6 +32,25 @@ def _registry_config_fn() -> ast.AsyncFunctionDef:
     return fns[0]
 
 
+def _posture_reads():
+    """V0677 77-K1: registry-config takes its posture keys from services/registry_card_posture.posture_fields (the registry card's
+    posture block reads the same function): the key -> expression map of that function, and the names it imports."""
+    tree = ast.parse((SRC / "services" / "registry_card_posture.py").read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "posture_fields")
+    keys = {}
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Dict):
+            for k, v in zip(n.keys, n.values):
+                if isinstance(k, ast.Constant):
+                    keys[k.value] = ast.unparse(v)
+    imports = {(n.module, a.name, a.asname) for n in ast.walk(fn) if isinstance(n, ast.ImportFrom) for a in n.names}
+    route = _registry_config_fn()
+    spread = [ast.unparse(v) for r in ast.walk(route) if isinstance(r, ast.Return) and isinstance(r.value, ast.Dict)
+              for k, v in zip(r.value.keys, r.value.values) if k is None]
+    assert "await _posture_fields()" in spread
+    return keys, imports
+
+
 def test_registry_config_says_what_this_registry_runs_from_the_routes_own_functions():
     fn = _registry_config_fn()
     keys = {}
@@ -40,11 +59,12 @@ def test_registry_config_says_what_this_registry_runs_from_the_routes_own_functi
             for k, v in zip(n.value.keys, n.value.values):
                 if isinstance(k, ast.Constant):
                     keys[k.value] = ast.unparse(v)
-    assert keys.get("liability_mode") == "_liability_mode()", sorted(keys)
+    posture, posture_imports = _posture_reads()
+    assert "liability_mode" not in keys and posture.get("liability_mode") == "liability_mode()", sorted(posture)
     assert keys.get("contract_templates_enabled") == "_contract_templates_enabled()"
     assert keys.get("sandbox_proxy") == "_sandbox_proxies()"
     imports = {(n.module, a.name, a.asname) for n in ast.walk(fn) if isinstance(n, ast.ImportFrom) for a in n.names}
-    assert ("agentvault_registry.routers.liability", "liability_mode", "_liability_mode") in imports
+    assert ("agentvault_registry.routers.liability", "liability_mode", None) in posture_imports
     assert ("agentvault_registry.routers.contract_templates", "templates_enabled", "_contract_templates_enabled") in imports
     assert ("agentvault_registry.routers.sandbox_proxy", "configured_sandboxes", "_sandbox_proxies") in imports
 

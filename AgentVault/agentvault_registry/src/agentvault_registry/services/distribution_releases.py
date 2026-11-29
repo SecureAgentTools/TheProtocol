@@ -166,6 +166,13 @@ async def _rows(db: Any, name: str) -> List[Any]:
     return list((await db.execute(select(R).where(R.name == name).order_by(R.created_at.desc(), R.id.desc()))).scalars())
 
 
+async def latest_protected(db: Any, name: str) -> Optional[Dict[str, Any]]:
+    """V0675: the protected-set verdict of a distribution's NEWEST build, as the pipeline recorded it, or None while it has no build. The line's
+    signed report carries it (services/distribution_report.protected_set_section)."""
+    rows = await _rows(db, name)
+    return rows[0].protected if rows else None
+
+
 async def record_build(db: Any, actor_id: Optional[int], name: str, record: Any) -> Dict[str, Any]:
     from sqlalchemy import select
     from .. import models

@@ -23,10 +23,10 @@ describe('registryCardView.fetchCard', () => {
     expect(h.get).toHaveBeenCalledWith('/public/registry-card', { params: { peer: 'asia' } })
   })
 
-  it('asks for this registry with no parameter', async () => {
+  it('asks for this registry in the newest shape the console reads (V0679 79-JS: 0.8), and for a peer by name alone', async () => {
     h.get.mockResolvedValue({ data: { is_self: true, name: 'EU', card: { identity: { registry_name: 'eu' } } } })
     await expect(registryCardView.fetchCard(null)).resolves.toEqual({ identity: { registry_name: 'eu' } })
-    expect(h.get).toHaveBeenCalledWith('/public/registry-card', { params: {} })
+    expect(h.get).toHaveBeenCalledWith('/public/registry-card', { params: { version: '0.8' } })
   })
 
   it('answers null when the envelope carries no card', async () => {

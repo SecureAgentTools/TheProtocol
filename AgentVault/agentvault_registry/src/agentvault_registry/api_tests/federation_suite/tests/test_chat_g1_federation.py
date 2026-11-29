@@ -30,6 +30,7 @@ first agent there, and the retire returns it to the treasury before the delete (
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import time
 import uuid
@@ -71,6 +72,37 @@ async def _call(rig, label: str, tool: str, args: Dict[str, Any]) -> Tuple[Any, 
     if isinstance(r, dict) and isinstance(r.get("status_code"), int) and r["status_code"] >= 400:
         return r, f"wrapped HTTP {r['status_code']}: {json.dumps(r.get('response'))[:200]}"
     return r, _soft(r)
+
+
+# V0678 78-RM: the rooms a flow opened, kept for the end of its _run. V0677's suite left every room it opened open: 20 reached
+# the cap of 20 open rooms per owner on Sandbox Alpha (409 "you own 20 open rooms here") and five flows stopped at their first
+# step, while each flow's the_flow_removed_what_it_made read green (it knew agents, hooks and developers, not rooms). A helper
+# that opens a room notes it (_note_room) with the call it opened it through; _run gives each flow its own list.
+_Api = Callable[..., Awaitable[Tuple[int, Any]]]
+_ROOMS: contextvars.ContextVar[Optional[List[Tuple[str, str, _Api]]]] = contextvars.ContextVar("fedsuite_rooms", default=None)
+
+
+def _note_room(label: str, conversation_id: str, api: _Api) -> None:
+    """Note a room the running flow opened on `label`, and the call it opened it through (`api(rig, label, method, endpoint,
+    body)`), so the flow's end archives it as the same developer (the frame's admin, or the flow's own developer there)."""
+    opened = _ROOMS.get()
+    if opened is not None and conversation_id:
+        opened.append((label, conversation_id, api))
+
+
+async def _archive_rooms(rig, rooms: List[Tuple[str, str, _Api]]) -> List[str]:
+    """Archive each room the flow opened (an archive keeps its history; the copies on the other frame follow it), then read it
+    back. It is removed when it reads archived, or reads 404 because the flow closed it. Returns what is left open."""
+    left: List[str] = []
+    for label, conv, api in rooms:
+        st_a, ans = await api(rig, label, "POST", f"/api/v1/chat/rooms/{conv}/act", {"action": "archive"})
+        st, info = await api(rig, label, "GET", f"/api/v1/chat/rooms/{conv}")
+        if st == 404:
+            continue                                              # closed by the flow: nothing of it is left to archive
+        if st == 200 and isinstance(info, dict) and info.get("archived") is True:
+            continue
+        left.append(f"room {conv} on {label}: archive answered {st_a} ({str(ans)[:100]}), read back {st}")
+    return left
 
 
 async def _rest(rig, method: str, endpoint: str, label: str, body: Optional[Dict[str, Any]] = None) -> Tuple[int, Any]:
@@ -356,6 +388,8 @@ async def _run(rig, planned: List[str], description: str,
     made: List[Tuple[str, str]] = []
     hooks: List[Tuple[str, str]] = []
     mine: List[Tuple[str, str]] = []
+    rooms: List[Tuple[str, str, _Api]] = []
+    token = _ROOMS.set(rooms)
     ran = False
     try:
         if owners:
@@ -365,8 +399,12 @@ async def _run(rig, planned: List[str], description: str,
             await body(legs, made, hooks)
         ran = True
     finally:
-        await legs.reread_misses()
-        left = await _cleanup(rig, made, hooks, mine)
+        try:
+            await legs.reread_misses()
+            # rooms first, while the developer who opened them still exists (_cleanup retires the flow's own last)
+            left = await _archive_rooms(rig, rooms) + await _cleanup(rig, made, hooks, mine)
+        finally:
+            _ROOMS.reset(token)
         if ran:
             legs.check("the_flow_removed_what_it_made", not left, {"left": left})
     return legs.result(description, t0)

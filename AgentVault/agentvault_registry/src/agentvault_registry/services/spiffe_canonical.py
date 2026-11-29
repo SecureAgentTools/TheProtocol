@@ -36,6 +36,8 @@ from typing import Optional, Tuple
 from sqlalchemy import select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..core.licence_identity import LICENCE_NAMESPACE_HOST, parse_frame_licence_identity
+
 # Patterns in priority order. First match wins.
 _PATTERNS = [
     # §DIDWIDEN-1 closer (2026-09-06): the Registry Card v0.3 CANONICAL SVID — spiffe://<trust domain>/registry/<name>
@@ -82,6 +84,13 @@ def extract_canonical(spiffe_id: Optional[str]) -> Optional[Tuple[str, str]]:
     """
     if not spiffe_id:
         return None
+    # V0677 77-XP: a frame licence's identity in its V0677 spelling canonicalises exactly as its nested spelling always has
+    # (the licence namespace's host, the licensee DID), so the card feed's echo check, the flare origin check and the card
+    # GC answer as before, whichever spelling a stored card or a caller carries (core/licence_identity.py). Read from the
+    # value AS GIVEN, exactly as minted: a spelling one byte off is not the frame licence's and falls to the patterns.
+    licence = parse_frame_licence_identity(spiffe_id)
+    if licence and not licence.nested:
+        return (LICENCE_NAMESPACE_HOST, f"spiffe://{licence.trust_domain}")
     s = spiffe_id.strip().lower()
     for pat in _PATTERNS:
         m = pat.match(s)

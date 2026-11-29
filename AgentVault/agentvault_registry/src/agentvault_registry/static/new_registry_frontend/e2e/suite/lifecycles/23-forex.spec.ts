@@ -42,7 +42,7 @@ test('forex_route_and_quote', async ({ page, context, steps, api, a11y }) => {
     await seedVault(context, sender, A.did)
 
     await steps.run('the-desk-shows-them', 'ui:agent', async () => {
-      await openRoute(page, '/contracts')
+      await openRoute(page, '/guild/contracts')
       await waitActing(page, A.did)
       await openRoute(page, '/forex')
       const rates = (await api.json('GET', '/api/v1/teg/fx/rates')).body

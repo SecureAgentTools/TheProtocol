@@ -682,7 +682,7 @@ def test_census_does_not_wait_on_a_job_but_a_purge_does(rig, monkeypatch):
 
 def test_stats_sample_only_running_containers_pruned_to_what_the_views_read(rig):
     runner, world, *_ = rig
-    world["api"]["/containers/opteg1/stats?stream=false"] = {"cpu_stats": {}, "memory_stats": {"usage": 1, "limit": 2}}
+    world["api"]["/containers/opteg1/stats?stream=false&one-shot=true"] = {"cpu_stats": {}, "memory_stats": {"usage": 1, "limit": 2}}
     out = call(runner, "container_stats", operator=OP)
     assert out["count"] == 2 and {c["id"] for c in out["containers"]} == {"opreg1", "opteg1"}    # the exited db is not sampled
     s = next(c for c in out["containers"] if c["id"] == "opreg1")["stats"]
@@ -703,6 +703,93 @@ def test_one_containers_stats_failure_is_reported_the_rest_still_answer(rig, mon
     out = call(runner, "container_stats", operator=OP)
     bad = [c for c in out["containers"] if c.get("error")]
     assert len(bad) == 1 and bad[0]["id"] == "opteg1" and bad[0]["stats"] is None
+
+
+# ── V0674 74-DS: ONE wait for the whole project, never one per container ───────────────────────────────────────────�
+# Measured on the box (load 22, a frame's 25 containers): the Engine API's stream=false makes the daemon take TWO readings
+# about a second apart for each container it is asked about, so this pool of 16 read 25 containers in 6.6 s (30.8 s beside
+# a console proof, the pair proof's getDockerStats). A one-shot read answers at once. Every running container is read
+# once, the runner waits ONCE, every one is read again, and the first reading stands in for precpu_stats.
+
+ONE_SHOT = "?stream=false&one-shot=true"
+
+
+@pytest.fixture
+def waits(monkeypatch):
+    seen = []
+    monkeypatch.setattr(fr, "_stats_sleep", seen.append)
+    return seen
+
+
+def many_running(runner, monkeypatch, n):
+    rows = [{"id": f"c{i:04d}", "name": f"sbx-svc-{i}", "service": f"svc{i}", "state": "running", "status": "Up", "image": "x"}
+            for i in range(n)]
+    monkeypatch.setattr(runner, "_project_containers", lambda project: (rows, False))
+    return rows
+
+
+@pytest.mark.parametrize("n", [1, 40, 482])
+def test_every_running_container_is_read_twice_one_shot_and_the_runner_waits_once(rig, monkeypatch, waits, n):
+    runner, world, *_ = rig
+    rows = many_running(runner, monkeypatch, n)
+    asked = []
+    monkeypatch.setattr(runner, "_docker_api_json", lambda route, timeout=30: asked.append(route) or _stats_doc())
+    out = call(runner, "container_stats")
+    assert out["count"] == n
+    assert sorted(asked) == sorted(f"/containers/{r['id']}/stats{ONE_SHOT}" for r in rows for _ in range(2)), "two one-shot reads each"
+    assert not [a for a in asked if "one-shot" not in a], "a stream=false read makes the daemon wait per container"
+    assert waits == [fr.STATS_SAMPLE_GAP_SEC], waits
+
+
+def test_the_first_reading_is_the_precpu_of_the_second(rig, monkeypatch, waits):
+    runner, world, *_ = rig
+    many_running(runner, monkeypatch, 1)
+    reads = []
+
+    def api(route, timeout=30):
+        reads.append(route)
+        doc = _stats_doc()
+        doc["cpu_stats"]["cpu_usage"]["total_usage"] = 100 * len(reads)      # a counter that grows: 100, then 200
+        doc["cpu_stats"]["system_cpu_usage"] = 1000 * len(reads)
+        doc["precpu_stats"] = {}                                               # what a one-shot read says: no earlier reading
+        return doc
+    monkeypatch.setattr(runner, "_docker_api_json", api)
+    s = call(runner, "container_stats")["containers"][0]["stats"]
+    assert s["precpu_stats"]["cpu_usage"]["total_usage"] == 100 and s["precpu_stats"]["system_cpu_usage"] == 1000
+    assert s["cpu_stats"]["cpu_usage"]["total_usage"] == 200 and s["cpu_stats"]["system_cpu_usage"] == 2000
+
+
+def test_a_failed_reading_in_either_pass_is_that_containers_error_and_the_rest_answer(rig, monkeypatch, waits):
+    runner, world, *_ = rig
+    many_running(runner, monkeypatch, 3)
+    seen = {}
+
+    def api(route, timeout=30):
+        cid = route.split("/")[2]
+        seen[cid] = seen.get(cid, 0) + 1
+        if cid == "c0001" and seen[cid] == 2:        # vanished between the two readings
+            raise RuntimeError("No such container")
+        if cid == "c0002" and seen[cid] == 1:        # failed the first
+            raise RuntimeError("the daemon said no")
+        return _stats_doc()
+    monkeypatch.setattr(runner, "_docker_api_json", api)
+    out = call(runner, "container_stats")
+    by = {c["id"]: c for c in out["containers"]}
+    assert by["c0000"]["stats"] is not None and "error" not in by["c0000"]
+    assert by["c0001"]["stats"] is None and "No such container" in by["c0001"]["error"]
+    assert by["c0002"]["stats"] is None and "the daemon said no" in by["c0002"]["error"]
+
+
+def test_no_running_container_means_no_wait(rig, monkeypatch, waits):
+    runner, world, *_ = rig
+    monkeypatch.setattr(runner, "_project_containers", lambda project: ([{"id": "x1", "name": "sbx-db", "service": "db",
+                                                                         "state": "exited", "status": "Exited", "image": "x"}], False))
+    out = call(runner, "container_stats")
+    assert out["count"] == 0 and waits == []
+
+
+def test_the_gap_is_about_a_second(rig):
+    assert 0.5 <= fr.STATS_SAMPLE_GAP_SEC <= 2.0
 
 
 # ── V0660 (j): a revoke RECORDS the stop it makes ───────────────────────────────────────────────────────────────────

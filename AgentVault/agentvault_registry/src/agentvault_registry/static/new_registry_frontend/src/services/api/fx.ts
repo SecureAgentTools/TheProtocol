@@ -13,6 +13,7 @@
 import { apiClient } from './client'
 
 import { peerGet } from './peer'
+import type { SeamDeskAnswer } from '@/services/fx/seamLine'
 
 export type CurrencyCode = string
 
@@ -358,6 +359,21 @@ class FxService {
       const d = (r.data ?? {}) as CrossFrameAudit & { available?: boolean }
       if (d.available === false) return null
       return d
+    } catch (e: any) {
+      if (absentOrRefused(e)) return null
+      throw e
+    }
+  }
+
+  /** V0677 77-S5: the independent auditor's newest seam verdicts (TPSA-SEAM-1.0) for the pairs this frame is in, read by
+   *  the registry server-side (GET /admin/supply-auditor/seam: the auditor serves no CORS headers). Null when the auditor
+   *  answered that it publishes none (available: false), or the read was refused (401/403) or the route is absent (404);
+   *  any other failure throws (the registry answers 502 for an unreachable auditor), so the line says its read failed. */
+  async seam(): Promise<SeamDeskAnswer | null> {
+    try {
+      const r = await apiClient.get('/admin/supply-auditor/seam')
+      const d = (r.data ?? {}) as SeamDeskAnswer | { available: false }
+      return d.available === true ? (d as SeamDeskAnswer) : null
     } catch (e: any) {
       if (absentOrRefused(e)) return null
       throw e

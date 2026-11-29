@@ -177,13 +177,18 @@
             <span class="hm-card-title">{{ t('healthMonitorView.cards.serviceMatrix') }}</span>
             <span style="font-family:var(--hm-font-mono);font-size:9px;color:var(--hm-text-muted);">{{ checkAnswered ? healthyServices + ' / ' + totalServices + ' healthy' : '' }}</span>
           </div>
-          <div class="hm-card-body">
+          <div class="hm-card-body" data-testid="hm-matrix">
             <ReadFailedNotice v-if="checkFailed && Object.keys(serviceGroups).length === 0" dense data-testid="hm-matrix-failed"
               text="The health check could not be read, so no service is shown." />
+            <!-- V0678: a check still in flight has not said there is no data: "No data yet" over it read as an answer -->
+            <div v-else-if="Object.keys(serviceGroups).length === 0 && loading" class="hm-empty" data-testid="hm-matrix-reading">
+              <div class="hm-empty-icon"><Icon name="mdi:radio-tower" /></div>
+              <div class="hm-empty-title">{{ t('healthMonitorView.empty.readingCheck', 'Reading the health check…') }}</div>
+            </div>
             <div v-else-if="Object.keys(serviceGroups).length === 0" class="hm-empty">
               <div class="hm-empty-icon"><Icon name="mdi:radio-tower" /></div>
               <div class="hm-empty-title">No data yet</div>
-              <div class="hm-empty-sub">{{ loading ? 'Checking…' : 'Run a health check to populate.' }}</div>
+              <div class="hm-empty-sub">Run a health check to populate.</div>
             </div>
             <div v-else style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;">
               <div v-for="(group, name) in serviceGroups" :key="name"
@@ -1031,6 +1036,8 @@ function formatRelativeTime(d: Date | string){
 
 // ── Health Check ──────────────────────────────────────────────────────────
 async function runHealthCheck() {
+  // one check at a time: the refresh tick and the recovery read must not start a second slow check over the first
+  if (loading.value) return
   loading.value = true
   try {
     // Real system health from the combined infra+resource endpoint. Public +
@@ -1110,8 +1117,32 @@ async function runHealthCheck() {
   }
 
   // Side loads
-  fetchNetworkMetrics()
   if (activeTab.value === 'activity') fetchActivity()
+  await fetchNetworkMetrics()
+  followRecovery()
+}
+
+// V0678 (recover/health-monitor): after an outage the page read its check again only on the 30-second refresh tick (and
+// never with auto-refresh off), so it kept "could not be read" and an unread network tile after the registry answered
+// again. Now a failed check or network read is read again on its own, backing off, until both answer: one read per gap,
+// never a storm, and nothing once the page is closed.
+const RECOVER_MS = [5_000, 10_000, 20_000, 30_000]
+let recoverTimer: ReturnType<typeof setTimeout> | null = null
+let recoverTries = 0
+let closed = false
+function followRecovery() {
+  if (recoverTimer) { clearTimeout(recoverTimer); recoverTimer = null }
+  if (closed) return
+  if (!checkFailed.value && networkRead.value !== 'failed') { recoverTries = 0; return }
+  const ms = RECOVER_MS[Math.min(recoverTries, RECOVER_MS.length - 1)]
+  recoverTries += 1
+  recoverTimer = setTimeout(() => {
+    recoverTimer = null
+    if (closed) return
+    // a hidden tab waits for its next gap (HM1), as the refresh tick does
+    if (document.visibilityState === 'hidden') { followRecovery(); return }
+    void runHealthCheck()
+  }, ms)
 }
 
 async function fetchNetworkMetrics() {
@@ -1521,6 +1552,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  closed = true
+  if (recoverTimer) { clearTimeout(recoverTimer); recoverTimer = null }
   stopAutoRefresh()
   Object.keys(charts).forEach(k => destroyChart(k))
 })

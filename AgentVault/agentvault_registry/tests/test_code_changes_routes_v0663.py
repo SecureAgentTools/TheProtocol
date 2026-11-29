@@ -164,11 +164,17 @@ def test_a_merged_change_and_a_plain_order_settle_as_before():
 
 
 def test_the_verify_route_calls_the_gate_right_after_the_quantum_gate():
+    """V0677 77-A1: the verify step asks ONE gate (services/acceptance.settlement_gate) before its claim, and that gate runs the quantum
+    gate and then this one, exactly as the verify step did before."""
     src = (SRC / "routers" / "guild.py").read_text()
-    q = src.index('await _qacc.settlement_gate(db, "guild_work_order", oid)')
-    g = src.index("await _ccg.settlement_gate(db, oid)")
-    claim = src.index("claimed = await db.execute(text(", q)
-    assert q < g < claim, "after the quantum gate, before the claim"
+    one = src.index('await _acceptance.settlement_gate(db, "guild_work_order", oid)')
+    claim = src.index("claimed = await db.execute(text(", one)
+    assert one < claim, "before the claim"
+    gate = (SRC / "services" / "acceptance.py").read_text()
+    body = gate[gate.index("async def settlement_gate("):]
+    q = body.index("await qa.settlement_gate(db, rail, ref, seq)")
+    g = body.index("await cc.settlement_gate(db, ref)")
+    assert q < g < body.index("m = mode()"), "after the quantum gate, before the agreed test"
 
 
 # --- the reaper leaves a change in review or ballot alone -----------------------------------------------------------

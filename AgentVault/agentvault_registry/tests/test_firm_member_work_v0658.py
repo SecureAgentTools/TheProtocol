@@ -178,7 +178,7 @@ UNLISTED = {"public_transparency_opt_in": True}
 def _firm_row(org=ORG, worker_jobs=0, commissioned=0, settings=None):
     return {"id": org, "name": "TheProtocol Sessions", "slug": "theprotocol-sessions", "description": "d",
             "website": None, "settings": dict(LISTED if settings is None else settings), "created_at": None,
-            "worker_jobs": worker_jobs, "commissioned": commissioned, "last_settled": None}
+            "worker_jobs": worker_jobs, "remote_jobs": 0, "commissioned": commissioned, "last_settled": None}   # V0671 71-F1: the statement answers remote_jobs too
 
 
 def test_the_firms_strip_carries_the_agents_own_work_apart_from_the_firms_count():
@@ -234,8 +234,8 @@ def test_the_listed_organizations_carry_the_agents_own_work_beside_the_firms(mon
     from agentvault_registry.routers import organizations as r
     monkeypatch.setattr("agentvault_registry.core.public_url.public_ui_origin", lambda: "https://eu.example")
     monkeypatch.setattr("agentvault_registry.core.public_url.public_ui_url_static", lambda: "https://eu.example/ui")
-    rows = [(ORG, "sessions", "Sessions", "d", None, SHA, None, 1, 6, 0),
-            (ORG2, "reach", "Reach Limited", "d", None, None, None, 1, 2, 5)]
+    rows = [(ORG, "sessions", "Sessions", "d", None, SHA, None, 1, 6, 0, True),
+            (ORG2, "reach", "Reach Limited", "d", None, None, None, 1, 2, 5, None)]
     db = _Db(("SELECT count(*) FROM organizations o", _Result(scalar=2)), ("ORDER BY lower(o.name)", _Result(rows)),
              (MEMBER_NEEDLE, _member_rows((ORG, 52))))
     out = _run(r.list_listed_organizations(limit=200, offset=0, db=db))
@@ -246,6 +246,12 @@ def test_the_listed_organizations_carry_the_agents_own_work_beside_the_firms(mon
     assert len(member_sql) == 1
     assert "((o.settings->'public_listing')::text = 'true')" in member_sql[0], \
         "the public list counts only for organizations it may name: the listing test rides the statement too"
+    # V0674 74-X5: each organization states whether its books are open (its public transparency feed is on). A boolean, always
+    # stated by this registry: the SQL answer NULL (no opt-in key) reads as closed, never as missing.
+    assert sessions["open_books"] is True and reach["open_books"] is False
+    list_sql = [c[0] for c in db.calls if "ORDER BY lower(o.name)" in c[0]]
+    assert len(list_sql) == 1 and "((o.settings->'public_transparency_opt_in')::text = 'true')" in list_sql[0], \
+        "the one opt-in test the two public listings share, not a second copy"
 
 
 # ── the organization's track record ────────────────────────────────────────────────────────────────────────────────

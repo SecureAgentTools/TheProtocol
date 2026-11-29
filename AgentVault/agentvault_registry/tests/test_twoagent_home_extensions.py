@@ -161,8 +161,9 @@ def states(monkeypatch):
     from agentvault_registry.services import enforcement_propagation as ep
     from agentvault_registry.services import listing_propagation as lp
     from agentvault_registry.services import org_mark as om
+    from agentvault_registry.services import reachability_card as rc
     from agentvault_registry.services import reputation_bond as rb
-    st = {"bond": {}, "enf": {}, "lst": {}, "org": {}, "calls": [], "boom": False}
+    st = {"bond": {}, "enf": {}, "lst": {}, "org": {}, "reach": {}, "calls": [], "boom": False}
 
     def one(kind):
         async def f(db, did):
@@ -188,6 +189,8 @@ def states(monkeypatch):
     monkeypatch.setattr(lp, "card_states", many("lst"))
     monkeypatch.setattr(om, "card_state", one("org"))
     monkeypatch.setattr(om, "card_states", many("org"))
+    monkeypatch.setattr(rc, "card_state", one("reach"))      # V0677 77-HB5: the reachability reading
+    monkeypatch.setattr(rc, "card_states", many("reach"))
     monkeypatch.setattr(rb, "registry_display_name", lambda: "EU")
     return st
 
@@ -261,7 +264,7 @@ async def test_the_list_twin_asks_once_per_extension_for_the_page(states):
     assert items[2]["card_data"] is mirror
     assert _uris(items[3]["card_data"]) == []
     kinds = [k for k, _ in states["calls"]]
-    assert sorted(kinds) == ["bond", "enf", "lst", "org"], states["calls"]
+    assert sorted(kinds) == ["bond", "enf", "lst", "org", "reach"], states["calls"]
     assert all(dids == tuple(sorted([DID, d2])) for _, dids in states["calls"]), states["calls"]
 
 

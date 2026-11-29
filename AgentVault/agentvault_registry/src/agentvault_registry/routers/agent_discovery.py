@@ -558,6 +558,13 @@ async def get_agent_card_export(
     # V0657 (b): and the agent's organization, while it is listed and the agent shows it (services/org_mark.py)
     from ..services import org_mark as _om
     stripped = _om.inject_extension(stripped, await _om.card_state(db, did))
+    # V0677 77-HB5: and the reachability reading this registry holds (services/reachability_card.py), before the
+    # signature below, so the signed card states it
+    from ..services import reachability_card as _rc
+    stripped = _rc.inject_extension(stripped, await _rc.card_state(db, did))
+    # V0677 77-R5: and the declared links of the agent's owner and organization, both homes confirmed (services/declared_links.py)
+    from ..services import declared_links as _dl
+    stripped = _dl.inject_extension(stripped, await _dl.card_state(db, did))
 
     # §AGENTDISC #192 — A2A signatures[] (detached JWS, registry EdDSA key, JWKS
     # kid). Computed at serve time over the FINAL derived card; any stored/stale

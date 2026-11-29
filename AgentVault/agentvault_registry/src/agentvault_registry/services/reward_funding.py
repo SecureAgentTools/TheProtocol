@@ -39,7 +39,7 @@ from typing import Any, Dict, List, Optional, Union
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..event_emitter import get_event_emitter
+from ..event_emitter import get_event_emitter, is_refused as _emit_refused
 from ..teg_client import TEGClientError, get_teg_client
 
 logger = logging.getLogger(__name__)
@@ -74,7 +74,10 @@ async def _emit_leg_events(target_agent_did: str, reason: str,
                 transaction_id=tx_id,
                 memo=f"reward_fund:{reason}:via_{leg.get('source', '?')}",
             )
-            if ok:
+            if _emit_refused(ok):   # V0679 79-EM: a refusal is said as one and never counted as emitted
+                logger.warning("[RewardFunding] TokensTransferred for leg %s refused by the emission policy (%s): not stored",
+                               tx_id, getattr(ok, "rule", None))
+            elif ok:
                 emitted += 1
             else:
                 logger.error(

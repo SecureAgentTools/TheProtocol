@@ -163,9 +163,10 @@ class FxRouterKeeper(BackgroundWorker):
                     except Exception as e:  # noqa: BLE001 — never let the drain break the cycle
                         logger.error(f"[fxdl] drain error (liquidity off): {e}")
                         dl_only = {"error": str(e)[:200]}
+                hs_only = await self._held_swaps_step(db, cfg)
                 self._stats = {"enabled": False,
                                "reason": "config disabled" if cfg else "no config row",
-                               "dead_letters": dl_only, "remote_recovery": rr_only}
+                               "dead_letters": dl_only, "remote_recovery": rr_only, "held_swaps": hs_only}
                 return
             try:
                 iv = int(cfg.check_interval_sec or 60)
@@ -185,6 +186,7 @@ class FxRouterKeeper(BackgroundWorker):
                 except Exception as e:  # noqa: BLE001 — never let recovery break liquidity
                     logger.error(f"[fxselfheal] cycle error: {e}")
                     rr_stats = {"error": str(e)[:200]}
+            hs_stats = await self._held_swaps_step(db, cfg)
 
             self._stats = {
                 "enabled": True, "frame": self._frame,
@@ -192,7 +194,7 @@ class FxRouterKeeper(BackgroundWorker):
                 "target_float": str(cfg.target_float), "min_float": str(cfg.min_float),
                 "max_float": str(cfg.max_float), "source": cfg.source,
                 "liquidity": liq_stats, "dead_letters": dl_stats,
-                "remote_recovery": rr_stats,
+                "remote_recovery": rr_stats, "held_swaps": hs_stats,
                 "last_action": self._last_action,
             }
 
@@ -430,6 +432,73 @@ class FxRouterKeeper(BackgroundWorker):
                 logger.error(f"[fx_router_keeper] dead-letter error route={getattr(dl,'route_id','?')}: {e}")
         return {"pending": len(rows), "refunded": refunded, "swept": swept, "failed": failed,
                 "delivered": delivered, "held": held}
+
+    async def _held_swaps_step(self, db, cfg) -> Dict[str, Any]:
+        """V0679 78-HS: the refund of the held swaps an admin closed as refundable, under the dead-letter drain's own switch (it returns a
+        sender's own parked money, as the drain does); its own step, never inside the drain, and never breaking the cycle."""
+        if cfg is not None and not cfg.dead_letter_refund_enabled:
+            return {}
+        try:
+            max_retries = int((getattr(cfg, "dead_letter_max_retries", None) if cfg else None) or 8)
+            return await self._refund_held_swaps(db, max_retries)
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"[fx_router_keeper] held swaps step error: {e}")
+            return {"error": str(e)[:200]}
+
+    async def _refund_held_swaps(self, db, max_retries: int) -> Dict[str, int]:
+        """V0679 78-HS: a held swap an admin closed as refundable on the ledger's own evidence (services/fx_held_close.py, phase
+        swap_refundable: only its lock moved). The swap's OWN refund leg (fx/move from @fx_reserve to the sender, under the swap's refund
+        key: the leg the swap itself runs when its credit is refused) is asked until it moves. Never a new money path: one key, so the TEG
+        keeps one execution whatever the passes. Its outcome not known: held (refund_unknown), never sent again on its own."""
+        from .. import models
+        from ..routers.teg_integration import _fx_move_until_known, swap_leg_keys
+        rows = (await db.execute(
+            select(models.FxRouteDeadLetter)
+            .where(models.FxRouteDeadLetter.status == "pending")
+            .where(models.FxRouteDeadLetter.phase == "swap_refundable")
+            .order_by(models.FxRouteDeadLetter.created_at).limit(20)
+        )).scalars().all()
+        rows = [r for r in rows if getattr(r, "phase", None) == "swap_refundable" and getattr(r, "status", None) == "pending"]
+        out = {"refunded": 0, "held": 0, "retry": 0, "failed": 0}
+        if not rows:
+            return {}
+        teg_base = os.environ.get("TEG_API_BASE_URL", "http://teg-layer:8080")
+        admin_key = os.environ.get("TEG_ADMIN_API_KEY", "")
+        for dl in rows:
+            key = swap_leg_keys(str(dl.route_id))["refund"]
+            try:
+                st, resp, why = await _fx_move_until_known(teg_base, admin_key, from_did="@fx_reserve", to_did=dl.origin_did,
+                                                           amount=dl.amount, reason="fx_swap_refund", idem_key=key)
+            except Exception as e:  # noqa: BLE001 — one row's error never stops the pass; asked again next pass under the same key
+                st, resp, why = "unknown", None, f"{type(e).__name__}: {e}"
+            if st == "moved":
+                tx = None
+                try:
+                    tx = (resp.json() or {}).get("transaction_id") if resp is not None else None
+                except Exception:  # noqa: BLE001
+                    tx = None
+                dl.status, dl.resolution_tx, dl.resolved_at = "refunded", tx, _now()
+                dl.last_error = f"refunded on the swap's own refund leg (key={key})"[:480]
+                out["refunded"] += 1
+                logger.info(f"[fx_router_keeper] held swap {dl.route_id} REFUNDED {dl.amount} {dl.currency} -> {dl.origin_did} (tx={tx})")
+            elif st == "unknown":
+                dl.phase = "refund_unknown"
+                dl.last_error = (f"the swap's refund leg (key={key}) ended with its outcome not known: {why}; read its key on the TEG "
+                                 f"before anything else")[:480]
+                out["held"] += 1
+                logger.error(f"[fx_router_keeper] held swap {dl.route_id}: {dl.last_error}")
+            else:
+                dl.retries = (dl.retries or 0) + 1
+                dl.last_error = (f"the swap's refund leg was refused ({why}); asked again next pass under key={key}")[:480]
+                if dl.retries >= max_retries:
+                    dl.status = "failed"
+                    out["failed"] += 1
+                    logger.error(f"[fx_router_keeper] held swap {dl.route_id} FAILED after {dl.retries} refusals: the sender's "
+                                 f"{dl.amount} {dl.currency} stays in the local fx_reserve; escalate to the FX Desk")
+                else:
+                    out["retry"] += 1
+            await db.commit()
+        return out
 
     async def _finish_unknown_egress(self, db, dl, router_agent, router_did: str, max_retries: int) -> str:
         """§REPATLANE-2 (V0603): a local egress whose outcome the hop could not learn (phase egress_unknown). It is asked

@@ -52,14 +52,17 @@ async def assistant_status(
 ) -> Dict[str, Any]:
     """What brains exist for THIS caller. The bridge is visible only to an
     admin with the flag on; everyone else sees it absent."""
+    from ..services import assistant_bridge as ab
     is_admin = bool(getattr(current_developer, "is_admin", False))
     return {
         "grammar": True,
         "byo": True,
         "bridge": {
-            "enabled": _flag_on() and is_admin,
+            # V0678 77-AI: shown to its owner's account alone (COMMANDER_AI_BRIDGE_OWNER_ID), never to every administrator
+            "enabled": _flag_on() and is_admin and ab.is_owner(current_developer),
             "configured": bool(_bridge_url()),
             "admin_only": True,
+            "owner_only": True,
             "note": "Personal Claude Code bridge — rides the operator's own subscription; per-account, never multi-user.",
         },
     }
@@ -93,6 +96,10 @@ async def assistant_ask(
         raise HTTPException(404, "Assistant bridge is not enabled on this registry")
     if not security.admin_credential(current_developer):   # D6-057 (§POCKETPAIR): an admin's scoped key is not admin
         raise HTTPException(403, "The personal Claude bridge is admin-only by construction")
+    from ..services import assistant_bridge as ab
+    refused = ab.owner_refusal(current_developer)          # V0678 77-AI: its owner's account alone
+    if refused:
+        raise HTTPException(*refused)
     url = _bridge_url()
     if not url:
         raise HTTPException(503, "Bridge enabled but COMMANDER_AI_BRIDGE_URL is not configured")

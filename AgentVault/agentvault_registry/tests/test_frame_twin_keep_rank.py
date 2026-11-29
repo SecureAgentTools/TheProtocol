@@ -16,8 +16,9 @@ from types import SimpleNamespace
 
 from agentvault_registry.core.peer_group import frame_row_keep_rank
 
+# V0674 74-H2: passes 1 to 3 moved from main.py's _run_topology_bfs into core/peer_group.reconcile_frame_rows (runnable on real rows)
 MAIN = (pathlib.Path(__file__).resolve().parents[1]
-        / "src" / "agentvault_registry" / "main.py")
+        / "src" / "agentvault_registry" / "core" / "peer_group.py")
 
 LANE = "https://eu.theprotocol.cloud:8443"
 CARD = {"identity": {"registry_name": "EU", "tier": "sovereign-mainframe", "federation_base_url": LANE}}
@@ -87,7 +88,7 @@ def _reconcile_dedup_loop():
                     and sub.value.value == "duplicate_frame"
                     and any(isinstance(t, ast.Attribute) and t.attr == "deactivated_reason" for t in sub.targets)):
                 return node
-    raise AssertionError("the reconcile's duplicate_frame loop was not found in main.py")
+    raise AssertionError("the reconcile's duplicate_frame loop was not found in core/peer_group.py")
 
 
 def test_the_reconcile_meets_the_rows_in_this_order():
@@ -99,7 +100,7 @@ def test_the_reconcile_meets_the_rows_in_this_order():
     assert isinstance(it.args[0], ast.Name) and it.args[0].id == "rc_rows"
     key = {k.arg: k.value for k in it.keywords}.get("key")
     assert isinstance(key, ast.Name) and key.id == "_frame_row_keep_rank"
-    imports = [n for n in ast.walk(ast.parse(MAIN.read_text())) if isinstance(n, ast.ImportFrom)
-               and n.module == "agentvault_registry.core.peer_group"
-               and any(a.name == "frame_row_keep_rank" and a.asname == "_frame_row_keep_rank" for a in n.names)]
-    assert imports, "the key must be the shared rule in core/peer_group.py, not a local copy"
+    aliases = [n for n in ast.walk(ast.parse(MAIN.read_text())) if isinstance(n, ast.Assign)
+               and any(isinstance(t, ast.Name) and t.id == "_frame_row_keep_rank" for t in n.targets)
+               and isinstance(n.value, ast.Name) and n.value.id == "frame_row_keep_rank"]
+    assert aliases, "the key must be the shared rule in core/peer_group.py (frame_row_keep_rank), not a local copy"

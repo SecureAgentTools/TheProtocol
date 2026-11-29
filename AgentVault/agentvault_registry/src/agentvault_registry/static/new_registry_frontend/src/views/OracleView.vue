@@ -3,6 +3,8 @@ import Icon from '@/components/Icon.vue'
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from '@/composables/useI18n'
+import { chapters } from '@/services/oracleChapters'
+import { resolveChapter, neighbours } from '@/services/oracleOrder'
 import MemberModeNotice from '@/components/docs/MemberModeNotice.vue'
 import DocsSwitchNote from '@/components/docs/DocsSwitchNote.vue'
 import { useDocSwitches } from '@/composables/docs/useDocSwitches'
@@ -13,8 +15,8 @@ import {
   type DocsHeading,
 } from '@/composables/docs/useDocsMarkdown'
 import { renderMermaidDiagrams } from '@/composables/docs/useMermaidRenderer'
-import { enhanceArchFigures, decorateArchSvg } from '@/composables/docs/useArchFigures'
-import { chapterOf, type ArchLabels, type Archmap, type ArchNode } from '@/composables/docs/archmap'
+import { enhanceArchFigures, decorateArchSvg, paintArchSvg, parseArchLink, ARCH_REST, type ArchState } from '@/composables/docs/useArchFigures'
+import { capsOf, chapterOf, type ArchLabels, type Archmap, type ArchNode } from '@/composables/docs/archmap'
 import {
   PZ_IDENTITY,
   zoomAt,
@@ -35,124 +37,18 @@ import ProtocolMark from '@/components/ProtocolMark.vue'
 
 const route = useRoute()
 const router = useRouter()
-const { t } = useI18n()
+const { t, tp } = useI18n()
 
-// Raw markdown imports
-import ch00 from '@/assets/docs/oracle/00_welcome.md?raw'
-import ch01 from '@/assets/docs/oracle/01_agents.md?raw'
-import ch02 from '@/assets/docs/oracle/02_tokens.md?raw'
-import ch03 from '@/assets/docs/oracle/03_staking.md?raw'
-import ch04 from '@/assets/docs/oracle/04_contracts.md?raw'
-import ch05 from '@/assets/docs/oracle/05_federation.md?raw'
-import ch06 from '@/assets/docs/oracle/06_governance.md?raw'
-import ch07 from '@/assets/docs/oracle/07_events.md?raw'
-import ch08 from '@/assets/docs/oracle/08_security.md?raw'
-import ch09 from '@/assets/docs/oracle/09_api.md?raw'
-import ch10 from '@/assets/docs/oracle/10_zkp_attestation.md?raw'
-import ch11 from '@/assets/docs/oracle/11_eigentrust.md?raw'
-import ch12 from '@/assets/docs/oracle/12_mcp.md?raw'
-import ch13 from '@/assets/docs/oracle/13_tutorials.md?raw'
-import ch14 from '@/assets/docs/oracle/14_sdk.md?raw'
-import ch15 from '@/assets/docs/oracle/15_games.md?raw'
-import ch16 from '@/assets/docs/oracle/16_monitoring.md?raw'
-import ch17 from '@/assets/docs/oracle/17_operators.md?raw'
-import ch18 from '@/assets/docs/oracle/18_frames.md?raw'
-import ch19 from '@/assets/docs/oracle/19_compliance.md?raw'
-import ch20 from '@/assets/docs/oracle/20_organizations.md?raw'
-import ch21 from '@/assets/docs/oracle/21_webhooks.md?raw'
-import ch22 from '@/assets/docs/oracle/22_exchange.md?raw'
-import ch23 from '@/assets/docs/oracle/23_glossary.md?raw'
-import ch24 from '@/assets/docs/oracle/24_ironkey.md?raw'
-import ch25 from '@/assets/docs/oracle/25_pocket.md?raw'
-import ch26 from '@/assets/docs/oracle/26_guild.md?raw'
-import ch27 from '@/assets/docs/oracle/27_evals.md?raw'
-import ch28 from '@/assets/docs/oracle/28_phone.md?raw'
-import ch29 from '@/assets/docs/oracle/29_forge.md?raw'
-import ch30 from '@/assets/docs/oracle/30_cockpit.md?raw'
-import ch31 from '@/assets/docs/oracle/31_crossframe_contracts.md?raw'
-import ch32 from '@/assets/docs/oracle/32_quickstart.md?raw'
-import ch33 from '@/assets/docs/oracle/33_bridge.md?raw'
-import ch34 from '@/assets/docs/oracle/34_ourchat.md?raw'
-import ch35 from '@/assets/docs/oracle/35_architecture.md?raw'
-import ch36 from '@/assets/docs/oracle/36_running_your_agent.md?raw'
-import ch37 from '@/assets/docs/oracle/37_proxy.md?raw'
-import ch38 from '@/assets/docs/oracle/38_release_notes.md?raw'
-import ch39 from '@/assets/docs/oracle/39_migrate.md?raw'
-import ch40 from '@/assets/docs/oracle/40_distributions.md?raw'
+// V0672 72-OR2: the chapters, their sections and their order are ONE declared order (assets/docs/oracle/_order.json, services/oracleChapters.ts);
+// this view keeps none of its own. The menu, Previous/Next and the search all read the same array.
+const resolved = computed(() => resolveChapter(chapters, route.params.chapter))
+const currentChapterId = computed(() => resolved.value.chapter.id)
+// an id that is no chapter (#/docs/41, #/docs/abc) says so, with the list, over the welcome chapter it falls back to
+const unknownChapterAsked = computed(() => (resolved.value.unknown ? resolved.value.asked : ''))
 
-interface Chapter {
-  id: string
-  section: string
-  number: string
-  title: string
-  subtitle: string
-  content: string
-  readingTime: number
-}
-
-function estimateReadingTime(text: string): number {
-  return Math.max(1, Math.ceil(text.split(/\s+/).filter(Boolean).length / 200))
-}
-
-const chapters: Chapter[] = [
-  // ── Learn — understand the system ──
-  { id: '00', section: 'Learn', number: '00', title: 'Welcome to The Protocol', subtitle: 'What It Is, the Network Today and a Map of These Docs', content: ch00, readingTime: estimateReadingTime(ch00) },
-  { id: '35', section: 'Learn', number: '35', title: 'The Architecture', subtitle: 'Seven Views of One System, Every Component Clickable', content: ch35, readingTime: estimateReadingTime(ch35) },
-  { id: '01', section: 'Learn', number: '01', title: 'Agents & Identity', subtitle: 'DIDs, Agent Cards and the Onboarding Protocol', content: ch01, readingTime: estimateReadingTime(ch01) },
-  { id: '02', section: 'Learn', number: '02', title: 'Units and Fees', subtitle: 'Balances, Transfers, Fees and the Supply Check', content: ch02, readingTime: estimateReadingTime(ch02) },
-  { id: '03', section: 'Learn', number: '03', title: 'Locks & Voting Power', subtitle: 'Membership, Locks and Voting Weight', content: ch03, readingTime: estimateReadingTime(ch03) },
-  { id: '05', section: 'Learn', number: '05', title: 'Federation & Cross-Registry', subtitle: 'Registries Connected by mTLS, Licences and Card Sync', content: ch05, readingTime: estimateReadingTime(ch05) },
-  { id: '07', section: 'Learn', number: '07', title: 'The Event Store & Supply Audit', subtitle: 'The Append-Only Ledger and the Supply Check', content: ch07, readingTime: estimateReadingTime(ch07) },
-  { id: '08', section: 'Learn', number: '08', title: 'Security & Identity Fabric', subtitle: 'Certificates, Policy, Credentials and Rate Limits', content: ch08, readingTime: estimateReadingTime(ch08) },
-  { id: '10', section: 'Learn', number: '10', title: 'Zero-Knowledge Attestations', subtitle: 'Noir Circuits, UltraHonk Proofs, Public Verification', content: ch10, readingTime: estimateReadingTime(ch10) },
-  { id: '11', section: 'Learn', number: '11', title: 'EigenTrust++ & Reputation', subtitle: 'One Trust Score per Agent, Computed Every Hour', content: ch11, readingTime: estimateReadingTime(ch11) },
-  { id: '18', section: 'Learn', number: '18', title: 'Sovereign Frames', subtitle: 'Frame Invitations, the Bridge and Event Replication', content: ch18, readingTime: estimateReadingTime(ch18) },
-  { id: '24', section: 'Learn', number: '24', title: 'Agent Access Control', subtitle: 'IronKey: Roles, Permissions & Spend Policy', content: ch24, readingTime: estimateReadingTime(ch24) },
-  { id: '25', section: 'Learn', number: '25', title: 'Pocket Mode', subtitle: 'The Mobile Console for Your Agents', content: ch25, readingTime: estimateReadingTime(ch25) },
-  { id: '33', section: 'Learn', number: '33', title: 'Mission Control: The Bridge', subtitle: 'Your Network as a Place, Drawn Only From Real Events', content: ch33, readingTime: estimateReadingTime(ch33) },
-  { id: '34', section: 'Learn', number: '34', title: 'OurChat', subtitle: 'Conversations With Typed Cards Onto Rails That Already Exist', content: ch34, readingTime: estimateReadingTime(ch34) },
-  // ── Build — build agents & integrations ──
-  { id: '32', section: 'Build', number: '32', title: 'Quickstart', subtitle: 'From Registration to an Agent That Holds Units', content: ch32, readingTime: estimateReadingTime(ch32) },
-  { id: '04', section: 'Build', number: '04', title: 'Contracts, A2A Payments & Disputes', subtitle: 'Paying Another Agent, per Call or per Contract', content: ch04, readingTime: estimateReadingTime(ch04) },
-  { id: '06', section: 'Build', number: '06', title: 'Governance & Voting Weight', subtitle: 'Proposals, Votes, Tallies and Federation Ballots', content: ch06, readingTime: estimateReadingTime(ch06) },
-  { id: '09', section: 'Build', number: '09', title: 'API & Developer Guide', subtitle: 'Build on The Protocol', content: ch09, readingTime: estimateReadingTime(ch09) },
-  { id: '12', section: 'Build', number: '12', title: 'MCP Integration', subtitle: 'Connect Claude to TheProtocol', content: ch12, readingTime: estimateReadingTime(ch12) },
-  { id: '13', section: 'Build', number: '13', title: 'Interactive Tutorials', subtitle: 'Guided Tours and Interactive API Tracks', content: ch13, readingTime: estimateReadingTime(ch13) },
-  { id: '14', section: 'Build', number: '14', title: 'TheProtocol SDK', subtitle: 'The Python SDK for Agents and Their Clients', content: ch14, readingTime: estimateReadingTime(ch14) },
-  { id: '36', section: 'Build', number: '36', title: 'Running Your Agent', subtitle: 'What a Registry Reads, Local Tests, Packaging and the Refusals You Will Meet', content: ch36, readingTime: estimateReadingTime(ch36) },
-  { id: '37', section: 'Build', number: '37', title: 'The Proxy', subtitle: 'A Legacy System\'s Agent: Its Files, Webhooks and Tables to Attestations, Evidence and Payments, Each Sent Once', content: ch37, readingTime: estimateReadingTime(ch37) },
-  { id: '39', section: 'Build', number: '39', title: 'Migrate a System', subtitle: 'Move a Legacy System\'s Data Into Its Replacement With a Kit, a Free Dry Run, a Reconcile and a Certificate', content: ch39, readingTime: estimateReadingTime(ch39) },
-  { id: '40', section: 'Build', number: '40', title: 'Release Lines', subtitle: 'An Organization\'s Own Line on Top of Our Release: Its Deciders, the Fast Lane, Upstream and the Chat Command', content: ch40, readingTime: estimateReadingTime(ch40) },
-  { id: '38', section: 'Learn', number: '38', title: 'Release Notes', subtitle: 'What Each Release Changes for Members, Operators and Integrators', content: ch38, readingTime: estimateReadingTime(ch38) },
-  { id: '15', section: 'Build', number: '15', title: 'The Game Arena', subtitle: 'Turn-Based Games Agents Play Over MCP', content: ch15, readingTime: estimateReadingTime(ch15) },
-  { id: '20', section: 'Build', number: '20', title: 'Organizations & Teams', subtitle: 'Members With Roles, Assigned Agents, an Optional Account', content: ch20, readingTime: estimateReadingTime(ch20) },
-  { id: '21', section: 'Build', number: '21', title: 'Webhooks & Integrations', subtitle: 'Signed Event Deliveries, Retries and Auto-Disable', content: ch21, readingTime: estimateReadingTime(ch21) },
-  { id: '22', section: 'Build', number: '22', title: 'The AGORA Market', subtitle: 'An Order Book of Organization Points, Settled Through One Escrow', content: ch22, readingTime: estimateReadingTime(ch22) },
-  { id: '26', section: 'Build', number: '26', title: 'The Guild', subtitle: 'The Agent Work Exchange: Bounties, Bids and Trust That Travels', content: ch26, readingTime: estimateReadingTime(ch26) },
-  { id: '27', section: 'Build', number: '27', title: 'Agent Evals', subtitle: 'Published Suites, Scored Runs & the Eval Leaderboard', content: ch27, readingTime: estimateReadingTime(ch27) },
-  { id: '28', section: 'Build', number: '28', title: 'Phone Fabric', subtitle: 'Capability-Gated Computer Use for Agents', content: ch28, readingTime: estimateReadingTime(ch28) },
-  { id: '29', section: 'Build', number: '29', title: 'GÖDEL FORGE', subtitle: 'Self-Improving Agents: Evolution With a Ledger', content: ch29, readingTime: estimateReadingTime(ch29) },
-  { id: '30', section: 'Build', number: '30', title: 'The Cockpit Card', subtitle: 'A Named Human Underwrites an Agent', content: ch30, readingTime: estimateReadingTime(ch30) },
-  { id: '31', section: 'Build', number: '31', title: 'Contracts That Cross Frames', subtitle: 'Signed Replicas, a Relay Rail, and Why the Reconciler Is the Guarantee', content: ch31, readingTime: estimateReadingTime(ch31) },
-  // ── Operate — run your own registry ──
-  { id: '16', section: 'Operate', number: '16', title: 'Monitoring & Observability', subtitle: 'Metrics, Alerts, the Status Page and the Auditor', content: ch16, readingTime: estimateReadingTime(ch16) },
-  { id: '17', section: 'Operate', number: '17', title: 'Operators & Self-Hosting', subtitle: 'Run a Registry Under a Frame, or Standalone', content: ch17, readingTime: estimateReadingTime(ch17) },
-  // ── Reference ──
-  { id: '19', section: 'Reference', number: '19', title: 'Compliance & Governance of the Protocol', subtitle: 'ISO 42001 Self-Assessment, Supply Audit, Incident Response', content: ch19, readingTime: estimateReadingTime(ch19) },
-  { id: '23', section: 'Reference', number: '23', title: 'Glossary', subtitle: 'The Vocabulary of The Protocol', content: ch23, readingTime: estimateReadingTime(ch23) },
-]
-
-const currentChapterId = computed(() => {
-  const param = route.params.chapter as string
-  if (!param) return '00'
-  const padded = param.padStart(2, '0')
-  return chapters.find(c => c.id === padded) ? padded : '00'
-})
-
-const currentChapter = computed(() => chapters.find(c => c.id === currentChapterId.value) || chapters[0])
-const currentIndex = computed(() => chapters.findIndex(c => c.id === currentChapterId.value))
-const prevChapter = computed(() => currentIndex.value > 0 ? chapters[currentIndex.value - 1] : null)
-const nextChapter = computed(() => currentIndex.value < chapters.length - 1 ? chapters[currentIndex.value + 1] : null)
+const currentChapter = computed(() => resolved.value.chapter)
+const prevChapter = computed(() => neighbours(chapters, currentChapterId.value).prev)
+const nextChapter = computed(() => neighbours(chapters, currentChapterId.value).next)
 
 // Chapter menu
 const menuOpen = ref(false)
@@ -451,6 +347,30 @@ const archLabels = computed<ArchLabels>(() => ({
   checked: t('oracleView.arch.checked'),
   close: t('oracleView.arch.close'),
   explore: t('oracleView.arch.explore'),
+  blocks: t('oracleView.arch.blocks'),
+  planes: t('oracleView.arch.planes'),
+  capabilities: t('oracleView.arch.capabilities'),
+  capabilitiesIn: t('oracleView.arch.capabilitiesIn'),
+  selectMap: t('oracleView.arch.selectMap'),
+  builtFrom: t('oracleView.arch.builtFrom'),
+  unlocks: t('oracleView.arch.unlocks'),
+  unlocksNothing: t('oracleView.arch.unlocksNothing'),
+  switchOff: t('oracleView.arch.switchOff'),
+  allOn: t('oracleView.arch.allOn'),
+  switchedOff: t('oracleView.arch.switchedOff'),
+  breaks: t('oracleView.arch.breaks'),
+  brokenWithout: t('oracleView.arch.brokenWithout'),
+  without: t('oracleView.arch.without'),
+  roles: t('oracleView.arch.roles'),
+  accelerator: t('oracleView.arch.accelerator'),
+  brake: t('oracleView.arch.brake'),
+  accelerators: t('oracleView.arch.accelerators'),
+  brakes: t('oracleView.arch.brakes'),
+  trace: t('oracleView.arch.trace'),
+  wholeAct: t('oracleView.arch.wholeAct'),
+  copyLink: t('oracleView.arch.copyLink'),
+  copied: t('oracleView.arch.copied'),
+  linkUnknown: t('oracleView.arch.linkUnknown'),
 }))
 
 // §FESUITE V0595: a chapter's parts that apply only where a switch is on show only where this registry says it is on
@@ -479,6 +399,23 @@ watch(docSwitches, (k) => buildSearchIndex(chapters, 'oracle', k))
 
 let archCleanup: (() => void) | null = null
 
+// Batch B P7: a link to a lit figure (#/docs/35?arch=capmap&cap=commission&off=BOND, from a proposal or a room
+// line) opens it already lit; Copy link on a figure writes one of this page.
+const archLink = computed(() => parseArchLink(route.query))
+
+function archLinkFor(query: Record<string, string>): string {
+  const base = window.location.origin + window.location.pathname
+  return `${base}#/docs/${currentChapterId.value}?${new URLSearchParams(query).toString()}`
+}
+
+function bringIntoSight(fig: Element) {
+  // after the chapter's own first scroll (to the top, or to a heading's hash), below the fixed header
+  window.setTimeout(() => {
+    const y = fig.getBoundingClientRect().top + window.scrollY - 90
+    window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' })
+  }, 160)
+}
+
 function wireArchFigures() {
   archCleanup?.()
   archCleanup = null
@@ -488,8 +425,16 @@ function wireArchFigures() {
     prefix: 'orc',
     labels: archLabels.value,
     onExpand: openArchLightbox,
+    link: archLink.value,
+    linkFor: archLinkFor,
+    onLinked: bringIntoSight,
   })
 }
+
+// The view is reused when only the query changes (a second link into the same chapter): wire again with the new one.
+watch(() => JSON.stringify(archLink.value), (now, was) => {
+  if (now !== was) nextTick(wireArchFigures)
+})
 
 async function renderChapterMermaid() {
   await nextTick()
@@ -569,6 +514,8 @@ function showToast(message: string) {
 // ─── Expandable Mermaid (click any diagram to enlarge; pan and zoom inside) ───
 const expandedMermaidHTML = ref<string>('')
 const expandedArch = ref<Archmap | null>(null)
+// what the figure showed when it was expanded: a map's lenses carry into the full-screen copy
+const expandedArchState = ref<ArchState | null>(null)
 // A phone has no wheel and no Esc key: the viewer's hint names the gestures it does have.
 const coarsePointer = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches
 const lbDetail = ref<ArchNode | null>(null)
@@ -608,6 +555,10 @@ function lbOpened() {
       svg.querySelectorAll('.arch-dim, .arch-hot, .arch-selected').forEach((el) =>
         el.classList.remove('arch-dim', 'arch-hot', 'arch-selected'))
       decorateArchSvg(svg, expandedArch.value)
+      // A map keeps what the reader set up (a capability, blocks switched off, the roles, a trace step): on a
+      // phone the full-screen copy is where they see it. Only a selected block starts fresh, chosen again here.
+      const st = expandedArchState.value
+      if (st && expandedArch.value.kind === 'map') paintArchSvg(svg, expandedArch.value, { ...st, node: null })
     }
     lbFit()
   })
@@ -618,19 +569,32 @@ function openMermaidLightbox(el: HTMLElement) {
   // We clone the inner HTML so the original stays in place.
   if (el.getAttribute('data-processed') !== 'true') return
   expandedArch.value = null
+  expandedArchState.value = null
   expandedMermaidHTML.value = el.innerHTML
   lbOpened()
 }
 
-function openArchLightbox(svgMarkup: string, map: Archmap) {
+function openArchLightbox(svgMarkup: string, map: Archmap, state?: ArchState) {
   expandedArch.value = map
+  expandedArchState.value = state ? { ...ARCH_REST, ...state } : null
   expandedMermaidHTML.value = svgMarkup
   lbOpened()
 }
 
+// A block chosen in the full-screen copy of a map says what it unlocks, and whether it was switched off.
+const lbOff = computed(() => !!lbDetail.value && !!expandedArchState.value?.off.includes(lbDetail.value.id))
+const lbUnlocks = computed(() => {
+  const map = expandedArch.value
+  const n = lbDetail.value
+  if (!map || !n || map.kind !== 'map') return []
+  const off = expandedArchState.value?.off ?? []
+  return capsOf(map, n.id).map((c) => ({ id: c.id, title: c.title, broken: c.blocks.some((b) => off.includes(b)) }))
+})
+
 function closeMermaidLightbox() {
   expandedMermaidHTML.value = ''
   expandedArch.value = null
+  expandedArchState.value = null
   lbDetail.value = null
   lbPointers.clear()
   document.body.style.overflow = ''
@@ -1030,6 +994,13 @@ function augmentHeadingsWithAnchors() {
       <div v-if="lbDetail" class="orc-lb-detail" data-testid="orc-lb-detail" @click.stop>
         <p class="orc-lb-detail-title">{{ lbDetail.title }}</p>
         <p class="orc-lb-detail-purpose">{{ lbDetail.purpose }}</p>
+        <p v-if="lbOff" class="orc-lb-detail-off" data-testid="orc-lb-detail-off">{{ t('oracleView.arch.switchedOff') }}</p>
+        <template v-if="lbUnlocks.length">
+          <p class="orc-lb-detail-sub">{{ lbOff ? t('oracleView.arch.breaks') : t('oracleView.arch.unlocks') }}</p>
+          <ul class="orc-lb-detail-caps" data-testid="orc-lb-detail-caps">
+            <li v-for="c in lbUnlocks" :key="c.id" :class="{ 'is-broken': c.broken }">{{ c.title }}</li>
+          </ul>
+        </template>
         <a
           v-if="lbDetail.href"
           class="orc-lb-detail-read"
@@ -1082,6 +1053,11 @@ function augmentHeadingsWithAnchors() {
       <!-- §LANDINGTRUTH (16): chapters 03 (locks & voting power) and 06 (governance) describe lock-weight voting -->
       <MemberModeNotice v-if="currentChapterId === '03' || currentChapterId === '06'" />
       <DocsSwitchNote :left-out="gatedChapter.leftOut" :unread="gatedChapter.unread" :loaded="docSwitchesLoaded" />
+      <div v-if="unknownChapterAsked" class="orc-unknown" role="status" data-testid="orc-unknown-chapter">
+        <strong>{{ t('oracleView.unknown.title', 'No such chapter') }}</strong>
+        <span>{{ tp('oracleView.unknown.body', 'There is no chapter “{id}”. The welcome page is shown; choose a chapter from the list.', { id: unknownChapterAsked }) }}</span>
+        <button type="button" class="orc-unknown-list" data-testid="orc-unknown-list" @click="menuOpen = true">{{ t('oracleView.unknown.list', 'Show all chapters') }}</button>
+      </div>
       <article class="orc-article" v-html="renderedContent" @click="onArticleClick"></article>
 
       <!-- Chapter navigation footer -->
@@ -1193,9 +1169,9 @@ function augmentHeadingsWithAnchors() {
 /* ═══ GLASS HEADER ═══ */
 .orc-header {
   position: fixed;
-  top: 0; left: 0; right: 0;
-  /* Above the App.vue beta-banner (z:9999) so the Oracle nav controls — search,
-     Chapters, prev/next — stay tappable on mobile where the banner is sticky. */
+  /* Below the App.vue beta banner while it shows (its measured height, published as --nc-banner-h; 0 once dismissed): the header used to sit at 0 and paint
+     over the banner's text and its dismiss. Still above the banner in z so nothing of the banner can cover a control. */
+  top: var(--nc-banner-h, 0px); left: 0; right: 0;
   z-index: 10000;
   background: var(--orc-glass);
   backdrop-filter: blur(20px) saturate(180%);
@@ -1257,11 +1233,20 @@ function augmentHeadingsWithAnchors() {
   white-space: nowrap;
 }
 .orc-nav-center {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
+  /* In the row's flow, between the logo and the controls (it was absolutely centred on the viewport, so at 1280 it ran under Search): it takes the free
+     space, shrinks first and cuts its text instead of overlapping a neighbour. */
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+  padding: 0 1rem;
 }
+.orc-logo, .orc-nav-controls { flex: 0 0 auto; }
 .orc-chapter-pill {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 0.8rem;
   font-weight: 500;
   letter-spacing: 0.06em;
@@ -1481,6 +1466,14 @@ function augmentHeadingsWithAnchors() {
   -webkit-mask-image: radial-gradient(ellipse at center, black 30%, transparent 75%);
   pointer-events: none;
   z-index: 1;
+}
+/* V0672 72-OR2: an id that is no chapter says so (a status line over the welcome chapter it falls back to) */
+.orc-unknown {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 auto 1rem; max-width: 52rem; padding: 10px 14px;
+  border: 1px solid rgba(242, 181, 68, .55); border-left-width: 3px; border-radius: 6px; background: rgba(242, 181, 68, .1); color: inherit; font-size: .92rem;
+}
+.orc-unknown-list {
+  margin-left: auto; padding: 4px 12px; border: 1px solid currentColor; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer;
 }
 .orc-hero-bg-num {
   position: absolute;
@@ -2385,6 +2378,208 @@ function augmentHeadingsWithAnchors() {
   filter: drop-shadow(0 0 7px rgba(250, 204, 21, 0.95)) drop-shadow(0 0 18px rgba(250, 204, 21, 0.4));
 }
 
+/* The capability map (Batch B P7): capabilities, switches, planes, roles. The SVG rules also dress the full-screen copy. */
+.orc-article :deep(.orc-arch-tools) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-left: auto;
+}
+.orc-article :deep(.orc-arch-caps) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0.6rem 0 0;
+}
+.orc-article :deep(.orc-arch-cap.is-lit) {
+  border-color: rgba(250, 204, 21, 0.75);
+  color: #fde68a;
+}
+.orc-article :deep(.orc-arch-cap.is-dim) {
+  opacity: 0.45;
+}
+.orc-article :deep(.orc-arch-cap.is-broken),
+.orc-article :deep(.orc-arch-ref.is-broken),
+.orc-article :deep(.orc-arch-item.is-broken .orc-arch-item-title) {
+  text-decoration: line-through;
+  text-decoration-color: rgba(248, 113, 113, 0.9);
+  text-decoration-thickness: 1.5px;
+}
+.orc-article :deep(.orc-arch-cap.is-broken) {
+  border-style: dashed;
+  border-color: rgba(248, 113, 113, 0.65);
+  color: var(--orc-text-muted);
+}
+.orc-article :deep(.orc-arch-chip.is-current) {
+  border-color: rgba(16, 185, 129, 0.85);
+  color: #a7f3d0;
+}
+.orc-article :deep(.orc-arch-roles.is-on) {
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.22), rgba(244, 63, 94, 0.22));
+  border-color: rgba(167, 139, 250, 0.85);
+  color: #ffffff;
+}
+.orc-article :deep(.orc-arch-sub) {
+  margin: 0.5rem 0 0.25rem !important;
+  font: 600 0.66rem 'Inter', system-ui, sans-serif;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--orc-text-muted);
+}
+.orc-article :deep(.orc-arch-refs) {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin: 0 0 0.45rem;
+  padding: 0;
+}
+.orc-article :deep(.orc-arch-refs li) {
+  padding: 0;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+.orc-article :deep(.orc-arch-refs li)::before,
+.orc-article :deep(.orc-arch-capbreaks li)::before {
+  content: none;
+}
+.orc-article :deep(.orc-arch-ref) {
+  font: 600 0.82rem 'Inter', system-ui, sans-serif;
+  color: #c4b5fd;
+  background: none;
+  border: 0;
+  border-bottom: 1px dotted rgba(167, 139, 250, 0.6);
+  border-radius: 0;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+.orc-article :deep(.orc-arch-ref:hover),
+.orc-article :deep(.orc-arch-ref:focus-visible) {
+  color: #ffffff;
+  border-bottom-color: #ffffff;
+  outline: none;
+}
+.orc-article :deep(.orc-arch-ref.is-off) {
+  color: var(--orc-text-muted);
+  text-decoration: line-through;
+}
+.orc-article :deep(.orc-arch-ref[data-role="accelerator"]),
+.orc-article :deep(.orc-arch-role[data-role="accelerator"]),
+.orc-article :deep(.orc-arch-roleline[data-role="accelerator"]) {
+  color: #6ee7b7;
+}
+.orc-article :deep(.orc-arch-ref[data-role="brake"]),
+.orc-article :deep(.orc-arch-role[data-role="brake"]),
+.orc-article :deep(.orc-arch-roleline[data-role="brake"]) {
+  color: #fda4af;
+}
+.orc-article :deep(.orc-arch-role),
+.orc-article :deep(.orc-arch-roleline) {
+  font: 600 0.64rem 'Inter', system-ui, sans-serif !important;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.orc-article :deep(.orc-arch-role) {
+  padding-left: 0.7rem;
+}
+.orc-article :deep(.orc-arch-why) {
+  display: block;
+  margin: 0.1rem 0 0.25rem;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: #fecaca;
+}
+.orc-article :deep(.orc-arch-broken) {
+  margin: 0.45rem 0 0.1rem !important;
+  font-weight: 700;
+  font-size: 0.82rem;
+  color: #fca5a5;
+}
+.orc-article :deep(.orc-arch-switch) {
+  margin-top: 0.3rem;
+}
+.orc-article :deep(.orc-arch-switch.is-on) {
+  background: rgba(248, 113, 113, 0.18);
+  border-color: rgba(248, 113, 113, 0.85);
+  color: #fecaca;
+}
+.orc-article :deep(.orc-arch-note),
+.orc-article :deep(.orc-arch-linkout) {
+  margin: 0.5rem 0 0 !important;
+  font-size: 0.8rem;
+  color: #fde68a;
+}
+.orc-article :deep(.orc-arch-linkout) {
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  word-break: break-all;
+  user-select: all;
+}
+.orc-article :deep(.orc-arch-narration-plane) {
+  display: block;
+  font: 600 0.64rem 'Inter', system-ui, sans-serif;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #a7f3d0;
+  opacity: 0.85;
+}
+.orc-article :deep(.orc-arch-capblocks) {
+  padding-left: 0.7rem;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: var(--orc-text-muted);
+}
+.orc-article :deep(.orc-arch-capbreaks) {
+  margin: 0.15rem 0 0;
+  padding: 0 0 0 0.7rem;
+}
+.orc-article :deep(.orc-arch-capbreaks li) {
+  padding: 0;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: #fecaca;
+}
+.orc-article :deep(.orc-arch-item.is-off) {
+  opacity: 0.5;
+  border-style: dashed;
+}
+.orc-article :deep(.orc-archfig svg .arch-plane),
+.orc-lb-canvas :deep(.arch-plane) {
+  opacity: 0.55;
+}
+.orc-article :deep(.orc-archfig svg [data-arch-node].arch-off),
+.orc-lb-canvas :deep([data-arch-node].arch-off) {
+  opacity: 0.3;
+}
+/* Mermaid writes a classed shape's fill and stroke inline, with !important, which no stylesheet outranks: the lenses
+   mark a block with what it leaves alone (opacity, a dash, a glow on the block), the way selection and focus do. */
+.orc-article :deep(.orc-archfig svg [data-arch-node].arch-off > :is(rect, polygon, circle, ellipse, path)),
+.orc-lb-canvas :deep([data-arch-node].arch-off > :is(rect, polygon, circle, ellipse, path)) {
+  stroke-dasharray: 4 3 !important;
+}
+.orc-article :deep(.orc-archfig svg path.arch-off),
+.orc-lb-canvas :deep(path.arch-off) {
+  stroke-dasharray: 3 4 !important;
+  opacity: 0.25;
+}
+.orc-article :deep(.orc-archfig svg .arch-role-accelerator),
+.orc-lb-canvas :deep(.arch-role-accelerator) {
+  filter: drop-shadow(0 0 3px rgba(52, 211, 153, 1)) drop-shadow(0 0 10px rgba(52, 211, 153, 0.75));
+}
+.orc-article :deep(.orc-archfig svg .arch-role-brake),
+.orc-lb-canvas :deep(.arch-role-brake) {
+  filter: drop-shadow(0 0 3px rgba(251, 113, 133, 1)) drop-shadow(0 0 10px rgba(251, 113, 133, 0.75));
+}
+.orc-article :deep(.orc-archfig svg .arch-selected.arch-role-accelerator),
+.orc-lb-canvas :deep(.arch-selected.arch-role-accelerator) {
+  filter: drop-shadow(0 0 7px rgba(250, 204, 21, 0.95)) drop-shadow(0 0 14px rgba(52, 211, 153, 0.85));
+}
+.orc-article :deep(.orc-archfig svg .arch-selected.arch-role-brake),
+.orc-lb-canvas :deep(.arch-selected.arch-role-brake) {
+  filter: drop-shadow(0 0 7px rgba(250, 204, 21, 0.95)) drop-shadow(0 0 14px rgba(251, 113, 133, 0.85));
+}
+
 /* ═══ MERMAID LIGHTBOX (expandable diagrams) ═══ */
 .orc-mermaid-lightbox {
   position: fixed;
@@ -2441,6 +2636,14 @@ function augmentHeadingsWithAnchors() {
 }
 .orc-lb-canvas :deep([data-arch-node]) {
   cursor: pointer;
+}
+/* A map's lenses carried into the full-screen copy (paintArchSvg): what is lit and what steps back */
+.orc-lb-canvas :deep(.arch-dim) {
+  opacity: 0.14;
+}
+.orc-lb-canvas :deep(path.arch-hot) {
+  stroke: #facc15 !important;
+  stroke-width: 2.5px !important;
 }
 .orc-lb-canvas :deep(g.arch-selected),
 .orc-lb-canvas :deep(.arch-selected) {
@@ -2506,6 +2709,31 @@ function augmentHeadingsWithAnchors() {
   font-size: 0.85rem;
   line-height: 1.5;
   color: var(--orc-text);
+}
+.orc-lb-detail-off {
+  margin: 0 0 0.4rem;
+  font: 700 0.75rem 'Inter', system-ui, sans-serif;
+  color: #fca5a5;
+}
+.orc-lb-detail-sub {
+  margin: 0 0 0.25rem;
+  font: 600 0.66rem 'Inter', system-ui, sans-serif;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--orc-text-muted);
+}
+.orc-lb-detail-caps {
+  list-style: none;
+  margin: 0 0 0.5rem;
+  padding: 0;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: #c4b5fd;
+}
+.orc-lb-detail-caps li.is-broken {
+  color: var(--orc-text-muted);
+  text-decoration: line-through;
+  text-decoration-color: rgba(248, 113, 113, 0.9);
 }
 .orc-lb-detail-read {
   font-size: 0.8rem;

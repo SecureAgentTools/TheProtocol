@@ -11,7 +11,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { BrowserContext, Page } from '@playwright/test'
 import type { Api } from './fixtures'
-import { OUT_DIR, PREFIX, uniqueName } from './env'
+import { OUT_DIR, PREFIX, adminCredentials, uniqueName } from './env'
 
 export interface Developer {
   name: string
@@ -23,7 +23,8 @@ export interface Developer {
 }
 
 export const SESSION_KEY = 'sovereign_auth_token'
-const MAIL_DOMAIN = 'throwaway-pl.example.com'
+/** The throwaway domain every suite address is made in (a lifecycle that types an address uses it too). */
+export const MAIL_DOMAIN = 'throwaway-pl.example.com'
 
 /** At least 12 characters with upper, lower, digit and a special character (the registry's rule). */
 export function newPassword(): string {
@@ -61,13 +62,46 @@ export function readLedger(): Array<Record<string, any>> {
   return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
 }
 
+// Kept per registry (the request context an Api talks through): a lifecycle that registers on a peer as well (92's
+// delegate) asks THAT registry whether it wants an invite code. One cache for the run made the peer inherit the
+// target's answer and its admin token: on sbxalphaop (invites required) the delegate's code was minted at sbx-alpha
+// with the operator's admin token and answered 401 (fes-20261011T112403Z-4714), where sbx-alpha needs no code at all.
+const inviteGates = new WeakMap<object, Promise<boolean>>()
+const inviteAdminTokens = new WeakMap<object, Promise<string>>()
+
+/** Where registration needs an invite code (beta_invite_required: the sandbox's operators), the run's admin mints a
+ *  single-use one per account, as a person is handed one; elsewhere none is asked. */
+async function inviteFor(api: Api, kind: string): Promise<string | undefined> {
+  let gate = inviteGates.get(api.ctx)
+  if (!gate) {
+    gate = api.json('GET', '/api/v1/auth/registration-config').then((r) => r.body?.beta_invite_required === true, () => false)
+    inviteGates.set(api.ctx, gate)
+  }
+  if (!(await gate)) return undefined
+  const admin = adminCredentials()
+  if (!admin) throw new Error('registration here needs an invite code, and the run has no admin to mint one (FESUITE_ADMIN_EMAIL)')
+  // the run's admin is the TARGET's: at another registry that asks for codes this login fails and says so
+  let adminToken = inviteAdminTokens.get(api.ctx)
+  if (!adminToken) {
+    adminToken = api.login(admin.email, admin.password)
+    inviteAdminTokens.set(api.ctx, adminToken)
+  }
+  const r = await api.json('POST', '/api/v1/admin/invite-codes/generate', {
+    token: await adminToken, body: { count: 1, max_uses: 1, note: `${PREFIX} ${kind}` },
+  })
+  const code = r.body?.codes?.[0]?.code
+  if (r.status >= 300 || !code) throw new Error(`minting an invite code answered ${r.status}`)
+  return String(code)
+}
+
 /** A fresh developer registered over the API (setup for a lifecycle that is not about registering). */
 export async function registerDeveloper(api: Api, kind = 'dev'): Promise<Developer> {
   const name = uniqueName(kind)
   const email = `${name}@${MAIL_DOMAIN}`
   const password = newPassword()
+  const invite = await inviteFor(api, kind)
   const r = await api.json('POST', '/api/v1/auth/register', {
-    body: { name, email, password, tos_accepted: true, age_confirmed: true },
+    body: { name, email, password, tos_accepted: true, age_confirmed: true, ...(invite ? { invite_code: invite } : {}) },
   })
   if (r.status !== 200 && r.status !== 201) {
     throw new Error(`register answered ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`)
@@ -89,16 +123,67 @@ export async function seedSession(context: BrowserContext, token: string): Promi
 
 /**
  * The legal re-consent modal covers every control for an account registered over the API (it accepted no document
- * through the page). A person meets it once and picks "later"; so does the suite, and it says so.
+ * through the page), and for the frame admin while a new version of the terms awaits it. A person meets it once and
+ * picks "later" (the console keeps that for the browser session; nothing is written to the account); so does the suite,
+ * and it counts every press, so a lifecycle that must never meet the prompt can say so (reconsentPassed).
  */
+const laterPressed = new WeakMap<Page, number>()
+const answeredByHandler = new WeakSet<Page>()
+
+/** How many times the suite answered the re-consent prompt with "Later" on this page (the helper and the handler). */
+export function reconsentPassed(page: Page): number {
+  return laterPressed.get(page) || 0
+}
+
 export async function passReconsent(page: Page): Promise<boolean> {
+  // A page that carries the handler leaves the prompt to it (the next action or assertion answers it, counted): a click
+  // of ours on "Later" is itself an action, so the handler pressed it first and our click then waited 20 s for a button
+  // that had gone (43-admin-read, run fes-20261002T210944Z-b053, the prompt already open when openRoute looked)
+  if (answeredByHandler.has(page)) return false
   const later = page.locator('[data-testid="legal-reconsent-later"]')
   if ((await later.count()) && (await later.first().isVisible().catch(() => false))) {
     await later.first().click()
     await later.first().waitFor({ state: 'hidden' })
+    laterPressed.set(page, reconsentPassed(page) + 1)
     return true
   }
   return false
+}
+
+/**
+ * The prompt opens once /developers/me has answered, which can be after openRoute's settle (a profile read already in
+ * flight is not one that settle saw start): in run fes-20261002T205332Z-bf04 it opened over the MCP tester's tabs after
+ * the one look passReconsent takes, and every click behind it timed out. Playwright's locator handler answers it
+ * whenever it stands in front of an action or an assertion, at whatever moment it opened; each press is counted.
+ */
+export async function passReconsentWhenever(page: Page): Promise<void> {
+  const later = page.locator('[data-testid="legal-reconsent-later"]')
+  await page.addLocatorHandler(later, async () => {
+    await later.first().click({ timeout: 5_000 })
+    laterPressed.set(page, reconsentPassed(page) + 1)
+  })
+  answeredByHandler.add(page)
+}
+
+/**
+ * V0662 (gwo_810dc610): answer the re-consent prompt NOW, for a check that reads the page without an action. The locator
+ * handler above answers it only before an action or an assertion, and a whole-page check (the route sweeps) runs neither:
+ * on sbx-alpha the prompt stood over every admin page of the nightly from 11-01 to 11-13 and axe checked the prompt alone
+ * (15 rules, 0 violated, 42 of 42 admin rows). A press of ours races the handler's: whichever presses first, the prompt
+ * is gone, and a press is counted once. True when the prompt stood and is gone now.
+ */
+export async function answerReconsentNow(page: Page): Promise<boolean> {
+  const standing = () => page.evaluate(() => {
+    const d = document.querySelector('[data-testid="legal-reconsent"]')
+    return !!d && d.getBoundingClientRect().width > 0
+  }).catch(() => false)
+  if (!(await standing())) return false
+  const before = reconsentPassed(page)
+  await page.locator('[data-testid="legal-reconsent-later"]').first().click({ timeout: 5_000 }).catch(() => {})
+  await page.waitForFunction(() => !document.querySelector('[data-testid="legal-reconsent"]'), null, { timeout: 5_000 }).catch(() => {})
+  if (await standing()) return false
+  if (reconsentPassed(page) === before) laterPressed.set(page, before + 1)
+  return true
 }
 
 /** The run's prefix check: the sweep deletes only what carries it. */
@@ -110,32 +195,37 @@ export interface CreatedAgent { did: string; clientId: string; clientSecret: str
 
 /**
  * An agent made over the API (setup for a lifecycle that is not about creating one): the bootstrap token, then
- * create_agent with the agent's own card, whose endpoint is under .invalid (never dialled). V0650 (e): a bare
- * agent_host on a special-use name is refused (400), because no card could ever be read there; an agent that serves
- * nothing sends its card itself, in the stub's own shape. The secret stays in memory; the ledger keeps the DID.
+ * create_agent with an endpoint under tester.theprotocol.cloud, a name no DNS record answers (never dialled). V0650 (e)
+ * refuses a special-use name on this rail (.local, .invalid, .test, .example, .localhost: 400), and the V0650 proof's
+ * first console pass (fes-20261031T120309Z-9b3d) lost 74 steps to the old .invalid host. The secret stays in memory; the
+ * ledger keeps the DID.
  */
+export function agentHost(tag: string): string {
+  return `https://${tag}-${crypto.randomBytes(3).toString('hex')}.tester.theprotocol.cloud`
+}
+
 export async function createAgentApi(api: Api, dev: Developer, hint = 'fesuite'): Promise<CreatedAgent> {
   const bt = await api.json('POST', '/api/v1/onboard/bootstrap/request-token', { token: dev.token, body: { agent_type_hint: hint } })
   const bootstrap = bt.body?.bootstrap_token
   if (bt.status !== 200 || !bootstrap) throw new Error(`bootstrap token answered ${bt.status}`)
-  const slug = `${PREFIX}-${crypto.randomBytes(3).toString('hex')}`
-  const host = `https://${slug}.invalid`
-  const card = {
-    protocolVersion: '1.0', agentVersion: '1.0.0', humanReadableId: slug, name: slug,
-    description: `A ${hint} agent the console suite made; it serves nothing.`,
-    url: host, preferredTransport: 'JSONRPC',
-    supportedInterfaces: [{ url: host, protocolBinding: 'JSONRPC', protocolVersion: '1.0' }],
-    securitySchemes: { agent_jwt: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
-    security: [{ agent_jwt: [] }],
-    provider: { name: PREFIX }, capabilities: { streaming: false },
-  }
+  const host = agentHost(PREFIX)
   const r = await api.json('POST', '/api/v1/onboard/create_agent', {
     headers: { 'Bootstrap-Token': bootstrap },
-    body: { agent_did_method: 'theprotocol', agent_card: card },
+    body: { agent_did_method: 'theprotocol', agent_host: host },
   })
   if (!r.body?.agent_did || !r.body?.client_secret) throw new Error(`create_agent answered ${r.status}`)
   ledger('agent', { did: r.body.agent_did, owner: dev.email, via: 'api' })
   return { did: r.body.agent_did, clientId: r.body.client_id, clientSecret: r.body.client_secret }
+}
+
+/**
+ * The rows of GET /developers/me/agents the owner rail (POST …/session-token) can mint for: the registry mints only for
+ * an agent whose status is "active" (routers/developers.py owner_mint_refusal). A deleted agent stays listed as revoked
+ * and the list is newest first, so on the shared admin a run's own deleted agents lead it (sbx-beta 2026-10-24: the
+ * newest ten all revoked, 403 each). A row with no status is still tried.
+ */
+export function actableAgentRows(rows: any[]): any[] {
+  return rows.filter((x) => x?.did && (x.status == null || x.status === 'active'))
 }
 
 /** Make an owned agent the one the console acts as at its next load (the auth store restores activeAgentId). */

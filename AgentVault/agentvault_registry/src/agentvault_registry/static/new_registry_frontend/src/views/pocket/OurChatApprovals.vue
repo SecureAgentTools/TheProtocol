@@ -58,19 +58,21 @@
           <div class="oca-title">{{ a.title }}</div>
           <div v-if="a.unlocks" class="oca-unlocks">
             {{ tp('ourstate.approvals.unlocks', 'Unlocks: {what}', { what: a.unlocks }) }}</div>
+          <!-- V0678 77-P4: a plan's steps, listed before the decision: the one decision covers every one of them -->
+          <div v-if="isPlan(a)" class="oca-plan" :data-testid="`oca-plan-${a.id}`"><ApprovalPlanSteps :plan="a.plan!" /></div>
           <!-- V0653 (al): on the compact card, who asks and the artifact's hash wait under Why with the reason -->
           <details v-if="a.reason || cardView" class="oca-why" :data-testid="`oca-why-${a.id}`">
             <summary>{{ t('ourstate.approvals.why', 'Why') }}</summary>
             <p v-if="a.reason">{{ a.reason }}</p>
             <div v-if="cardView" class="oca-meta">
-              <span class="oca-from">{{ a.requester?.name || '' }} <code>{{ didTail(a.requester?.agent_did) }}</code></span>
+              <span class="oca-from">{{ a.requester?.name || '' }} <span v-if="askedByMember(a)" class="oca-member" :data-testid="`oca-member-${a.id}`">{{ t('ourstate.approvals.member', 'member') }}</span><code v-else>{{ didTail(a.requester?.agent_did) }}</code></span>
               <code v-if="a.artifact_sha256" class="oca-sha" :title="a.artifact_sha256" data-testid="oca-sha">
                 {{ a.artifact_label ? `${a.artifact_label} · ` : '' }}{{ shortSha(a.artifact_sha256) }}</code>
             </div>
           </details>
           <div class="oca-meta">
             <template v-if="!cardView">
-              <span class="oca-from">{{ a.requester?.name || '' }} <code>{{ didTail(a.requester?.agent_did) }}</code></span>
+              <span class="oca-from">{{ a.requester?.name || '' }} <span v-if="askedByMember(a)" class="oca-member" :data-testid="`oca-member-${a.id}`">{{ t('ourstate.approvals.member', 'member') }}</span><code v-else>{{ didTail(a.requester?.agent_did) }}</code></span>
               <code v-if="a.artifact_sha256" class="oca-sha" :title="a.artifact_sha256" data-testid="oca-sha">
                 {{ a.artifact_label ? `${a.artifact_label} · ` : '' }}{{ shortSha(a.artifact_sha256) }}</code>
             </template>
@@ -117,9 +119,11 @@
 import { computed, nextTick, ref, toRef, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import ApprovalPlanSteps from '@/components/ourstate/ApprovalPlanSteps.vue'   // V0678 77-P4
+import { isPlan } from '@/services/chat/approvalPlans'
 import StepUpConfirm from '@/components/membership/StepUpConfirm.vue'
 import { useChatApprovals } from '@/composables/useChatApprovals'
-import { didTail, isChoice, isExpired, leftParts, secondsLeft, shortSha, type ApprovalItem } from '@/services/chat/approvals'
+import { askedByMember, didTail, isChoice, isExpired, leftParts, secondsLeft, shortSha, type ApprovalItem } from '@/services/chat/approvals'
 import { pinMore, pinStart, pinnedFirst, type PinView } from '@/services/chat/approvalsPin'
 import { timeLabel } from '@/services/chat/messageText'
 import { appLocale } from '@/services/appLocale'
@@ -255,6 +259,8 @@ defineExpose({ refresh, openList })
 .oca-why p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9em; }
 .oca-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; font-size: 0.8em; opacity: 0.85; }
 .oca-from { overflow-wrap: anywhere; }
+/* V0674 74-RA: a member's own ask, named where an agent's DID tail stands */
+.oca-member { font-size: .72rem; opacity: .7; text-transform: lowercase; }
 .oca-sha { font-variant-numeric: tabular-nums; }
 .oca-prod { padding: 1px 6px; border-radius: 6px; background: rgba(255, 170, 0, 0.18); }
 .oca-left { font-variant-numeric: tabular-nums; }
@@ -281,4 +287,6 @@ defineExpose({ refresh, openList })
 .oca-link { min-height: 36px; padding: 0 10px; background: none; color: inherit; font-weight: 500;
   border-color: var(--nc-border, rgba(255, 255, 255, 0.3)); }
 .oca-item--card .oca-why .oca-meta { margin-top: 6px; }
+/* V0678 77-P4: a plan's steps under its request */
+.oca-plan { margin: 4px 0; }
 </style>

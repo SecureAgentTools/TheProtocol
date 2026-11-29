@@ -104,8 +104,9 @@ def test_the_owner_sees_the_pending_unexpired_requests_of_their_rooms_oldest_fir
     ids = [i["id"] for i in body["items"]]
     assert ids == ["apr_" + "a1" * 16, "apr_" + "a2" * 16], ids          # not decided, not expired, not org-b, no mirror
     first = body["items"][0]
+    # V0670 70-C1: the room's kind rides along (an organization's room, or a room an organization owns)
     assert first["room"] == {"conversation_id": "room-a", "title": "TheProtocol Sessions", "org_id": "org-a",
-                             "org_name": "TheProtocol Sessions"}
+                             "org_name": "TheProtocol Sessions", "kind": "org"}
     assert first["production_impact"] is True and first["requester"]["name"] == "session-lead"
     assert body["count"] == 2
 

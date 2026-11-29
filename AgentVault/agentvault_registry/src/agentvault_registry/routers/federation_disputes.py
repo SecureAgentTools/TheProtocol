@@ -25,7 +25,7 @@ from sqlalchemy.exc import IntegrityError
 
 from agentvault_registry.database import get_db
 from agentvault_registry.models import Agent, CrossRegistrySettlement, PeerRegistry, Developer
-from agentvault_registry.event_emitter import get_event_emitter
+from agentvault_registry.event_emitter import get_event_emitter, said as _emit_said
 from agentvault_registry.config import settings
 from agentvault_registry.identity import svid_client
 from agentvault_registry import security
@@ -504,7 +504,7 @@ async def receive_slash_request(
         )
         
         if success:
-            logger.info(f"Emitted DisputeSlash event: {actual_slash} AVT from {request.defendant_did}")
+            logger.info(f"{_emit_said(success, 'DisputeSlash event')}: {actual_slash} AVT from {request.defendant_did}")
         else:
             logger.error("Failed to emit DisputeSlash event to EventStore")
     except Exception as e:

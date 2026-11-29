@@ -10,8 +10,8 @@
 # ── Globs to exclude from the catalog entirely ───────────────────────────
 # Uses fnmatch-style globs against the FULL path (with /api/v1 prefix stripped).
 paths_to_exclude:
-  # MCP games + entire root-mounted MCP/OAuth surface
-  # (Commander directive 2026-05-21: games platform + MCP root routes are
+  # The entire root-mounted MCP/OAuth surface
+  # (Commander directive 2026-05-21: the MCP root routes are
   # mounted WITHOUT /api/v1 prefix, so they 404 when the test runner re-prefixes.
   # MCP integration is tested via dedicated mcp-smoke flow, not the catalog.)
   - "/mcp/*"

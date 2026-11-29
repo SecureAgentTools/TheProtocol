@@ -7,7 +7,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
 const h = vi.hoisted(() => ({
-  org: { getOrgAuthzCatalog: vi.fn(), getOrgAuthorityGrants: vi.fn() } as Record<string, ReturnType<typeof vi.fn>>,
+  org: { getOrgAuthzCatalog: vi.fn(), getOrgAuthorityGrants: vi.fn(), getOrgSettings: vi.fn() } as Record<string, ReturnType<typeof vi.fn>>,
 }))
 vi.mock('@/services/api/organizationService', () => ({ organizationService: h.org }))
 vi.mock('@/services/api/agentDelegation', () => ({ agentDelegationApi: {} }))
@@ -20,6 +20,7 @@ describe('the Agent Authority panel over a grants read that failed', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     h.org.getOrgAuthzCatalog.mockResolvedValue({ roles: [], never_included: [] })
+    h.org.getOrgSettings.mockResolvedValue({ org_id: 'org-1', settings: {}, catalog: [] })      // the panel reads the limits too (V0669 T17)
   })
 
   it('says the read failed (no "no org authority granted"), and Try again reads the grants', async () => {

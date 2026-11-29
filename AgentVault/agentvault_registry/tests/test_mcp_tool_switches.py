@@ -63,6 +63,10 @@ def test_staking_on_payouts_off_lists_the_lock_start_only(switches):
 def test_both_on_lists_everything(switches, monkeypatch):
     switches(True, True)
     monkeypatch.setenv("QUANTUM_WORKLOADS_MODE", "on")   # V0660 (a): the quantum reads have their own switch
+    monkeypatch.setenv("FIAT_ONRAMP_ENABLED", "true")    # V0669 T7: the fiat tools are listed where the on-ramp is on
+    monkeypatch.setenv("AUDIT_GRANTS_MODE", "on")        # V0671 71-A5: the auditor's four reads are listed where the audit grant is on
+    monkeypatch.setenv("GUILD_ACCEPTANCE_MODE", "on")    # V0677 77-A7: the agreed-test tools are listed where agreed tests are served
+    monkeypatch.setenv("CODE_BACKLOG_ENABLED", "true")   # V0677 77-B4: the Backlog's tools are listed where the backlog is on
     listed = _listed()
     assert (tool_switches.NEEDS_STAKING | tool_switches.NEEDS_STAKING_PAYOUTS) <= listed
     assert len(listed) == len(server.ALL_TOOL_SCHEMAS)

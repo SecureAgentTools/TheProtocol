@@ -207,7 +207,7 @@ def _generate_bundle(cfg: schemas.TemplateDownloadConfig) -> bytes:
         # §SUITES1018: the env templates are named dotenv*.j2 in the tree (a file named .env* never reaches git: the
         # .gitignore and the pre-commit hook refuse env files), and rendered under their .env names in the bundle
         zf.writestr(f"{base}/.env",            _render(env, "dotenv.j2", ctx))
-        zf.writestr(f"{base}/.env.secret.example", _render(env, "dotenv.secret.example.j2", ctx))
+        zf.writestr(f"{base}/.env.secret.example", _render(env, "dotenv_secret.example.j2", ctx))
         zf.writestr(f"{base}/CREDENTIALS.md",  _render(env, "CREDENTIALS.md.j2", ctx))
         zf.writestr(f"{base}/README.md",       _render(env, "README.md.j2", ctx))
         zf.writestr(f"{base}/Dockerfile",      _render(env, "Dockerfile.zkp.j2", ctx))

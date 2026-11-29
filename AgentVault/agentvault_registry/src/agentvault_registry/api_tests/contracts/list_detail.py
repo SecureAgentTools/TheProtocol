@@ -265,8 +265,6 @@ PAIRS: Tuple[Pair, ...] = (
     Pair("theprotocol_getMyWebhooks", "3", ("webhooks",), "id", "theprotocol_getWebhook", "webhook_id", "id"),
     Pair("theprotocol_getAgoraListings", "1", ("listings",), "id", "theprotocol_getAgoraListing", "listing", "id"),
     Pair("theprotocol_guildListOrders", "1", ("orders",), "id", "theprotocol_guildGetOrder", "order_id", "order.id"),
-    Pair("theprotocol_listArenaMatches", "1", ("matches",), "match_id", "theprotocol_getArenaMatch", "match_id",
-         "state.match_id"),
     Pair("theprotocol_getGovernanceProposals", "1", ("proposals",), "id", "theprotocol_getProposalDetail", "proposal_id",
          "id", list_args={"status": "all", "limit": 30}, detail_tier="3"),
     Pair("theprotocol_getMyDisputes", "3", ("disputes",), "id", "theprotocol_getDisputeById", "dispute_id", "id",

@@ -34,7 +34,7 @@ def _shim(tmp_path, ps_exit=0):
     (bin_dir / "docker").write_text(
         "#!/bin/sh\n"
         f'if [ "$1" = "ps" ]; then echo eu-registry; exit {ps_exit}; fi\n'
-        'if [ "$1" = "inspect" ]; then echo "healthy|0|running|unless-stopped"; exit 0; fi\n'
+        'if [ "$1" = "inspect" ]; then echo "/eu-registry|healthy|0|running|unless-stopped"; exit 0; fi\n'
         "exit 1\n")
     (bin_dir / "docker").chmod(0o755)
     out = tmp_path / "textfile"

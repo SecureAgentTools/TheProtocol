@@ -15,16 +15,27 @@ CONSUL kill-switch (2026-04-19):
 Algorithm per peer:
   1. GET {peer.base_url}/api/v1/admin/federation/policy-compliance
   2. Compare returned policy_hash against stored admission hash
-  3. On mismatch (or 3 consecutive failures): apply action matrix per mode
+  3. On mismatch: apply action matrix per mode
+
+V0679 79-CDQ (DESIGN_2026-11-28_COMPLIANCE_POLL_V2.md; his Q1): a peer that does not answer is no proof of misconduct. Every poll records
+policy_hash's reading about the peer in compliance_check_readings (ok, drift, or unreadable naming how the poll failed), so the Checks panel
+counts it; the THIRD unanswered poll in a row sends one notice to the frame's admins (compliance.peer_unanswered) and never quarantines,
+in any mode. A hash mismatch keeps its act exactly as before.
+
+V0679 79-CD1 (DESIGN_2026-11-28_COMPLIANCE_POLL_V2.md section 2; Q4 and Q6): the poller starts where IS_CENTRAL_REGISTRY is set OR on an
+operator (OPERATOR_DID; `runs_here`). policy_hash runs only where IS_CENTRAL_REGISTRY is set, on its own 6-hour clock; the checks after it
+(services/compliance_checks) each run at their own cadence, and the loop wakes at the next one due (`_next_sleep`). With no check registered
+the loop sleeps 6 hours, as before. An operator's master mode is off until its own admin sets it, and while it is off nothing is read.
 
 Feature flags (independent, both required for live enforcement):
-  IS_CENTRAL_REGISTRY            — starts the poller at all (main.py)
+  IS_CENTRAL_REGISTRY            — starts the poller (main.py, `runs_here`) and is where policy_hash runs
   FEDERATION_ENFORCEMENT_ACTIVE  — env-level kill switch, required for quarantine
   compliance_enforcement_mode    — DB-level runtime kill switch (CONSUL)
 """
 import asyncio
 import logging
 import os
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
@@ -47,6 +58,23 @@ from ..event_emitter import get_event_emitter
 logger = logging.getLogger(__name__)
 
 POLL_INTERVAL_SECONDS = 6 * 3600  # 6 hours
+MIN_WAKE_SECONDS = 60             # V0679 79-CD1: the shortest the loop sleeps between wakes
+
+
+def cc_stored_summary(raw: Any) -> Optional[Dict[str, Any]]:
+    """V0679 79-CDS: services/compliance_checks.stored_summary (imported late: the frame imports nothing from here)."""
+    from ..services import compliance_checks as cc
+    return cc.stored_summary(raw)
+
+
+def is_operator() -> bool:
+    """A cloud operator (OPERATOR_DID set), as federation_sync.licence_cycle reads it."""
+    return bool((os.getenv("OPERATOR_DID") or "").strip())
+
+
+def runs_here() -> bool:
+    """V0679 79-CD1 (Q4): where the poller starts. policy_hash itself runs only where IS_CENTRAL_REGISTRY is set."""
+    return bool(settings.IS_CENTRAL_REGISTRY) or is_operator()
 
 # Valid enforcement modes (matches RegistryOperatingState.compliance_enforcement_mode)
 MODE_OFF = "off"
@@ -139,6 +167,8 @@ class CompliancePoller:
         self.running = False
         self.task: Optional[asyncio.Task] = None
         self._monitor = get_federation_compliance_monitor()
+        self._policy_hash_last: Optional[float] = None   # V0679 79-CD1: monotonic end of policy_hash's last cycle
+        self._cycle_states: Dict[str, int] = {}            # V0679 79-CDQ: the states this cycle's readings took
 
     async def _poll_cycle(self) -> None:
         """Single poll cycle — check all ACTIVE peers with compliance records."""
@@ -165,13 +195,15 @@ class CompliancePoller:
 
             if not peers:
                 logger.info("[CompliancePoller] No active peers to poll.")
+                checks = await self._run_checks(db, mode)   # V0679 79-CD0: the checks after policy_hash need no peer
                 await self._emit_cycle_summary(
                     cycle_started_at, mode, peers_polled=0,
-                    drifts=0, would_quarantine=0, failures=0, skipped=None
+                    drifts=0, would_quarantine=0, failures=0, skipped=None, checks=checks,
                 )
                 return
 
             enforcement_live = _mode_allows_enforcement(mode)
+            self._cycle_states = {}
             logger.info(
                 f"[CompliancePoller] Polling {len(peers)} active peer(s) "
                 f"in mode='{mode}' (enforcement_live={enforcement_live})..."
@@ -215,6 +247,8 @@ class CompliancePoller:
                 if had_failure:
                     failures += 1
 
+            await self._record_policy_hash_cycle(db, mode, cycle_started_at)
+            checks = await self._run_checks(db, mode)   # V0679 79-CD0: after policy_hash, the list of checks
             await self._emit_cycle_summary(
                 cycle_started_at, mode,
                 peers_polled=peers_polled,
@@ -222,7 +256,22 @@ class CompliancePoller:
                 would_quarantine=would_quarantine,
                 failures=failures,
                 skipped=None,
+                checks=checks,
             )
+
+    async def _run_checks(self, db, mode: str) -> Dict[str, Any]:
+        """V0679 79-CD0 (services/compliance_checks): every registered check after policy_hash, each in its own mode. {} when none is
+        registered (the summary is then the one it always was). Never raises: the checks never cost the policy_hash part of the cycle."""
+        from ..services import compliance_checks
+        try:
+            return await compliance_checks.run_checks(db, mode)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[CompliancePoller] the checks after policy_hash failed (non-fatal): {type(exc).__name__}")
+            try:
+                await db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            return {"error": f"the checks raised {type(exc).__name__}"}
 
     async def _poll_peer(
         self,
@@ -260,10 +309,18 @@ class CompliancePoller:
             # Success — reset failure counter and update poll timestamp
             compliance.consecutive_poll_failures = 0
             compliance.last_poll_at = datetime.now(timezone.utc)
+            # V0679 79-CDS: an operator of this frame answers its checks' summary (to its parent only): kept from the same fetch
+            kept = cc_stored_summary(data.get("checks")) if isinstance(data, dict) and "checks" in data else None
+            if kept is not None:
+                compliance.peer_checks, compliance.peer_checks_at = kept, compliance.last_poll_at
             await db.commit()
 
             # Check hash
             check = await self._monitor.check_policy_hash(db, peer.id, fetched_hash)
+            await self._say(db, peer, mode, "drift" if check.mismatch else "ok", saw={
+                "fetched_hash": str(check.fetched_hash or fetched_hash)[:16], "stored_hash": str(check.stored_hash or "")[:16],
+                "fetched_version": data.get("policy_version"), "stored_version": compliance.policy_version,
+                "fetched_source": data.get("policy_source")})
 
             if not check.mismatch:
                 return (False, False, False)
@@ -314,7 +371,7 @@ class CompliancePoller:
             return (True, False, False)
 
         except (httpx.ConnectError, httpx.TimeoutException, httpx.RequestError) as exc:
-            await self._handle_poll_failure(db, peer, compliance, mode, reason=str(exc))
+            await self._handle_poll_failure(db, peer, compliance, mode, reason=str(exc), how=type(exc).__name__)
             return (False, False, True)
 
     async def _fetch_policy_compliance(
@@ -382,15 +439,18 @@ class CompliancePoller:
         Returns the new row, or None when the peer did not answer (logged, retried next cycle;
         no row means no failure counter to move, and inventing one would be a claim).
         """
+        how = None
         try:
             data, fetch_error = await self._fetch_policy_compliance(peer)
         except (httpx.ConnectError, httpx.TimeoutException, httpx.RequestError) as exc:
-            data, fetch_error = None, str(exc)
+            data, fetch_error, how = None, str(exc), type(exc).__name__
         if data is None:
             logger.warning(
                 f"[CompliancePoller] No baseline for '{peer.name}' yet ({fetch_error}); "
                 f"the next cycle tries again"
             )
+            await self._say(db, peer, mode, "unreadable", saw={"baseline": "none yet"},
+                            could_not_read=f"the peer's policy-compliance endpoint: {how or fetch_error}")
             return None
         row = baseline_from_payload(peer.id, data)
         if row is None:
@@ -433,11 +493,13 @@ class CompliancePoller:
         compliance: FederatedRegistryCompliance,
         mode: str,
         reason: str,
+        how: Optional[str] = None,
     ) -> None:
         """
         Track consecutive poll failures.
-        Quarantine the peer at 3 consecutive failures in enforcing mode;
-        emit dry-run event in dry_run mode.
+        V0679 79-CDQ (his Q1): each unanswered poll is policy_hash's unreadable reading about the peer, naming how the poll failed (an
+        HTTP status, an empty answer, an error class; never why); the THIRD in a row sends one notice to the frame's admins. No answer is
+        not proof of misconduct: it never quarantines, in any mode.
         """
         compliance.consecutive_poll_failures = (
             compliance.consecutive_poll_failures or 0
@@ -450,31 +512,54 @@ class CompliancePoller:
             f"({compliance.consecutive_poll_failures}/3): {reason}"
         )
 
-        if (
-            compliance.consecutive_poll_failures >= 3
-            and compliance.federation_status == "federated"
-        ):
-            full_reason = f"3 consecutive poll failures: {reason}"
-            grace = GRACE_PERIOD_HOURS[DriftSeverity.HIGH]
-            if _mode_allows_enforcement(mode):
-                await self._monitor.trigger_quarantine(
-                    db=db,
-                    peer_id=peer.id,
-                    reason=full_reason,
-                    severity=DriftSeverity.HIGH,
-                    grace_hours=grace,
-                )
-            else:
-                await self._emit_dry_run_drift(
-                    peer=peer,
-                    compliance=compliance,
-                    check=None,
-                    severity=DriftSeverity.HIGH,
-                    grace_hours=grace,
-                    mode=mode,
-                    trigger="unreachable_3x",
-                    extra_reason=full_reason,
-                )
+        n = compliance.consecutive_poll_failures
+        await self._say(db, peer, mode, "unreadable", saw={"unanswered_in_a_row": n},
+                        could_not_read=f"the peer's policy-compliance endpoint: {how or reason}")
+        if n == 3:
+            self._notice_unanswered(peer, how or reason)
+
+    async def _say(self, db, peer: PeerRegistry, mode: str, state: str, *, saw: Dict[str, Any],
+                   could_not_read: Optional[str] = None) -> None:
+        """V0679 79-CDQ: policy_hash's reading about one peer, recorded as every check's is (services/compliance_checks.record_one: one
+        event on a change of state). Never costs the poll."""
+        from ..services import compliance_checks as cc
+        try:
+            reading = cc.Reading(cc.POLICY_HASH, cc.Subject("peer", str(peer.id), peer.name), state, saw, could_not_read)
+            await cc.record_one(db, reading, mode=mode)
+            self._cycle_states[state] = self._cycle_states.get(state, 0) + 1
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[CompliancePoller] policy_hash's reading for {peer.name} not recorded: {type(exc).__name__}")
+            try:
+                await db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _notice_unanswered(self, peer: PeerRegistry, how: str) -> None:
+        """The third unanswered poll in a row: one notice to the frame's admins (the catalog's compliance.peer_unanswered)."""
+        try:
+            from . import push_notify
+            push_notify.spawn_notice(push_notify.notify_audience(
+                "compliance.peer_unanswered", title="A peer did not answer the compliance poll",
+                message=(f"{str(peer.name)[:80]} did not answer its policy-compliance endpoint three polls in a row ({str(how)[:120]}). "
+                         "Nothing was quarantined: a missing answer is not a finding. See Federation compliance."),
+                tags="warning", click="/ui#/admin/compliance"))
+        except Exception:  # noqa: BLE001
+            logger.debug("[CompliancePoller] the unanswered-poll notice was not sent", exc_info=True)
+
+    async def _record_policy_hash_cycle(self, db, mode: str, started_at: datetime) -> None:
+        """policy_hash's cycle in compliance_check_last_cycles, as every check's: when, the mode, and its readings' states."""
+        from ..services import compliance_checks as cc
+        try:
+            row = await cc.state_row(db)
+            if row is None:
+                return
+            cycles = dict(row.compliance_check_last_cycles or {})
+            counts = {st: int(self._cycle_states.get(st, 0)) for st in cc.STATES}
+            cycles[cc.POLICY_HASH] = {"mode": mode, "counts": counts, "at": started_at.isoformat(), "ran_at": started_at.isoformat()}
+            row.compliance_check_last_cycles = cycles
+            await db.commit()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[CompliancePoller] policy_hash's cycle not recorded: {type(exc).__name__}")
 
     async def _emit_dry_run_drift(
         self,
@@ -544,8 +629,10 @@ class CompliancePoller:
         would_quarantine: int,
         failures: int,
         skipped: Optional[str],
+        checks: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Emit CompliancePollCycleCompleted for audit + UI feed."""
+        """Emit CompliancePollCycleCompleted for audit + UI feed. `checks` (V0679 79-CD0): what each check after policy_hash did; the key
+        is present only when a check is registered, so with none the payload is the one it always was."""
         now = datetime.now(timezone.utc)
         payload = {
             "started_at": started_at.isoformat(),
@@ -559,6 +646,8 @@ class CompliancePoller:
             "poll_failures": failures,
             "skipped_reason": skipped,
         }
+        if checks:
+            payload["checks"] = checks
         try:
             emitter = get_event_emitter()
             await emitter.emit(
@@ -666,14 +755,15 @@ class CompliancePoller:
         from .leader import try_acquire_leadership
         from . import vitals as _vitals
         await _vitals.register("compliance_poller", module=__name__, pattern="hand-rolled",
-                               interval_sec=POLL_INTERVAL_SECONDS, enabled=True)
+                               interval_sec=self._idle_sleep(), enabled=True)
         while self.running:
+            sleep_for = self._idle_sleep()
             try:
                 if not await try_acquire_leadership("compliance_poller"):
-                    await asyncio.sleep(POLL_INTERVAL_SECONDS)
+                    await asyncio.sleep(sleep_for)
                     continue
                 async with _vitals.cycle("compliance_poller"):
-                    await self._poll_cycle()
+                    sleep_for = await self._wake()
             except asyncio.CancelledError:
                 break
             except Exception as exc:
@@ -683,11 +773,57 @@ class CompliancePoller:
                 )
 
             try:
-                await asyncio.sleep(POLL_INTERVAL_SECONDS)
+                await asyncio.sleep(sleep_for)
             except asyncio.CancelledError:
                 break
 
         logger.info("[CompliancePoller] Stopped.")
+
+    def _idle_sleep(self) -> float:
+        """The longest the loop sleeps: 6 hours, or the shortest cadence of a registered check (its mode may be switched on meanwhile)."""
+        from ..services import compliance_checks as cc
+        short = cc.shortest_interval()
+        return float(min(POLL_INTERVAL_SECONDS, short) if short else POLL_INTERVAL_SECONDS)
+
+    async def _wake(self) -> float:
+        """V0679 79-CD1: one wake. Where IS_CENTRAL_REGISTRY is set and policy_hash is due (its own 6-hour clock), its cycle runs as before
+        (and the checks that are due after it); otherwise only the checks that are due run, in the master mode. Returns the seconds to
+        sleep until the next one is due."""
+        central = bool(settings.IS_CENTRAL_REGISTRY)
+        if central and (self._policy_hash_last is None or time.monotonic() - self._policy_hash_last >= POLL_INTERVAL_SECONDS):
+            await self._poll_cycle()
+            self._policy_hash_last = time.monotonic()
+        else:
+            await self._checks_only()
+        return await self._next_sleep(central)
+
+    async def _checks_only(self) -> None:
+        """The checks after policy_hash that are due, in the master mode; with the master off nothing is read (an operator's default)."""
+        async with get_db_context() as db:
+            mode = await read_enforcement_mode(db)
+            if mode == MODE_OFF:
+                return
+            await self._run_checks(db, mode)
+
+    async def _next_sleep(self, central: bool) -> float:
+        """Seconds until the next due: policy_hash's clock where it runs, and the earliest check whose mode is not off; never below
+        MIN_WAKE_SECONDS, never above `_idle_sleep()`."""
+        from ..services import compliance_checks as cc
+        ceiling = self._idle_sleep()
+        waits = []
+        if central and self._policy_hash_last is not None:
+            waits.append(POLL_INTERVAL_SECONDS - (time.monotonic() - self._policy_hash_last))
+        try:
+            async with get_db_context() as db:
+                row = await cc.state_row(db)
+                now = datetime.now(timezone.utc)
+                nxt = cc.next_wake(getattr(row, "compliance_check_modes", None), getattr(row, "compliance_check_last_cycles", None), now)
+                if nxt is not None:
+                    waits.append((nxt - now).total_seconds())
+        except Exception as exc:  # noqa: BLE001 - a wake that cannot read the clocks sleeps the ceiling
+            logger.warning(f"[CompliancePoller] the next due check could not be read ({type(exc).__name__}); sleeping {ceiling:.0f}s")
+        wait = min(waits) if waits else ceiling
+        return float(max(MIN_WAKE_SECONDS, min(ceiling, wait)))
 
     async def start(self) -> None:
         """Start the background task."""
@@ -722,7 +858,7 @@ def get_compliance_poller() -> CompliancePoller:
 
 
 async def start_compliance_poller() -> None:
-    """Called from main.py startup (IS_CENTRAL_REGISTRY=True only)."""
+    """Called from main.py startup where `runs_here()` (IS_CENTRAL_REGISTRY, or an operator: V0679 79-CD1)."""
     await get_compliance_poller().start()
 
 

@@ -19,7 +19,7 @@
   -->
   <div class="op-prov-adv">
     <div class="op-prov-adv-eyebrow">
-      Registry Card v0.3 overrides
+      Registry card overrides
       <span class="op-prov-adv-eyebrow-hint">— optional. Empty sections skip.</span>
     </div>
 

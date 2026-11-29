@@ -50,7 +50,7 @@ async def test_both_package_types_build(builder_type):
 
 
 def test_the_env_templates_are_in_the_tree_and_hold_placeholders_only():
-    for path in (abt.COMMON_ZKP_DIR / "dotenv.j2", abt.COMMON_ZKP_DIR / "dotenv.secret.example.j2",
+    for path in (abt.COMMON_ZKP_DIR / "dotenv.j2", abt.COMMON_ZKP_DIR / "dotenv_secret.example.j2",
                  ab.COMMON_TEMPLATE_DIR / "dotenv.example.j2"):
         text = path.read_text()
         assert "REPLACE" in text or "{{" in text or "..." in text, path

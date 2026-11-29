@@ -67,7 +67,7 @@
           </button>
         </div>
         <p v-if="treeMsg" class="hint">{{ treeMsg }}</p>
-        <div v-if="layout.nodes.length" class="tree-scroll">
+        <div v-if="layout.nodes.length" class="tree-scroll" role="region" tabindex="0" aria-label="Lineage evolution tree, scrolls sideways">
           <svg :width="layout.w" :height="layout.h" class="tree-svg" role="img" aria-label="Lineage evolution tree">
             <defs>
               <marker id="fg-arrow-spawn" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">

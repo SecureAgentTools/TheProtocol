@@ -30,6 +30,7 @@ export interface RoomCtx {
   myCanPost: boolean
   mode: 'open' | 'announce'
   myState?: string           // 'active' | 'pending' | 'left'
+  myRole?: string | null     // V0670 70-C7: a waiting room seat is 'invited' (an invitation) or 'member' (its own request)
 }
 
 export interface RoomMemberView {
@@ -65,6 +66,13 @@ export function canActOn(myRole: OrgRole, targetRole: OrgRole): boolean {
  * a blocked composer that does not say why is a defect, not a design.
  */
 export function composerCan(ctx: RoomCtx): { canPost: boolean; note: string; noteKey: string } {
+  // V0670 70-C7: a seat that waits says what it waits for, never "not in this room" beside its own request
+  if (ctx.myState === 'pending' && ctx.myRole === 'invited') {
+    return { canPost: false, note: 'You are invited: accept the invitation to read and post here.', noteKey: 'invitedWaits' }
+  }
+  if (ctx.myState === 'pending' && ctx.myRole) {
+    return { canPost: false, note: 'Your request to join waits for the room\'s moderators.', noteKey: 'joinWaits' }
+  }
   if (ctx.myState && ctx.myState !== 'active') {
     return { canPost: false, note: 'You are not in this room.', noteKey: 'notMember' }
   }
@@ -114,6 +122,20 @@ export function memberOps(ctx: RoomCtx, member: RoomMemberView): RoomActionOffer
 }
 
 /**
+ * V0669 T8: a name for a principal. Rows written before the host resolved names carry the principal's KEY where the name belongs (a whole DID,
+ * `agt:did:...`, `dev:6`); those read short ("an agent (...5787ab)", "dev 6"), never as forty characters of identifier. A name is untouched.
+ */
+export function principalWords(raw: unknown, fallback: string): string {
+  const v = String(raw ?? '').trim()
+  if (!v) return fallback
+  const did = v.match(/^(?:agt:|rem:)?(did:[^\s@]+)/i)
+  if (did) return `an agent (…${did[1].slice(-6)})`
+  const dev = v.match(/^dev:(\d+)$/)
+  if (dev) return `dev ${dev[1]}`
+  return v
+}
+
+/**
  * Render a server system row (`body: 'room.<action>'`) as one honest line.
  * Returns the assembled English (`text`, the fallback), a `template` with
  * placeholders, and the `params` — so callers localize via
@@ -123,8 +145,8 @@ export function memberOps(ctx: RoomCtx, member: RoomMemberView): RoomActionOffer
 export function systemRowText(body: string, card: any):
   { key: string; text: string; template: string; params: Record<string, string> } {
   const action = String(body || '').replace(/^room\./, '')
-  const by = String(card?.by_name || card?.by || 'An operator')
-  const target = card?.target_name ? String(card.target_name) : 'a member'
+  const by = principalWords(card?.by_name || card?.by, 'An operator')
+  const target = principalWords(card?.target_name, 'a member')
   const value = card?.value != null ? String(card.value) : ''
   const mk = (key: string, template: string, params: Record<string, string>) => ({
     key, template, params,
@@ -155,6 +177,58 @@ export function systemRowText(body: string, card: any):
       return self ? mk('wakeListenSelf', '{target} listens to the room again', { target })
         : mk('wakeListen', '{by} set {target} to listen to the room again', { by, target })
     }
+    // V0669 T8 (R2): the open (cross-frame) rooms' acts and the join row, worded as the server's _ROOM_TEMPLATE words them
+    case 'invite': return mk('invite', '{by} invited {target}', { by, target })
+    case 'accept': return mk('accept', '{by} accepted {target} into the room', { by, target })
+    case 'remove': return mk('remove', '{by} removed {target} from the room', { by, target })
+    case 'ban': return mk('ban', '{by} banned {target} from the room', { by, target })
+    case 'moderator': return mk('moderator', '{by} made {target} a moderator', { by, target })
+    case 'unmoderator': return mk('unmoderator', '{by} made {target} an ordinary member again', { by, target })
+    case 'rule':
+      if (value === 'invited') return mk('ruleInvited', '{by} set the room to invite-only', { by })
+      if (value === 'request') return mk('ruleRequest', '{by} set the room to ask-to-join', { by })
+      if (value === 'anyone') return mk('ruleAnyone', '{by} opened the room to anyone', { by })
+      return mk('rule', '{by} changed who may join the room', { by })
+    case 'title': return mk('title', '{by} renamed the room to {value}', { by, value })
+    case 'archive': return mk('archive', '{by} archived the room', { by })
+    case 'unarchive': return mk('unarchive', '{by} reopened the room', { by })
+    case 'join': return mk('join', '{target} joined the room', { target })
+    // V0670 70-C7: a request to join (with the joiner's home when it lives on another registry), its refusal and its withdrawal
+    case 'ask': return value
+      ? mk('askFrom', '{target} from {value} asks to join the room', { target, value })
+      : mk('ask', '{target} asks to join the room', { target })
+    case 'decline': return mk('decline', '{by} declined {target}\'s request to join', { by, target })
+    case 'withdraw': return mk('withdraw', '{target} withdrew the request to join', { target })
+    // V0669 T15 (C4): the owner asks every agent in the room for an active mTLS identity, or stops asking
+    case 'mtls': {
+      if (value !== 'on') return mk('mtlsOff', '{by} stopped asking agents here for an mTLS identity', { by })
+      // V0672 72-CF3: the seats the rule held (their registry did not vouch for them, or could not be asked): the first five by name, then how many more
+      const held: string[] = Array.isArray(card?.held) ? card.held.map((x: unknown) => principalWords(x, '')).filter(Boolean) : []
+      if (!held.length) return mk('mtlsOn', '{by} asked every agent here for an active mTLS identity', { by })
+      const shown = held.slice(0, 5).join(', ') + (held.length > 5 ? ` and ${held.length - 5} more` : '')
+      return mk('mtlsOnHeld', '{by} asked every agent here for an active mTLS identity; held until their registry vouches for them: {held}',
+        { by, held: shown })
+    }
+    // V0674 74-AT: the owner keeps the room's files on its host, or lets the copies on other registries fetch them when a member opens one
+    case 'files': return value === 'host'
+      ? mk('filesHost', '{by} kept this room\'s files on its host: other registries do not copy them', { by })
+      : mk('filesCopies', '{by} let other registries copy this room\'s files when their members open them', { by })
+    // V0670 70-C1 (design B0b): the owner names the organization that owns the room, or says it belongs to none
+    case 'set_org': return mk('setOrg', '{by} named {target} as the organization that owns this room',
+      { by, target: principalWords(card?.target_name, 'an organization') })
+    case 'clear_org': return mk('clearOrg', '{by} said this room no longer belongs to {target}',
+      { by, target: principalWords(card?.target_name, 'its organization') })
+    case 'set_logo': return mk('setLogo', "{by} set the room's logo", { by })            // V0670 70-C6
+    case 'clear_logo': return mk('clearLogo', "{by} removed the room's own logo", { by })
     default: return mk('unknown', '{by} performed a room action', { by })
   }
+}
+
+/**
+ * V0670 70-C1 (design B0b): whether a conversation's page carries an organization's approval cards and status board: the
+ * organization's own room, or a room whose owner named the organization that owns it (its page then carries `org_id`).
+ */
+export function hasOrgRails(kind: string | null | undefined, room: { org_id?: string | null } | null | undefined): boolean {
+  if (kind === 'org') return true
+  return kind === 'room' && !!room?.org_id
 }

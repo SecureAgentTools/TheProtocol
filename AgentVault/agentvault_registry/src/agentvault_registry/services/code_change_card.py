@@ -64,7 +64,7 @@ async def room_refusal(db: AsyncSession, room_id: str, proposer_did: Optional[st
         return "the proposer's agent cannot announce in this room"
     poster = cs.Actor("agent", agent_did=proposer_did)
     try:
-        row = await cs.resolve_membership(db, conv, poster)
+        row = await cs.resolve_membership(db, conv, poster, seat=False)   # V0670 70-C3: a check reads, never seats
     except cs.ChatError as e:
         return f"the proposer cannot announce in this room: {e.detail}"
     if row is None or row.state != "active":

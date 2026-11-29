@@ -97,8 +97,8 @@ test('admin_reads_a_developer', async ({ page, context, steps, api, a11y }) => {
 
   await steps.run('find-the-developer-by-search', 'ui:admin', async () => {
     await openAdmin('/admin/developers')
-    await page.locator('.ad-search').fill(dev.email)
-    const row = page.locator('tr.ad-row').filter({ hasText: dev.name })
+    await page.locator('.devs-search').fill(dev.email)
+    const row = page.locator('tr.devs-row').filter({ hasText: dev.name })
     await expect(row, 'the search finds the developer').toHaveCount(1)
     const r = await api.json('GET', `/api/v1/admin/developers?search=${encodeURIComponent(dev.email)}`, { token })
     expect(listOf(r.body).length, 'the API finds the same one').toBe(1)
@@ -107,28 +107,28 @@ test('admin_reads_a_developer', async ({ page, context, steps, api, a11y }) => {
   })
 
   await steps.run('developer-drawer', 'ui:admin', async () => {
-    await page.locator('tr.ad-row').filter({ hasText: dev.name }).locator('td').first().click()
-    const drawer = page.locator('aside.ad-drawer')
-    await expect(drawer.locator('.ad-drawer-title')).toHaveText(dev.name)
+    await page.locator('tr.devs-row').filter({ hasText: dev.name }).locator('td').first().click()
+    const drawer = page.locator('aside.devs-drawer')
+    await expect(drawer.locator('.devs-drawer-title')).toHaveText(dev.name)
     await settle(page)
     const agentsN = (detail.agents || []).length
     const keysN = (detail.api_keys || []).length
     expect(agentsN, 'the API holds the agent').toBe(1)
     expect(keysN, 'the API holds the key').toBe(1)
-    await expect(drawer.locator('.ad-drawer-tab').filter({ hasText: /agents/i }).locator('.ad-count')).toHaveText(String(agentsN))
-    await expect(drawer.locator('.ad-drawer-tab').filter({ hasText: /api keys|keys/i }).locator('.ad-count')).toHaveText(String(keysN))
-    await drawer.locator('.ad-drawer-tab').filter({ hasText: /agents/i }).click()
+    await expect(drawer.locator('.devs-drawer-tab').filter({ hasText: /agents/i }).locator('.devs-count')).toHaveText(String(agentsN))
+    await expect(drawer.locator('.devs-drawer-tab').filter({ hasText: /api keys|keys/i }).locator('.devs-count')).toHaveText(String(keysN))
+    await drawer.locator('.devs-drawer-tab').filter({ hasText: /agents/i }).click()
     await expect(drawer.getByText(agent.did.slice(-10)).first(), 'the agents tab names the agent by the part of its DID that differs').toBeVisible()
     await a11y(page, 'admin-read-drawer')
-    await drawer.locator('.ad-drawer-close').click()
+    await drawer.locator('.devs-drawer-close').click()
     await expect(drawer).toHaveCount(0)
     return `the drawer's counts (${agentsN} agent, ${keysN} key) match the API`
   })
 
   await steps.run('developer-by-deep-link', 'ui:admin', async () => {
     await openRoute(page, `/admin/developers?id=${encodeURIComponent(devId)}`)
-    await expect(page.locator('aside.ad-drawer .ad-drawer-title')).toHaveText(dev.name)
-    await page.locator('aside.ad-drawer .ad-drawer-close').click()
+    await expect(page.locator('aside.devs-drawer .devs-drawer-title')).toHaveText(dev.name)
+    await page.locator('aside.devs-drawer .devs-drawer-close').click()
     return 'the deep link opens the same drawer'
   })
 

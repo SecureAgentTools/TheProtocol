@@ -226,11 +226,12 @@ async def test_a_compliance_pack_is_applied_under_its_name_and_undone_and_one_ou
     """V0667 D7: a regulator's rules inside the allowed set, voted like any content change and applied to the organization's own space; outside it, refused with nothing written."""
     w = world
     before = await settings(w)
-    rules = {"data_residency": {"regions": ["de"]}, "retention": {"audit_log_days": 2555}, "reporting": {"interval_days": 90, "label": "Quarterly"}}
+    rules = {"data_residency": {"regions": ["de"]}, "retention": {"audit_log_days": 300}, "reporting": {"interval_days": 90, "label": "Quarterly"}}   # V0673 73-P1: within the cap
+    stored = {r: {**b, "mode": "shadow"} for r, b in rules.items()}              # V0673 73-P1: each rule with the mode it was voted with
     cid = (await propose(w, "compliance_pack", "eu-retention", {"rules": rules})).json()["id"]
     rec = (await vote_all(w, cid, await deciders_vote_for(w))).json()
-    assert rec["state"] == "applied" and rec["after"] == {"value": rules} and rec["checker"]["rules"][0] == "allowed_set"
-    assert (await settings(w))["compliance_packs"]["eu-retention"] == rules
+    assert rec["state"] == "applied" and rec["after"] == {"value": stored} and rec["checker"]["rules"][0] == "allowed_set"
+    assert (await settings(w))["compliance_packs"]["eu-retention"] == stored
     assert (await w.call("POST", f"/api/v1/content-changes/{cid}/undo", None, as_="owner")).json()["state"] == "undone"
     assert (await settings(w)) == before, "the pack is gone and the space is as it was"
     start = await counts(w)

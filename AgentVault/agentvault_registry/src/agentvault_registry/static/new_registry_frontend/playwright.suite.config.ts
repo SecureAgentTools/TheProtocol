@@ -22,6 +22,8 @@ const LAUNCH_ARGS = HOST_MAP.length ? [`--host-resolver-rules=${HOST_MAP.map((h)
 // flag below opens it). In the world the hostname is public on both sides: the check is the harness's, not the product's.
 if (HOST_MAP.length || process.env.FESUITE_DIST) LAUNCH_ARGS.push('--disable-features=LocalNetworkAccessChecks')
 
+const CHROMIUM_SERVER = process.env.FESUITE_WS_ENDPOINT ? { connectOptions: { wsEndpoint: process.env.FESUITE_WS_ENDPOINT } } : {}
+
 export default defineConfig({
   testDir: './e2e/suite',
   testMatch: /.*\.spec\.ts$/,
@@ -54,19 +56,31 @@ export default defineConfig({
     // The console's PWA worker would answer calls the suite never sees (page.route and the capture both miss them).
     serviceWorkers: 'block',
     launchOptions: { args: LAUNCH_ARGS },
-    // A remote browser (e2e/suite/browser-server.mjs), e.g. in a network namespace of its own; its own flags apply.
-    ...(process.env.FESUITE_WS_ENDPOINT ? { connectOptions: { wsEndpoint: process.env.FESUITE_WS_ENDPOINT } } : {}),
   },
   projects: [
+    // A remote browser (e2e/suite/browser-server.mjs), e.g. in a network namespace of its own; its own flags apply. A Chromium server serves the two
+    // Chromium projects only (V0676 76-FX: set in the shared `use`, it also bound the firefox project, which cannot speak to it; a project's undefined
+    // does not unset a shared option, measured)
     {
       name: 'desktop',
-      use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } },
+      use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 }, ...CHROMIUM_SERVER },
       grepInvert: /@phone-only/,
     },
     {
       name: 'phone',
-      use: { ...devices['Pixel 7'] },
+      use: { ...devices['Pixel 7'], ...CHROMIUM_SERVER },
       grep: /@phone/,
+    },
+    // V0676 76-FX: Firefox (his browser), for the tests tagged @firefox. Its own browser server (FESUITE_WS_ENDPOINT_FIREFOX, the runner starts it beside
+    // Chromium's); without one it launches Firefox here, never connecting a Firefox client to the Chromium server.
+    {
+      name: 'firefox',
+      use: {
+        ...devices['Desktop Firefox'], viewport: { width: 1440, height: 900 },
+        ...(process.env.FESUITE_WS_ENDPOINT_FIREFOX ? { connectOptions: { wsEndpoint: process.env.FESUITE_WS_ENDPOINT_FIREFOX } } : {}),
+        launchOptions: {},
+      },
+      grep: /@firefox/,
     },
   ],
 })

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Security, UploadFile, status
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,7 +35,9 @@ from ..services.registry_card_builder import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/admin", tags=["Registry Card v0.3 — Admin"])
+# V0677 77-K1: the tag names the card's newest version from its one constant (it said v0.3 since that release)
+from ..services.registry_card_versions import REGISTRY_CARD_VERSION  # noqa: E402
+router = APIRouter(prefix="/admin", tags=[f"Registry Card v{REGISTRY_CARD_VERSION} (admin)"])
 
 # Icon storage — same-origin to defeat XSS-via-arbitrary-host vector.
 # Path written into the runtime static dir so /static/registry-cards/... serves it.
@@ -105,6 +108,8 @@ async def rehydrate_card_assets(db: AsyncSession) -> int:
             return 0
         d = _icon_dir()
         for r in rows:
+            if r.kind not in ("icon", "avatar"):
+                continue  # V0673 73-R2: the regulator binding is served by its route, never written into the icon directory
             try:
                 target = d / f"{r.kind}.{r.ext}"
                 if target.exists():
@@ -434,6 +439,40 @@ async def rotate_registry_signing_key(
         "algorithm":          new_row.algorithm,
         "created_at":         new_row.created_at.isoformat(),
     }
+
+
+class SigningKeyRevokeBody(BaseModel):
+    """V0678 78-JA: one retired card key of this registry, revoked for compromise."""
+    rotation_seq: int = Field(..., ge=1, description="The retired key's rotation_seq (its kid is <spiffe_id>#<seq>)")
+    reason: str = Field(..., min_length=3, max_length=200, description="Why it is revoked (no secrets)")
+
+
+@router.post("/registry-signing-key/revoke", summary="Revoke a retired signing key for compromise: it verifies nothing")
+async def revoke_registry_signing_key(
+    body: SigningKeyRevokeBody,
+    db: AsyncSession = Depends(get_db),
+    current_developer: models.Developer = Security(security.require_admin_flag("admin_platform")),
+) -> Dict[str, Any]:
+    """V0678 78-JA (Guild gwo_a0ddc184e7eacd6d5624fd64): a RETIRED card key revoked for compromise leaves
+    /.well-known/registry-jwks.json at once, is published in /.well-known/registry-jwks-archive.json as `revoked`, and
+    verifies nothing from then on, whatever a record's time says. Its private half is removed. The key that signs now is
+    refused (409): rotate first. A key already revoked is answered as it stands (`already`)."""
+    from ..services.admin_audit import log_admin_action
+    from ..services.registry_card_keystore import RevokeRefused, revoke_signing_key
+    spiffe_id = _build_spiffe_id()
+    try:
+        row, already = await revoke_signing_key(db, spiffe_id, body.rotation_seq, reason=body.reason)
+    except RevokeRefused as e:
+        await db.rollback()
+        raise HTTPException(status_code=e.status, detail=e.detail)
+    kid = f"{row.registry_spiffe_id}#{row.rotation_seq}"
+    if not already:
+        await log_admin_action(db, action="registry_signing_key.revoke", actor_id=str(current_developer.id),
+                               target_type="registry_signing_key", target_id=kid, severity="warning",
+                               details={"rotation_seq": row.rotation_seq, "reason": row.revoked_reason})
+    await db.commit()
+    return {"kid": kid, "state": "revoked", "revoked_at": row.revoked_at.isoformat(), "revoked_reason": row.revoked_reason,
+            "already": already}
 
 
 @router.get("/peer-registries/{peer_id}/card", summary="View a federated peer's cached card")

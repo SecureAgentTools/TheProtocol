@@ -40,9 +40,11 @@ from agentvault_registry.database import get_db
 from agentvault_registry.security import (
     get_current_agent, get_current_developer, get_current_actor_for_read,
     require_agent_permission,
+    enforce_agent_spend,
 )
 from agentvault_registry.services import escrow
 from agentvault_registry.services import contract_settlement as cs
+from agentvault_registry.services import work_types as _wt   # V0677 77-A10: a version's test (the work type)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Contract Templates"])
@@ -63,12 +65,14 @@ def _require_enabled():
                             detail="Contract templates are disabled on this registry")
 
 
-def content_hash(terms, terms_schema, milestones) -> str:
+def content_hash(terms, terms_schema, milestones, acceptance=None) -> str:
     """sha256 over the canonical payload — the ERP interchange integrity check and the
-    cross-frame relay verification (P5)."""
-    canonical = json.dumps({"terms": terms, "terms_schema": terms_schema,
-                            "milestones": milestones},
-                           sort_keys=True, separators=(",", ":"), default=str)
+    cross-frame relay verification (P5). V0677 77-A10: a version's test (`acceptance`, the work as a whole;
+    a milestone's own rides in `milestones`) is inside it; a version without one hashes exactly as before."""
+    payload = {"terms": terms, "terms_schema": terms_schema, "milestones": milestones}
+    if acceptance is not None:
+        payload["acceptance"] = acceptance
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -165,10 +169,55 @@ def _validate_milestones_def(ms: Optional[list]) -> Optional[list]:
         out.append({"title": str(m.get("title") or f"Milestone {i}")[:200], "amount_pct": pct,
                     "terms": m.get("terms") if isinstance(m.get("terms"), dict) else None,
                     "due_days": int(m["due_days"]) if str(m.get("due_days") or "").isdigit() else None})
+        if m.get("acceptance") is not None:
+            # V0677 77-A10: the milestone's own test, named in full (nobody completes it at instantiate); carried only when named, so a
+            # milestone without one is normalized, and hashed, exactly as before
+            problems = _wt.check_block(m["acceptance"], complete=True)
+            if problems:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    detail=f"milestones[{i}].acceptance: {'; '.join(problems)}")
+            out[-1]["acceptance"] = m["acceptance"]
     if abs(total - 100.0) > 0.001:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail=f"milestones amount_pct must sum to 100 (got {total})")
     return out
+
+
+def _carries_test(acceptance, milestones) -> bool:
+    return acceptance is not None or any(isinstance(m, dict) and m.get("acceptance") is not None for m in (milestones or []))
+
+
+def _checked_test(acceptance, raw_milestones) -> None:
+    """V0677 77-A10: a new version's tests, before anything is written. Only where agreed tests are served (403 with the switch's
+    sentence while GUILD_ACCEPTANCE_MODE is off); the test for the work as a whole (services/work_types.check_block) only on a version
+    without milestones (a staged version names each milestone's test in full, checked in _validate_milestones_def)."""
+    if not _carries_test(acceptance, raw_milestones):
+        return
+    _wt.refuse_while_off()
+    if acceptance is None:
+        return
+    if raw_milestones:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail="acceptance: a version with milestones names each milestone's test in full (milestones[i].acceptance)")
+    problems = _wt.check_block(acceptance)
+    if problems:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"acceptance: {'; '.join(problems)}")
+
+
+def _tests_of_version(v: dict, fill) -> Dict[int, dict]:
+    """V0677 77-A10: the tests a contract instantiated from version `v` carries, by milestone: each milestone's own (named in full), or
+    the version's test for the work as a whole on the single milestone a version without milestones makes, completed by `fill`."""
+    ms = v.get("milestones") or []
+    if ms:
+        if fill is not None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail="test: this version's milestones name their own tests in full; nothing is left to complete")
+        return {i: dict(m["acceptance"]) for i, m in enumerate(ms, 1) if isinstance(m, dict) and m.get("acceptance") is not None}
+    try:
+        doc = _wt.complete(v.get("acceptance"), fill)
+    except _wt.WorkTypeRefusal as e:
+        raise HTTPException(e.status_code, detail=f"{e.code}: {e.sentence}") from None
+    return {1: doc} if doc is not None else {}
 
 
 async def _load_tpl(db: AsyncSession, tid: str) -> dict:
@@ -212,7 +261,7 @@ async def _holds_paid_template(db: AsyncSession, t: dict, actor: dict) -> bool:
             return True
         return (await db.execute(text(
             "SELECT p.id FROM contract_template_purchases p JOIN agents a ON a.did = p.buyer_did "
-            "WHERE p.template_id=:t AND a.creator_developer_id=:dev LIMIT 1"),
+            "WHERE p.template_id=:t AND a.creator_developer_id=:dev AND p.status='done' LIMIT 1"),
             {"t": t["id"], "dev": dev})).first() is not None
     did = actor.get("agent_did")
     if not did:
@@ -220,7 +269,7 @@ async def _holds_paid_template(db: AsyncSession, t: dict, actor: dict) -> bool:
     if did == t["owner_agent_did"]:
         return True
     return (await db.execute(text(
-        "SELECT id FROM contract_template_purchases WHERE template_id=:t AND buyer_did=:b"),
+        "SELECT id FROM contract_template_purchases WHERE template_id=:t AND buyer_did=:b AND status='done'"),
         {"t": t["id"], "b": did})).first() is not None
 
 
@@ -254,6 +303,10 @@ def _tpl_out(t: dict) -> dict:
 
 # ── schemas ──────────────────────────────────────────────────────────────────────────────────
 
+# V0677 77-A10: a test member exists only where agreed tests are served (left out of the schema while GUILD_ACCEPTANCE_MODE is off)
+_TEST_FIELD = _wt.served_field(Optional[Dict[str, Any]])
+
+
 class TemplateCreateIn(BaseModel):
     slug: str = Field(..., max_length=120, pattern=r"^[a-z0-9][a-z0-9\-]{1,118}$")
     title: str = Field(..., max_length=200)
@@ -269,6 +322,8 @@ class TemplateCreateIn(BaseModel):
     milestones: Optional[List[Dict[str, Any]]] = None
     suggested_amount: Optional[Any] = None
     suggested_deadline_seconds: Optional[int] = Field(None, ge=60, le=366 * 86400)
+    # V0677 77-A10: the version's test for the work as a whole (a milestone's own: milestones[i].acceptance), inside its content hash
+    acceptance: _TEST_FIELD = Field(None, description=_wt.TEST_MEMBER)
 
 
 class VersionIn(BaseModel):
@@ -278,6 +333,7 @@ class VersionIn(BaseModel):
     suggested_amount: Optional[Any] = None
     suggested_deadline_seconds: Optional[int] = Field(None, ge=60, le=366 * 86400)
     changelog: Optional[str] = Field(None, max_length=500)
+    acceptance: _TEST_FIELD = Field(None, description=_wt.TEST_MEMBER)
 
 
 class TemplatePatchIn(BaseModel):
@@ -296,6 +352,8 @@ class InstantiateIn(BaseModel):
     provider_did: Optional[str] = Field(None, max_length=120)
     terms_overrides: Optional[Dict[str, Any]] = None
     deadline_seconds: Optional[int] = Field(None, ge=60, le=366 * 86400)
+    # V0677 77-A10: what the version's test for the work as a whole leaves open (its single milestone's); milestones name theirs in full
+    test: _TEST_FIELD = Field(None, description=_wt.TEST_FILL_MEMBER)
 
 
 class ForkIn(BaseModel):
@@ -393,6 +451,8 @@ async def get_template_version(tid: str, n: int,
     v = dict(v)
     if v.get("suggested_amount") is not None:
         v["suggested_amount"] = str(v["suggested_amount"])
+    if v.get("acceptance") is None:
+        v.pop("acceptance", None)          # V0677 77-A10: a version without a test reads exactly as before
     return v
 
 
@@ -416,6 +476,7 @@ async def create_template(body: TemplateCreateIn,
     royalty = body.royalty_bps if body.pricing_model == "royalty" else 0
     if body.pricing_model == "royalty" and royalty <= 0:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="royalty pricing needs royalty_bps > 0")
+    _checked_test(body.acceptance, body.milestones)
     _validate_schema_def(body.terms_schema)
     ms = _validate_milestones_def(body.milestones)
     org = (await db.execute(text("SELECT organization_id FROM agents WHERE did=:d"),
@@ -437,16 +498,17 @@ async def create_template(body: TemplateCreateIn,
     await db.execute(text("""
         INSERT INTO contract_template_versions (id, template_id, version, terms, terms_schema,
             milestones, suggested_amount, suggested_currency, suggested_deadline_seconds,
-            changelog, content_hash)
+            changelog, content_hash, acceptance)
         VALUES (:id,:t,1,CAST(:tm AS JSONB),CAST(:ts AS JSONB),CAST(:ms AS JSONB),:sa,:sc,:sd,
-                'initial draft',:h)
+                'initial draft',:h,CAST(:ac AS JSONB))
     """), {"id": vid, "t": tid,
            "tm": json.dumps(body.terms) if body.terms is not None else None,
            "ts": json.dumps(body.terms_schema) if body.terms_schema is not None else None,
            "ms": json.dumps(ms) if ms is not None else None,
            "sa": Decimal(str(body.suggested_amount)).quantize(_Q) if body.suggested_amount is not None else None,
            "sc": _FRAME_CCY, "sd": body.suggested_deadline_seconds,
-           "h": content_hash(body.terms, body.terms_schema, ms)})
+           "h": content_hash(body.terms, body.terms_schema, ms, body.acceptance),
+           "ac": json.dumps(body.acceptance) if body.acceptance is not None else None})
     await db.commit()
     logger.info("[CTPL] %s created by %s (%s/%s)", tid, agent.did, body.pricing_model, body.visibility)
     return {"template_id": tid, "version_id": vid, "version": 1, "published": False}
@@ -461,6 +523,7 @@ async def create_version(tid: str, body: VersionIn,
     t = await _load_tpl(db, tid)
     if t["owner_agent_did"] != agent.did:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the owner can version")
+    _checked_test(body.acceptance, body.milestones)
     _validate_schema_def(body.terms_schema)
     ms = _validate_milestones_def(body.milestones)
     n = (await db.execute(text(
@@ -470,8 +533,8 @@ async def create_version(tid: str, body: VersionIn,
     await db.execute(text("""
         INSERT INTO contract_template_versions (id, template_id, version, terms, terms_schema,
             milestones, suggested_amount, suggested_currency, suggested_deadline_seconds,
-            changelog, content_hash)
-        VALUES (:id,:t,:v,CAST(:tm AS JSONB),CAST(:ts AS JSONB),CAST(:ms AS JSONB),:sa,:sc,:sd,:cl,:h)
+            changelog, content_hash, acceptance)
+        VALUES (:id,:t,:v,CAST(:tm AS JSONB),CAST(:ts AS JSONB),CAST(:ms AS JSONB),:sa,:sc,:sd,:cl,:h,CAST(:ac AS JSONB))
     """), {"id": vid, "t": tid, "v": int(n),
            "tm": json.dumps(body.terms) if body.terms is not None else None,
            "ts": json.dumps(body.terms_schema) if body.terms_schema is not None else None,
@@ -479,7 +542,8 @@ async def create_version(tid: str, body: VersionIn,
            "sa": Decimal(str(body.suggested_amount)).quantize(_Q) if body.suggested_amount is not None else None,
            "sc": _FRAME_CCY, "sd": body.suggested_deadline_seconds,
            "cl": (body.changelog or "")[:500],
-           "h": content_hash(body.terms, body.terms_schema, ms)})
+           "h": content_hash(body.terms, body.terms_schema, ms, body.acceptance),
+           "ac": json.dumps(body.acceptance) if body.acceptance is not None else None})
     await db.commit()
     return {"template_id": tid, "version_id": vid, "version": int(n), "published": False}
 
@@ -570,6 +634,8 @@ async def fork_template(tid: str, body: ForkIn,
         src = (await db.execute(text(
             "SELECT * FROM contract_template_versions WHERE id=:v"),
             {"v": t["current_version_id"]})).mappings().first()
+    if src is not None and _carries_test(src.get("acceptance"), src.get("milestones")):
+        _wt.refuse_while_off()             # V0677 77-A10: a version with a test is made only where tests are served
     org = (await db.execute(text("SELECT organization_id FROM agents WHERE did=:d"),
                             {"d": agent.did})).scalar()
     nid = "ctpl_" + secrets.token_hex(10)
@@ -589,8 +655,8 @@ async def fork_template(tid: str, body: ForkIn,
     await db.execute(text("""
         INSERT INTO contract_template_versions (id, template_id, version, terms, terms_schema,
             milestones, suggested_amount, suggested_currency, suggested_deadline_seconds,
-            changelog, content_hash)
-        VALUES (:id,:t,1,CAST(:tm AS JSONB),CAST(:ts AS JSONB),CAST(:ms AS JSONB),:sa,:sc,:sd,:cl,:h)
+            changelog, content_hash, acceptance)
+        VALUES (:id,:t,1,CAST(:tm AS JSONB),CAST(:ts AS JSONB),CAST(:ms AS JSONB),:sa,:sc,:sd,:cl,:h,CAST(:ac AS JSONB))
     """), {"id": vid, "t": nid,
            "tm": json.dumps(s.get("terms")) if s.get("terms") is not None else None,
            "ts": json.dumps(s.get("terms_schema")) if s.get("terms_schema") is not None else None,
@@ -598,7 +664,8 @@ async def fork_template(tid: str, body: ForkIn,
            "sa": s.get("suggested_amount"), "sc": s.get("suggested_currency") or _FRAME_CCY,
            "sd": s.get("suggested_deadline_seconds"),
            "cl": f"forked from {tid} v{s.get('version', '?')}",
-           "h": content_hash(s.get("terms"), s.get("terms_schema"), s.get("milestones"))})
+           "h": content_hash(s.get("terms"), s.get("terms_schema"), s.get("milestones"), s.get("acceptance")),
+           "ac": json.dumps(s.get("acceptance")) if s.get("acceptance") is not None else None})
     await db.commit()
     return {"template_id": nid, "version_id": vid, "forked_from": tid, "published": False}
 
@@ -611,41 +678,95 @@ async def purchase_template(tid: str, agent: models.Agent = Depends(get_current_
                             db: AsyncSession = Depends(get_db)):
     _require_enabled()
     t = await _load_tpl(db, tid)
-    actor = {"kind": "agent", "agent_did": agent.did}
-    if not await _actor_may_see(db, t, actor, listing=False):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Not visible to you")
-    if t["pricing_model"] != "purchase":
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Template is not purchase-priced")
-    if t["owner_agent_did"] == agent.did:
-        return {"ok": True, "already": "owner"}
-    existing = (await db.execute(text(
-        "SELECT id FROM contract_template_purchases WHERE template_id=:t AND buyer_did=:b"),
-        {"t": tid, "b": agent.did})).first()
-    if existing:
+    # V0669 T1b (session-code's review, seq 6230): the workflow template library's shape. The purchase's record is the
+    # claim on its legs (services/escrow.py: a status claim in front of every money leg): written 'pending' before the
+    # deposit, 'done' after the payout. The gates and the buyer's spend policy are asked only when the record is first
+    # written; a recorded purchase (a leg failed after the deposit) finishes from its record, at its price, under the same
+    # TEG keys, and is not asked again: the approval its first attempt used is gone, and a refusal then would leave the
+    # price in the treasury and the author unpaid.
+    row = await _purchase_row(db, tid, agent.did)
+    if row is None:
+        actor = {"kind": "agent", "agent_did": agent.did}
+        if not await _actor_may_see(db, t, actor, listing=False):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Not visible to you")
+        if t["pricing_model"] != "purchase":
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Template is not purchase-priced")
+        if t["owner_agent_did"] == agent.did:
+            return {"ok": True, "already": "owner"}
+        price = Decimal(str(t["price"] or 0)).quantize(_Q)
+        if price <= 0:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Template has no price set")
+        # buying a template is a spend like any other: the buyer's IRONKEY spend policy (per transaction, the rolling
+        # day, the approval step-up, the organization's ceiling) before anything is recorded or moved
+        await enforce_agent_spend(db, agent.did, price, currency=t.get("price_currency") or _FRAME_CCY,
+                                  counterparty_did=t["owner_agent_did"], same_registry=True)
+        await db.execute(text(
+            "INSERT INTO contract_template_purchases (template_id, buyer_did, price, currency, status) "
+            "VALUES (:t, :b, :p, :c, 'pending') ON CONFLICT (template_id, buyer_did) DO NOTHING"),
+            {"t": tid, "b": agent.did, "p": price, "c": t.get("price_currency") or _FRAME_CCY})
+        await db.commit()
+        # the record as stored: ours, or a concurrent first attempt's (one per buyer and template)
+        row = await _purchase_row(db, tid, agent.did)
+        if row is None:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                detail="Another attempt of this purchase was withdrawn meanwhile: try again")
+    if row["status"] == "done":
         return {"ok": True, "already": "purchased"}
-    price = Decimal(str(t["price"] or 0)).quantize(_Q)
-    if price <= 0:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Template has no price set")
+    # from here the record decides the amount: what the first attempt deposited is what a retry pays
+    price, ccy = Decimal(str(row["price"])).quantize(_Q), row["currency"]
     # buyer → treasury → author: two exactly-once legs on the SHARED rail (the CICD paid-template
-    # pattern, re-keyed). A crash between legs re-drives on retry — both keys dedup server-side.
+    # pattern, re-keyed). A retry re-drives them under the same keys, which dedup server-side.
+    from agentvault_registry.services.ledger_unavailable import refusal_from_error  # §LEDGERGATE (V0598)
     try:
         await escrow.escrow_deposit(agent.did, price, f"ctpl:{tid}:{agent.did}:in",
                                     reason="contract_escrow")
     except escrow.EscrowError as e:
-        from agentvault_registry.services.ledger_unavailable import refusal_from_error  # §LEDGERGATE (V0598)
-        raise refusal_from_error(e) or HTTPException(status.HTTP_402_PAYMENT_REQUIRED,
-                                                     detail=f"Purchase failed (insufficient balance?): {e.message}")
-    await escrow.escrow_payout(db, t["owner_agent_did"], price, f"ctpl:{tid}:{agent.did}:out",
-                               reason="contract_settle")
-    await db.execute(text("""
-        INSERT INTO contract_template_purchases (template_id, buyer_did, price, currency)
-        VALUES (:t,:b,:p,:c) ON CONFLICT (template_id, buyer_did) DO NOTHING
-    """), {"t": tid, "b": agent.did, "p": price, "c": t.get("price_currency") or _FRAME_CCY})
+        refusal = refusal_from_error(e)          # the ledger gate's own refusal (503, Retry-After), as it came
+        if 400 <= e.status_code < 500 and e.status_code != 409:
+            # a refusal before anything moved (an insufficient balance): the record goes, nothing is left to finish
+            await db.execute(text(
+                "DELETE FROM contract_template_purchases WHERE template_id=:t AND buyer_did=:b AND status='pending'"),
+                {"t": tid, "b": agent.did})
+            await db.commit()
+            raise refusal or HTTPException(status.HTTP_402_PAYMENT_REQUIRED,
+                                           detail=f"Purchase failed (insufficient balance?): {e.message}")
+        raise refusal or HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            detail=f"The ledger did not confirm the deposit ({e.message}): the purchase is recorded at {price} and a "
+                   f"retry finishes it, the deposit moving once")
+    try:
+        await escrow.escrow_payout(db, t["owner_agent_did"], price, f"ctpl:{tid}:{agent.did}:out",
+                                   reason="contract_settle")
+    except Exception as e:  # noqa: BLE001 — the record stays pending; the retry re-drives the payout under its key
+        await db.rollback()
+        logger.warning("[CTPL] %s payout to the author for %s not confirmed: %s", tid, agent.did, e)
+        raise refusal_from_error(e) or HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            detail=f"The payout to the template's author is not confirmed: the purchase is recorded at {price} and a "
+                   f"retry finishes it, each leg moving once")
+    flipped = (await db.execute(text(
+        "UPDATE contract_template_purchases SET status='done', done_at=now() "
+        "WHERE template_id=:t AND buyer_did=:b AND status='pending' RETURNING id"),
+        {"t": tid, "b": agent.did})).first()
+    if flipped is None:
+        # a concurrent attempt withdrew the record on its clean refusal after this attempt's deposit took: written back
+        flipped = (await db.execute(text(
+            "INSERT INTO contract_template_purchases (template_id, buyer_did, price, currency, status, done_at) "
+            "VALUES (:t, :b, :p, :c, 'done', now()) ON CONFLICT (template_id, buyer_did) DO NOTHING RETURNING id"),
+            {"t": tid, "b": agent.did, "p": price, "c": ccy})).first()
     await db.commit()
-    cs.emit("ContractTemplatePurchased", tid, {"buyer": agent.did, "price": str(price)})
-    logger.info("[CTPL] %s purchased by %s for %s", tid, agent.did, price)
-    return {"ok": True, "template_id": tid, "price": str(price),
-            "currency": t.get("price_currency") or _FRAME_CCY}
+    if flipped is not None:
+        cs.emit("ContractTemplatePurchased", tid, {"buyer": agent.did, "price": str(price)})
+        logger.info("[CTPL] %s purchased by %s for %s", tid, agent.did, price)
+    return {"ok": True, "template_id": tid, "price": str(price), "currency": ccy}
+
+
+async def _purchase_row(db: AsyncSession, tid: str, did: str) -> Optional[dict]:
+    """The buyer's purchase record of a template, pending or done (V0669 T1b), or None."""
+    row = (await db.execute(text(
+        "SELECT template_id, buyer_did, price, currency, status FROM contract_template_purchases "
+        "WHERE template_id=:t AND buyer_did=:b"), {"t": tid, "b": did})).mappings().first()
+    return dict(row) if row else None
 
 
 @router.post("/api/v1/contracts/templates/{tid}/instantiate", status_code=status.HTTP_201_CREATED,
@@ -674,12 +795,15 @@ async def instantiate_template(tid: str, body: InstantiateIn, request: Request,
     price_paid = None
     if t["pricing_model"] == "purchase" and t["owner_agent_did"] != agent.did:
         bought = (await db.execute(text(
-            "SELECT price FROM contract_template_purchases WHERE template_id=:t AND buyer_did=:b"),
+            "SELECT price FROM contract_template_purchases WHERE template_id=:t AND buyer_did=:b AND status='done'"),
             {"t": tid, "b": agent.did})).first()
         if not bought:
             raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED,
                                 detail=_BUY_FIRST + ", then instantiate freely")
         price_paid = Decimal(str(bought[0]))
+    tests = _tests_of_version(v, body.test)
+    if tests:
+        _wt.refuse_while_off()             # V0677 77-A10: a contract carries a template's tests only where tests are served
     total = Decimal(str(body.total_amount if body.total_amount is not None
                         else (v.get("suggested_amount") or 0))).quantize(_Q)
     terms = dict(v.get("terms") or {})
@@ -712,7 +836,7 @@ async def instantiate_template(tid: str, body: InstantiateIn, request: Request,
         template_version_id=v["id"], template_royalty_bps=royalty_bps,
         template_price_paid=price_paid,
         fee_bps=int(os.getenv("TEMPLATE_CONTRACT_FEE_BPS", "0")),
-        actor_did=agent.did, request=request)
+        actor_did=agent.did, request=request, milestone_tests=tests or None)
     out = dict(c)
     for k in ("total_amount", "fee_charged", "template_price_paid"):
         if out.get(k) is not None:

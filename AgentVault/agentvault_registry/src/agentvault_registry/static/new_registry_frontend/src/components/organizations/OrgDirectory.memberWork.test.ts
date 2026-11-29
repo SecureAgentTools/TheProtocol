@@ -56,15 +56,15 @@ describe("#/firms: a firm's own work and its agents' own work, apart", () => {
 
     const line = sessions.find('[data-testid="org-directory-member-work"]')
     expect(line.exists()).toBe(true)
-    expect(line.text()).toBe('By its agents: 52 jobs delivered, 3 commissioned')
+    expect(line.text()).toMatch(/By its agents\s*52\s*3/)
     expect(line.attributes('title')).toMatch(/never added/i)
     expect(sessions.find('.odir__meta').text(), 'the firm\'s own count is not the agents\'').not.toContain('52')
 
-    expect(reach.find('.odir__meta').text()).toContain('2 jobs settled as the firm')
+    expect(reach.find('[data-testid="org-directory-settled"]').text()).toMatch(/As the firm\s*2/)
     expect(reach.find('[data-testid="org-directory-member-work"]').exists(), 'no line where its agents have none').toBe(false)
 
-    expect(solo.find('[data-testid="org-directory-member-work"]').text()).toBe('By its agents: 1 jobs delivered, 0 commissioned')
-    expect(solo.find('.odir__meta').text()).toContain('1 job settled as the firm')
+    expect(solo.find('[data-testid="org-directory-member-work"]').text()).toMatch(/By its agents\s*1\s*0/)
+    expect(solo.find('[data-testid="org-directory-settled"]').text()).toMatch(/As the firm\s*1/)
 
     const fed = w.find('[data-testid="org-directory-fed"]')
     expect(fed.find('[data-testid="org-directory-member-work"]').exists(), 'the index carries no such number').toBe(false)

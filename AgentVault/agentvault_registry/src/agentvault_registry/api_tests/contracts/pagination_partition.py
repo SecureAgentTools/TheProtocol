@@ -68,6 +68,8 @@ PAGED_PUBLIC: Tuple[Tuple[str, str, Dict[str, str]], ...] = (
     ("theprotocol_getFederationDisputeSettlements", "3", {}),
     # V0660 (a): the quantum workload search pages discovery's quantum population (listed where the mode serves it)
     ("theprotocol_discoverQuantumAgents", "1", {}),
+    # V0677 77-B4: the protocol's backlog (listed where CODE_BACKLOG_ENABLED is on; off, the route refuses and the row reads NOT MEASURED)
+    ("theprotocol_listBacklog", "1", {}),
 )
 PAGED_ADMIN: Tuple[Tuple[str, str, Dict[str, Any]], ...] = (
     ("theprotocol_getAdminAgents", "admin", {}),

@@ -746,7 +746,7 @@
             <button class="mcpc-endpoint" @click="copyUrl(mcp.toolsets, $event)">
               <div class="mcpc-endpoint-top">
                 <span class="mcpc-endpoint-label">TOOLSET BUCKETS</span>
-                <span class="mcpc-endpoint-count">12 buckets</span>
+                <span class="mcpc-endpoint-count">26 buckets</span>
               </div>
               <code class="mcpc-endpoint-url">{{ mcp.toolsetsShort }}</code>
               <span class="mcpc-endpoint-copy">click to copy · wallet, discovery, exchange, guild and more. enableToolset persists a selection for 24h</span>

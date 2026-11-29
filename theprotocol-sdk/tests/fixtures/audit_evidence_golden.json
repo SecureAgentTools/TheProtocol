@@ -1,0 +1,68 @@
+{
+  "made_by": "AgentVault services/audit_evidence.py and attestation_signer.py (V0671 71-A6), a fixed test key",
+  "pubkey_b64": "3uBYJFdyGSOOmUYA2sKxOCyBcAzihypcU1F1f5mV3zI=",
+  "manifest": {
+    "cut": {
+      "settled_seq": null
+    },
+    "grant": {
+      "id": "agr_golden",
+      "scope_kind": "developer"
+    },
+    "issued_at": "2026-11-22T10:06:00+00:00",
+    "issuer": {
+      "registry_card": null,
+      "signing_pubkey_b64": "3uBYJFdyGSOOmUYA2sKxOCyBcAzihypcU1F1f5mV3zI=",
+      "trust_bundle_pem": null,
+      "trust_domain": "golden.test"
+    },
+    "kind": "tp.audit.evidence.v1",
+    "merkle_root": "2a6c7d2cd85a9cdf95bef2c340f4e462704415551be201ddc6c9c7c4bf8e9c61",
+    "read_count": 2,
+    "reads": [
+      {
+        "answer_sha256": "a87a2e6e2e4d15dc098e07f15b650b74e83128931a52844b6ddc1755e56626b6",
+        "endpoint": "/api/v1/audit/agr_golden/account",
+        "i": 0,
+        "params_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "read": "account",
+        "read_at": "2026-11-22T10:00:00+00:00",
+        "reader": "developer:2",
+        "rows_returned": 1
+      },
+      {
+        "answer_sha256": "3b93952ff1ebb3122d5070544daf97c067e6e590a625969c1c2ef7e175950e1a",
+        "endpoint": "/api/v1/audit/agr_golden/account",
+        "i": 1,
+        "params_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "read": "account",
+        "read_at": "2026-11-22T10:05:00+00:00",
+        "reader": "developer:2",
+        "rows_returned": 1
+      }
+    ],
+    "signature": "SzDdTdF2r2giocRBU3BYRG54BBfrhuYqBAAke8KtRxQvzjX/U4LfT8dkuQ565SWP/E5dSdypO5X2tkoUZ5eKBw==",
+    "signature_alg": "Ed25519",
+    "signature_pubkey_id": "919e838031965c0b"
+  },
+  "answers": [
+    {
+      "grant_id": "agr_golden",
+      "read": "account",
+      "served_at": "2026-11-22T10:00:00+00:00",
+      "data": {
+        "name": "Zoë Example",
+        "agents": 2
+      }
+    },
+    {
+      "grant_id": "agr_golden",
+      "read": "account",
+      "served_at": "2026-11-22T10:05:00+00:00",
+      "data": {
+        "name": "Zoë Example",
+        "agents": 3
+      }
+    }
+  ]
+}

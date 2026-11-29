@@ -49,7 +49,7 @@ import uuid
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -244,31 +244,130 @@ class ProcurementCapExceeded(ValueError):
     FIRST and answer 403 (an authority refusal, not a conflict)."""
 
 
-async def _procurement_cap_or_raise(
-    db: AsyncSession, org_id: str, developer_id: int, amount: Decimal,
-) -> None:
-    """§ORGSPEND — THE one choke point for HOW MUCH a member may move for the firm.
+# Batch B P1 (O3): the statuses whose bounty went back to the poster. Every other order the treasury posted in the last
+# 24 hours counts against the day limit, whatever it became (open, awarded, submitted, disputed, settled, ...).
+_DAY_UNCOUNTED_STATUSES = ("cancelled", "expired")
 
-    Called by every dev-driven org-money draw (fund, sweep, and the work-order
-    commissioning draw). Per-TRANSACTION by design — that is what one stateless check
-    can promise honestly; a per-window budget would need spend state and is a named
-    future option, not this. Remit (money INTO the treasury) is never capped.
-    Caps live in the org settings catalog (`procurement_limit_default` +
-    `procurement_limits` per-member overrides, resolved by org_policy.procurement_cap);
-    unset/0 = unlimited, so pre-existing orgs behave exactly as before."""
-    from agentvault_registry.services.org_policy import procurement_cap
+
+async def day_committed(db: AsyncSession, poster_did: str) -> Decimal:
+    """What the organization's treasury has committed on the Guild in the last 24 hours: the bounties of its orders posted in that window, cancelled and expired
+    ones not counted. ONE definition, read by the post's day check (under its lock) and by the Settings tab's budget line (V0669 T17), so the two cannot differ."""
+    committed = (await db.execute(text(
+        "SELECT COALESCE(SUM(bounty), 0) FROM guild_work_orders WHERE poster_did = :p "
+        "AND created_at > clock_timestamp() - interval '24 hours' AND status NOT IN :uncounted"
+    ).bindparams(bindparam("uncounted", expanding=True)),
+        {"p": str(poster_did), "uncounted": list(_DAY_UNCOUNTED_STATUSES)})).scalar()
+    return Decimal(str(committed or 0))
+
+
+async def commissioner_day_committed(db: AsyncSession, poster_did: str, commissioner_did: str) -> Decimal:
+    """V0677 77-H1: what one commissioner of the organization committed on the Guild in the last 24 hours, the same window and the
+    same statuses as `day_committed`: the treasury's orders it posted itself (the `posted` event names it as the actor, the agent
+    door's own rule) and those its hands posted under its permits (org_door_permit_uses names it as the commissioner of record)."""
+    committed = (await db.execute(text(
+        "SELECT COALESCE(SUM(o.bounty), 0) FROM guild_work_orders o WHERE o.poster_did = :p "
+        "AND o.created_at > clock_timestamp() - interval '24 hours' AND o.status NOT IN :uncounted "
+        "AND (EXISTS (SELECT 1 FROM guild_order_events e WHERE e.order_id = o.id AND e.event_type = 'posted' AND e.actor_did = :c) "
+        "OR EXISTS (SELECT 1 FROM org_door_permit_uses u WHERE u.order_id = o.id AND u.commissioner_did = :c "
+        "AND u.door_right = 'post'))"
+    ).bindparams(bindparam("uncounted", expanding=True)),
+        {"p": str(poster_did), "c": str(commissioner_did), "uncounted": list(_DAY_UNCOUNTED_STATUSES)})).scalar()
+    return Decimal(str(committed or 0))
+
+
+def _plain(d: Decimal) -> str:
+    """A Decimal as a person writes it (6, 2.5), not as a Numeric(30,10) column returns it (6.0000000000)."""
+    s = format(d, "f")
+    return s.rstrip("0").rstrip(".") if "." in s else s
+
+
+async def _procurement_cap_or_raise(
+    db: AsyncSession, org_id: str, developer_id: Optional[int], amount: Decimal, *,
+    agent_did: Optional[str] = None, commissioning_poster: Optional[str] = None, permit=None,
+) -> None:
+    """§ORGSPEND — THE one choke point for HOW MUCH a member, or one of the organization's agents, may move for the firm.
+
+    Called by every org-money draw (fund, sweep, and the work-order commissioning draw). Remit (money INTO the treasury)
+    is never capped. Caps live in the org settings catalog, resolved by org_policy: unset/0 = unlimited, so an
+    organization that sets none behaves exactly as before (one settings read, no lock, no sum).
+
+    1. Per TRANSACTION (every draw): `procurement_limit_default` and the actor's own `procurement_limits` override, the
+       member's developer id, or (Batch B P1) the agent's DID when `agent_did` names the agent commissioning.
+    2. Per DAY (Batch B P1, O3; commissioning only, `commissioning_poster` = the treasury that will post the order):
+       `procurement_limit_day` against the bounties the organization's treasury posted in the last 24 hours, cancelled
+       and expired ones not counted. The sum is read under a transaction-scoped advisory lock per organization, so the
+       caller must INSERT and COMMIT the order in this same transaction (routers/guild._post_order does): a second post
+       waits for the first's commit and then counts it. Transaction-scoped on purpose: pgbouncer pools by transaction,
+       and the lock ends with the transaction whichever way it ends.
+    3. Per DAY per COMMISSIONER (V0677 77-H1; commissioning only): the agent's own entry in `procurement_limits_day` against
+       what it committed in the last 24 hours, its own posts and its hands' (commissioner_day_committed), under the same lock.
+    4. A PERMIT (V0677 77-H1; `permit`, the services/org_door_permits.DoorPermit a hand posts under, `agent_did` then being its
+       issuer, the commissioner of record): its own limit per order, then its count and amount per day (org_door_permits.day_check,
+       under a lock per permit). The caller records the post's use in this same transaction (routers/org_commission.post_org_order).
+       Under a permit the compliance pack's hold comes last and may not ask for an approval (pack_rules.hold_payment's `may_ask`):
+       a hand's draw at or above the pack's threshold is refused, never held as its issuer's."""
+    from agentvault_registry.services.org_policy import procurement_cap, procurement_day_limit, procurement_day_limit_for
 
     row = (await db.execute(text(
         "SELECT settings FROM organizations WHERE id = :o"
     ), {"o": str(org_id)})).first()
     settings = row[0] if row and isinstance(row[0], dict) else None
-    cap = procurement_cap(settings, developer_id)
+    cap = procurement_cap(settings, developer_id, agent_did=agent_did)
     if cap is not None and amount > cap:
+        if agent_did:
+            raise ProcurementCapExceeded(
+                f"procurement limit {_plain(cap)} for this agent: this draw is {_plain(amount)}. "
+                "An org owner can raise it in Settings (procurement_limit_default, or this agent's DID "
+                "in procurement_limits)."
+            )
         raise ProcurementCapExceeded(
             f"procurement limit {cap} for this member — this draw is {amount}. "
             "An org owner can raise the limit in Settings (procurement_limit_default "
             f"or a procurement_limits override for developer {developer_id})."
         )
+    if permit is not None and permit.max_per_order is not None and amount > permit.max_per_order:
+        raise ProcurementCapExceeded(
+            f"this permit's limit per order is {_plain(permit.max_per_order)}: this order is {_plain(amount)}. The organization's "
+            "agent that issued it can issue another, within its own limit."
+        )
+    # V0673 73-P2 (his answer 4): the compliance pack's payment threshold binds the treasury's draws too (services/pack_rules.hold_treasury_draw);
+    # deny-only, before any money moves, every write on its own session (the day-budget lock below stays this transaction's).
+    # V0677 77-H1: a draw under a permit asks it last, after every deny-only check below, and tells it it may not ask (refused instead).
+    import os as _os
+    from agentvault_registry.services import pack_rules
+    if permit is None:
+        await pack_rules.hold_treasury_draw(db, org_id=str(org_id), developer_id=developer_id, agent_did=agent_did, amount=amount,
+                                            currency=_os.getenv("FRAME_CURRENCY") or None, ref=commissioning_poster)
+    day = procurement_day_limit(settings) if commissioning_poster else None
+    own_day = procurement_day_limit_for(settings, agent_did) if commissioning_poster else None
+    if day is not None or own_day is not None:
+        await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                         {"k": f"org_procurement_day:{org_id}"})
+    if day is not None:
+        committed = await day_committed(db, commissioning_poster)
+        if committed + amount > day:
+            raise ProcurementCapExceeded(
+                f"the organization's budget is {_plain(day)} a day: {_plain(committed)} is committed in the last 24 h, "
+                f"this draw is {_plain(amount)}. An org owner can raise procurement_limit_day in Settings."
+            )
+    if own_day is not None:
+        mine = await commissioner_day_committed(db, commissioning_poster, agent_did)
+        if mine + amount > own_day:
+            raise ProcurementCapExceeded(
+                f"the commissioning agent's budget is {_plain(own_day)} a day: {_plain(mine)} is committed through it in the last "
+                f"24 h, this draw is {_plain(amount)}. An org owner can raise its entry in procurement_limits_day in Settings."
+            )
+    if permit is not None and commissioning_poster:
+        from agentvault_registry.services import org_door_permits as _odp
+        try:
+            await _odp.day_check(db, permit, amount=amount)
+        except _odp.PermitRefusal as exc:
+            raise ProcurementCapExceeded(exc.sentence) from None
+    if permit is not None:
+        # last, and never asking: a hand's post at or above the pack's threshold is refused, so no approval is asked as the permit's
+        # issuer (the payer the hold names), none is used, and none is asked for an act a limit above refuses anyway
+        await pack_rules.hold_treasury_draw(db, org_id=str(org_id), developer_id=developer_id, agent_did=agent_did, amount=amount,
+                                            currency=_os.getenv("FRAME_CURRENCY") or None, ref=commissioning_poster, may_ask=False)
 
 
 async def fund_agent_from_org(

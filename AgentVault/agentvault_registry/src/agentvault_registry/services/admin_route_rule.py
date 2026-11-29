@@ -40,6 +40,12 @@ def _flags(dependant: Any, out: set) -> set:
             name = inspect.getclosurevars(call).nonlocals.get("flag_name")
             if isinstance(name, str) and name.startswith("admin_"):
                 out.add(name[len("admin_"):])
+        elif getattr(call, "__qualname__", "") == "require_admin_flag_any.<locals>._check":
+            # V0675 75-RO: an any-of gate is named by its FIRST (narrow) flag; the console's rule for that flag (services/adminFlagRule.ts)
+            # opens it for the others too, as 'regulator' does for platform admin
+            names = inspect.getclosurevars(call).nonlocals.get("flag_names") or ()
+            if names and isinstance(names[0], str) and names[0].startswith("admin_"):
+                out.add(names[0][len("admin_"):])
         _flags(sub, out)
     return out
 

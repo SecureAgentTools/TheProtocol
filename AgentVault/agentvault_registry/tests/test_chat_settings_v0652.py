@@ -50,7 +50,7 @@ def row(monkeypatch):
     async def _conv(db, cid):
         return SimpleNamespace(id=cid, kind="dm", org_id=None)
 
-    async def _member(db, conv, actor):
+    async def _member(db, conv, actor, **kw):   # resolve_membership's keywords (announce_ok, auto_join, mtls: Batch B P4)
         return r
     monkeypatch.setattr(cs, "_get_conversation", _conv)
     monkeypatch.setattr(cs, "resolve_membership", _member)

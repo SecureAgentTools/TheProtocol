@@ -297,7 +297,7 @@ async def _exec_step(rpc_call: RpcCall, parse: ParseResult,
     # named skip), and an internal error is a server error (the JSON-RPC twin of a 5xx), whatever the HTTP code says.
     probe_skip = _dispatcher_refusal_skip(tool, _rpc_code, _rpc_msg, tier)
     if not probe_skip and no_http_status(code):
-        # §MCPTEST30 (V0545): under "any" a missing status read as 0 < 500, a pass: getArenaMatchMap was recorded healthy
+        # §MCPTEST30 (V0545): under "any" a missing status read as 0 < 500, a pass: a read was recorded healthy
         # with no status and an empty answer (strict run 3e49fcef, 2026-10-02 03:19Z). It measured nothing.
         probe_skip = lost_answer_sentence(tool, code)
     if probe_skip:
@@ -305,6 +305,15 @@ async def _exec_step(rpc_call: RpcCall, parse: ParseResult,
     elif _rpc_code == -32603:
         step_ok = expect_status == "error_5xx"
         fail = None if step_ok else f"step '{tool}' internal error from the dispatcher: {_rpc_msg}"
+
+    # V0678 78-AC: a tool whose contract names its answer's shape (SHAPE_HELD_IN_LIFECYCLES) is held to it here too: the admin
+    # pass records a lifecycle's row for it, and a healthy row used to say only that the call came back.
+    if step_ok and expect_status == "success":
+        from agentvault_registry.api_tests.contracts.mcp_contracts import SHAPE_HELD_IN_LIFECYCLES, get_contract, shape_problem
+        if tool in SHAPE_HELD_IN_LIFECYCLES:
+            _shape = shape_problem(get_contract(tool), inner)
+            if _shape:
+                step_ok, fail = False, f"step '{tool}' {_shape}"
 
     # Phase-5 (sprint 5.7): verifier probes count as coverage ONLY when the
     # probe call succeeded. A probe is identified by
@@ -3433,51 +3442,6 @@ async def lifecycle_deployment_safe_paths(rpc: RpcCall, parse: ParseResult,
                            dev_jwt, outcomes, "a pipeline that does not exist", codes=(404,), text="pipeline not found")
 
 
-async def lifecycle_arena_safe_paths(rpc: RpcCall, parse: ParseResult,
-                                       bag: Any, outcomes: Dict[str, dict]) -> None:
-    """Arena match creation, then the two reads asked about the match made (§MCPTEST30 V0636: they were only ever
-    asked about one that does not exist); the unknown-match probes stay, as refusal rows. V0666: where the target's games are
-    off (games_enabled false) nothing is called and every arena row is NOT MEASURED."""
-    _off = _switches.unmeasured_off("theprotocol_createArenaMatch")
-    if _off:
-        for _t, _tier in (("theprotocol_createArenaMatch", "1"), ("theprotocol_getArenaMatch", "1"),
-                          ("theprotocol_getArenaMatchMap", "1"), ("theprotocol_getArenaMatchBets", "1")):
-            outcomes[_t] = _not_measured(_t, _tier, _off)
-        return
-    # createArenaMatch is developer-tier (administrators only, D6-634); the route reads mode and add_bots
-    # §BEARER4 2026-09-07 — the MCP ENDPOINT wants a bearer on every path (401 otherwise) even for a tier-1 TOOL: with
-    # none, the call 401'd with an EMPTY body and the lifecycle recorded it healthy under expect_status="any", so the
-    # tool was never measured. A bearer does not change the tool's tier.
-    ok_match, r_match = await _exec_step(rpc, parse, "theprotocol_createArenaMatch", "1",
-                                         {"match_config": {"mode": "battle_royale", "add_bots": 2}},
-                                         bag.developer_jwt, outcomes, expect_status="any")
-    match_id = r_match.get("match_id") if ok_match and isinstance(r_match, dict) else None
-    if match_id:
-        ok_m, r_m = await _exec_step(rpc, parse, "theprotocol_getArenaMatch", "1", {"match_id": match_id},
-                                     bag.developer_jwt, outcomes)
-        state = r_m.get("state") if ok_m and isinstance(r_m, dict) and isinstance(r_m.get("state"), dict) else None
-        if ok_m and (state or {}).get("match_id") != match_id:
-            outcomes["theprotocol_getArenaMatch"]["healthy"] = False
-            outcomes["theprotocol_getArenaMatch"]["fail_reason"] = (
-                f"BUG-FIND: getArenaMatch answered match {(state or {}).get('match_id')!r} for {match_id!r}")
-        ok_map, r_map = await _exec_step(rpc, parse, "theprotocol_getArenaMatchMap", "1", {"match_id": match_id},
-                                         bag.developer_jwt, outcomes)
-        if ok_map and not (isinstance(r_map, dict) and r_map.get("map")):
-            outcomes["theprotocol_getArenaMatchMap"]["healthy"] = False
-            outcomes["theprotocol_getArenaMatchMap"]["fail_reason"] = (
-                f"BUG-FIND: getArenaMatchMap answered no map for the match {match_id} just made")
-    else:
-        for _t in ("theprotocol_getArenaMatch", "theprotocol_getArenaMatchMap"):
-            outcomes[_t] = _not_measured(_t, "1", "NOT MEASURED: createArenaMatch made no match to read")
-    await _ef.refusal_step(rpc, parse, "theprotocol_getArenaMatch", "1", {"match_id": "phase5-no-such-match"},
-                           bag.developer_jwt, outcomes, "a match that does not exist", codes=(404,), text="not found")
-    await _exec_step(rpc, parse, "theprotocol_getArenaMatchBets", "1",
-                      {"match_id": "phase5-no-such-match"},
-                      bag.developer_jwt, outcomes, expect_status="any")
-    await _ef.refusal_step(rpc, parse, "theprotocol_getArenaMatchMap", "1", {"match_id": "phase5-no-such-match"},
-                           bag.developer_jwt, outcomes, "a match that does not exist", codes=(404,), text="not found")
-
-
 async def lifecycle_bundle_download_safe(rpc: RpcCall, parse: ParseResult,
                                             bag: Any, outcomes: Dict[str, dict]) -> None:
     """downloadBundle / downloadBundleViaOnboard / downloadPipelineTemplate /
@@ -3589,16 +3553,6 @@ async def _exec_function_safe(rpc, parse, tool, tier, args, jwt, outcomes):
 
 
     # disable/enable webhook admin already covered in webhook lifecycle
-
-
-async def lifecycle_arena_leaderboard(rpc: RpcCall, parse: ParseResult,
-                                          bag: Any, outcomes: Dict[str, dict]) -> None:
-    """getArenaLeaderboard with game_type — sandbox has matches for robowars."""
-    # Tier 1 — no auth needed
-    for game_type in ("robowars", "snake", "trading", "td"):
-        await _exec_step(rpc, parse, "theprotocol_getArenaLeaderboard", "1",
-                          {"game_type": game_type},
-                          bag.developer_jwt, outcomes, expect_status="any")
 
 
 async def lifecycle_transfer_direct(rpc: RpcCall, parse: ParseResult,
@@ -3809,7 +3763,7 @@ async def lifecycle_dispute_paths(rpc: RpcCall, parse: ParseResult,
 
 async def lifecycle_agent_card_reads(rpc: RpcCall, parse: ParseResult,
                                          bag: Any, outcomes: Dict[str, dict]) -> None:
-    """getAgentCardById / getAgentCardByHRI / getAgentCardByHumanReadableId
+    """getAgentCardById / getAgentCardByHRI (getAgentCardByHumanReadableId is its alias since V0669)
     using sentinel's agent_card_id / human_readable_id from setup."""
     card_id = bag.flow_values.get("agent_card_id")
     hri = bag.flow_values.get("human_readable_id")
@@ -3831,9 +3785,6 @@ async def lifecycle_agent_card_reads(rpc: RpcCall, parse: ParseResult,
                       # EMPTY body and the lifecycle recorded it healthy under expect_status="any",
                       # so the tool was never measured. A bearer does not change the tool's tier.
                       bag.developer_jwt, outcomes, expect_status="any")
-        await _exec_step(rpc, parse, "theprotocol_getAgentCardByHumanReadableId", "1",
-                          {"human_readable_id": hri},
-                          bag.developer_jwt, outcomes, expect_status="any")
     else:
         await _exec_step(rpc, parse, "theprotocol_getAgentCardByHRI", "1",
                           {"human_readable_id": "phase5-no-such-hri"},
@@ -3843,9 +3794,6 @@ async def lifecycle_agent_card_reads(rpc: RpcCall, parse: ParseResult,
                       # EMPTY body and the lifecycle recorded it healthy under expect_status="any",
                       # so the tool was never measured. A bearer does not change the tool's tier.
                       bag.developer_jwt, outcomes, expect_status="any")
-        await _exec_step(rpc, parse, "theprotocol_getAgentCardByHumanReadableId", "1",
-                          {"human_readable_id": "phase5-no-such-hri"},
-                          bag.developer_jwt, outcomes, expect_status="any")
     # getAgentTemplate with bad template_id
     await _exec_step(rpc, parse, "theprotocol_getAgentTemplate", "3",
                       {"template_id": "phase5-no-such-template"},
@@ -7405,7 +7353,6 @@ LIFECYCLES: List[Dict[str, Any]] = [
     {"name": "federation_safe_paths",     "runner": lifecycle_federation_safe_paths},
     {"name": "contract_safe_paths",       "runner": lifecycle_contract_safe_paths},
     {"name": "deployment_safe_paths",     "runner": lifecycle_deployment_safe_paths},
-    {"name": "arena_safe_paths",          "runner": lifecycle_arena_safe_paths},
     {"name": "bundle_download_safe",      "runner": lifecycle_bundle_download_safe},
     {"name": "agent_admin_paths",         "runner": lifecycle_agent_admin_paths},
     {"name": "org_member_invite",         "runner": lifecycle_org_member_invite},
@@ -7416,7 +7363,6 @@ LIFECYCLES: List[Dict[str, Any]] = [
     #  found" and measured nothing; the phase-6 admin lifecycles and the admin contracts cover all 136 tools.)
     # ── Sprint 5.12 mega-batch — TEG direct / attestation / contract /
     #     dispute / agent card / circuit / OAuth / misc ──
-    {"name": "arena_leaderboard",         "runner": lifecycle_arena_leaderboard},
     {"name": "transfer_direct",           "runner": lifecycle_transfer_direct},
     # §MCPTEST30 2026-10-01: a keyed money call retried moves money once
     {"name": "money_idempotent_replay",   "runner": lifecycle_money_idempotent_replay},

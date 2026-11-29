@@ -98,6 +98,9 @@ def card(ctype: str) -> dict:
         "content.change.live": {"change_id": "ct_000000000000000000000004", "kind": "console_text", "title": "A tagline", "state": "balloting",
                                 "line": {"slug": "lyceum", "release_name": "V0666_lyceum"}, "checker": {"state": "ok", "rules": ["schema"]},
                                 "ballot": {"votes": 0}},
+        # V0674 74-RC: an organization's compliance report, a door to it in its room
+        "compliance.report": {"report_id": 1, "organization": "org-x", "pack": "supervisor", "number": 1,
+                              "period_start": "2026-11-15T00:00:00+00:00", "period_end": "2026-11-22T00:00:00+00:00"},
         "topup.offer": {"amount": "10", "currency": "ECU"},
     }[ctype]
     out = {"v": 1, "type": ctype, "data": data}

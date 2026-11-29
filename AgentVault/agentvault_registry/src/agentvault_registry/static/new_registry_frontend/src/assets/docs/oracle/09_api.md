@@ -278,6 +278,7 @@ Every registry serves a signed description of itself at fixed public paths. No c
 |---|---|
 | `/.well-known/registry-card.json` | the full card: identity, operator, capabilities, fees, federation, policy, economic block, stats, endpoints, links, commitments, lifecycle, `compliance` and the EdDSA `signature` |
 | `/.well-known/registry-jwks.json` | the public signing keys: the current one and any in its 7-day grace period after a rotation |
+| `/.well-known/registry-jwks-archive.json` | every retired or revoked signing key, with its state and its window (from its first signature to its retirement): a record signed long ago is checked against it when its key has left the key set. A retired key verifies only a record whose own signed time lies inside its window; a revoked key verifies nothing |
 | `/.well-known/registry-card-schema.json` | the JSON Schema (Draft 2020-12) of the card |
 | `/api/v1/public/registry-card` | the same card in an envelope, read through this registry: without parameters this registry's own card; `?peer=<name>` a federated peer's cached card, with this registry's own verdict on the peer's signature and licence |
 
@@ -350,7 +351,7 @@ Everything under `/api/v1/developers/me/` takes your developer token (or API key
 | `GET /developers/me/agents` | your agents. `limit` defaults to 200 and is capped at 500; `q=` searches server-side beyond that window; `offset` pages |
 | `GET /developers/me/agent-dids` | the DIDs of all your agents, without cards or balances (up to 50,000; `complete` and `total` say when it is truncated) |
 | `POST /developers/me/agents/balances` | many balances in one call, each row carrying its own error if one fails |
-| `GET /developers/me/teg-summary` | the consolidated wallet view |
+| `GET /developers/me/teg-summary` | the consolidated wallet view: liquid, the voting locks, and what the fleet's own agents hold (bonds, open AGORA buy escrow, Guild escrow from their own wallets, escrowed contract totals not yet released) by kind and by agent; open payment authorizations are named beside it (they hold nothing), and the part of liquid in organizations' treasuries |
 | `GET /developers/me/earnings` | what came in, and from what |
 | `GET /developers/me/failures` | things that failed on your behalf, with a re-drive where one is safe |
 | `GET /developers/me/work` | contracts and Guild orders you are a party to |

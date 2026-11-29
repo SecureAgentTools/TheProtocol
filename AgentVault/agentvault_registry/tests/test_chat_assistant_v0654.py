@@ -37,7 +37,10 @@ ADMIN = SimpleNamespace(id=6, name="maintainer", email="m@example.test", is_acti
                         token_version=0, must_change_password=False, two_fa_enabled=True)
 PLAIN = SimpleNamespace(id=7, name="reader", email="r@example.test", is_active=True, is_admin=False, is_verified=True,
                         token_version=0, must_change_password=False, two_fa_enabled=True)
-DEVS = {6: ADMIN, 7: PLAIN}
+# V0678 77-AI: a second administrator (a frame admin's login, which others can hold): the bridge answers its owner alone
+OTHER_ADMIN = SimpleNamespace(id=8, name="frame admin", email="fa@example.test", is_active=True, is_admin=True, is_verified=True,
+                              token_version=0, must_change_password=False, two_fa_enabled=True)
+DEVS = {6: ADMIN, 7: PLAIN, 8: OTHER_ADMIN}
 MINE = "did:theprotocol:eu.theprotocol.cloud:00000000-0000-4000-8000-0000000000a1"     # an agent of the admin's
 THEIRS = "did:theprotocol:eu.theprotocol.cloud:00000000-0000-4000-8000-0000000000b2"   # an agent of the reader's
 AGENTS = {MINE: SimpleNamespace(did=MINE, id=11, status="active", name="Atlas", creator_developer_id=6),
@@ -162,6 +165,7 @@ def world(monkeypatch):
     monkeypatch.setattr(cs, "list_messages", _page)
     monkeypatch.setattr(chat, "_send_and_fan_out", _send)
     monkeypatch.setattr(ab, "flag_on", lambda: w.flag)
+    monkeypatch.setenv("COMMANDER_AI_BRIDGE_OWNER_ID", "6")             # V0678 77-AI: the bridge names its owner, as EU's env does (his account)
     monkeypatch.setattr(ab, "rate_ok", _rate)
     monkeypatch.setattr(ab, "chat_profile_supported", _read)
     monkeypatch.setattr(ab, "ask", _ask)
@@ -241,6 +245,32 @@ def test_not_enabled_here_is_refused_in_words(world):
     world.flag = False
     r = _assist(world, dev_jwt())
     assert r.status_code == 404 and "not enabled on this registry" in r.text, (r.status_code, r.text[:200])
+    _nothing_happened(world)
+
+
+def test_another_administrator_is_refused_and_the_bridge_is_never_asked(world):
+    # V0678 77-AI: the bridge rides one person's subscription; a second administrator (a frame admin's login) is refused by name
+    r = _assist(world, dev_jwt(8))
+    assert r.status_code == 403 and "answers only its owner's account, not every administrator" in r.text, (r.status_code, r.text[:200])
+    _nothing_happened(world)
+
+
+def test_an_owner_never_named_answers_nobody_not_even_him(world, monkeypatch):
+    # V0678 77-AI: switched on with no COMMANDER_AI_BRIDGE_OWNER_ID, the bridge answers nobody (the safe direction)
+    monkeypatch.delenv("COMMANDER_AI_BRIDGE_OWNER_ID", raising=False)
+    for token in (dev_jwt(6), dev_jwt(8), owner_jwt(MINE)):
+        r = _assist(world, token)
+        assert r.status_code == 503 and "names no owner" in r.text, (r.status_code, r.text[:200])
+    _nothing_happened(world)
+
+
+def test_his_agent_still_answers_and_another_administrator_s_agent_is_refused(world, monkeypatch):
+    # the seat's owner is what counts: his agent asks for him; the frame admin's own agent (if it had one) is the frame admin's
+    monkeypatch.setitem(AGENTS, "did:theprotocol:eu.theprotocol.cloud:00000000-0000-4000-8000-0000000000c3",
+                        SimpleNamespace(did="did:theprotocol:eu.theprotocol.cloud:00000000-0000-4000-8000-0000000000c3", id=13,
+                                        status="active", name="Cassini", creator_developer_id=8))
+    r = _assist(world, owner_jwt("did:theprotocol:eu.theprotocol.cloud:00000000-0000-4000-8000-0000000000c3", owner=8))
+    assert r.status_code == 403 and "not every administrator" in r.text, (r.status_code, r.text[:200])
     _nothing_happened(world)
 
 
@@ -456,6 +486,7 @@ def test_the_stored_line_is_the_answer_marked_assistant_and_the_prompt_is_nowher
             other = Developer(name="reader", email="reader@test.local", hashed_password="x", is_verified=True)
             s.add_all([me, other])
             await s.flush()
+            monkeypatch.setenv("COMMANDER_AI_BRIDGE_OWNER_ID", str(me.id))   # V0678 77-AI: the bridge names its owner
             conv = Conversation(kind="dm", created_by_ptype="developer", created_by_id=str(other.id), last_seq=0)
             s.add(conv)
             await s.flush()

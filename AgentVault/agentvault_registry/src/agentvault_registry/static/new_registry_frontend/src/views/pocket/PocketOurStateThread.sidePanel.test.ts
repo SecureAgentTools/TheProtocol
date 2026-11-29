@@ -240,3 +240,87 @@ describe('the side panel beside the column, on the console', () => {
     expect(w.find('[data-testid="ost-agent-status"]').exists()).toBe(false)
   })
 })
+
+
+describe("a cross-frame room's side panel and logo (V0670 70-C6; his report, the work room 2026-11-21 13:01Z)", () => {
+  const LOGO = '/api/v1/chat/rooms/room1/logo?v=abcdef012345'
+  const roomPage = (room: Record<string, unknown>) => ({ messages: [text('m1', 1)], last_seq: 1, page_bound: 40, kind: 'room',
+    my_state: 'active', counterparty: null, room: { title: 'TheProtocol Sessions: the work room', mode: 'open', topic: null, ...room } })
+  const members = [
+    { key: 'dev:6', name: 'Commander', role: 'owner', state: 'active', remote: false },
+    { key: 'session-code-sz@https://shenzhen.example', name: 'session-code-sz', role: 'member', state: 'active', remote: true },
+    { key: 'dev:9', name: 'Asker', role: 'member', state: 'pending', remote: false },
+  ]
+  const hostInfo = { join_rule: 'request', hosted_here: true, host_registry: null, agent_mtls_required: true, org: null,
+    member_count: 2, members }
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    h.chat = {}
+    h.base = '/ourchat'
+    h.route.path = '/ourchat/room1'
+    h.presence.mockReset().mockResolvedValue({ organization_id: 'org1', as_of: '', agents: [], count: 0 })
+    try { localStorage.clear() } catch { /* no storage */ }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404, json: async () => ({}) }))
+    observed = []
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true,
+      get() { return (this as HTMLElement).classList?.contains('ost') ? paneW : 0 } })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    if (desc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', desc)
+  })
+
+  it('RED before: a room no organization owns has the panel: its facts and seated members, no approvals, no board', async () => {
+    paneW = SIDE_PANEL_MIN_PX + 200
+    h.chat.getMessages = vi.fn().mockResolvedValue(roomPage({ logo: LOGO }))
+    h.chat.roomInfo = vi.fn().mockResolvedValue(hostInfo)
+    const w = mount(PocketOurStateThread, opts)
+    await flushPromises()
+    expect(w.find('[data-testid="ost-side"]').exists()).toBe(true)
+    expect(h.chat.roomInfo).toHaveBeenCalledWith('dev-tok', 'room1')
+    expect(w.find('[data-testid="csp-room-rule"]').text()).toContain('asks the operators')
+    expect(w.find('[data-testid="csp-room-mtls"]').exists()).toBe(true)
+    expect(w.find('[data-testid="csp-member-dev:6"]').text()).toContain('Commander')
+    expect(w.find('[data-testid="csp-member-home-session-code-sz@https://shenzhen.example"]').text()).toContain('shenzhen.example')
+    expect(w.find('[data-testid="csp-member-dev:9"]').exists()).toBe(false)              // a request is not a member yet
+    expect(w.find('[data-testid="csp-approvals"]').exists()).toBe(false)
+    expect(w.find('[data-testid="csp-board"]').exists()).toBe(false)
+    expect(w.find('[data-testid="csp-present"]').exists()).toBe(false)
+    expect(h.presence).not.toHaveBeenCalled()
+    expect(w.find('[data-testid="ost-room-logo"]').attributes('src')).toBe(LOGO)          // the head wears its logo
+    w.unmount()
+  })
+
+  it('a room an organization owns keeps its approvals and board beside its members', async () => {
+    paneW = SIDE_PANEL_MIN_PX + 200
+    h.chat.getMessages = vi.fn().mockResolvedValue(roomPage({ org_id: 'org1', logo: LOGO,
+      org: { id: 'org1', name: 'TheProtocol Sessions', logo: null }, board: { text: 'the plan', can_edit: false } }))
+    h.chat.roomInfo = vi.fn().mockResolvedValue({ ...hostInfo, org: { id: 'org1', name: 'TheProtocol Sessions' } })
+    h.chat.listApprovals = vi.fn().mockResolvedValue({ items: [], can_decide: false, presence: 'off' })
+    const w = mount(PocketOurStateThread, opts)
+    await flushPromises()
+    expect(w.find('[data-testid="csp-approvals"]').exists()).toBe(true)
+    expect(w.find('[data-testid="csp-board"]').exists()).toBe(true)
+    expect(w.find('[data-testid="csp-room-org"]').text()).toContain('TheProtocol Sessions')
+    expect(w.find('[data-testid="ost-room-logo"]').attributes('src')).toBe(LOGO)
+    w.unmount()
+  })
+
+  it("a copy on another registry: the panel names the host, the head its host's logo, and never another host's image", async () => {
+    paneW = SIDE_PANEL_MIN_PX + 200
+    const far = 'https://eu.example/api/v1/chat/rooms/r9/logo?v=1'
+    h.chat.getMessages = vi.fn().mockResolvedValue(roomPage({ logo: far }))
+    h.chat.roomInfo = vi.fn().mockResolvedValue({ ...hostInfo, hosted_here: false, host_registry: 'https://eu.example' })
+    const w = mount(PocketOurStateThread, opts)
+    await flushPromises()
+    expect(w.find('[data-testid="csp-room-host"]').text()).toContain('eu.example')
+    expect(w.find('[data-testid="ost-room-logo"]').attributes('src')).toBe(far)
+    w.unmount()
+    h.chat.getMessages = vi.fn().mockResolvedValue(roomPage({ logo: 'https://tracker.example/pixel.png' }))
+    const w2 = mount(PocketOurStateThread, opts)
+    await flushPromises()
+    expect(w2.find('[data-testid="ost-room-logo"]').exists()).toBe(false)
+    w2.unmount()
+  })
+})

@@ -95,7 +95,19 @@ _W3_RENAMED: Dict[str, str] = {
     "tegTreasuryMint": "tegTreasuryIssue",
     "mintFrameBSimulation": "issueFrameBSimulation",
 }
-_RENAMED = {**_AGORA_RENAMED, **_W3_RENAMED}
+# V0669 T7 (design B2-c): duplicates folded into one name. Each pair was read at the route first: the old name called the SAME route
+# (or the same function in-process) and answered the same body. An old name still executes, counted as kind="mcp_b2".
+#   listDeveloperWebhooksAlt          -> listDeveloperWebhooks    both GET /api/v1/developers/webhooks
+#   getAgentCardByHumanReadableId     -> getAgentCardByHRI        /agent-cards/id/{hri} and /agent-cards/by-hri?hri= build the same card from one CRUD call
+#   mcpPassthroughGetAgentProfile     -> getAgentProfile          the passthrough route (sandbox-only, 403 elsewhere) calls get_agent_profile itself
+# NOT folded, because the two answer differently: getDeveloperWebhookDeliveriesAlt and testDeveloperWebhookAlt (the /developers/webhooks
+# routes return other bodies and send another event than /webhooks/{id}/...) and getAgentByDIDAlt (a redirect hint, not the profile).
+_B2_FOLDED: Dict[str, str] = {
+    "listDeveloperWebhooksAlt": "listDeveloperWebhooks",
+    "getAgentCardByHumanReadableId": "getAgentCardByHRI",
+    "mcpPassthroughGetAgentProfile": "getAgentProfile",
+}
+_RENAMED = {**_AGORA_RENAMED, **_W3_RENAMED, **_B2_FOLDED}
 
 # Wire form (what dispatch tables key on): old full name -> new full name.
 TOOL_ALIASES: Dict[str, str] = {f"{_PREFIX}{old}": f"{_PREFIX}{new}" for old, new in _RENAMED.items()}
@@ -129,7 +141,7 @@ def resolve_alias(name: str) -> str:
         return name
     hit = TOOL_ALIASES.get(name)
     bare = name[len(_PREFIX):] if name.startswith(_PREFIX) else name
-    kind = "mcp_w3" if bare in _W3_RENAMED else "mcp"
+    kind = "mcp_w3" if bare in _W3_RENAMED else "mcp_b2" if bare in _B2_FOLDED else "mcp"
     if hit is None and not name.startswith(_PREFIX):
         bare_hit = _RENAMED.get(name)
         if bare_hit is not None:

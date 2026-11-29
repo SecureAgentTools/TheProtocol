@@ -164,6 +164,14 @@ _LAST_CYCLE_STATS: Dict[str, Any] = {
     "state_changes": 0,
     "errors": 0,
     "cycle_error": None,
+    # V0677 77-HB4: how many were due, how many of them asked, and how many the budget left for the next cycle
+    "due": 0,
+    "asked": 0,
+    "left_for_next_cycle": 0,
+    # V0677 77-HB3: the reachability reading taken after the probes (services/agent_reachability.evaluate_cycle's
+    # counts), and its failure when it had one
+    "reading": None,
+    "reading_error": None,
 }
 
 # Per-DID recent transition log (bounded ring buffer; modal feed).
@@ -185,262 +193,320 @@ def _push_transition(agent_did: str, from_state: str, to_state: str, url: str) -
         _RECENT_TRANSITIONS.pop(0)
 
 
+# V0677 77-HB4 (DESIGN_2026-11-25_AGENT_REACHABILITY.md, core line 6): the probe scales.
+#
+# Measured at the V0676 cut: at most 100 agents per five minutes, one at a time, ten seconds per request, and a dead
+# address asked exactly as often as a live one (sbx-alpha read 5,412 of 6,019 candidates unhealthy, most of them a
+# placeholder address that answers 404 every time). Three changes:
+#
+# 1. WHO. Only an agent that offers a service is probed: its active card's first declared address (url, then the
+#    first two interfaces; loopback skipped) is not a special-use name. That is services/track_record.
+#    declares_live_service, the V0662 "service declared" rule, read here in SQL (`_CANDIDATE_SQL`, pinned against the
+#    Python rule by test_agent_probe_candidates_v0677_db.py). An agent that offers nothing has no address to reach:
+#    its presence is what it calls us (services/agent_presence). And an agent may ask for a probe (the heartbeat's
+#    `probe: true`): it is probed in the next cycle whatever its backoff, if it offers a service.
+# 2. HOW MANY AT ONCE. Up to AGENT_PROBE_CONCURRENCY probes run together (default 8), inside a budget per cycle:
+#    AGENT_PROBE_BUDGET agents (default 400) and a wall clock (240 of the 300 seconds); one agent's probe is cut at
+#    30 seconds. An agent the budget did not reach stays due and goes first next cycle (oldest first).
+# 3. BACKOFF. A reachable agent is asked again after five minutes. An address that did not answer is asked again
+#    after as long as it has been dead (since we last reached it, or since the agent was made if we never did): five
+#    minutes, then ten, twenty, ... at most once a day. Derived from the two stamps, so no counter is kept.
+#
+# Results are written in ONE short transaction after the probes (no row lock is ever held across an HTTP call, the
+# §V0151 rule), and a healthy probe stamps "we reached it" (last_reached_at), never "it called us" (last_active_at).
+
+PROBE_BASE_S = CHECK_INTERVAL          # a reachable agent: asked again after five minutes
+PROBE_BACKOFF_CAP_S = 86400            # a dead address: at most once a day
+PROBE_AGENT_TIMEOUT_S = 30             # one agent's whole probe (HEAD, GET, a dedicated host's fallback)
+PROBE_CYCLE_BUDGET_S = 240             # inside the 300 second interval
+
+
+def _env_int(name: str, default: int, lo: int, hi: int) -> int:
+    try:
+        v = int(os.getenv(name) or default)
+    except ValueError:
+        v = default
+    return max(lo, min(hi, v))
+
+
+def probe_concurrency() -> int:
+    return _env_int("AGENT_PROBE_CONCURRENCY", 8, 1, 64)
+
+
+def probe_budget() -> int:
+    return _env_int("AGENT_PROBE_BUDGET", 400, 1, 5000)
+
+
+def _reserved_tld_regex() -> str:
+    from agentvault_registry.background_tasks.agent_card_pullsync import _RESERVED_TLD_SQL_ALT
+    return "://(" + _RESERVED_TLD_SQL_ALT + ")"
+
+
+# The first declared address that is not loopback, per services/track_record.declares_live_service (same fields, same
+# order, same loopback marks); the agent offers a service when that address is not a special-use name.
+_CANDIDATE_SQL = """
+    WITH cand AS (
+        SELECT a.id, a.did, a.last_health, a.last_health_at, a.last_reached_at, a.created_at, u.url
+        FROM agents a
+        JOIN agent_cards ac ON ac.agent_did = a.did AND ac.is_active IS TRUE
+        CROSS JOIN LATERAL (
+            SELECT x.url
+            FROM (VALUES
+                (1, NULLIF(BTRIM(ac.card_data->>'url'), '')),
+                (2, NULLIF(BTRIM(ac.card_data->'supportedInterfaces'->0->>'url'), '')),
+                (3, NULLIF(BTRIM(ac.card_data->'supportedInterfaces'->1->>'url'), ''))
+            ) AS x(ord, url)
+            WHERE x.url IS NOT NULL
+              AND lower(x.url) NOT LIKE '%localhost%'
+              AND x.url NOT LIKE '%127.0.0.1%'
+              AND x.url NOT LIKE '%0.0.0.0%'
+            ORDER BY x.ord
+            LIMIT 1
+        ) u
+        WHERE a.status IN ('active', 'healthy', 'unhealthy', 'unreachable')
+          AND u.url !~* :reserved
+    )
+    SELECT id, did, last_health, url, (id = ANY(:asked)) AS asked
+    FROM cand
+    WHERE id = ANY(:asked)
+       OR last_health_at IS NULL
+       OR last_health_at + make_interval(secs => CASE
+              WHEN last_health = 'healthy' THEN :base
+              ELSE LEAST(:cap, GREATEST(:base,
+                     EXTRACT(EPOCH FROM (last_health_at - COALESCE(last_reached_at, created_at)))))
+          END) <= COALESCE(CAST(:now AS timestamptz), now())
+    ORDER BY (id = ANY(:asked)) DESC, last_health_at ASC NULLS FIRST, id
+    LIMIT :budget
+"""
+
+
+async def _due_candidates(db, asked, budget: int, now=None) -> list:
+    """(id, did, last_health, url, asked) for the agents due a probe this cycle, asked first, then the oldest. `now`: the time
+    "due" is measured at; None (the worker) is the database's own now(). V0679 79-TG: a test passes its own, so no wall clock decides it."""
+    res = await db.execute(text(_CANDIDATE_SQL), {
+        "reserved": _reserved_tld_regex(), "asked": [int(i) for i in asked],
+        "base": float(PROBE_BASE_S), "cap": float(PROBE_BACKOFF_CAP_S), "budget": int(budget), "now": now})
+    return res.fetchall()
+
+
+async def _probe_one(client, url_str: str):
+    """(verdict, detail) for one declared address: the address itself, and a dedicated host's origin as a fallback."""
+    new_health, probe_detail = await _probe_declared(client, url_str)
+    if new_health != "healthy" and _origin_is_dedicated(url_str):
+        # §COCKPITA R2's case, correctly scoped: on a host that belongs to ONE agent, the origin's /health is a fact
+        # about that agent, so a stale path on a live sovereign subdomain still reads healthy. On this frame's own host
+        # it is a fact about the frame and is not consulted at all.
+        for _alt in (_origin_health(url_str), f"{url_str.rstrip('/')}/health"):
+            try:
+                resp = await client.fetch("GET", _alt, max_redirects=_PROBE_MAX_REDIRECTS)
+            except Exception:
+                continue
+            if 200 <= resp.status_code < 400:
+                return "healthy", f"origin {resp.status_code}"
+    return new_health, probe_detail
+
+
+async def _probe_all(cands, probe, *, concurrency: int, deadline: float, agent_timeout: float, clock=None):
+    """Probe `cands` with at most `concurrency` probes at once. A probe starts only before `deadline` (on `clock`);
+    one that runs past `agent_timeout` reads unreachable. Returns [(cand, verdict, detail)] for every probe that ran;
+    candidates the deadline did not reach are left out (still due, first next cycle)."""
+    import time as _t
+    clock = clock or _t.monotonic
+    queue = list(cands)
+    out = []
+
+    async def _worker():
+        while queue and clock() < deadline:
+            cand = queue.pop(0)
+            try:
+                verdict, detail = await asyncio.wait_for(probe(str(cand.url)), timeout=agent_timeout)
+            except asyncio.TimeoutError:
+                verdict, detail = "unreachable", f"no answer in {int(agent_timeout)} s"
+            except Exception as exc:  # noqa: BLE001  a probe that fails is a reading, never a dead worker
+                verdict, detail = "unreachable", type(exc).__name__
+            out.append((cand, verdict, detail))
+
+    await asyncio.gather(*[_worker() for _ in range(max(1, min(concurrency, len(queue))))])
+    return out
+
+
+# One write for the whole cycle: the verdict and its time for every probed agent; "we reached it" only for healthy.
+_WRITE_SQL = """
+    UPDATE agents AS a
+    SET last_health = v.h,
+        last_health_at = :seen,
+        last_reached_at = CASE WHEN v.h = 'healthy' THEN :seen ELSE a.last_reached_at END
+    FROM (SELECT unnest(CAST(:ids AS integer[])) AS id, unnest(CAST(:hs AS text[])) AS h) AS v
+    WHERE a.id = v.id
+"""
+
+
+async def _write_results(db, results, seen) -> None:
+    if not results:
+        return
+    await db.execute(text("SET LOCAL lock_timeout = '2s'"))
+    await db.execute(text(_WRITE_SQL), {"seen": seen, "ids": [int(c.id) for c, _v, _d in results],
+                                        "hs": [str(v) for _c, v, _d in results]})
+    await db.commit()
+
+
+async def _asked_ids() -> list:
+    from agentvault_registry.services import agent_presence
+    return await agent_presence.probe_asks()
+
+
+async def _forget_asks(ids) -> None:
+    from agentvault_registry.services import agent_presence
+    await agent_presence.forget_probe_asks(ids)
+
+
 async def _check_all_agents() -> tuple:
-    """Ping all agents that have a URL in their agent card.
+    """One cycle: the due agents that offer a service (asked first), probed several at once inside the budget, their
+    verdicts written in one transaction, then each transition notified as before.
 
-    §pass15 (2026-05-15) — Tier C-1 fix. Previously the checker compared the
-    probe result (`healthy`/`unhealthy`/`unreachable`) against `agents.status`,
-    which holds a mix of governance state (`active`/`suspended`/...) and
-    historical health state. Active agents always got `status='active'` →
-    probe always returned `'healthy'` → inequality always tripped → every
-    cycle fanned out 100 false-positive health_changed webhooks.
-
-    Now the probe compares against the new `agents.last_health` column.
-    Governance state stays untouched; health flap detection is correct.
-    First observation (last_health IS NULL) writes the row but does NOT
-    fire a webhook — there's no prior state to compare to.
-    """
-    checked = 0
-    changed = 0
-    healthy = 0
-    unhealthy = 0
-    unreachable = 0
-    first_obs = 0
-    errs = 0
-
+    Returns (checked, changed, healthy, unhealthy, unreachable, first_observations, errors)."""
+    import time as _t
+    checked = changed = healthy = unhealthy = unreachable = first_obs = errs = 0
+    try:
+        asked = await _asked_ids()
+    except Exception:  # noqa: BLE001
+        asked = []
     try:
         async with AsyncSessionLocal() as db:
-            # Pull (id, did, last_health, url). last_health is NULL on first
-            # observation — see migration 0055_agent_health_column.
-            #
-            # §pass16 (2026-05-16) — Filter non-routable URLs at the SQL layer.
-            # Sandbox-a had 7,194 test agents with url='http://localhost:8000/a2a'
-            # — probing them generated ~553 /a2a/health 404 warnings per hour.
-            # Probes against `localhost`, `127.*`, or `0.0.0.0` are meaningless
-            # from the registry's perspective; skip them.
-            # §COCKPITA R2 (§RUNTIME, 2026-08-31) — TWO defects, both measured on
-            # registry-a before this was changed:
-            #
-            # (1) THIS QUERY COULD NOT SEE THE ONLY AGENTS THAT MATTER. It selected on
-            #     `card_data->>'url'`, but a canonicalized A2A card has NO top-level
-            #     `url` — its address lives in `supportedInterfaces[].url`. Measured:
-            #     4,098 candidates visible, and ZERO of the eleven sovereign agents that
-            #     actually run on this host. Their `last_health` words were therefore
-            #     fossils that could never be rewritten — Greedy Gregory read
-            #     `unreachable` while answering 200 at its public subdomain. COALESCE now
-            #     falls back to the first declared interface URL.
-            #
-            # (2) `LIMIT 100` WITH NO `ORDER BY` IS A LOTTERY, NOT A SWEEP. Over ~4,098
-            #     candidates the same rows can be probed forever while others are never
-            #     probed at all. `ORDER BY last_health_at NULLS FIRST` (mig 0168) makes
-            #     the same limit a fair round-robin: never-checked first, then
-            #     least-recently-checked.
-            #
-            # The localhost/127/0.0.0.0 exclusions (§pass16) apply to the RESOLVED url,
-            # so a card that hides a loopback address in supportedInterfaces is still
-            # skipped — the filter must follow the value actually probed, not the field
-            # it used to come from.
-            result = await db.execute(text("""
-                -- §COCKPITSHOW (2026-08-31) — PICK THE FIRST PROBEABLE CANDIDATE, NOT THE
-                -- FIRST CANDIDATE AND THEN GIVE UP.
-                --
-                -- §COCKPITA made this a COALESCE over (top-level url, first interface url)
-                -- and then excluded loopback in the WHERE. That order throws away a
-                -- perfectly probeable agent whenever the two disagree: Ironhand Alpha
-                -- publishes `https://localhost:8051/` at the top level and
-                -- `http://ironhand-alpha:8051/a2a` as its interface, so COALESCE took the
-                -- loopback one, the WHERE dropped the row, and a RUNNING agent that
-                -- answers 200 from inside this container was never probed at all —
-                -- rendering as "never probed" beside eleven healthy siblings.
-                --
-                -- Measured before the change: all four Ironhands answer 200 on the docker
-                -- network from the registry container; three of them had NULL last_health.
-                --
-                -- ⚠ This can only WIDEN the candidate set — an agent whose every address
-                -- is loopback still resolves to NULL and is still skipped. A change to a
-                -- health rail that could narrow it would be the §COCKPITA bug again.
-                --
-                -- The candidates are ranked in card order and the FIRST probeable one
-                -- wins, expressed as a LATERAL rather than a COALESCE so the loopback
-                -- test applies per candidate instead of to whatever COALESCE picked.
-                -- ⚠ The loopback patterns are broadened from the original `http://127.%`
-                -- to any scheme: `https://127.0.0.1` resolves to this container too, so
-                -- treating it as probeable only ever produced a verdict about ourselves.
-                WITH cand AS (
-                    SELECT a.id, a.did, a.last_health, a.last_health_at, u.url
-                    FROM agents a
-                    JOIN agent_cards ac ON ac.agent_did = a.did
-                    CROSS JOIN LATERAL (
-                        SELECT x.url
-                        FROM (VALUES
-                            (1, NULLIF(ac.card_data->>'url', '')),
-                            (2, NULLIF(ac.card_data->'supportedInterfaces'->0->>'url', '')),
-                            (3, NULLIF(ac.card_data->'supportedInterfaces'->1->>'url', ''))
-                        ) AS x(ord, url)
-                        WHERE x.url IS NOT NULL
-                          AND x.url NOT LIKE '%localhost%'
-                          AND x.url NOT LIKE '%127.0.0.1%'
-                          AND x.url NOT LIKE '%0.0.0.0%'
-                        ORDER BY x.ord
-                        LIMIT 1
-                    ) u
-                    WHERE a.status IN ('active', 'healthy', 'unhealthy', 'unreachable')
-                )
-                SELECT id, did, last_health, url FROM cand
-                ORDER BY last_health_at ASC NULLS FIRST
-                LIMIT 100
-            """))
-            agents = result.fetchall()
-
-            if not agents:
+            cands = await _due_candidates(db, asked, probe_budget())
+            await db.commit()                   # no transaction stays open across the probes
+            _LAST_CYCLE_STATS["due"] = len(cands)
+            _LAST_CYCLE_STATS["asked"] = sum(1 for c in cands if c.asked)
+            if not cands:
+                if asked:
+                    await _forget_asks(asked)   # an ask from an agent that offers no service has nothing to probe
                 return 0, 0, 0, 0, 0, 0, 0
 
             async with guarded_client("agent_health", timeout=PING_TIMEOUT) as client:
-                for agent_id, agent_did, last_health, url in agents:
-                    checked += 1
+                results = await _probe_all(
+                    cands, lambda u: _probe_one(client, u), concurrency=probe_concurrency(),
+                    deadline=_t.monotonic() + PROBE_CYCLE_BUDGET_S, agent_timeout=PROBE_AGENT_TIMEOUT_S)
+            _LAST_CYCLE_STATS["left_for_next_cycle"] = len(cands) - len(results)
+
+            seen = datetime.now(timezone.utc)
+            await _write_results(db, results, seen)
+            # An ask is spent once its agent was probed; an ask from an agent that offers no service has nothing to
+            # probe, which is known only when the due list was not cut by the budget (asks come first in it).
+            probed_ids = {int(c.id) for c, _v, _d in results}
+            due_ids = {int(c.id) for c in cands}
+            whole = len(cands) < probe_budget()
+            await _forget_asks([i for i in asked if i in probed_ids or (whole and i not in due_ids)])
+
+            for cand, new_health, probe_detail in results:
+                checked += 1
+                agent_did, last_health, url_str = cand.did, cand.last_health, str(cand.url)
+                if new_health != "healthy":
+                    logger.debug("[AgentHealth] %s -> %s (%s)", url_str, new_health, probe_detail)
+                if new_health == "healthy":
+                    healthy += 1
+                elif new_health == "unhealthy":
+                    unhealthy += 1
+                else:
+                    unreachable += 1
+                if AGENT_HEALTH_PROBES_TOTAL is not None:
                     try:
-                        url_str = str(url)
-                        # §CARDLINK — the DECLARED ADDRESS is the question. See _probe_declared.
-                        new_health, probe_detail = await _probe_declared(client, url_str)
-                        if new_health != "healthy" and _origin_is_dedicated(url_str):
-                            # §COCKPITA R2's case, correctly scoped: on a host that belongs to
-                            # ONE agent, the origin's /health is a fact about that agent, so a
-                            # stale path on a live sovereign subdomain still reads healthy.
-                            # On this frame's own host it is a fact about the frame and is not
-                            # consulted at all — that substitution is the bug this closes.
-                            for _alt in (_origin_health(url_str), f"{url_str.rstrip('/')}/health"):
-                                try:
-                                    resp = await client.fetch("GET", _alt, max_redirects=_PROBE_MAX_REDIRECTS)
-                                except Exception:
-                                    continue
-                                if 200 <= resp.status_code < 400:
-                                    new_health = "healthy"
-                                    probe_detail = f"origin {resp.status_code}"
-                                    break
-                        if new_health != "healthy":
-                            logger.debug("[AgentHealth] %s -> %s (%s)", url_str, new_health, probe_detail)
-
-                        if new_health == "healthy":
-                            healthy += 1
-                        elif new_health == "unhealthy":
-                            unhealthy += 1
-                        else:
-                            unreachable += 1
-
-                        if AGENT_HEALTH_PROBES_TOTAL is not None:
-                            try:
-                                AGENT_HEALTH_PROBES_TOTAL.labels(
-                                    registry_id=_REGISTRY_ID_LABEL,
-                                    outcome=new_health if last_health is not None else "first_observation",
-                                ).inc()
-                            except Exception:
-                                pass
-
-                        # Bump last_active_at for healthy probes (cosmetic UX only).
-                        # NEVER write to `status` — that's governance state.
-                        if new_health == "healthy":
-                            await db.execute(text(
-                                "UPDATE agents SET last_active_at = :now WHERE id = :id"
-                            ), {"now": datetime.now(timezone.utc), "id": agent_id})
-
-                        # Always persist the latest probe so the next cycle's
-                        # comparison is well-grounded.
-                        await db.execute(text(
-                            "UPDATE agents SET last_health = :h, last_health_at = :seen WHERE id = :id"
-                        ), {"h": new_health, "seen": datetime.now(timezone.utc), "id": agent_id})
-
-                        # §V0151 (RCA 2026-07-10 lock forensics): commit PER AGENT.
-                        # One end-of-sweep commit held every touched agents-row lock
-                        # while the remaining ~100 HTTP probes ran (idle-in-transaction,
-                        # the §V0119 class) — transfer-path writes (last_active_at /
-                        # liquid_balance) queued behind it into lock_timeout, surfacing
-                        # as canary slo_window_exceeded. Row locks now live microseconds.
-                        await db.commit()
-
-                        # Compare against the previously-stored health probe,
-                        # NOT against `status`. On first observation
-                        # (last_health IS NULL), record but don't fire.
-                        if last_health is None:
-                            first_obs += 1
-                            continue
-
-                        if new_health == last_health:
-                            continue
-
-                        changed += 1
-                        _push_transition(agent_did, last_health, new_health, url_str)
-                        if AGENT_HEALTH_STATE_CHANGES_TOTAL is not None:
-                            try:
-                                AGENT_HEALTH_STATE_CHANGES_TOTAL.labels(
-                                    registry_id=_REGISTRY_ID_LABEL,
-                                    from_state=last_health,
-                                    to_state=new_health,
-                                ).inc()
-                            except Exception:
-                                pass
-                        logger.info(
-                            f"[AgentHealth] {agent_did}: {last_health} → {new_health}"
-                        )
-
-                        # §NOTIFV2 agent.health_changed — this is the ONLY transition point in the
-                        # checker (verified: `_push_transition` has exactly one caller, right
-                        # above). Guarded by the same `new_health == last_health: continue` above,
-                        # so a flapping-but-unchanged probe never notifies; the catalog's 600s
-                        # coalesce window covers genuine flapping.
-                        try:
-                            import asyncio as _aio_n
-                            from agentvault_registry.background_tasks.push_notify import (
-                                notify_agent_owners,
-                            )
-                            _aio_n.create_task(notify_agent_owners(
-                                "agent.health_changed", [agent_did],
-                                title=f"Agent {new_health}",
-                                message=f"{agent_did[:40]}: {last_health} → {new_health}",
-                                tags=("warning" if new_health != "healthy" else "white_check_mark"),
-                                priority=("high" if new_health != "healthy" else "default"),
-                                # D6-781: the owner's agent list (the console has no #/agents; Pocket opens its own Agents tab)
-                                click="/ui/#/my-agents"))
-                        except Exception:  # noqa: BLE001
-                            logger.debug("[NOTIFY] agent.health_changed emit failed", exc_info=True)
-
-                        # Fire webhook for the actual transition.
-                        # §TWOAGENT #34 class (2026-09-23): to the agent's OWN developer (emit_event's agent_did does not
-                        # filter subscribers; only a developer id does), never every agent.health_changed subscriber.
-                        try:
-                            from agentvault_registry.background_tasks.reactor_helpers import dispatch_webhook_for_agents
-                            await dispatch_webhook_for_agents(
-                                "agent.health_changed",
-                                {
-                                    "agent_did": agent_did,
-                                    "old_health": last_health,
-                                    "new_health": new_health,
-                                    "checked_at": datetime.now(timezone.utc).isoformat(),
-                                },
-                                [agent_did],
-                                source_label="agent_health_checker",
-                            )
-                        except Exception as we:
-                            logger.error(f"[AgentHealth] Webhook failed for {agent_did}: {we}")
-                        # flush webhook delivery rows for THIS transition immediately
-                        await db.commit()
-
-                    except Exception as e:
-                        errs += 1
-                        logger.debug(f"[AgentHealth] Check failed for {agent_did}: {e}")
-                        # §V0151: a failed statement poisons the txn — roll back so the
-                        # next agent's writes don't all fail against an aborted txn.
-                        try:
-                            await db.rollback()
-                        except Exception:
-                            pass
-
-            await db.commit()
+                        AGENT_HEALTH_PROBES_TOTAL.labels(
+                            registry_id=_REGISTRY_ID_LABEL,
+                            outcome=new_health if last_health is not None else "first_observation",
+                        ).inc()
+                    except Exception:
+                        pass
+                # Compare against the previously-stored probe, NOT against `status`. On first observation
+                # (last_health IS NULL), record but don't fire.
+                if last_health is None:
+                    first_obs += 1
+                    continue
+                if new_health == last_health:
+                    continue
+                changed += 1
+                try:
+                    await _on_transition(db, agent_did, last_health, new_health, url_str)
+                except Exception as e:  # noqa: BLE001
+                    errs += 1
+                    logger.debug(f"[AgentHealth] transition side effects failed for {agent_did}: {e}")
+                    try:
+                        await db.rollback()
+                    except Exception:
+                        pass
     except Exception as e:
         errs += 1
         logger.error(f"[AgentHealth] DB error: {e}")
         return checked, changed, healthy, unhealthy, unreachable, first_obs, errs
 
     return checked, changed, healthy, unhealthy, unreachable, first_obs, errs
+
+
+async def _on_transition(db, agent_did: str, last_health: str, new_health: str, url_str: str) -> None:
+    """The ring, the counter, the owner's push and webhook for one changed verdict (unchanged from before HB4)."""
+    _push_transition(agent_did, last_health, new_health, url_str)
+    if AGENT_HEALTH_STATE_CHANGES_TOTAL is not None:
+        try:
+            AGENT_HEALTH_STATE_CHANGES_TOTAL.labels(
+                registry_id=_REGISTRY_ID_LABEL,
+                from_state=last_health,
+                to_state=new_health,
+            ).inc()
+        except Exception:
+            pass
+    logger.info(f"[AgentHealth] {agent_did}: {last_health} → {new_health}")
+
+    # §NOTIFV2 agent.health_changed — this is the ONLY transition point in the checker (`_push_transition` has
+    # exactly one caller, right above). A flapping-but-unchanged probe never notifies; the catalog's 600s coalesce
+    # window covers genuine flapping.
+    try:
+        import asyncio as _aio_n
+        from agentvault_registry.background_tasks.push_notify import (
+            notify_agent_owners,
+        )
+        _aio_n.create_task(notify_agent_owners(
+            "agent.health_changed", [agent_did],
+            title=f"Agent {new_health}",
+            message=f"{agent_did[:40]}: {last_health} → {new_health}",
+            tags=("warning" if new_health != "healthy" else "white_check_mark"),
+            priority=("high" if new_health != "healthy" else "default"),
+            # D6-781: the owner's agent list (the console has no #/agents; Pocket opens its own Agents tab)
+            click="/ui/#/my-agents"))
+    except Exception:  # noqa: BLE001
+        logger.debug("[NOTIFY] agent.health_changed emit failed", exc_info=True)
+
+    # Fire webhook for the actual transition.
+    # §TWOAGENT #34 class (2026-09-23): to the agent's OWN developer (emit_event's agent_did does not
+    # filter subscribers; only a developer id does), never every agent.health_changed subscriber.
+    try:
+        from agentvault_registry.background_tasks.reactor_helpers import dispatch_webhook_for_agents
+        await dispatch_webhook_for_agents(
+            "agent.health_changed",
+            {
+                "agent_did": agent_did,
+                "old_health": last_health,
+                "new_health": new_health,
+                "checked_at": datetime.now(timezone.utc).isoformat(),
+            },
+            [agent_did],
+            source_label="agent_health_checker",
+        )
+    except Exception as we:
+        logger.error(f"[AgentHealth] Webhook failed for {agent_did}: {we}")
+    # flush webhook delivery rows for THIS transition immediately
+    await db.commit()
+
+
+async def _read_agents() -> None:
+    """V0677 77-HB3 (services/agent_reachability.py): read every agent this registry holds from the two stamps the
+    probes and the calls keep, record the reading's changes and the ledger's words. A failure is reported in the cycle's
+    stats and the log, and never stops the probing."""
+    from agentvault_registry.services import agent_reachability as _ar
+    try:
+        _LAST_CYCLE_STATS["reading"] = await _ar.evaluate_cycle()
+        _LAST_CYCLE_STATS["reading_error"] = None
+    except Exception as e:  # noqa: BLE001
+        _LAST_CYCLE_STATS["reading_error"] = f"{type(e).__name__}: {e}"[:240]
+        logger.error(f"[AgentHealth] the reachability reading failed: {e}", exc_info=True)
 
 
 class AgentHealthChecker(BackgroundWorker):
@@ -462,23 +528,27 @@ class AgentHealthChecker(BackgroundWorker):
             except Exception:
                 pass
         try:
-            checked, changed, healthy, unhealthy, unreachable, first_obs, errs = await _check_all_agents()
-            _LAST_CYCLE_STATS.update({
-                "last_cycle_iso": cycle_iso,
-                "checked": checked,
-                "healthy": healthy,
-                "unhealthy": unhealthy,
-                "unreachable": unreachable,
-                "first_observations": first_obs,
-                "state_changes": changed,
-                "errors": errs,
-                "cycle_error": None,
-            })
-            if checked > 0:
-                logger.info(f"[AgentHealth] Checked {checked} agents, {changed} status changes")
-        except Exception as e:
-            _LAST_CYCLE_STATS["cycle_error"] = str(e)[:240]
-            logger.error(f"[AgentHealth] Cycle error: {e}", exc_info=True)
+            try:
+                checked, changed, healthy, unhealthy, unreachable, first_obs, errs = await _check_all_agents()
+                _LAST_CYCLE_STATS.update({
+                    "last_cycle_iso": cycle_iso,
+                    "checked": checked,
+                    "healthy": healthy,
+                    "unhealthy": unhealthy,
+                    "unreachable": unreachable,
+                    "first_observations": first_obs,
+                    "state_changes": changed,
+                    "errors": errs,
+                    "cycle_error": None,
+                })
+                if checked > 0:
+                    logger.info(f"[AgentHealth] Checked {checked} agents, {changed} status changes")
+            except Exception as e:
+                _LAST_CYCLE_STATS["cycle_error"] = str(e)[:240]
+                logger.error(f"[AgentHealth] Cycle error: {e}", exc_info=True)
+            # V0677 77-HB3: then the reading of every agent from the two stamps, whatever the probes did (an agent that
+            # offers no service is read from its calls alone)
+            await _read_agents()
         finally:
             dur_ms = int((_t.time() - t0) * 1000)
             _LAST_CYCLE_STATS["last_duration_ms"] = dur_ms

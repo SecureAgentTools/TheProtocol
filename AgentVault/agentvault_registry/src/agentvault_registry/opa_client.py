@@ -11,7 +11,9 @@ permission checks; an OPA that does not answer leaves the Python check alone dec
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import logging
+import math
 import os
 import time
 from typing import Any, AsyncIterator, Dict, Optional, Tuple
@@ -24,6 +26,9 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_OPA_URL = "http://opa:8181"
 _DEFAULT_TIMEOUT_SECONDS = 1.0
+# V0672 72-OPA1: the deadline of every query is a setting (OPA_TIMEOUT_SECONDS, seconds, default 1.0 as before). A larger value than
+# _MAX_TIMEOUT_SECONDS is held at it: a request path must never wait longer than that on an authorization side check.
+_MAX_TIMEOUT_SECONDS = 30.0
 
 _client: Optional[httpx.AsyncClient] = None
 _client_stamp: tuple = ()
@@ -49,6 +54,29 @@ except Exception:  # pragma: no cover - prometheus_client is in requirements; a 
     OPA_CLIENT_ERRORS_TOTAL = None
 
 
+def opa_timeout_seconds() -> float:
+    """The deadline of one OPA query, read at each call: OPA_TIMEOUT_SECONDS when it is a number above 0 and finite (held at
+    _MAX_TIMEOUT_SECONDS), else the default. An empty, textual, zero, negative, nan or inf value is the default, never a crash and never no deadline."""
+    raw = os.getenv("OPA_TIMEOUT_SECONDS", "")
+    try:
+        value = float(raw.strip())
+    except (TypeError, ValueError):
+        return _DEFAULT_TIMEOUT_SECONDS
+    if not math.isfinite(value) or value <= 0:
+        return _DEFAULT_TIMEOUT_SECONDS
+    return min(value, _MAX_TIMEOUT_SECONDS)
+
+
+# V0672 72-OPA1: the cause of the last query's failure in THIS task (None when it answered). opa_shadow reads it to put the cause on the
+# [OPA-SHADOW] line of a decision with opa=null, so the proof's OPA window can name errors apart from blocks. A context variable, never a
+# module field: two decisions in flight at once must not read each other's cause.
+_last_cause: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("opa_last_error_cause", default=None)
+
+
+def last_error_cause() -> Optional[str]:
+    return _last_cause.get()
+
+
 def errors_by_cause() -> Dict[str, int]:
     return dict(_errors)
 
@@ -59,6 +87,7 @@ def retired_count() -> int:
 
 def _count(cause: str) -> None:
     _errors[cause] = _errors.get(cause, 0) + 1
+    _last_cause.set(cause)
     if OPA_CLIENT_ERRORS_TOTAL is not None:
         try:
             OPA_CLIENT_ERRORS_TOTAL.labels(cause=cause).inc()
@@ -138,7 +167,7 @@ async def get_client() -> httpx.AsyncClient:
     await _sweep()
     if _client is None or _client.is_closed:
         verify = get_httpx_verify()
-        _client = httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT_SECONDS, verify=verify)
+        _client = httpx.AsyncClient(timeout=opa_timeout_seconds(), verify=verify)
         _client_stamp = stamp if spire_trust_loaded(verify, stamp) else ()
     return _client
 
@@ -178,12 +207,13 @@ async def query_opa(policy_path: str, input_data: Dict[str, Any]) -> Optional[Di
         return None
 
     url = f"{opa_url()}/v1/data/{policy_path.lstrip('/')}"
+    _last_cause.set(None)
     started = time.perf_counter()
     leased: Optional[int] = None
     try:
         async with _lease() as client:
             leased = id(client)
-            resp = await client.post(url, json={"input": input_data})
+            resp = await client.post(url, json={"input": input_data}, timeout=opa_timeout_seconds())
             latency_ms = (time.perf_counter() - started) * 1000.0
             if resp.status_code != 200:
                 _count("status")

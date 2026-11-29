@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 import jwt  # PyJWT (§DEPS: python-jose is gone)
 from jwt import PyJWTError as JWTError
@@ -28,6 +28,9 @@ logger = logging.getLogger(__name__)
 
 # Queue for async metric updates to avoid blocking requests
 metrics_queue: asyncio.Queue = asyncio.Queue(maxsize=1000)
+
+# V0677 77-HB2: paths that write presence only (services/agent_presence.py), never a request row or a metric.
+PRESENCE_ONLY_PATHS = frozenset({"/api/v1/agents/heartbeat"})
 
 
 class MetricsCollectionMiddleware(BaseHTTPMiddleware):
@@ -49,6 +52,10 @@ class MetricsCollectionMiddleware(BaseHTTPMiddleware):
         
         # Skip metrics endpoints to avoid recursion
         if "/metrics" in request.url.path:
+            return await call_next(request)
+
+        # V0677 77-HB2: a heartbeat writes the agent's presence and nothing else: no request row, no metric.
+        if request.url.path in PRESENCE_ONLY_PATHS:
             return await call_next(request)
         
         start_time = time.time()
@@ -250,24 +257,21 @@ async def process_metric(metric_data: Dict[str, Any]):
                 created_at=metric_data["timestamp"]
             )
             db.add(request_log)
-            
-            # Also update the agent's last_active_at
-            agent_update_stmt = (
-                update(Agent)
-                .where(Agent.id == agent_id)
-                .values(last_active_at=metric_data["timestamp"])
-            )
-            await db.execute(agent_update_stmt)
-            
+
             # Commit all changes
             await db.commit()
-            
+
             logger.debug(
                 f"Updated metrics for agent {metric_data['agent_did']}: "
                 f"{metric_data['method']} {metric_data['endpoint']} "
                 f"({metric_data['status_code']}) in {metric_data['response_time_ms']}ms"
             )
-            
+
+        # V0677 77-HB2: "it called us" goes through the one presence stamp (at most once a minute per agent on this
+        # registry), not an UPDATE of the agent row for every request it makes.
+        from ..services.agent_presence import stamp_called
+        await stamp_called([metric_data["agent_id"]])
+
     except Exception as e:
         logger.error(f"Error processing metric: {e}")
 

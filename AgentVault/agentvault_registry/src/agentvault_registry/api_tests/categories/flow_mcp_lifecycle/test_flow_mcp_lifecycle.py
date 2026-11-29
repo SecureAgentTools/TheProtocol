@@ -1019,7 +1019,7 @@ async def _mcp_rpc_call_b(
 # fixtures, peer lists — but the top-level keys must match).
 #
 # Expanded from 25 → 50 in §pass72-followup (2026-05-26 evening) — broadens
-# coverage to federation peer-list, tokenomics, reputation, arena, bundles,
+# coverage to federation peer-list, tokenomics, reputation, bundles,
 # attestation, identity/SPIRE, and activity surfaces. Each entry must work
 # with empty args (Phase 5c calls every tool with {}).
 _CROSS_FRAME_PARITY_TOOLS: List[str] = [
@@ -1072,8 +1072,6 @@ _CROSS_FRAME_PARITY_TOOLS: List[str] = [
     "theprotocol_getTegPrice",
     "theprotocol_getTegReputationRankings",
     "theprotocol_getReputationComputationStatus",
-    # Arena (games) — list-style public match feed
-    "theprotocol_listArenaMatches",
     # Bundles + CI/CD templates — public marketplace surfaces
     "theprotocol_getFeaturedBundles",
     "theprotocol_getPipelineTemplates",
@@ -2046,9 +2044,15 @@ def _evaluate_contract(
     # - explicit `contract.expect_keys` always wins (operator's intent)
     # - empty `expect_keys` → fall back to tool's outputSchema.required
     # - both empty → contract gap (fail loudly; "fancy ping" prevention)
+    # V0678 78-AC: a list's item keys, or a declared lack of a stable shape, are judged by the contracts' one shape check
+    if contract.expect_item_keys or contract.no_stable_shape:
+        from agentvault_registry.api_tests.contracts.mcp_contracts import shape_problem
+        _shape = shape_problem(contract, inner)
+        if _shape:
+            return False, _shape
     required_keys = list(contract.expect_keys or [])
     derived = False
-    if not required_keys:
+    if not required_keys and not (contract.expect_item_keys or contract.no_stable_shape):
         required_keys = _schema_required_keys(tool)
         derived = True
         if not required_keys:
@@ -3062,6 +3066,22 @@ async def _phase3_setup_entities(target, bag: McpFixtureBag,
             summary["sample_card_id"] = "NONE (no cards)"
     except Exception as e:
         logger.warning(f"phase-3 sample-card fixture raised (non-fatal): {e!r}")
+
+    # ── 0.6a Sample code change fixture (V0669 C6, B2-d) ───────────────────
+    # getCodeChange reads a real change: the first listCodeChanges answers (public, read only). A target with none leaves
+    # the fixture unset and the contract skips, said in the summary.
+    try:
+        ok_cc, body_cc, _ = await _mcp_rpc_call(
+            target, "theprotocol_listCodeChanges", {"limit": 1}, jwt=bag.developer_jwt, timeout=15)
+        listed_cc = _parse_rpc_result(body_cc) if ok_cc else {}
+        rows_cc = listed_cc.get("code_changes", []) if isinstance(listed_cc, dict) else []
+        if rows_cc and isinstance(rows_cc[0], dict) and rows_cc[0].get("id"):
+            bag.flow_values["sample_code_change_id"] = rows_cc[0]["id"]
+            summary["sample_code_change_id"] = rows_cc[0]["id"]
+        else:
+            summary["sample_code_change_id"] = "NONE (no code changes)"
+    except Exception as e:
+        logger.warning(f"phase-3 sample-code-change fixture raised (non-fatal): {e!r}")
 
     # ── 0.6b Sample contracts-v2 fixture (§EVTYPES 2026-09-05) ─────────────
     # getContractV2's contract hardcoded `ctr_l00000231` -- "a real, long-lived
@@ -4829,6 +4849,17 @@ _SYNTHETIC_ROW_PREFIXES = ("mcp_protocol: ", "owner_scoping: ", "pagination: ", 
                            # §MCPTEST30 (V0644): the local guild lifecycle's own row, every order the run opened closed
                            # (earned_agent_public.GUILD_CLOSED_ROW)
                            "guild: ",
+                           # §MCPTEST30 (V0670 70-T1): the organization's agent-door lifecycle's own rows
+                           # (earned_agent_public.GUILD_ORG_CLOSED_ROW, GUILD_ORG_TREASURY_ROW)
+                           "guild_org: ",
+                           # §MCPTEST30 (V0669 C6b): the code-change lifecycle's own row, every change the run proposed
+                           # withdrawn (earned_agent_public.CODE_CHANGES_CLOSED_ROW)
+                           "code_changes: ",
+                           # §MCPTEST30 (V0670 70-T3): the code-distribution lifecycle's own row (earned_agent_public.CODE_DIST_CLOSED_ROW)
+                           "code_distributions: ",
+                           # §MCPTEST30 (V0670 70-T2): the contract-template purchase's own row, the ledger's delta around it
+                           # (earned_agent_public.CTPL_DELTA_ROW)
+                           "contract_template: ",
                            # §MCPTEST30 (V0636, found by agentvault2-66): the zk v2 attestation rows
                            # (zk_v2_attestations.PREFIX) were dropped unread on every run since V0612
                            "zk v2: ",
@@ -5259,7 +5290,9 @@ class TestFlowMcpLifecycle(APITestBase):
         # 2c. PHASE 4 — run lifecycle orchestrators
         # Each lifecycle is an ephemeral create-test-cleanup sequence whose
         # per-tool outcomes get merged with the sweep results.
-        lifecycle_outcomes: Dict[str, Dict[str, Any]] = {}
+        # V0670 70-T4: the shared outcomes dict notes which lifecycle wrote each row (lifecycle_areas.RecordingOutcomes: a plain dict otherwise)
+        from agentvault_registry.api_tests.contracts import lifecycle_areas
+        lifecycle_outcomes: Dict[str, Dict[str, Any]] = lifecycle_areas.RecordingOutcomes()
 
         # §MCPTEST-FE3 2026-08-07 — re-mint the developer credential on 401.
         #
@@ -5365,7 +5398,10 @@ class TestFlowMcpLifecycle(APITestBase):
         bag.rpc_admin = _rpc_admin_early  # type: ignore[assignment]
         bag.admin_lifecycle_rows = {}  # type: ignore[assignment]
 
-        _lc_total = len(LIFECYCLES)
+        # V0670 70-T4: MCP_LIFECYCLE_AREAS=5,6 narrows this phase to the lifecycles of those areas (unset: every lifecycle, as before); the setup before
+        # it and the contract sweep after it are the flow's own
+        _lifecycles_run = lifecycle_areas.selected(LIFECYCLES)
+        _lc_total = len(_lifecycles_run)
         # Parallelize the orchestrators (bounded). Each lifecycle is an
         # independent create->verify->delete unit; they share `bag` (read) and
         # write distinct keys into `lifecycle_outcomes` (per-key atomic in
@@ -5373,7 +5409,8 @@ class TestFlowMcpLifecycle(APITestBase):
         # concurrency — this phase was ~7.4 min sequential.
         async def _run_one_lifecycle(lc):
             try:
-                await lc["runner"](_rpc, _parse_rpc_result, bag, lifecycle_outcomes)
+                with lifecycle_areas.running(lc.get("name")):
+                    await lc["runner"](_rpc, _parse_rpc_result, bag, lifecycle_outcomes)
             except Exception as e:
                 logger.warning(f"lifecycle {lc.get('name')} raised: {e!r}")
             return None
@@ -5387,7 +5424,7 @@ class TestFlowMcpLifecycle(APITestBase):
         from agentvault_registry.api_tests.contracts import ledger_agreement as _ledger
         _ledger0 = await _ledger.settled_snapshot(_rpc, _parse_rpc_result, bag)   # V0545: the store caught up first
         await _bounded_sweep(
-            LIFECYCLES, _run_one_lifecycle,
+            _lifecycles_run, _run_one_lifecycle,
             concurrency=_lifecycle_concurrency(), on_progress=_lc_progress,
         )
         logger.info(f"Lifecycle outcomes recorded: {len(lifecycle_outcomes)} (across {lifecycle_count()} orchestrators)")
@@ -5791,17 +5828,6 @@ class TestFlowMcpLifecycle(APITestBase):
                 args_used={}, result_excerpt=_d.get("result_excerpt") or {},
                 expected_red=_d.get("expected_red"),
             ))
-        # V0666 the games switch: where the target's games are off its game tools are not in tools/list, so the walk
-        # never meets them; each gets a NOT MEASURED row of its own (never passed, never failed), not silence
-        _present = {o.tool_name for o in outcomes}
-        for _g in sorted(_switches.UNMEASURED_WHEN_OFF):
-            _why = _switches.unmeasured_off(_g)
-            if _why and _g not in _listed_names and _g not in _present:
-                outcomes.append(ContractOutcome(
-                    tool_name=_g, contract_tier=get_contract(_g).tier or "1", healthy=False, status_code=0,
-                    elapsed_ms=0, skip_reason=_why, fail_reason=None, has_explicit_contract=True, args_used={},
-                    result_excerpt={}))
-
         # §EVTYPES7 — say what decided the rows, not just how many passed.
         _dec_total = sum(_decided_by.values()) or 1
         logger.info(
@@ -6678,6 +6704,8 @@ class TestFlowMcpLifecycle(APITestBase):
             "contract_gap": contract_gap_n,
             "pass_pct": round(pass_pct, 2),
             "wall_s": round(time.time() - t_start, 1),
+            # V0670 70-T4: which lifecycle wrote which row, so an area's rows are the same in a scoped run and a whole run
+            "lifecycle_row_owners": {k: list(v) for k, v in (getattr(lifecycle_outcomes, "owners", {}) or {}).items()},
             # §EVTYPES5 — the posture this run measured, read from the node. The
             # central sweep states it too, otherwise the operator's readout has
             # nothing to be compared WITH, which was the whole point of adding it.

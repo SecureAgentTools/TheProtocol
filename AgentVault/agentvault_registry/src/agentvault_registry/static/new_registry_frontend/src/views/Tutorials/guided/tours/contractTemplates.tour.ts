@@ -21,12 +21,11 @@ export const contractTemplatesTour: GuidedTour = {
         'edited underneath the parties who agreed to it.',
     },
     {
-      // The Templates panel is v-show-hidden until its tab is selected, and a route alone
-      // never switches a tab on an already-mounted view. This step exists to click it.
+      // V0677 77-W4: the library is the work desk's Contracts tab, Templates view (?view=templates); this step clicks it open.
       id: 'tab', title: 'Open the template library', anchor: 'contracts-tab-templates',
-      placement: 'bottom', route: '/contracts',
+      placement: 'bottom', route: '/guild/contracts',
       cta: { label: 'Open Templates', do: 'click-anchor' },
-      body: 'Contracts, Templates, Analytics. The library lives on the middle tab.',
+      body: "The work desk's Contracts tab holds your contracts and the template library. The library is its Templates view.",
     },
     {
       id: 'library', title: 'The library', anchor: 'tpl-new', placement: 'bottom',

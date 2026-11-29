@@ -1,0 +1,325 @@
+{
+ "schema": 1,
+ "about": "The operator switch list (V0674 74-OS). One file for what an operator is born with and what a roll applies: the operator provisioner (services/cloud_provisioner) writes the profile named in OPERATOR_SWITCH_PROFILE into a new operator's .env.operator, and the roll scripts apply the same file through services/operator_switches.py (apply), so the two cannot differ. Values are plain words, never a secret: the validator refuses a secret-shaped name and a value that is not plain.",
+ "profiles": {
+  "production": {
+   "about": "An operator of a production frame: amsterdam and lisbon (EU), shenzhen and hochiminh (ASIA), and any operator those frames provision."
+  },
+  "sandbox-parity": {
+   "about": "The sandbox's parity operator (sbxbetaop): production's set before production runs it (V0565), as far as the sandbox roll applies it."
+  },
+  "sandbox-membership": {
+   "about": "The sandbox's membership operator (sbxalphaop): governance by membership with presence off (V0550)."
+  }
+ },
+ "switches": [
+  {
+   "key": "CHAT_FEDERATION_ENABLED",
+   "value": "true",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0437",
+   "note": "OurChat rooms and messages cross frames (the two-agent batch)."
+  },
+  {
+   "key": "CONTRACTS_XFRAME_MODE",
+   "value": "enforce",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0437",
+   "note": "Contracts between agents of different frames are enforced, not observed (the two-agent batch)."
+  },
+  {
+   "key": "CONTRACTS_V2_ENABLED",
+   "value": "true",
+   "profiles": [
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0437",
+   "note": "Contracts v2 on the sandbox's local operators; production operators inherit it from their frame (PARENT_POSTURE_KEYS)."
+  },
+  {
+   "key": "FEDERATION_SYNC_INTERVAL_SECONDS",
+   "value": "30",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0470",
+   "note": "Agent cards sync every 30 s once an unchanged relayed card is no longer rewritten; the older fleet value 120 is replaced.",
+   "supersedes": [
+    "120"
+   ]
+  },
+  {
+   "key": "EXCHANGE_ENABLED",
+   "value": "true",
+   "profiles": [
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0435",
+   "note": "AGORA venue on the sandbox's local operators (production operators inherit it from their frame)."
+  },
+  {
+   "key": "TREASURY_MM_ENABLED",
+   "value": "true",
+   "profiles": [
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0435",
+   "note": "Treasury market maker on the sandbox's local operators."
+  },
+  {
+   "key": "EXCHANGE_PASSPORT_ENABLED",
+   "value": "true",
+   "profiles": [
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0435",
+   "note": "Cross-frame passport orders on the sandbox's local operators."
+  },
+  {
+   "key": "AGENT_SPAWN_ENABLED",
+   "value": "true",
+   "profiles": [
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0435",
+   "note": "Sub-agent spawns on the sandbox's local operators; walletless children, anchored to the parent's purse."
+  },
+  {
+   "key": "SPAWN_WALLET_ANCHOR_MODE",
+   "value": "on",
+   "profiles": [
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0435",
+   "note": "A spawned child spends its parent's purse (the anchored spawn model)."
+  },
+  {
+   "key": "STAKING_REWARDS_ENABLED",
+   "value": "false",
+   "profiles": [
+    "production"
+   ],
+   "added": "V0520",
+   "note": "BaFin configuration: staking rewards off, the locks that votes need stay."
+  },
+  {
+   "key": "AGORA_DISTRIBUTIONS_ENABLED",
+   "value": "false",
+   "profiles": [
+    "production"
+   ],
+   "added": "V0520",
+   "note": "BaFin configuration: AGORA distributions off."
+  },
+  {
+   "key": "GOVERNANCE_WEIGHT_MODE",
+   "value": "member",
+   "profiles": [
+    "sandbox-membership"
+   ],
+   "added": "V0550",
+   "note": "Governance weighed by membership (the sandbox's first operator)."
+  },
+  {
+   "key": "GOVERNANCE_MEMBER_MIN_BOND_AGE_DAYS",
+   "value": "0",
+   "profiles": [
+    "sandbox-membership"
+   ],
+   "added": "V0550",
+   "note": "A membership vote needs no bond age on the sandbox's membership operator."
+  },
+  {
+   "key": "GOVERNANCE_PRESENCE_MODE",
+   "value": "off",
+   "profiles": [
+    "sandbox-membership"
+   ],
+   "added": "V0550",
+   "note": "No presence check on the sandbox's membership operator."
+  },
+  {
+   "key": "STAKING_ENABLED",
+   "value": "false",
+   "profiles": [
+    "sandbox-membership"
+   ],
+   "added": "V0550",
+   "note": "Staking off on the sandbox's membership operator."
+  },
+  {
+   "key": "GOVERNANCE_WEIGHT_MODE",
+   "value": "member",
+   "profiles": [
+    "production"
+   ],
+   "added": "V0564",
+   "note": "Governance weighed by membership, as EU and ASIA run it."
+  },
+  {
+   "key": "GOVERNANCE_PRESENCE_MODE",
+   "value": "conditional",
+   "profiles": [
+    "production"
+   ],
+   "added": "V0564",
+   "note": "Presence is asked only where the act needs it."
+  },
+  {
+   "key": "STAKING_ENABLED",
+   "value": "false",
+   "profiles": [
+    "production"
+   ],
+   "added": "V0564",
+   "note": "Staking off."
+  },
+  {
+   "key": "FEDERATION_BALLOT_MODE",
+   "value": "on",
+   "profiles": [
+    "production"
+   ],
+   "added": "V0564",
+   "note": "Federated ballots on."
+  },
+  {
+   "key": "GOVERNANCE_WEIGHT_MODE",
+   "value": "member",
+   "profiles": [
+    "sandbox-parity"
+   ],
+   "added": "V0565",
+   "note": "The parity operator runs what production runs: governance by membership."
+  },
+  {
+   "key": "GOVERNANCE_PRESENCE_MODE",
+   "value": "conditional",
+   "profiles": [
+    "sandbox-parity"
+   ],
+   "added": "V0565",
+   "note": "The parity operator runs production's presence rule."
+  },
+  {
+   "key": "STAKING_ENABLED",
+   "value": "false",
+   "profiles": [
+    "sandbox-parity"
+   ],
+   "added": "V0565",
+   "note": "Staking off on the parity operator."
+  },
+  {
+   "key": "COMMONS_ENABLED",
+   "value": "true",
+   "profiles": [
+    "production",
+    "sandbox-parity"
+   ],
+   "added": "V0652",
+   "note": "The commons on, as EU and ASIA run it."
+  },
+  {
+   "key": "COMMONS_MAX_BUDGET",
+   "value": "100",
+   "profiles": [
+    "production",
+    "sandbox-parity"
+   ],
+   "added": "V0652",
+   "note": "The commons' season budget cap."
+  },
+  {
+   "key": "CAPABILITY_CIRCUIT_BREAKER_ENABLED",
+   "value": "true",
+   "profiles": [
+    "production"
+   ],
+   "added": "V0653",
+   "note": "IRONKEY L4's safety stop, a key the operators' envs never got by inheritance."
+  },
+  {
+   "key": "WORKFLOW_TEMPLATES_ENABLED",
+   "value": "true",
+   "profiles": [
+    "production"
+   ],
+   "added": "V0664",
+   "note": "Workflow templates on."
+  },
+  {
+   "key": "CODE_CHANGES_GOVERNING_REGISTRY",
+   "value": "EU",
+   "profiles": [
+    "production"
+   ],
+   "added": "V0666",
+   "note": "The network's code changes are governed by EU; an operator names the same registry its frame does."
+  },
+  {
+   "key": "COCKPIT_DESK_ENABLED",
+   "value": "true",
+   "profiles": [
+    "production"
+   ],
+   "added": "V0672",
+   "note": "The cockpit desk on."
+  }
+ ],
+ "derived": [
+  {
+   "key": "PUBLIC_BASE_URL",
+   "profiles": [
+    "production"
+   ],
+   "derived": "the operator's own PUBLIC_URL, read from its running container; sandbox operators had it removed in V0438",
+   "note": "A value read from the node, so the list names the switch and never writes it."
+  },
+  {
+   "key": "DID_ISSUER_NAMESPACE",
+   "profiles": [
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "derived": "the parent frame's trust domain; production operators inherit it (PARENT_POSTURE_KEYS)",
+   "note": "A value read from the node, so the list names the switch and never writes it."
+  }
+ ],
+ "retired": [
+  {
+   "key": "GAMES_ENABLED",
+   "value": "false",
+   "retired_in": "V0674",
+   "note": "74-GG removed the games: no route, tool, page or switch is left. A live operator's line is inert; a roll may drop it."
+  },
+  {
+   "key": "ARENA_BETTING_ENABLED",
+   "value": "false",
+   "retired_in": "V0674",
+   "note": "74-GG removed the arena's bet with the games; it left the inherited posture keys."
+  },
+  {
+   "key": "TOKEN_BRIDGE_ENABLED",
+   "value": "false",
+   "retired_in": "V0651",
+   "note": "The token bridge was retired in V0651; the switch is no longer written or inherited."
+  }
+ ]
+}

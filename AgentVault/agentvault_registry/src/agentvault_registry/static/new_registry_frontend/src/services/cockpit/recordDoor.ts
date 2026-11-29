@@ -30,13 +30,17 @@ import { usePermissions, type AdminAction } from '@/composables/usePermissions'
 export type RecordKind =
   | 'contract' | 'dispute' | 'guild' | 'consent' | 'exchange'
   | 'agent' | 'agentCicd' | 'staking' | 'myAgents' | 'conservation' | 'senate'
-  | 'webhooks' | 'forex' | 'organization' | 'release' | 'settlements'
+  | 'webhooks' | 'forex' | 'organization' | 'release' | 'settlements' | 'guildOrder'
 
 interface Target {
   /** Route NAME — never a path. */
   name: string
   /** Builds params from the caller's id, when the route takes one. */
   params?: (id: string) => Record<string, string>
+  /** Params the route always takes, whatever the id (V0677 77-W4: the work desk's tab). */
+  fixedParams?: Record<string, string>
+  /** Builds the query from the caller's id, when there is one (the record's row on a list). */
+  query?: (id: string) => Record<string, string>
   /** Admin sub-flag the route's own meta declares; when set, the link is gated on it. */
   requiresAdminFlag?: AdminAction
 }
@@ -47,9 +51,12 @@ interface Target {
  * there, not in production.
  */
 const TARGETS: Record<RecordKind, Target> = {
-  contract:     { name: 'contracts' },
+  // V0677 77-W4: the legacy contracts page is retired; a contract opens its row on the work desk's Contracts tab
+  contract:     { name: 'guild-tab', fixedParams: { tab: 'contracts' }, query: (id) => ({ item: id }) },
   dispute:      { name: 'disputes' },
   guild:        { name: 'guild' },
+  // V0669 T14: one Guild order's own page (the route NAME, the order's id as its param)
+  guildOrder:   { name: 'guild-order', params: (id) => ({ id }) },
   // The Cockpit CARD (`#/cockpit`) owns the consent record: mandates, the evidence chain,
   // the decision trail. The desk shows the live queue; the card holds the history.
   consent:      { name: 'cockpit' },
@@ -79,7 +86,8 @@ export function recordTarget(kind: RecordKind, id?: string | null): RouteLocatio
     if (!key) return null
     return { name: t.name, params: t.params(key) }
   }
-  return { name: t.name }
+  const key = String(id || '')
+  return { name: t.name, ...(t.fixedParams ? { params: t.fixedParams } : {}), ...(t.query && key ? { query: t.query(key) } : {}) }
 }
 
 /**

@@ -38,6 +38,9 @@ class _Result:
     def scalars(self):
         return SimpleNamespace(first=lambda: self._scalar_first)
 
+    def scalar_one_or_none(self):
+        return self._scalar_first
+
 
 class _Session:
     def __init__(self, other_pending: bool = False):
@@ -55,6 +58,9 @@ class _Session:
         if sql.startswith("INSERT INTO chat_attachments"):
             self.rows[p["i"]] = p
             return _Result()
+        if sql.startswith("SELECT uploader_key FROM chat_attachments"):      # V0674 74-AT: is it a file a copy fetched from a room's host
+            r = self.rows.get(params["i"])
+            return _Result(scalar_first=r["u"] if r else None)
         if sql.startswith("SELECT id, conversation_id, filename, mime, bytes, storage_path, deleted_at"):
             r = self.rows.get(p["i"])
             return _Result(first=(r["i"], r["c"], r["f"], r["m"], r["b"], r["p"], None) if r else None)

@@ -815,6 +815,12 @@ async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
         if ok:
             # V0658 (o): the mandate's own limits narrow what it conveys, on every call it underwrites
             over = mandate_limits_refuse(mrow["limits"], amount=amount, currency=currency)
+            try:   # V0677 77-OI O4, in shadow: a payment under a mandate never exceeds its maximum (detached, never binding)
+                from agentvault_registry import opa_invariants as _oi
+                _oi.observe_invariant("agentvault/invariants/mandate_payment_ok", _oi.mandate_input(mrow["limits"], amount=amount, currency=currency),
+                                      not over, f"liability:{needed}")
+            except Exception:  # noqa: BLE001
+                pass
             if over:
                 ok, reasons = False, over
     # §CEILING (P7) — a live standing consent turns an ASK into a RECEIPT. It never turns

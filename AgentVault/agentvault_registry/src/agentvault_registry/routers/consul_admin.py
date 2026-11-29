@@ -10,6 +10,7 @@ Routes:
   POST  /api/v1/admin/federation/compliance/enforcement-mode
   POST  /api/v1/admin/federation/compliance/peers/{peer_id}/poll-now
   GET   /api/v1/admin/federation/compliance/preview-quarantine
+  GET   /api/v1/admin/federation/compliance/checks          (V0679 79-CD0: each check after policy_hash, its mode and readings)
 
 All endpoints require an admin JWT (is_admin=True).
 
@@ -93,11 +94,38 @@ class EnforcementModeRead(BaseModel):
     )
     last_changed_at: Optional[str] = None
     last_changed_by: Optional[str] = None
+    check_modes: Dict[str, str] = Field(
+        default_factory=dict,
+        description="V0679 79-CD0: the mode of each registered check after policy_hash (absent = off); the master mode above stops them all",
+    )
 
 
 class EnforcementModeWrite(BaseModel):
     mode: Literal["off", "dry_run", "enforcing"]
     reason: str = Field(..., min_length=5, max_length=500, description="Audit reason for change")
+    check: Optional[str] = Field(
+        None, min_length=1, max_length=48,
+        description="V0679 79-CD0: set this one check's mode instead of the master's (policy_hash follows the master and is refused)",
+    )
+
+
+class ComplianceCheckRow(BaseModel):
+    name: str
+    built_in: bool = Field(..., description="True for policy_hash, today's check, which follows the master mode")
+    mode: str
+    runs_here: bool
+    why_not_here: Optional[str] = None
+    last_cycle: Optional[Dict[str, Any]] = None
+    counts: Optional[Dict[str, int]] = Field(None, description="Subjects by the state of their latest reading")
+    subjects: List[Dict[str, Any]] = Field(default_factory=list, description="The readings in drift, soon or unreadable, newest first")
+    readings_route: Optional[str] = Field(None, description="Where a built-in check's readings are (policy_hash: the peer rows)")
+
+
+class ComplianceChecksOverview(BaseModel):
+    master_mode: str
+    enforcement_env_flag: bool
+    is_central_registry_env_flag: bool
+    checks: List[ComplianceCheckRow]
 
 
 class PeerComplianceRow(BaseModel):
@@ -136,6 +164,10 @@ class PeerComplianceRow(BaseModel):
     resolution_source: Optional[Literal["column", "card", "bfs", "unresolved"]] = None
     home_frame: Optional[str] = None
     currency_zone: Optional[str] = None
+    # V0679 79-CDS: the operator's compliance checks summary as it answered this frame's poll (counts only; audit_grants without
+    # counts), and when it was read. None: the peer sends none (the other frame's operators, an operator before V0679).
+    peer_checks: Optional[Dict[str, Any]] = None
+    peer_checks_at: Optional[str] = None
 
 
 class ComplianceOverview(BaseModel):
@@ -200,6 +232,8 @@ class PeerDetail(BaseModel):
     admitted_policy_source: Optional[str] = None
     live_policy_version: Optional[int] = None
     live_policy_source: Optional[str] = None
+    peer_checks: Optional[Dict[str, Any]] = None        # V0679 79-CDS (see PeerComplianceRow)
+    peer_checks_at: Optional[str] = None
 
 
 class PreviewQuarantineRow(BaseModel):
@@ -322,6 +356,10 @@ def _peer_only_target(peer: PeerRegistry) -> Dict[str, Any]:
             "role": peer.peer_type or "peer", "cloud_url": peer.base_url, "containers": {}}
 
 
+def _iso_or_none(v: Any) -> Optional[str]:
+    return v.isoformat() if v is not None and hasattr(v, "isoformat") else None
+
+
 def _peer_only_row(peer: PeerRegistry, compliance: Optional[FederatedRegistryCompliance]) -> "PeerComplianceRow":
     """A peer_registries row with no diagnostics target behind it (every peer of a sovereign frame): the same
     row shape as a target's."""
@@ -376,6 +414,8 @@ def _target_to_row(
         ),
         baseline_hash=getattr(compliance, "policy_hash", None),
         baseline_source=getattr(compliance, "admitted_by", None),
+        peer_checks=getattr(compliance, "peer_checks", None),
+        peer_checks_at=_iso_or_none(getattr(compliance, "peer_checks_at", None)),
     )
 
 
@@ -731,6 +771,40 @@ def _op_slug_from_gateway(container_name: str) -> Optional[str]:
     return m.group("slug") if m else None
 
 
+def _check_modes(state: Any) -> Dict[str, str]:
+    """V0679 79-CD0: each registered check's mode (absent = off), as compliance_checks reads it."""
+    from agentvault_registry.services import compliance_checks as cc
+    raw = getattr(state, "compliance_check_modes", None) or {}
+    return {name: cc.mode_of(raw, name) for name in sorted(cc.known())}
+
+
+async def _set_check_mode(request: "EnforcementModeWrite", db: AsyncSession, admin: Any) -> "EnforcementModeRead":
+    """V0679 79-CD0: one check's mode. A name no registered check carries is 404; policy_hash (the master's) is 400."""
+    from agentvault_registry.services import compliance_checks as cc
+    name = str(request.check)
+    try:
+        previous, new = await cc.set_mode(db, name, request.mode)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if previous != new:
+        try:
+            await get_event_emitter().emit(
+                event_type="ComplianceEnforcementModeChanged",
+                aggregate_id="system",
+                aggregate_type="Registry",
+                data={"check": name, "previous_mode": previous, "new_mode": new, "reason": request.reason, "changed_by": admin.email,
+                      "enforcement_env_flag": bool(getattr(settings, "FEDERATION_ENFORCEMENT_ACTIVE", False)),
+                      "is_central_registry_env_flag": bool(getattr(settings, "IS_CENTRAL_REGISTRY", False))},
+                idempotency_key=f"compliance-check-mode:{name}:{previous}:{new}:{datetime.now(timezone.utc).isoformat()}",
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[CONSUL] Failed to emit ComplianceEnforcementModeChanged for check {name} (non-fatal): {exc}")
+        logger.warning(f"[CONSUL] check {name} mode changed: {previous} → {new} by {email_for_log(admin.email)}: {request.reason}")
+    return await read_mode(db)
+
+
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
 @router.get(
@@ -742,6 +816,7 @@ async def read_mode(db: AsyncSession = Depends(get_db)) -> EnforcementModeRead:
     state = await _get_singleton_state(db)
     mode = state.compliance_enforcement_mode or MODE_OFF
     return EnforcementModeRead(
+        check_modes=_check_modes(state),
         mode=mode,
         enforcement_env_flag=bool(getattr(settings, "FEDERATION_ENFORCEMENT_ACTIVE", False)),
         is_central_registry_env_flag=bool(getattr(settings, "IS_CENTRAL_REGISTRY", False)),
@@ -770,6 +845,8 @@ async def set_mode(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"mode must be one of {VALID_MODES}",
         )
+    if request.check is not None:
+        return await _set_check_mode(request, db, admin)
 
     state = await _get_singleton_state(db)
     previous = state.compliance_enforcement_mode
@@ -817,6 +894,7 @@ async def set_mode(
         )
 
     return EnforcementModeRead(
+        check_modes=_check_modes(state),
         mode=state.compliance_enforcement_mode,
         enforcement_env_flag=bool(
             getattr(settings, "FEDERATION_ENFORCEMENT_ACTIVE", False)
@@ -831,6 +909,26 @@ async def set_mode(
             else None
         ),
         last_changed_by=state.compliance_mode_updated_by,
+    )
+
+
+@router.get(
+    "/checks",
+    response_model=ComplianceChecksOverview,
+    summary="Each compliance check after policy_hash: its mode, where it runs, its last cycle and its readings",
+)
+async def list_checks(db: AsyncSession = Depends(get_db)) -> ComplianceChecksOverview:
+    """V0679 79-CD0 (DESIGN_2026-11-28_COMPLIANCE_POLL.md section 1.5): policy_hash first (it follows the master mode and its readings are
+    the peer rows of /overview), then every registered check with its counts by state and its readings in drift, soon or unreadable."""
+    from agentvault_registry.services import compliance_checks as cc
+    state = await _get_singleton_state(db)
+    master = state.compliance_enforcement_mode or MODE_OFF
+    rows = await cc.overview(db, master_mode=master, central=bool(getattr(settings, "IS_CENTRAL_REGISTRY", False)))
+    return ComplianceChecksOverview(
+        master_mode=master,
+        enforcement_env_flag=bool(getattr(settings, "FEDERATION_ENFORCEMENT_ACTIVE", False)),
+        is_central_registry_env_flag=bool(getattr(settings, "IS_CENTRAL_REGISTRY", False)),
+        checks=[ComplianceCheckRow(**r) for r in rows],
     )
 
 
@@ -1187,6 +1285,8 @@ async def get_peer_detail(
         admitted_policy_json=admitted_json,
         live_policy_json=live_json,
         diff=diff,
+        peer_checks=getattr(compliance, "peer_checks", None),
+        peer_checks_at=_iso_or_none(getattr(compliance, "peer_checks_at", None)),
     )
 
 

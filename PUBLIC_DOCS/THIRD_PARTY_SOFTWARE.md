@@ -36,6 +36,36 @@ The templates name the exact versions; `docker image inspect` shows them on your
   (https://snapshot.debian.org) and Alpine (https://gitlab.alpinelinux.org/alpine/aports) for the exact package
   versions an image contains, and the licensor provides it on request for three years after an image was published.
 
+## The speech pack (optional)
+
+The console's microphone can turn speech into text on the person's own device. The files it runs on are not in any
+image: the kit's `frame-speech-pack.py install` fetches them from each project's release at a pinned revision, checks
+every file's sha256 against the registry's pin, and puts them in the frame's `speech-pack` folder. The registry serves
+them from its own origin, and only with their pinned checksums, while `VOICE_INPUT_MODE` is `device` or `device+frame`.
+
+| What | Where it comes from | Licence | What it means for a frame |
+|---|---|---|---|
+| Whisper's weights, sizes `tiny` and `base` | OpenAI's Whisper, in the ONNX conversions `onnx-community/whisper-tiny` and `onnx-community/whisper-base` on Hugging Face, at pinned commits | MIT (OpenAI's release of the weights; the `base` conversion's card names Apache-2.0) | Nothing beyond keeping the notice. |
+| Transformers.js 3.8.1 | the npm package `@huggingface/transformers`, its tarball checked against its sha512 | Apache-2.0 | Nothing beyond keeping the notice. |
+| ONNX Runtime Web (the WebAssembly runtime inside Transformers.js) | the same tarball | MIT | Nothing beyond keeping the notice. |
+
+The registry's `GET /api/v1/voice/pack` lists every file with its size, its sha256 and its source.
+
+## The frame's speech service (optional)
+
+A frame can also turn speech into text itself, for devices too weak to run the model (tier B). The frame's `speech`
+profile starts a sidecar built from AgentVault's `agentvault_speech_service`: whisper.cpp's `whisper-cli`, compiled at a
+pinned commit, behind a small server on a socket shared with the registry alone. Its model is not in the image: the
+operator places it in the frame's `speech-model` folder, and the service checks it against its pin (size and sha256) before
+the first take.
+
+| What | Where it comes from | Licence | What it means for a frame |
+|---|---|---|---|
+| whisper.cpp v1.8.7 (`whisper-cli` and the ggml library it is built with) | github.com/ggml-org/whisper.cpp, commit 48f628a84833905ee4a0658ee6d4a5c915ce1997, built into the image | MIT | Nothing beyond keeping the notice. |
+| Whisper's weights in ggml form, `base` and `tiny` (8-bit) | `ggerganov/whisper.cpp` on Hugging Face, at a pinned revision | MIT (OpenAI's release of the weights; the conversion is whisper.cpp's) | Nothing beyond keeping the notice. |
+
+`agentvault_speech_service/pin.json` names the commit and each model with its size, its sha256 and its source.
+
 ## If you modify TheProtocol and run it for others
 
 The AGPL asks you to offer the users of your modified registry its source. Set `SOURCE_CODE_URL` in the registry's

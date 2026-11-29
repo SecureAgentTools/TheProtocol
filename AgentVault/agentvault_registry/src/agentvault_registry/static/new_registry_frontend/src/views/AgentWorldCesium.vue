@@ -32,7 +32,7 @@ import { buildPopulationIndex, type PopulationIndex } from '@/utils/registryPopu
 import { useFrames } from '@/composables/useFrames'   // §FEDEVENTS-6 — card-truth currency/name for solo deployments
 import { useRouter, useRoute } from 'vue-router'
 import UserAvatar from '@/components/common/UserAvatar.vue'
-import { registryImageSrc } from '@/services/registryImage'   // V0663: outside images from the registry
+import { registryLogo } from '@/services/peerAssets'   // T10: a registry's logo by name, from the registry
 import { cardIconSrc } from '@/services/agentAvatar'   // V0662 item 14: card icons from the registry
 import FlareEncirclement from '@/components/common/FlareEncirclement.vue'
 import EarnedMarkRing from '@/components/common/EarnedMarkRing.vue'
@@ -48,6 +48,8 @@ import { useLogger } from '@/composables/useLogger'
 import { useCurrency } from '@/composables/useCurrency'
 import { liveOld } from '@/services/ledgerNames'
 import SovereignRegistryCard from '@/components/SovereignRegistryCard.vue'
+import RegistryHoverCard from '@/components/RegistryHoverCard.vue'
+import { expiringCache, registryHoverData, registryPlacement } from '@/services/registryCard/registryNode'
 import { registryCardView } from '@/services/api/registryCardView'
 import AgentDetailModal from '@/components/AgentDetailModal.vue'
 import TopologyHoverLabel from '@/components/TopologyHoverLabel.vue'
@@ -158,6 +160,8 @@ interface WorldRegistry {
   // §2026-06-14 — AGORA venue capability (card fees.exchange) for the hover badge.
   exchange?: { enabled?: boolean | null; currency?: string | null; passport_enabled?: boolean | null } | null
   // --- END RC v0.3 ---
+  /** V0677 77-KA: the card declares no position; the globe placed it where it can be seen (services/registryCard/registryNode) */
+  placedForDisplay?: boolean
 }
 
 interface ArcData {
@@ -348,49 +352,10 @@ const selectedRegistry = ref<WorldRegistry | null>(null)
 const showRegCard = ref(false)
 const regCardPeer = ref<string | null>(null)
 const regCardFallback = ref<string | null>(null)
-// Registry Card v0.5 — full card fetched on click for the rich detail panel
-// (replaces the old "View bare JSON" link). Local card + peer cached cards both
-// come from THIS registry's backend (/api/v1/public/registry-card) so the browser
-// never makes a cross-origin fetch.
-const selectedRegistryCard = ref<any | null>(null)
-const selectedRegistryCardLoading = ref(false)
-let _rcFetchSeq = 0
-async function loadSelectedRegistryCard(reg: WorldRegistry | null) {
-  selectedRegistryCard.value = null
-  if (!reg) return
-  const seq = ++_rcFetchSeq
-  selectedRegistryCardLoading.value = true
-  try {
-    const isLocal = reg.hopDepth === 0 || (reg as any).id === '__local__'
-    // §DOCSFIX D6-108 (2026-10-16): the route takes `peer` and answers an envelope; `?registry=` belonged to a second
-    // handler the route shadowed, so every peer click showed this registry's own envelope. fetchCard returns the card.
-    const card = await registryCardView.fetchCard(isLocal ? null : reg.name)
-    if (seq !== _rcFetchSeq) return  // superseded by a newer click
-    selectedRegistryCard.value = card
-  } catch {
-    /* fall back to the topology slice already on selectedRegistry */
-  } finally {
-    if (seq === _rcFetchSeq) selectedRegistryCardLoading.value = false
-  }
-}
-watch(selectedRegistry, (reg) => { loadSelectedRegistryCard(reg) })
-
-// Compact capability chips for the click card (curated, human-readable).
-function registryCapabilityChips(caps: any): string[] {
-  if (!caps) return []
-  const out: string[] = []
-  if (caps.minting_capability && caps.minting_capability !== 'disabled') out.push('mint: ' + caps.minting_capability)
-  if (caps.bridge_capability && caps.bridge_capability !== 'none') out.push('bridge: ' + String(caps.bridge_capability).replace(/_/g, ' '))
-  if (caps.fiat_onramp_enabled) out.push('fiat: ' + ((caps.fiat_providers || []).join('/') || 'on'))
-  if (caps.federation_enabled) out.push('federation')
-  for (const v of (caps.a2a_versions_supported || [])) out.push('a2a ' + v)
-  for (const p of (caps.supports_payment_protocol || [])) out.push(p)
-  return out
-}
-// Non-empty operator links as [label, url] pairs for the click card.
-function registryCardLinks(links: any): [string, string][] {
-  if (!links || typeof links !== 'object') return []
-  return Object.entries(links).filter(([, v]) => typeof v === 'string' && !!v) as [string, string][]
+// V0677 77-KA: the cards a click read, kept ten minutes for the shared hover card (the hover never fetches)
+const regCardCache = expiringCache<any>(10 * 60 * 1000)
+function rememberRegistryCard(reg: WorldRegistry) {
+  registryCardView.fetchCard(reg.id === '__local__' ? null : reg.name).then((c) => { if (c) regCardCache.set(reg.name, c) }).catch(() => {})
 }
 
 // Expose viewer to window for Playwright / dev-tools (safe — read-only).
@@ -402,18 +367,10 @@ declare global {
 }
 const hoveredAgent = ref<WorldAgent | null>(null)
 const hoveredRegistry = ref<WorldRegistry | null>(null)
-// §2026-06-14 — a PEER registry's icon_url is stored same-origin-relative (upload
-// + sync normalization enforce that). Resolve a relative icon against the peer's
-// OWN host so peer avatars (e.g. Frame-B's icon) display from any viewer, not just
-// the peer's own site. Absolute URLs + hostless cases pass through unchanged.
+// T10 (Batch B P5 O2): a registry's logo on the globe's cards, by NAME from this registry's route (services/peerAssets.registryLogo); hop 0 is this registry and keeps
+// its own origin. The peer's own address is never drawn: a peer on this host resolved to a private address and the outbound guard refused it.
 function resolveRegIcon(reg: WorldRegistry | null): string | undefined {
-  const u = reg?.visual?.iconUrl
-  if (!u) return undefined
-  // V0663: drawn from this registry (registryImageSrc), which fetched it once through its guard
-  if (/^https?:\/\//i.test(u)) return registryImageSrc(u) ?? undefined
-  const host = reg?.publicUrl
-  if (u.startsWith('/') && host) return registryImageSrc(host.replace(/\/+$/, '') + u) ?? undefined
-  return u
+  return registryLogo(reg?.name, reg?.visual?.iconUrl, reg?.publicUrl, reg?.hopDepth === 0)
 }
 // FX: globe amounts/labels track the viewer's settlement currency (AVT/BVT).
 const { localCurrency, describe } = useCurrency()
@@ -423,6 +380,13 @@ const hoveredRegCurrency = computed<string | null>(() => {
   const r = hoveredRegistry.value
   if (!r) return null
   return r.fees?.settlementCurrency || (r.hopDepth === 0 ? localCurrency.value : null)
+})
+// V0677 77-KA: the shared hover card, fed from registryNode (measured site state, the card a click read, nothing invented)
+const hoveredRegistryData = computed(() => {
+  const r = hoveredRegistry.value
+  if (!r) return null
+  const site = siteHealthOf(r.id)
+  return registryHoverData(r as any, regCardCache.get(r.name), site || null)
 })
 const hoverPos = ref({ x: 0, y: 0 })
 
@@ -1599,6 +1563,7 @@ function setupInteraction() {
           regCardPeer.value = (reg.id === '__local__') ? null : reg.name
           regCardFallback.value = reg.name
           showRegCard.value = true
+          rememberRegistryCard(reg)
           flyToCoords(reg.lat, reg.lng)
         }
       }
@@ -3141,7 +3106,11 @@ function applyFocusFromQuery() {
   const needle = focusName.toLowerCase()
   const target = worldRegistries.value.find(r => (r.name || '').toLowerCase() === needle)
   if (target) {
-    selectedRegistry.value = target
+    // V0677 77-KA: a deep link opens the shared card modal (the inline panel is gone)
+    regCardPeer.value = (target.id === '__local__') ? null : target.name
+    regCardFallback.value = target.name
+    showRegCard.value = true
+    rememberRegistryCard(target)
     // Defer fly slightly so the viewer is ready (matters on first mount).
     setTimeout(() => flyToCoords(target.lat, target.lng), 500)
   }
@@ -3301,6 +3270,8 @@ async function mergeTopologyRegistries(existingRegs: WorldRegistry[], localName:
     const cLat = (topoReg as any).latitude, cLng = (topoReg as any).longitude
     if (cLat != null && cLng != null) coords = { lat: Number(cLat), lng: Number(cLng) }
 
+    // V0677 77-KA: the card's coordinates are declared; anything below is a fallback, marked as placed for display
+    const topoPlaced = !coords
     if (!coords) {
       const named = getRegistryCoords(topoReg.name)
       if (named.lat !== REGISTRY_COORDS.default.lat || named.lng !== REGISTRY_COORDS.default.lng) {
@@ -3323,7 +3294,7 @@ async function mergeTopologyRegistries(existingRegs: WorldRegistry[], localName:
     const rcFees = (topoReg as any).fees_summary
     newRegs.push({
       id, name: topoReg.name, displayName: (topoReg as any).display_name || null,
-      lat: coords.lat, lng: coords.lng,
+      lat: coords.lat, lng: coords.lng, placedForDisplay: topoPlaced,
       agentCount: topoAgentCount, status: 'active',
       hopDepth: vrHopByName.value.get(normName(topoReg.name)) ?? topoReg.hopDepth,
       frame: frameOfDomain(topoReg.publicUrl || dk, topoReg.name),
@@ -3513,20 +3484,24 @@ async function loadData() {
 
     const localName: string = infoRes.data?.registry_name || 'Registry A'
     const regs: WorldRegistry[] = []
-    const lc = (operatorLat != null && operatorLng != null)
+    const lcFallback = (operatorLat != null && operatorLng != null)
       ? { lat: operatorLat, lng: operatorLng }
       : getRegistryCoords(localName)
+    // V0677 77-KA: this registry stands where its own card declares its operator; an administrator's location is a fallback, marked
+    const ownCard = props.embedded ? null : await registryCardView.fetchCard(null).catch(() => null)
+    if (ownCard) regCardCache.set(localName, ownCard)
+    const lp = registryPlacement({ card: ownCard }, lcFallback)
+    const lc = { lat: lp.lat, lng: lp.lng }
     const isLocalDev = ['localhost', '127.0.0.1'].includes(host)
     const localPublicUrl = isLocalDev ? `http://${host}:8000` : window.location.origin
     const localInfo = infoRes.data || {}
     regs.push({
-      id: '__local__', name: localName, lat: lc.lat, lng: lc.lng, agentCount: 0, status: 'active',
+      id: '__local__', name: localName, lat: lc.lat, lng: lc.lng, placedForDisplay: !lp.declared, agentCount: 0, status: 'active',
       hopDepth: 0,
       frame: frameOfDomain(localPublicUrl, localName),
       publicUrl: localPublicUrl,
-      description: `TheProtocol ${localName} — sovereign registry node`,
-      protocolVersion: localInfo.federation_protocol_version || '1.0',
-      authMethods: (localInfo.supported_auth_methods || ['mtls', 'jwt_svid']).filter((m: string) => m !== 'bearer_token'),
+      protocolVersion: localInfo.federation_protocol_version || undefined,
+      authMethods: localInfo.supported_auth_methods ? localInfo.supported_auth_methods.filter((m: string) => m !== 'bearer_token') : undefined,
     })
 
     const PEER_API_MAP: Record<string, string> = {
@@ -3613,6 +3588,7 @@ async function loadData() {
       //   3. Hardcoded named map (only 6 entries, legacy)
       //   4. Domain-hash scatter (never stack on default)
       let pc: { lat: number; lng: number }
+      let pcPlaced = false   // V0677 77-KA: the named map and the scatter are fallbacks, marked as placed for display
       const peerNameKey = String(peer.name || '').toLowerCase().trim()
       const trustedCoord = trustedByName.get(peerNameKey)
       if (peerOpLoc?.lat != null && peerOpLoc?.lng != null) {
@@ -3620,6 +3596,7 @@ async function loadData() {
       } else if (trustedCoord) {
         pc = trustedCoord
       } else {
+        pcPlaced = true
         const named = getRegistryCoords((peer.name || '').toLowerCase())
         if (named.lat !== REGISTRY_COORDS.default.lat || named.lng !== REGISTRY_COORDS.default.lng) {
           pc = named
@@ -3632,14 +3609,13 @@ async function loadData() {
       const peerPub = PEER_PUBLIC_URL[peerKey] || PEER_PUBLIC_URL[(peer.name || '').toLowerCase()] || getPublicUrl(peerBaseUrl) || ''
       regs.push({
         id: String((peer as any).id || peer.name),
-        name: peer.name || 'Unknown', lat: pc.lat, lng: pc.lng,
+        name: peer.name || 'Unknown', lat: pc.lat, lng: pc.lng, placedForDisplay: pcPlaced,
         agentCount: (peer as any).agents || 0, status: (peer as any).status || 'active',
         hopDepth: 1,
         frame: frameOfDomain(peerPub || peerBaseUrl, peer.name),
         publicUrl: peerPub,
-        description: `TheProtocol ${peer.name} — sovereign registry node`,
-        protocolVersion: peerInfo?.federation_protocol_version || '1.0',
-        authMethods: (peerInfo?.supported_auth_methods || ['mtls', 'jwt_svid']).filter((m: string) => m !== 'bearer_token'),
+        protocolVersion: peerInfo?.federation_protocol_version || undefined,
+        authMethods: peerInfo?.supported_auth_methods?.filter((m: string) => m !== 'bearer_token'),
         lastSyncedAt: (peer as any).last_polled_at || undefined,
       })
     }
@@ -4835,115 +4811,9 @@ watch(visualQuality, (q) => applyQualityPreset(q))
       </div>
 
       <!-- Registry hover -->
-      <div v-if="hoveredRegistry && !selectedAgent && !selectedRegistry && (!embedded || globeInteractive)" class="aw-galactic-tooltip"
-        :style="tooltipStyle">
-        <div class="gtt-accent" :style="{ background: `linear-gradient(90deg, ${hoveredRegistry.visual?.orbColor || '#00d2d2'}, ${(hoveredRegistry.visual?.orbGlowColor || hoveredRegistry.visual?.orbColor || '#00d2d2')}66, transparent)` }"></div>
-        <!-- Registry Card v0.5 — icon row ALWAYS renders.
-             Three states: (1) flare encirclement equipped → FlareEncirclement
-             with overlay; (2) icon uploaded but no flare → UserAvatar; (3)
-             neither → orb-colored type badge with initials.
-             Frame-A's sovereign-pinned orange orb propagates through
-             `visual.orbColor` so the type-badge dot picks it up too. -->
-        <div class="gtt-avatar-row">
-          <FlareEncirclement
-            v-if="hoveredRegistry.visual?.flareEncirclementVariant"
-            tier="shadow_chancellor"
-            :variant="hoveredRegistry.visual.flareEncirclementVariant"
-            :overlay="hoveredRegistry.visual?.flareEncirclementOverlay || null"
-            :avatar-url="resolveRegIcon(hoveredRegistry)"
-            :initials="hoveredRegistry.name.slice(0,2).toUpperCase()"
-            size="md"
-            class="gtt-avatar"
-          />
-          <UserAvatar
-            v-else-if="hoveredRegistry.visual?.iconUrl"
-            :avatar-url="resolveRegIcon(hoveredRegistry)"
-            :display-name="hoveredRegistry.name"
-            size="md"
-            class="gtt-avatar"
-          />
-          <span v-else class="gtt-avatar-placeholder"
-            :style="{
-              background: `radial-gradient(circle, ${hoveredRegistry.visual?.orbColor || '#00d2d2'}, ${hoveredRegistry.visual?.orbGlowColor || '#00ffff'}88)`,
-              boxShadow: `0 0 12px ${hoveredRegistry.visual?.orbColor || '#00d2d2'}`,
-            }">
-            <span style="font-weight:600; color:#001020; font-size:13px">
-              {{ (hoveredRegistry.displayName || hoveredRegistry.name).slice(0,2).toUpperCase() }}
-            </span>
-          </span>
-          <div class="gtt-name-wrap">
-            <span class="gtt-name">{{ hoveredRegistry.displayName || hoveredRegistry.name }}</span>
-            <span class="gtt-status-badge" :class="(hoveredRegistry.status || 'active').toLowerCase()">
-              {{ (hoveredRegistry.status || 'ACTIVE').toUpperCase() }}
-            </span>
-            <span v-if="hoveredRegCurrency" class="gtt-hop-badge"
-              :title="`Settlement currency: ${hoveredRegCurrency}`"
-              :style="{ borderColor: describe(hoveredRegCurrency).accent + '88', color: describe(hoveredRegCurrency).accent }">
-              <span aria-hidden="true">{{ describe(hoveredRegCurrency).glyph }}</span> {{ hoveredRegCurrency }}
-            </span>
-            <span v-if="hoveredRegistry.hopDepth > 0" class="gtt-hop-badge"
-              :style="{ borderColor: hopColor(hoveredRegistry.hopDepth) + '88', color: hopColor(hoveredRegistry.hopDepth) }">
-              HOP {{ hoveredRegistry.hopDepth }}
-            </span>
-            <span v-if="hoveredRegistry.visual?.sovereignVariant" class="gtt-synced-badge"
-              :style="{ background: 'linear-gradient(90deg, ' + (hoveredRegistry.visual.orbColor || '#888') + '44, transparent)', color: hoveredRegistry.visual.orbColor || '#fff', borderColor: (hoveredRegistry.visual.orbColor || '#888') + '88' }">
-              ★ {{ hoveredRegistry.visual.sovereignVariant.toUpperCase() }}
-            </span>
-            <span v-if="hoveredRegistry.visual?.flareEncirclementOverlay" class="gtt-synced-badge"
-              :style="{ color: '#ff5252', borderColor: '#ff5252', background: 'rgba(255,82,82,0.1)' }">
-              <Icon name="mdi:lightning-bolt" /> {{ hoveredRegistry.visual.flareEncirclementOverlay.toUpperCase() }}
-            </span>
-            <span v-if="hoveredRegistry.exchange?.enabled" class="gtt-hop-badge"
-              :title="hoveredRegistry.exchange.passport_enabled ? `AGORA market · ${hoveredRegistry.exchange.currency} · accepts Passport` : `AGORA market · ${hoveredRegistry.exchange.currency}`"
-              :style="{ borderColor: '#ffd54f88', color: '#ffd54f', background: 'rgba(255,213,79,0.08)' }">
-              <Icon name="mdi:chart-line" /> {{ hoveredRegistry.exchange.currency || 'MARKET' }}
-            </span>
-          </div>
-        </div>
-        <div class="gtt-detail" v-if="hoveredRegistry.publicUrl">
-          <span class="gtt-url">{{ hoveredRegistry.publicUrl }}</span>
-        </div>
-        <div class="gtt-desc" v-if="hoveredRegistry.description">{{ hoveredRegistry.description }}</div>
-        <div class="gtt-stats">
-          <span class="gtt-stat"><span class="gtt-stat-label">Health</span><span class="gtt-stat-value" style="color:#00e676">100%</span></span>
-          <span class="gtt-stat"><span class="gtt-stat-label">Agents</span><span class="gtt-stat-value">{{ hoveredRegistry.agentCount }}</span></span>
-          <span class="gtt-stat" v-if="hoveredRegistry.protocolVersion"><span class="gtt-stat-label">Protocol</span><span class="gtt-stat-value" style="font-size:11px">v{{ hoveredRegistry.protocolVersion }}</span></span>
-        </div>
-        <!-- Registry Card v0.5 — fee composition (intra · cross · hosting) -->
-        <div class="gtt-stats gtt-fee-rail" v-if="hoveredRegistry.fees">
-          <span class="gtt-stat" v-if="hoveredRegistry.fees.intraRegistry != null">
-            <span class="gtt-stat-label">Intra</span>
-            <span class="gtt-stat-value" style="color:#4fc3f7">{{ hoveredRegistry.fees.intraRegistry }}%</span>
-          </span>
-          <span class="gtt-stat" v-if="hoveredRegistry.fees.crossRegistry != null">
-            <span class="gtt-stat-label">Cross-Reg</span>
-            <span class="gtt-stat-value" style="color:#ffaa00">{{ hoveredRegistry.fees.crossRegistry }}%</span>
-          </span>
-          <span class="gtt-stat" v-if="hoveredRegistry.fees.hostingEnabled">
-            <span class="gtt-stat-label">Hosting</span>
-            <span class="gtt-stat-value" style="color:#ff6b35">{{ hoveredRegistry.fees.hostingRate || 0 }}%</span>
-          </span>
-          <span class="gtt-stat" v-else-if="hoveredRegistry.fees.hostingEnabled === false">
-            <span class="gtt-stat-label">Hosting</span>
-            <span class="gtt-stat-value" style="color:#00e676;font-size:10px">FREE</span>
-          </span>
-        </div>
-        <div class="gtt-auth" v-if="hoveredRegistry.authMethods && hoveredRegistry.authMethods.length > 0">
-          <span class="gtt-stat-label">Auth</span>
-          <span class="gtt-auth-tag" v-for="m in hoveredRegistry.authMethods.filter(a => a !== 'bearer_token')" :key="m">{{ m.replace(/_/g, ' ') }}</span>
-        </div>
-        <!-- Registry Card v0.3 — signature trust indicator -->
-        <div class="gtt-sync" v-if="hoveredRegistry.cardEtag">
-          <span class="gtt-stat-label">Card</span>
-          <span :style="{ color: hoveredRegistry.cardSignatureVerified ? '#00e676' : '#ffaa00', fontSize: '10px', marginLeft: '4px' }">
-            {{ hoveredRegistry.cardSignatureVerified ? '✓ SIGNED' : '⚠ UNSIGNED' }} v0.5
-          </span>
-        </div>
-        <div class="gtt-sync" v-if="hoveredRegistry.lastSyncedAt">
-          <span class="gtt-stat-label">Last Sync</span>
-          <span style="color:#90a4ae;font-size:10px;margin-left:4px">{{ formatFeedTime(new Date(hoveredRegistry.lastSyncedAt).getTime()) }}</span>
-        </div>
-        <div class="gtt-hint">▸ click for the full registry card</div>
+      <!-- V0677 77-KA: the shared registry hover card (the inline copy printed a literal health and invented text) -->
+      <div v-if="hoveredRegistryData && !selectedAgent && (!embedded || globeInteractive)" class="aw-galactic-tooltip" :style="tooltipStyle" data-testid="aw-registry-hover">
+        <RegistryHoverCard :registry="hoveredRegistryData" :currency="hoveredRegCurrency" />
       </div>
     </Teleport>
 
@@ -5124,184 +4994,7 @@ watch(visualQuality, (q) => applyQualityPreset(q))
       <button class="aw-profile-btn" @click="viewAgentProfile(selectedAgent)">View Full Profile</button>
     </div>
 
-    <!-- ═══ SELECTED REGISTRY PANEL (Registry Card v0.3.1) ═══════════════
-         Mirror of the agent panel — click on a registry orb opens this
-         pinned detail card with avatar (or flare encirclement), tier,
-         signature trust, sovereign-variant, fee summary, well-known links.
-         ═══════════════════════════════════════════════════════════════════ -->
-    <div v-if="selectedRegistry && !embedded" class="aw-panel aw-agent-panel">
-      <div class="aw-ap-header">
-        <div class="aw-ap-header-left" style="display:flex; gap:12px; align-items:center">
-          <FlareEncirclement
-            v-if="selectedRegistry.visual?.flareEncirclementVariant"
-            tier="shadow_chancellor"
-            :variant="selectedRegistry.visual.flareEncirclementVariant"
-            :overlay="selectedRegistry.visual?.flareEncirclementOverlay || null"
-            :avatar-url="resolveRegIcon(selectedRegistry)"
-            :initials="selectedRegistry.name.slice(0,2).toUpperCase()"
-            size="lg"
-          />
-          <UserAvatar
-            v-else-if="selectedRegistry.visual?.iconUrl"
-            :avatar-url="resolveRegIcon(selectedRegistry)"
-            :display-name="selectedRegistry.name"
-            size="lg"
-          />
-          <span v-else class="aw-ap-orb-avatar"
-            :style="{
-              background: `radial-gradient(circle, ${selectedRegistry.visual?.orbColor || '#00d2d2'}, ${selectedRegistry.visual?.orbGlowColor || '#00ffff'}88)`,
-              boxShadow: `0 0 20px ${selectedRegistry.visual?.orbColor || '#00d2d2'}`,
-            }">
-            <span style="font-weight:700; color:#001020; font-size:18px">
-              {{ selectedRegistry.name.slice(0,2).toUpperCase() }}
-            </span>
-          </span>
-          <div>
-            <div class="aw-ap-name-row">
-              <h3 class="aw-ap-name">{{ selectedRegistry.name }}</h3>
-            </div>
-            <p class="aw-ap-did" v-if="selectedRegistry.publicUrl">{{ selectedRegistry.publicUrl }}</p>
-            <div style="display:flex; gap:6px; margin-top:6px; flex-wrap:wrap">
-              <span class="aw-synced-badge" v-if="selectedRegistry.visual?.sovereignVariant"
-                :style="{ color: selectedRegistry.visual.orbColor || '#fff', borderColor: (selectedRegistry.visual.orbColor || '#888') + '88', background: (selectedRegistry.visual.orbColor || '#888') + '22' }">
-                ★ {{ selectedRegistry.visual.sovereignVariant.toUpperCase() }}
-              </span>
-              <span class="aw-synced-badge" v-if="selectedRegistry.visual?.flareEncirclementVariant"
-                style="color:#a855f7; border-color:#a855f7; background:rgba(168,85,247,0.1)">
-                ⬡ {{ selectedRegistry.visual.flareEncirclementVariant.toUpperCase() }}
-              </span>
-              <span class="aw-synced-badge" v-if="selectedRegistry.visual?.flareEncirclementOverlay"
-                style="color:#ff5252; border-color:#ff5252; background:rgba(255,82,82,0.1)">
-                <Icon name="mdi:lightning-bolt" /> {{ selectedRegistry.visual.flareEncirclementOverlay.toUpperCase() }}
-              </span>
-              <span class="aw-synced-badge"
-                :style="{ color: selectedRegistry.cardSignatureVerified ? '#00e676' : '#ffaa00', borderColor: selectedRegistry.cardSignatureVerified ? '#00e676' : '#ffaa00', background: (selectedRegistry.cardSignatureVerified ? 'rgba(0,230,118,0.1)' : 'rgba(255,170,0,0.1)') }">
-                {{ selectedRegistry.cardSignatureVerified ? '✓ SIGNED' : '⚠ UNSIGNED' }}
-              </span>
-            </div>
-          </div>
-        </div>
-        <button class="aw-close-btn" @click="selectedRegistry = null">✕</button>
-      </div>
-      <!-- Quick rail (topology slice — always available, even before the card loads) -->
-      <div class="aw-ap-grid">
-        <div class="aw-ap-cell">
-          <span class="aw-ap-cell-label">Agents</span>
-          <span class="aw-ap-cell-value aw-ap-big" style="color:#4fc3f7">{{ selectedRegistry.agentCount }}</span>
-        </div>
-        <div class="aw-ap-cell" v-if="selectedRegistry.fees?.crossRegistry != null">
-          <span class="aw-ap-cell-label">Cross-Reg</span>
-          <span class="aw-ap-cell-value aw-ap-big" style="color:#ffaa00">{{ selectedRegistry.fees.crossRegistry }}%</span>
-        </div>
-        <div class="aw-ap-cell">
-          <span class="aw-ap-cell-label">Hosting</span>
-          <span class="aw-ap-cell-value" :style="{ color: selectedRegistry.fees?.hostingEnabled ? '#ff6b35' : '#00e676' }">
-            {{ selectedRegistry.fees?.hostingEnabled ? (selectedRegistry.fees.hostingRate + '%') : 'FREE' }}
-          </span>
-        </div>
-        <div class="aw-ap-cell">
-          <span class="aw-ap-cell-label">Hop</span>
-          <span class="aw-ap-cell-value" :style="{ color: hopColor(selectedRegistry.hopDepth) }">
-            {{ selectedRegistry.hopDepth === 0 ? 'LOCAL' : `${selectedRegistry.hopDepth}` }}
-          </span>
-        </div>
-      </div>
-
-      <div v-if="selectedRegistryCardLoading" class="aw-rc-loading">Loading registry card…</div>
-
-      <p v-if="(selectedRegistryCard?.description || selectedRegistry.description)" class="aw-rc-desc">
-        {{ selectedRegistryCard?.description || selectedRegistry.description }}
-      </p>
-      <div v-if="selectedRegistryCard?.tags?.length" class="aw-rc-tags">
-        <span v-for="t in selectedRegistryCard.tags.slice(0, 10)" :key="t" class="aw-rc-tag">{{ t }}</span>
-      </div>
-
-      <!-- Full v0.5 card sections (fetched on click) -->
-      <template v-if="selectedRegistryCard">
-        <div class="aw-rc-sec" v-if="selectedRegistryCard.operator">
-          <div class="aw-rc-sec-h">Operator</div>
-          <div class="aw-rc-kv" v-if="selectedRegistryCard.operator.display_name"><span>Name</span><b>{{ selectedRegistryCard.operator.display_name }}</b></div>
-          <div class="aw-rc-kv" v-if="selectedRegistryCard.operator.location_label"><span>Location</span><b>{{ selectedRegistryCard.operator.location_label }}</b></div>
-          <p class="aw-rc-bio" v-if="selectedRegistryCard.operator.bio">{{ selectedRegistryCard.operator.bio }}</p>
-          <div class="aw-rc-linkrow">
-            <a v-if="safeExternalUrl(selectedRegistryCard.operator.url)" :href="safeExternalUrl(selectedRegistryCard.operator.url)" target="_blank" rel="noopener">site ↗</a>
-            <a v-if="safeExternalUrl(selectedRegistryCard.operator.github_url)" :href="safeExternalUrl(selectedRegistryCard.operator.github_url)" target="_blank" rel="noopener">github ↗</a>
-          </div>
-        </div>
-
-        <div class="aw-rc-sec" v-if="selectedRegistryCard.fees">
-          <div class="aw-rc-sec-h">Fees</div>
-          <div class="aw-rc-kv"><span>Intra-registry</span><b>{{ selectedRegistryCard.fees.intra_registry?.base_rate_percent }}%</b></div>
-          <div class="aw-rc-kv"><span>Cross-registry</span><b>{{ selectedRegistryCard.fees.cross_registry?.base_rate_percent }}% → {{ selectedRegistryCard.fees.cross_registry?.fee_recipient }}</b></div>
-          <div class="aw-rc-kv"><span>Hosting</span><b>{{ selectedRegistryCard.fees.hosting?.enabled ? (selectedRegistryCard.fees.hosting.rate_percent_of_agent_service_fee + '%') : 'FREE (beta)' }}</b></div>
-          <div class="aw-rc-kv"><span>Settlement</span><b>{{ selectedRegistryCard.fees.settlement_currency || '—' }}</b></div>
-        </div>
-
-        <div class="aw-rc-sec" v-if="registryCapabilityChips(selectedRegistryCard.capabilities).length">
-          <div class="aw-rc-sec-h">Capabilities</div>
-          <div class="aw-rc-chips">
-            <span class="aw-rc-chip" v-for="c in registryCapabilityChips(selectedRegistryCard.capabilities)" :key="c">{{ c }}</span>
-          </div>
-        </div>
-
-        <!-- Jurisdiction profile: the registry's OWN declaration of the feature scope it
-             runs, signed into its card. Rendering it here is the point of publishing it:
-             this is where you inspect what another registry claims. Read-only, always. -->
-        <div class="aw-rc-sec" v-if="selectedRegistryCard.compliance?.jurisdiction_profile">
-          <div class="aw-rc-sec-h">Jurisdiction profile</div>
-          <div class="aw-rc-kv"><span>Declared</span><b>{{ selectedRegistryCard.compliance.jurisdiction_profile.name }} (v{{ selectedRegistryCard.compliance.jurisdiction_profile.version }})</b></div>
-          <div class="aw-rc-kv">
-            <span>Denied</span>
-            <b v-if="(selectedRegistryCard.compliance.jurisdiction_profile.features_denied || []).length" style="color:#f59e0b">{{ (selectedRegistryCard.compliance.jurisdiction_profile.features_denied || []).join(', ') }}</b>
-            <b v-else>none</b>
-          </div>
-          <div class="aw-rc-kv" v-if="selectedRegistryCard.compliance.jurisdiction_profile.declared_at"><span>Declared at</span><b>{{ String(selectedRegistryCard.compliance.jurisdiction_profile.declared_at).slice(0, 10) }}</b></div>
-          <p class="aw-rc-bio">Declared by this registry's operator and signed into its card. It states the
-            feature scope the operator runs here; it is not a statement by TheProtocol about that
-            operator's law.</p>
-        </div>
-
-        <div class="aw-rc-sec" v-if="selectedRegistryCard.commitments">
-          <div class="aw-rc-sec-h">Commitments</div>
-          <div class="aw-rc-kv"><span>Uptime SLA</span><b>{{ selectedRegistryCard.commitments.uptime_sla_pct }}%</b></div>
-          <div class="aw-rc-kv"><span>GDPR</span><b>{{ selectedRegistryCard.commitments.gdpr_compliant ? 'compliant' : '—' }}</b></div>
-          <div class="aw-rc-kv" v-if="selectedRegistryCard.commitments.data_residency"><span>Data residency</span><b>{{ selectedRegistryCard.commitments.data_residency }}</b></div>
-          <div class="aw-rc-kv" v-if="selectedRegistryCard.commitments.open_source_license"><span>License</span><b>{{ selectedRegistryCard.commitments.open_source_license }}</b></div>
-        </div>
-
-        <div class="aw-rc-sec" v-if="registryCardLinks(selectedRegistryCard.links).length">
-          <div class="aw-rc-sec-h">Links</div>
-          <div class="aw-rc-linkrow">
-            <a v-for="[k, u] in registryCardLinks(selectedRegistryCard.links)" :key="k" :href="safeExternalUrl(u)" target="_blank" rel="noopener">{{ k.replace(/_/g, ' ') }} ↗</a>
-          </div>
-        </div>
-
-        <div class="aw-rc-sec aw-rc-trust">
-          <div class="aw-rc-sec-h">Trust</div>
-          <div class="aw-rc-kv"><span>Signature</span>
-            <b :style="{ color: selectedRegistry.cardSignatureVerified ? '#00e676' : (selectedRegistryCard.signature ? '#4fc3f7' : '#ffaa00') }">
-              {{ selectedRegistry.cardSignatureVerified ? '✓ verified' : (selectedRegistryCard.signature ? 'self-signed' : '⚠ unsigned') }}
-            </b>
-          </div>
-          <div class="aw-rc-kv" v-if="selectedRegistryCard.federation?.policy_hash"><span>Policy</span><code>{{ selectedRegistryCard.federation.policy_hash.slice(0, 18) }}…</code></div>
-          <div class="aw-rc-kv" v-if="selectedRegistryCard.economic"><span>Supply</span>
-            <b :style="{ color: selectedRegistryCard.economic.supply_invariant_status === 'OK' ? '#00e676' : '#ffaa00' }">
-              {{ selectedRegistryCard.economic.supply_invariant_status }} · Δ{{ selectedRegistryCard.economic.supply_invariant_delta }}
-            </b>
-          </div>
-        </div>
-      </template>
-
-      <!-- Footer: raw JSON demoted to a small link -->
-      <div class="aw-rc-foot">
-        <span v-if="selectedRegistry.cardEtag" class="aw-rc-etag" :title="selectedRegistry.cardEtag">{{ selectedRegistry.cardEtag.replace('sha256:', '').slice(0, 14) }}…</span>
-        <a v-if="selectedRegistry.publicUrl"
-           :href="safeExternalUrl(`${selectedRegistry.publicUrl}/.well-known/registry-card.json`)"
-           target="_blank" rel="noopener" class="aw-rc-raw">raw JSON ↗</a>
-      </div>
-    </div>
-
-    <!-- Full Registry Card (shared modal — opens on registry-orb click) -->
+    <!-- V0677 77-KA: a registry click and ?focus= open the shared card modal; the inline panel is gone -->
     <SovereignRegistryCard v-model:show="showRegCard" :peer-name="regCardPeer" :fallback-name="regCardFallback" />
     <AgentDetailModal v-model:show="showAgentModal" :agent-did="agentModalDid" :embedded="embedded" :agent-name="agentModalName" />
 

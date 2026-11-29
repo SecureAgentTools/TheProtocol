@@ -236,7 +236,8 @@ def _should_overwrite_flare(existing: Optional[str], proposed: Optional[str]) ->
 # ----------------------------------------------------------------------
 
 def _fiat_enabled() -> bool:
-    return os.getenv("FIAT_ONRAMP_ENABLED", "false").lower() == "true"
+    from agentvault_registry.core import fiat_switch    # V0669 T7: the one helper (the MCP listing reads it too)
+    return fiat_switch.fiat_onramp_enabled()
 
 
 def _is_fiat_genesis() -> bool:

@@ -7,6 +7,8 @@ dict literal whose value is a constant). Nothing here asks the registry what it 
 from __future__ import annotations
 
 import datetime as dt
+from collections import Counter
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, Iterable, List, Optional
 
 from .facts import FLAG_OF, FIAT_OUT
@@ -116,4 +118,60 @@ def deletion_on_schedule(facts: Dict[str, Any]) -> Dict[str, Any]:
             "now": _epoch(facts["now"])}
 
 
-BUILDERS = {f.__name__: f for f in (iron_pairing, jurisdiction_coherent, fiat_buy_only, merge_needs_the_record, deletion_on_schedule)}
+def pack_rooms_coherent(facts: Dict[str, Any]) -> Dict[str, Any]:
+    """V0673 73-P7: one organization's enforced chat window, the sweep's grace (two cycles of the sweeper's own interval) and the age of the oldest message
+    in the rooms it owns (None when they hold none)."""
+    return {"window_seconds": float(facts["window_hours"]) * 3600,
+            "grace_seconds": _seconds(facts["env"], "CHAT_RETENTION_INTERVAL", 2, 900),
+            "oldest_age_seconds": facts["oldest_message_age_seconds"]}
+
+
+def _amount(v: Any) -> Optional[Decimal]:
+    """An amount as a number, whatever its spelling (500, 500.00 and 5E+2 are one); None when it is not one."""
+    try:
+        return Decimal(str(v)).normalize()
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+
+
+def pack_payments_coherent(facts: Dict[str, Any]) -> Dict[str, Any]:
+    """V0673 73-P7: the payments of the organization's agents settled at or above its enforced threshold, and how many of them an approval released for (the same
+    payer and amount; each release covers one payment)."""
+    floor = _amount(facts["threshold"])
+    settled: Counter = Counter()
+    for r in facts["settled"]:
+        a = _amount(r.get("amount"))
+        if a is not None and floor is not None and a >= floor:
+            settled[(r.get("payer"), a)] += 1
+    released: Counter = Counter()
+    for r in facts["released"]:
+        a = _amount(r.get("amount"))
+        if a is not None:
+            released[(r.get("payer"), a)] += 1
+    return {"threshold": facts["threshold"], "settled_count": sum(settled.values()),
+            "matched_count": sum(min(n, released[k]) for k, n in settled.items())}
+
+
+def _region_named(region: Any, regions: Iterable[Any]) -> bool:
+    """Whether a pack's regions name the peer's region: the same text, or a subdivision of a country it names (de allows de-by); no declared region is named by none
+    (what cannot be verified fails closed). The verifier's own copy of the pack's rule: it imports nothing of the registry."""
+    r = str(region or "").strip().lower()
+    if not r:
+        return False
+    return any(r == c or r.startswith(c + "-") for c in (str(x).strip().lower() for x in regions) if c)
+
+
+def pack_exports_coherent(facts: Dict[str, Any]) -> Dict[str, Any]:
+    """V0674 74-X25: the cards served in full (every row of every group), and how many of them went to a peer whose region some ENFORCED pack of the organization, as it stood
+    when the row was written, does not name."""
+    served = breach = 0
+    for g in facts["groups"]:
+        n = int(g["n"])
+        served += n
+        if any(not _region_named(g.get("region"), r.get("regions") or []) for r in g.get("rules") or []):
+            breach += n
+    return {"served_count": served, "breach_count": breach}
+
+
+BUILDERS = {f.__name__: f for f in (iron_pairing, jurisdiction_coherent, fiat_buy_only, merge_needs_the_record, deletion_on_schedule,
+                                    pack_rooms_coherent, pack_payments_coherent, pack_exports_coherent)}

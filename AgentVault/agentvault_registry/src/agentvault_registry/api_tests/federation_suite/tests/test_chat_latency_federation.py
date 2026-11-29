@@ -14,8 +14,10 @@ Before the timing (V0663, gwo_e9f20345d264d17b38c084c5), untimed warm-up rounds 
 is seen whole within CHAT_LATENCY_P95_S (at most WARMUP_ROUNDS): a fresh pair's first minute is not what the guardrail
 measures. The warm-up is never counted; the limits do not move.
 
-It FAILS when any message takes over CHAT_LATENCY_MAX_S, when the 95th percentile is over CHAT_LATENCY_P95_S, or when
-any message is not seen within CHAT_LATENCY_LOST_S (lost). V0658 (m) set them to hold the measure of its day (the
+It FAILS when any message takes over CHAT_LATENCY_MAX_S, when the 95th percentile is over CHAT_LATENCY_P95_S (after ONE retry, V0673 73-T4: below), or when
+any message is not seen within CHAT_LATENCY_LOST_S (lost). V0673 73-T4: a 95th-percentile miss alone (every message seen, none over the maximum) is timed once more after
+RETRY_SETTLE_S on the same thread and agents, both samples are reported (`p95_samples`) and the leg is the retry's; a latency miss (the maximum or the 95th percentile) read
+while the box's load was BOX_BUSY_LOAD or more is NOT MEASURED (a skip, code box_busy), never a failure; a LOST message fails on any box. V0658 (m) set them to hold the measure of its day (the
 host's queue delivered in about 0.9 s, 1.4 s at the 95th percentile, 1.8 s at worst: session-lead, seq 1784) and to
 catch any slide back toward the old 20-40 s. V0659's speed work (g) tightened them to a 95th percentile of 1.0 s and a maximum of 2.0 s, which
 the measure below (taken before (g)) fails at the 95th percentile.
@@ -47,15 +49,31 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from agentvault_registry.api_tests.federation_suite.decorator import federation_test
-from agentvault_registry.api_tests.federation_suite.rig import FederationTestRig, AssertionResult
+from agentvault_registry.api_tests.federation_suite.rig import FederationTestRig, AssertionResult, PreconditionUnmet
 from agentvault_registry.api_tests.federation_suite.tests.test_chat_g1_federation import (
     _A, _B, _REQUIRES, _Legs, _agent, _frames, _hook, _key, _mirror_of, _posted, _read, _run, _send, _told, _until,
 )
 
 # ── the limits (V0659 (g): 2.0 s and 1.0 s, tightened from V0658 (m)'s 6.0 s and 2.5 s) ────────────────────────────
 CHAT_LATENCY_MAX_S = 2.0      # any one message over this fails the test
-CHAT_LATENCY_P95_S = 1.0      # the 95th percentile over this fails the test
 CHAT_LATENCY_LOST_S = 30.0    # a message not seen within this is lost, and fails the test
+# V0673 73-T4 (V0672's proof finding 3): the 95th-percentile limit is the MEASURED HISTORY with a stated margin, not a round number.
+# The history (2026-11-23, a throwaway pair on V0672's image, this test 60 times, the box at a one-minute load of 23 to 63 with other sessions' suites beside, 12 of them
+# beside a console sweep and about 5 beside a console shard run): of the 54 whose figure was recorded the 95th percentile read 0.51 s to 1.35 s, median 0.72 s; 9 of the 60
+# were over 1.0 s (15 %: 1.001, 1.012, 1.019, 1.037, 1.043, 1.119, 1.2, 1.279 and 1.346, the last beside a console shard run); the pair proof's run on nt261123x1 read
+# 1.012 s and the V0662 proof's run 1 1.042 s.
+# So 1.0 s sat inside the noise of an ordinary pair (a run in six failed it, with every message seen and the slowest 1.1 to 1.6 s), and 5 of the last 24 failures the
+# order counted are the same noise. CHAT_LATENCY_P95_HISTORY_S is the worst of those 60 and CHAT_LATENCY_P95_MARGIN the margin over it; the product, 1.485 s, is still 4 %
+# under the 1.554 s a V0657 pair read BEFORE the speed work (g), so a real slide back still fails; the maximum (2 s) and the lost bound (30 s) do not move.
+CHAT_LATENCY_P95_HISTORY_S = 1.35
+CHAT_LATENCY_P95_MARGIN = 1.1
+CHAT_LATENCY_P95_S = round(CHAT_LATENCY_P95_HISTORY_S * CHAT_LATENCY_P95_MARGIN, 3)    # the 95th percentile over this fails the test (after its one retry)
+# a figure taken beside a heavy job (a browser proof, a build, a whole suite) measures the box: the host's one-minute load at or above this, read before the warm-up, after
+# the timing and after the retry, makes a latency miss NOT MEASURED. 60 is the load the project's own roll gate refuses at ("gate on under 60"); the load did not predict a
+# slow run below it (the 60 runs: 1.0 s misses at loads 33 to 61), which is why the box's load only decides what a MISS means, never whether a pass counts
+BOX_BUSY_LOAD = 60.0
+RETRY_SETTLE_S = 65.0         # the retry waits this long first: a mirror relays at most 12 of an agent's messages per thread a minute, and a thread takes 60 a minute
+LOADAVG_PATH = "/proc/loadavg"
 
 BURSTS = 3                    # alternating direction: A to B, B to A, A to B
 PER_BURST = 10
@@ -115,6 +133,38 @@ def judge(samples: List[Dict[str, Any]], max_s: float = CHAT_LATENCY_MAX_S, p95_
         "slowest": sorted((s for s in samples if s.get("latency_s") is not None),
                           key=lambda s: -s["latency_s"])[:5],
     }
+
+
+def needs_retry(verdict: Dict[str, Any]) -> bool:
+    """Only a 95th-percentile miss is retried (once): a lost message or one over the maximum is a delivery defect or an outlier the limit exists to catch."""
+    return bool(verdict["no_message_lost"] and verdict["no_message_over_max"] and not verdict["p95_within_limit"])
+
+
+def decide(first: Dict[str, Any], retry: Optional[Dict[str, Any]], busy: bool) -> Dict[str, Any]:
+    """The legs' verdicts from the first sample's judgment, the retry's (None when none ran) and whether the box was busy while the latency was timed.
+    The 95th-percentile leg is the retry's when one ran (the first miss is reported beside it); a lost or over-maximum message in either sample fails its leg.
+    `not_measured`: a latency leg (the maximum or the 95th percentile) failed on a busy box, so the figure measures the box; a lost message is a failure on any box."""
+    samples = [first] + ([retry] if retry is not None else [])
+    lost_ok = all(v["no_message_lost"] for v in samples)
+    over_ok = all(v["no_message_over_max"] for v in samples)
+    p95_ok = (retry if retry is not None else first)["p95_within_limit"]
+    return {"retried": retry is not None, "no_message_lost": lost_ok, "no_message_over_max": over_ok, "p95_within_limit": p95_ok,
+            "not_measured": bool(busy and lost_ok and not (over_ok and p95_ok))}
+
+
+def box_load() -> Optional[float]:
+    """The host's one-minute load average (/proc/loadavg is the kernel's, not the container's), or None when it cannot be read."""
+    try:
+        with open(LOADAVG_PATH) as f:
+            return float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def box_busy(loads: List[Optional[float]], limit: Optional[float] = None) -> bool:
+    """Whether any load read reached the limit (a read that failed decides nothing)."""
+    lim = BOX_BUSY_LOAD if limit is None else limit
+    return any(l is not None and l >= lim for l in loads)
 
 
 async def _timed(rig, direction: str, sends: List[Tuple[str, Dict[str, Any], str]], reader_label: str,
@@ -206,7 +256,7 @@ async def _warm_up(rig, A: str, B: str, n: Dict[str, str], w: Dict[str, str], ho
 @federation_test(
     name="chat_latency_cross_frame_under_traffic",
     category="chat_federation",
-    budget_sec=420.0,     # V0663: up to WARMUP_ROUNDS untimed rounds before the timing
+    budget_sec=600.0,     # V0663: up to WARMUP_ROUNDS untimed rounds before the timing; V0673 73-T4: and one retry of the 95th-percentile leg (its wait and its timing)
     severity="critical",
     requires=_REQUIRES,
     tags=["chat", "ourchat", "latency", "cross_frame", "guardrail"],
@@ -232,7 +282,9 @@ async def test_chat_latency(rig: FederationTestRig) -> AssertionResult:
                                                        "knock_refused": refused, "accept_refused": aref}):
             return
 
+        loads: List[Optional[float]] = [box_load()]
         warm = await _warm_up(rig, A, B, n, w, host_conv, mirror)
+        loads.append(box_load())
         samples: List[Dict[str, Any]] = []
         for b in range(BURSTS):
             if b % 2 == 0:   # the host's member to the other frame's
@@ -258,6 +310,27 @@ async def test_chat_latency(rig: FederationTestRig) -> AssertionResult:
             samples += await _timed(rig, "outsider:B->A", sends, A, n, n_mirror)
 
         verdict = judge(samples)
+        loads.append(box_load())
+        # V0673 73-T4: a 95th-percentile miss alone is retried ONCE, after the per-minute relay windows have reset, on the same thread and agents (the warm-up is done);
+        # both samples are reported, and the leg is the retry's
+        retry_samples: List[Dict[str, Any]] = []
+        retry_verdict: Optional[Dict[str, Any]] = None
+        if needs_retry(verdict):
+            await asyncio.sleep(RETRY_SETTLE_S)
+            for b in range(BURSTS):
+                if b % 2 == 0:
+                    sends = [(A, n, {"conversation_id": host_conv})] * PER_BURST
+                    retry_samples += await _timed(rig, f"retry:burst{b + 1}:A->B", sends, B, w, mirror)
+                else:
+                    sends = [(B, w, {"conversation_id": mirror})] * PER_BURST
+                    retry_samples += await _timed(rig, f"retry:burst{b + 1}:B->A", sends, A, n, host_conv)
+            if n_mirror and o_conv:
+                sends = [(B, o, {"conversation_id": o_conv})] * OUTSIDER_MESSAGES
+                retry_samples += await _timed(rig, "retry:outsider:B->A", sends, A, n, n_mirror)
+            retry_verdict = judge(retry_samples)
+            loads.append(box_load())
+        busy = box_busy(loads)
+        final = decide(verdict, retry_verdict, busy)
         # beside the figures, not deciding them: how many of the timed messages the owners' hooks were told about
         told: Dict[str, Any] = {}
         for frame, label, hook, conv in ((_B, B, hook_b, mirror), (_A, A, hook_a, host_conv)):
@@ -268,6 +341,11 @@ async def test_chat_latency(rig: FederationTestRig) -> AssertionResult:
                                             "by_direction", "lost_messages", "slowest")}
         evidence["owners_hooks_told"] = told
         evidence["warm_up"] = warm
+        evidence["retried"] = final["retried"]
+        evidence["p95_samples"] = [verdict["p95"]] + ([retry_verdict["p95"]] if retry_verdict is not None else [])
+        evidence["box_load"], evidence["box_busy"] = loads, busy
+        if retry_verdict is not None:
+            evidence["retry"] = {k: retry_verdict[k] for k in ("n", "seen", "lost", "over_max", "p50", "p95", "max", "slowest")}
         # the figures on every run, a pass included (a passing outcome keeps its legs, not their evidence): counts and
         # seconds as scalars (the tester's log gate, test_tester_logs_v0653: no whole value in a log line)
         directions = " ".join(f"{d}:n={v['n']},seen={v['seen']},p50={v['p50']},p95={v['p95']},max={v['max']}"
@@ -277,11 +355,16 @@ async def test_chat_latency(rig: FederationTestRig) -> AssertionResult:
                     verdict["seen"], verdict["lost"],
                     verdict["over_max"], verdict["p50"], verdict["p95"], verdict["max"], told.get(_A), told.get(_B),
                     warm.get("rounds"), warm.get("settled"), directions)
-        legs.check("no_message_lost", verdict["no_message_lost"], evidence)
-        legs.check("no_message_over_max", verdict["no_message_over_max"], {"over_max": verdict["over_max"],
-                                                                           "slowest": verdict["slowest"]})
-        legs.check("p95_within_limit", verdict["p95_within_limit"], {"p95": verdict["p95"],
-                                                                     "limit": CHAT_LATENCY_P95_S, "warm_up": warm})
+        if final["not_measured"]:
+            # a figure taken beside a heavy job (a browser proof, a build) measures the box: NOT MEASURED, never FAILED (a lost message is not hidden by this)
+            figures = f"p95 {evidence['p95_samples']} against {CHAT_LATENCY_P95_S}, max {verdict['max']} against {CHAT_LATENCY_MAX_S}"
+            raise PreconditionUnmet(f"box_busy: the box's one-minute load read {max(l for l in loads if l is not None)} (limit {BOX_BUSY_LOAD}) while the latency was timed "
+                                    f"({figures}); a figure taken beside a heavy run measures the box, not the product: NOT MEASURED")
+        legs.check("no_message_lost", final["no_message_lost"], evidence)
+        legs.check("no_message_over_max", final["no_message_over_max"], {"over_max": verdict["over_max"], "slowest": verdict["slowest"],
+                                                                         "retry_over_max": (retry_verdict or {}).get("over_max")})
+        legs.check("p95_within_limit", final["p95_within_limit"], {"p95": verdict["p95"], "p95_samples": evidence["p95_samples"], "retried": final["retried"],
+                                                                   "limit": CHAT_LATENCY_P95_S, "warm_up": warm, "box_load": loads})
 
     return await _run(rig, ["the_thread_opens", "the_outsider_reaches_the_host_member", "no_message_lost",
                             "no_message_over_max", "p95_within_limit"],

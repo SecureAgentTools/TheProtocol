@@ -80,6 +80,20 @@ CASES = [
     ("merge_needs_the_record", "merged a different commit than the one voted", lambda f: f["change"]["merged"].update(commit="d" * 40)),
     ("deletion_on_schedule", "cooling-off ended long ago and the account is still pending",
      lambda f: f["account"].update(deletion_requested_at=NOW - D(40))),
+    # V0673 73-P7: a message kept past the pack's enforced window plus two sweeps
+    ("pack_rooms_coherent", "a message older than the window and two sweeps", lambda f: f.update(oldest_message_age_seconds=168 * 3600 + 1801.0)),
+    ("pack_rooms_coherent", "a much shorter window than the oldest message", lambda f: f.update(window_hours=24)),
+    # V0673 73-P7: a payment at or above the enforced threshold that settled with no approval released for it
+    ("pack_payments_coherent", "a big payment and no release at all", lambda f: f["released"].clear()),
+    ("pack_payments_coherent", "released for another amount", lambda f: f["released"].__setitem__(0, {"payer": "did:a", "amount": "501"})),
+    ("pack_payments_coherent", "released for another payer", lambda f: f["released"].__setitem__(0, {"payer": "did:b", "amount": "500"})),
+    ("pack_payments_coherent", "two settled, one released", lambda f: f["settled"].append({"payer": "did:a", "amount": "500"})),
+    # V0674 74-X25: a card served in full to a peer whose region the organization's enforced packs do not name
+    ("pack_exports_coherent", "served to a region outside the enforced regions", lambda f: f["groups"][0].update(region="us")),
+    ("pack_exports_coherent", "served to a peer that declared no region", lambda f: f["groups"][0].update(region=None)),
+    ("pack_exports_coherent", "a subdivision of a country the pack does not name", lambda f: f["groups"][0].update(region="fr-idf")),
+    ("pack_exports_coherent", "named by one enforced pack and not by the other",
+     lambda f: f["groups"][0].update(rules=[{"pack": "a", "regions": ["be"]}, {"pack": "b", "regions": ["de"]}])),
 ]
 
 
@@ -150,3 +164,37 @@ def test_the_control_one_broken_fact_of_a_clean_set_raises_the_alert_through_the
     broken = asyncio.run(runner.run_once(Src(True), opa, recorder=runner.Recorder(tmp_path / "f.jsonl")))
     assert broken.violations["iron_pairing"] == 1 and sum(broken.violations.values()) == 1
     assert 'opa_verifier_violations{rule="iron_pairing"} 1' in broken.metrics_text()
+
+
+# --- V0673 73-P7: what the two pack rules pass (the controls beside their breaches) ------------------------------------------------
+
+def test_the_pack_rooms_rule_passes_inside_the_window_and_two_sweeps_and_with_no_message_at_all(opa):
+    edge = mutate("pack_rooms_coherent", lambda f: f.update(oldest_message_age_seconds=168 * 3600 + 1800.0))
+    assert decide(opa, "pack_rooms_coherent", edge) is True                       # exactly the window plus two 15-minute sweeps
+    none = mutate("pack_rooms_coherent", lambda f: f.update(oldest_message_age_seconds=None))
+    assert decide(opa, "pack_rooms_coherent", none) is True                       # a room with no message keeps none past anything
+
+
+def test_the_pack_payments_rule_counts_each_payment_against_one_release_and_ignores_small_ones(opa):
+    twice = mutate("pack_payments_coherent", lambda f: (f["settled"].append({"payer": "did:a", "amount": "500"}),
+                                                        f["released"].append({"payer": "did:a", "amount": "500"})))
+    assert decide(opa, "pack_payments_coherent", twice) is True                   # two payments, two releases
+    small = mutate("pack_payments_coherent", lambda f: f["settled"].append({"payer": "did:a", "amount": "99.99"}))
+    assert decide(opa, "pack_payments_coherent", small) is True                   # below the threshold: no approval asked, none missing
+    nothing = mutate("pack_payments_coherent", lambda f: (f["settled"].clear(), f["released"].clear()))
+    assert decide(opa, "pack_payments_coherent", nothing) is True                 # nothing settled: nothing to judge
+    extra = mutate("pack_payments_coherent", lambda f: f["released"].append({"payer": "did:a", "amount": "500"}))
+    assert decide(opa, "pack_payments_coherent", extra) is True                   # a release not used yet is no breach
+
+
+# --- V0674 74-X25: what pack_exports_coherent passes (the controls beside its breaches) ----------------------------------------------------------------------
+
+def test_the_pack_exports_rule_passes_a_country_and_its_subdivisions_a_case_and_space_and_no_served_row_at_all(opa):
+    sub = mutate("pack_exports_coherent", lambda f: f["groups"][0].update(region="de-by"))
+    assert decide(opa, "pack_exports_coherent", sub) is True                       # a country allows its subdivisions
+    spelled = mutate("pack_exports_coherent", lambda f: f["groups"][0].update(region=" BE ", rules=[{"pack": "p", "regions": [" De ", "be"]}]))
+    assert decide(opa, "pack_exports_coherent", spelled) is True                   # the regions are compared as the pack's own rule does: trimmed, lower case
+    none = mutate("pack_exports_coherent", lambda f: f["groups"].clear())
+    assert decide(opa, "pack_exports_coherent", none) is True                      # nothing served: nothing to judge
+    both = mutate("pack_exports_coherent", lambda f: f["groups"][0].update(rules=[{"pack": "a", "regions": ["be"]}, {"pack": "b", "regions": ["be", "de"]}]))
+    assert decide(opa, "pack_exports_coherent", both) is True                      # named by every enforced pack

@@ -30,13 +30,13 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .arguments import argument_problems  # §MCPTEST30 V0524: arguments checked against the inputSchema
+from .arguments import argument_problems, coerce_arguments  # §MCPTEST30 V0524: arguments checked against the inputSchema
 from .arguments import ToolArgumentsRefused, refuse_unbindable  # §MCPTEST30 V0545: arguments bound before the call
 from .audit import emit_mcp_audit
 from .protocol_version import negotiate_protocol_version
 from .tool_aliases import resolve_alias  # §AGORAWORDS (V0419)
 from .tool_switches import filter_listed, listed as _tool_listed   # W3: the registry's switches decide the listing
-from .tool_switches import dispatchable as _tool_dispatchable, not_dispatchable_sentence as _not_dispatchable_sentence   # V0666 games
+from .tool_compact import compact_schema   # V0669 C6, B2-b: ?schemas=compact
 
 from .auth_bridge import (
     authenticate_mcp_token, MCPAuthError, set_mcp_client_ip, set_mcp_bearer,
@@ -53,6 +53,8 @@ from .tool_categories import (
     bare_name,
     filter_schemas,
     parse_toolsets,
+    parse_profile,
+    PUBLIC_OVERLAY_BUCKETS,
 )
 from .tool_metadata import decorate_schemas, task_tools
 from agentvault_registry.mcp.route_constraints import apply_route_constraints  # §MCPTEST30 (V0548)
@@ -120,7 +122,6 @@ from .tools_discovery import (
     # §pass70 Sprint 17 (Tier 1 — 8 new)
     list_agent_cards,
     get_agent_card_by_hri,
-    get_agent_card_by_human_readable_id,
     get_agent_card_by_id,
     get_community_announcements,
     get_downloads_manifest,
@@ -158,14 +159,6 @@ from .tools_discovery import (
     auth_recover_2fa,
     list_public_operator_applications,
     get_agent_by_did_alt,
-    # §pass70 Sprint 21 (Tier 1 — arena)
-    list_arena_matches,
-    get_arena_match,
-    get_arena_match_bets,
-    get_arena_match_map,
-    get_arena_leaderboard,
-    get_arena_agent_stats,
-    create_arena_match,
     DISCOVERY_TOOL_SCHEMAS,
 )
 from .tools_agent import (
@@ -247,6 +240,7 @@ from .tools_agent import (
     chat_list_conversations,
     chat_read_thread,
     chat_sync,
+    chat_wait_for_me,
     chat_send_message,
     chat_respond_request,
     chat_block_principal,
@@ -254,6 +248,8 @@ from .tools_agent import (
     # V0652 (w): the phone client's set
     chat_mark_read,
     chat_unread_count,
+    chat_inbox,
+    chat_room_roles,
     chat_list_approvals,
     chat_waiting_approvals,
     chat_get_attachment,
@@ -268,6 +264,7 @@ from .tools_agent import (
     submit_contract_milestone,
     release_contract_milestone,
     instantiate_contract_template,
+    purchase_contract_template,
     submit_contract_work,
     create_malpractice_dispute,
     federation_vote_proposal,
@@ -455,7 +452,6 @@ from .tools_developer import (
     unequip_flare,
     preview_slash_reduction_attestation,
     preview_voting_power_attestation,
-    mcp_passthrough_get_agent_profile,
     # §pass70 Sprint 16 (Tier 3)
     get_staking_distribution_records,
     update_auto_compound,
@@ -516,7 +512,6 @@ from .tools_developer import (
     list_agent_builder_templates,
     agent_builder_generate_template,
     update_my_developer_profile,
-    list_developer_webhooks_alt,
     get_developer_webhook_deliveries_alt,
     test_developer_webhook_alt,
     download_pipeline_template,
@@ -900,7 +895,6 @@ TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_unequipFlare": unequip_flare,
     "theprotocol_previewSlashReductionAttestation": preview_slash_reduction_attestation,
     "theprotocol_previewVotingPowerAttestation": preview_voting_power_attestation,
-    "theprotocol_mcpPassthroughGetAgentProfile": mcp_passthrough_get_agent_profile,
     # ─── §pass70 Sprint 16 (Tier 3 — 10 new) ──────────────────────────────
     "theprotocol_getLockPayoutRecords": get_staking_distribution_records,
     "theprotocol_updatePayoutRelock": update_auto_compound,
@@ -915,7 +909,6 @@ TOOL_DISPATCH: Dict[str, Any] = {
     # ─── §pass70 Sprint 17 (Tier 1 — 8 new) ───────────────────────────────
     "theprotocol_listAgentCards": list_agent_cards,
     "theprotocol_getAgentCardByHRI": get_agent_card_by_hri,
-    "theprotocol_getAgentCardByHumanReadableId": get_agent_card_by_human_readable_id,
     "theprotocol_getAgentCardById": get_agent_card_by_id,
     "theprotocol_getCommunityAnnouncements": get_community_announcements,
     "theprotocol_getDownloadsManifest": get_downloads_manifest,
@@ -930,6 +923,7 @@ TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_listConversations": chat_list_conversations,
     "theprotocol_readThread": chat_read_thread,
     "theprotocol_syncChat": chat_sync,                     # V0651 (t)
+    "theprotocol_waitForMe": chat_wait_for_me,             # V0677 77-LM: the wait, as an MCP task
     "theprotocol_sendChatMessage": chat_send_message,
     "theprotocol_respondChatRequest": chat_respond_request,
     "theprotocol_blockChatPrincipal": chat_block_principal,
@@ -937,6 +931,8 @@ TOOL_DISPATCH: Dict[str, Any] = {
     # V0652 (w) gwo_213e530b: OurChat for a phone client, each exactly its route
     "theprotocol_markChatRead": chat_mark_read,
     "theprotocol_getChatUnreadCount": chat_unread_count,
+    "theprotocol_getChatInbox": chat_inbox,                  # V0677 77-L4
+    "theprotocol_getChatRoomRoles": chat_room_roles,          # V0678 77-L5
     "theprotocol_listChatApprovals": chat_list_approvals,
     "theprotocol_listWaitingChatApprovals": chat_waiting_approvals,
     "theprotocol_getChatAttachment": chat_get_attachment,
@@ -951,6 +947,7 @@ TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_submitContractMilestone": submit_contract_milestone,
     "theprotocol_releaseContractMilestone": release_contract_milestone,
     "theprotocol_instantiateContractTemplate": instantiate_contract_template,
+    "theprotocol_purchaseContractTemplate": purchase_contract_template,        # V0670 70-T2
     "theprotocol_submitContractWork": submit_contract_work,
     "theprotocol_createMalpracticeDispute": create_malpractice_dispute,
     "theprotocol_federationVoteProposal": federation_vote_proposal,
@@ -1052,19 +1049,10 @@ TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_getDevTrustGraph": get_dev_trust_graph,
     "theprotocol_getAgentMetrics": get_agent_metrics,
     "theprotocol_agentBuilderGenerate": agent_builder_generate,
-    # ─── §pass70 Sprint 21 (Tier 1 — 7 new: arena) ────────────────────────
-    "theprotocol_listArenaMatches": list_arena_matches,
-    "theprotocol_getArenaMatch": get_arena_match,
-    "theprotocol_getArenaMatchBets": get_arena_match_bets,
-    "theprotocol_getArenaMatchMap": get_arena_match_map,
-    "theprotocol_getArenaLeaderboard": get_arena_leaderboard,
-    "theprotocol_getArenaAgentStats": get_arena_agent_stats,
-    "theprotocol_createArenaMatch": create_arena_match,
     # ─── §pass70 Sprint 21 (Tier 3 — 9 new) ───────────────────────────────
     "theprotocol_listAgentBuilderTemplates": list_agent_builder_templates,
     "theprotocol_agentBuilderGenerateTemplate": agent_builder_generate_template,
     "theprotocol_updateMyDeveloperProfile": update_my_developer_profile,
-    "theprotocol_listDeveloperWebhooksAlt": list_developer_webhooks_alt,
     "theprotocol_getDeveloperWebhookDeliveriesAlt": get_developer_webhook_deliveries_alt,
     "theprotocol_testDeveloperWebhookAlt": test_developer_webhook_alt,
     "theprotocol_downloadPipelineTemplate": download_pipeline_template,
@@ -1157,6 +1145,7 @@ TIER2_TOOLS = {
     "theprotocol_listConversations",
     "theprotocol_readThread",
     "theprotocol_syncChat",
+    "theprotocol_waitForMe",          # V0677 77-LM
     "theprotocol_sendChatMessage",
     "theprotocol_respondChatRequest",
     "theprotocol_blockChatPrincipal",
@@ -1164,6 +1153,8 @@ TIER2_TOOLS = {
     # V0652 (w): dual-auth like the chat tools above (a developer key passes through; agent_jwt speaks as an agent)
     "theprotocol_markChatRead",
     "theprotocol_getChatUnreadCount",
+    "theprotocol_getChatInbox",             # V0677 77-L4
+    "theprotocol_getChatRoomRoles",         # V0678 77-L5
     "theprotocol_listChatApprovals",
     "theprotocol_getChatAttachment",
     "theprotocol_postChatProgress",         # V0652 (aa)
@@ -1175,6 +1166,7 @@ TIER2_TOOLS = {
     "theprotocol_submitContractMilestone",
     "theprotocol_releaseContractMilestone",
     "theprotocol_instantiateContractTemplate",
+    "theprotocol_purchaseContractTemplate",          # V0670 70-T2
     "theprotocol_submitContractWork",
     "theprotocol_createMalpracticeDispute",
     "theprotocol_federationVoteProposal",
@@ -1202,7 +1194,6 @@ TIER2_TOOLS = {
 # Tier 3 tools require auth context as first positional argument
 TIER3_TOOLS = {
     "theprotocol_getMyAgents",
-    "theprotocol_createArenaMatch",  # D6-634 (2026-10-16): its route admits only an administrator; the tool forwards the developer credential
     "theprotocol_claimTegPayouts",  # §MCPTEST30 V0538: the request survey's TIER class (its route authenticates the agent's developer: it sent the agent's token)
     "theprotocol_relayAction",  # §MCPTEST30 V0538: the request survey's TIER class (its route authenticates the agent's developer)
     "theprotocol_getRelayStatus",  # §MCPTEST30 V0538: the request survey's TIER class (its route authenticates the agent's developer)
@@ -1358,7 +1349,6 @@ TIER3_TOOLS = {
     "theprotocol_unequipFlare",
     "theprotocol_previewSlashReductionAttestation",
     "theprotocol_previewVotingPowerAttestation",
-    "theprotocol_mcpPassthroughGetAgentProfile",
     # §pass70 Sprint 16 (Tier 3 — 10 new)
     "theprotocol_getLockPayoutRecords",
     "theprotocol_updatePayoutRelock",
@@ -1419,7 +1409,6 @@ TIER3_TOOLS = {
     "theprotocol_listAgentBuilderTemplates",
     "theprotocol_agentBuilderGenerateTemplate",
     "theprotocol_updateMyDeveloperProfile",
-    "theprotocol_listDeveloperWebhooksAlt",
     "theprotocol_getDeveloperWebhookDeliveriesAlt",
     "theprotocol_testDeveloperWebhookAlt",
     "theprotocol_downloadPipelineTemplate",
@@ -1562,8 +1551,8 @@ async def _handle_initialize(params: Any) -> Dict[str, Any]:
             f"TheProtocol MCP Server provides {len(filter_listed(ALL_TOOL_SCHEMAS))} tools across 4 authentication tiers:\n"
             "  Tier 0 (no auth, utility): getAgentToken\n"
             "  Tier 1 (no auth): discoverRegistries, discoverAgents, getAgentProfile, "
-            f"getNetworkStats, {_if_listed('getLockPayoutTiers')}getGovernanceProposals, getRegistryCard, getFiatTiers, "
-            "getFiatProviders, getFiatQuote, getLockStats, getNetworkHealth\n"
+            f"getNetworkStats, {_if_listed('getLockPayoutTiers')}getGovernanceProposals, getRegistryCard, "
+            f"{_if_listed('getFiatTiers')}{_if_listed('getFiatProviders')}{_if_listed('getFiatQuote')}getLockStats, getNetworkHealth\n"
             f"  Tier 2 (agent JWT): balance/transfer/{_if_listed('lockUnits', 'lock/')}unlock/vote/bridge/dispute/proposal, "
             "getMyLocks, getMyVotingPower, getMyIncome, authorize/verify/settle/releasePayment, "
             "submitFundingRequest, getMyAgentInfo, agentHeartbeat, enableMtls"
@@ -1578,7 +1567,9 @@ async def _handle_initialize(params: Any) -> Dict[str, Any]:
             "describeTools/invokeTool/enableToolset/disableToolset and discover the rest on "
             "demand; or append ?toolsets=wallet,discovery (X-MCP-Toolsets) to list chosen "
             "buckets only. enableToolset persists a per-credential selection (24h). "
-            "No parameters = the full catalog, unchanged.\n"
+            "?tier=mine (X-MCP-Tier) lists only the tools your credential can call; ?schemas=compact "
+            "(X-MCP-Schemas) lists each tool's first sentence and bare argument schema (describeTools gives "
+            "the whole one). No parameters = the full catalog, unchanged.\n"
             "ALSO AVAILABLE: MCP resources (resources/list — registry card, solvency card, "
             "JWKS, OpenAPI, live network stats, agent cards by DID), prompts (prompts/list — "
             f"guided flows for onboarding, funding, transfers, {_if_listed('lockUnits', 'locks, ')}Guild, AGORA, "
@@ -1605,13 +1596,58 @@ def _resolve_tool_visibility(request: Request):
     selected, unknown = parse_toolsets(raw_toolsets, is_admin=False)
     if unknown:
         problems.append(f"unknown toolsets {unknown} (valid: {sorted(PUBLIC_BUCKETS.keys())})")
+    # V0669 T7: ?profile= / X-MCP-Profile selects a preset for a job; it combines with ?toolsets=
+    profiles, unknown_profiles = parse_profile(q.get("profile") or request.headers.get("x-mcp-profile"))
+    if unknown_profiles:
+        problems.append(f"unknown profile {unknown_profiles} (valid: {sorted(PUBLIC_OVERLAY_BUCKETS.keys())})")
+    if profiles:
+        selected = (selected or {"core"}) | profiles
     return mode, selected, problems
 
 
-async def _handle_tools_list(mode: str = "full", selected=None) -> Dict[str, Any]:
+# V0669 C6, B2-b (design B2_MCP_TOOLSETS): the tiers each kind of caller can call. A developer's credential keeps the agent
+# tools: each takes an agent_jwt argument (the speak-as pattern), so a developer bridge calls them with one.
+_LISTING_TIERS: Dict[str, frozenset] = {
+    "anonymous": frozenset({"tier0_utility", "tier1_public", "listing_preferences"}),
+    "agent": frozenset({"tier0_utility", "tier1_public", "listing_preferences", "tier2_agent"}),
+    "developer": frozenset({"tier0_utility", "tier1_public", "listing_preferences", "tier2_agent", "tier3_developer"}),
+}
+
+
+def _listing_shape(request: Request) -> Tuple[bool, bool, List[str]]:
+    """V0669 C6, B2-b: ?tier=mine (X-MCP-Tier) and ?schemas=full|compact (X-MCP-Schemas); the query wins over the header.
+    Returns (for my tier, compact, problems): an unknown value is a problem, refused with the valid ones like a bucket."""
+    q = request.query_params
+    tier = (q.get("tier") or request.headers.get("x-mcp-tier") or "").strip().lower()
+    schemas = (q.get("schemas") or request.headers.get("x-mcp-schemas") or "full").strip().lower()
+    problems: List[str] = []
+    if tier not in ("", "mine"):
+        problems.append(f"unknown tier '{tier}' (valid: mine)")
+        tier = ""
+    if schemas not in ("full", "compact"):
+        problems.append(f"unknown schemas '{schemas}' (valid: full, compact)")
+        schemas = "full"
+    return tier == "mine", schemas == "compact", problems
+
+
+async def _caller_kind(token: Optional[str]) -> str:
+    """anonymous, agent or developer, by the check tools/call uses (auth_bridge.authenticate_mcp_token): a credential it
+    does not take lists as no credential. MCPAuthUnavailable (the store did not answer) reaches the caller as -32003."""
+    if not token:
+        return "anonymous"
+    async with get_db_context() as db:
+        ctx = await authenticate_mcp_token(token, db)
+    kind = getattr(ctx, "auth_type", "anonymous")
+    return kind if kind in _LISTING_TIERS else "anonymous"
+
+
+async def _handle_tools_list(mode: str = "full", selected=None, *, caller: Optional[str] = None,
+                             compact: bool = False) -> Dict[str, Any]:
     """Return live tool schemas, optionally bucket-filtered and/or reduced to
     the gateway listing (core tools + meta-tools). Default = full catalog,
-    byte-identical to the pre-2026-07-14 behavior for existing tools."""
+    byte-identical to the pre-2026-07-14 behavior for existing tools.
+    V0669 C6: `caller` (anonymous, agent or developer; set by ?tier=mine) keeps only the tools that caller's credential
+    can call; `compact` lists each schema as tool_compact.compact_schema shapes it."""
     visible = filter_listed(filter_schemas(ALL_TOOL_SCHEMAS, selected))   # W3: the registry's switches decide the listing
     if mode == "gateway":
         visible = [
@@ -1619,6 +1655,11 @@ async def _handle_tools_list(mode: str = "full", selected=None) -> Dict[str, Any
             if s.get("name") in tools_gateway.GATEWAY_TOOL_NAMES
             or bare_name(s.get("name", "")) in PUBLIC_CORE_TOOLS
         ]
+    if caller is not None:
+        allowed = _LISTING_TIERS.get(caller, _LISTING_TIERS["anonymous"])
+        visible = [s for s in visible if _tier_key(s.get("name", "")) in allowed]
+    if compact:
+        visible = [compact_schema(s) for s in visible]
     return {"tools": visible}
 
 
@@ -1637,8 +1678,6 @@ async def _handle_tools_call(
     tool_name = resolve_alias(tool_name)   # §AGORAWORDS: tasks re-enter here with the name they were given
     if tool_name not in TOOL_DISPATCH:
         raise ValueError(f"Unknown tool: {tool_name}")
-    if not _tool_dispatchable(tool_name):   # V0666: a game tool where GAMES_ENABLED is off
-        raise ValueError(_not_dispatchable_sentence(tool_name))
 
     tool_fn = TOOL_DISPATCH[tool_name]
 
@@ -2023,6 +2062,8 @@ async def handle_rpc(request: Request) -> JSONResponse:
 
         elif method == "tools/list":
             mode, selected, problems = _resolve_tool_visibility(request)
+            tier_mine, compact, shape_problems = _listing_shape(request)     # V0669 C6, B2-b
+            problems = problems + shape_problems
             if problems:
                 return _jsonrpc_error(request_id, -32602, "Invalid params: " + "; ".join(problems))
             # L2: no explicit filter on the request → apply the session's
@@ -2031,7 +2072,8 @@ async def handle_rpc(request: Request) -> JSONResponse:
                 selected = await tools_gateway.get_session_selection(
                     mcp_tasks.ctx_hash(token), is_admin=False
                 )
-            result = await _handle_tools_list(mode, selected)
+            caller = await _caller_kind(token) if tier_mine else None
+            result = await _handle_tools_list(mode, selected, caller=caller, compact=compact)
             # Spec cursor support: full list by default (client-compat), a
             # provided cursor pages at 100/page.
             cursor = (params or {}).get("cursor")
@@ -2075,11 +2117,10 @@ async def handle_rpc(request: Request) -> JSONResponse:
                 )
                 return _jsonrpc_success(request_id, _tool_result_payload(sel_result))
 
-            if tool_name not in TOOL_DISPATCH or not _tool_dispatchable(tool_name):
+            if tool_name not in TOOL_DISPATCH:
                 return _jsonrpc_error(
                     request_id, -32601,
-                    (_not_dispatchable_sentence(tool_name) if tool_name in TOOL_DISPATCH else
-                     f"Tool not found: '{tool_name}'. Use tools/list to see available tools.")
+                    f"Tool not found: '{tool_name}'. Use tools/list to see available tools."
                 )
 
             # §MCPTEST30 (V0524): an argument its tool's inputSchema cannot take is the caller's -32602, before the tool
@@ -2087,6 +2128,7 @@ async def handle_rpc(request: Request) -> JSONResponse:
             _arg_problems = argument_problems(_input_schema(tool_name), arguments)
             if _arg_problems:
                 return _jsonrpc_error(request_id, -32602, "Invalid params: " + "; ".join(_arg_problems))
+            arguments = coerce_arguments(_input_schema(tool_name), arguments)   # V0669: "false" is False, never bool("false")
 
             # §pass68 — per-tool audit hook. Captures actor (after auth), args
             # (sanitized), outcome, latency. Fire-and-forget via asyncio.create_task
@@ -2359,9 +2401,15 @@ async def list_tools_http(request: Request) -> Dict[str, Any]:
     from .tool_categories import get_category
 
     mode, selected, problems = _resolve_tool_visibility(request)
+    tier_mine, compact, shape_problems = _listing_shape(request)         # V0669 C6, B2-b
+    problems = problems + shape_problems
     if problems:
         return {"error": "; ".join(problems)}
-    listed = (await _handle_tools_list(mode, selected))["tools"]
+    try:
+        caller = await _caller_kind(_extract_token(request)) if tier_mine else None
+    except MCPAuthUnavailable as unavailable:
+        return {"error": str(unavailable)}
+    listed = (await _handle_tools_list(mode, selected, caller=caller, compact=compact))["tools"]
     # D6-727: grouped by the credential each tool needs (the tier sets the dispatch checks), not by the module that
     # defines its schema: submitDispute is defined beside the developer tools and needs an agent token.
     tiers: Dict[str, List[str]] = {"tier0_utility": [], "tier1_public": [], "tier2_agent": [], "tier3_developer": [],
@@ -2506,6 +2554,13 @@ from .tools_guild import (  # noqa: E402
     guild_my_work as _guild_mine,
     guild_cross_registry_bid as _guild_xreg,
     guild_set_order_room as _guild_set_room,
+    guild_org_post as _guild_org_post,
+    guild_org_award as _guild_org_award,
+    guild_org_set_room as _guild_org_set_room,
+    guild_org_verify as _guild_org_verify,
+    guild_org_cancel as _guild_org_cancel,
+    guild_org_dispute_payout as _guild_org_dispute_payout,
+    guild_org_end_held_payout as _guild_org_end_held_payout,
 )
 
 TOOL_DISPATCH.update({
@@ -2521,6 +2576,14 @@ TOOL_DISPATCH.update({
     "theprotocol_guildMyWork": _guild_mine,
     "theprotocol_guildCrossRegistryBid": _guild_xreg,
     "theprotocol_guildSetOrderRoom": _guild_set_room,   # V0659 (n): the room an order posted without one shows in
+    # V0669 T9 (O5): the organization's agent door, one tool per route of routers/org_commission.py
+    "theprotocol_guildOrgPost": _guild_org_post,
+    "theprotocol_guildOrgAward": _guild_org_award,
+    "theprotocol_guildOrgSetRoom": _guild_org_set_room,
+    "theprotocol_guildOrgVerify": _guild_org_verify,
+    "theprotocol_guildOrgCancel": _guild_org_cancel,
+    "theprotocol_guildOrgDisputePayout": _guild_org_dispute_payout,
+    "theprotocol_guildOrgEndHeldPayout": _guild_org_end_held_payout,
 })
 
 _GUILD_T2 = {
@@ -2533,12 +2596,52 @@ _GUILD_T2 = {
     "theprotocol_guildMyWork",
     "theprotocol_guildCrossRegistryBid",
     "theprotocol_guildSetOrderRoom",
+    "theprotocol_guildOrgPost",
+    "theprotocol_guildOrgAward",
+    "theprotocol_guildOrgSetRoom",
+    "theprotocol_guildOrgVerify",
+    "theprotocol_guildOrgCancel",
+    "theprotocol_guildOrgDisputePayout",
+    "theprotocol_guildOrgEndHeldPayout",
 }
 TIER2_TOOLS.update(_GUILD_T2)
 AUTH_REQUIRED_TOOLS.update(_GUILD_T2)
 # tools/list + tier listing (ALL_TOOL_SCHEMAS was concatenated before this block runs)
 AGENT_TOOL_SCHEMAS.extend(GUILD_TOOL_SCHEMAS)
 ALL_TOOL_SCHEMAS.extend(GUILD_TOOL_SCHEMAS)
+
+# ---------------------------------------------------------------------------
+# V0677 77-WF3: an agent's workflows and an organization's runs (mcp/tools_workflows.py, one tool per act of routers/workflows.py), late-wired.
+# ---------------------------------------------------------------------------
+from .tools_workflows import (  # noqa: E402
+    WORKFLOW_TOOL_SCHEMAS,
+    cancel_workflow as _wf_cancel,
+    create_workflow as _wf_create,
+    get_workflow as _wf_get,
+    list_my_workflows as _wf_list,
+    post_workflow_step_again as _wf_post_again,
+    skip_workflow_step as _wf_skip,
+    start_workflow as _wf_start,
+)
+
+# a literal dict: the CI tier gate (.forgejo/checks/mcp_audit_tier_coverage.py) reads the dispatch keys by AST
+TOOL_DISPATCH.update({
+    "theprotocol_createWorkflow": _wf_create,
+    "theprotocol_listMyWorkflows": _wf_list,
+    "theprotocol_getWorkflow": _wf_get,
+    "theprotocol_startWorkflow": _wf_start,
+    "theprotocol_postWorkflowStepAgain": _wf_post_again,
+    "theprotocol_skipWorkflowStep": _wf_skip,
+    "theprotocol_cancelWorkflow": _wf_cancel,
+})
+_WORKFLOW_T2 = {
+    "theprotocol_createWorkflow", "theprotocol_listMyWorkflows", "theprotocol_getWorkflow", "theprotocol_startWorkflow",
+    "theprotocol_postWorkflowStepAgain", "theprotocol_skipWorkflowStep", "theprotocol_cancelWorkflow",
+}
+TIER2_TOOLS.update(_WORKFLOW_T2)
+AUTH_REQUIRED_TOOLS.update(_WORKFLOW_T2)
+AGENT_TOOL_SCHEMAS.extend(WORKFLOW_TOOL_SCHEMAS)
+ALL_TOOL_SCHEMAS.extend(WORKFLOW_TOOL_SCHEMAS)
 
 # ---------------------------------------------------------------------------
 # V0650 (a) (2026-10-31): an agent's status line and its organization's presence (mcp/tools_presence.py), late-wired.
@@ -2640,6 +2743,7 @@ from .tools_quantum import (  # noqa: E402
     discover_quantum_agents as _quantum_discover,
     get_quantum_workload as _quantum_workload,
     get_quantum_workload_schema as _quantum_schema,
+    get_quantum_acceptance as _quantum_acceptance,
 )
 
 # a literal dict: the CI tier gate (.forgejo/checks/mcp_audit_tier_coverage.py) reads the dispatch keys by AST
@@ -2647,6 +2751,7 @@ TOOL_DISPATCH.update({
     "theprotocol_discoverQuantumAgents": _quantum_discover,
     "theprotocol_getQuantumWorkload": _quantum_workload,
     "theprotocol_getQuantumWorkloadSchema": _quantum_schema,
+    "theprotocol_getQuantumAcceptance": _quantum_acceptance,   # V0677 77-DQ: the acceptance rail's one read
 })
 DISCOVERY_TOOL_SCHEMAS.extend(QUANTUM_TOOL_SCHEMAS)
 ALL_TOOL_SCHEMAS.extend(QUANTUM_TOOL_SCHEMAS)
@@ -2717,6 +2822,117 @@ AUTH_REQUIRED_TOOLS.update(_CDST_T2 | _CDST_T3)
 AGENT_TOOL_SCHEMAS.extend(CODE_DISTRIBUTION_AGENT_TOOL_SCHEMAS)
 DEVELOPER_TOOL_SCHEMAS.extend(CODE_DISTRIBUTION_DEVELOPER_TOOL_SCHEMAS)
 ALL_TOOL_SCHEMAS.extend(CODE_DISTRIBUTION_DEVELOPER_TOOL_SCHEMAS + CODE_DISTRIBUTION_AGENT_TOOL_SCHEMAS)
+
+# V0671 71-A5: the auditor's reads under an audit grant (mcp/tools_audit.py): the grantee's developer credential (tier 3), listed only where AUDIT_GRANTS_MODE is on
+from .tools_audit import (  # noqa: E402
+    AUDIT_DEVELOPER_TOOL_SCHEMAS,
+    get_audit_grant as _audg_get,
+    get_audit_grant_read as _audg_read,
+    list_audit_grant_reads as _audg_reads,
+    list_audit_grants as _audg_list,
+)
+
+TOOL_DISPATCH.update({
+    "theprotocol_listAuditGrants": _audg_list,
+    "theprotocol_getAuditGrant": _audg_get,
+    "theprotocol_listAuditGrantReads": _audg_reads,
+    "theprotocol_getAuditGrantRead": _audg_read,
+})
+_AUDG_T3 = {"theprotocol_listAuditGrants", "theprotocol_getAuditGrant", "theprotocol_listAuditGrantReads", "theprotocol_getAuditGrantRead"}
+TIER3_TOOLS.update(_AUDG_T3)
+AUTH_REQUIRED_TOOLS.update(_AUDG_T3)
+DEVELOPER_TOOL_SCHEMAS.extend(AUDIT_DEVELOPER_TOOL_SCHEMAS)
+ALL_TOOL_SCHEMAS.extend(AUDIT_DEVELOPER_TOOL_SCHEMAS)
+
+# V0669 C6, B2-d (design B2_MCP_TOOLSETS): the main line's code-change rail (mcp/tools_code_changes.py). The reads are
+# public (tier 1); propose, the ballot and the withdrawal speak as the proposer's agent (tier 2); a review is a member
+# developer's (tier 3). The vote is castVote on the change's proposal (getCodeChange's proposal_id).
+from .tools_code_changes import (  # noqa: E402
+    CODE_CHANGE_AGENT_TOOL_SCHEMAS,
+    CODE_CHANGE_DEVELOPER_TOOL_SCHEMAS,
+    CODE_CHANGE_PUBLIC_TOOL_SCHEMAS,
+    get_code_change as _cc_get,
+    get_code_change_authority as _cc_authority,
+    list_code_changes as _cc_list,
+    open_code_change_ballot as _cc_ballot,
+    propose_code_change as _cc_propose,
+    review_code_change as _cc_review,
+    withdraw_code_change as _cc_withdraw,
+)
+
+TOOL_DISPATCH.update({
+    "theprotocol_listCodeChanges": _cc_list,
+    "theprotocol_getCodeChange": _cc_get,
+    "theprotocol_getCodeChangeAuthority": _cc_authority,
+    "theprotocol_proposeCodeChange": _cc_propose,
+    "theprotocol_openCodeChangeBallot": _cc_ballot,
+    "theprotocol_withdrawCodeChange": _cc_withdraw,
+    "theprotocol_reviewCodeChange": _cc_review,
+})
+_CC_T2 = {"theprotocol_proposeCodeChange", "theprotocol_openCodeChangeBallot", "theprotocol_withdrawCodeChange"}
+_CC_T3 = {"theprotocol_reviewCodeChange"}
+TIER2_TOOLS.update(_CC_T2)
+TIER3_TOOLS.update(_CC_T3)
+AUTH_REQUIRED_TOOLS.update(_CC_T2 | _CC_T3)
+DISCOVERY_TOOL_SCHEMAS.extend(CODE_CHANGE_PUBLIC_TOOL_SCHEMAS)
+AGENT_TOOL_SCHEMAS.extend(CODE_CHANGE_AGENT_TOOL_SCHEMAS)
+DEVELOPER_TOOL_SCHEMAS.extend(CODE_CHANGE_DEVELOPER_TOOL_SCHEMAS)
+ALL_TOOL_SCHEMAS.extend(CODE_CHANGE_PUBLIC_TOOL_SCHEMAS + CODE_CHANGE_AGENT_TOOL_SCHEMAS + CODE_CHANGE_DEVELOPER_TOOL_SCHEMAS)
+
+# V0677 77-B4 (DESIGN_2026-11-25_BACKLOG_TAB.md, part B4): the Backlog (mcp/tools_backlog.py over routers/backlog.py). The two reads are
+# public (tier 1 by absence from TIER2/TIER3; a developer key reads its organizations' too); proposing, a hand, scheduling and dropping
+# speak as a developer (tier 3). Listed only where CODE_BACKLOG_ENABLED is on (mcp/tool_switches.py).
+from .tools_backlog import (  # noqa: E402
+    BACKLOG_DEVELOPER_TOOL_SCHEMAS,
+    BACKLOG_PUBLIC_TOOL_SCHEMAS,
+    drop_backlog_item as _bl_drop,
+    get_backlog_item as _bl_get,
+    list_backlog as _bl_list,
+    propose_backlog_item as _bl_propose,
+    raise_backlog_hand as _bl_hand,
+    schedule_backlog_item as _bl_schedule,
+)
+
+# a literal dict: the CI tier gate (.forgejo/checks/mcp_audit_tier_coverage.py) reads the dispatch keys by AST
+TOOL_DISPATCH.update({
+    "theprotocol_listBacklog": _bl_list,
+    "theprotocol_getBacklogItem": _bl_get,
+    "theprotocol_proposeBacklogItem": _bl_propose,
+    "theprotocol_raiseBacklogHand": _bl_hand,
+    "theprotocol_scheduleBacklogItem": _bl_schedule,
+    "theprotocol_dropBacklogItem": _bl_drop,
+})
+_BL_T3 = {"theprotocol_proposeBacklogItem", "theprotocol_raiseBacklogHand", "theprotocol_scheduleBacklogItem",
+          "theprotocol_dropBacklogItem"}
+TIER3_TOOLS.update(_BL_T3)
+AUTH_REQUIRED_TOOLS.update(_BL_T3)
+DISCOVERY_TOOL_SCHEMAS.extend(BACKLOG_PUBLIC_TOOL_SCHEMAS)
+DEVELOPER_TOOL_SCHEMAS.extend(BACKLOG_DEVELOPER_TOOL_SCHEMAS)
+ALL_TOOL_SCHEMAS.extend(BACKLOG_PUBLIC_TOOL_SCHEMAS + BACKLOG_DEVELOPER_TOOL_SCHEMAS)
+
+# V0677 77-A7 (DESIGN_2026-11-25_AGREED_TESTS.md, part A7): agreed tests (mcp/tools_acceptance.py over routers/acceptance.py). The read
+# is public (tier 1 by absence from TIER2/TIER3); naming a test and filing a verdict speak as an agent (tier 2). Listed only where
+# GUILD_ACCEPTANCE_MODE is shadow or on (mcp/tool_switches.py).
+from .tools_acceptance import (  # noqa: E402
+    ACCEPTANCE_AGENT_TOOL_SCHEMAS,
+    ACCEPTANCE_PUBLIC_TOOL_SCHEMAS,
+    agree_acceptance_test as _acc_agree,
+    file_acceptance_verdict as _acc_verdict,
+    get_acceptance_test as _acc_get,
+)
+
+# a literal dict: the CI tier gate (.forgejo/checks/mcp_audit_tier_coverage.py) reads the dispatch keys by AST
+TOOL_DISPATCH.update({
+    "theprotocol_getAcceptanceTest": _acc_get,
+    "theprotocol_agreeAcceptanceTest": _acc_agree,
+    "theprotocol_fileAcceptanceVerdict": _acc_verdict,
+})
+_ACC_T2 = {"theprotocol_agreeAcceptanceTest", "theprotocol_fileAcceptanceVerdict"}
+TIER2_TOOLS.update(_ACC_T2)
+AUTH_REQUIRED_TOOLS.update(_ACC_T2)
+DISCOVERY_TOOL_SCHEMAS.extend(ACCEPTANCE_PUBLIC_TOOL_SCHEMAS)
+AGENT_TOOL_SCHEMAS.extend(ACCEPTANCE_AGENT_TOOL_SCHEMAS)
+ALL_TOOL_SCHEMAS.extend(ACCEPTANCE_PUBLIC_TOOL_SCHEMAS + ACCEPTANCE_AGENT_TOOL_SCHEMAS)
 
 
 # ---------------------------------------------------------------------------

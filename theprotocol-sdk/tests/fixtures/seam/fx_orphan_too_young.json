@@ -1,0 +1,211 @@
+{
+ "case": "fx_orphan_too_young",
+ "computed_at": "2026-11-26T10:30:00.000000Z",
+ "deadlines_s": {
+  "fx": 900,
+  "saga": 900
+ },
+ "expected": {
+  "body": {
+   "computed_at": "2026-11-26T10:30:00.000000Z",
+   "counts": {
+    "in_flight": 0,
+    "late": 0,
+    "matched": 0,
+    "not_measured": 1,
+    "orphan": 0,
+    "refunded": 0,
+    "unequal": 0
+   },
+   "deadlines_s": {
+    "fx": 900,
+    "saga": 900
+   },
+   "findings": [],
+   "frames": [
+    {
+     "as_of": "2026-11-26T08:00:00.000000Z",
+     "frame": "a.seam.test",
+     "from_read_at": "2026-11-26T09:00:00.000000Z",
+     "from_seq": 1,
+     "fx_teg": "teg-layer",
+     "position": 1,
+     "read_at": "2026-11-26T09:50:00.000000Z",
+     "tegs": [
+      "teg-layer"
+     ],
+     "ties_end": null,
+     "ties_end_seq": null,
+     "ties_from": "2026-11-26T08:00:00.000000Z",
+     "ties_from_seq": 1,
+     "unit": "AAA"
+    },
+    {
+     "as_of": "2026-11-26T09:41:40.000000Z",
+     "frame": "b.seam.test",
+     "from_read_at": "2026-11-26T09:00:00.000000Z",
+     "from_seq": 1,
+     "fx_teg": "teg-layer",
+     "position": 2,
+     "read_at": "2026-11-26T09:50:00.000000Z",
+     "tegs": [
+      "teg-layer"
+     ],
+     "ties_end": null,
+     "ties_end_seq": null,
+     "ties_from": "2026-11-26T08:00:00.000000Z",
+     "ties_from_seq": 1,
+     "unit": "BBB"
+    }
+   ],
+   "invariants": {
+    "every_credit_has_a_send": true,
+    "fx_reserves_agree": null,
+    "one_unit_balances": null
+   },
+   "kind": "tp.seam.verdict.v1",
+   "not_measured_by_reason": {
+    "too_young": 1
+   },
+   "pair": "a.seam.test~b.seam.test",
+   "standard": "TPSA-SEAM-1.0",
+   "sums": {
+    "fx": {
+     "AAA": {
+      "credited": "0",
+      "open": "0",
+      "refunded": "0",
+      "sent": "0"
+     },
+     "BBB": {
+      "credited": "0",
+      "open": "0",
+      "refunded": "0",
+      "sent": "0"
+     }
+    },
+    "saga": {
+     "AAA": {
+      "credited": "0",
+      "open": "0",
+      "refunded": "0",
+      "sent": "0"
+     },
+     "BBB": {
+      "credited": "0",
+      "open": "0",
+      "refunded": "0",
+      "sent": "0"
+     }
+    }
+   },
+   "verdict": "not_measured"
+  },
+  "moves": [
+   {
+    "class": "not_measured",
+    "from": null,
+    "id": "a5cce77d-8682-53aa-90a7-696cb3c2207d",
+    "path": "fx",
+    "reason": "too_young",
+    "to": "b.seam.test"
+   }
+  ]
+ },
+ "frames": [
+  {
+   "events": [
+    {
+     "data": {
+      "entries": [
+       {
+        "agent_did": "did:theprotocol:treasury",
+        "delta_liquid": "-1000.000000000000000000",
+        "delta_staked": "0"
+       },
+       {
+        "agent_did": "did:theprotocol:teg_system_fx_reserve",
+        "delta_liquid": "1000.000000000000000000",
+        "delta_staked": "0"
+       }
+      ],
+      "frame": "teg-layer",
+      "kind": "transfer",
+      "net": "0E-18",
+      "ref": "12340000-0000-4000-8000-0000000dd7c0",
+      "txid": 1000,
+      "unit": "AAA"
+     },
+     "event_type": "LedgerBalanceChanged",
+     "seq": 1,
+     "timestamp": "2026-11-26T08:00:00+00:00"
+    }
+   ],
+   "frame": "a.seam.test",
+   "from_read_at": "2026-11-26T09:00:00+00:00",
+   "from_seq": 1,
+   "position": 1,
+   "read_at": "2026-11-26T09:50:00+00:00"
+  },
+  {
+   "events": [
+    {
+     "data": {
+      "entries": [
+       {
+        "agent_did": "did:theprotocol:treasury",
+        "delta_liquid": "-1000.000000000000000000",
+        "delta_staked": "0"
+       },
+       {
+        "agent_did": "did:theprotocol:teg_system_fx_reserve",
+        "delta_liquid": "1000.000000000000000000",
+        "delta_staked": "0"
+       }
+      ],
+      "frame": "teg-layer",
+      "kind": "transfer",
+      "net": "0E-18",
+      "ref": "12340000-0000-4000-8000-0000000dd7c1",
+      "txid": 1000,
+      "unit": "BBB"
+     },
+     "event_type": "LedgerBalanceChanged",
+     "seq": 1,
+     "timestamp": "2026-11-26T08:00:00+00:00"
+    },
+    {
+     "data": {
+      "entries": [
+       {
+        "agent_did": "did:theprotocol:teg_system_fx_reserve",
+        "delta_liquid": "-5.000000000000000000",
+        "delta_staked": "0"
+       },
+       {
+        "agent_did": "did:theprotocol:bob",
+        "delta_liquid": "5.000000000000000000",
+        "delta_staked": "0"
+       }
+      ],
+      "frame": "teg-layer",
+      "kind": "transfer",
+      "net": "0E-18",
+      "ref": "a5cce77d-8682-53aa-90a7-696cb3c2207d",
+      "txid": 1001,
+      "unit": "BBB"
+     },
+     "event_type": "LedgerBalanceChanged",
+     "seq": 2,
+     "timestamp": "2026-11-26T09:41:40+00:00"
+    }
+   ],
+   "frame": "b.seam.test",
+   "from_read_at": "2026-11-26T09:00:00+00:00",
+   "from_seq": 1,
+   "position": 2,
+   "read_at": "2026-11-26T09:50:00+00:00"
+  }
+ ],
+ "made_by": "session-code, V0677 77-S3 (Agents/TheAuditor/tests/seam_cases.py)"
+}

@@ -24,7 +24,7 @@ from ..database import get_db
 from ..models import Agent, Attestation, Developer
 from .utils import get_current_agent
 from ..security import admin_credential, get_current_developer
-from ..event_emitter import get_event_emitter
+from ..event_emitter import get_event_emitter, said as _emit_said
 from ..crud import attestation as crud_attestation
 import uuid
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
@@ -604,7 +604,7 @@ async def _emit_attestation_submitted_event(
         )
         if success:
             logger.info(
-                f"Successfully emitted AttestationSubmitted event for {agent_did} "
+                f"{_emit_said(success, 'AttestationSubmitted event')} for {agent_did} "
                 f"(idem={idem_key})"
             )
         else:

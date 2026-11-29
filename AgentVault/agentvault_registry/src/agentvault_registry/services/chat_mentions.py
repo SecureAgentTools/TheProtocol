@@ -15,7 +15,14 @@ longest name wins. An unknown or ambiguous name, a non-participant, a developer 
 e-mails are never matched) and the sender itself resolve to nothing: a mention is never an error.
 
 The roster is the thread's developer and agent rows in state active or pending (the rows an org room seeds so its
-agents are addressable); remote rows are skipped (a peer's principals are not resolved in v1).
+agents are addressable), and (Batch B P2) its remote rows: a member on another registry by its DID (unique, as a local
+agent's), and by the handle in its address and the name its home states, both ranked as a card name is (they never shadow
+a local handle, and only a unique one resolves).
+
+V0678 77-L5: a ROLE of the room (services/chat_room_roles.py) is one more kind of name, ranked last: a person's DID, handle or
+card name of the same word always wins (an ambiguous card name too: it names nobody, and the role does not step in). A role
+names, as ordinary mentions that keep the role as their token (and `role`), the holders chosen_holders picks after leaving the
+sender out: every holder in listen, else the first on call.
 """
 from __future__ import annotations
 
@@ -42,14 +49,18 @@ def _choose(cands: Sequence[Tuple[str, dict]]) -> Optional[dict]:
         if hits:
             return next(iter(hits.values())) if len(hits) == 1 else None
     hits = {p["key"]: p for k, p in cands if k == "name"}
-    return next(iter(hits.values())) if len(hits) == 1 else None
+    if hits:
+        return next(iter(hits.values())) if len(hits) == 1 else None
+    roles = {p["key"]: p for k, p in cands if k == "role"}        # V0678 77-L5: a role last, one per word in a room
+    return next(iter(roles.values())) if len(roles) == 1 else None
 
 
 def resolve_mentions(body: Optional[str], roster: Sequence[dict], sender_key: Optional[str]) -> List[dict]:
     """The principals a body @mentions, in order of first appearance, at most MENTIONS_MAX, never the sender.
 
     `roster` entries: {key, ptype, developer_id, agent_did, aliases: [(kind, alias), ...]} with kind did|handle|name.
-    Each result: {key, ptype, developer_id, agent_did, token} (token: the name as written)."""
+    Each result: {key, ptype, developer_id, agent_did, token} (token: the name as written); a role's holders carry `role` too.
+    A role entry (ptype "role") holds its holders' roster entries in the owner's order, each with its seat's wake_mode."""
     if not body or "@" not in body or not roster:
         return []
     by_alias: Dict[str, List[Tuple[str, dict]]] = {}
@@ -68,6 +79,17 @@ def resolve_mentions(body: Optional[str], roster: Sequence[dict], sender_key: Op
     for m in pattern.finditer(body):
         token = m.group(1)
         p = _choose(by_alias.get(token.lower(), ()))
+        if p is not None and p.get("ptype") == "role":
+            from agentvault_registry.services.chat_room_roles import chosen_holders
+            for h in chosen_holders([h for h in p.get("holders") or () if h["key"] != sender_key]):
+                if h["key"] in seen or len(out) >= MENTIONS_MAX:
+                    continue
+                seen.add(h["key"])
+                out.append({"key": h["key"], "ptype": h["ptype"], "developer_id": h.get("developer_id"),
+                            "agent_did": h.get("agent_did"), "token": token, "role": p["role"]})
+            if len(out) >= MENTIONS_MAX:
+                break
+            continue
         if p is None or p["key"] == sender_key or p["key"] in seen:
             continue
         seen.add(p["key"])
@@ -78,13 +100,14 @@ def resolve_mentions(body: Optional[str], roster: Sequence[dict], sender_key: Op
     return out
 
 
-async def mention_roster(db: AsyncSession, conversation_id: str) -> List[dict]:
+async def mention_roster(db: AsyncSession, conversation_id: str, *, with_roles: bool = True) -> List[dict]:
     """The thread's addressable principals with their aliases (one participants read, then at most one read of the
-    developers' handles and one of the agents' card names)."""
+    developers' handles and one of the agents' card names); V0678 77-L5: each with its seat's wake_mode, and (with_roles)
+    the room's roles after them (one read of chat_room_roles), each holding its holders still in the roster."""
     parts = (await db.execute(select(ConversationParticipant).where(
         ConversationParticipant.conversation_id == conversation_id,
         ConversationParticipant.state.in_(("active", "pending")),
-        ConversationParticipant.ptype.in_(("developer", "agent"))))).scalars().all()
+        ConversationParticipant.ptype.in_(("developer", "agent", "remote"))))).scalars().all()
     dev_ids = sorted({int(p.developer_id) for p in parts if p.ptype == "developer" and p.developer_id is not None})
     dids = sorted({str(p.agent_did).lower() for p in parts if p.ptype == "agent" and p.agent_did})
     handles: Dict[int, str] = {}
@@ -115,7 +138,34 @@ async def mention_roster(db: AsyncSession, conversation_id: str) -> List[dict]:
             did = str(p.agent_did)
             roster[key] = {"key": key, "ptype": "agent", "developer_id": None, "agent_did": did,
                            "aliases": [("did", did)] + [("name", n) for n in sorted(card_names.get(did.lower(), ()))]}
-    return list(roster.values())
+        elif p.ptype == "remote" and p.remote_key:
+            from agentvault_registry.services import chat_federation as _fed
+            parsed = _fed.parse_remote_key(p.remote_key)
+            if not parsed:
+                continue
+            ident = str(parsed[0])
+            aliases: List[Tuple[str, str]] = []
+            if ident.lower().startswith("did:"):
+                aliases.append(("did", ident))
+            elif not ident.lower().startswith("dev:"):
+                aliases.append(("name", ident))            # its handle on its home
+            if getattr(p, "display_name", None):
+                aliases.append(("name", str(p.display_name)))
+            roster[key] = {"key": key, "ptype": "remote", "developer_id": None,
+                           "agent_did": ident if ident.lower().startswith("did:") else None, "aliases": aliases}
+    for p in parts:                                   # V0678 77-L5: the seat's wake mode, which a role's rule reads
+        entry = roster.get(cs.part_key(p))
+        if entry is not None:
+            entry["wake_mode"] = getattr(p, "wake_mode", None)
+    out = list(roster.values())
+    if with_roles:
+        from agentvault_registry.services.chat_room_roles import role_rows
+        for label, keys in (await role_rows(db, conversation_id)).items():
+            holders = [roster[k] for k in keys if k in roster]
+            if holders:
+                out.append({"key": f"role:{label}", "ptype": "role", "role": label, "developer_id": None, "agent_did": None,
+                            "aliases": [("role", label)], "holders": holders})
+    return out
 
 
 async def mentions_for(db: AsyncSession, conversation_id: str, sender: Any, kind: str, body: Optional[str],

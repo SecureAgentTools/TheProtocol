@@ -102,6 +102,7 @@
         :restarting-keys="restartingKeysList"
         :host="host"
         :alert-count="alertHistory.length"
+        :badges="complianceBadges"
         @select="selectEntryFromList"
         @reconnect-all="reconnectAllSessions"
         @refresh-balances="() => void fetchAllTreasuries()"
@@ -199,6 +200,7 @@
           :attest="attestBag[selEntry.key]"
           :admin-token="sessions.adminTokenFor(selEntry.key)"
           :lat-history="latHist[selEntry.key]"
+          :compliance="complianceBadges[selEntry.key] ?? null"
           @back="clearSelection"
           @act="onAct"
           @connect="onConnect"
@@ -284,6 +286,10 @@ import RegistryConsole from '@/components/command/RegistryConsole.vue'
 import AgentConsole from '@/components/command/AgentConsole.vue'
 import BalanceReconcileModal from '@/components/command/BalanceReconcileModal.vue'
 import { useViewport } from '@/composables/useViewport'
+import { consulApi } from '@/services/api/consulApi'
+import type { ComplianceChecksOverview, ComplianceOverview } from '@/services/api/consulApi'
+import { badgesFor } from '@/services/consul/complianceBadge'
+import type { ComplianceBadge } from '@/services/consul/complianceBadge'
 import { useFrames } from '@/composables/useFrames'
 import { esSocketUrl } from '@/config/frames'
 import { useUIStore } from '@/stores/ui'
@@ -329,6 +335,23 @@ async function fetchDeployCfg() {
 
 // ── data ─────────────────────────────────────────────────────────────────────
 const dir = ref<RegistryDirectory | null>(null)
+// V0679 79-CDG (design 4.3): the compliance badge per registry, from the compliance monitor's own two routes (no read of its own);
+// a failed read is `unread` on every badge, never quiet (services/consul/complianceBadge)
+const compChecks = ref<ComplianceChecksOverview | null>(null)
+const compOverview = ref<ComplianceOverview | null>(null)
+const compFailed = ref(false)
+async function loadCompliance() {
+  try {
+    const [c, o] = await Promise.all([consulApi.getChecks(), consulApi.getOverview()])
+    compChecks.value = c
+    compOverview.value = o
+    compFailed.value = false
+  } catch {
+    compFailed.value = true
+  }
+}
+const complianceBadges = computed<Record<string, ComplianceBadge>>(() =>
+  badgesFor(dir.value?.registries ?? [], compChecks.value, compOverview.value, compFailed.value))
 const fleet = ref<Record<string, FleetProbe>>({})
 const canary = ref<any | null>(null)
 const cloudOps = ref<CloudOperatorRow[]>([])
@@ -1216,6 +1239,7 @@ async function refreshCanary() {
 // §FESUITE (the leave sweep's gate, useAlive.sites.test.ts): a page left during its first reads starts none of its four polls when they land
 const alive = useAlive()
 onMounted(async () => {
+  loadCompliance()
   restoreLog()                                          // P8 — survive reloads
   window.addEventListener('keydown', onKeydown)         // P8 — Esc / '/' shortcuts
   // §FEDEVENTS-5 — solo vs multi streams + card name/frame descriptors; the

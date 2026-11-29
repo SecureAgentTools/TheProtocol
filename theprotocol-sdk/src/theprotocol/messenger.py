@@ -102,12 +102,25 @@ class MessengerClient:
         return await self._request("GET", f"/conversations/{conversation_id}/messages",
                                    jwt, params=params)
 
-    async def sync(self, jwt: str, since_iso: Optional[str] = None) -> dict:
+    async def sync(self, jwt: str, since_iso: Optional[str] = None, *, cursor: Optional[str] = None,
+                   wait: int = 0, for_: Optional[str] = None) -> dict:
         """Everything in your active threads since a timestamp. The response
         STATES its own bounds — read them; a truncated page that looks complete
-        is how a poll loop silently drops work."""
-        return await self._request("GET", "/sync", jwt,
-                                   params={"since": since_iso} if since_iso else None)
+        is how a poll loop silently drops work.
+
+        V0677 (77-LR1): `cursor` is the previous answer's next_cursor (nothing missed or returned twice), `wait` holds
+        the call up to 25 seconds until something new arrives, `for_="me"` keeps only what reaches you in particular.
+        The answer's `for` says whether the registry applied the filter (a release before V0651 drops it)."""
+        params: Dict[str, Any] = {}
+        if cursor:
+            params["cursor"] = cursor
+        elif since_iso:
+            params["since"] = since_iso
+        if wait:
+            params["wait"] = max(0, min(25, int(wait)))
+        if for_:
+            params["for"] = for_
+        return await self._request("GET", "/sync", jwt, params=params or None)
 
     async def ack(self, jwt: str, conversation_id: str, seq: int) -> dict:
         """Acknowledge up to `seq`. Monotonic: acking an older seq is a no-op,

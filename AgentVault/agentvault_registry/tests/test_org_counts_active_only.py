@@ -105,11 +105,15 @@ def test_the_organization_read_counts_active_members_and_teams(monkeypatch):
     async def _authority(db, org_id, actor, people, agents=None, *, people_only=False):   # V0657 (b): a person or an agent
         return await _allowed(org_id, actor["developer"], db), SimpleNamespace(kind="developer", ref="1")
 
+    async def _agents(db, ids):      # V0669 T6: the agent count is its own grouped query (pinned on a real Postgres in test_org_audit_policies_v0669_db.py)
+        return {"org-1": 7}
+
     monkeypatch.setattr(ORG, "_authority", _authority)
+    monkeypatch.setattr(ORG, "_agent_counts", _agents)
     monkeypatch.setattr(ORG.OrganizationService, "get_organization", _with_relations)
     out = _run(ORG.get_organization(org_id="org-1", actor={"kind": "developer", "developer": SimpleNamespace(id=1)},
                                     db=None))
-    assert (out.member_count, out.team_count) == (2, 1)
+    assert (out.member_count, out.team_count, out.agent_count) == (2, 1, 7)
 
 
 def test_the_team_read_counts_active_team_rows(monkeypatch):

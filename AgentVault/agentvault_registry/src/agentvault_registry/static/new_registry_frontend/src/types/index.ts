@@ -22,6 +22,7 @@ export interface User {
   admin_enforcement?: boolean
   admin_federation?: boolean
   admin_platform?: boolean
+  admin_regulator?: boolean   // V0675 75-RO: a regulator frame's officials' narrow flag
   // Federation operator status (existing — not new but un-typed in older code)
   is_federation_operator?: boolean
   federation_operator_status?: string | null

@@ -85,8 +85,39 @@ def ledger_event_key(teg_id: str, txid: Optional[int], first_id: int, reuses_his
     return f"ledger-tx-{teg_id}-{txid}"
 
 
+# V0677 77-S1 (the seam, part 1): the payload names the movement it records and the unit it counts in, so a check that
+# compares two frames' ledgers can tie the two legs of one move by id instead of by amount and time. Both keys are
+# ADDITIVE: an event without them is the event this outbox always wrote, and the projection (materialized_balances.sql)
+# reads only `entries`, `frame` and `kind`.
+def group_ref(refs) -> Optional[str]:
+    """The movement a txid group records: its rows' one journal entry_ref, or None when the rows name none or more than
+    one (a group's rows share the transaction's `teg.entry_ref` GUC; two different ones tie no single movement)."""
+    distinct = {r for r in refs if r}
+    return next(iter(distinct)) if len(distinct) == 1 else None
+
+
+def frame_unit() -> Optional[str]:
+    """The unit this TEG's ledger counts in, as the TEG itself is told it (FRAME_CURRENCY, which every frame and operator
+    TEG of the template carries); None when it is not told one, never a guessed default."""
+    unit = (os.getenv("FRAME_CURRENCY") or "").strip().upper()
+    return unit or None
+
+
+def ledger_event_data(*, txid, frame: str, entries: list, net: str, kind: str,
+                      ref: Optional[str] = None, unit: Optional[str] = None) -> Dict:
+    """One group's LedgerBalanceChanged payload. The first five keys are the pre-V0677 payload, in its order; `ref` and
+    `unit` follow only when known (tests/test_ledger_event_ties_v0677.py: old shape == new minus the two keys)."""
+    data: Dict = {"txid": txid, "frame": frame, "entries": entries, "net": net, "kind": kind}
+    if ref:
+        data["ref"] = ref
+    if unit:
+        data["unit"] = unit
+    return data
+
+
 # Whole txid groups, oldest first by min(id), each with the §PG18XID flag: does an EARLIER journal row (a smaller
 # id) carry the same txid? Only a transaction of a previous cluster can, so it is exact; ix_blj_txid serves it.
+# V0677 77-S1: j.entry_ref is the LAST column, so the first eight stay what every reader of this query unpacks.
 SELECT_GROUPS_SQL = text("""
     WITH grp AS (
         SELECT txid, MIN(id) AS first_id
@@ -103,7 +134,7 @@ SELECT_GROUPS_SQL = text("""
         FROM grp
     )
     SELECT j.id, j.agent_id, j.txid, j.delta_liquid, j.delta_locked, j.entry_type,
-           flagged.first_id, flagged.reuses_history
+           flagged.first_id, flagged.reuses_history, j.entry_ref
     FROM balance_ledger_journal j
     JOIN flagged ON (j.txid IS NOT DISTINCT FROM flagged.txid)
     WHERE j.emitted_at IS NULL
@@ -281,12 +312,14 @@ class BalanceOutboxEmitter:
         # Build ordered whole-groups.
         order: List = []
         groups: Dict = {}
-        for (rid, agent_id, txid, dl, dk, etype, first_id, reuses_history) in rows:
+        unit = frame_unit()   # V0677 77-S1: the ledger's unit, once per cycle
+        for (rid, agent_id, txid, dl, dk, etype, first_id, reuses_history, entry_ref) in rows:
             gkey = txid if txid is not None else "__null__"
             if gkey not in groups:
                 groups[gkey] = {"txid": txid, "ids": [], "entries": [], "net": Decimal("0"), "kinds": set(),
-                                "first_id": first_id, "reuses_history": bool(reuses_history)}
+                                "first_id": first_id, "reuses_history": bool(reuses_history), "refs": []}
                 order.append(gkey)
+            groups[gkey]["refs"].append(entry_ref)   # V0677 77-S1: the movement's reference, when the journal has one
             dld = Decimal(str(dl or 0))
             dkd = Decimal(str(dk or 0))
             groups[gkey]["ids"].append(rid)
@@ -327,13 +360,8 @@ class BalanceOutboxEmitter:
                     event_type="LedgerBalanceChanged",
                     aggregate_id=idem,
                     aggregate_type="Ledger",
-                    data={
-                        "txid": g["txid"],
-                        "frame": self.teg_id,
-                        "entries": g["entries"],
-                        "net": str(g["net"]),
-                        "kind": kind,
-                    },
+                    data=ledger_event_data(txid=g["txid"], frame=self.teg_id, entries=g["entries"],
+                                           net=str(g["net"]), kind=kind, ref=group_ref(g["refs"]), unit=unit),
                     idempotency_key=idem,
                 )
             except Exception as e:

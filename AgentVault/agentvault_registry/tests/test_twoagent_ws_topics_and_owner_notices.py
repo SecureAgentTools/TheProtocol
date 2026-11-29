@@ -69,7 +69,9 @@ def _dict_const(node: ast.AST, key: str):
     return None
 
 
-OWNER_PRIVATE = {"agent.heartbeat", "agent.deleted", "agent.exported", "agent.imported", "agent.cloned",
+# V0677 77-HB2: the heartbeat sends no socket message at all any more (nothing handled agent.heartbeat); the route's own
+# test (test_agent_presence_heartbeat_v0677.py) asserts it is gone.
+OWNER_PRIVATE = {"agent.deleted", "agent.exported", "agent.imported", "agent.cloned",
                  "user.disconnected"}
 
 

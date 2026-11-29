@@ -3,6 +3,8 @@
     discoverQuantumAgents       GET /api/v1/agent-cards/discover with quantum_only and the quantum filters
     getQuantumWorkload          GET /api/v1/quantum/agents/{did}
     getQuantumWorkloadSchema    GET /api/v1/quantum/workload-extension
+    getQuantumAcceptance        GET /api/v1/quantum/acceptance/{rail}/{ref} (V0677 77-DQ: the acceptance test of a work order or a
+                                contract milestone, and its verdict; the two writes stay the parties' own acts through the API)
 
 Listed only where QUANTUM_WORKLOADS_MODE is shadow or on (mcp/tool_switches.py). Called by name under off, each answers
 the switch's sentence: the two quantum routes refuse with it (403), and discovery under off does not read the quantum
@@ -150,6 +152,27 @@ async def get_quantum_workload_schema() -> Dict[str, Any]:
     return _answer(await _get("/api/v1/quantum/workload-extension"))
 
 
+ACCEPTANCE_RAILS = ("guild_work_order", "contract_milestone")
+
+
+async def get_quantum_acceptance(rail: str = "", ref: str = "", seq: Optional[int] = None) -> Dict[str, Any]:
+    """The acceptance test agreed for a Guild work order or a contracts v2 milestone, and the verdict recorded under it (hashes and the
+    verdict only). The route's own rules, said before it is asked: a milestone is named by its number, a work order has none."""
+    if rail not in ACCEPTANCE_RAILS:
+        return {"error": f"rail must be one of {', '.join(ACCEPTANCE_RAILS)} (got {str(rail)[:40]!r})"}
+    ref = (ref or "").strip() if isinstance(ref, str) else ""
+    if not 4 <= len(ref) <= 64:
+        return {"error": "ref is required: the order id (gwo_...) or the contract id (ctr_...), 4 to 64 characters"}
+    n = _whole("seq", seq, 1, 100)
+    if isinstance(n, dict):
+        return n
+    if rail == "contract_milestone" and n is None:
+        return {"error": "seq is required for a contract milestone: the milestone's number, 1 to 100"}
+    if rail == "guild_work_order" and n is not None:
+        return {"error": "seq names a contract milestone: a work order has none"}
+    return _answer(await _get(f"/api/v1/quantum/acceptance/{seg(rail)}/{seg(ref)}", {"seq": n} if n is not None else None))
+
+
 _LISTED = (" Listed where this registry's QUANTUM_WORKLOADS_MODE is shadow or on; under off it answers the switch's "
            "sentence.")
 
@@ -193,6 +216,23 @@ QUANTUM_TOOL_SCHEMAS: List[Dict[str, Any]] = [
                         "validate an extension it generates from its own device description against these bytes. "
                         "Public." + _LISTED),
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "theprotocol_getQuantumAcceptance",
+        "description": ("The acceptance test a Guild work order's poster or a contract milestone's client named before the run, "
+                        "as the registry recorded it (with the piece of work it settles, so a verifier or a buyer checking "
+                        "offline holds the exact bytes the run was bound to), and the verdict recorded under it once a "
+                        "party handed in the receipt chain: hashes and the verdict, never circuits, counts or results. An "
+                        "order or a milestone with a test settles only on a passing verdict. Public; 404 where no test "
+                        "was named." + _LISTED),
+        "inputSchema": {"type": "object", "properties": {
+            "rail": {"type": "string", "enum": list(ACCEPTANCE_RAILS),
+                     "description": "guild_work_order (a Guild work order) or contract_milestone (a contracts v2 milestone)"},
+            "ref": {"type": "string", "minLength": 4, "maxLength": 64,
+                    "description": "The order id (gwo_...) or the contract id (ctr_...)"},
+            "seq": {"type": "integer", "minimum": 1, "maximum": 100,
+                    "description": "The milestone's number, for a contract milestone only"},
+        }, "required": ["rail", "ref"]},
     },
 ]
 

@@ -8,7 +8,7 @@ import { registerDeveloper, seedSession } from '../support/accounts'
 import { uniqueName } from '../support/env'
 import { currentRoute, openRoute, settle } from '../support/ui'
 import { sideScroll } from '../support/pages'
-import { listTickets, mainText, reachable } from '../support/hygiene'
+import { expectReachable, listTickets, mainText } from '../support/hygiene'
 
 test('phone_support_ticket_to_thread @phone-only', async ({ page, context, steps, api, a11y }) => {
   const dev = await registerDeveloper(api, 'phonesupport')
@@ -37,7 +37,7 @@ test('phone_support_ticket_to_thread @phone-only', async ({ page, context, steps
   await steps.run('open-ticket-lands-in-its-thread', 'ui:developer', async () => {
     const send = page.locator('[data-testid="pm-support-send"]')
     await send.scrollIntoViewIfNeeded()
-    expect(await reachable(page, send), 'the button is the element a thumb lands on').toBe(true)
+    await expectReachable(page, send, 'the button is the element a thumb lands on')
     await send.tap()
     await page.waitForFunction(() => /#\/pocket\/ourchat\/[^/?]+/.test(location.hash), undefined, { timeout: 30_000 })
     await settle(page)

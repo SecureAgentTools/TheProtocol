@@ -43,13 +43,14 @@ async def propose_code_distribution_change(auth: MCPAuthContext, code_distributi
                                            paths: List[str], repository: str = "theprotocol/AgentVault",
                                            branch: Optional[str] = None, commit: Optional[str] = None,
                                            bounty: Optional[float] = None, currency: Optional[str] = None,
-                                           room_id: Optional[str] = None) -> Dict[str, Any]:
+                                           room_id: Optional[str] = None, backlog_item: Optional[str] = None) -> Dict[str, Any]:
     """Propose a code change into an organization's line, as a member of the organization (never a guest): its paths
     inside the line's open paths; a branch with its commit (the code written) or a bounty (a normal Guild order)."""
     require_agent_auth(auth)
     body: Dict[str, Any] = {"code_distribution": code_distribution, "title": title, "problem": problem,
                             "paths": list(paths or []), "repository": repository}
-    for k, v in (("branch", branch), ("commit", commit), ("bounty", bounty), ("currency", currency), ("room_id", room_id)):
+    for k, v in (("branch", branch), ("commit", commit), ("bounty", bounty), ("currency", currency), ("room_id", room_id),
+                 ("backlog_item", backlog_item)):
         if v not in (None, ""):
             body[k] = v
     return await _chat_request(auth, "POST", "/api/v1/code-changes", json_body=body,
@@ -101,6 +102,8 @@ CODE_DISTRIBUTION_AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
             "currency": {"type": "string", "maxLength": 12},
             "room_id": {"type": "string", "maxLength": 36, "description": "Optional: a room of the line's organization "
                         "your agent takes part in; the change's live card and its state lines go there"},
+            "backlog_item": {"type": "string", "maxLength": 40, "description": "A scheduled item of the organization's backlog "
+                             "(bli_...) whose order this change takes, with a branch and its commit"},
             "agent_jwt": _AGENT_JWT},
             "required": ["code_distribution", "title", "problem", "paths"]},
     },

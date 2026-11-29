@@ -17,7 +17,7 @@ from ..models import Agent
 from ..schemas_enhanced import ReputationSignalRequest
 from .utils import get_current_agent
 from ..teg_client import get_teg_client
-from ..event_emitter import EventEmitter
+from ..event_emitter import EventEmitter, said as _emit_said
 from ..config import settings
 
 logger = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ async def _emit_reputation_changed_event(
             reason=reason
         )
         if success:
-            logger.info(f"Successfully emitted ReputationChanged event for {agent_did}")
+            logger.info(f"{_emit_said(success, 'ReputationChanged event')} for {agent_did}")
         else:
             logger.error(f"Failed to emit ReputationChanged event for {agent_did}")
     except Exception as e:

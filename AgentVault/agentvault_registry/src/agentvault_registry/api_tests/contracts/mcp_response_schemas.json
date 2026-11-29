@@ -288,10 +288,6 @@
     "templates",
     "total"
   ],
-  "theprotocol_listDeveloperWebhooksAlt": [
-    "total",
-    "webhooks"
-  ],
   "theprotocol_listFederationPeers": [
     "peers",
     "total"

@@ -38,7 +38,9 @@ import { useI18n } from '@/composables/useI18n'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 
-const { t } = useI18n()
+const { t, tp } = useI18n()
+// V0677 77-TR1: new calls use tr, because the matrix loop and three handlers name their row t (v-for="t in g.types", toggleCell(t, …))
+const tr = t
 const log = useLogger('NotificationsPanel')
 const uiStore = useUIStore()
 
@@ -206,7 +208,7 @@ async function toggleCell(t: NType, channel: string) {
     await putRows([row])
     await vLoad()
   } catch (e: any) {
-    uiStore.showError('Notification preference', e?.response?.data?.detail || e.message || String(e))
+    uiStore.showError(tr('notificationsPanel.toast.pref', 'Notification preference'), e?.response?.data?.detail || e.message || String(e))
   } finally {
     busyCell.value = ''
   }
@@ -219,7 +221,7 @@ async function resetCell(t: NType, channel: string) {
     await putRows([{ type_key: t.key, channel, reset: true }])
     await vLoad()
   } catch (e: any) {
-    uiStore.showError('Notification preference', e?.response?.data?.detail || e.message || String(e))
+    uiStore.showError(tr('notificationsPanel.toast.pref', 'Notification preference'), e?.response?.data?.detail || e.message || String(e))
   } finally {
     busyCell.value = ''
   }
@@ -229,22 +231,22 @@ async function saveThreshold(t: NType) {
   const raw = thresholdDraft.value[t.key]
   const num = parseFloat(raw)
   if (!isFinite(num) || num < 0) {
-    uiStore.showError('Threshold', 'Enter a non-negative number.')
+    uiStore.showError(tr('notificationsPanel.toast.threshold', 'Threshold'), tr('notificationsPanel.toast.nonNegative', 'Enter a non-negative number.'))
     return
   }
   const rows = MATRIX_CHANNELS.value
     .filter(c => t.effective[c.id]?.enabled)
     .map(c => ({ type_key: t.key, channel: c.id, enabled: true, threshold_num: num }))
   if (!rows.length) {
-    uiStore.showInfo?.('Threshold', 'Enable a channel first — the threshold applies to enabled channels.')
+    uiStore.showInfo?.(tr('notificationsPanel.toast.threshold', 'Threshold'), tr('notificationsPanel.toast.channelFirst', 'Enable a channel first: the threshold applies to enabled channels.'))
     return
   }
   try {
     await putRows(rows)
     await vLoad()
-    uiStore.showSuccess('Saved', `Threshold for ${prettyName(t.key)} set to ${num}.`)
+    uiStore.showSuccess(tr('notificationsPanel.toast.saved', 'Saved'), tp('notificationsPanel.toast.thresholdSet', 'Threshold for {name} set to {n}.', { name: typeLabel(t), n: num }))
   } catch (e: any) {
-    uiStore.showError('Threshold', e?.response?.data?.detail || e.message || String(e))
+    uiStore.showError(tr('notificationsPanel.toast.threshold', 'Threshold'), e?.response?.data?.detail || e.message || String(e))
   }
 }
 
@@ -266,9 +268,9 @@ async function presetQuietMobile() {
   try {
     await putRows(rows)
     await vLoad()
-    uiStore.showSuccess('Preset applied', 'Quiet mobile: only approvals, security and money events ring your phone.')
+    uiStore.showSuccess(tr('notificationsPanel.toast.preset', 'Preset applied'), tr('notificationsPanel.toast.quietMobile', 'Quiet mobile: only approvals, security and money events ring your phone.'))
   } catch (e: any) {
-    uiStore.showError('Preset', e?.response?.data?.detail || e.message || String(e))
+    uiStore.showError(tr('notificationsPanel.toast.presetTitle', 'Preset'), e?.response?.data?.detail || e.message || String(e))
   }
 }
 
@@ -285,9 +287,9 @@ async function presetDefaults() {
   try {
     await putRows(rows)
     await vLoad()
-    uiStore.showSuccess('Preset applied', 'All notification preferences reset to defaults.')
+    uiStore.showSuccess(tr('notificationsPanel.toast.preset', 'Preset applied'), tr('notificationsPanel.toast.defaults', 'All notification preferences reset to defaults.'))
   } catch (e: any) {
-    uiStore.showError('Preset', e?.response?.data?.detail || e.message || String(e))
+    uiStore.showError(tr('notificationsPanel.toast.presetTitle', 'Preset'), e?.response?.data?.detail || e.message || String(e))
   }
 }
 
@@ -376,7 +378,7 @@ async function saveBasics() {
     bStatusTimer = window.setTimeout(() => { if (bStatus.value === 'saved') bStatus.value = '' }, 2500)
   } catch (e: any) {
     bStatus.value = 'error'
-    uiStore.showError('Broadcast preferences', e?.response?.data?.detail || e.message || String(e))
+    uiStore.showError(tr('notificationsPanel.toast.broadcast', 'Broadcast preferences'), e?.response?.data?.detail || e.message || String(e))
   }
 }
 
@@ -393,26 +395,24 @@ onMounted(() => { vLoad(); bLoad() })
     <!-- header: intro left, presets right -->
     <div class="np-header">
       <div class="np-header-text">
-        <h3 class="np-title">Notifications</h3>
+        <h3 class="np-title">{{ tr('notificationsPanel.title', 'Notifications') }}</h3>
         <p class="np-subtitle">
-          What reaches you, where. Desktop push is your browser; mobile push is your paired
-          phone. Locked rows are security approvals that cannot be muted. Your phone's own
-          settings can further narrow these, never widen them.
+          {{ tr('notificationsPanel.lede', 'What reaches you, where. Desktop push is your browser; mobile push is your paired phone. Locked rows are security approvals that cannot be muted. Your phone\'s own settings can further narrow these, never widen them.') }}
         </p>
       </div>
       <div v-if="vRead === 'ok'" class="np-presets">
-        <button class="np-preset-btn" @click="presetQuietMobile">Quiet mobile</button>
-        <button class="np-preset-btn" @click="presetDefaults">Reset to defaults</button>
+        <button class="np-preset-btn" @click="presetQuietMobile">{{ tr('notificationsPanel.presetQuiet', 'Quiet mobile') }}</button>
+        <button class="np-preset-btn" @click="presetDefaults">{{ tr('notificationsPanel.presetDefaults', 'Reset to defaults') }}</button>
       </div>
     </div>
     <p v-if="!vLoading && !vError && vMode !== 'on'" class="np-mode-hint">
-      Preferences are saved now and take effect when v2 delivery is switched on (mode: {{ vMode }}).
+      {{ tp('notificationsPanel.modeHint', 'Preferences are saved now and take effect when v2 delivery is switched on (mode: {mode}).', { mode: vMode }) }}
     </p>
 
-    <div v-if="vLoading" class="np-loading">Loading notification matrix…</div>
+    <div v-if="vLoading" class="np-loading">{{ tr('notificationsPanel.loadingMatrix', 'Loading notification matrix…') }}</div>
     <div v-else-if="vError" class="np-error">
       {{ vError }}
-      <button class="np-preset-btn" @click="vLoad">Retry</button>
+      <button class="np-preset-btn" @click="vLoad">{{ tr('notificationsPanel.retry', 'Retry') }}</button>
     </div>
     <template v-else>
       <ReadFailedNotice v-if="vRefreshFailed" dense :retry="vLoad" />
@@ -426,16 +426,16 @@ onMounted(() => { vLoad(); bLoad() })
             <div class="np-mname">
               <span class="np-mname-line" :title="typeDesc(t) || undefined">
                 {{ typeLabel(t) }}
-                <span v-if="t.mandatory" class="np-badge np-badge--lock" title="Security approval — always delivered">locked on</span>
-                <span v-else-if="!t.emitter" class="np-badge" title="Declared — will start firing in an upcoming release">soon</span>
+                <span v-if="t.mandatory" class="np-badge np-badge--lock" :title="tr('notificationsPanel.lockedTitle', 'Security approval: always delivered')">{{ tr('notificationsPanel.locked', 'locked on') }}</span>
+                <span v-else-if="!t.emitter" class="np-badge" :title="tr('notificationsPanel.soonTitle', 'Declared: will start firing in an upcoming release')">{{ tr('notificationsPanel.soon', 'soon') }}</span>
                 <span v-if="t.coalesce_window_s > 0" class="np-badge np-badge--soft"
-                      :title="`Bursts are grouped: at most one push per ${t.coalesce_window_s}s, with a '+N more' count`">grouped</span>
+                      :title="tp('notificationsPanel.groupedTitle', 'Bursts are grouped: at most one push per {s}s, with a \'+N more\' count', { s: t.coalesce_window_s })">{{ tr('notificationsPanel.grouped', 'grouped') }}</span>
               </span>
               <span v-if="t.threshold_kind === 'amount'" class="np-thr">
-                <span class="np-thr-lbl">min amount</span>
+                <span class="np-thr-lbl">{{ tr('notificationsPanel.minAmount', 'min amount') }}</span>
                 <input v-model="thresholdDraft[t.key]" class="np-thr-in" inputmode="decimal"
                        :placeholder="String(t.threshold_default ?? '')" @keydown.enter.prevent="saveThreshold(t)" />
-                <button class="np-thr-btn" @click="saveThreshold(t)">set</button>
+                <button class="np-thr-btn" @click="saveThreshold(t)">{{ tr('notificationsPanel.set', 'set') }}</button>
               </span>
             </div>
             <span v-for="c in MATRIX_CHANNELS" :key="c.id" class="np-mcell">
@@ -452,8 +452,8 @@ onMounted(() => { vLoad(); bLoad() })
               </label>
               <button
                 v-if="t.effective[c.id]?.source === 'row' && !t.mandatory"
-                class="np-reset" title="Back to default"
-                :aria-label="`${typeLabel(t)}: ${c.label}, back to default`"
+                class="np-reset" :title="tr('notificationsPanel.backToDefault', 'Back to default')"
+                :aria-label="tp('notificationsPanel.backToDefaultAria', '{type}: {channel}, back to default', { type: typeLabel(t), channel: c.label })"
                 :disabled="busyCell === `${t.key}:${c.id}`"
                 @click="resetCell(t, c.id)"
               >&#8634;</button>
@@ -467,49 +467,49 @@ onMounted(() => { vLoad(); bLoad() })
     <!-- ── basics: broadcasts + delivery + quiet hours (auto-save) ── -->
     <div class="np-basics">
       <div class="np-basics-head">
-        <h4 class="np-basics-title">Broadcasts &amp; quiet hours</h4>
+        <h4 class="np-basics-title">{{ tr('notificationsPanel.basicsTitle', 'Broadcasts & quiet hours') }}</h4>
         <span class="np-basics-status" :class="`is-${bStatus}`">
-          {{ bStatus === 'saving' ? 'saving…' : bStatus === 'saved' ? 'saved' : bStatus === 'error' ? 'save failed' : '' }}
+          {{ bStatus === 'saving' ? tr('notificationsPanel.saving', 'saving…') : bStatus === 'saved' ? tr('notificationsPanel.saved', 'saved') : bStatus === 'error' ? tr('notificationsPanel.saveFailed', 'save failed') : '' }}
         </span>
       </div>
 
-      <div v-if="bLoading" class="np-loading">Loading…</div>
+      <div v-if="bLoading" class="np-loading">{{ tr('notificationsPanel.loading', 'Loading…') }}</div>
       <div v-else-if="bError" class="np-error">
         {{ bError }}
-        <button class="np-preset-btn" @click="bLoad">Retry</button>
+        <button class="np-preset-btn" @click="bLoad">{{ tr('notificationsPanel.retry', 'Retry') }}</button>
       </div>
       <div v-else class="np-basics-grid">
         <div class="np-bgroup">
-          <span class="np-bgroup-title">Admin broadcasts</span>
-          <label class="np-brow"><input v-model="prefs.mute_info" type="checkbox" @change="queueBasicsSave" /><span>Mute Info</span></label>
-          <label class="np-brow"><input v-model="prefs.mute_warning" type="checkbox" @change="queueBasicsSave" /><span>Mute Warning</span></label>
-          <label class="np-brow"><input v-model="prefs.mute_maintenance" type="checkbox" @change="queueBasicsSave" /><span>Mute Maintenance</span></label>
-          <span class="np-bnote">Critical broadcasts always deliver.</span>
+          <span class="np-bgroup-title">{{ tr('notificationsPanel.adminBroadcasts', 'Admin broadcasts') }}</span>
+          <label class="np-brow"><input v-model="prefs.mute_info" type="checkbox" @change="queueBasicsSave" /><span>{{ tr('notificationsPanel.muteInfo', 'Mute Info') }}</span></label>
+          <label class="np-brow"><input v-model="prefs.mute_warning" type="checkbox" @change="queueBasicsSave" /><span>{{ tr('notificationsPanel.muteWarning', 'Mute Warning') }}</span></label>
+          <label class="np-brow"><input v-model="prefs.mute_maintenance" type="checkbox" @change="queueBasicsSave" /><span>{{ tr('notificationsPanel.muteMaintenance', 'Mute Maintenance') }}</span></label>
+          <span class="np-bnote">{{ tr('notificationsPanel.criticalNote', 'Critical broadcasts always deliver.') }}</span>
         </div>
         <div class="np-bgroup">
-          <span class="np-bgroup-title">Broadcast delivery</span>
-          <label class="np-brow"><input v-model="prefs.delivery_in_app" type="checkbox" @change="queueBasicsSave" /><span>In-app (bell, toast, banner)</span></label>
-          <label class="np-brow"><input v-model="prefs.delivery_email" type="checkbox" @change="queueBasicsSave" /><span>Email</span></label>
+          <span class="np-bgroup-title">{{ tr('notificationsPanel.delivery', 'Broadcast delivery') }}</span>
+          <label class="np-brow"><input v-model="prefs.delivery_in_app" type="checkbox" @change="queueBasicsSave" /><span>{{ tr('notificationsPanel.inApp', 'In-app (bell, toast, banner)') }}</span></label>
+          <label class="np-brow"><input v-model="prefs.delivery_email" type="checkbox" @change="queueBasicsSave" /><span>{{ tr('notificationsPanel.email', 'Email') }}</span></label>
         </div>
         <div class="np-bgroup">
-          <span class="np-bgroup-title">Quiet hours (UTC)</span>
+          <span class="np-bgroup-title">{{ tr('notificationsPanel.quietHours', 'Quiet hours (UTC)') }}</span>
           <label class="np-brow">
             <input :checked="quietHoursEnabled" type="checkbox" @change="(e: any) => quietHoursEnabled = e.target.checked" />
-            <span>Silence toasts and non-critical push</span>
+            <span>{{ tr('notificationsPanel.silence', 'Silence toasts and non-critical push') }}</span>
           </label>
           <div v-if="quietHoursEnabled" class="np-quiet-grid">
-            <label class="np-quiet-label">from
+            <label class="np-quiet-label">{{ tr('notificationsPanel.from', 'from') }}
               <select v-model.number="prefs.quiet_hours_start" class="np-select" @change="queueBasicsSave">
                 <option v-for="h in 24" :key="`s${h-1}`" :value="h-1">{{ String(h-1).padStart(2,'0') }}:00</option>
               </select>
             </label>
-            <label class="np-quiet-label">to
+            <label class="np-quiet-label">{{ tr('notificationsPanel.to', 'to') }}
               <select v-model.number="prefs.quiet_hours_end" class="np-select" @change="queueBasicsSave">
                 <option v-for="h in 24" :key="`e${h-1}`" :value="h-1">{{ String(h-1).padStart(2,'0') }}:00</option>
               </select>
             </label>
           </div>
-          <span class="np-bnote">Held broadcasts land in your unread feed; security approvals still deliver.</span>
+          <span class="np-bnote">{{ tr('notificationsPanel.heldNote', 'Held broadcasts land in your unread feed; security approvals still deliver.') }}</span>
         </div>
       </div>
     </div>

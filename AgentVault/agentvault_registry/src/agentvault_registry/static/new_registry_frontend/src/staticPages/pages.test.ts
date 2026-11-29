@@ -20,7 +20,11 @@ function publicRoutes(): string[] {
   const out: string[] = []
   for (const r of router.getRoutes()) {
     if (!r.path || r.path.includes('*') || r.redirect) continue
-    const sample = r.path.replace(/:([A-Za-z]+)(\([^)]*\))?\??/g, (_m, n) => `__${n}__`)
+    // a parameter constrained to a list of words (V0677 77-W2a: /guild/:tab(my-work|...)) is sampled by its first word, so the census reads its own meta
+    const sample = r.path.replace(/:([A-Za-z]+)(\([^)]*\))?\??/g, (_m, n, c) => {
+      const words = typeof c === 'string' && /^\([A-Za-z0-9_-]+(\|[A-Za-z0-9_-]+)*\)$/.test(c) ? c.slice(1, -1).split('|') : null
+      return words ? words[0] : `__${n}__`
+    })
     if (!router.resolve(sample).matched.some((m) => m.meta && (m.meta as any).requiresAuth)) out.push(r.path)
   }
   return [...new Set(out)].sort()

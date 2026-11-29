@@ -41,7 +41,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status, Security
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models, schemas, security
@@ -607,6 +607,67 @@ async def create_frame_invitation(
 # Public: finalize (receives bilateral callback from approving frame)
 # ---------------------------------------------------------------------------
 
+FEDERATED_DESCRIPTION = "Sovereign frame — federated via bilateral invitation"
+
+
+async def _peer_row_for(db: AsyncSession, *, trust_domain: str, base_url: Optional[str], site: str) -> Optional[models.PeerRegistry]:
+    """V0673 73-F1: the one row this frame already holds for the frame it is federating with, or None (the caller inserts one).
+
+    Its trust domain's row first, the typed `frame` one before any other (the row the approve and the finalize always updated); else the row
+    at its base_url. That row may be of ANY type: a frame that federated with one peer has usually learned the others through that peer's card
+    fan-out (`discovered`, hop 2), or retired one (`INACTIVE`), and base_url is UNIQUE, so inserting a second row failed (409 DUPLICATE_ENTRY):
+    no third frame could join a network of two. The caller adopts it (_adopt_peer_row): one row, never a second, never a delete (a deleted
+    row starts federation_card_gc). Refused with 409, before any bundle is imported or any row changes: a row at that base_url naming ANOTHER
+    trust domain (another frame holds the address here: never adopted), and a second row holding the address beside the trust domain's row
+    (adopting the one would collide with the other)."""
+    td = (trust_domain or "").strip().lower()
+    url = (base_url or "").strip().rstrip("/")
+    by_td = (await db.execute(select(models.PeerRegistry).where(func.lower(models.PeerRegistry.trust_domain) == td)
+                              .order_by((models.PeerRegistry.status == "ACTIVE").desc(), (models.PeerRegistry.peer_type == "frame").desc(),
+                                        models.PeerRegistry.id))).scalars().all()
+    by_url = (await db.execute(select(models.PeerRegistry).where(func.rtrim(models.PeerRegistry.base_url, "/") == url)
+                               .order_by(models.PeerRegistry.id))).scalars().all() if url else []
+    for row in by_url:
+        if row.trust_domain and row.trust_domain.strip().lower() != td:
+            raise HTTPException(status_code=409, detail=(
+                f"{url} is this registry's peer row {row.id} ('{row.name}', {row.peer_type}) for trust domain {row.trust_domain}, not "
+                f"{trust_domain}: another frame holds that address here, so the {site} adopts nothing and changes nothing. Check the "
+                f"invitation's federation endpoint."))
+    target = by_td[0] if by_td else (by_url[0] if by_url else None)
+    if target is None:
+        return None
+    # V0676 76-AR (found by the rehearsal 73-R3b: a frame rolled back and stood up again): a RETIRED row of the trust domain (INACTIVE,
+    # its old address) yields to the row at the invitation's address; the retired row stays as it is (INACTIVE, never deleted).
+    if target.status == "INACTIVE" and by_url and by_url[0].id != target.id:
+        target = by_url[0]
+    others = [r for r in by_url if r.id != target.id]
+    if others:
+        raise HTTPException(status_code=409, detail=(
+            f"two rows hold {trust_domain} on this registry: row {target.id} ('{target.name}', {target.peer_type}) by its trust domain "
+            f"and row {others[0].id} ('{others[0].name}', {others[0].peer_type}) at {url}; adopting one would collide with the other, so "
+            f"the {site} changes nothing."))
+    return target
+
+
+def _adopt_peer_row(row: models.PeerRegistry, *, trust_domain: str, approved_by: Optional[int], now: datetime, site: str) -> None:
+    """V0673 73-F1: the row _peer_row_for found becomes this frame's federated peer: typed `frame`, the invitation's trust domain, a direct
+    peer (hop_distance 1), active with any deactivation cleared; a row adopted from another type gets the federated description and, if it
+    was never approved, the approval. Its id, name and owner stay. The caller then makes its own update (the bundle endpoint, the lane)."""
+    if row.peer_type != "frame":
+        logger.info("[frame_invitations.%s] adopting peer row %s ('%s', %s, %s, hop %s) as the frame %s", site, row.id, row.name,
+                    row.peer_type, row.status, row.hop_distance, trust_domain)
+        row.peer_type = "frame"
+        row.description = FEDERATED_DESCRIPTION
+    if row.approved_at is None:
+        row.approved_at = now
+        row.approved_by_developer_id = approved_by
+    row.trust_domain = trust_domain
+    row.status = "ACTIVE"
+    row.deactivated_reason = None
+    row.deactivated_at = None
+    row.hop_distance = 1
+
+
 def _refuse_bad_namespace(trust_domain: str, *, site: str) -> None:
     """§DIDWIDEN item 1 — G3. The issuer namespace IS the trust domain, so a federation partner whose
     trust domain is our own (impersonation / a self-invite), a reserved word, or not DNS-shaped can
@@ -617,6 +678,11 @@ def _refuse_bad_namespace(trust_domain: str, *, site: str) -> None:
     own = (_os.environ.get("SPIRE_TRUST_DOMAIN") or "").strip().lower()
     if not _valid_issuer(td):
         raise HTTPException(status_code=409, detail=f"did_namespace_invalid: trust domain {trust_domain!r} is not a valid issuer namespace (DNS-shaped, lowercase, not reserved); site={site}")
+    # V0677 77-XP: the federation licence namespace's host is reserved (core/licence_identity.py): a frame under it could
+    # mint, as real SVIDs, the identities licence-authenticated peers wear
+    from ..core.licence_identity import LICENCE_NAMESPACE_HOST as _LICENCE_HOST
+    if td == _LICENCE_HOST:
+        raise HTTPException(status_code=409, detail=f"did_namespace_reserved: trust domain {td!r} is the federation licence namespace, no frame may hold it; site={site}")
     if own and td == own:
         raise HTTPException(status_code=409, detail=f"did_namespace_taken: trust domain {td!r} is this registry's own issuer namespace, a peer cannot claim it; site={site}")
 
@@ -696,6 +762,13 @@ async def finalize_frame_invitation(
     # Import approver bundle into our SPIRE
     approver_td = _normalize_trust_domain(payload.approver_trust_domain)
     _refuse_bad_namespace(approver_td, site="finalize")
+    # §HELLOFRAME: the row's base_url is the lane peers DIAL (card pulls, fan-out): the approver's federation lane
+    # when it says so; the pre-09-18 derivation from its bundle endpoint otherwise (Phase 1 surprise 1).
+    approver_base_url = (payload.approver_federation_endpoint_url or "").strip().rstrip("/") or (
+        payload.approver_bundle_endpoint_url.replace("/.well-known/spiffe/bundle", "").rstrip("/")
+        or payload.approver_bundle_endpoint_url)
+    # V0673 73-F1: the row this frame already holds for the approver (any type), found (or refused) before SPIRE is touched
+    existing_peer = await _peer_row_for(db, trust_domain=approver_td, base_url=approver_base_url, site="finalize")
     if inv.spire_bundle_imported_at is not None:
         # §HELLOFRAME (2026-09-18): the host CLI (`frame federate`) put the approver's bundle into this frame's SPIRE
         # and created the relationship BEFORE it posted the invitation, and said so on the outbound row. Every SPIRE
@@ -719,27 +792,15 @@ async def finalize_frame_invitation(
         federation_relationship = await _federation_relationship_after_bundle(
             mgr, approver_td, payload.approver_bundle_endpoint_url, site="finalize")
 
-    # Insert / update peer_registries row for the approver
-    existing_peer = (await db.execute(
-        select(models.PeerRegistry).where(
-            models.PeerRegistry.trust_domain == approver_td,
-            models.PeerRegistry.peer_type == "frame",
-        )
-    )).scalar_one_or_none()
-
+    # Insert / update peer_registries row for the approver (existing_peer: found above, before the bundle)
     now = datetime.now(timezone.utc)
-    # §HELLOFRAME: the row's base_url is the lane peers DIAL (card pulls, fan-out): the approver's federation lane
-    # when it says so; the pre-09-18 derivation from its bundle endpoint otherwise (Phase 1 surprise 1).
-    approver_base_url = (payload.approver_federation_endpoint_url or "").strip().rstrip("/") or (
-        payload.approver_bundle_endpoint_url.replace("/.well-known/spiffe/bundle", "").rstrip("/")
-        or payload.approver_bundle_endpoint_url)
+    # Need an owner_developer_id. Use invitation reviewer if set; else dev_id=1 (Commander).
+    owner_dev_id = inv.reviewed_by or 1
     if existing_peer is None:
-        # Need an owner_developer_id. Use invitation reviewer if set; else dev_id=1 (Commander).
-        owner_dev_id = inv.reviewed_by or 1
         peer = models.PeerRegistry(
             owner_developer_id=owner_dev_id,
             name=payload.approver_name.strip()[:255],
-            description="Sovereign frame — federated via bilateral invitation",
+            description=FEDERATED_DESCRIPTION,
             base_url=approver_base_url,
             admin_contact_email=inv.initiator_contact_email or "admin@unknown.invalid",
             status="ACTIVE",
@@ -756,7 +817,7 @@ async def finalize_frame_invitation(
         await db.flush()
         peer_id = peer.id
     else:
-        existing_peer.status = "ACTIVE"
+        _adopt_peer_row(existing_peer, trust_domain=approver_td, approved_by=owner_dev_id, now=now, site="finalize")
         existing_peer.spiffe_bundle_endpoint_url = payload.approver_bundle_endpoint_url
         if payload.approver_federation_endpoint_url:
             existing_peer.base_url = approver_base_url
@@ -1362,6 +1423,10 @@ async def approve_frame_invitation(
             logger.warning("[fedlicence] network licence for %s not issued at approve: %s", inv.initiator_trust_domain,
                            _net_err)
 
+    # V0673 73-F1: the row this frame already holds for the initiator (any type), found (or refused) before SPIRE is touched
+    existing_peer = await _peer_row_for(db, trust_domain=inv.initiator_trust_domain,
+                                        base_url=inv.initiator_federation_endpoint_url, site="approve")
+
     mgr: FrameTrustManager = get_frame_trust_manager()
 
     # Step 1 — fetch remote bundle
@@ -1387,20 +1452,13 @@ async def approve_frame_invitation(
     federation_relationship = await _federation_relationship_after_bundle(
         mgr, inv.initiator_trust_domain, inv.initiator_bundle_endpoint_url, site="approve")
 
-    # Step 2 — insert peer_registries (or update if exists)
+    # Step 2 — insert peer_registries (or update the row found above, before the bundle)
     now = datetime.now(timezone.utc)
-    existing_peer = (await db.execute(
-        select(models.PeerRegistry).where(
-            models.PeerRegistry.trust_domain == inv.initiator_trust_domain,
-            models.PeerRegistry.peer_type == "frame",
-        )
-    )).scalar_one_or_none()
-
     if existing_peer is None:
         peer = models.PeerRegistry(
             owner_developer_id=current_admin.id,
             name=inv.initiator_name[:255],
-            description="Sovereign frame — federated via bilateral invitation",
+            description=FEDERATED_DESCRIPTION,
             base_url=inv.initiator_federation_endpoint_url.rstrip("/"),
             admin_contact_email=inv.initiator_contact_email,
             status="ACTIVE",
@@ -1419,7 +1477,7 @@ async def approve_frame_invitation(
         peer_id = peer.id
     else:
         sf5_trust = _store_trust_value(existing_peer)
-        existing_peer.status = "ACTIVE"
+        _adopt_peer_row(existing_peer, trust_domain=inv.initiator_trust_domain, approved_by=current_admin.id, now=now, site="approve")
         existing_peer.spiffe_bundle_endpoint_url = inv.initiator_bundle_endpoint_url
         # the lane this row DIALS follows the invitation: a re-federating frame may advertise a new one (measured: the
         # sandbox's row kept the compose-internal lane the first approve stored, and every pull of it failed on the name)

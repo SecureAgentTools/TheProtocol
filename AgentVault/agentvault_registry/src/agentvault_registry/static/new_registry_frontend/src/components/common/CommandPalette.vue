@@ -99,7 +99,7 @@ const NAV_DEFS: { id: string; title: string; description?: string; icon: string;
   { id: 'nav:dashboard',   title: 'Dashboard',           description: 'Mission Control overview',   icon: 'mdi:view-grid', path: '/mission-control' },
   { id: 'nav:my-agents',   title: 'My Agents',           description: 'Your agents · balance · statement · payment authorizations', icon: 'mdi:robot', path: '/my-agents', keywords: ['balance', 'statement', 'a2a'] },
   { id: 'nav:discover',    title: 'Discover Agents',     description: 'Search the federation',      icon: 'mdi:magnify', path: '/discover' },
-  { id: 'nav:contracts',   title: 'Contracts',           description: 'Service contracts',          icon: 'mdi:scroll-text', path: '/contracts' },
+  { id: 'nav:contracts',   title: 'Contracts',           description: 'Service contracts',          icon: 'mdi:scroll-text', path: '/guild/contracts' },
   { id: 'nav:disputes',    title: 'Disputes',            description: 'File or respond',            icon: 'mdi:scale-balance', path: '/disputes' },
   { id: 'nav:settlements', title: 'Settlements',         description: 'Cross-registry compensation',icon: 'mdi:cash-multiple', path: '/settlements' },
   { id: 'nav:exchange',    title: 'AGORA Desk',       description: 'AGORA: trade org points',   icon: 'mdi:chart-candlestick', path: '/agora', keywords: ['trade', 'candles', 'order book', 'stocks', 'exchange', 'agora', 'shares', 'ipo', 'dividends', 'points', 'launch', 'distributions', 'agora desk'] },

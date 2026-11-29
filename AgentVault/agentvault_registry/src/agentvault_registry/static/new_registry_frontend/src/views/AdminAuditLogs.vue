@@ -90,9 +90,10 @@
                   <span class="al-action-suffix">{{ actionSuffix(r.action) }}</span>
                 </td>
                 <td class="al-mono" @click.stop>
-                  <RouterLink v-if="r.actor_id && r.actor_type === 'admin'" :to="`/admin/developers/${r.actor_id}`" class="al-link" :title="`admin:${r.actor_id}`">
+                  <RouterLink v-if="r.actor_type === 'admin' && isDeveloperId(r.actor_id)" :to="`/admin/developers/${r.actor_id}`" class="al-link" :title="`admin:${r.actor_id}`">
                     {{ actorLabel(r) }}
                   </RouterLink>
+                  <span v-else-if="r.actor_id && r.actor_type === 'admin'" :title="r.actor_id">{{ actorLabel(r) }}</span>
                   <span v-else class="al-muted">{{ r.actor_type || '—' }}:{{ r.actor_id || '—' }}</span>
                 </td>
                 <td class="al-mono" @click.stop>
@@ -177,7 +178,7 @@
               @click="closeDetail"
             >Open agent CI/CD &rsaquo;</RouterLink>
             <RouterLink
-              v-if="detailRow.actor_id && detailRow.actor_type === 'admin'"
+              v-if="detailRow.actor_type === 'admin' && isDeveloperId(detailRow.actor_id)"
               :to="`/admin/developers/${detailRow.actor_id}`"
               class="al-btn"
               @click="closeDetail"
@@ -198,6 +199,7 @@ import relativeTime from 'dayjs/plugin/relativeTime'
 import { cicdAdminService, type AuditLogRow } from '@/services/api/cicdAdmin'
 import { useI18n } from '@/composables/useI18n'
 import { readAccessToken } from '@/services/accessToken'
+import { isDeveloperId, isAgentDid, didTail } from '@/services/auditActor'
 import { downloadCsv, csvFilenameTimestamp } from '@/components/common/csvExport'
 dayjs.extend(relativeTime)
 const { t } = useI18n()
@@ -228,8 +230,9 @@ function closeDetail() { detailRow.value = null }
 
 // §pass50.1 — actor email resolution (cached per-session by actor_id)
 const actorEmails = ref<Record<string, string>>({})
-async function loadActorEmails(ids: number[]) {
-  const missing = ids.filter(id => id != null && !(String(id) in actorEmails.value))
+// 70-C15: only a developer id is asked for here; an agent door's row carries the agent's DID, which this route answers 422.
+async function loadActorEmails(ids: string[]) {
+  const missing = ids.filter(id => isDeveloperId(id) && !(String(id) in actorEmails.value))
   if (missing.length === 0) return
   try {
     // Fetch each developer in parallel (admin endpoint; small N typically)
@@ -251,6 +254,9 @@ async function loadActorEmails(ids: number[]) {
 }
 function actorLabel(r: AuditLogRow): string {
   if (!r.actor_id) return r.actor_type || '—'
+  // 70-C15: an agent actor is named from what the page already has (its target lookups), else by its DID's tail; never asked for
+  if (isAgentDid(r.actor_id)) return targetAgentNames.value[r.actor_id] || `${t('adminAuditLogsView.actorAgent', 'agent')} ${didTail(r.actor_id)}`
+  if (!isDeveloperId(r.actor_id)) return `${t('adminAuditLogsView.actorUnknown', 'unknown actor')} (${r.actor_type || 'actor'}:${r.actor_id})`
   const cached = actorEmails.value[String(r.actor_id)]
   if (cached) return cached
   return `${r.actor_type || 'actor'}:${r.actor_id}`
@@ -353,10 +359,10 @@ function fromNow(ts: string | null): string {
 
 async function _enrichLabels() {
   // §pass50.1 — fire-and-forget actor/agent name resolution after a load
-  const actorIds: number[] = []
+  const actorIds: string[] = []
   const agentDids: string[] = []
   for (const r of rows.value) {
-    if (r.actor_id && r.actor_type === 'admin') actorIds.push(r.actor_id as any)
+    if (r.actor_type === 'admin' && isDeveloperId(r.actor_id)) actorIds.push(String(r.actor_id))
     if (r.target_id && r.target_type === 'agent') agentDids.push(r.target_id)
   }
   loadActorEmails(actorIds).catch(() => {})

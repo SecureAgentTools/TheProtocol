@@ -19,6 +19,7 @@ Auth: admin developer JWT (is_admin=True). Frontend route is admin-only.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -531,6 +532,15 @@ async def _list_recent_run_ids(limit: int = _MAX_HISTORY) -> List[str]:
 # in sandbox. This invariant is documented + tested separately.
 API_TEST_TARGET_URL = os.environ.get("API_TEST_TARGET_URL", "http://localhost:8000")
 
+# V0677 77-RT: a run names its target. The sweep reads the registry it runs against through _target_url(): the target its run chose (set
+# in the run's own background task, so concurrent runs never see each other's), else the target this console is configured with.
+_RUN_TARGET: "contextvars.ContextVar[str]" = contextvars.ContextVar("mcp_tester_run_target", default="")
+
+
+def _target_url() -> str:
+    """The registry this run executes against: the run's chosen target, else API_TEST_TARGET_URL."""
+    return _RUN_TARGET.get() or API_TEST_TARGET_URL
+
 # Default sweep — the canonical full MCP regression
 _DEFAULT_FLOW_NAME = "flow_mcp_lifecycle_complete"
 
@@ -550,6 +560,19 @@ _SUPPORTED_FLOWS = {
     # them); the labels name the operator that answers, by its frame (each run records its own name: operator_slug)
     "flow_mcp_lifecycle_cloudop_sandboxalpha_complete": "Cloud-op MCP: the operator under Sandbox Alpha",
     "flow_mcp_lifecycle_cloudop_sandboxdelta_complete": "Cloud-op MCP: the operator under Sandbox Beta",
+    # V0677 77-RT: what a regulator frame checks with its own identity and public documents; the two-person certificate writes and the
+    # host checks stay in the stack's scripts/regulator/regulator_gate.py, which runs this suite as one of its steps
+    "flow_regulator_frame_complete":                    "Regulator frame: its own checks (the two-person writes stay in the gate script)",
+}
+
+# V0677 77-RT: what each suite needs of its target (services/mcp_tester_targets.fits); a run is refused server-side, with the reason, on a
+# target that does not meet it, and nothing is offered on a target not proven sandbox
+_FLOW_NEEDS = {
+    "flow_mcp_lifecycle_complete":                      "sandbox",
+    "flow_federation_suite_complete":                   "sandbox-pair",
+    "flow_mcp_lifecycle_cloudop_sandboxalpha_complete": "sandbox-frame",
+    "flow_mcp_lifecycle_cloudop_sandboxdelta_complete": "sandbox-frame",
+    "flow_regulator_frame_complete":                    "regulator",
 }
 
 
@@ -757,9 +780,62 @@ def _detector_axes(tool: str, fv: Optional[Dict[str, Any]], det: Dict[str, bool]
 
 
 def _is_sandbox_target() -> bool:
-    """True if API_TEST_TARGET_URL points at a sandbox registry (any of the tier)."""
-    t = (API_TEST_TARGET_URL or "").lower()
+    """True if the run's target URL LOOKS like a sandbox registry by its host name (a hint the mTLS probe's wording uses). Whether a run
+    may start is never decided by it since V0677 77-RT: _choose_target reads what the target is from its licence."""
+    t = (_target_url() or "").lower()
     return any(h in t for h in _SANDBOX_TARGET_HINTS)
+
+
+# V0677 77-RT: the targets this console can run a suite on, each classified from what it publishes (services/mcp_tester_targets), read at
+# most once a minute per worker, and the one rule a run is accepted or refused by.
+from ..services import mcp_tester_targets as _tt  # noqa: E402
+
+_TARGETS_TTL_S = float(os.getenv("MCP_TESTER_TARGETS_TTL_S", "60"))
+_targets_cache: Dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+async def _tester_targets(force: bool = False) -> List["_tt.Target"]:
+    now = time.monotonic()
+    if not force and _targets_cache["data"] is not None and now - _targets_cache["ts"] < _TARGETS_TTL_S:
+        return _targets_cache["data"]
+    from ..core.federation_view import manifest_now
+    from ..core.frame_posture import targets_itself
+    m = await manifest_now() or {}
+    entries = _tt.candidate_entries(API_TEST_TARGET_URL, m.get("self"), m.get("peers") or [], targets_itself(API_TEST_TARGET_URL))
+    async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=4.0), follow_redirects=False) as cli:
+        data = await _tt.discover(entries, cli)
+    _targets_cache.update(ts=now, data=data)
+    return data
+
+
+def _flow_needs(flow_name: str) -> str:
+    return _FLOW_NEEDS.get(flow_name, "sandbox")
+
+
+async def _choose_target(flow_name: str, target_key: Optional[str]) -> "_tt.Target":
+    """The target a run executes against, or the HTTPException that refuses it with the reason. No key: the configured target. A misfit
+    is read once more before it is refused (a card can have changed inside the cache's minute)."""
+    from ..core.federation_view import key_of
+    label = _SUPPORTED_FLOWS.get(flow_name, flow_name)
+    for attempt in (0, 1):
+        targets = await _tester_targets(force=bool(attempt))
+        if target_key:
+            t = next((x for x in targets if x.key == key_of(target_key)), None)
+        else:
+            t = next((x for x in targets if x.source == "configured"), None)
+        if t is None:
+            if attempt:
+                listed = ", ".join(x.key for x in targets) or "none"
+                raise HTTPException(status_code=404, detail=(
+                    f"unknown_target: this console lists no target {target_key!r} (it lists: {listed})" if target_key else
+                    "no_target: this console has no configured tester target (API_TEST_TARGET_URL), so a run must name one"))
+            continue
+        ok, why = _tt.fits(_flow_needs(flow_name), t, targets)
+        if ok:
+            return t
+        if attempt:
+            raise HTTPException(status_code=409, detail=f"target_does_not_fit: {label} cannot run on {t.name or t.key}: {why}")
+    raise HTTPException(status_code=500, detail="no_target: the target could not be chosen")  # not reached: the loop returns or raises
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -814,7 +890,8 @@ _EMIT_MAP: Dict[str, List[str]] = {
     # ── Payment ──
     "authorizePayment":               ["A2APaymentAuthorized"],
     # ── Agent lifecycle ──
-    "agentHeartbeat":                 ["AgentHeartbeat"],
+    # V0677 77-HB1: agentHeartbeat is not listed (axis na): a heartbeat writes presence and is leaving the ledger (77-HB0, 77-HB2);
+    # the ledger-write check is the API tester's and the federation suite's LedgerProbe (POST /admin/ledger-probe).
     "enableMtls":                     ["AgentMtlsEnrolled"],
     "cloneAgent":                     ["AgentCloned"],
     "importAgent":                    ["AgentImported"],
@@ -1043,6 +1120,16 @@ def _derive_es_url_from_target(target_url: str) -> str:
 
 _EMIT_ES_URL = (os.getenv("API_TEST_EVENT_STORE_URL")
                 or _derive_es_url_from_target(API_TEST_TARGET_URL)).rstrip("/")
+
+
+def _emit_es_url() -> str:
+    """V0677 77-RT: the store a run's events land in: API_TEST_EVENT_STORE_URL, else derived from the run's own target; the configured
+    target's reading (_EMIT_ES_URL, resolved at import) when no run chose another."""
+    if _RUN_TARGET.get() and not os.getenv("API_TEST_EVENT_STORE_URL"):
+        return _derive_es_url_from_target(_RUN_TARGET.get()).rstrip("/")
+    return _EMIT_ES_URL
+
+
 # §PROXYKEY 2026-09-11: no literal default (it matched no live EventStore key); unset = unreadable, said so.
 _EMIT_ES_KEY = os.getenv("API_TEST_EVENT_STORE_API_KEY", "")
 # §CLOUDOPMCP2 2026-09-05 — how long to keep ASKING the EventStore for an expected
@@ -1131,11 +1218,11 @@ async def _peer_facts_via_target(cli: httpx.AsyncClient, since_iso: str) -> Opti
     level, because the CALLER already reports an honest NOT-MEASURED when this
     returns nothing — a relay that raises would convert a missing route into a
     broken check, which is the opposite of the point."""
-    if not API_TEST_TARGET_URL:
+    if not _target_url():
         return None
     try:
         resp = await cli.get(
-            f"{API_TEST_TARGET_URL}/api/v1/admin/mcp-tester/peer-es-facts",
+            f"{_target_url()}/api/v1/admin/mcp-tester/peer-es-facts",
             params={"since": since_iso},
             headers=_proxy_headers(),
         )
@@ -1165,12 +1252,12 @@ async def _emissions_via_target(since_iso: str, sweep_dids: set, expect_types: S
     NOTHING VERIFIED while its peer facts, relayed through the target since §PEERVANTAGE, read fine. The target reaches
     the store; this asks it the same question. Best-effort like `_peer_facts_via_target`: a relay that fails leaves the
     caller's honest unreadable reading in place."""
-    if not API_TEST_TARGET_URL:
+    if not _target_url():
         return None
     try:
         async with httpx.AsyncClient(verify=_es_verify(), timeout=_EMIT_SETTLE_S + 60) as cli:
             resp = await cli.post(
-                f"{API_TEST_TARGET_URL}/api/v1/admin/mcp-tester/emissions-via-target",
+                f"{_target_url()}/api/v1/admin/mcp-tester/emissions-via-target",
                 json={"since": since_iso, "dids": sorted(str(d) for d in sweep_dids)[:_RELAY_MAX_DIDS],
                       "expect_types": [str(t) for t in expect_types], "flow_name": flow_name or ""},
                 headers=_proxy_headers(),
@@ -1256,7 +1343,7 @@ def _emission_store_for(flow_name: str) -> Tuple[str, str]:
     """(url, internal key) of the store whose events this flow's calls produce; the target's by default."""
     if _FLOW_EMISSION_STORE.get(flow_name or "") == "B" and _EMIT_ES_B_URL:
         return _EMIT_ES_B_URL, _EMIT_ES_B_KEY
-    return _EMIT_ES_URL, _EMIT_ES_KEY
+    return _emit_es_url(), _EMIT_ES_KEY
 
 
 async def _collect_emissions(
@@ -1289,7 +1376,7 @@ async def _collect_emissions(
     if not _es_url:
         # Nothing to poll, and saying so BY NAME beats 93 rows of "unavailable".
         diag["__cause__"] = (
-            f"no EventStore configured for target {API_TEST_TARGET_URL} — set "
+            f"no EventStore configured for target {_target_url()} — set "
             f"API_TEST_EVENT_STORE_URL on this registry (the target's own store, "
             f"not this console's)"
         )
@@ -1574,7 +1661,7 @@ async def _compute_emission_integrity(
     # ⚠ bound OUTSIDE the f-string on purpose: a multi-line expression inside f-string
     # braces is valid on the HOST's python 3.12 (PEP 701) and a SyntaxError on the
     # image's 3.11 — a host-side py_compile cannot see it, the in-image one can.
-    _es_named = _EMIT_ES_URL or f"unset — no store derivable from {API_TEST_TARGET_URL}"
+    _es_named = _emit_es_url() or f"unset — no store derivable from {_target_url()}"
     checks: Dict[str, Dict[str, str]] = {}
 
     async def _es_count_foreign(cli: httpx.AsyncClient, base_url: str, event_type: str) -> Optional[int]:
@@ -1649,12 +1736,12 @@ async def _compute_emission_integrity(
 
     try:
         async with httpx.AsyncClient(verify=_es_verify(), timeout=8) as cli:
-            a_init     = await _es_count(cli, _EMIT_ES_URL, "CrossFrameTransferInitiated")
-            a_settled  = await _es_count(cli, _EMIT_ES_URL, "CrossFrameTransferSettled")
-            a_refunded = await _es_count(cli, _EMIT_ES_URL, "CrossFrameTransferRefunded")
+            a_init     = await _es_count(cli, _emit_es_url(), "CrossFrameTransferInitiated")
+            a_settled  = await _es_count(cli, _emit_es_url(), "CrossFrameTransferSettled")
+            a_refunded = await _es_count(cli, _emit_es_url(), "CrossFrameTransferRefunded")
             b_settled  = await _es_count(cli, _EMIT_ES_B_URL, "CrossFrameTransferSettled")
-            a_settled_foreign = await _es_count_foreign(cli, _EMIT_ES_URL, "CrossFrameTransferSettled")
-            a_transit, a_delta = await _supply_transit(cli, _EMIT_ES_URL)
+            a_settled_foreign = await _es_count_foreign(cli, _emit_es_url(), "CrossFrameTransferSettled")
+            a_transit, a_delta = await _supply_transit(cli, _emit_es_url())
             b_transit, b_delta = await _supply_transit(cli, _EMIT_ES_B_URL)
             # §PEERVANTAGE: if THIS console cannot see the peer store, ask the TARGET,
             # which by construction can — it is the frame whose peer that store is.
@@ -1668,7 +1755,7 @@ async def _compute_emission_integrity(
                     b_delta   = _relayed.get("delta")
                     _b_via = _relayed.get("store")
                     emit_diag["__peer_via_target__"] = (
-                        f"peer facts read THROUGH {API_TEST_TARGET_URL} "
+                        f"peer facts read THROUGH {_target_url()} "
                         f"(store {_b_via}) — this console has no route of its own")
     except Exception as e:
         logger.debug(f"[mcp-tester] emission_integrity ES-poll setup failed: {e!r}")
@@ -1686,7 +1773,7 @@ async def _compute_emission_integrity(
         try:
             await asyncio.sleep(6)
             async with httpx.AsyncClient(verify=_es_verify(), timeout=8) as c2:
-                for base, fn in ((_EMIT_ES_URL, _es_count), (_EMIT_ES_URL, _es_count_foreign),
+                for base, fn in ((_emit_es_url(), _es_count), (_emit_es_url(), _es_count_foreign),
                                  (_EMIT_ES_B_URL, _es_count)):
                     n = await fn(c2, base, "CrossFrameTransferSettled")
                     if (n or 0) > 0:
@@ -1978,10 +2065,10 @@ async def _compute_emission_integrity(
             # Same client as the peer-es-facts relay (`_peer_facts_via_target`): same target, same key, same TLS context.
             _st, _det = "warn", ("no ES mTLS gateway configured for this console and no target to ask "
                                  "(API_TEST_TARGET_URL unset): NOT MEASURED, not failing")
-            if API_TEST_TARGET_URL:
+            if _target_url():
                 try:
                     async with httpx.AsyncClient(verify=_es_verify(), timeout=15) as _cli:
-                        _resp = await _cli.get(f"{API_TEST_TARGET_URL}/api/v1/admin/mcp-tester/es-mtls-handshake",
+                        _resp = await _cli.get(f"{_target_url()}/api/v1/admin/mcp-tester/es-mtls-handshake",
                                                headers=_proxy_headers())
                     _body = None
                     if _resp.status_code == 200:
@@ -2091,12 +2178,15 @@ async def _compute_emission_integrity(
 
 
 async def _execute_sweep_background(run_id: str, dev_jwt: str, dev_id: int,
-                                     flow_name: str = _DEFAULT_FLOW_NAME) -> None:
+                                     flow_name: str = _DEFAULT_FLOW_NAME, target_url: str = "") -> None:
     """Background task: POST to /admin/api-test/test-flow + capture full result.
 
     All state goes to Redis so any worker can poll/stream this run. `flow_name`
-    selects which suite to run (§pass73.3.19) — see _SUPPORTED_FLOWS.
+    selects which suite to run (§pass73.3.19) — see _SUPPORTED_FLOWS. `target_url` (V0677 77-RT) is the registry the run chose; every
+    read of the target inside this task goes through _target_url(), which this task's own context answers.
     """
+    if target_url:
+        _RUN_TARGET.set(target_url.rstrip("/"))
     started = time.time()
     flow_label = _SUPPORTED_FLOWS.get(flow_name, flow_name)
     base_meta = {
@@ -2107,12 +2197,13 @@ async def _execute_sweep_background(run_id: str, dev_jwt: str, dev_id: int,
         "developer_id": dev_id,
         "flow_name":    flow_name,
         "flow_label":   flow_label,
+        "target":       _target_url(),
         "summary":      None,
         "error":        None,
     }
     await _save_run_meta(run_id, base_meta)
     await _append_log(run_id, f"Spawning sweep '{flow_label}' ({flow_name}) against /admin/api-test/test-flow")
-    await _append_log(run_id, f"Target: {API_TEST_TARGET_URL} (sandbox={_is_sandbox_target()})")
+    await _append_log(run_id, f"Target: {_target_url()} (chosen by its licence: V0677 77-RT)")
 
     # ── Live progress poller ───────────────────────────────────────────────
     # The test-flow endpoint is blocking ~22min. To keep the UI live we poll
@@ -2164,7 +2255,7 @@ async def _execute_sweep_background(run_id: str, dev_jwt: str, dev_id: int,
                     # ── Source B: flow-values fallback ───────────────────
                     try:
                         fv_resp = await hb_client.get(
-                            f"{API_TEST_TARGET_URL}/api/v1/admin/api-test/flow-values",
+                            f"{_target_url()}/api/v1/admin/api-test/flow-values",
                             headers={"Authorization": f"Bearer {dev_jwt}"},
                         )
                         fv = (fv_resp.json() or {}).get("values", {}) if fv_resp.status_code == 200 else {}
@@ -2220,7 +2311,7 @@ async def _execute_sweep_background(run_id: str, dev_jwt: str, dev_id: int,
         async with httpx.AsyncClient(timeout=httpx.Timeout(float(os.getenv("MCP_TESTER_SWEEP_TIMEOUT_S", "5400")), connect=10.0)) as client:
             await _append_log(run_id, f"POST /api/v1/admin/api-test/test-flow (flow={flow_name}) → starting sweep")
             r = await client.post(
-                f"{API_TEST_TARGET_URL}/api/v1/admin/api-test/test-flow",
+                f"{_target_url()}/api/v1/admin/api-test/test-flow",
                 json={"flow_name": flow_name},
                 headers={"Authorization": f"Bearer {dev_jwt}",
                          "Content-Type": "application/json",
@@ -2336,7 +2427,7 @@ async def _execute_sweep_background(run_id: str, dev_jwt: str, dev_id: int,
                 "bug_finds":          len(bug_finds),
                 "hard_failures":      len(hard_fails),
                 "expected_red":       len(expected_reds),
-                "target":             API_TEST_TARGET_URL,
+                "target":             _target_url(),
                 "is_sandbox":         _is_sandbox_target(),
                 # §MCPTEST30 (V0541): which drift detectors ran; a count below is a reading only where its own is true
                 "detectors":              _detectors_measured(fv),
@@ -2460,7 +2551,7 @@ async def _execute_sweep_background(run_id: str, dev_jwt: str, dev_id: int,
                     _cause_here = _emit_diag.get("__cause__") or _first_emit_reason(_emit_diag) or "unreadable"
                     _emit_seen, _emit_diag = _relayed
                     _emit_diag["__via_target__"] = (
-                        f"read THROUGH {API_TEST_TARGET_URL} (store {_emit_diag.get('__url__', '?')}): this console "
+                        f"read THROUGH {_target_url()} (store {_emit_diag.get('__url__', '?')}): this console "
                         f"could not ({_cause_here[:120]})")
                     await _append_log(run_id, f"Emission ES-poll {_emit_diag['__via_target__']}")
             _still = [t for t in _expect_types if not _emit_satisfied(t, _emit_seen.get(t))]
@@ -2586,11 +2677,11 @@ async def _execute_sweep_background(run_id: str, dev_jwt: str, dev_id: int,
             # ── Phase F.2 — Latency baseline (Gap-2) ─────────────────
             # Run BEFORE Prom emit so the gauge is set correctly. Mutates
             # `slim_results` in-place to tag regressed rows.
-            _frame = _frame_label(API_TEST_TARGET_URL)
+            _frame = _frame_label(_target_url())
             try:
                 _lat: Dict[str, Any] = {}
                 latency_regressions = await _record_latency_baseline(
-                    _suite_key(flow_name, API_TEST_TARGET_URL), slim_results, out=_lat)
+                    _suite_key(flow_name, _target_url()), slim_results, out=_lat)
                 summary["latency_regressions"] = latency_regressions
                 # §MCPTEST30 (V0544): how much slower than its baseline the whole run ran (the box, not a tool)
                 summary["latency_run_factor"] = _lat.get("run_factor")
@@ -2657,7 +2748,7 @@ async def _execute_sweep_background(run_id: str, dev_jwt: str, dev_id: int,
             # Emit strict-mode Prometheus gauges (2026-05-26 doctrine).
             try:
                 _emit_mcp_metrics(
-                    target=API_TEST_TARGET_URL,
+                    target=_target_url(),
                     frame=_frame,
                     flow=flow_name,
                     summary={
@@ -2675,7 +2766,7 @@ async def _execute_sweep_background(run_id: str, dev_jwt: str, dev_id: int,
                     },
                 )
                 if _MCP_PROM_AVAILABLE and MCP_TESTER_RUNS is not None:
-                    MCP_TESTER_RUNS.labels(target=API_TEST_TARGET_URL, frame=_frame, flow=flow_name, outcome="completed").inc()
+                    MCP_TESTER_RUNS.labels(target=_target_url(), frame=_frame, flow=flow_name, outcome="completed").inc()
             except Exception as _e:
                 logger.debug(f"[mcp-tester] prom emit failed: {_e!r}")
 
@@ -2698,7 +2789,7 @@ async def _execute_sweep_background(run_id: str, dev_jwt: str, dev_id: int,
             # evidence of success. Fail loudly, and name the target, because the
             # target is what is wrong when this fires.
             _flow_error = data.get("error") if isinstance(data, dict) else None
-            _vac = vacuity_verdict(summary, _flow_error, API_TEST_TARGET_URL)
+            _vac = vacuity_verdict(summary, _flow_error, _target_url())
             if _vac:
                 await _append_log(run_id, _vac)
                 logger.error("[mcp-tester] %s", _vac)
@@ -2784,37 +2875,15 @@ async def run_sweep(
     """
     _require_admin(current_developer)
 
-    # Sandbox-only enforcement
-    if not _is_sandbox_target():
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "MCP Tester refuses to run because API_TEST_TARGET_URL "
-                f"({API_TEST_TARGET_URL!r}) is not a sandbox endpoint. "
-                "Expected 'registry-test' or 'localhost:8002' in target URL."
-            ),
-        )
-
-    # §TESTBED P1: a production frame whose tester would target ITSELF (the kit default) says so here, in words, rather
-    # than proxying to its own registry and relaying that registry's refusal
-    from ..core.frame_posture import targets_itself, test_execution_refusal
-    _refusal = test_execution_refusal()
-    if _refusal and targets_itself(API_TEST_TARGET_URL):
-        raise HTTPException(status_code=400, detail=_refusal)
-
-    # Extract the caller's bearer for the proxied call
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Bearer token required")
-    dev_jwt = auth_header.split(" ", 1)[1]
-
-    # §pass73.3.19: optional flow_name selects which suite to run (MCP tester /
-    # federation suite / cloud-op sweeps). Defaults to the strict MCP tester.
-    flow_name = _DEFAULT_FLOW_NAME
+    # §pass73.3.19: optional flow_name selects which suite to run (MCP tester / federation suite / cloud-op sweeps), defaulting to the
+    # strict MCP tester; V0677 77-RT: an optional `target` (a key GET /targets lists) names the registry it runs on, defaulting to the
+    # configured one
+    flow_name, target_key = _DEFAULT_FLOW_NAME, None
     try:
         body = await request.json()
-        if isinstance(body, dict) and body.get("flow_name"):
-            flow_name = str(body["flow_name"])
+        if isinstance(body, dict):
+            flow_name = str(body.get("flow_name") or flow_name)
+            target_key = str(body["target"]) if body.get("target") else None
     except Exception:
         pass
     if flow_name not in _SUPPORTED_FLOWS:
@@ -2822,6 +2891,24 @@ async def run_sweep(
             status_code=400,
             detail=f"Unsupported flow_name {flow_name!r}. Expected one of: {list(_SUPPORTED_FLOWS)}",
         )
+
+    # V0677 77-RT: the run's target must be PROVEN sandbox (its licence verifies to a test genesis this console names) and meet what
+    # the suite needs (a frame, a second sandbox frame, a regulator frame); a misfit is refused here, with the reason, never run
+    target = await _choose_target(flow_name, target_key)
+    target_url = target.url
+
+    # §TESTBED P1: a production frame whose tester would target ITSELF (the kit default) says so here, in words, rather
+    # than proxying to its own registry and relaying that registry's refusal
+    from ..core.frame_posture import targets_itself, test_execution_refusal
+    _refusal = test_execution_refusal()
+    if _refusal and targets_itself(target_url):
+        raise HTTPException(status_code=400, detail=_refusal)
+
+    # Extract the caller's bearer for the proxied call
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Bearer token required")
+    dev_jwt = auth_header.split(" ", 1)[1]
 
     # Redis required for cross-worker state
     await _redis_or_die()
@@ -2838,8 +2925,8 @@ async def run_sweep(
     _sweep_ttl = float(os.getenv("MCP_TESTER_SWEEP_TIMEOUT_S", "5400"))
     for _rid in await _list_recent_run_ids(limit=20):
         _m = await _load_run_meta(_rid)
-        if not _m or _m.get("flow_name") != flow_name:
-            continue
+        if not _m or _m.get("flow_name") != flow_name or (_m.get("target") or API_TEST_TARGET_URL) != target_url:
+            continue  # V0677 77-RT: one flow may run on two targets at once; the same flow on the same target is the duplicate
         if _m.get("status") not in ("queued", "running"):
             continue
         _started = _m.get("started_at") or 0
@@ -2867,8 +2954,9 @@ async def run_sweep(
         return {
             "run_id":       _rid,
             "started_at":   _started,
-            "target":       API_TEST_TARGET_URL,
-            "is_sandbox":   _is_sandbox_target(),
+            "target":       target_url,
+            "target_key":   target.key,
+            "is_sandbox":   target.sandbox,
             "flow_name":    flow_name,
             "deduplicated": True,
         }
@@ -2881,17 +2969,22 @@ async def run_sweep(
         "developer_id": current_developer.id,
         "flow_name":    flow_name,
         "flow_label":   _SUPPORTED_FLOWS.get(flow_name, flow_name),
+        "target":       target_url,
+        "target_key":   target.key,
+        "target_name":  target.name,
         "summary":      None,
         "error":        None,
     })
-    asyncio.create_task(_execute_sweep_background(run_id, dev_jwt, current_developer.id, flow_name))
+    asyncio.create_task(_execute_sweep_background(run_id, dev_jwt, current_developer.id, flow_name, target_url))
 
-    logger.info("[mcp-tester] run %s started by dev=%s flow=%s", run_id, current_developer.id, flow_name)
+    logger.info("[mcp-tester] run %s started by dev=%s flow=%s target=%s", run_id, current_developer.id, flow_name, target.key)
     return {
         "run_id":     run_id,
         "started_at": now,
-        "target":     API_TEST_TARGET_URL,
-        "is_sandbox": _is_sandbox_target(),
+        "target":     target_url,
+        "target_key": target.key,
+        "target_name": target.name,
+        "is_sandbox": target.sandbox,
         "flow_name":  flow_name,
         "flow_label": _SUPPORTED_FLOWS.get(flow_name, flow_name),
         "supported_flows": _SUPPORTED_FLOWS,
@@ -2995,10 +3088,43 @@ async def list_flows(
     running against sbx-alpha. A fact about this console is answered by this console."""
     _require_admin(current_developer)
     return {
-        "flows": [{"flow_name": k, "label": v} for k, v in _SUPPORTED_FLOWS.items()],
+        # V0677 77-RT: each suite with what it needs of its target, in words; GET /targets says which targets meet it
+        "flows": [{"flow_name": k, "label": v, "needs": _flow_needs(k), "needs_sentence": _tt.NEEDS_SENTENCE.get(_flow_needs(k), "")}
+                  for k, v in _SUPPORTED_FLOWS.items()],
         "default": _DEFAULT_FLOW_NAME,
-        "target": API_TEST_TARGET_URL,
+        "target": _target_url(),
         "is_sandbox": _is_sandbox_target(),
+    }
+
+
+@router.get("/targets", summary="The registries this console can run a suite on, each classified from what it publishes")
+async def list_targets(
+    refresh: bool = Query(False, description="read every candidate again instead of the minute-old reading"),
+    current_developer: models.Developer = Security(security.get_current_developer),
+) -> Dict[str, Any]:
+    """V0677 77-RT. Every candidate (the configured target, this registry, the addresses MCP_TESTER_TARGETS names, the federation peers)
+    with what it IS (proven sandbox or not and why, a regulator frame or not and why, frame or operator and its parent) and, for each
+    suite, whether it fits and the reason it does not. Nothing is offered on a target not proven sandbox; POST /run refuses the same
+    misfit with the same reason."""
+    _require_admin(current_developer)
+    targets = await _tester_targets(force=refresh)
+    rows = []
+    for t in targets:
+        offers = {}
+        for flow in _SUPPORTED_FLOWS:
+            ok, why = _tt.fits(_flow_needs(flow), t, targets)
+            offers[flow] = {"fits": ok, "why": why}
+        rows.append({**t.as_dict(), "offers": offers})
+    configured = next((t.key for t in targets if t.source == "configured"), None)
+    return {
+        "targets": rows,
+        "default_target": configured,
+        "test_genesis": _tt.test_genesis_domains(),
+        "regulator_suite_note": ("The regulator frame suite is what a regulator frame checks with its own identity and public "
+                                 "documents. The two-person certificate writes (ask, decide with presence, issue, withdraw), the "
+                                 "audit grants and the host checks need people's presence keys and the subject frames' admin logins, "
+                                 "which a registry never holds: they stay in the stack's scripts/regulator/regulator_gate.py, which "
+                                 "runs this suite as one of its steps."),
     }
 
 
@@ -3023,11 +3149,8 @@ async def refire_single(
     Sandbox-only enforcement matches `/run`. Same admin guard.
     """
     _require_admin(current_developer)
-    if not _is_sandbox_target():
-        raise HTTPException(
-            status_code=400,
-            detail=f"MCP Tester refuses non-sandbox target {API_TEST_TARGET_URL!r}",
-        )
+    # V0677 77-RT: the configured target must be PROVEN sandbox (its licence), never a host name that looks like one
+    await _choose_target(_DEFAULT_FLOW_NAME, None)
 
     tool = str(body.get("tool", "")).strip()
     if not tool:
@@ -3049,7 +3172,7 @@ async def refire_single(
 
     # Pick public or admin RPC endpoint. If tier hint missing, default to
     # public first; if 404/method-not-found we retry admin.
-    base = API_TEST_TARGET_URL.rstrip("/")
+    base = _target_url().rstrip("/")
     public_url = f"{base}/mcp/rpc"
     admin_url  = f"{base}/mcp/admin/rpc"
 
@@ -3280,8 +3403,8 @@ def _es_stream_source() -> Tuple[str, str]:
     (its agents' heartbeats) while the sweep's events landed in sbx-alpha's. The target's store is _EMIT_ES_URL
     (API_TEST_EVENT_STORE_URL, else derived from API_TEST_TARGET_URL), the one the emission check polls; this node's own
     store is the fallback only where no target store can be named."""
-    if _EMIT_ES_URL:
-        return _EMIT_ES_URL, "target"
+    if _emit_es_url():
+        return _emit_es_url(), "target"
     return os.getenv("EVENT_STORE_URL", "http://event-store:8200").rstrip("/"), "own"
 
 

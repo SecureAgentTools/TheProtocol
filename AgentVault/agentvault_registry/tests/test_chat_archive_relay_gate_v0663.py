@@ -27,6 +27,18 @@ CHANGE_SENTENCE = "this room is archived: it can be read, not changed"
 NOW = datetime.datetime.now(datetime.timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def _now_is_the_tests(monkeypatch):
+    """The clock is read when a test runs, never when the file is collected: these lines are stamped NOW and then edited or taken back inside
+    the edit window, and the V0673 build's 43-minute suite can reach a test long after its file was collected (measured with NOW aged 45
+    minutes: the edits and take-backs were refused). The lines here are written by test_chat_fed_events_v0663's helpers, with THAT module's
+    NOW, so it is read again there too."""
+    import tests.test_chat_fed_events_v0663 as fe
+    now = datetime.datetime.now(datetime.timezone.utc)
+    monkeypatch.setitem(globals(), "NOW", now)
+    monkeypatch.setattr(fe, "NOW", now)
+
+
 def run(coro):
     return asyncio.run(coro)
 

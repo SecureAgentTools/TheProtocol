@@ -54,6 +54,9 @@
           </span>
         </div>
 
+        <!-- V0677 77-R6: the record in its groups (77-R2): the work for others above, in-house and not stated beside it, never hidden -->
+        <WorkSplit v-if="split && hasOtherWork(split)" :split="split" mode="lists" data-testid="trp-split" />
+
         <div v-if="data.summary.volume.length" class="trp-volume">
           <span class="trp-volume-label">{{ t('trackRecord.volume', 'Verified volume') }}:</span>
           <span v-for="v in data.summary.volume" :key="v.currency" class="trp-volume-item">
@@ -204,6 +207,8 @@
 </template>
 
 <script setup lang="ts">
+import WorkSplit from '@/components/common/WorkSplit.vue'   // V0677 77-R6
+import { agentSplit, hasOtherWork, totalJobs } from '@/services/trackRecord/workSplit'
 import { safeExternalUrl } from '@/utils/safeUrl'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -243,7 +248,10 @@ const error = ref('')
 const data = ref<TrackRecordResponse | null>(null)
 const verifyState = reactive<Record<string, { status: string; note: string }>>({})
 
-const hasHistory = computed(() => (data.value?.summary?.jobs_verified || 0) > 0)
+// V0677 77-R6: the split (77-R2's, under TRACK_RECORD_SPLIT_MODE=on); work in any group is history, so an agent whose work is all in-house
+// never reads "no verified guild work"
+const split = computed(() => agentSplit(data.value?.summary))
+const hasHistory = computed(() => (data.value?.summary?.jobs_verified || 0) > 0 || totalJobs(split.value) > 0)
 
 function formatAmount(v: string | null): string {
   if (!v) return ''

@@ -730,9 +730,13 @@ class TransferService:
         fee_amount: Optional[Decimal] = None,
         attached_message: Optional[str] = None,
         entry_type: Optional[str] = "transfer",
+        entry_ref: Optional[str] = None,
     ) -> TEGTransaction:
         """
         Execute atomic token transfer with validation.
+
+        `entry_ref` (V0677 77-S1): when given, the balance journal's entry_ref of this movement (the fx mover passes its
+        leg's idempotency key), so the movement's LedgerBalanceChanged carries it as `ref`. Absent: unchanged.
         
         This method ensures ACID properties for balance updates by:
         1. Creating a transaction record first (for audit trail)
@@ -869,6 +873,11 @@ class TransferService:
                 # bind a parameter, but set_config(name, value, is_local=true) can. Same effect:
                 # transaction-scoped GUC the L1 journal AFTER-trigger reads on the UPDATE below.
                 db.execute(text("SELECT set_config('teg.entry_type', :et, true)"), {"et": _entry_type[:48]})
+            # V0677 77-S1: the movement's reference for the journal, in THIS transaction (create_transfer above already
+            # committed its own, so a GUC set by a caller before this function would be gone); only teg.entry_ref, cut to
+            # the journal column's width (VARCHAR(160)). Absent, no statement is added.
+            if entry_ref:
+                db.execute(text("SELECT set_config('teg.entry_ref', :r, true)"), {"r": str(entry_ref)[:160]})
 
             # Update balances atomically
             # Using direct assignment ensures both updates happen in same transaction

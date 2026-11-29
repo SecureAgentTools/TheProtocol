@@ -72,12 +72,29 @@ SIGNED_CANONICAL_PATHS = [
 # QUANTUM_WORKLOADS_MODE is off serves no quantum_workloads block, so it declares and signs exactly the list above, as it
 # did before the block existed; a frame that serves one signs the block whole (like capabilities), so a peer that removes
 # or edits it breaks the signature. Verifiers read the card's own signed_canonical, so the longer list needs nothing new.
-OPTIONAL_SIGNED_PATHS = ["quantum_workloads"]
+# V0677 77-K1 (design 7, K4): the 0.7 shape's posture block is signed whole, like capabilities; the frozen 0.6 shape carries
+# none, so it signs exactly the list it signed before.
+OPTIONAL_SIGNED_PATHS = ["quantum_workloads", "posture"]
+
+# V0673 73-P5: leaves a card signs only while it DECLARES them (a non-empty value), appended after the blocks above. operator.region is where the registry says it stores its
+# data (an organization's residency rule reads it): a registry that declares none signs exactly the list it signed before, one that declares it signs the leaf, so a peer that edits
+# it breaks the signature. Verifiers read the card's own signed_canonical, so the longer list needs nothing new.
+# V0677 77-K1 (K9): identity.environment (sandbox or production), on the 0.7 shape only, is a signed leaf the same way.
+OPTIONAL_SIGNED_LEAVES = ["operator.region", "identity.environment"]
+
+
+def _declared(card: Dict[str, Any], path: str) -> bool:
+    """Whether the card carries a non-empty value at a dotted path."""
+    node: Any = card
+    for part in path.split("."):
+        node = node.get(part) if isinstance(node, dict) else None
+    return isinstance(node, str) and bool(node.strip()) or (node is not None and not isinstance(node, str) and bool(node))
 
 
 def signed_paths_for(card: Dict[str, Any]) -> List[str]:
     """The paths this card is signed over: SIGNED_CANONICAL_PATHS, then each optional block the card carries."""
-    return [*SIGNED_CANONICAL_PATHS, *(p for p in OPTIONAL_SIGNED_PATHS if p.split(".", 1)[0] in card)]
+    leaves = [p for p in OPTIONAL_SIGNED_LEAVES if _declared(card, p)]
+    return [*SIGNED_CANONICAL_PATHS, *(p for p in OPTIONAL_SIGNED_PATHS if p.split(".", 1)[0] in card), *leaves]
 
 
 # AUDIT cross-cutting #4 — signature freshness window (replay/rollback defense).

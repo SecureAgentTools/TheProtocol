@@ -138,6 +138,12 @@ def trusted_spiffe_domains() -> tuple:
 
 
 def is_trusted_spiffe_id(spiffe_id: str) -> bool:
+    # V0677 77-XP: the federation licence namespace (core/licence_identity.py) is RESERVED, so it is never trusted here,
+    # whatever the env list or a peer row says: an identity under it is then the licence lane's alone, and no client
+    # certificate or internal-lane id can wear a frame licence's identity (a legal SPIFFE id since V0677).
+    from .licence_identity import in_licence_namespace
+    if in_licence_namespace(spiffe_id):
+        return False
     if not any(str(spiffe_id or "").startswith(f"spiffe://{d}/") for d in trusted_spiffe_domains()):
         return False
     return licence_allows(spiffe_id)

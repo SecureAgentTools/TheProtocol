@@ -185,3 +185,30 @@ describe('adding panes', () => {
     expect(some.addable).toContain('book')
   })
 })
+
+describe('a pane this deployment does not serve (V0672 72-OP1: it is missing on the whole desk, the saved layout still names it)', () => {
+  const served = (id: PaneId) => id !== 'market'
+
+  it('leaves it out of what the board draws, while the layout keeps the name', () => {
+    const { arrange, source } = harness(base(), { offer: served })
+    expect(arrange.shown, 'not drawn').toEqual(['decisions', 'stop', 'chats'])
+    expect(source.value.panes, 'the saved layout still names it').toEqual(['decisions', 'stop', 'market', 'chats'])
+    arrange.beginEdit()
+    expect(arrange.shown, 'not drawn while arranging either').toEqual(['decisions', 'stop', 'chats'])
+    expect(arrange.draft, 'the draft carries it, so a save does not lose it').toEqual(['decisions', 'stop', 'market', 'chats'])
+  })
+
+  it('does not give the board to a maximised pane that is not served, and does not offer it', () => {
+    const { arrange } = harness(base(), { offer: served })
+    arrange.toggleMax('market')
+    expect(arrange.shown).toEqual(['decisions', 'stop', 'chats'])
+    arrange.beginEdit()
+    arrange.dropPane('chats')
+    expect(arrange.addable).not.toContain('market')
+  })
+
+  it('draws it again where the deployment serves it (the same layout, another registry)', () => {
+    const { arrange } = harness(base(), { offer: () => true })
+    expect(arrange.shown).toEqual(['decisions', 'stop', 'market', 'chats'])
+  })
+})

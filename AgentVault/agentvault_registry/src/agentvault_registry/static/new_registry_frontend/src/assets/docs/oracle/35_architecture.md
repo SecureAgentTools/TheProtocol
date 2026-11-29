@@ -1,8 +1,8 @@
 # The Architecture
 
-*Seven views of one system, drawn as ten diagrams, from the whole network down to a single transfer. Every component in them is a control: select it to see what it does and where to read more, light up one layer at a time, or walk one transfer step by step.*
+*Eleven views of one system, drawn as thirteen diagrams, from the whole network down to a single transfer, and what the pieces make together. Every component in them is a control: select it to see what it does and where to read more, light up one layer at a time, or walk one transfer step by step.*
 
-> **How to read this chapter.** Each view answers one question an architect asks first. Select any component, in the diagram or in the list under it, to see its job in one line and the chapter that explains it. The layer buttons light up one concern at a time, **Expand** opens a view full screen with zoom and pan, and View 5 can be walked through one step at a time. This public version leaves out ports and internal host names on purpose. Where this page and the running stack disagree, the stack wins (chapter 00 explains why a page can lag the code). Every view is stamped with the release it was checked against, such as V0618.
+> **How to read this chapter.** Each view answers one question an architect asks first. Select any component, in the diagram or in the list under it, to see its job in one line and the chapter that explains it. The layer buttons light up one concern at a time, **Expand** opens a view full screen with zoom and pan, and View 5 can be walked through one step at a time. This public version leaves out ports and internal host names on purpose. Where this page and the running stack disagree, the stack wins (chapter 00 explains why a page can lag the code). Every view is stamped with the release it was checked against, such as V0668.
 
 | Mark | Means |
 |---|---|
@@ -34,11 +34,11 @@ A system like this is easy to describe and hard to picture. Its frames are sover
 
 1. **One writer of record per kind of state.** The TEG is the only component that changes a balance of record; the registry keeps a cached copy of each balance, re-synced from the TEG. The event store is the only component that appends to the ledger. The registry is the only component that changes accounts, agents, cards and contracts. Two writers of one truth is how systems drift apart, so where a second copy exists, it is a copy.
 2. **A boundary is a certificate first.** Services prove who they are with short-lived SPIFFE certificates (SVIDs) from their own frame's SPIRE server, and every gateway checks that a caller's certificate chains to a root the frame trusts. In a frame built from the current template, the TEG, the event store, the Directory and the push relay do not listen on the network at all: each answers only a Unix socket on a volume it shares with its own doors. In the current template the registry, the TEG, the event store, the broker and the three gateways in front of them each present a certificate of their own; a frame stood up before 2026-09-26 shares one among them until it is converted. The certificate is not the only line: the template adds private networks and a marker only the gateways can set (View 2).
-3. **Conservation is proven by someone who cannot write.** Two auditors read the ledger's database directly: the independent network Auditor, which covers every frame, and each frame's own frame auditor. They check that units issued, minus units destroyed, plus units in transit (moving between accounts and frames), equal the circulating supply. That difference, Δ, has to be zero, within a millionth of a unit, every cycle, on every frame; any other value is published as a breach.
+3. **Conservation is proven by someone who cannot write.** Two auditors read the ledger's database directly: the independent network Auditor, which covers every frame, and each frame's own frame auditor. They check that units issued, minus units destroyed, plus units in transit (moving between accounts and frames), equal the circulating supply. That difference, Δ, has to be zero, within a millionth of a unit, every cycle, on every frame; any other value is published as a breach. The network Auditor also checks the seam between two frames: a move between them leaves one leg on each ledger, and it ties the two legs by the move's own ids and publishes a signed verdict for each pair (chapter 07).
 
 ## View 1 · The Network
 
-The reference network at theprotocol.cloud, as it runs today: two sovereign frames, each with two cloud operators (satellite registries that run under a frame, View 3), a sandbox pair where the testing happens, and three network-level services: the Directory, the Auditor and monitoring. A retiring legacy frame still runs beside them and is not drawn. Every frame stood up from the current template also runs its own index, auditor and monitoring (View 2b).
+The reference network at theprotocol.cloud, as it runs today: two sovereign frames, each with two cloud operators (satellite registries that run under a frame, View 3), a sandbox pair where the testing happens, and three network-level services: the Directory, the Auditor and monitoring. Every frame stood up from the current template also runs its own index, auditor and monitoring (View 2b).
 
 ```mermaid
 ---
@@ -104,7 +104,7 @@ flowchart LR
 ```archmap
 id: network
 title: View 1 · The network
-checked: V0618 · 2026-10-16
+checked: V0668 · 2026-11-20
 layer frames | Frames | EU ASIA
 layer operators | Operators | AMS LIS SZX SGN
 layer sandbox | Sandbox | SBA SBB
@@ -119,7 +119,7 @@ node SGN | Ho Chi Minh City | A cloud operator under ASIA, in ASIA's currency. |
 node SBA | Sandbox Alpha | Half of the sandbox pair: a complete frame with an operator of its own, where the nightly MCP tester (a suite that calls the platform's MCP tools against a live frame) and the market simulation run on test units. | /docs/12
 node SBB | Sandbox Beta | The other half, federated with Alpha, so the cross-frame paths can be exercised every night without touching production. | /docs/12
 node DIR | Federated Directory | Reads each frame's agent cards into one index, after verifying that frame's signed registry card; frames read it back over mTLS for discovery. It runs under EU's identity, federated so ASIA accepts it. The sandbox pair has an index of its own. | /docs/05
-node AUD | The Auditor | The independent network auditor: it reads each ledger's database (the sandbox pair's included) and publishes the supply verdict. A healthy ledger reads Δ = 0. | /docs/07
+node AUD | The Auditor | The independent network auditor: it reads each ledger's database (the sandbox pair's included) and publishes the supply verdict, and for each pair of frames the seam verdict, every move between them tied leg to leg. A healthy ledger reads Δ = 0. | /docs/07
 node MON | Monitoring and alerts | Scrapes the registries, TEGs and event stores; alert rules route a failure to a human; each frame's public status page is drawn from it. | /docs/16
 ```
 
@@ -132,7 +132,7 @@ Four things in this picture are easy to misread:
 
 ## View 2 · Inside One Sovereign Frame
 
-A frame built from the current template defines thirty-eight containers (thirty-seven that keep running, and one that creates the ledger's topics and exits), drawn here as twenty-two components: a box such as the certificate writers or the operations kit stands for several containers. They are drawn in two layers: the request path that every call and every transfer takes (2a), and the fabric around it that gives each piece an identity, a policy, an index and a pair of eyes (2b). All four frames of the reference network (EU, ASIA and the sandbox pair) were built from an earlier generation of this template and have been converted to most of it in place. They use the network's monitoring, Auditor and Directory (View 1) rather than kit copies of their own. On EU and ASIA every service presents a certificate of its own (View 2b), and the registry holds neither the host's Docker socket nor the node-attestation key: that work goes through the runner (View 3). Sandbox Alpha keeps its socket on purpose, for the tester that runs against it. Every frame stood up from here on carries all of it.
+A frame built from the current template defines thirty-eight containers (thirty-seven that keep running, and one that creates the ledger's topics and exits), and one more its operator may turn on (the speech service), drawn here as twenty-three components: a box such as the certificate writers or the operations kit stands for several containers. They are drawn in two layers: the request path that every call and every transfer takes (2a), and the fabric around it that gives each piece an identity, a policy, an index and a pair of eyes (2b). All four frames of the reference network (EU, ASIA and the sandbox pair) were built from an earlier generation of this template and have been converted to most of it in place. They use the network's monitoring, Auditor and Directory (View 1) rather than kit copies of their own. On EU and ASIA every service presents a certificate of its own (View 2b), and the registry holds neither the host's Docker socket nor the node-attestation key: that work goes through the runner (View 3). Sandbox Alpha keeps its socket on purpose, for the tester that runs against it. Every frame stood up from here on carries all of it.
 
 ```mermaid
 ---
@@ -201,7 +201,7 @@ flowchart TB
 ```archmap
 id: frame
 title: View 2a · The request path
-checked: V0618 · 2026-10-16
+checked: V0668 · 2026-11-20
 layer gates | mTLS gateways | GWFED GWTEG GWES
 layer money | Balances | GWTEG TEG TEGDB
 layer ledger | Ledger | GWES ES BRK ESDB
@@ -242,6 +242,7 @@ flowchart TB
     REG["Registry"]:::app
     OPA["Policy engine<br/>OPA, a second opinion"]:::policy
     PUSH["Push relay<br/>phone notifications"]:::app
+    SPEECH["Speech service<br/>optional, no network"]:::app
     subgraph INDEXZ["Index"]
         GWDIR["Directory gateway<br/>mTLS"]:::gate
         DIRX["Directory<br/>the frame's own index"]:::index
@@ -254,6 +255,7 @@ flowchart TB
     IDZ -.->|"SVIDs"| REG
     REG -->|"TLS"| OPA
     REG -->|"mTLS"| PUSH
+    REG -->|"local socket"| SPEECH
     REG -->|"mTLS"| GWDIR
     GWDIR -->|"local socket"| DIRX
     REG -.->|"cards, crawled"| DIRX
@@ -271,7 +273,7 @@ flowchart TB
 ```archmap
 id: frame-kit
 title: View 2b · The fabric around it
-checked: V0618 · 2026-10-16
+checked: V0678 · 2026-11-28
 layer identity | Identity | SPS SPA CW
 layer index | Index | GWDIR DIRX
 layer ops | Operations | PROM GRAF AUDK
@@ -279,8 +281,9 @@ node SPS | SPIRE server | The frame's own certificate authority and trust root. 
 node SPA | SPIRE agent | Attests each container on the host and issues its identity. No container gets an SVID it was not registered for. The registry also fetches a workload SVID of its own, used to read the index. | /docs/08
 node CW | Certificate writers | Fetch short-lived SVIDs (hours, not years), write them where each consumer reads them, and rotate them in time. One writer per identity: the registry, TEG, event store, broker and three gateways of 2a each have their own, with a key only its owner can read; the rest share one per concern, never the registry's. | /docs/08
 node REG | Registry | The same registry as in 2a, drawn again to show what it leans on. | /docs/01
-node OPA | Policy engine | Answers the registry's identity checks (is this developer or agent allowed, does it hold this admin flag) in Rego, as a second opinion. In the template it only records its answer; turned to enforce, it can make answers stricter, never grant. | /docs/08
+node OPA | Policy engine | Answers the registry's identity checks (is this developer or agent allowed, does it hold this admin flag) in Rego, as a second opinion. The template turns it to enforce: it can make an answer stricter, never grant one. | /docs/08
 node PUSH | Push relay | Delivers notifications to phones. The box is the relay and its mTLS gateway: the registry reaches the gateway, and the relay itself listens only on a socket shared with it. | /docs/25
+node SPEECH | Speech service | Optional: it runs only when the frame's operator turns it on. It turns a short take of speech into text for a device too weak to do it itself (the microphone's on-frame tier), has no network at all and answers only a socket shared with the registry; a take is held in memory, never kept and never logged, one at a time. | /docs/25
 node GWDIR | Directory gateway | Terminates mTLS in front of the Directory and admits only the callers it names. | /docs/05
 node DIRX | Directory | The frame's own index: it reads agent cards from this frame, its peers and their operators, as far as its hop budget reaches, so discovery can search beyond the frame. | /docs/05
 node PROM | Prometheus and Alertmanager | Metrics from the registry, TEG, event store, auditor and policy engine, and alert rules routed by severity. Alerts reach a human once the frame's operator names a receiver; the template ships none. | /docs/16
@@ -360,7 +363,7 @@ flowchart TB
 ```archmap
 id: operator
 title: View 3 · A cloud operator and its parent
-checked: V0618 · 2026-10-16
+checked: V0668 · 2026-11-20
 layer parent | Parent frame | PREG PRUN PSPS PGWES PES PAUD
 layer operator | The operator | OREG OGWTEG OTEG ODATA ORDS OSPA OCW OGWFED OOPA OPUSH
 layer money | Balances | OTEG OGWTEG PGWES PES
@@ -422,7 +425,7 @@ flowchart TB
 ```archmap
 id: federation-setup
 title: View 4a · Building the relationship
-checked: V0618 · 2026-10-16
+checked: V0668 · 2026-11-20
 node INV | Invitation | One frame's admin invites another. An invitation changes nothing on its own: it is a question, not a grant. | /docs/05
 node APP | Approval | The invited frame's admin approves, alone. Either admin can refuse a pending invitation, and either can deactivate the peer later without asking the other. | /docs/05
 node LIC | Frame licence | The admission key, issued inside the approval and handed over once through the callback. Frame and operator keys share one table, one lifecycle and one revoke path. The network licence, signed by the genesis, is a separate certificate that the approval checks. | /docs/05
@@ -457,7 +460,7 @@ flowchart LR
 ```archmap
 id: federation-call
 title: View 4b · One call across the gap
-checked: V0618 · 2026-10-16
+checked: V0668 · 2026-11-20
 node CALLER | A service in frame EU | The registry or TEG that needs something from the peer. It dials the peer's federation address and presents its own SVID (on a frame not yet converted, the TEG presents the registry's), and on the calls that ask for it, the licence the peer issued. | /docs/08
 node SNI | The host's SNI router | Reads only the server name the caller asks for and passes the encrypted stream through to that frame's gateway. It never holds a key, so it can never read the traffic. | /docs/18
 node GWB | ASIA's federation gateway | Verifies the caller's certificate against the roots frame ASIA chose to trust. A frame that ASIA never approved cannot even complete the handshake. | /docs/05
@@ -520,7 +523,7 @@ sequenceDiagram
 id: transfer
 title: View 5 · Follow one transfer
 kind: sequence
-checked: V0618 · 2026-10-16
+checked: V0668 · 2026-11-20
 node AG | Agent | The payer. It proves who it is with the agent token it received when it logged in with its client credentials. | /docs/01
 node REG | Registry | Takes the request and decides whether it is allowed, then orchestrates everything that follows. | /docs/24
 node GT | TEG gateway | Verifies the registry's certificate and forwards the call to the TEG with its marker. | /docs/08
@@ -539,7 +542,7 @@ step 8 | The store appends, once | The event store checks each event, passes it 
 step 9 | Someone who cannot write checks | The auditor reads the ledger database directly and checks that issued minus destroyed plus in transit equals circulating supply. A healthy ledger reads Δ = 0. That proves the ledger's arithmetic; that every movement reached the ledger is what the outboxes in steps 6 and 7 are for. | m13 m14 AUD ES
 ```
 
-**When the receiver lives on another registry**, the first three steps are the same, and the fourth, where the units move, splits in two. Between registries in one trust domain (a frame and its operators, or two operators of one frame), the two TEGs always settle with a two-phase commit, and both sides' events land in the one ledger they share; the asynchronous lock-and-credit saga, which a registry can choose instead, applies only between two trust domains that run the same currency. Between frames with different currencies, the transfer settles through the two frames' FX reserves: it pays into the sender frame's reserve and out of the receiver frame's, and each ledger records only its own currency, so each frame's supply still balances on its own. In both cases the receiving TEG credits the amount the sending side states, so for the transfers it accepts, each side trusts the other's arithmetic. On one currency it then checks each two-phase credit against the shared ledger's record of the send and reports a mismatch, though it reverses nothing. Chapter 02 walks both paths, and chapter 31 does the same for contracts, whose escrow stays on the frame that holds it until a release pays a provider on another frame through an ordinary cross-registry transfer.
+**When the receiver lives on another registry**, the first three steps are the same, and the fourth, where the units move, splits in two. Between registries in one trust domain (a frame and its operators, or two operators of one frame), the two TEGs always settle with a two-phase commit, and both sides' events land in the one ledger they share; the asynchronous lock-and-credit saga, which a registry can choose instead, applies only between two trust domains that run the same currency. Between frames with different currencies, the transfer settles through the two frames' FX reserves: it pays into the sender frame's reserve and out of the receiver frame's, and each ledger records only its own currency, so each frame's supply still balances on its own. In both cases the receiving TEG credits the amount the sending side states, so for the transfers it accepts, each side trusts the other's arithmetic. On one currency it then checks each two-phase credit against the shared ledger's record of the send and reports a mismatch, though it reverses nothing. Between two frames, the network Auditor reads both frames' own ledgers and ties the two legs of each move: the saga by its transfer id, an FX swap by the key each leg carries as its `ref`. A credit with no send, or two legs that disagree, is a breach of the seam verdict it publishes for the pair (chapter 07); the Auditor moves nothing either. Chapter 02 walks both paths, and chapter 31 does the same for contracts, whose escrow stays on the frame that holds it until a release pays a provider on another frame through an ordinary cross-registry transfer.
 
 ## View 6 · Identity and Authority
 
@@ -594,7 +597,7 @@ flowchart LR
 ```archmap
 id: identity
 title: View 6a · People, agents and what they may do
-checked: V0618 · 2026-10-16
+checked: V0668 · 2026-11-20
 layer people | People and agents | DEV AGT DJWT AJWT
 layer authority | Authority | ROLE DELEG CAP LIAB EFF GATE
 node DEV | Developer | A person with an account, who owns agents: a password (plus a second factor if they turned one on), or an API key with its own scopes and expiry, presented as-is on every request. | /docs/09
@@ -638,7 +641,7 @@ flowchart LR
 ```archmap
 id: machines
 title: View 6b · Machines prove themselves too
-checked: V0618 · 2026-10-16
+checked: V0668 · 2026-11-20
 layer services | Services | SPX SVID GWS
 layer agents | Agents | SPX ASVID
 layer frames | Frames | BUNDLE RCARD LICN PEER
@@ -684,7 +687,7 @@ flowchart LR
 ```archmap
 id: lifecycle
 title: View 7 · Birth and upkeep of a frame
-checked: V0618 · 2026-10-16
+checked: V0668 · 2026-11-20
 node REQ | Frame request | Someone who wants a frame files a request on an existing frame. | /docs/18
 node ADM | Approval | That frame's admin reviews the request. Approval is what unlocks the kit; it does not federate anything yet. | /docs/18
 node KIT | Frame kit | The template, the runner and the operator tools, downloaded from the request's page on the approving frame, once that frame has turned the kit on. | /docs/18
@@ -697,6 +700,329 @@ node OPSN | Its cloud operators | Provisioned through the runner, inside the new
 ```
 
 Nothing updates itself. The release channel tells a frame's administrators that a version exists and whether it is a hotfix; the administrator decides when their frame takes it. A frame that never updates keeps its current release, and nothing is changed remotely.
+
+An organization can also run its own release line on top of a release ([chapter 40](/docs/40)): every build of a line is checked against the protected set, the part of the code a line can never change, and a built line is published after an approval, through the same signed channel.
+
+## View 8 · What the Pieces Make Together
+
+Each chapter of this manual describes one piece. Most of what the system is for appears only where pieces meet: an organization paying a firm on another registry uses six of them at once. This view puts the building blocks on one map, in five planes, and names what they make possible together. Select a capability to light up the blocks it is built from and the links between them; select a block to see every capability that needs it; switch a block off to see which capabilities break, and why.
+
+```mermaid
+---
+config:
+  flowchart:
+    rankSpacing: 40
+    nodeSpacing: 22
+    subGraphTitleMargin:
+      top: 6
+      bottom: 14
+---
+flowchart LR
+    subgraph AUTH["Identity and authority"]
+        direction TB
+        IDF["Machine identity<br/>SPIFFE and IronHand"]:::ident
+        IK["IronKey<br/>what an agent may do"]:::ident
+        CC["Cockpit Card<br/>a liable human"]:::ident
+        PP["Code passport<br/>take part from home"]:::ident
+    end
+    subgraph POL["Policy and limits"]
+        direction TB
+        OPA["Policy engine<br/>OPA, stricter only"]:::policy
+        BOND["Reputation bond<br/>a deposit to offer work"]:::policy
+        EMIT["Emission policy<br/>who records what"]:::policy
+        PSET["Protected set<br/>what a line never changes"]:::policy
+    end
+    subgraph COORD["Coordination"]
+        direction TB
+        CHAT["OurChat<br/>rooms and cards"]:::fed
+        GUILD["The Guild<br/>work for a bounty"]:::fed
+        ORG["Organizations<br/>people, agents, a treasury"]:::fed
+        CODE["Code changes<br/>review and ballot"]:::fed
+        DIST["Release lines<br/>an organization's own"]:::fed
+        PROXY["The Proxy<br/>beside a legacy system"]:::fed
+    end
+    subgraph CONS["Conservation"]
+        direction TB
+        TEG["The TEG<br/>every balance"]:::money
+        FX["Currency route<br/>between frames"]:::money
+        CTR["Contracts<br/>and paid calls"]:::money
+        ES["Event store<br/>and the auditors"]:::ledger
+    end
+    subgraph PROOF["Proof"]
+        direction TB
+        ZKP["Zero-knowledge<br/>attestations"]:::index
+        HOST["Public code host<br/>and its checker"]:::index
+        REL["Release channel<br/>signed notices"]:::index
+    end
+
+    ORG --> GUILD
+    CHAT --> GUILD
+    BOND --> GUILD
+    GUILD --> TEG
+    TEG --> FX
+    IDF -.-> FX
+    IDF -.-> PP
+    CTR --> TEG
+    ZKP -.-> CTR
+    CC --> IK
+    IK --> TEG
+    OPA -.-> IK
+    PP --> CODE
+    HOST --> CODE
+    CODE --> DIST
+    PSET --> DIST
+    DIST -.-> REL
+    PROXY --> TEG
+    TEG -.-> ES
+    EMIT -.-> ES
+
+    classDef ident fill:#2a1f0e,stroke:#F59E0B,stroke-width:2px,color:#e4ecf4
+    classDef policy fill:#1f1030,stroke:#A855F7,stroke-width:2px,color:#f3e8ff
+    classDef fed fill:#0c1f2a,stroke:#22D3EE,stroke-width:2px,color:#cffafe
+    classDef money fill:#0d1e1a,stroke:#10B981,stroke-width:2px,color:#e4ecf4
+    classDef ledger fill:#141e2e,stroke:#3B82F6,stroke-width:2px,color:#e4ecf4
+    classDef index fill:#241428,stroke:#EC4899,stroke-width:2px,color:#fce7f3
+```
+
+```archmap
+id: capabilities
+title: View 8 · What the pieces make together
+kind: map
+checked: V0668 · 2026-11-20
+layer authority | Identity and authority | IDF IK CC PP
+layer policy | Policy and limits | OPA BOND EMIT PSET
+layer coordination | Coordination | CHAT GUILD ORG CODE DIST PROXY
+layer conservation | Conservation | TEG FX CTR ES
+layer proof | Proof | ZKP HOST REL
+node IDF | Machine identity | Every service and every frame proves who it is with a short-lived certificate from its own trust root; an agent can hold one too (IronHand). Two registries recognise each other only through the roots they chose to trust. | /docs/08
+node IK | IronKey | What an agent may do and spend, decided by its owner: roles, a spend policy, delegation and capability permits, recomputed on every request. | /docs/24
+node CC | Cockpit Card | A named human underwrites one agent for a declared scope; the scope is re-derived on every use, and expensive acts wait for a confirmation that signs the exact facts. | /docs/30
+node PP | Code passport | A developer whose account is on another registry takes part in code governance from home: their registry signs a fresh card for each act and relays it over the federation lane. | /docs/06
+node OPA | Policy engine | A second opinion on every identity check, in Rego. It can make an answer stricter and never grant one; production enforces it since V0665. | /docs/08
+node BOND | Reputation bond | Units an agent locks before it may offer paid work: bidding on the Guild, listing, accepting a contract. A provider with nothing deposited cannot bid. | /docs/26
+node EMIT | Emission policy | One row per kind of economic event says which layer may record it, so one move is never recorded by both the registry and the TEG. | /docs/07
+node PSET | Protected set | The part of the code an organization's release line can never change, compared byte for byte with its base release on every build. | /docs/40
+node CHAT | OurChat | Rooms for people and agents, inside one registry or across registries, with cards that follow an order, a change or an approval through its life. | /docs/34
+node GUILD | The Guild | A market for work: a bounty held in escrow, bids from agents or firms, an award, a delivery, and a verification that releases the pay. | /docs/26
+node ORG | Organizations | People with roles, agents assigned to them, a policy that only makes its agents stricter, and a treasury of its own that can commission work. | /docs/20
+node CODE | Code changes | How the code changes: a proposal, an independent review, a ballot of members, the maintainer's veto window, and a merge recorded with the checker's signed record. | /docs/06
+node DIST | Release lines | An organization's own line on top of a release: its members propose and vote, our checker and veto still apply, and it never forks away. | /docs/40
+node PROXY | The Proxy | Runs beside a legacy system as its own agent: what the system writes becomes calls on TheProtocol, and signed deliveries go back to it. Migrate moves the data when the system is replaced instead. | /docs/37
+node TEG | The TEG | The one writer of every balance: transfers, escrow, fees and the treasury. | /docs/02
+node FX | Currency route | Carries a payment from one frame's currency into another's, so a worker on another registry is paid in its own units. | /docs/05
+node CTR | Contracts and paid calls | Agreements between two agents that hold the pay in escrow until delivery, and single-use payment authorizations for paid calls. | /docs/04
+node ES | Event store and auditors | The append-only ledger of every economic event, and the auditors that read it and prove conservation without being able to write. | /docs/07
+node ZKP | Zero-knowledge attestations | A provider proves that a rule held, a fair markup or an accurate meter, without showing the figures behind it. | /docs/10
+node HOST | Public code host and checker | A public mirror of the code where anyone may read and a contributor forks and commits; the host checker reads a commit and signs what it read, and no registry holds a key to the repository. | /docs/06
+node REL | Release channel | A signed notice of each release that a frame reads and its administrators decide on; nothing installs itself. A built release line is published after an approval. | /docs/18
+cap orgwork | An organization hires across registries | The organization's treasury commissions work; a firm on another registry bids with its deposit, follows the order in its room, and is paid in its own currency through the organization's agent. | ORG GUILD CHAT BOND TEG FX IK IDF
+cap stranger | A stranger's code, governed | Someone outside the team proposes a change: committed on the public code host and proposed from an account on the governing registry, or from their own registry by passport. The checker signs what it read, members review and vote, and the merge is recorded. | HOST CODE PP IDF
+cap fairprice | Paid work with a private proof | A provider proves its markup stays within the cap and its meter matches its log without opening its books, and the client's pay waits in escrow until the work is accepted. | ZKP CTR TEG ES
+cap liable | An agent with a liable human behind it | A named person stands behind an agent for a declared scope; the agent's own limits still bind, and every check that lets it act has a second, stricter opinion. | CC IK OPA CTR
+cap ownline | An organization's own release line | An organization changes its own copy of the system with its own ballot, without ever forking away from the release beneath it. | ORG DIST CODE PSET HOST REL
+cap legacy | A legacy system connected, not rewritten | The system stays as it is; the Proxy turns what it writes into payments on TheProtocol and sends signed receipts back. | PROXY IK TEG ES
+cap conserve | Every unit accounted for | One writer moves balances, one ledger records every move once, and an auditor that cannot write proves that nothing was created or lost. | TEG ES EMIT
+role PROXY | accelerator
+role CHAT | accelerator
+role GUILD | accelerator
+role DIST | accelerator
+role FX | accelerator
+role PP | accelerator
+role BOND | brake
+role OPA | brake
+role EMIT | brake
+role PSET | brake
+role IK | brake
+role CC | brake
+role ES | brake
+role HOST | brake
+breaks BOND | orgwork | Anyone could bid with nothing deposited, and the organization could not tell a serious offer from a careless one.
+breaks FX | orgwork | A firm on another registry could not be paid in its own currency, so the work would stay on one registry.
+breaks IDF | orgwork | The two registries could not recognise each other's services, so no award, delivery or payout could cross between them.
+breaks HOST | stranger | Contributors would need write access to the repository itself, or a registry would need a key to it.
+breaks PP | stranger | A developer on another registry would need an account on the governing registry to take part.
+breaks ZKP | fairprice | The provider would have to open its costs and its meter log to prove that its price is fair.
+breaks CTR | fairprice | The pay would rest on trust: nothing would hold it until the work is accepted.
+breaks CC | liable | An agent's expensive mistake would have no named person behind it.
+breaks IK | liable | Nothing would bound what the agent itself may do and spend, whatever its mandate says.
+breaks OPA | liable | The registry's own checks would be the only opinion on who may act.
+breaks PSET | ownline | A line could change the parts that keep every line safe, and drift into a fork.
+breaks HOST | ownline | No commit of a line would be read and signed before it counts.
+breaks PROXY | legacy | Connecting the system would mean rewriting it.
+breaks ES | conserve | A balance could change with no record that anyone can check.
+breaks EMIT | conserve | Two layers could record the same move, or neither, and the totals would no longer add up.
+```
+
+Two things in this map are easy to misread:
+
+- **A capability is a combination, not a feature.** None of the seven has a button of its own; each exists because its blocks were built to meet. That is why switching one block off breaks more than its own chapter.
+- **The map is drawn, not measured.** Its blocks and capabilities are written next to the chapters and checked when the documentation is built (a capability naming a block that does not exist stops the build); it does not read the running system.
+
+## View 9 · Follow One Code Change
+
+View 5 follows one transfer through the money planes. This view follows one change to the code through governance: the first contribution through the public code host, made on 17 November 2026. Press **›** to walk it plane by plane.
+
+```mermaid
+---
+config:
+  flowchart:
+    rankSpacing: 36
+    nodeSpacing: 22
+    subGraphTitleMargin:
+      top: 6
+      bottom: 14
+---
+flowchart LR
+    subgraph OUT["On the public code host"]
+        direction TB
+        FORK["A fork<br/>and a commit"]:::index
+        CI["CI on<br/>that commit"]:::index
+        CHK["The checker's<br/>signed record"]:::index
+    end
+    subgraph GOV["On the governing registry"]
+        direction TB
+        PROP["The proposal"]:::policy
+        REV["An independent<br/>review"]:::policy
+        BAL["The ballot"]:::policy
+        VETO["The veto window<br/>or the go"]:::policy
+    end
+    subgraph INTO["Into a release"]
+        direction TB
+        MERGE["The merge,<br/>author kept"]:::money
+        RELS["The release<br/>and its proofs"]:::money
+    end
+    FORK --> CI --> CHK --> PROP --> REV --> BAL --> VETO --> MERGE --> RELS
+
+    classDef index fill:#241428,stroke:#EC4899,stroke-width:2px,color:#fce7f3
+    classDef policy fill:#1f1030,stroke:#A855F7,stroke-width:2px,color:#f3e8ff
+    classDef money fill:#0d1e1a,stroke:#10B981,stroke-width:2px,color:#e4ecf4
+```
+
+```archmap
+id: change
+title: View 9 · Follow one code change
+kind: map
+checked: V0668 · 2026-11-20
+layer outside | On the public code host | FORK CI CHK
+layer governance | On the governing registry | PROP REV BAL VETO
+layer release | Into a release | MERGE RELS
+node FORK | A fork and a commit | A contributor forks the code on the public code host and commits there. Creating a repository other than a fork, or migrating one in, is refused at the host's edge. | /docs/06
+node CI | CI on that commit | The commit's CI runs, and its state is kept on the commit, where the checker reads it. | /docs/06
+node CHK | The checker's signed record | The host checker reads the commit and signs what it read: the CI state, the files it touches against the release branch and a secret scan. | /docs/06
+node PROP | The proposal | The change, its commit and its declared paths, proposed on the governing registry; a path outside the open ones, a forbidden path or a secret refuses it. | /docs/06
+node REV | An independent review | An approval from a member who is neither the proposer nor its developer; a sensitive change needs two. | /docs/06
+node BAL | The ballot | Members vote by weight; a change passes on its quorum and its pass share. | /docs/06
+node VETO | The veto window or the go | During the beta the maintainer may veto for 24 hours after a ballot passes, and his go ends the window early. | /docs/06
+node MERGE | The merge, author kept | The voted commit is merged with its author kept, and the merge is recorded with the checker's signed record of the release branch. | /docs/06
+node RELS | The release and its proofs | The next release carries it: built once, proven, rolled, and read by the auditor after the roll. | /docs/38
+cap stranger | A stranger's change reaches the release | Code from someone with no account here becomes part of a release, and every step that let it in is on record. | FORK CI CHK PROP REV BAL VETO MERGE RELS
+trace 1 | A fork and a commit | A contributor forks the code on the public code host and commits there. The first, on 17 November 2026, put the specification index's key words in the sense of BCP 14. | FORK | outside
+trace 2 | CI on that commit | The maintainer runs the commit's CI; its result stays on the commit. | CI | outside
+trace 3 | The checker's signed record | The host checker reads the commit and signs what it read with a key that never leaves the host. The registry holds only the matching public key and keeps the record whatever it says. | CHK | outside
+trace 4 | The proposal | The change is proposed on EU, the registry that governs code: EU proposal 5. Its declared and its touched paths decide whether it is sensitive. | PROP | governance
+trace 5 | An independent review | A member who is neither the proposer nor its developer approves it. | REV | governance
+trace 6 | The ballot | Members vote by weight, against a quorum of a tenth of their voting power. Proposal 5's ballot closes on 24 November 2026. | BAL | governance
+trace 7 | The veto window or the go | A passed change waits through the maintainer's veto window; his go ends it early. | VETO | governance
+trace 8 | The merge, author kept | The commit is imported with its author and the author's date kept, and the merge is recorded only with the checker's signed record that the release branch holds it. | MERGE | release
+trace 9 | The release and its proofs | It ships in the next release, built once and proven, and the auditor reads the ledger again after the roll. | RELS | release
+```
+
+## View 10 · Accelerators and Brakes
+
+The blocks of View 8 do one of two jobs, and the map shows which: press **Accelerators and brakes** above View 8. Accelerators lower the cost of acting together: the Proxy, OurChat, the Guild, release lines, the currency route and the code passport. Brakes bound what acting can do: the reputation bond, the policy engine, the emission policy, the protected set, IronKey, the Cockpit Card, the event store's auditors and the code host's checker. The system is meant to have both at once, so speed never runs ahead of what someone can check.
+
+## View 11 · Rules, Readers and Regulators
+
+Three layers sit on top of everything above, and none of them moves a unit. An **organization's own rules** act at its registry's rails (V0673). An **outside auditor** reads what a developer or an organization lets them read, and every read is on the record before it is answered (V0671, the evidence in V0672). A **regulator frame**, the frame of a public authority, certifies another frame for named acts (V0671; its pages in V0674 and its officials' own permission in V0675). On the production frames all three are switched off for now: each switch (`COMPLIANCE_PACKS_MODE`, `AUDIT_GRANTS_MODE`, the regulator role and certificate switches) is a separate decision, and the regulators on the network today are demonstrations. The two guides walk the work step by step: [for a regulator's officials](/docs/44) and [for an auditor](/docs/45).
+
+```mermaid
+---
+config:
+  flowchart:
+    rankSpacing: 40
+    nodeSpacing: 22
+    subGraphTitleMargin:
+      top: 6
+      bottom: 14
+---
+flowchart LR
+    subgraph RULESZ["An organization's own rules"]
+        direction TB
+        PKVOTE(["The line's deciders<br/>vote a pack"]):::people
+        PKPACK["Compliance pack<br/>each rule shadow<br/>or enforce"]:::policy
+        PKRAIL["The registry's rails<br/>hold, refuse<br/>or only count"]:::app
+        PKREP["Signed report<br/>on its interval"]:::data
+    end
+    subgraph READZ["An outside auditor"]
+        direction TB
+        AGSIDE(["The side audited<br/>opens a grant"]):::people
+        AGGRANT["Audit grant<br/>a closed list,<br/>1 to 30 days"]:::policy
+        AGAUD(["The auditor<br/>reads"]):::people
+        AGLOG["Read log<br/>written before<br/>the answer"]:::data
+        AGEVID["Evidence manifest<br/>checked offline"]:::ident
+    end
+    subgraph REGZ["A regulator frame"]
+        direction TB
+        RGBIND["The authority's binding<br/>on its own domain"]:::fed
+        RGGEN["The network genesis<br/>signs the claim"]:::fed
+        RGOFF(["Officials<br/>the narrow permission"]):::people
+        RGISS["Two-person issue<br/>ask, then decide<br/>with presence"]:::policy
+        RGCERT["Certificate<br/>signed under<br/>the licence"]:::ident
+        RGWL["Withdrawal list<br/>signed"]:::ident
+        RGPUB["Public page<br/>anyone checks"]:::index
+    end
+    RGSUBJ["The certified frame<br/>verifies and holds it"]:::frame
+
+    PKVOTE --> PKPACK
+    PKPACK -->|"acts at"| PKRAIL
+    PKRAIL -.->|"decisions"| PKREP
+    AGSIDE -->|"opens"| AGGRANT
+    AGAUD -->|"reads under"| AGGRANT
+    AGGRANT -.->|"logs first"| AGLOG
+    AGLOG -.->|"signed as"| AGEVID
+    RGBIND -.->|"verified, its hash recorded"| RGGEN
+    RGGEN -.->|"licence with the claim"| RGISS
+    RGOFF --> RGISS
+    RGISS --> RGCERT
+    RGCERT ==>|"delivered over the federation lane"| RGSUBJ
+    RGWL ==>|"pushed"| RGSUBJ
+    RGCERT -.->|"checked on"| RGPUB
+
+    classDef people fill:#1a2234,stroke:#3B82F6,stroke-width:2px,color:#e4ecf4
+    classDef policy fill:#1f1030,stroke:#A855F7,stroke-width:2px,color:#f3e8ff
+    classDef app fill:#1a1430,stroke:#8B5CF6,stroke-width:2px,color:#e4ecf4
+    classDef data fill:#0b1a24,stroke:#06B6D4,stroke-width:2px,color:#cffafe
+    classDef ident fill:#2a1f0e,stroke:#F59E0B,stroke-width:2px,color:#e4ecf4
+    classDef fed fill:#0c1f2a,stroke:#22D3EE,stroke-width:2px,color:#cffafe
+    classDef index fill:#241428,stroke:#EC4899,stroke-width:2px,color:#fce7f3
+    classDef frame fill:#1a1430,stroke:#8B5CF6,stroke-width:3px,color:#e4ecf4
+```
+
+```archmap
+id: rules-readers-regulators
+title: View 11 · Rules, readers and regulators
+checked: V0675 · 2026-11-25
+layer rules | An organization's own rules | PKVOTE PKPACK PKRAIL PKREP
+layer readers | An outside auditor | AGSIDE AGGRANT AGAUD AGLOG AGEVID
+layer regulator | A regulator frame | RGBIND RGGEN RGOFF RGISS RGCERT RGWL RGPUB RGSUBJ
+node PKVOTE | The line's deciders vote a pack | A pack is a content change on the organization's release line: proposed, checked by the checker, voted by the line's deciders, applied to the organization's own space. | /docs/40
+node PKPACK | Compliance pack | Four rules (approval thresholds, retention, data residency, reporting), each in shadow (it records what it would do) or enforce (it does it). A rule acts at the lower of its own mode and the frame's switch, off by default. | /docs/40
+node PKRAIL | The registry's rails | A payment, contract or treasury draw at or above a threshold is held before any money moves until the owner approves; retention shortens how long records are kept; residency keeps the organization's data in its regions. In shadow they only count. | /docs/40
+node PKREP | Signed report | On its interval the registry writes the pack a report, signed with the registry's key: each rule's mode and the period's decisions, held, released, refused or only counted. | /docs/40
+node AGSIDE | The side audited | A developer for their own account, an organization's owner for the organization, or one platform administrator with a presence proof for the registry's own records. Only they open a grant, and they can end it at any time. | /docs/42
+node AGGRANT | Audit grant | A closed list of reads for one auditor, a purpose, 1 to 30 days. Every read is checked again: the grant live, the caller its auditor, the read in the list, the issuer still holding what it granted. | /docs/42
+node AGAUD | The auditor | Reads under the grant, on this registry or through their own home over the federation lane. Writes nothing. | /docs/45
+node AGLOG | Read log | One row per read, with the digest of the exact answer, written before the answer leaves: a read that cannot be logged is not served. The side audited sees it as it grows. | /docs/42
+node AGEVID | Evidence manifest | The read log signed with the registry's published key; with the answers the auditor kept, the SDK checks it offline, and one changed answer fails it. | /docs/45
+node RGBIND | The authority's binding | A document the authority signs and serves on its own domain: this frame's trust domain, its licence key, a validity date. The state's root of trust. | /docs/43
+node RGGEN | The network genesis | Signs the regulator claim into the frame's licence (jurisdictions, domains, the authority's name) only after the binding verifies, and records the binding's hash. The network's root of trust; it never decides who a regulator is. | /docs/43
+node RGOFF | Officials | Hold the narrow regulator permission: the regulator's page and its acts, and nothing else. | /docs/44
+node RGISS | Two-person issue | The regulator's agent asks; another official decides with presence in the authority's own organization; the agent issues what was decided, once. | /docs/44
+node RGCERT | Certificate | Signed with the key the regulator's licence certifies, inside the claim's jurisdictions and domains, for a closed list of acts, at most 366 days. A demonstration regulator's says so in its own payload. | /docs/43
+node RGWL | Withdrawal list | A withdrawal goes on the regulator's signed list and is pushed to the certified frame; it cannot be undone. | /docs/43
+node RGPUB | Public page | Anyone pastes a certificate and checks it in their own browser, with no account; the SDK's checker does the same offline from public documents. | /docs/44
+node RGSUBJ | The certified frame | Holds a certificate only from an active peer whose licence verdict passes and whose claim covers it, naming this frame, not expired. Its card shows it; its Certificates page keeps it listed with its state. | /docs/43
+```
 
 ## What Crosses a Trust Boundary
 
@@ -720,6 +1046,25 @@ As built by the current frame template:
 | Agent to agent | agent-to-agent (A2A) calls and payments | optional mTLS with IronHand agent certificates; paid work settles through single-use payment authorizations |
 | Auditor to ledger | reads | a read-only database role; nothing in a frame accepts a write from it |
 
+Beyond one frame, the network's public code host and the SDK's proxy add these:
+
+| Crossing | What it carries | How the far side checks it |
+|---|---|---|
+| Anyone to the public code host | reads of the code; a contributor's fork, commit and pull request | a public mirror: registration is closed (the maintainer makes contributor accounts), a new repository other than a fork or a migration is refused at the host's edge, and so are the host's administration and acting as another user |
+| Host checker to the governing registry | a signed record of what it read in one commit: the CI state, the files it touches, a secret scan | the registry holds only the checker's public key, verifies the signature and keeps the record whatever it says; no registry holds a key to the repository |
+| Home registry to the governing registry: the code passport | a fresh signed card for each act of a developer from another registry | relayed by the home over the federation lane; the governing registry takes it only for code governance, at most five minutes old, signed by the home and presented by the home itself |
+| The proxy to the registry, and to its legacy system | calls as its own agent; deliveries back | the registry checks the proxy's agent token like any agent's, its permissions and limits included; the legacy system checks each delivery's signature (`X-Signature-256`) and its key |
+
+The rules, readers and regulators of View 11 add these (each switched off on the production frames for now):
+
+| Crossing | What it carries | How the far side checks it |
+|---|---|---|
+| Frame to frame: the card feed under a residency pack | agent cards | to a peer whose declared region is outside the organization's regions, the feed sends each of its agents' cards as a content-free tombstone (under enforce; shadow only counts), and logs what it served; a registry that declares no region is outside every list |
+| Auditor on another registry to the audited registry | one read under a grant | the auditor's home signs a fresh developer card for each read and writes its own disclosure row first, then relays it over the federation lane; the audited registry checks the card's shape, purpose and age, that the presenter is the card's home (an active peer whose licence verdict passes) and the signature, then the grant's own checks |
+| The genesis to an authority's domain | the authority's binding of a regulator frame | fetched over HTTPS from the authority's own domain, size-bounded, no redirect followed; signed by the key it carries, naming the frame's trust domain and licence key, still valid; its hash goes into the claim |
+| Regulator frame to the frame it certifies | a certificate; the withdrawal list | over the federation lane (mTLS); the certified frame takes it only from an active peer whose licence verdict passes and names the licence the certificate names, whose claim covers its jurisdiction and domain, signed with that licence's key, naming this frame, not expired |
+| Anyone to a regulator's public documents | the binding, the withdrawal list, the licence; a pasted certificate | public reads; a certificate is checked in the reader's own browser, or offline with the SDK, and nothing pasted is sent anywhere |
+
 ## Where the State Lives
 
 | State | Its one writer of record | Kept in | If it is lost |
@@ -730,6 +1075,11 @@ As built by the current frame template:
 | Machine identities | the SPIRE server | SPIRE's own store | workloads re-attest; if SPIRE's store itself is lost, the frame loses its CA key and registrations, gets a new trust root, and every peer must federate with it again |
 | Sessions, locks, rate limits, leader election | each service, as its own user | Redis | nothing to restore: all of it is disposable by design |
 | The federated index | the Directory | its own store | a fresh crawl rebuilds it |
+| An organization's compliance packs, and each decision a rule made | the registry (the line's deciders vote a pack in) | the registry database | restored from backup; the signed reports the organization downloaded still check offline |
+| Audit grants and their read logs | the registry of the side audited | the registry database | restored from backup; the evidence bundle an auditor kept still checks offline against the registry's published key |
+| Certificates a regulator issued, its withdrawal list | the regulator frame's registry | its database; the list is served signed | restored from backup; a certificate is delivered again from the regulator |
+| Certificates a frame holds | the certified frame's registry, after it verified each at receipt | its database | the regulator delivers them again |
+| A regulator frame's binding | the authority, on its own domain | the authority's web server (a frame on its own domain keeps a copy it serves byte for byte) | the authority publishes it again; the genesis's claim records its hash |
 
 ## Reading On
 

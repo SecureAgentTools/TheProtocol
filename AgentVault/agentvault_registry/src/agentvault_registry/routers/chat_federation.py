@@ -21,9 +21,9 @@ speaking for another.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,6 +37,66 @@ from ..services import chat_service as cs
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/federation/chat", tags=["OurChat Federation"])
+
+
+@router.get("/attachments/{attachment_id}")
+async def attachment_for_host(
+    attachment_id: str,
+    peer: str = Depends(require_peer_registry_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    """A file one of OUR residents sent into a thread another registry hosts, for that thread's host alone: the host
+    fetches it once when the card is relayed and serves it to the thread from then on (V0670 70-C5). Any other caller is
+    refused (403), a removed file is 410. Never inline, never sniffed."""
+    if not fed.federation_enabled():
+        raise HTTPException(status_code=501, detail="cross-registry chat is not enabled on this registry")
+    try:
+        att = await fed.attachment_for_host(db, attachment_id, peer)
+    except cs.ChatError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+    from fastapi.responses import FileResponse
+    return FileResponse(att["path"], media_type="application/octet-stream", filename=att["filename"],
+                        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+                                 "X-Attachment-Sha256": str(att.get("sha256") or "")})
+
+
+async def mtls_peer_identity(request: Request) -> Optional[str]:
+    """V0674 74-AT: the calling registry as its client certificate names it, or None. The certificate ALONE: the shared gate also accepts a
+    federation licence header and the internal secret, and a room's file is served over mTLS only. A missing or unverifiable certificate is
+    None (the route then answers as it answers every refusal), never an error that would answer differently."""
+    from ..core.mtls_auth import get_client_spiffe_id
+    try:
+        return await get_client_spiffe_id(request)
+    except HTTPException:
+        return None
+    except Exception:  # noqa: BLE001 - an unreadable certificate is no identity
+        logger.warning("[ROOMFILES] the client certificate could not be read", exc_info=True)
+        return None
+
+
+# the client certificate alone, so the description names the scheme itself (no licence-header dependency here gives it one)
+@router.get("/rooms/{room_ref}/files/{attachment_id}", openapi_extra={"security": [{"mTLSPeer": []}]})
+async def room_file_for_copy(
+    room_ref: str,
+    attachment_id: str,
+    peer: Optional[str] = Depends(mtls_peer_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    """V0674 74-AT: a file posted in a room this registry hosts, for a registry that keeps a copy of the room and seats a current member of it,
+    fetched when one of its members opens the file (services/chat_room_files.serve_to_copy: the checks and their order). Every refusal is the
+    same 404, so an outsider learns nothing about a file; a 410 tells an entitled registry the file's line is gone. Never inline, never sniffed;
+    every fetch is logged."""
+    from fastapi.responses import FileResponse, JSONResponse
+    from ..services import chat_room_files as rf
+    if not fed.federation_enabled():
+        raise HTTPException(status_code=501, detail="cross-registry chat is not enabled on this registry")
+    status_code, out = await rf.serve_to_copy(db, room_ref, attachment_id, peer)
+    if status_code != 200:
+        return JSONResponse(out, status_code=status_code)
+    return FileResponse(out["path"], media_type="application/octet-stream", filename=out["filename"],
+                        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+                                 "Content-Security-Policy": "default-src 'none'; sandbox",
+                                 "X-Attachment-Sha256": str(out.get("sha256") or "")})
 
 
 def _translate(e: Exception):
@@ -92,24 +152,32 @@ async def deliver(
     # registry, so this is the only push that reaches them.
     if not out.get("duplicate") and (out.get("residents") or out.get("resident_agents")):
         m_in = envelope.get("message") or {}
-        payload = {"id": out.get("message_id"), "seq": out.get("seq"),
+        payload = {"id": out.get("message_id"), "seq": out.get("seq"), "host_seq": out.get("remote_seq"),
                    "conversation_id": out.get("conversation_id"),
                    "kind": m_in.get("kind"), "body": m_in.get("body"), "card": m_in.get("card"),
                    "sender_ptype": out.get("sender_ptype") or "remote",
                    "sender_id": out.get("sender_local") or (m_in.get("sender") or {}).get("id"),
-                   "sender_name": out.get("sender_display"), "client_ref": m_in.get("client_ref")}
+                   "sender_name": out.get("sender_display"), "client_ref": m_in.get("client_ref"),
+                   "mentions": out.get("mentions") or []}       # Batch B P2: the live copy names them too
+        if (out.get("sender_ptype") or "remote") == "remote":      # V0670 70-C9: a remote sender's stated identity, as the thread read serves it
+            _sid = (await cs.remote_identities(db, [cs.principal_key("remote", out.get("sender_local") or "")])).get(
+                cs.principal_key("remote", out.get("sender_local") or ""))
+            if _sid:
+                payload["sender_identity"] = _sid
         # §TWOAGENT G1 step 2: the recipients are the mirror's ACTIVE local rows (developers AND agents), never the
         # sender itself: our own relayed message coming home with its canonical seq must not wake the agent that
         # wrote it (the echo half of the loop guard). A pending agent is told of the knock instead.
         sender_key = cs.principal_key(out.get("sender_ptype") or "remote", out.get("sender_local") or "")
         conv = await cs._get_conversation(db, out["conversation_id"])
         recipients = await cs.recipients_snapshot(db, conv, _KeyOnly(sender_key))
+        # V0677 77-L1: under the copy's own kind. A copied room line was delivered as "dm", so live_wakes woke every on-call
+        # agent here with every line of the room and notice_type_for made each one a direct-message notice
         cs.deliver(
-            out["conversation_id"], "dm", payload, recipients,
+            out["conversation_id"], conv.kind, payload, recipients,
             str(out.get("sender_display") or ""))
         for did in out.get("pending_agents") or []:
             cs.spawn(cs.notify_request_received(
-                out["conversation_id"], "dm", did, payload, str(out.get("sender_display") or "")))
+                out["conversation_id"], conv.kind, did, payload, str(out.get("sender_display") or "")))
     return out
 
 
@@ -152,6 +220,34 @@ async def relay_event(
     return out
 
 
+class AgentWordIn(BaseModel):
+    dids: List[str] = Field(..., max_length=100, description="agents of THIS registry the caller (a room's host) has asked about")
+
+
+@router.post("/agents/mtls")
+async def agents_mtls_word(req: AgentWordIn, peer: str = Depends(require_peer_registry_identity), db: AsyncSession = Depends(get_db)):
+    """V0671 71-RM2, HOME side: the mTLS word (enrolled, and when revoked) of this registry's own agents that hold a seat in a room the CALLER hosts: what a host
+    asks before it admits a post in a room that asks agents for an active identity, instead of relying on the home's claim alone. Peer registries only (mTLS);
+    nothing is said of an agent the caller has no seat for."""
+    if not fed.federation_enabled():
+        raise HTTPException(status_code=501, detail="cross-registry chat is not enabled on this registry")
+    from ..services import chat_rooms as rooms
+    return await rooms.word_for_host(db, peer, req.dids)
+
+
+@router.get("/rooms/{room_ref}/rule")
+async def room_rule(room_ref: str, peer: str = Depends(require_peer_registry_identity), db: AsyncSession = Depends(get_db)):
+    """V0671 71-RM1: the room's agent-mTLS rule as it stands now, for a registry that has a member in it (a copy asks before it refuses
+    one of its own agents for the rule). Peer registries only (mTLS); to a registry with no seat the room does not exist."""
+    if not fed.federation_enabled():
+        raise HTTPException(status_code=501, detail="cross-registry chat is not enabled on this registry")
+    from ..services import chat_rooms as rooms
+    try:
+        return await rooms.rule_for_peer(db, room_ref, peer)
+    except cs.ChatError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+
+
 class _KeyOnly:
     """The one attribute `recipients_snapshot` reads from a sender: its principal key."""
 
@@ -168,6 +264,8 @@ class StateChange(BaseModel):
     household_of: Optional[str] = Field(None, max_length=320)
     participant_display: Optional[str] = Field(None, max_length=200)
     client_ref: Optional[str] = Field(None, min_length=8, max_length=64)
+    # Batch B P4: an agent's home gives its word for the agent's mTLS identity when it accepts an invite to a room
+    member_mtls: Optional[Dict[str, Any]] = None
 
 
 @router.post("/state")
@@ -190,7 +288,8 @@ async def state_change(
     try:
         return await fed.apply_remote_state(db, req.conversation_ref, req.participant_key, req.state, peer,
                                             household_of=req.household_of,
-                                            participant_display=req.participant_display, client_ref=req.client_ref)
+                                            participant_display=req.participant_display, client_ref=req.client_ref,
+                                            member_mtls=req.member_mtls)
     except cs.ChatError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail)
 
@@ -200,6 +299,10 @@ class RoomJoin(BaseModel):
     room_ref: str = Field(..., max_length=64, description="The HOST's conversation id of the room")
     participant_key: str = Field(..., max_length=320, description="id@https://their.registry (the caller's own)")
     participant_display: Optional[str] = Field(None, max_length=200)
+    # Batch B P4: an agent's home's word for its mTLS identity ({enrolled, revoked_at}); a room that asks for it reads it
+    member_mtls: Optional[Dict[str, Any]] = None
+    # V0670 70-C9: the public identity the joiner's own home states for it (a person's flare); kept only for the caller's own member
+    participant_identity: Optional[Dict[str, Any]] = None
 
 
 @router.post("/rooms/join")
@@ -221,7 +324,8 @@ async def room_join(
         raise HTTPException(status_code=501, detail="cross-registry chat is not enabled on this registry")
     from agentvault_registry.services import chat_rooms as rooms
     try:
-        return await rooms.seat_remote(db, req.room_ref, req.participant_key, req.participant_display, peer)
+        return await rooms.seat_remote(db, req.room_ref, req.participant_key, req.participant_display, peer,
+                                       member_mtls=req.member_mtls, identity=req.participant_identity)
     except cs.ChatError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail)
 
@@ -236,6 +340,10 @@ class RelaySend(BaseModel):
     body: Optional[str] = Field(None, max_length=8192)
     card: Optional[Dict[str, Any]] = None
     client_ref: str = Field(..., min_length=8, max_length=64)
+    # Batch B P4: an agent sender's home's word for its mTLS identity ({enrolled, revoked_at}), asked in a room that wants it
+    sender_mtls: Optional[Dict[str, Any]] = None
+    # V0670 70-C9: the public identity the sender's own home states for a person sender (their flare); kept on their seat only
+    sender_identity: Optional[Dict[str, Any]] = None
 
 
 @router.post("/relay-send", status_code=201)
@@ -290,7 +398,7 @@ async def relay_send(
     part = (await db.execute(select(ConversationParticipant).where(
         ConversationParticipant.conversation_id == conv.id,
         ConversationParticipant.ptype == "remote",
-        ConversationParticipant.remote_key == req.sender_key))).scalars().first()
+        ConversationParticipant.remote_key.in_(fed.remote_key_forms(req.sender_key))))).scalars().first()   # V0670 70-C12
     if part is None:
         raise HTTPException(status_code=403,
                             detail=f"'{req.sender_key}' is not a participant in that thread")
@@ -300,10 +408,23 @@ async def relay_send(
     from agentvault_registry.services import chat_rooms as rooms
     try:
         await rooms.relay_gate(db, conv, part)
+        # Batch B P4: in a room that asks for agent mTLS, every relayed post of an agent carries its home's word for it, and the host asks the home
+        # itself (V0671 71-RM2: a lapse the post's own word does not carry is refused here too). V0674 74-KS: the one predicate the seat was kept on
+        # (rooms.vouch_verdict), never this registry's copy of its card; a withdrawn vouch refuses the post and drops the seat.
+        sk = fed.parse_remote_key(req.sender_key or "")
+        if cs.room_requires_agent_mtls(conv) and sk and rooms._is_agent_key(sk[0]):
+            await rooms.post_vouched_or_hold(db, part, sk[0], sk[1], req.sender_mtls)
     except cs.ChatError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail)
 
-    actor = cs.Actor("remote", display_name=req.sender_display or req.sender_key)
+    # V0670 70-C9: what its home states for this sender is kept on its seat (the caller was proved to BE the sender's home above, so it states for
+    # its own member only: keep_on_seat refuses a block for anyone else's)
+    from agentvault_registry.services import chat_remote_identity as _rid
+    _rid.keep_on_seat(part, req.sender_identity, sender_base)
+    # V0669: the name its home stated, else the one this registry knows (its seat, our copy of its card, the fallback): never
+    # the raw key, which used to name the line on the host's live payload and in every delivery to the other members' homes
+    sender_name = cs.clean_display_name(req.sender_display) or await cs.remote_known_name(db, req.sender_key)
+    actor = cs.Actor("remote", display_name=sender_name)
     # Actor has no 'remote' branch by design (it models THIS registry's
     # principals); the insert path takes the sender fields explicitly instead.
     queued = []
@@ -313,21 +434,27 @@ async def relay_send(
         # canonical seq), in the message's own transaction: a failure here stores nothing and the sender's home
         # answers "NOT sent", where it used to store a message no other registry would ever receive.
         try:
-            queued.append(await fed.enqueue_delivery(db, conv, m, req.sender_display or req.sender_key))
+            queued.append(await fed.enqueue_delivery(db, conv, m, sender_name))
         except Exception as e:  # noqa: BLE001 — refused by name, never swallowed
             await db.rollback()
             logger.warning("[CHATFED] relay-send: delivery rows not written for %s: %s", conv.id, type(e).__name__)
             raise cs.ChatError(503, "the relayed message could not be queued for delivery; nothing was stored") from e
     try:
+        # V0670 70-C5: a file card's file is fetched from the sender's home and kept here under the card's id, before
+        # anything is stored, so the host serves the file the card names; any refusal stores nothing (the home says NOT sent)
+        card = await fed.take_relayed_file(db, conv, req.sender_key, sender_base, req.card) if req.kind == "card" else req.card
         msg, duplicate = await cs.insert_remote_message(
-            db, conv, part, req.sender_key, req.sender_display or req.sender_key,
-            req.kind, req.body, req.card, req.client_ref, before_commit=_queue)
+            db, conv, part, req.sender_key, req.sender_display,
+            req.kind, req.body, card, req.client_ref, before_commit=_queue)
     except cs.ChatError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail)
     del actor
 
     payload = cs.serialize_message(msg)
-    payload["sender_name"] = req.sender_display or req.sender_key
+    payload["sender_name"] = sender_name
+    _sid = (await cs.remote_identities(db, [cs.principal_key("remote", req.sender_key)])).get(cs.principal_key("remote", req.sender_key))
+    if _sid:
+        payload["sender_identity"] = _sid          # V0670 70-C9: the sender's stated identity rides the live line too
     if not duplicate:
         # §TWOAGENT G1 step 3: the REAL sender, so a participant here who blocks that remote principal is skipped
         # (it used to be a stand-in developer -1, which nobody could block)

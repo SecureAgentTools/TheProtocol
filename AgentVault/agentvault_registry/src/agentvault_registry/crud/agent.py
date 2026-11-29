@@ -11,12 +11,6 @@ from ..models import Agent
 
 logger = logging.getLogger(__name__)
 
-# `last_active_at` heartbeat throttle. Process-local by design: with N workers the worst case is
-# N writes per agent per interval instead of one per request, which is still ~1% of the previous
-# traffic and needs no coordination to achieve.
-_LAST_SEEN: dict = {}
-_HEARTBEAT_INTERVAL_S = 60.0
-_LAST_SEEN_MAX = 20000
 
 
 async def get_agent_by_client_id(db: AsyncSession, client_id: str) -> Optional[Agent]:
@@ -185,32 +179,9 @@ async def update_agent_last_active(db: AsyncSession, agent_id: int) -> None:
     3. **It does not write on every request.** Per-request granularity on a "last seen"
        timestamp buys nothing and was the source of the contention. One write per agent per
        minute is the same information at ~1% of the row traffic.
+
+    V0677 77-HB2: the minute is now one minute for the whole registry, not one per worker
+    (services/agent_presence.py: this worker's memory first, then one Redis key per agent).
     """
-    import time as _time
-
-    now = _time.monotonic()
-    prev = _LAST_SEEN.get(agent_id)
-    if prev is not None and (now - prev) < _HEARTBEAT_INTERVAL_S:
-        return
-    # Claim the slot BEFORE writing: if the write fails we still wait a full interval rather
-    # than letting every request retry into the same contended row.
-    _LAST_SEEN[agent_id] = now
-    if len(_LAST_SEEN) > _LAST_SEEN_MAX:
-        cutoff = now - _HEARTBEAT_INTERVAL_S
-        for k in [k for k, v in _LAST_SEEN.items() if v < cutoff]:
-            _LAST_SEEN.pop(k, None)
-
-    try:
-        from ..database import AsyncSessionLocal
-        from sqlalchemy import text
-        async with AsyncSessionLocal() as hb:
-            # Give up in 250ms instead of queueing to the 10s database ceiling: a stale
-            # heartbeat is worth nothing, and waiting for one costs a request.
-            await hb.execute(text("SET LOCAL lock_timeout = '250ms'"))
-            await hb.execute(
-                text("UPDATE agents SET last_active_at = now() WHERE id = :i"),
-                {"i": agent_id},
-            )
-            await hb.commit()
-    except Exception as exc:  # noqa: BLE001 — deliberately total
-        logger.debug("last_active_at heartbeat skipped for agent %s: %s", agent_id, exc)
+    from ..services.agent_presence import stamp_called
+    await stamp_called([agent_id])

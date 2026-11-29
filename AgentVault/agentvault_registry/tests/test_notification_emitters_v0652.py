@@ -122,7 +122,7 @@ def test_guild_owners_are_told_once_each(monkeypatch):
 
 def test_the_losing_bids_hear_it_after_the_award_claim():
     from agentvault_registry.routers import guild
-    src = inspect.getsource(guild.award)
+    src = inspect.getsource(guild._award)        # the award's body (Batch B P1: the route calls it)
     assert "RETURNING bidder_did, home_registry_url" in src
     claim, commit, told = (src.index("WHERE id=:o AND status='open'"), src.index("await db.commit()"),
                            src.index('_notify_owners("guild.bid_declined"'))
@@ -133,7 +133,7 @@ def test_the_losing_bids_hear_it_after_the_award_claim():
 
 def test_a_cancelled_orders_bidders_hear_it_with_the_reason():
     from agentvault_registry.routers import guild
-    src = inspect.getsource(guild.cancel)
+    src = inspect.getsource(guild._cancel)       # the cancel's body (Batch B P1: the route calls it)
     claim, told = src.index("UPDATE guild_work_orders SET status='cancelled'"), src.index('_notify_owners("guild.order_cancelled"')
     assert claim < src.rindex("await db.commit()", 0, told) < told
     assert 'if reason else' in src and 'd != o["poster_did"]' in src

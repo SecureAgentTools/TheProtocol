@@ -90,10 +90,11 @@ def test_one_setting_for_both_and_the_old_contract_name_still_counts(monkeypatch
         assert g.grace_hours() == 48, bad               # nonsense falls back, never to no grace at all
 
 
-def test_a_guild_order_goes_to_dispute_after_the_grace_not_an_hour(monkeypatch):
+def test_an_awarded_guild_order_lapses_after_seven_days_not_a_dispute_after_the_grace(monkeypatch):
+    """V0669 T1 (his answer 5, room seq 6092): the reaper no longer disputes an awarded order at the deadline plus the grace; it lapses it LAPSE_DAYS after the work
+    deadline (the database tests of tests/test_guild_spend_and_lapse_v0669_db.py run it). The sweep reads the lapsing orders with that day count, not the grace."""
     from agentvault_registry.background_tasks import guild_order_reaper as reaper
-    from agentvault_registry.services import deadline_grace
-    monkeypatch.setattr(deadline_grace, "grace_hours", lambda: 24)
+    monkeypatch.delenv("GUILD_LAPSE_DAYS", raising=False)
     db = _Db([("status='open'", _Result([]))])
 
     async def zero(db):
@@ -102,11 +103,22 @@ def test_a_guild_order_goes_to_dispute_after_the_grace_not_an_hour(monkeypatch):
     monkeypatch.setattr(reaper, "_sweep_stuck_money_states", zero)
     monkeypatch.setattr(reaper, "_sweep_abandoned_submitted", zero)
     asyncio.run(reaper._sweep_once())
-    overdue = [(s, p) for s, p in db.calls if "WHERE status='awarded' AND deadline" in s]
-    assert overdue, "the sweep reads the overdue awarded orders"
-    sql, params = overdue[0]
-    assert "interval '1 hour'" not in sql
-    assert params.get("grace_h") == 24, params
+    lapsing = [(s_, p_) for s_, p_ in db.calls if "WHERE status='awarded' AND dispute_id IS NULL AND deadline" in s_]
+    assert lapsing, "the sweep reads the awarded orders past their lapse day"
+    sql, params = lapsing[0]
+    assert params.get("d") == 7 and "grace_h" not in params, params
+    assert not [s_ for s_, _ in db.calls if "deadline_missed" in s_ or "SET status='disputed'" in s_]      # nothing is disputed by the sweep any more
+
+
+def test_the_lapse_days_are_seven_by_default_and_nonsense_falls_back(monkeypatch):
+    from agentvault_registry.background_tasks import guild_order_reaper as reaper
+    monkeypatch.delenv("GUILD_LAPSE_DAYS", raising=False)
+    assert reaper.lapse_days() == 7 and reaper.lapse_words() == "7 days"
+    monkeypatch.setenv("GUILD_LAPSE_DAYS", "14")
+    assert reaper.lapse_days() == 14
+    for bad in ("0", "-3", "abc", "400"):
+        monkeypatch.setenv("GUILD_LAPSE_DAYS", bad)
+        assert reaper.lapse_days() == 7, bad
 
 
 def test_a_contract_goes_to_dispute_after_the_same_grace(monkeypatch):
@@ -136,14 +148,14 @@ def test_the_guild_reminder_says_the_grace(monkeypatch):
     monkeypatch.setattr(push_notify, "notify_agent_owners", owners)
     monkeypatch.setattr(push_notify, "claim_once", claim)
     monkeypatch.setattr(gr, "_tell_the_agent", thread)
-    monkeypatch.setattr(deadline_grace, "grace_hours", lambda: 24)
+    monkeypatch.delenv("GUILD_LAPSE_DAYS", raising=False)
     when = dt.datetime(2026, 11, 9, 12, 0, tzinfo=dt.timezone.utc)
     rows = [{"id": "gwo_1", "title": "Port the docs", "status": "awarded", "poster_did": "did:p", "worker_did": "did:w",
              "deadline": when}]
     monkeypatch.setattr(gr, "AsyncSessionLocal", lambda: _Db([("FROM guild_work_orders", _Result(rows))]))
     assert asyncio.run(gr.remind_deadlines()) == 1
     push, mine = sent
-    assert "a day after" in push[2] and "an hour after" not in push[2]
+    assert "7 days after the deadline it lapses" in push[2] and "take the order back" in push[2] and "dispute" not in push[2], push[2]
     assert mine[0] == "thread" and mine[2] == push[2]          # both reminders say the same, the agent's thread too
 
 
@@ -216,6 +228,6 @@ def test_a_bid_with_no_eta_keeps_the_order_deadline(monkeypatch):
 
 def test_the_reapers_read_one_rule():
     from agentvault_registry.background_tasks import contract_reaper, guild_order_reaper
-    assert "grace_hours()" in inspect.getsource(guild_order_reaper._sweep_once)
+    assert "lapse_days()" in inspect.getsource(guild_order_reaper._sweep_once)      # V0669 T1: the guild order lapses instead of being disputed after the grace
     assert "grace_hours()" in inspect.getsource(contract_reaper._sweep_deadline_disputes)
     assert 'os.getenv("CONTRACT_DEADLINE_GRACE_HOURS"' not in inspect.getsource(contract_reaper._sweep_deadline_disputes)

@@ -35,9 +35,10 @@ import json
 import logging
 import os
 import ssl
+import time
 import uuid
 from datetime import datetime, timezone, timedelta
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import httpx
 from sqlalchemy import select, update
@@ -45,9 +46,17 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
 from ..database.connection import AsyncSessionLocal as async_session_maker
-from ..leader import try_acquire_leadership
+from ..leader import get_redis, try_acquire_leadership
+from ..metrics_exporter import (
+    REPLICATION_LAG_SECONDS,
+    REPLICATION_LAST_STORED_BATCH,
+    REPLICATION_POSITION,
+    REPLICATION_STORE_FAILURES,
+)
 from ..models.db_models import ForeignEventModel, CrossFramePeerModel
 from .websocket_publisher import connection_manager as _ws_connection_manager
+from .replication_cursor import event_seq, next_cursor
+from .replication_facts import lag_seconds, peer_facts
 
 # Whitelist of event types that cross-frame replication should also
 # publish to the local WS broadcast channel. Narrow by design — broadcasting
@@ -95,6 +104,101 @@ LEADER_CHECK_INTERVAL = 5  # seconds between leadership re-checks while non-lead
 # Active per-peer polling tasks — supervisor manages this dict.
 _active_tasks: Dict[str, asyncio.Task] = {}
 _shutdown_event: Optional[asyncio.Event] = None
+
+# V0677 77-S2: batches a peer's copy could not store, counted per peer since this process started. A batch that could
+# not be stored leaves that peer's position where it was (replication_cursor.next_cursor), so it is asked for again.
+_store_failures: Dict[str, int] = {}
+# V0677 77-S2: when a fetched batch was last stored, per peer (unix seconds), since this process started.
+_last_stored_batch_at: Dict[str, float] = {}
+
+# V0677 77-S2: the poll task runs in one worker (the leader) and /projections/cross-frame-audit is answered by any, so
+# the poller's two process-held facts are shared in Redis (as the stats loop shares its event counts). Hashes keyed
+# by the peer's frame id; HINCRBY and HSET only, so two writers never read-modify-write one value.
+_SHARED_FAILURES_KEY = "eventstore:replication:store_failures"
+_SHARED_STORED_AT_KEY = "eventstore:replication:last_stored_batch_at"
+
+_EPOCH = datetime.fromtimestamp(0, tz=timezone.utc)
+
+
+class ReplicationStoreError(Exception):
+    """One event could not be stored for a reason other than "it is already there"."""
+
+
+def replication_store_failures() -> Dict[str, int]:
+    """Failed batches per peer since this process started (a copy, for a status read or a test)."""
+    return dict(_store_failures)
+
+
+def _observe_turn(frame_id: str, position: int, newest: Optional[datetime], stored_at: Optional[float],
+                  failed: bool) -> None:
+    """V0677 77-S2: one poll turn's facts into /metrics. Never raises: a metric must not stop the copy."""
+    try:
+        if failed:
+            REPLICATION_STORE_FAILURES.labels(frame=frame_id).inc()
+        REPLICATION_POSITION.labels(frame=frame_id).set(position)
+        if stored_at is not None:
+            REPLICATION_LAST_STORED_BATCH.labels(frame=frame_id).set(stored_at)
+        lag = lag_seconds(datetime.now(timezone.utc), newest)
+        if lag is not None:  # no stored event yet: the lag is unknown and the series stays unset, not 0
+            REPLICATION_LAG_SECONDS.labels(frame=frame_id).set(lag)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[Replicator:{frame_id}] metrics not set: {e}")
+
+
+async def _share_turn(frame_id: str, failed: bool, stored_at: Optional[float]) -> None:
+    """V0677 77-S2: share a failed or a stored batch with the other workers. Best effort: never raises."""
+    if not failed and stored_at is None:
+        return
+    try:
+        r = await get_redis()
+        if r is None:
+            return
+        if failed:
+            await r.hincrby(_SHARED_FAILURES_KEY, frame_id, 1)
+        if stored_at is not None:
+            await r.hset(_SHARED_STORED_AT_KEY, frame_id, repr(stored_at))
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[Replicator:{frame_id}] state not shared: {e}")
+
+
+async def _shared_peer_state() -> Tuple[Optional[Dict[str, int]], Optional[Dict[str, float]]]:
+    """(failed batches, last stored batch time) per peer frame, for any worker.
+
+    From Redis, where the polling worker shares them. Without REDIS_URL there is no leader and every worker polls for
+    itself, so this process's own are the answer. With REDIS_URL set but Redis unreadable: (None, None), because a
+    count nobody could read is not 0.
+    """
+    if not os.getenv("REDIS_URL"):
+        return dict(_store_failures), dict(_last_stored_batch_at)
+    try:
+        r = await get_redis()
+        if r is None:
+            return None, None
+        raw_failures = await r.hgetall(_SHARED_FAILURES_KEY) or {}
+        raw_stored = await r.hgetall(_SHARED_STORED_AT_KEY) or {}
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[Replicator] shared state not read: {e}")
+        return None, None
+    failures: Dict[str, int] = {}
+    for fid, value in raw_failures.items():
+        try:
+            failures[fid] = int(value)
+        except (TypeError, ValueError):
+            continue
+    stored: Dict[str, float] = {}
+    for fid, value in raw_stored.items():
+        try:
+            stored[fid] = float(value)
+        except (TypeError, ValueError):
+            continue
+    return failures, stored
+
+
+async def replication_peer_facts(db) -> Dict[str, dict]:
+    """V0677 77-S2: per peer frame, what its copy reports (services/replication_facts.py). Read-only."""
+    peers = (await db.execute(select(CrossFramePeerModel))).scalars().all()
+    failures, stored = await _shared_peer_state()
+    return peer_facts(peers, failures, stored, datetime.now(timezone.utc))
 
 
 # ─── Env-var bootstrap (back-compat) ───────────────────────────────
@@ -281,7 +385,7 @@ async def _publish_foreign_event_to_ws(frame_id: str, event: dict, ts: datetime)
         )
 
 
-async def _store_foreign_event(frame_id: str, event: dict) -> bool:
+async def _store_foreign_event(frame_id: str, event: dict, strict: bool = False) -> bool:
     """Insert a foreign event. Returns True if new, False if duplicate.
 
     Uses INSERT ... ON CONFLICT (frame_id, source_event_id) DO NOTHING.
@@ -317,6 +421,7 @@ async def _store_foreign_event(frame_id: str, event: dict) -> bool:
                     source_service=event.get("source_service"),
                     idempotency_key=event.get("idempotency_key"),
                     verified=False,
+                    source_seq=event_seq(event),  # V0677 77-S2: the peer's own position for this event
                 )
                 .on_conflict_do_nothing(index_elements=["frame_id", "source_event_id"])
                 .returning(ForeignEventModel.id)
@@ -336,10 +441,13 @@ async def _store_foreign_event(frame_id: str, event: dict) -> bool:
         except Exception as e:
             await db.rollback()
             logger.error(f"[Replicator] Store error: {e}")
+            if strict:
+                # V0677 77-S2: the caller must know this event is NOT in the copy, so it does not move past it.
+                raise ReplicationStoreError(str(e)) from e
             return False
 
 
-async def _store_foreign_events_bulk(frame_id: str, events: list) -> int:
+async def _store_foreign_events_bulk(frame_id: str, events: list) -> Optional[int]:
     """Bulk-insert foreign events in a single round-trip. Returns count of
     newly-inserted rows.
 
@@ -379,7 +487,9 @@ async def _store_foreign_events_bulk(frame_id: str, events: list) -> int:
             "timestamp": ts,
             "source_service": event.get("source_service"),
             "idempotency_key": event.get("idempotency_key"),
+            # V0677 77-S2: never True here: the export carries no signature to check (see db_models.ForeignEventModel)
             "verified": False,
+            "source_seq": event_seq(event),  # V0677 77-S2: the peer's own position for this event
         })
         parsed.append((event, source_id, new_id, ts))
 
@@ -404,14 +514,18 @@ async def _store_foreign_events_bulk(frame_id: str, events: list) -> int:
             # Fallback: try each event one at a time so a single bad row
             # doesn't lose the whole batch.
             count = 0
-            for event in events:
-                if await _store_foreign_event(frame_id, event):
-                    count += 1
+            try:
+                for event in events:
+                    if await _store_foreign_event(frame_id, event, strict=True):
+                        count += 1
+            except ReplicationStoreError:
+                return None
             return count
         except Exception as e:
             await db.rollback()
             logger.error(f"[Replicator] Bulk store error: {e}")
-            return 0
+            # V0677 77-S2: None says "the batch is not stored", which 0 ("nothing new") cannot say.
+            return None
 
     if not inserted_ids:
         return 0
@@ -465,20 +579,29 @@ async def _peer_poll_loop(frame_id: str):
                 logger.warning(f"[Replicator:{frame_id}] Fetch failed: {e}")
                 events = []
 
+            # V0677 77-S2: this turn's facts for /metrics and the other workers. With nothing fetched (a quiet peer, or a
+            # fetch that failed) the position stays and the lag keeps growing from the last stored event.
+            position, newest, stored_at, failed = last_seq, row.last_timestamp, None, False
             if events:
                 # 2026-05-02: bulk INSERT instead of N per-event round-trips.
                 # Drops batch DB time from ~5-10s to ~50-100ms for a 1000-event
                 # batch, lifting effective replication throughput from
                 # ~150 events/s to ~1000 events/s under saturation.
                 new_count = await _store_foreign_events_bulk(frame_id, events)
+                stored = new_count is not None
+                if not stored:
+                    # V0677 77-S2: the batch is not in the copy, so the position stays and the next poll asks again.
+                    _store_failures[frame_id] = _store_failures.get(frame_id, 0) + 1
+                    logger.warning(
+                        f"[Replicator:{frame_id}] {len(events)} fetched event(s) could not be stored; "
+                        f"the position stays at seq {last_seq} and the batch is asked for again"
+                    )
+                    new_count = 0
 
-                # Compute latest seq + timestamp from the batch.
-                latest_seq = last_seq
+                # The position after this batch (it moves only when the batch was stored), and the newest timestamp.
+                latest_seq = next_cursor(last_seq, events, stored)
                 latest_ts = row.last_timestamp or datetime.fromtimestamp(0, tz=timezone.utc)
-                for event in events:
-                    s = event.get("seq")
-                    if s is not None and int(s) > latest_seq:
-                        latest_seq = int(s)
+                for event in events if stored else ():
                     ts_str = event.get("timestamp", "")
                     try:
                         ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
@@ -507,6 +630,15 @@ async def _peer_poll_loop(frame_id: str):
                         f"(seq watermark {last_seq} → {latest_seq})"
                     )
 
+                position, failed = latest_seq, not stored
+                if stored:
+                    stored_at = time.time()
+                    _last_stored_batch_at[frame_id] = stored_at
+                    if latest_ts != _EPOCH:  # a stored batch whose events carry no readable timestamp moves nothing
+                        newest = latest_ts
+
+            _observe_turn(frame_id, position, newest, stored_at, failed)
+            await _share_turn(frame_id, failed, stored_at)
             await asyncio.sleep(interval)
     except asyncio.CancelledError:
         logger.info(f"[Replicator:{frame_id}] Poll task cancelled")

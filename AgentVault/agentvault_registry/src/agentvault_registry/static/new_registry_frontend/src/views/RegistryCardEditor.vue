@@ -13,13 +13,14 @@ import {
 } from '@/services/api/registryCardAdmin'
 import { useLogger } from '@/composables/useLogger'
 import { useI18n } from '@/composables/useI18n'
+import RegistryCardView from '@/components/registry/RegistryCardView.vue'
 import Icon from '@/components/Icon.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import { searchPlaces, PLACE_QUERY_MIN, type PlaceSearch } from '@/services/api/geocode'
 import FlareEncirclement from '@/components/common/FlareEncirclement.vue'
 
 const log = useLogger('RegistryCardEditor')
-const { t } = useI18n()
+const { t, tp } = useI18n()
 
 const loading = ref(true)
 const saving = ref(false)
@@ -377,7 +378,7 @@ onMounted(() => {
     <!-- Hero -->
     <section class="rce-hero">
       <div class="rce-hero-inner">
-        <div class="rce-chip"><span class="rce-chip-dot"></span>{{ t('registryCardEditorView.hero.chip') }}</div>
+        <div class="rce-chip"><span class="rce-chip-dot"></span>{{ card?.registry_card_version ? tp('registryCardEditorView.hero.chip', 'REGISTRY CARD v{version}', { version: card.registry_card_version }) : t('registryCardEditorView.hero.chipNoVersion', 'REGISTRY CARD') }}</div>
         <h1 class="rce-h1">
           <!-- the space sits outside the span: a whitespace-only first child is dropped by Vue's whitespace condensing, and the
                heading read "Self-describingfederation peer card" (the camera, 2026-10-13) -->
@@ -681,23 +682,11 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- Economic (derived display) -->
-      <section class="rc-section">
-        <h2>{{ t('registryCardEditorView.sections.economic') }} <span class="rc-locked">{{ t('registryCardEditorView.badges.derived') }}</span></h2>
-        <div class="rc-field-row"><label>{{ t('registryCardEditorView.economic.intraFee') }}</label><code>{{ card.fees.intra_registry?.base_rate_percent }}%</code></div>
-        <div class="rc-field-row"><label>{{ t('registryCardEditorView.economic.crossFee') }}</label><code>{{ card.fees.cross_registry?.base_rate_percent }}% → {{ card.fees.cross_registry?.fee_recipient }}</code></div>
-        <div class="rc-field-row">
-          <label>{{ t('registryCardEditorView.economic.hostingFee') }}</label>
-          <code v-if="card.fees.hosting?.enabled">{{ card.fees.hosting.rate_percent_of_agent_service_fee }}% {{ t('registryCardEditorView.economic.hostingEnabled') }}</code>
-          <code v-else>{{ t('registryCardEditorView.economic.hostingDisabled') }}</code>
-        </div>
-        <div class="rc-field-row"><label>{{ t('registryCardEditorView.economic.feeCollector') }}</label><code>{{ card.fees.fee_collector_address }}</code></div>
-        <div class="rc-field-row"><label>{{ t('registryCardEditorView.economic.waterfall') }}</label><code>{{ card.fees.fee_waterfall_policy }}</code></div>
-        <div class="rc-field-row"><label>{{ t('registryCardEditorView.economic.supplyStatus') }}</label>
-          <code :style="{ color: card.economic.supply_invariant_status === 'OK' ? '#00e676' : '#ff5252' }">
-            {{ card.economic.supply_invariant_status }} (Δ {{ card.economic.supply_invariant_delta }})
-          </code>
-        </div>
+      <!-- V0677 77-KC: the derived panes read the card through the one view every surface uses: the whole card as the
+           registry publishes it, each field marked derived, set here, or signature. -->
+      <section class="rc-section" data-testid="rce-published-card">
+        <h2>{{ t('registryCardEditorView.sections.published', 'The card as published') }} <span class="rc-locked">{{ t('registryCardEditorView.badges.derived') }}</span></h2>
+        <RegistryCardView :card="card as any" :signature-verified="null" />
       </section>
 
       <!-- Jurisdiction profile — computed from this deployment's declaration, signed into
@@ -856,18 +845,9 @@ onMounted(() => {
       <!-- Signing key -->
       <section class="rc-section">
         <h2>{{ t('registryCardEditorView.sections.signingKey') }}</h2>
-        <div class="rc-field-row" v-if="card.signature">
-          <label>{{ t('registryCardEditorView.signingKey.currentKid') }}</label>
-          <code>{{ card.signature.kid }}</code>
-        </div>
-        <div class="rc-field-row" v-if="card.signature">
-          <label>{{ t('registryCardEditorView.signingKey.algorithm') }}</label>
-          <code>{{ card.signature.alg }}</code>
-        </div>
-        <div class="rc-field-row" v-if="card.signature">
-          <label>{{ t('registryCardEditorView.signingKey.signedFields') }}</label>
-          <code>{{ card.signature.signed_canonical.length }} {{ t('registryCardEditorView.signingKey.canonicalPaths') }}</code>
-        </div>
+        <!-- V0678 78-KC: the key ID, its algorithm and the signed fields show once, in the card as published above (its
+             Signature section); this section keeps what only it offers, the rotation. -->
+        <p class="rc-hint" v-if="card.signature" data-testid="rce-signing-key-where">{{ t('registryCardEditorView.signingKey.inPublished', 'The key ID, its algorithm and the signed fields are in the card as published, above, in its Signature section.') }}</p>
         <div class="rc-field-row" v-else>
           <label>{{ t('registryCardEditorView.signingKey.statusLabel') }}</label>
           <code style="color:#ffaa00">{{ t('registryCardEditorView.signingKey.noSignatureYet') }}</code>
@@ -889,6 +869,8 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* V0678 78-KC: where the signing key's facts are shown (the card as published) */
+.rc-hint { font-size: 12px; opacity: 0.75; margin: 4px 0 10px; }
 /* ── Page shell + ambient (mirror AdminEvents.ae-*) ─────── */
 .rce {
   position: relative;

@@ -12,6 +12,7 @@ import { useAgentStore } from '@/stores/agents'
 import { useAuthStore } from '@/stores/auth'
 import { useUIStore } from '@/stores/ui'
 import { apiClient } from '@/services/api/client'
+import { agentHeld, fleetHeld, heldLines } from '@/services/fleetHeld'
 import { exchangeService, type EquityChip } from '@/services/api/exchangeService'
 import { useI18n } from '@/composables/useI18n'
 import { isWalletAgent } from '@/services/walletAgent'
@@ -20,6 +21,7 @@ import { agentCredentialsStore } from '@/services/agentCredentialsStore'
 import AgentSecretWhere from '@/components/common/AgentSecretWhere.vue'   // V0653 (am) item 6: where the secret sits
 import PaymentTokensPanel from '@/components/myagents/PaymentTokensPanel.vue'
 import StatementPanel from '@/components/myagents/StatementPanel.vue'
+import AuditOpeningsPanel from '@/components/myagents/AuditOpeningsPanel.vue'
 import FlareBadge from '@/components/common/FlareBadge.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import { agentAvatarUrl, rawCardIcon } from '@/services/agentAvatar'   // V0662 item 14: drawn from the registry; the raw address only in the edit field
@@ -565,8 +567,8 @@ const filteredAgents = computed(() => {
   list.sort((a, b) => {
     switch (sortBy.value) {
       case 'balance':
-        return (Number(b.liquid_balance || 0) + Number(b.staked_balance || 0)) -
-               (Number(a.liquid_balance || 0) + Number(a.staked_balance || 0))
+        return (Number(b.liquid_balance || 0) + agentLocked(b).total) -
+               (Number(a.liquid_balance || 0) + agentLocked(a).total)
       case 'reputation':
         return (b.reputation_score || 0) - (a.reputation_score || 0)
       case 'activity':
@@ -589,9 +591,18 @@ const orphanedAgents = computed(() => filteredAgents.value.filter(a => !a.name |
 const totalLiquid = computed(() =>
   agents.value.reduce((sum, a) => sum + Number(a.liquid_balance || 0), 0)
 )
-const totalStaked = computed(() =>
-  agents.value.reduce((sum, a) => sum + Number(a.staked_balance || 0), 0)
-)
+// V0674 74-HB: LOCKED is everything held (services/fleetHeld), from the fleet summary this view reads beside the agents; until it answers
+// (or on a registry before V0674) each agent's voting locks stand in, and the title says so
+const heldSummary = ref<any>(null)
+async function loadHeld() {
+  try { heldSummary.value = (await apiClient.get('/developers/me/teg-summary')).data } catch { heldSummary.value = null }
+}
+function agentLocked(a: any) { return agentHeld(heldSummary.value, a?.did, a?.staked_balance) }
+function lockedTitle(h: ReturnType<typeof agentLocked>) { return heldLines(h, n => formatAVT(n), heldSummary.value?.currency || '', tp).join('\n') }
+const fleetLocked = computed(() => heldSummary.value
+  ? fleetHeld(heldSummary.value)
+  : fleetHeld({ total_staked_balance: agents.value.reduce((sum, a) => sum + Number(a.staked_balance || 0), 0) }))
+const totalStaked = computed(() => fleetLocked.value.total)
 const activeCount = computed(() =>
   agents.value.filter(a => a.status === 'active').length
 )
@@ -907,6 +918,7 @@ watch(searchQuery, () => {
 })
 
 onMounted(async () => {
+  void loadHeld()          // V0674 74-HB: the fleet's held units, beside the agents (never awaited: the list does not wait for it)
   // §AGENTCOCKPIT T2.2 — the agent detail page shows an agent's client_id and needs
   // a door to rotation. Rotation is password-gated and reveals the secret ONCE, and
   // that flow lives HERE; ?reset=<did> opens THIS dialog rather than growing a
@@ -973,7 +985,7 @@ onMounted(async () => {
         <div class="fleet-stat-divider" />
         <div class="fleet-stat">
           <span class="stat-label">{{ t('myAgentsView.stats.staked', 'LOCKED') }}</span>
-          <span class="stat-value stat-staked">◉ {{ formatAVT(totalStaked) }}</span>
+          <span class="stat-value stat-staked" data-testid="ma-fleet-locked" :title="lockedTitle(fleetLocked)">◉ {{ formatAVT(totalStaked) }}</span>
         </div>
         <div class="fleet-stat-divider" />
         <div class="fleet-stat">
@@ -1427,11 +1439,11 @@ onMounted(async () => {
               </div>
               <div class="fin-block">
                 <span class="fin-label">{{ t('myAgentsView.card.staked', 'LOCKED') }}</span>
-                <span class="fin-value fin-staked">◉ {{ formatAVT(Number(agent.staked_balance) || 0) }}</span>
+                <span class="fin-value fin-staked" data-testid="ma-card-locked" :title="lockedTitle(agentLocked(agent))">◉ {{ formatAVT(agentLocked(agent).total) }}</span>
               </div>
               <div class="fin-block">
                 <span class="fin-label">{{ t('myAgentsView.card.total', 'TOTAL') }}</span>
-                <span class="fin-value">{{ formatAVT((Number(agent.liquid_balance) || 0) + (Number(agent.staked_balance) || 0)) }}</span>
+                <span class="fin-value" data-testid="ma-card-total">{{ formatAVT((Number(agent.liquid_balance) || 0) + agentLocked(agent).total) }}</span>
               </div>
             </div>
 
@@ -1704,7 +1716,7 @@ onMounted(async () => {
                 </button>
               </td>
               <td class="td-avt">◎ {{ formatAVT(Number(agent.liquid_balance) || 0) }}</td>
-              <td class="td-staked">◉ {{ formatAVT(Number(agent.staked_balance) || 0) }}</td>
+              <td class="td-staked" :title="lockedTitle(agentLocked(agent))">◉ {{ formatAVT(agentLocked(agent).total) }}</td>
               <td>
                 <span
                   class="rep-tier rep-tier--sm"
@@ -1768,6 +1780,12 @@ onMounted(async () => {
 
     <!-- ── TEG Statement (Build #3, 2026-05-07) ────────────────────────────── -->
     <StatementPanel
+      :agent-did="authStore.activeAgent?.did || null"
+      :has-agent-token="hasActiveAgent"
+    />
+
+    <!-- ── Audit openings asked of the selected agent (V0674 74-RF2) ───────── -->
+    <AuditOpeningsPanel
       :agent-did="authStore.activeAgent?.did || null"
       :has-agent-token="hasActiveAgent"
     />
@@ -2008,7 +2026,11 @@ onMounted(async () => {
 .fleet-eyebrow {
   font-family: 'IBM Plex Mono', monospace;
   font-size: 0.62rem; letter-spacing: 0.18em;
-  color: rgba(var(--nc-primary-rgb),0.4); margin-bottom: 4px;
+  /* V0674: 2.5:1 at the old rgba(primary, 0.4) on the page's dark ground (V0674's console proof, the Provider bond door's accessibility check). The
+     primary mixed into the page's light text colour keeps the theme's tint and reads 6:1 or more in both themes (a plain primary cannot: the sovereign red is 4.0 at full strength). */
+  color: rgba(226, 232, 240, 0.62);
+  color: color-mix(in srgb, rgb(var(--nc-primary-rgb)) 55%, #e2e8f0);
+  margin-bottom: 4px;
 }
 .fleet-title {
   font-family: 'IBM Plex Mono', monospace;

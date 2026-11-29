@@ -14,6 +14,8 @@ export interface RegulatedActionEntry {
   scope?: 'registry' | 'per_subject'
   mode?: 'shadow' | 'enforce'
   note?: string
+  /** the regulator frame (a trust domain) whose live regulatory certificate covers the act */
+  authority_frame?: string
 }
 
 export interface JurisdictionProfile {

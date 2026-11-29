@@ -43,7 +43,7 @@ test('agora_launch_buy_then_rest_a_sell', async ({ page, context, steps, api, a1
   await steps.run('buy-at-launch-once', 'ui:agent', async () => {
     capture.allow(/GET \/api\/v1\/exchange\/solvency-card$/, 404,
       'the solvency card is a flagged feature (EXCHANGE_SOLVENCY_CARD_ENABLED, default off): 404 is "no card on this venue"')
-    await openRoute(page, '/contracts')
+    await openRoute(page, '/guild/contracts')
     await waitActing(page, T.did)
     await openRoute(page, `/agora?sym=${l.symbol}`)
     const qty = page.getByRole('spinbutton', { name: /points to buy at the launch price/i })

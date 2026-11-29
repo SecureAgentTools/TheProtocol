@@ -44,7 +44,7 @@ from .utils import get_current_agent
 from agentvault_registry.security import require_agent_permission  # IRONKEY
 from agentvault_registry.core.frame_currency import frame_currency
 from ..teg_client import get_teg_client, TEGClientError
-from ..event_emitter import get_event_emitter
+from ..event_emitter import get_event_emitter, said as _emit_said
 # from ..crud import crud_governance  # For voting power calculations - TODO: Implement
 
 logger = logging.getLogger(__name__)
@@ -802,7 +802,7 @@ async def emit_staking_event(event_type: str, agent_did: str, amount: Decimal, t
             )
         
         if success:
-            logger.info(f"✅ Event Store: {event_type} for {agent_did}, amount={amount}")
+            logger.info(f"✅ Event Store: {_emit_said(success, event_type)} for {agent_did}, amount={amount}")
         else:
             logger.error(f"❌ Event Store: Failed to emit {event_type} for {agent_did}")
     except Exception as e:

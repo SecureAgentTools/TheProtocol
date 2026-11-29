@@ -348,7 +348,15 @@ def _self_display_card(subset: Mapping[str, Any]) -> Dict[str, Any]:
     ident: Dict[str, Any] = {}
     if _s(subset.get("display_name")):
         ident["display_name"] = subset.get("display_name")
-    return {"identity": ident, "visual": subset.get("visual") if isinstance(subset.get("visual"), Mapping) else {}}
+    visual = dict(subset.get("visual")) if isinstance(subset.get("visual"), Mapping) else {}
+    # V0672 72-OP3: the icon address the signed card serves, not the one the row froze at upload. Upload writes
+    # /static/registry-cards/<slug-at-upload>/icon.png into the row, and the card builder re-points it at the current slug
+    # when it serves (registry_card_builder.normalize_card_asset_url); the slug moved from the container label
+    # (cloud-op-shenzhen) to the federation name (shenzhen), so every operator's config named a 404 beside a card that works.
+    if visual.get("icon_url"):
+        from agentvault_registry.services.registry_card_builder import normalize_card_asset_url
+        visual["icon_url"] = normalize_card_asset_url(visual.get("icon_url"))
+    return {"identity": ident, "visual": visual}
 
 
 async def active_peer_entries(db, redis=None) -> List[Dict[str, Any]]:

@@ -408,6 +408,7 @@ import CredentialsBlock from '@/components/quickOnboarding/CredentialsBlock.vue'
 import ResetCredentialsDialog from '@/components/quickOnboarding/ResetCredentialsDialog.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
+import { registryDisplayName } from '@/services/registryName'
 import { MASK } from '@/composables/usePrivacy'
 import { useAuthStore } from '@/stores/auth'
 import { useUIStore } from '@/stores/ui'
@@ -667,7 +668,7 @@ const unverified = computed(() => (auth.user as { is_verified?: boolean } | null
 const walletListing = ref<'' | 'unlisted' | 'unchanged'>('')
 const actState = ref<'' | 'busy' | 'failed'>('')
 const actingAsIssued = computed(() => !!issued.value && activeDid.value === issued.value.did)
-const registryName = computed(() => (config.value.registry_name || '').trim() || window.location.hostname)
+const registryName = computed(() => registryDisplayName(config.value) || window.location.hostname)   // V0672 72-OP3: the card's name
 const issuedOn = computed(() => {
   const d = issued.value?.at
   if (!d) return ''

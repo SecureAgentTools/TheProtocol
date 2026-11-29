@@ -70,26 +70,27 @@ describe("Discovery's Firms strip", () => {
     const sessions = w.find('[data-testid="fl-firm-sessions"]')
     const own = sessions.find('[data-testid="fl-proof"]')
     expect(own.text()).toContain('As the firm')
-    expect(own.text()).toMatch(/0\s*jobs delivered/)
-    expect(own.text()).toMatch(/0\s*commissioned/)
-    expect(own.text(), "the agents' jobs are never added into the firm's").not.toContain('52')
+    // V0670 70-V5: ONE block: 'delivered' and 'commissioned' are the columns, said once; the firm's row is the firm's own numbers (0 and 0 here)
+    expect(own.text().match(/delivered/g) || [], 'delivered is said once').toHaveLength(1)
+    expect(own.text().match(/commissioned/g) || [], 'commissioned is said once').toHaveLength(1)
+    expect(sessions.find('[data-testid="fl-asfirm"]').text().replace(/\s+/g, ' ')).toMatch(/As the firm\s*0\s*0/)
+    expect(sessions.find('[data-testid="fl-asfirm"]').text(), "the agents' jobs are never added into the firm's").not.toContain('52')
     const members = sessions.find('[data-testid="fl-members"]')
     expect(members.exists()).toBe(true)
     expect(members.text()).toContain('By its agents')
-    expect(members.text()).toMatch(/52\s*jobs delivered/)
-    expect(members.text()).toMatch(/4\s*commissioned/)
+    expect(members.text().replace(/\s+/g, ' ')).toMatch(/By its agents\s*52\s*4/)
     expect(members.attributes('title')).toMatch(/never added/i)
 
     const reach = w.find('[data-testid="fl-firm-reach"]')
-    expect(reach.find('[data-testid="fl-proof"]').text()).toMatch(/3\s*jobs delivered/)
+    expect(reach.find('[data-testid="fl-asfirm"]').text().replace(/\s+/g, ' ')).toMatch(/As the firm\s*3/)
     expect(reach.find('[data-testid="fl-members"]').text(), 'an answered zero is shown as none, with the sentence of why').toMatch(/none yet.*counts here once an order its agents were awarded, or posted, settles/)
     expect(w.find('[data-testid="fl-firm-elsewhere"] [data-testid="fl-members"]').exists(),
       'no member_work in the answer: no line, never a false zero').toBe(false)
   })
 
-  it('one job reads as one job', async () => {
+  it('the agents\' row carries their two numbers in the delivered and commissioned columns', async () => {
     const w = await lane([{ ...REACH, member_work: { jobs: 1, commissioned: 0 } }])
-    expect(w.find('[data-testid="fl-members"]').text()).toMatch(/1\s*jobs delivered/)
+    expect(w.find('[data-testid="fl-members"]').text().replace(/\s+/g, ' ')).toMatch(/By its agents\s*1\s*0/)
   })
 
   it('pressed in the desktop console, the bounty door opens the Guild board, Pocket saved and a narrow window notwithstanding', async () => {

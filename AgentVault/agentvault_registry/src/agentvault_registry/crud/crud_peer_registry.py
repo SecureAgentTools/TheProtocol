@@ -506,6 +506,16 @@ def _has_track_record_ext(card_data) -> bool:
         return False
 
 
+def _track_record_shape(card_data) -> int:
+    """V0677 77-R2 — what this card's attested work record carries (services/track_record.compact_shape): 0 none, 1 the summary,
+    2 the summary with the split; 0 when it cannot be read."""
+    try:
+        from agentvault_registry.services.track_record import compact_shape
+        return compact_shape(card_data)
+    except Exception:  # noqa: BLE001 — a predicate must never break the ingest
+        return 0
+
+
 def _bond_maturity_version(card_data) -> int:
     """§BONDFILL-3 — the SHAPE version of the maturity snapshot a card carries; 0 when it carries none.
 
@@ -551,20 +561,52 @@ def new_fields_offered(existing_cd: Dict[str, Any], incoming_cd: Dict[str, Any])
     # §TRAVELREC (2026-09-11) — the work record is DERIVED at export time, so on the day the origin starts attaching
     # it, not one card's `updated_at` moves: a clock-only gate can never let it in (§DIRFEED's law from the ingest
     # side: an incremental reader is blind to a field the READ gained). Let a card that newly carries it through, once.
-    if _has_track_record_ext(incoming_cd) and not _has_track_record_ext(existing_cd):
+    # V0677 77-R2 — and a NEWER SHAPE of it, as §BONDFILL-3 does for the bond: the record gained the split (`jobs` became the work for
+    # others) inside an extension every mirror with history already holds, so a presence test would keep the old count on every peer
+    # whose copy's clock did not move. Strictly greater, so a stale relay's older shape can never replace the split.
+    if _track_record_shape(incoming_cd) > _track_record_shape(existing_cd):
         tags.append('track_record')
     # §BONDFILL (2026-09-11) / §BONDFILL-3 — the bond's maturity snapshot arrives through the SAME blind spot, and a
     # NEWER snapshot SHAPE is new information too (absent -> v1 -> v2), never an older one: strictly greater, so a stale
     # relay carrying v1 can never overwrite a v2 the origin already sent.
     if _bond_maturity_version(incoming_cd) > _bond_maturity_version(existing_cd):
         tags.append('bond_maturity')
+    # V0677 77-HB5 — the home's reachability reading is derived at export the same way: on the day the home starts to
+    # state it no card's clock moves, so a mirror that has none takes the home's block once. A CHANGE of reading moves the
+    # home's card (reachability_card.on_reading_changed) and arrives by the clock like any other change.
+    if _has_reachability_ext(incoming_cd) and not _has_reachability_ext(existing_cd):
+        tags.append('reachability')
     return tags
+
+
+def _has_reachability_ext(card_data) -> bool:
+    try:
+        from agentvault_registry.services.reachability_card import extension_from_card
+        return extension_from_card(card_data) is not None
+    except Exception:  # noqa: BLE001 — a predicate must never break the ingest
+        return False
 
 
 def _replace_extensions(out: Dict[str, Any], incoming_cd: Dict[str, Any], uri: str) -> None:
     kept = [e for e in (out.get('extensions') or []) if not (isinstance(e, dict) and e.get('uri') == uri)]
     taken = [e for e in (incoming_cd.get('extensions') or []) if isinstance(e, dict) and e.get('uri') == uri]
     out['extensions'] = kept + taken
+
+
+def _replace_capability_extension(out: Dict[str, Any], incoming_cd: Dict[str, Any], uri: str) -> None:
+    """V0677 77-R2 — the same, for an extension that rides in `capabilities.extensions`: the work record does
+    (track_record.inject_track_record_extension), never the top level, so _replace_extensions took nothing of it. Ours without
+    it plus the incoming copy's, and nothing else of that copy; a copy that carries none leaves ours as it is."""
+    caps_in = incoming_cd.get('capabilities')
+    exts_in = caps_in.get('extensions') if isinstance(caps_in, dict) else None
+    taken = [e for e in (exts_in if isinstance(exts_in, list) else []) if isinstance(e, dict) and e.get('uri') == uri]
+    if not taken:
+        return
+    caps = dict(out['capabilities']) if isinstance(out.get('capabilities'), dict) else {}
+    exts = caps.get('extensions')
+    caps['extensions'] = [e for e in (exts if isinstance(exts, list) else [])
+                          if not (isinstance(e, dict) and e.get('uri') == uri)] + taken
+    out['capabilities'] = caps
 
 
 def merge_new_fields(existing_cd: Dict[str, Any], incoming_cd: Dict[str, Any], tags: List[str]) -> Dict[str, Any]:
@@ -593,10 +635,13 @@ def merge_new_fields(existing_cd: Dict[str, Any], incoming_cd: Dict[str, Any], t
                 out['flare'] = _copy.deepcopy(incoming_cd.get('flare'))
             elif tag == 'track_record':
                 from agentvault_registry.services.track_record import TRACK_RECORD_EXTENSION_URI
-                _replace_extensions(out, _copy.deepcopy(incoming_cd), TRACK_RECORD_EXTENSION_URI)
+                _replace_capability_extension(out, _copy.deepcopy(incoming_cd), TRACK_RECORD_EXTENSION_URI)
             elif tag == 'bond_maturity':
                 from agentvault_registry.services.reputation_bond import BOND_EXTENSION_URI
                 _replace_extensions(out, _copy.deepcopy(incoming_cd), BOND_EXTENSION_URI)
+            elif tag == 'reachability':
+                from agentvault_registry.services.reachability_card import REACHABILITY_EXTENSION_URI
+                _replace_extensions(out, _copy.deepcopy(incoming_cd), REACHABILITY_EXTENSION_URI)
         except Exception:  # noqa: BLE001 — a field that cannot be merged is left out, never the whole ingest
             logger.warning("[FederationSync] could not merge new field %s; the card keeps ours for it", tag)
     return out
@@ -1268,11 +1313,19 @@ async def upsert_agent_cards_from_peer(
     # incremental filter (every relay used to re-stamp updated_at=NOW → full
     # ~1.2k-card payloads + full re-writes fleet-wide every ~30-60s) and ends the
     # relay churn + the ~5.5M/day OWL24 WARNING flood at the ROOT.
-    def _norm_card(cd, *, include_sticky, native_echo=False):
+    def _norm_card(cd, *, include_sticky, native_echo=False, keep_identity=False):
         import copy as _copy
         if not isinstance(cd, dict):
             return cd
         c = _copy.deepcopy(cd)
+        # V0670 70-C17: the block's IDENTITY keys are the one part of federation_metadata a mirror must not ignore. The whole block was dropped below, and
+        # `spiffe_id` and `mtls_enabled` live in it: a home copy whose only change was an enrolment, a revoke or a rotation compared equal to the stored mirror,
+        # answered "unchanged" and was never written, so a host deciding from its copy (services/chat_rooms._mirrored_mtls: a room that asks every agent for an
+        # active mTLS identity) refused an enrolled agent until some other field of the card changed (production: the flags rode a logo change, five hours late).
+        _identity = {}
+        _fm = c.get('federation_metadata')
+        if keep_identity and isinstance(_fm, dict):
+            _identity = {k: _fm[k] for k in ('spiffe_id', 'mtls_enabled') if k in _fm}
         # Drop volatile + per-registry bookkeeping + federation SERVE-enrichment
         # that legitimately differs between a NATIVE card and its FEDERATED copies.
         # Proven (§2026-06-16, tokyo-native vs peer-copy diff): the ONLY differing
@@ -1285,6 +1338,8 @@ async def upsert_agent_cards_from_peer(
         # did/location changes are rare and ride the periodic full-reconcile.
         for _k in ('updated_at', 'federation_metadata', 'did', 'location'):
             c.pop(_k, None)
+        if _identity:
+            c['federation_metadata'] = _identity
         if not include_sticky:
             c.pop('flare', None)
             c.pop('iconUrl', None)
@@ -1429,8 +1484,8 @@ async def upsert_agent_cards_from_peer(
                 if _shadow_dev is not None and getattr(_shadow_dev, 'is_federation_shadow', False):
                     _dv_changed = bool(_shadow_dev.is_verified) != bool(agent_card.get('developer_verified'))
             if (
-                _norm_card(updated_card_data, include_sticky=True)
-                == _norm_card(existing_card.card_data or {}, include_sticky=True)
+                _norm_card(updated_card_data, include_sticky=True, keep_identity=True)
+                == _norm_card(existing_card.card_data or {}, include_sticky=True, keep_identity=True)
                 and _in_name == existing_card.name
                 and _in_description == existing_card.description
                 and _in_active == existing_card.is_active

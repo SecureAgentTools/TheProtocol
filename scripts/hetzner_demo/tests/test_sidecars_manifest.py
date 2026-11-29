@@ -133,10 +133,11 @@ def test_join_plan_redoes_a_join_that_lacks_the_alias_the_code_default_resolves(
 def test_file_sd_targets_carry_the_status_pages_job_names():
     t = sc.file_sd_targets({"name": "juice", "env_label": "sandbox", "operators": ["juiceop-a"]})
     jobs = [x["labels"]["job"] for x in t]
-    assert jobs == ["juice-registry", "juice-teg", "juice-event-store", "juiceop-a-registry", "juiceop-a-teg"]
-    assert t[0]["targets"] == ["juice-registry:8000"] and t[2]["targets"] == ["juice-event-store:8200"]
-    assert t[3]["targets"] == ["cloud-op-juiceop-a-registry:8000"] and t[3]["labels"]["parent"] == "juice"
-    assert t[3]["labels"]["frame"] == "juiceop-a" and "parent" not in t[0]["labels"]
+    # V0674 74-TH: the frame itself is scraped on its registry only (its TEG and store sit on unix sockets behind mTLS sidecars)
+    assert jobs == ["juice-registry", "juiceop-a-registry", "juiceop-a-teg"]
+    assert t[0]["targets"] == ["juice-registry:8000"]
+    assert t[1]["targets"] == ["cloud-op-juiceop-a-registry:8000"] and t[1]["labels"]["parent"] == "juice"
+    assert t[1]["labels"]["frame"] == "juiceop-a" and "parent" not in t[0]["labels"]
     assert all(x["labels"]["env"] == "sandbox" for x in t)
     # the same names the static-yml writer has always produced (public_status.py keys history on them)
     assert sc.networks_for_targets(t) == ["juice_network", "cloud-op-juiceop-a_operator-net"]
@@ -212,7 +213,7 @@ def test_wire_only_prometheus_touches_nothing_else(tmp_path, monkeypatch):
     f = {"name": "juice", "env_label": "sandbox", "operators": ["juiceop-a"], "fed_port": 1, "frame_label": "J", "ticker": "JUC"}
     done = sc.wire(m, f, only={"prometheus"}, log=lambda *_: None)
     t = json.load(open(d / "juice.json"))
-    assert [x["labels"]["job"] for x in t] == ["juice-registry", "juice-teg", "juice-event-store", "juiceop-a-registry", "juiceop-a-teg"]
+    assert [x["labels"]["job"] for x in t] == ["juice-registry", "juiceop-a-registry", "juiceop-a-teg"]   # V0674 74-TH: the frame on its registry only
     assert ("prom", "juice_network", ("prometheus",)) in joined and ("prom", "cloud-op-juiceop-a_operator-net", ("prometheus",)) in joined
     assert ("vm", "juice_network", ("victoriametrics",)) in joined and not any(c == "vm" and "operator-net" in n for c, n, _ in joined)
     assert "auditor_slot" not in done and "sni" not in done and done["prometheus_targets"].endswith("juice.json")

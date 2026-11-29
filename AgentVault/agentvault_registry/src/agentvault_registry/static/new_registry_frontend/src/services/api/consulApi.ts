@@ -1,3 +1,4 @@
+import type { PeerChecksSummary } from '@/services/consul/peerChecks'
 import { apiClient } from './client'
 
 // ── Types ─────────────────────────────────────────────────────────────────
@@ -11,6 +12,8 @@ export interface EnforcementModeState {
   effective_enforcement: boolean
   last_changed_at: string | null
   last_changed_by: string | null
+  /** V0679 79-CD0: each registered check's mode after policy_hash (absent = off). */
+  check_modes?: Record<string, string>
 }
 
 export interface PeerComplianceRow {
@@ -47,6 +50,9 @@ export interface PeerComplianceRow {
   currency_zone?: string | null
   baseline_hash?: string | null
   baseline_source?: string | null
+  /** V0679 79-CDS: an operator's compliance checks summary as it answered this frame (counts only), and when it was read */
+  peer_checks?: PeerChecksSummary | null
+  peer_checks_at?: string | null
 }
 
 /** Federation corridor reachability (2026-07-24).
@@ -153,6 +159,8 @@ export interface PeerDetail {
   admitted_policy_source?: string | null
   live_policy_version?: number | null
   live_policy_source?: string | null
+  peer_checks?: PeerChecksSummary | null      // V0679 79-CDS (see PeerComplianceRow)
+  peer_checks_at?: string | null
 }
 
 export interface PreviewQuarantineRow {
@@ -269,6 +277,40 @@ export interface TrustBundleMatrix {
 // ── API client ────────────────────────────────────────────────────────────
 
 const BASE = '/admin/federation/compliance'
+
+/** V0679 79-CD0: the compliance poll's checks after policy_hash (GET /admin/federation/compliance/checks). */
+export type ComplianceCheckState = 'ok' | 'drift' | 'soon' | 'unreadable' | 'not_applicable'
+
+export interface ComplianceCheckReading {
+  check: string
+  subject: { kind: string; id: string; name: string | null }
+  state: ComplianceCheckState
+  saw: Record<string, unknown>
+  could_not_read: string | null
+  since: string | null
+  at: string | null
+  previous: { state: string; saw: Record<string, unknown> | null; could_not_read: string | null; at: string | null } | null
+  sentence: string
+}
+
+export interface ComplianceCheckRow {
+  name: string
+  built_in: boolean
+  mode: string
+  runs_here: boolean
+  why_not_here: string | null
+  last_cycle: Record<string, any> | null
+  counts: Record<ComplianceCheckState, number> | null
+  subjects: ComplianceCheckReading[]
+  readings_route: string | null
+}
+
+export interface ComplianceChecksOverview {
+  master_mode: string
+  enforcement_env_flag: boolean
+  is_central_registry_env_flag: boolean
+  checks: ComplianceCheckRow[]
+}
 const ENFORCEMENT_BASE = '/admin/enforcement'
 
 // §TRUSTPOLICY (2026-09-11) — what this frame thinks of its peers, and what it does about it.
@@ -323,6 +365,17 @@ export const consulApi = {
     const { data } = await apiClient.get<EnforcementModeState>(
       `${BASE}/enforcement-mode`,
     )
+    return data
+  },
+
+  async getChecks(): Promise<ComplianceChecksOverview> {
+    const { data } = await apiClient.get<ComplianceChecksOverview>(`${BASE}/checks`)
+    return data
+  },
+
+  /** V0679 79-CD0: one check's mode (policy_hash follows the master and is refused by the registry). */
+  async setCheckMode(check: string, mode: EnforcementMode, reason: string): Promise<EnforcementModeState> {
+    const { data } = await apiClient.post<EnforcementModeState>(`${BASE}/enforcement-mode`, { mode, reason, check })
     return data
   },
 

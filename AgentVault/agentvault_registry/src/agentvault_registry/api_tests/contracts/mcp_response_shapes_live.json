@@ -608,20 +608,6 @@
     "metadata",
     "tiers"
   ],
-  "theprotocol_getArenaAgentStats": [
-    "agent_did",
-    "stats"
-  ],
-  "theprotocol_getArenaLeaderboard": [
-    "game_type",
-    "leaderboard"
-  ],
-  "theprotocol_getArenaMatchBets": [
-    "bets",
-    "match_id",
-    "odds",
-    "total_pool"
-  ],
   "theprotocol_getAttestationHealth": [
     "service",
     "status"
@@ -1727,18 +1713,11 @@
     "templates",
     "total"
   ],
-  "theprotocol_listArenaMatches": [
-    "matches"
-  ],
   "theprotocol_listDeveloperApikeysMe": [
     "api_keys",
     "total"
   ],
   "theprotocol_listDeveloperWebhooks": [
-    "total",
-    "webhooks"
-  ],
-  "theprotocol_listDeveloperWebhooksAlt": [
     "total",
     "webhooks"
   ],

@@ -1,0 +1,445 @@
+{
+ "_what": "V0678 78-SP: the one contract of GET /api/v1/public/speech-pack, read by the registry's test (tests/test_speech_pack_console_route_v0678.py) and the console's (services/voice/speechPack.contract.test.ts). `small`: a pin of six files with their contents and the exact answer for each case; `real`: the answer for the registry's own pin with every file in place. A pin changed in services/speech_pack.py changes `real` (both tests then fail until this file is written again by agentvault_registry/scripts/gen_speech_pack_vector.py).",
+ "route": "/api/v1/public/speech-pack",
+ "files_route": "/api/v1/voice/pack/{version}/files/{path}",
+ "small": {
+  "version": "test.1",
+  "files": [
+   {
+    "group": "runtime",
+    "path": "runtime/transformers.min.js",
+    "bytes": 54,
+    "sha256": "ac0a6289152fbfcd7e6fb2564bc582fd27ad956327b45e31cb52882b45c70243",
+    "content": "export const pipeline = () => 'the vector's runtime';\n"
+   },
+   {
+    "group": "runtime",
+    "path": "runtime/ort-wasm-simd-threaded.jsep.wasm",
+    "bytes": 22,
+    "sha256": "b7739a204710b9055545820bff46fd51e8fd8915067af7d8971f4002940869a6",
+    "content": "\u0000asm the vector's wasm"
+   },
+   {
+    "group": "whisper-tiny",
+    "path": "models/onnx-community/whisper-tiny/config.json",
+    "bytes": 41,
+    "sha256": "29f40ff4537c85c17978f4de6b9d9edaa1e753aec28613fda513ca729eff2aef",
+    "content": "{\"model_type\": \"whisper\", \"size\": \"tiny\"}"
+   },
+   {
+    "group": "whisper-tiny",
+    "path": "models/onnx-community/whisper-tiny/onnx/encoder_model_quantized.onnx",
+    "bytes": 18,
+    "sha256": "045e35d21762e78d04a464db7c664e479d78fbb88ba50f795eb2fe0919044b14",
+    "content": "tiny encoder bytes"
+   },
+   {
+    "group": "whisper-base",
+    "path": "models/onnx-community/whisper-base/config.json",
+    "bytes": 41,
+    "sha256": "d9635d4ada5b713dc532bbaf9f0520ee51a828ed86a004ab050a7e0960dcc1b6",
+    "content": "{\"model_type\": \"whisper\", \"size\": \"base\"}"
+   },
+   {
+    "group": "whisper-base",
+    "path": "models/onnx-community/whisper-base/onnx/encoder_model_quantized.onnx",
+    "bytes": 18,
+    "sha256": "eb11d6d92f1628f21885132dc49d0ed60ed4deec2b152298324abe9209823510",
+    "content": "base encoder bytes"
+   }
+  ],
+  "cases": [
+   {
+    "name": "off",
+    "voice_input_mode": "off",
+    "absent": [],
+    "changed": [],
+    "answer": {
+     "mode": "off",
+     "runtime": null,
+     "models": {},
+     "frame": {
+      "available": false,
+      "registry_name": null
+     }
+    }
+   },
+   {
+    "name": "an_unknown_mode_reads_off",
+    "voice_input_mode": "loud",
+    "absent": [],
+    "changed": [],
+    "answer": {
+     "mode": "off",
+     "runtime": null,
+     "models": {},
+     "frame": {
+      "available": false,
+      "registry_name": null
+     }
+    }
+   },
+   {
+    "name": "device_everything_in_place",
+    "voice_input_mode": "device",
+    "absent": [],
+    "changed": [],
+    "answer": {
+     "mode": "device",
+     "runtime": {
+      "path": "/api/v1/voice/pack/test.1/files/runtime/",
+      "entry": "transformers.min.js",
+      "files": [
+       {
+        "name": "transformers.min.js",
+        "sha256": "ac0a6289152fbfcd7e6fb2564bc582fd27ad956327b45e31cb52882b45c70243",
+        "bytes": 54
+       },
+       {
+        "name": "ort-wasm-simd-threaded.jsep.wasm",
+        "sha256": "b7739a204710b9055545820bff46fd51e8fd8915067af7d8971f4002940869a6",
+        "bytes": 22
+       }
+      ]
+     },
+     "models": {
+      "tiny": {
+       "id": "whisper-tiny",
+       "path": "/api/v1/voice/pack/test.1/files/models/onnx-community/whisper-tiny/",
+       "files": [
+        {
+         "name": "config.json",
+         "sha256": "29f40ff4537c85c17978f4de6b9d9edaa1e753aec28613fda513ca729eff2aef",
+         "bytes": 41
+        },
+        {
+         "name": "onnx/encoder_model_quantized.onnx",
+         "sha256": "045e35d21762e78d04a464db7c664e479d78fbb88ba50f795eb2fe0919044b14",
+         "bytes": 18
+        }
+       ]
+      },
+      "base": {
+       "id": "whisper-base",
+       "path": "/api/v1/voice/pack/test.1/files/models/onnx-community/whisper-base/",
+       "files": [
+        {
+         "name": "config.json",
+         "sha256": "d9635d4ada5b713dc532bbaf9f0520ee51a828ed86a004ab050a7e0960dcc1b6",
+         "bytes": 41
+        },
+        {
+         "name": "onnx/encoder_model_quantized.onnx",
+         "sha256": "eb11d6d92f1628f21885132dc49d0ed60ed4deec2b152298324abe9209823510",
+         "bytes": 18
+        }
+       ]
+      }
+     },
+     "frame": {
+      "available": false,
+      "registry_name": null
+     }
+    }
+   },
+   {
+    "name": "device_and_frame_everything_in_place",
+    "voice_input_mode": "device+frame",
+    "absent": [],
+    "changed": [],
+    "answer": {
+     "mode": "device+frame",
+     "runtime": {
+      "path": "/api/v1/voice/pack/test.1/files/runtime/",
+      "entry": "transformers.min.js",
+      "files": [
+       {
+        "name": "transformers.min.js",
+        "sha256": "ac0a6289152fbfcd7e6fb2564bc582fd27ad956327b45e31cb52882b45c70243",
+        "bytes": 54
+       },
+       {
+        "name": "ort-wasm-simd-threaded.jsep.wasm",
+        "sha256": "b7739a204710b9055545820bff46fd51e8fd8915067af7d8971f4002940869a6",
+        "bytes": 22
+       }
+      ]
+     },
+     "models": {
+      "tiny": {
+       "id": "whisper-tiny",
+       "path": "/api/v1/voice/pack/test.1/files/models/onnx-community/whisper-tiny/",
+       "files": [
+        {
+         "name": "config.json",
+         "sha256": "29f40ff4537c85c17978f4de6b9d9edaa1e753aec28613fda513ca729eff2aef",
+         "bytes": 41
+        },
+        {
+         "name": "onnx/encoder_model_quantized.onnx",
+         "sha256": "045e35d21762e78d04a464db7c664e479d78fbb88ba50f795eb2fe0919044b14",
+         "bytes": 18
+        }
+       ]
+      },
+      "base": {
+       "id": "whisper-base",
+       "path": "/api/v1/voice/pack/test.1/files/models/onnx-community/whisper-base/",
+       "files": [
+        {
+         "name": "config.json",
+         "sha256": "d9635d4ada5b713dc532bbaf9f0520ee51a828ed86a004ab050a7e0960dcc1b6",
+         "bytes": 41
+        },
+        {
+         "name": "onnx/encoder_model_quantized.onnx",
+         "sha256": "eb11d6d92f1628f21885132dc49d0ed60ed4deec2b152298324abe9209823510",
+         "bytes": 18
+        }
+       ]
+      }
+     },
+     "frame": {
+      "available": false,
+      "registry_name": null
+     }
+    }
+   },
+   {
+    "name": "device_the_base_model_not_installed",
+    "voice_input_mode": "device",
+    "absent": [
+     "models/onnx-community/whisper-base/onnx/encoder_model_quantized.onnx"
+    ],
+    "changed": [],
+    "answer": {
+     "mode": "device",
+     "runtime": {
+      "path": "/api/v1/voice/pack/test.1/files/runtime/",
+      "entry": "transformers.min.js",
+      "files": [
+       {
+        "name": "transformers.min.js",
+        "sha256": "ac0a6289152fbfcd7e6fb2564bc582fd27ad956327b45e31cb52882b45c70243",
+        "bytes": 54
+       },
+       {
+        "name": "ort-wasm-simd-threaded.jsep.wasm",
+        "sha256": "b7739a204710b9055545820bff46fd51e8fd8915067af7d8971f4002940869a6",
+        "bytes": 22
+       }
+      ]
+     },
+     "models": {
+      "tiny": {
+       "id": "whisper-tiny",
+       "path": "/api/v1/voice/pack/test.1/files/models/onnx-community/whisper-tiny/",
+       "files": [
+        {
+         "name": "config.json",
+         "sha256": "29f40ff4537c85c17978f4de6b9d9edaa1e753aec28613fda513ca729eff2aef",
+         "bytes": 41
+        },
+        {
+         "name": "onnx/encoder_model_quantized.onnx",
+         "sha256": "045e35d21762e78d04a464db7c664e479d78fbb88ba50f795eb2fe0919044b14",
+         "bytes": 18
+        }
+       ]
+      }
+     },
+     "frame": {
+      "available": false,
+      "registry_name": null
+     }
+    }
+   },
+   {
+    "name": "device_a_tiny_file_changed",
+    "voice_input_mode": "device",
+    "absent": [],
+    "changed": [
+     "models/onnx-community/whisper-tiny/onnx/encoder_model_quantized.onnx"
+    ],
+    "answer": {
+     "mode": "device",
+     "runtime": {
+      "path": "/api/v1/voice/pack/test.1/files/runtime/",
+      "entry": "transformers.min.js",
+      "files": [
+       {
+        "name": "transformers.min.js",
+        "sha256": "ac0a6289152fbfcd7e6fb2564bc582fd27ad956327b45e31cb52882b45c70243",
+        "bytes": 54
+       },
+       {
+        "name": "ort-wasm-simd-threaded.jsep.wasm",
+        "sha256": "b7739a204710b9055545820bff46fd51e8fd8915067af7d8971f4002940869a6",
+        "bytes": 22
+       }
+      ]
+     },
+     "models": {
+      "base": {
+       "id": "whisper-base",
+       "path": "/api/v1/voice/pack/test.1/files/models/onnx-community/whisper-base/",
+       "files": [
+        {
+         "name": "config.json",
+         "sha256": "d9635d4ada5b713dc532bbaf9f0520ee51a828ed86a004ab050a7e0960dcc1b6",
+         "bytes": 41
+        },
+        {
+         "name": "onnx/encoder_model_quantized.onnx",
+         "sha256": "eb11d6d92f1628f21885132dc49d0ed60ed4deec2b152298324abe9209823510",
+         "bytes": 18
+        }
+       ]
+      }
+     },
+     "frame": {
+      "available": false,
+      "registry_name": null
+     }
+    }
+   },
+   {
+    "name": "device_nothing_installed",
+    "voice_input_mode": "device",
+    "absent": [
+     "runtime/transformers.min.js",
+     "runtime/ort-wasm-simd-threaded.jsep.wasm",
+     "models/onnx-community/whisper-tiny/config.json",
+     "models/onnx-community/whisper-tiny/onnx/encoder_model_quantized.onnx",
+     "models/onnx-community/whisper-base/config.json",
+     "models/onnx-community/whisper-base/onnx/encoder_model_quantized.onnx"
+    ],
+    "changed": [],
+    "answer": {
+     "mode": "device",
+     "runtime": null,
+     "models": {},
+     "frame": {
+      "available": false,
+      "registry_name": null
+     }
+    }
+   }
+  ]
+ },
+ "real": {
+  "version": "2026-11-25.1",
+  "answer": {
+   "mode": "device",
+   "runtime": {
+    "path": "/api/v1/voice/pack/2026-11-25.1/files/runtime/",
+    "entry": "transformers.min.js",
+    "files": [
+     {
+      "name": "transformers.min.js",
+      "sha256": "aa5002b70e789798da263f5f99c62bd3e8fcd0c119258a493c40c180648365fa",
+      "bytes": 888173
+     },
+     {
+      "name": "ort-wasm-simd-threaded.jsep.mjs",
+      "sha256": "08fb86ec433c78bfb032c5d84a68b8e8e5a8d81268fa39e24314179a5767a5b9",
+      "bytes": 44484
+     },
+     {
+      "name": "ort-wasm-simd-threaded.jsep.wasm",
+      "sha256": "c46655e8a94afc45338d4cb2b840475f88e5012d524509916e505079c00bfa39",
+      "bytes": 21596019
+     }
+    ]
+   },
+   "models": {
+    "tiny": {
+     "id": "whisper-tiny",
+     "path": "/api/v1/voice/pack/2026-11-25.1/files/models/onnx-community/whisper-tiny/",
+     "files": [
+      {
+       "name": "config.json",
+       "sha256": "46aeea0a406afbeb563fc8e59ca10609203df4299af6a83f73752fef369efd2d",
+       "bytes": 2243
+      },
+      {
+       "name": "generation_config.json",
+       "sha256": "f5c67e5a4f7102f8cb4d058bc95da276bbc19eeec997267c3bb0f25ef68facd1",
+       "bytes": 3772
+      },
+      {
+       "name": "preprocessor_config.json",
+       "sha256": "a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d",
+       "bytes": 339
+      },
+      {
+       "name": "tokenizer.json",
+       "sha256": "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566",
+       "bytes": 2480466
+      },
+      {
+       "name": "tokenizer_config.json",
+       "sha256": "2a4c4281cf9f51ac6ccc406fdc711a087afe6530f671fa7b80953edc498275ce",
+       "bytes": 282683
+      },
+      {
+       "name": "onnx/encoder_model_quantized.onnx",
+       "sha256": "2af4a414ca47aa30f61246017e5fe82b0a8d229281d1255ba666a2a7f6b84d19",
+       "bytes": 10124990
+      },
+      {
+       "name": "onnx/decoder_model_merged_quantized.onnx",
+       "sha256": "25e807a962b6349356d0ea5d0dfe530b7e5bf0e2a484aeca0359d03143faddd3",
+       "bytes": 30719241
+      }
+     ]
+    },
+    "base": {
+     "id": "whisper-base",
+     "path": "/api/v1/voice/pack/2026-11-25.1/files/models/onnx-community/whisper-base/",
+     "files": [
+      {
+       "name": "config.json",
+       "sha256": "f4d0608f7d918166da7edb3e188de5ef1bfe70d9802e785d271fd88111e9cf4b",
+       "bytes": 2243
+      },
+      {
+       "name": "generation_config.json",
+       "sha256": "61070cf8de25b1e9256e8e102ded49d8d24a8369ed36ef84fdf21549e68125a0",
+       "bytes": 3832
+      },
+      {
+       "name": "preprocessor_config.json",
+       "sha256": "a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d",
+       "bytes": 339
+      },
+      {
+       "name": "tokenizer.json",
+       "sha256": "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566",
+       "bytes": 2480466
+      },
+      {
+       "name": "tokenizer_config.json",
+       "sha256": "2e036e4dbacfdeb7242c7d4ec4149f4a16e86026048f94d1637e3a8ee9c6a573",
+       "bytes": 282682
+      },
+      {
+       "name": "onnx/encoder_model_quantized.onnx",
+       "sha256": "5862993336bf33acd23736071aae2b32261d3b1b2f37780194460d4ef974dd46",
+       "bytes": 23201314
+      },
+      {
+       "name": "onnx/decoder_model_merged_quantized.onnx",
+       "sha256": "fa3ef9902734ce5ae6f9ef2bdb2ba9a6c4b5785b09f4f420ce036573dc9d090b",
+       "bytes": 53693315
+      }
+     ]
+    }
+   },
+   "frame": {
+    "available": false,
+    "registry_name": null
+   }
+  }
+ }
+}

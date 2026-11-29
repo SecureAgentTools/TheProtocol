@@ -87,3 +87,19 @@ describe('ChatPicture', () => {
     expect(w.text()).toContain('shot.jpg')
   })
 })
+
+// V0674 74-AT: on a copy of a room that keeps its files on its host, the copy answers 409 with the room's own sentence and never asks the host
+describe('ChatPicture on a copy of a room that keeps its files on its host', () => {
+  beforeEach(() => {
+    h.get.mockReset()
+    ;(URL as any).createObjectURL = vi.fn(() => 'blob:pic-1')
+  })
+
+  it('says so instead of "could not be read", and offers no retry', async () => {
+    h.get.mockRejectedValue({ response: { status: 409, data: { detail: 'this room keeps its files on its host: they are not copied to other registries' } } })
+    const w = mount(ChatPicture, { props: { attachmentId: 'att-1', name: 'shot.jpg', mime: 'image/jpeg', bytes: 10 }, global: { stubs: { Icon: true } } })
+    await flushPromises()
+    expect(w.get('[data-testid=cp-on-host]').text()).toContain('keeps its files on its host')
+    expect(w.find('[data-testid=cp-retry]').exists()).toBe(false)
+  })
+})

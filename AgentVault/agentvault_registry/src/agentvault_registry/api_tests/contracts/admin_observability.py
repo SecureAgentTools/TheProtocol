@@ -67,6 +67,12 @@ class AgentHealthTransitions:
     expected_status = 200
 
 
+@Endpoint(method="GET", path="/admin/agent-health/reachability", auth="developer", category="admin_agent_health", idempotent=True)
+class AgentReachabilityChanges:
+    """V0677 77-HB3: the durable list of the agents' reachability changes, newest first, and how many read each state."""
+    expected_status = 200
+
+
 @Endpoint(
     method="GET",
     path="/admin/agents/by-developer/{developer_id}",

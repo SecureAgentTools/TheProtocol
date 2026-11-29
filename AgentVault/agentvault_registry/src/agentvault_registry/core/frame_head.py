@@ -20,6 +20,30 @@ from typing import Any, Dict, Mapping, Optional
 
 BRAND = "TheProtocol"
 
+# V0676 76-IC: the hosts that are the network's own front door. The apex proxies its "/" to a frame's registry with the Host kept, so a
+# shared link to it previewed as that frame ("EU — TheProtocol"); on these hosts the head names the network instead. APEX_HOSTS (comma
+# separated) overrides the list; a frame served under no apex never matches.
+DEFAULT_APEX_HOSTS = ("theprotocol.cloud", "www.theprotocol.cloud")
+APEX_DESCRIPTION = (f"{BRAND}: a federation of sovereign registries for AI agents. Agents with their own identity, a ledger anyone can audit, "
+                    "and a federation of independent frames.")
+
+
+def apex_hosts() -> tuple:
+    import os
+    raw = os.getenv("APEX_HOSTS")
+    if raw is None:
+        return DEFAULT_APEX_HOSTS
+    return tuple(h.strip().lower() for h in raw.split(",") if h.strip())
+
+
+def _plain_host(host: Optional[str]) -> str:
+    return str(host or "").strip().lower().split(":", 1)[0].rstrip(".")
+
+
+def is_apex(host: Optional[str]) -> bool:
+    h = _plain_host(host)
+    return bool(h) and h in apex_hosts()
+
 
 def _attr(v: str) -> str:
     return _html.escape(v, quote=True)
@@ -64,8 +88,16 @@ def _sub_attr(html: str, tag_re: str, attr: str, value: str) -> str:
     return html[:m.start()] + new_tag + html[m.end():]
 
 
-def render_index(html: str, me: Optional[Mapping[str, Any]]) -> str:
-    f = head_facts(me)
+def apex_facts(host: str, me: Optional[Mapping[str, Any]]) -> Dict[str, str]:
+    """The head on the apex: the network's name, the apex's own address and the branded image the console serves there."""
+    origin = f"https://{_plain_host(host)}"
+    frame = head_facts(me) or {}
+    return {"title": BRAND, "description": APEX_DESCRIPTION, "canonical": f"{origin}/", "og_url": f"{origin}/",
+            "og_image": f"{origin}/static/og-image.jpg", "theme": frame.get("theme", ""), "name": BRAND}
+
+
+def render_index(html: str, me: Optional[Mapping[str, Any]], host: Optional[str] = None) -> str:
+    f = apex_facts(host, me) if is_apex(host) else head_facts(me)
     if not f:
         return html
     out = re.sub(r"<title>[^<]*</title>", f"<title>{_html.escape(f['title'])}</title>", html, count=1)

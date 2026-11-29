@@ -235,6 +235,7 @@ def test_a_scoped_key_batch_transfers_from_no_agent_it_does_not_own(scopes, tran
 
 def test_the_bridge_refuses_a_scoped_key(scopes, monkeypatch):
     monkeypatch.setattr(assistant, "_flag_on", lambda: True)
+    monkeypatch.setenv("COMMANDER_AI_BRIDGE_OWNER_ID", str(_admin().id))   # V0678 77-AI: the bridge names its owner
     monkeypatch.setattr(assistant, "_bridge_url", lambda: _stop())
     scopes(SCOPED)
     with pytest.raises(HTTPException) as e:

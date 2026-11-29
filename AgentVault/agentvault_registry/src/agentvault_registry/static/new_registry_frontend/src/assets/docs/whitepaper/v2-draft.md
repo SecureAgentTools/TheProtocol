@@ -459,9 +459,7 @@ A whitepaper without this section is a brochure. What follows is known to be inc
 
 **One host.** Each production frame's event store is a single instance, and each frame runs on one host. A second host needs the work of section 9.2.
 
-**One maintainer.** The code base (about 400,000 lines of Python across the registry, the TEG and the event store, and a Vue console of a similar size) is maintained by one person working with AI tools, which is more than one person can hold in mind. Publishing the code and gaining contributors is the planned answer; until then the risk is real and named.
-
-**Not public yet.** The source repository and the pre-built images open with the first public release, and the production frames do not yet offer the frame kit for download.
+**One maintainer.** The code base (about 400,000 lines of Python across the registry, the TEG and the event store, and a Vue console of a similar size) is maintained by one person working with AI tools, which is more than one person can hold in mind. The code is published ([github.com/SecureAgentTools/TheProtocol](https://github.com/SecureAgentTools/TheProtocol)); gaining contributors is the planned answer, and until then the risk is real and named.
 
 **A2A settlement calls its own registry.** The payment settle endpoint calls the registry's own transfer endpoints over the local network, so one settlement occupies two worker slots. The fix is to move the transfer logic into the settle handler.
 

@@ -9,6 +9,21 @@
  */
 import { config } from '@/config'
 
+/** T10: the server's key for a registry name (core/federation_view.key_of): lower case, every run of other characters one '-', no '-' at either end. */
+export function registryKey(name: unknown): string {
+  return typeof name === 'string' ? name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') : ''
+}
+
+/**
+ * T10 (Batch B P5 O2): a PEER registry's logo, by NAME: GET /public/registry-cards/{name}/icon, which this registry serves from the peer's own icon (read over the
+ * federation channel it already trusts) or through its outbound guard. Never the address the peer's card names: a peer on this registry's own host resolves to a private
+ * address in its container and the guard refuses it. The key is reduced as the server reduces it, so the name can carry no address and no path.
+ */
+export function registryIconSrc(name: unknown): string | null {
+  const key = registryKey(name)
+  return key ? `${config.api.baseURL}/public/registry-cards/${key}/icon` : null
+}
+
 export function registryImageSrc(address: unknown): string | null {
   if (typeof address !== 'string') return null
   const a = address.trim()

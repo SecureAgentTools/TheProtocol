@@ -1,7 +1,7 @@
 """§MCPTEST30 (V0545) — a lifecycle step whose call came back with no HTTP status measured nothing.
 
 `_exec_step` judged "any" as `status < 500`, and a missing status read as 0: the strict run started from EU's page at
-03:19Z (3e49fcef) recorded getArenaMatchMap healthy with no status and an empty answer. The next run lost the overdraft
+03:19Z (3e49fcef) recorded getOrganization healthy with no status and an empty answer. The next run lost the overdraft
 probe's spender token the same way (the registry had answered 200). The federation rig has handled this since
 2026-10-01 (a read asked once more, the test NOT MEASURED); the lifecycle steps now do the same: a read whose answer never
 arrived is asked once more, a write never is, and a step that still has no status is a named NOT MEASURED, never a pass.
@@ -15,7 +15,7 @@ import pytest
 
 from agentvault_registry.api_tests.contracts import mcp_lifecycles as L
 
-READ, WRITE = "theprotocol_getArenaMatchMap", "theprotocol_transferUnits"
+READ, WRITE = "theprotocol_getOrganization", "theprotocol_transferUnits"
 
 
 def _parse(body):
@@ -56,7 +56,7 @@ def test_a_lost_answer_under_any_is_not_measured_never_a_pass():
 
 
 def test_a_read_whose_answer_was_lost_is_asked_once_more():
-    row, calls = _step(READ, [LOST, _answer({"detail": "Match not found"}, "404")])
+    row, calls = _step(READ, [LOST, _answer({"detail": "Organization not found"}, "404")])
     assert calls == [READ, READ] and row["healthy"] is True and row["status_code"] == 404 and not row["skip_reason"]
 
 
@@ -72,8 +72,8 @@ def test_curl_reaching_no_server_is_named_as_such():
 
 def test_an_answer_with_a_status_is_judged_as_before():
     row, calls = _step(READ, [_answer({"detail": "boom"}, "500")])
-    assert calls == [READ] and row["healthy"] is False and row["fail_reason"].startswith("step 'theprotocol_getArenaMatchMap' server error")
-    row, _ = _step(READ, [_answer({"detail": "Match not found"}, "404")])
+    assert calls == [READ] and row["healthy"] is False and row["fail_reason"].startswith("step 'theprotocol_getOrganization' server error")
+    row, _ = _step(READ, [_answer({"detail": "Organization not found"}, "404")])
     assert row["healthy"] is True and not row["skip_reason"]
 
 

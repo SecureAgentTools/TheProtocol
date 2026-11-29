@@ -655,7 +655,11 @@ async def load_agent(db: AsyncSession, did: str) -> Optional[Agent]:
 # it ranks a TIE at the lowest position and a young network's agents mostly share one teleport-floor
 # trust value. The rule is "at or above the median", i.e. the share of ranked agents whose trust is
 # at or below yours — which is cume_dist, and which puts a tie where the tie actually sits.
-_PROGRESS_SQL = text("""
+# V0677 77-R1: the raters' independence is the related-party rule's, as SQL (services/related_party.SQL_RATER_SAME_DEVELOPER); this
+# check keeps its own strictness: a rater with no row here (another registry's) counts.
+from .related_party import SQL_RATER_SAME_DEVELOPER as _RATER_SAME_DEVELOPER  # noqa: E402
+
+_PROGRESS_SQL = text(f"""
 WITH latest AS (
     SELECT max(epoch) AS e FROM global_trust_vectors
 ),
@@ -685,7 +689,7 @@ SELECT d.did,
            -- independent; a local rater is independent when its owner differs. `creator_developer_id`
            -- is NOT NULL on `agents`, so the old `IS NULL` tests could only ever fire for the missing
            -- row, and said something else. Same rows, measured (zero live effect on EU and ASIA).
-           AND (ra.did IS NULL OR ra.creator_developer_id <> me.creator_developer_id)) AS rated_peers,
+           AND NOT {_RATER_SAME_DEVELOPER}) AS rated_peers,
        r.pr AS trust_rank,
        p.n AS trust_population
   FROM unnest(CAST(:dids AS text[])) AS d(did)

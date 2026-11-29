@@ -234,6 +234,8 @@ export interface OrgSettingsCatalogEntry {
 export interface OrgRegistryPosture {
   liability_mode: LiabilityMode
   presence_threshold_avt: number
+  /** V0674 74-CP: the registry's floor for approval-card presence (CHAT_APPROVAL_PRESENCE); older backends omit it */
+  approval_presence?: string
 }
 
 export interface PendingOwnershipTransfer {
@@ -285,6 +287,36 @@ export interface OrgPresence {
   agents: OrgPresenceAgent[]
   count: number
 }
+
+/** V0673 73-P8: what an organization's compliance packs do (GET .../{orgId}/compliance-pack; any member). */
+export type PackMode = 'off' | 'shadow' | 'enforce'
+export type PackOutcome = 'would_hold' | 'held' | 'released' | 'would_refuse' | 'refused'
+export interface CompliancePackRule {
+  rule: 'data_residency' | 'retention' | 'approval_thresholds' | 'reporting'
+  packs: Array<{ pack: string; own_mode: PackMode; effective_mode: PackMode; values: Record<string, unknown> }>
+}
+export interface CompliancePackHold {
+  approval_id: string; rule: string; pack: string; rail: string | null; at: string | null
+  status: 'held' | 'released'; released_at: string | null
+  act: { kind?: string; amount?: string; currency?: string | null; threshold?: string; counterparty?: string | null; ref?: string | null; not_asked?: string }
+}
+export interface CompliancePackView {
+  org_id: string; frame_mode: PackMode; active: boolean; window_days: number
+  rules: CompliancePackRule[]
+  counts: Record<string, Record<PackOutcome, number>>
+  holds: CompliancePackHold[]
+}
+
+/** V0673 73-P8b: an organization's signed compliance reports and each reporting pack's state (GET .../{orgId}/compliance-reports; any member). */
+export interface PackReportSummary {
+  id: number; pack: string; number: number; interval_days: number
+  period_start: string | null; period_end: string | null; settled_seq: number | null; digest: string; created_at: string | null
+}
+export interface PackReportState {
+  pack: string; mode: PackMode; interval_days: number; label: string | null; last: PackReportSummary | null
+  state: 'current' | 'due' | 'overdue' | 'shadow'; due_at: string | null; overdue_at: string | null
+}
+export interface PackReportsView { org_id: string; frame_mode: PackMode; packs: PackReportState[]; reports: PackReportSummary[] }
 
 class OrganizationService {
   private basePath = '/organizations'
@@ -772,6 +804,8 @@ class OrganizationService {
     title: string; spec?: string; bounty: string; currency?: string
     required_skills?: string[]; min_reputation?: number
     deadline_seconds?: number; stake_required?: number
+    /** V0677 77-A10/77-A6: the order's agreed test (theprotocol.acceptance/1), recorded before the escrow. */
+    test?: Record<string, any>
   }, idempotencyKey: string): Promise<any> {
     const response = await apiClient.post(
       `${this.basePath}/${orgId}/work-orders`, body,
@@ -874,6 +908,33 @@ class OrganizationService {
     }
   }
 
+  /**
+   * V0670 70-C2: PUT /organizations/{orgId}/settings/procurement-limits/{key}: ONE entry of procurement_limits (a member's
+   * developer id or an agent's DID), written by the server alone, so no other entry is touched; returns the stored settings.
+   */
+  async setProcurementLimit(orgId: string, key: string, amount: string): Promise<OrgSettingsUpdateResponse> {
+    try {
+      const response = await apiClient.put<OrgSettingsUpdateResponse>(
+        `${this.basePath}/${orgId}/settings/procurement-limits/${encodeURIComponent(key)}`, { amount })
+      return response.data
+    } catch (error: any) {
+      console.error('Set procurement limit error:', error)
+      throw this.normalizeSettingsError(error, 'Failed to save the procurement limit')
+    }
+  }
+
+  /** V0670 70-C2: DELETE of ONE entry of procurement_limits (the default binds it again); returns the stored settings. */
+  async removeProcurementLimit(orgId: string, key: string): Promise<OrgSettingsUpdateResponse> {
+    try {
+      const response = await apiClient.delete<OrgSettingsUpdateResponse>(
+        `${this.basePath}/${orgId}/settings/procurement-limits/${encodeURIComponent(key)}`)
+      return response.data
+    } catch (error: any) {
+      console.error('Remove procurement limit error:', error)
+      throw this.normalizeSettingsError(error, 'Failed to remove the procurement limit')
+    }
+  }
+
   /** PUT /organizations/{orgId}/settings — partial patch; returns the stored settings. */
   async updateOrgSettings(orgId: string, patch: OrgPolicySettings): Promise<OrgSettingsUpdateResponse> {
     try {
@@ -914,6 +975,24 @@ class OrganizationService {
    *  organization's room admits). A line past its expiry, and a suspended agent's, reads null. */
   async getOrgPresence(orgId: string): Promise<OrgPresence> {
     const response = await apiClient.get<OrgPresence>(`${this.basePath}/${encodeURIComponent(orgId)}/presence`)
+    return response.data
+  }
+
+  /** V0673 73-P8: each pack rule's modes, the 30-day counts and the holds (read-only; any member of the organization). */
+  async getCompliancePack(orgId: string): Promise<CompliancePackView> {
+    const response = await apiClient.get<CompliancePackView>(`${this.basePath}/${encodeURIComponent(orgId)}/compliance-pack`)
+    return response.data
+  }
+
+  /** V0673 73-P8b: each reporting pack's state and the organization's reports, newest first (read-only; any member). */
+  async getComplianceReports(orgId: string): Promise<PackReportsView> {
+    const response = await apiClient.get<PackReportsView>(`${this.basePath}/${encodeURIComponent(orgId)}/compliance-reports`)
+    return response.data
+  }
+
+  /** V0673 73-P8b: one report's signed envelope, exactly as signed (check it offline with the registry's published keys). */
+  async getComplianceReport(orgId: string, reportId: number): Promise<Record<string, unknown>> {
+    const response = await apiClient.get<Record<string, unknown>>(`${this.basePath}/${encodeURIComponent(orgId)}/compliance-reports/${reportId}`)
     return response.data
   }
 

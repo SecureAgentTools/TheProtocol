@@ -11,7 +11,7 @@
  * BASE (origin/v0657/cut 553347408): the board reads no ?order=, says nothing of the owner, and My work is the acting
  * agent's /guild/mine (asked only with an acting agent).
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 
 const POSTER = 'did:theprotocol:eu.test:session-lead'
@@ -41,6 +41,11 @@ vi.mock('@/services/api/guild', () => ({
   guildApi: new Proxy({}, { get: (_t, k: string) => (h.guild[k] ??= vi.fn().mockResolvedValue({ orders: [], total: 0 })) }),
 }))
 
+// V0679 79-GP: every read the board makes is answered here, so no real request leaves the harness (one that failed logged after
+// the file's environment closed: EnvironmentTeardownError in a whole console run)
+vi.mock('@/services/api/organizationService', () => ({ organizationService: { listOrganizations: vi.fn(async () => []) } }))
+vi.mock('@/composables/useRegistryConfig', () => ({ loadRegistryConfig: vi.fn(async () => ({})) }))
+
 import GuildBoard from './GuildBoard.vue'
 
 const order = (id: string, extra: Record<string, unknown> = {}) => ({
@@ -55,6 +60,15 @@ function signIn(acting: string | null) {
 }
 
 const opts = { global: { stubs: { Icon: true, ReadFailedNotice: true } } }
+
+// V0679 79-GP: no test here lets a request leave the harness (each read the board makes is answered above)
+let leftXhr: any, leftFetch: any
+beforeEach(() => { leftXhr = vi.spyOn(XMLHttpRequest.prototype, 'open'); leftFetch = vi.spyOn(globalThis, 'fetch') })
+afterEach(() => {
+  const left = leftXhr.mock.calls.map((c: any[]) => String(c[1])).concat(leftFetch.mock.calls.map((c: any[]) => String(c[0])))
+  leftXhr.mockRestore(); leftFetch.mockRestore()
+  expect(left).toEqual([])
+})
 
 describe('the desktop Guild board and the order door', () => {
   beforeEach(() => {
@@ -170,13 +184,13 @@ describe('reading follows ownership on the desktop Guild board', () => {
       vi.advanceTimersByTime(10_000)
       await flushPromises()
       expect(h.guild.owned, 'the Open tab does not read My work').not.toHaveBeenCalled()
-      await w.findAll('button.gld-tab').find((b) => b.text() === 'My work')!.trigger('click')
+      await w.find('[data-testid="gld-tab-mine"]').trigger('click')
       await flushPromises()
       expect(h.guild.owned).toHaveBeenCalledTimes(1)
       vi.advanceTimersByTime(10_000)
       await flushPromises()
       expect(h.guild.owned, 'the poll refreshes My work while it is open').toHaveBeenCalledTimes(2)
-      await w.findAll('button.gld-tab').find((b) => b.text() === 'Open')!.trigger('click')
+      await w.find('[data-testid="gld-tab-open"]').trigger('click')   // the Board (V0679 79-GP B9: the desk's name)
       await flushPromises()
       vi.advanceTimersByTime(10_000)
       await flushPromises()

@@ -22,9 +22,9 @@ import { ref, computed, reactive, onMounted, onUnmounted } from 'vue'
 import { ALL_PANE_IDS, rowsFor, MIN_ROWS, MAX_ROWS, type PaneId, type DeskLayout } from '@/components/cockpit/paneRegistry'
 
 export interface DeskArrangeOptions {
-  /** Panes the host is willing to offer in "Add pane". The desk offers every pane and
-   *  renders the ones this registry cannot serve as an honest shell; the dashboard offers
-   *  only what will actually render. */
+  /** The panes this deployment serves (`paneServed`). V0672 72-OP1 (order 72-OP1): a pane the deployment cannot serve is
+   *  missing on the whole desk, so a host that passes this gets it neither DRAWN nor OFFERED nor maximised. The layout still names it (the
+   *  draft and the save carry every name), so the same layout draws it on a registry that serves it. Absent: every pane counts as served. */
   offer?: (id: PaneId) => boolean
 }
 
@@ -50,7 +50,8 @@ export function useDeskArrange(source: () => DeskLayout, opts: DeskArrangeOption
   function finishEdit() { editing.value = false }
 
   const shown = computed<PaneId[]>(() => {
-    const list = editing.value ? draft.value : source().panes
+    const all = editing.value ? draft.value : source().panes
+    const list = opts.offer ? all.filter(id => opts.offer!(id)) : all
     // A maximised pane owns the board; leaving the others mounted underneath would keep
     // their polls running behind something nobody can see.
     return maxId.value && list.includes(maxId.value) ? [maxId.value] : list

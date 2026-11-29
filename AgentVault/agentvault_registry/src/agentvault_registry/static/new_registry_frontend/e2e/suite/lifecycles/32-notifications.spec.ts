@@ -5,14 +5,19 @@
  * (NOTIFY_V2_MODE=on) the lifecycle goes on: a real security event (2FA turned on over the API) arrives in the desktop
  * bell, is marked read there, and the unread count the server keeps moves; elsewhere that half is NOT MEASURED with the
  * frame's mode as the reason.
+ * From V0653 the matrix's two last "soon" rows are live (session-release's f13936bc4, the sessions' room seq 765:
+ * chat.progress_finished fires on a progress card's verdict, org.session_offline when a status line lapses): neither row
+ * wears the soon mark any more (session-lead's seq 716). NOT MEASURED where the console predates V0653.
  */
 import { test, expect } from '../support/fixtures'
 import { registerDeveloper, seedSession } from '../support/accounts'
 import { openRoute, settle } from '../support/ui'
 import { nextStepAfter, totp, totpStep } from '../support/totp'
 import { readBack, steady } from '../support/social'
+import { deployedConsoleAtLeast } from '../support/env'
 
 const TYPE = 'security.2fa_changed'
+const NOW_LIVE = ['chat.progress_finished', 'org.session_offline']   // "soon" until V0653
 
 test('notifications_preferences_and_bell', async ({ page, context, steps, api, a11y }) => {
   test.setTimeout(5 * 60_000)
@@ -62,6 +67,21 @@ test('notifications_preferences_and_bell', async ({ page, context, steps, api, a
     await expect.poll(async () => (await cell('inapp')).cell?.source).toBe('default')
     return 'the row is gone; the default (off) applies again'
   })
+
+  if (!deployedConsoleAtLeast(653)) {
+    steps.notMeasured('the-last-soon-rows-are-live', 'ui:developer', 'the two last notices that fire (V0653, f13936bc4) are ' +
+      `not on this console: before V0653 ${NOW_LIVE.join(' and ')} read "soon" (declared, nothing emits them)`)
+  } else {
+    await steps.run('the-last-soon-rows-are-live', 'ui:developer', async () => {
+      for (const key of NOW_LIVE) {
+        const r = page.locator(`.np-mrow[data-type="${key}"]`)
+        await expect(r, `${key} has its row in the matrix`).toBeVisible({ timeout: 20_000 })
+        await expect(r, `${key} wears no soon mark: something emits it`).not.toHaveClass(/\bis-soon\b/)
+        await expect(r.locator('.np-badge', { hasText: /^\s*soon\s*$/i }), `${key} carries no "soon" badge`).toHaveCount(0)
+      }
+      return `${NOW_LIVE.join(' and ')}: in the matrix, neither marked soon`
+    })
+  }
 
   await steps.run('broadcast-basics-auto-save', 'ui:developer', async () => {
     const mute = page.getByLabel('Mute Info')

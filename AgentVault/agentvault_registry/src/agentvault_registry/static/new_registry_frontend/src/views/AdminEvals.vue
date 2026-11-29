@@ -12,8 +12,11 @@ import { useUIStore } from '@/stores/ui'
 import { evalsApi, type EvalResult } from '@/services/api/evals'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import Icon from '@/components/Icon.vue'
+import { useI18n } from '@/composables/useI18n'
 
 const ui = useUIStore()
+const { t, tp } = useI18n()   // V0677 77-TR1: the page was English only
+const EVALS = () => t('adminEvalsView.toastTitle', 'Evals')
 
 interface Suite {
   id: number; key: string; name: string; task_type: string; enabled: boolean
@@ -50,7 +53,7 @@ async function load() {
     suitesRead.value = 'read'
   } catch (e: any) {
     if (suitesRead.value !== 'read') suitesRead.value = 'unread'
-    ui.showError('Evals', e?.response?.data?.detail || 'Failed to load suites')
+    ui.showError(EVALS(), e?.response?.data?.detail || t('adminEvalsView.toast.loadFailed', 'Failed to load suites'))
   } finally {
     loading.value = false
   }
@@ -58,7 +61,7 @@ async function load() {
 
 async function createSuite() {
   if (!form.value.key || !form.value.name) {
-    ui.showWarning('Evals', 'Key and name are required'); return
+    ui.showWarning(EVALS(), t('adminEvalsView.toast.keyNameRequired', 'Key and name are required')); return
   }
   try {
     await apiClient.post('/admin/evals/suites', {
@@ -70,11 +73,11 @@ async function createSuite() {
       pay_per_task: String(form.value.pay_per_task || '0'),
       enabled: form.value.enabled,
     })
-    ui.showSuccess('Evals', `Suite “${form.value.key}” saved`)
+    ui.showSuccess(EVALS(), tp('adminEvalsView.toast.saved', 'Suite “{key}” saved', { key: form.value.key }))
     form.value.key = ''; form.value.name = ''
     await load()
   } catch (e: any) {
-    ui.showError('Evals', e?.response?.data?.detail || 'Create failed')
+    ui.showError(EVALS(), e?.response?.data?.detail || t('adminEvalsView.toast.createFailed', 'Create failed'))
   }
 }
 
@@ -89,11 +92,11 @@ async function addTask() {
       input: taskForm.value.path ? { path: taskForm.value.path } : undefined,
       expected,
     })
-    ui.showSuccess('Evals', 'Task added')
+    ui.showSuccess(EVALS(), t('adminEvalsView.toast.taskAdded', 'Task added'))
     taskForm.value.name = ''; taskForm.value.path = ''; taskForm.value.expected = ''
     await load()
   } catch (e: any) {
-    ui.showError('Evals', e?.response?.data?.detail || 'Add task failed')
+    ui.showError(EVALS(), e?.response?.data?.detail || t('adminEvalsView.toast.addTaskFailed', 'Add task failed'))
   }
 }
 
@@ -101,10 +104,10 @@ async function runNow(s: Suite) {
   busyId.value = s.id
   try {
     const { data } = await apiClient.post(`/admin/evals/suites/${s.id}/run`)
-    ui.showSuccess('Evals', `Run ${String(data.run_id).slice(0, 8)}… completed`)
+    ui.showSuccess(EVALS(), tp('adminEvalsView.toast.runDone', 'Run {id}… completed', { id: String(data.run_id).slice(0, 8) }))
     await viewResults(s)
   } catch (e: any) {
-    ui.showError('Evals', e?.response?.data?.detail || 'Run failed (is EVALS_ENABLED on?)')
+    ui.showError(EVALS(), e?.response?.data?.detail || t('adminEvalsView.toast.runFailed', 'Run failed (is EVALS_ENABLED on?)'))
   } finally {
     busyId.value = null
   }
@@ -136,71 +139,71 @@ onMounted(load)
   <div class="ae-wrap">
     <header class="ae-head">
       <div>
-        <h1 class="ae-title"><Icon icon="mdi:clipboard-check-multiple-outline" class="ae-title-icon" /> Agent Evals</h1>
-        <p class="ae-sub">Scored task batteries for registered agents · results fold into reputation · <code>/admin/evals</code></p>
+        <h1 class="ae-title"><Icon icon="mdi:clipboard-check-multiple-outline" class="ae-title-icon" /> {{ t('adminEvalsView.title', 'Agent Evals') }}</h1>
+        <p class="ae-sub">{{ t('adminEvalsView.sub', 'Scored task batteries for registered agents · results fold into reputation') }} · <code>/admin/evals</code></p>
       </div>
       <button class="ae-btn ae-btn--ghost" :disabled="loading" @click="load">
-        <Icon icon="mdi:refresh" :class="{ 'ae-spin': loading }" /> Refresh
+        <Icon icon="mdi:refresh" :class="{ 'ae-spin': loading }" /> {{ t('adminEvalsView.refresh', 'Refresh') }}
       </button>
     </header>
 
     <div class="ae-grid">
       <!-- Suites -->
       <section class="ae-card ae-span2">
-        <h2 class="ae-h2">Suites</h2>
+        <h2 class="ae-h2">{{ t('adminEvalsView.suites', 'Suites') }}</h2>
         <table v-if="suites.length" class="ae-table">
           <thead>
-            <tr><th>Key</th><th>Type</th><th>Tasks</th><th>Interval</th><th>Rep</th><th>Pays</th><th>Enabled</th><th><span class="sr-only">Actions</span></th></tr>
+            <tr><th>{{ t('adminEvalsView.col.key', 'Key') }}</th><th>{{ t('adminEvalsView.col.type', 'Type') }}</th><th>{{ t('adminEvalsView.col.tasks', 'Tasks') }}</th><th>{{ t('adminEvalsView.col.interval', 'Interval') }}</th><th>{{ t('adminEvalsView.col.rep', 'Rep') }}</th><th>{{ t('adminEvalsView.col.pays', 'Pays') }}</th><th>{{ t('adminEvalsView.col.enabled', 'Enabled') }}</th><th><span class="sr-only">{{ t('adminEvalsView.col.actions', 'Actions') }}</span></th></tr>
           </thead>
           <tbody>
             <tr v-for="s in suites" :key="s.id">
               <td><strong>{{ s.key }}</strong><br><span class="ae-muted">{{ s.name }}</span></td>
               <td>{{ s.task_type }}</td>
               <td>{{ s.tasks }}</td>
-              <td>{{ s.interval_minutes ? s.interval_minutes + 'm' : 'manual' }}</td>
+              <td>{{ s.interval_minutes ? s.interval_minutes + 'm' : t('adminEvalsView.manual', 'manual') }}</td>
               <td>{{ s.emit_reputation_signal ? '✓' : '—' }}</td>
               <td>{{ Number(s.pay_per_task) > 0 ? s.pay_per_task : '—' }}</td>
-              <td><span :class="s.enabled ? 'ae-pill ae-pill--on' : 'ae-pill ae-pill--off'">{{ s.enabled ? 'on' : 'off' }}</span></td>
+              <td><span :class="s.enabled ? 'ae-pill ae-pill--on' : 'ae-pill ae-pill--off'">{{ s.enabled ? t('adminEvalsView.on', 'on') : t('adminEvalsView.off', 'off') }}</span></td>
               <td class="ae-actions">
                 <button class="ae-btn ae-btn--sm" :disabled="busyId === s.id" @click="runNow(s)">
-                  <Icon icon="mdi:play" /> {{ busyId === s.id ? 'Running…' : 'Run' }}
+                  <Icon icon="mdi:play" /> {{ busyId === s.id ? t('adminEvalsView.running', 'Running…') : t('adminEvalsView.run', 'Run') }}
                 </button>
-                <button class="ae-btn ae-btn--sm ae-btn--ghost" @click="viewResults(s)"><Icon icon="mdi:chart-bar" /> Results</button>
-                <button class="ae-btn ae-btn--sm ae-btn--ghost" @click="taskSuiteId = s.id"><Icon icon="mdi:plus" /> Task</button>
+                <button class="ae-btn ae-btn--sm ae-btn--ghost" @click="viewResults(s)"><Icon icon="mdi:chart-bar" /> {{ t('adminEvalsView.results', 'Results') }}</button>
+                <button class="ae-btn ae-btn--sm ae-btn--ghost" @click="taskSuiteId = s.id"><Icon icon="mdi:plus" /> {{ t('adminEvalsView.task', 'Task') }}</button>
               </td>
             </tr>
           </tbody>
         </table>
-        <p v-else-if="suitesRead !== 'read'" class="ae-empty" role="status">{{ suitesRead === 'unread' ? 'The suites could not be read just now.' : 'Loading…' }}</p>
-        <p v-else class="ae-empty">No suites yet. Create one below. (EVALS_ENABLED must be on for runs to execute.)</p>
+        <p v-else-if="suitesRead !== 'read'" class="ae-empty" role="status">{{ suitesRead === 'unread' ? t('adminEvalsView.unread', 'The suites could not be read just now.') : t('adminEvalsView.loading', 'Loading…') }}</p>
+        <p v-else class="ae-empty">{{ t('adminEvalsView.empty', 'No suites yet. Create one below. (EVALS_ENABLED must be on for runs to execute.)') }}</p>
       </section>
 
       <!-- Create suite -->
       <section class="ae-card">
-        <h2 class="ae-h2">New suite</h2>
+        <h2 class="ae-h2">{{ t('adminEvalsView.newSuite', 'New suite') }}</h2>
         <div class="ae-form">
-          <label>Key <input v-model="form.key" placeholder="smoke-http" /></label>
-          <label>Name <input v-model="form.name" placeholder="Smoke HTTP probe" /></label>
-          <label>Type
+          <label>{{ t('adminEvalsView.form.key', 'Key') }} <input v-model="form.key" placeholder="smoke-http" /></label>
+          <label>{{ t('adminEvalsView.form.name', 'Name') }} <input v-model="form.name" :placeholder="t('adminEvalsView.form.namePh', 'Smoke HTTP probe')" /></label>
+          <label>{{ t('adminEvalsView.form.type', 'Type') }}
             <select v-model="form.task_type">
               <option value="http_probe">http_probe</option>
               <option value="a2a_message">a2a_message</option>
             </select>
           </label>
-          <label>Interval (min, blank = manual) <input v-model.number="form.interval_minutes" type="number" min="1" /></label>
-          <label>Pay per task <input v-model="form.pay_per_task" placeholder="0" /></label>
-          <label class="ae-check"><input v-model="form.emit_reputation_signal" type="checkbox" /> Fold into reputation</label>
-          <label class="ae-check"><input v-model="form.enabled" type="checkbox" /> Enabled</label>
-          <button class="ae-btn" @click="createSuite"><Icon icon="mdi:content-save" /> Save suite</button>
+          <label>{{ t('adminEvalsView.form.interval', 'Interval (min, blank = manual)') }} <input v-model.number="form.interval_minutes" type="number" min="1" /></label>
+          <label>{{ t('adminEvalsView.form.payPerTask', 'Pay per task') }} <input v-model="form.pay_per_task" placeholder="0" /></label>
+          <label class="ae-check"><input v-model="form.emit_reputation_signal" type="checkbox" /> {{ t('adminEvalsView.form.foldIntoReputation', 'Fold into reputation') }}</label>
+          <label class="ae-check"><input v-model="form.enabled" type="checkbox" /> {{ t('adminEvalsView.form.enabled', 'Enabled') }}</label>
+          <button class="ae-btn" @click="createSuite"><Icon icon="mdi:content-save" /> {{ t('adminEvalsView.form.save', 'Save suite') }}</button>
         </div>
       </section>
 
       <!-- Add task -->
       <section v-if="taskSuiteId != null" class="ae-card">
-        <h2 class="ae-h2">Add task → suite #{{ taskSuiteId }}</h2>
+        <h2 class="ae-h2">{{ tp('adminEvalsView.addTask.title', 'Add task → suite #{id}', { id: taskSuiteId }) }}</h2>
         <div class="ae-form">
-          <label>Name <input v-model="taskForm.name" placeholder="probe-root" /></label>
-          <label>Scorer
+          <label>{{ t('adminEvalsView.form.name', 'Name') }} <input v-model="taskForm.name" placeholder="probe-root" /></label>
+          <label>{{ t('adminEvalsView.addTask.scorer', 'Scorer') }}
             <select v-model="taskForm.scorer">
               <option value="status_ok">status_ok</option>
               <option value="contains">contains</option>
@@ -209,24 +212,24 @@ onMounted(load)
               <option value="latency_under_ms">latency_under_ms</option>
             </select>
           </label>
-          <label>Path <input v-model="taskForm.path" placeholder="/health" /></label>
-          <label>Expected value <input v-model="taskForm.expected" placeholder="(for contains/exact/regex/latency)" /></label>
+          <label>{{ t('adminEvalsView.addTask.path', 'Path') }} <input v-model="taskForm.path" placeholder="/health" /></label>
+          <label>{{ t('adminEvalsView.addTask.expected', 'Expected value') }} <input v-model="taskForm.expected" :placeholder="t('adminEvalsView.addTask.expectedPh', '(for contains/exact/regex/latency)')" /></label>
           <div class="ae-row">
-            <button class="ae-btn" @click="addTask"><Icon icon="mdi:plus" /> Add task</button>
-            <button class="ae-btn ae-btn--ghost" @click="taskSuiteId = null">Cancel</button>
+            <button class="ae-btn" @click="addTask"><Icon icon="mdi:plus" /> {{ t('adminEvalsView.addTask.add', 'Add task') }}</button>
+            <button class="ae-btn ae-btn--ghost" @click="taskSuiteId = null">{{ t('adminEvalsView.addTask.cancel', 'Cancel') }}</button>
           </div>
         </div>
       </section>
 
       <!-- Results -->
       <section v-if="selectedFailed" class="ae-card ae-span3">
-        <h2 class="ae-h2">Leaderboard · {{ selectedKey }}</h2>
+        <h2 class="ae-h2">{{ tp('adminEvalsView.board.title', 'Leaderboard · {key}', { key: selectedKey }) }}</h2>
         <ReadFailedNotice :retry="retryResults" />
       </section>
       <section v-else-if="selectedResults.length" class="ae-card ae-span3">
-        <h2 class="ae-h2">Leaderboard · {{ selectedKey }}</h2>
+        <h2 class="ae-h2">{{ tp('adminEvalsView.board.title', 'Leaderboard · {key}', { key: selectedKey }) }}</h2>
         <table class="ae-table">
-          <thead><tr><th>#</th><th>Agent</th><th>Mean score</th><th>Last</th></tr></thead>
+          <thead><tr><th>#</th><th>{{ t('adminEvalsView.board.agent', 'Agent') }}</th><th>{{ t('adminEvalsView.board.mean', 'Mean score') }}</th><th>{{ t('adminEvalsView.board.last', 'Last') }}</th></tr></thead>
           <tbody>
             <tr v-for="(r, i) in selectedResults" :key="i">
               <td>{{ i + 1 }}</td>

@@ -114,6 +114,9 @@
 
     <!-- Stats row + run controls -->
     <section v-if="sandboxRole !== 'parent'" class="mcp-section">
+      <!-- V0677 77-RT: the registry the chosen suite runs on, each classified by what it publishes; a misfit is shown with its reason -->
+      <McpTargetPicker v-model="selectedTarget" :flow-name="selectedFlow" :disabled="isRunning && runSilentSince === null"
+                       class="mcp-target-row" @fit="targetFit = $event" />
       <div class="mcp-controls">
         <!-- §pass73.3.19 — pick which suite to run (MCP tester / federation /
              cloud-op sweeps). Each gets the same live-log + run history. -->
@@ -1754,6 +1757,8 @@
 <script setup lang="ts">
 import McpSandboxPanel from '@/components/admin/McpSandboxPanel.vue'
 import McpCoverage from '@/components/admin/McpCoverage.vue'
+import McpTargetPicker from '@/components/admin/McpTargetPicker.vue'
+import { refusalSentence } from '@/services/mcpTester/targets'
 import { useI18n } from '@/composables/useI18n'
 import { appLocale } from '@/services/appLocale'
 import { openSse, type SseHandle } from '@/services/sse'
@@ -1854,6 +1859,9 @@ const isRunning      = ref(false)
 const latestRunId    = ref<string | null>(null)
 // §pass73.3.19 — which suite to run (MCP tester / federation / cloud-op sweeps).
 const selectedFlow   = ref<string>('flow_mcp_lifecycle_complete')
+// V0677 77-RT: the target the run goes to ('' = the configured one) and whether it fits the suite (unread: the server decides)
+const selectedTarget = ref<string>('')
+const targetFit = ref<{ fits: boolean; why: string; read: boolean }>({ fits: true, why: '', read: false })
 const availableFlows = ref<{ flow_name: string; label: string }[]>([
   { flow_name: 'flow_mcp_lifecycle_complete', label: 'MCP Tester — sandbox-A' },
 ])
@@ -2458,7 +2466,7 @@ const phaseFDetails = ref<{
 // §MCPTEST30 (V0535): a run whose heartbeat stopped is not in flight (the backend's single-flight guard already lets a
 // new sweep start past a run older than its container's boot); the page says so and lets Run be pressed
 const runSilentSince = computed(() => isRunning.value ? silentSince(logLines.value, nowTick.value / 1000) : null)
-const canRun = computed(() => (!isRunning.value || runSilentSince.value !== null) && isSandboxEffective.value)
+const canRun = computed(() => (!isRunning.value || runSilentSince.value !== null) && isSandboxEffective.value && targetFit.value.fits)
 
 // §MCPTEST30 (V0539): how the page reads a run's pass count (runReading.readPassRate): a pass is a row that was called
 // and held, and the rows a standing rule kept from being called are a class of their own
@@ -3040,7 +3048,7 @@ async function startRun() {
     results.value = []
     activeTab.value = 'log'
 
-    const resp = await mcpTesterApi.startRun(selectedFlow.value)
+    const resp = await mcpTesterApi.startRun(selectedFlow.value, selectedTarget.value || undefined)
     latestRunId.value = resp.run_id
     targetUrl.value = resp.target
     isSandboxBackend.value = resp.is_sandbox
@@ -3055,9 +3063,12 @@ async function startRun() {
   } catch (err: any) {
     log.error('startRun failed', err)
     const msg = err?.response?.data?.detail || err?.message || 'Unknown error'
-    logLines.value.push({ ts: Date.now() / 1000, msg: `ERROR: ${msg}` })
+    // V0677 77-RT: the server refused the target for this suite (its reason after the code word): said as a refusal, never as the old
+    // "not a sandbox endpoint" banner, which would point at API_TEST_TARGET_URL for a target the picker chose
+    const refused = refusalSentence(msg)
+    logLines.value.push({ ts: Date.now() / 1000, msg: refused ? tp('mcpTester.target.refusedLog', 'Refused: {why}', { why: refused }) : `ERROR: ${msg}` })
     isRunning.value = false
-    if (msg.toLowerCase().includes('sandbox')) {
+    if (!refused && String(msg).toLowerCase().includes('sandbox')) {
       isSandboxBackend.value = false
     }
   }
@@ -3571,6 +3582,7 @@ watch(
 }
 
 /* ── Controls row ──────────────────────────────────────────────────── */
+.mcp-target-row { margin-bottom: 10px; }
 .mcp-controls {
   display: flex; gap: 10px; align-items: center; margin-bottom: 20px; flex-wrap: wrap;
 }

@@ -28,6 +28,8 @@ export interface TrackRecordCompact {
   open_disputes?: number
   lost_disputes?: number
   last_verified_at: string | null
+  /** V0677 77-R2: the summary's split, where the registry states one (read with services/trackRecord/workSplit.agentSplit) */
+  split?: TrackRecordSummary['split']
 }
 
 /**
@@ -62,6 +64,8 @@ export function compactFromSummary(resp: any): TrackRecordCompact | null {
     // Extra fields the hover label reads. Harmless to the compact consumers.
     ...(vol ? { volume_total: vol.total, volume_currency: vol.currency } : {}),
     ...(sm.distinct_posters !== undefined ? { distinct_posters: n(sm.distinct_posters) } : {}),
+    // V0677 77-R6: the split rides along where the registry states one (the compact the server makes carries it the same way)
+    ...(sm.split && typeof sm.split === 'object' ? { split: sm.split } : {}),
   } as TrackRecordCompact
 }
 
@@ -144,6 +148,9 @@ export interface TrackRecordSummary {
   repeat_poster_jobs: number
   first_verified_at: string | null
   last_verified_at: string | null
+  /** V0677 77-R2: under TRACK_RECORD_SPLIT_MODE=on, each group's counts and volume (the headline reads for_others); absent under off */
+  split?: Record<'for_others' | 'in_house' | 'not_stated', { jobs: number; local_jobs?: number; traveled_jobs?: number;
+    volume: { currency: string; total: string; jobs: number }[] }> & { rule?: string }
 }
 
 export interface TrackRecordRow {

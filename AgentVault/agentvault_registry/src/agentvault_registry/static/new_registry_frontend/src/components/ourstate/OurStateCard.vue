@@ -385,6 +385,9 @@
       <div class="osc-worktitle">{{ approvalRequest.title }}</div>
       <div v-if="approvalRequest.unlocks" class="osc-memo">
         {{ tp('ourstate.approvals.unlocks', 'Unlocks: {what}', { what: approvalRequest.unlocks }) }}</div>
+      <!-- V0678 77-P4: a plan's card is one live card: its steps, each with its state and the time it was used (the thread reads the
+           plan; until it has, the card's own steps read waiting) -->
+      <div v-if="planOnCard" class="osc-plan" data-testid="osc-plan"><ApprovalPlanSteps :plan="planOnCard" /></div>
       <div v-if="approvalRequest.artifactSha256" class="osc-ref" :title="approvalRequest.artifactSha256">
         sha256 {{ shorten(approvalRequest.artifactSha256) }}</div>
       <p class="osc-worknote">{{ t('ourstate.card.approvalWhere', "Decided in the room's approvals panel.") }}</p>
@@ -445,12 +448,16 @@
       <div class="osc-worktitle">{{ guildLive.title }}</div>
       <div class="osc-memo osc-guild-facts">
         <span v-if="guildLive.bounty" class="osc-guild-bounty">{{ guildLive.bounty }} {{ guildLive.currency }}</span>
+        <span v-if="guildLive.modelUsage" class="osc-guild-usage" data-testid="osc-guild-usage"
+          :title="t(MODEL_USAGE_TITLE_KEY, MODEL_USAGE_TITLE)">{{ modelUsageLine(guildLive.modelUsage, tp, appLocale()) }}</span>
         <span v-if="guildLive.posterName">{{ tp('ourstate.card.guildBy', 'posted by {who}', { who: guildLive.posterName }) }}</span>
         <span v-if="guildLive.workerName || guildLive.workerDid" data-testid="osc-guild-worker">{{ tp('ourstate.card.guildTo', 'to {who}', {
           who: guildLive.workerName || shorten(guildLive.workerDid || '') }) }}</span>
         <span>{{ guildLive.bids === 1 ? t('ourstate.card.guildBidOne', '1 bid')
           : tp('ourstate.card.guildBids', '{n} bids', { n: guildLive.bids }) }}</span>
       </div>
+      <AgreedTest v-if="guildLive.acceptance" compact :kind="guildLive.acceptance.kind" :state="guildLive.acceptance.state"
+                  :status="guildLive.status" data-testid="osc-guild-test" />
       <ol class="osc-stages" :aria-label="t('ourstate.card.guildStages', 'The order so far')">
         <li v-for="st in guildStageList" :key="st.stage" class="osc-stage" :class="{ on: st.reached }"
             :data-testid="`osc-stage-${st.stage}`" :title="st.at ? fmtWhen(st.at) : ''">
@@ -498,6 +505,19 @@
     <CodeChangeLive v-else-if="ccLive" :view="ccLive" :rev="rev" />
     <!-- V0667 D5b: an organization's content change, live in its room (the reader's acts live in ContentChangeLive) -->
     <ContentChangeLive v-else-if="ctLive" :view="ctLive" :rev="rev" />
+    <!-- V0674 74-RC: an organization's compliance report, a door to it on the organization page (view and download); never a figure from it -->
+    <template v-else-if="cmpReport">
+      <div class="osc-head" data-testid="osc-compliance-report">
+        <Icon name="mdi:file-document" />
+        <span class="osc-deal-kind">{{ tp('ourstate.card.complianceReport', 'Compliance report {number}', { number: cmpReport.number }) }}</span>
+      </div>
+      <div class="osc-worktitle" data-testid="osc-compliance-what">{{ cmpReport.label || cmpReport.pack }}</div>
+      <div v-if="cmpReport.periodStart && cmpReport.periodEnd" class="osc-memo" data-testid="osc-compliance-period">
+        {{ tp('ourstate.card.complianceReportPeriod', '{start} to {end}', { start: cmpReport.periodStart.slice(0, 10), end: cmpReport.periodEnd.slice(0, 10) }) }}</div>
+      <RouterLink class="osc-link" data-testid="osc-compliance-open"
+                  :to="{ name: 'organization', query: { org: cmpReport.organization, tab: 'compliance' } }">
+        {{ t('ourstate.card.complianceReportOpen', 'Open the report') }}</RouterLink>
+    </template>
 
     <template v-else>
       <div class="osc-head osc-unknown" data-testid="osc-unknown">
@@ -518,13 +538,17 @@
 </template>
 
 <script setup lang="ts">
+import AgreedTest from '@/components/guild/AgreedTest.vue'   // V0677 77-A6
 import { appLocale } from '@/services/appLocale'
 import { computed, reactive, ref, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
 import apiClient from '@/services/api/client'
 import OurStateIdentity from '@/components/ourstate/OurStateIdentity.vue'
 import { cardView, type ChatCard } from '@/services/chat/cards'
+import ApprovalPlanSteps from '@/components/ourstate/ApprovalPlanSteps.vue'   // V0678 77-P4
+import type { PlanBlock } from '@/services/chat/approvalPlans'
 import { guildStages, stepTotals } from '@/services/chat/liveCards'
+import { MODEL_USAGE_TITLE, MODEL_USAGE_TITLE_KEY, modelUsageLine } from '@/services/guild/modelUsage'
 import { OPEN_MAX_CHARS, openedFile, previewHtml, type OpenedFile } from '@/services/chat/filePreview'
 import { useI18n } from '@/composables/useI18n'
 import ChatPicture from '@/components/ourstate/ChatPicture.vue'
@@ -553,10 +577,12 @@ const props = withDefaults(defineProps<{
   /** V0650 (l) — an approval request's live status (pending | approved | denied | expired | withdrawn: V0654 (aq)),
    *  read from the thread. */
   liveApproval?: string | null
+  /** V0678 77-P4: a plan's live state (GET /chat/approvals/{id}'s plan block), read by the thread */
+  livePlan?: PlanBlock | null
   /** V0652 (aa): how many times the card was updated in place (0: as posted), and when the last update landed. */
   rev?: number
   updatedAt?: string | null
-}>(), { defang: false, mine: false, liveSettlement: null, liveApproval: null, rev: 0, updatedAt: null })
+}>(), { defang: false, mine: false, liveSettlement: null, liveApproval: null, livePlan: null, rev: 0, updatedAt: null })
 
 /** Closed by default: the thread stays scannable, the answer stays reachable. */
 const payloadOpen = ref(false)
@@ -614,6 +640,14 @@ const dealMilestone = computed(() => (view.value.type === 'engagement.milestone'
 const dealSettled = computed(() => (view.value.type === 'engagement.settled' ? view.value : null))
 const approvalRequest = computed(() => (view.value.type === 'approval.request' ? view.value : null))
 const approvalDecided = computed(() => (view.value.type === 'approval.decided' ? view.value : null))
+// V0678 77-P4: the plan the card shows: the thread's read of it, else the card's own steps, each waiting until a read says otherwise
+const planOnCard = computed<PlanBlock | null>(() => {
+  const req = approvalRequest.value
+  if (!req || !req.plan) return null
+  if (props.livePlan && Array.isArray(props.livePlan.steps) && props.livePlan.steps.length) return props.livePlan
+  return { ordered: req.plan.ordered, halted: null, ended_by_asker_at: null, resumes: 0, restore_until: null, steps_read: false,
+           steps: req.plan.steps.map((s) => ({ ...s, state: 'waiting' })) }
+})
 const choiceRequest = computed(() => (view.value.type === 'choice.request' ? view.value : null))   // V0652 (ab)
 const choiceDecided = computed(() => (view.value.type === 'choice.decided' ? view.value : null))
 const approvalStatusWord = computed(() => ({
@@ -634,6 +668,7 @@ const progress = computed(() => (view.value.type === 'progress' ? view.value : n
 const guildLive = computed(() => (view.value.type === 'guild.order.live' ? view.value : null))
 const ccLive = computed(() => (view.value.type === 'code.change.live' ? view.value : null))
 const ctLive = computed(() => (view.value.type === 'content.change.live' ? view.value : null))
+const cmpReport = computed(() => (view.value.type === 'compliance.report' ? view.value : null))   // V0674 74-RC
 const progressTotals = computed(() => (progress.value ? stepTotals(progress.value.steps) : null))
 const PROGRESS_ICON: Record<string, string> = { running: 'mdi:timer-sand', passed: 'mdi:check-circle',
   failed: 'mdi:close-circle', cancelled: 'mdi:cancel' }
@@ -683,7 +718,9 @@ async function toggleOpen() {
   } catch (e: any) {
     mediaErr.value = e?.response?.status === 410
       ? t('ourstate.card.mediaGone', 'This file was removed.')
-      : t('common.error', 'Something went wrong')
+      : (e?.response?.status === 409   // V0674 74-AT: a room that keeps its files on its host
+          ? t('ourstate.card.mediaOnHost', 'This room keeps its files on its host: they are not copied to this registry.')
+          : t('common.error', 'Something went wrong'))
   } finally { opening.value = false }
 }
 
@@ -786,6 +823,8 @@ const shorten = (s: string) => !s ? '' : s.length > 18 ? s.slice(0, 8) + '…' +
 .osc-honest { font-size: .82rem; }
 .osc-warn, .s-failed { color: var(--warning-color, #f59e0b); }
 .osc-note, .osc-ref { font-size: .72rem; opacity: .6; }
+/* V0674 74-RC: the compliance report's door (a link the size of a tap on a phone) */
+.osc-link { align-self: flex-start; display: inline-flex; align-items: center; min-height: 44px; font-size: .85rem; color: var(--primary-color, #4fd8c4); text-decoration: underline; text-underline-offset: 3px; }
 .osc-defanged { display: inline-flex; align-items: center; gap: 6px; font-size: .78rem; opacity: .7; }
 .osc-btn { align-self: flex-start; min-height: 44px; padding: 0 18px; border-radius: 10px; border: none; font-weight: 600; cursor: pointer; background: var(--primary-color, #4fd8c4); color: #06211d; }
 .osc-quantum { margin-top: 8px; }
@@ -887,6 +926,7 @@ const shorten = (s: string) => !s ? '' : s.length > 18 ? s.slice(0, 8) + '…' +
 .osc-progress-note { color: #c4ccd6; }
 .osc-guild-facts { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .osc-guild-bounty { font-weight: 600; font-variant-numeric: tabular-nums; }
+.osc-guild-usage { opacity: .8; font-variant-numeric: tabular-nums; }
 .osc-guild-status[data-status='settled'] { color: var(--nc-success, #2fb36d); opacity: 1; }
 .osc-guild-status[data-status='disputed'] { color: var(--warning-color, #f59e0b); opacity: 1; }
 .osc-stages { list-style: none; margin: 4px 0 0; padding: 0; display: flex; gap: 3px; }
@@ -904,4 +944,6 @@ const shorten = (s: string) => !s ? '' : s.length > 18 ? s.slice(0, 8) + '…' +
   border: 1px solid var(--nc-border-strong, #343a4d); background: none; color: inherit; font-size: .74rem; cursor: pointer; }
 .osc-live-btn :deep(svg) { width: 13px; height: 13px; }
 @media (pointer: coarse) { .osc-live-btn { min-height: 44px; } }
+/* V0678 77-P4: a plan's steps under its request */
+.osc-plan { margin: 6px 0 2px; }
 </style>

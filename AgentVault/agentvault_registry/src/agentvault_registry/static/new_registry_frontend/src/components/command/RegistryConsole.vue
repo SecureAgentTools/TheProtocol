@@ -83,6 +83,15 @@
     </section>
 
     <!-- Treasury -->
+    <!-- V0679 79-CDG: the compliance badge's counts, and the monitor's drawer for this peer -->
+    <section v-if="compliance" class="grc-sec" data-testid="grc-compliance">
+      <h4 class="grc-h"><Icon name="mdi:shield-check" :size="12" /> Compliance</h4>
+      <p class="grc-note" data-testid="grc-compliance-text">{{ complianceText }}</p>
+      <router-link class="grc-link" data-testid="grc-compliance-link"
+                   :to="{ name: 'consul-compliance-monitor', query: compliance.peer ? { peer: compliance.peer } : {} }">
+        {{ compliance.peer ? 'Open its drawer in the compliance monitor' : 'Open the compliance monitor' }} →</router-link>
+    </section>
+
     <section class="grc-sec">
       <h4 class="grc-h"><Icon name="mdi:bank" :size="12" /> Treasury</h4>
       <button
@@ -261,6 +270,8 @@ import Sparkline from '@/components/command/Sparkline.vue'
 import { addToRoster, rosterFor } from '@/services/commandRoster'
 import { searchAgentsLocal, searchAgentsRemote } from '@/services/api/command'
 import type { CloudOperatorRow, DirectoryEntry, FleetProbe, FoundAgent, RegistryIntel } from '@/services/api/command'
+import { countsText } from '@/services/consul/complianceBadge'
+import type { ComplianceBadge } from '@/services/consul/complianceBadge'
 
 const props = defineProps<{
   entry: DirectoryEntry
@@ -278,7 +289,17 @@ const props = defineProps<{
   attest?: { total: number; verified: number; active: number } | null  // GC2-3 — ZKP attestation stats (null = endpoint absent / ZKP dark)
   adminToken?: string | null    // P7 — the target's admin token for the agent finder (at its address)
   latHistory?: number[]         // P8 — latency samples (client ring buffer) for the sparkline
+  compliance?: ComplianceBadge | null   // V0679 79-CDG — the compliance badge (undefined or null: this frame does not poll it)
 }>()
+// V0679 79-CDG: what the badge counts, said whole; a failed read says so
+const complianceText = computed(() => {
+  const b = props.compliance
+  if (!b) return ''
+  if (b.state === 'unread') return 'The compliance monitor\'s data could not be read.'
+  const whose = b.source === 'self' ? 'This registry\'s checks' : 'This registry\'s readings about it'
+  const note = b.source === 'peer_with_summary' ? ', with the checks summary it answered' : ''
+  return `${whose}${note}: ${countsText(b.counts)}.`
+})
 const emit = defineEmits<{
   (e: 'back'): void
   (e: 'act', a: { id: string; payload?: any }): void
@@ -481,6 +502,8 @@ const cardAge = computed(() => {
 }
 .grc-input:focus { outline: none; border-color: rgba(var(--nc-primary-rgb, 0,210,210), .55); }
 .grc-note { margin: 0; font-size: .64rem; color: var(--nc-text-muted, #94a3b8); }
+.grc-link { display: inline-block; margin-top: 4px; font-size: .64rem; color: var(--nc-primary); text-decoration: none; }
+.grc-link:hover, .grc-link:focus-visible { text-decoration: underline; }
 .grc-note--dim { opacity: .8; }
 .grc-caps { display: flex; gap: 6px; flex-wrap: wrap; }
 .grc-conn { display: grid; gap: 7px; }

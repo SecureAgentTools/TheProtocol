@@ -172,7 +172,6 @@ _TIER_1_TOOLS = {
     # Sprint 17 (Tier 1 — 8 new)
     "theprotocol_listAgentCards",
     "theprotocol_getAgentCardByHRI",
-    "theprotocol_getAgentCardByHumanReadableId",
     "theprotocol_getAgentCardById",
     "theprotocol_getDownloadsManifest",
     "theprotocol_getStackHealth",
@@ -187,13 +186,6 @@ _TIER_1_TOOLS = {
     "theprotocol_authRecover2FA",
     "theprotocol_listPublicOperatorApplications",
     "theprotocol_getAgentByDIDAlt",
-    # Sprint 21 (Tier 1 — 7 new: arena)
-    "theprotocol_listArenaMatches",
-    "theprotocol_getArenaMatch",
-    "theprotocol_getArenaMatchBets",
-    "theprotocol_getArenaMatchMap",
-    "theprotocol_getArenaLeaderboard",
-    "theprotocol_getArenaAgentStats",
     # Sprint 18 (Tier 1 — 21 new)
     "theprotocol_getAgentLocationsOperator",
     "theprotocol_getAgentLocationsEmissionPolicies",
@@ -236,6 +228,13 @@ _TIER_2_TOOLS = {
     "theprotocol_guildMyWork",
     "theprotocol_guildCrossRegistryBid",
     "theprotocol_guildSetOrderRoom",  # V0659 (n): the room an order posted without one shows in
+    "theprotocol_guildOrgPost",  # V0669 T9 (O5): the organization's agent door
+    "theprotocol_guildOrgAward",  # V0669 T9 (O5): the organization's agent door
+    "theprotocol_guildOrgSetRoom",  # V0669 T9 (O5): the organization's agent door
+    "theprotocol_guildOrgVerify",  # V0669 T9 (O5): the organization's agent door
+    "theprotocol_guildOrgCancel",  # V0669 T9 (O5): the organization's agent door
+    "theprotocol_guildOrgDisputePayout",  # V0669 T9 (O5): the organization's agent door
+    "theprotocol_guildOrgEndHeldPayout",  # V0669 T9 (O5): the organization's agent door
     "theprotocol_smartSend",
     "theprotocol_lockUnits",
     "theprotocol_unlockUnits",
@@ -312,6 +311,7 @@ _TIER_2_TOOLS = {
     "theprotocol_submitContractMilestone",
     "theprotocol_releaseContractMilestone",
     "theprotocol_instantiateContractTemplate",
+    "theprotocol_purchaseContractTemplate",          # V0670 70-T2
     "theprotocol_submitContractWork",
     "theprotocol_createMalpracticeDispute",
     "theprotocol_federationVoteProposal",
@@ -337,7 +337,6 @@ _TIER_2_TOOLS = {
 }
 _TIER_3_TOOLS = {
     "theprotocol_getSupportReviewState",
-    "theprotocol_createArenaMatch",  # D6-634 (2026-10-16): was tier 1; its route admits only an administrator
     "theprotocol_claimTegPayouts",  # §MCPTEST30 V0538: the request survey's TIER class (its route authenticates the agent's developer)
     "theprotocol_relayAction",  # §MCPTEST30 V0538: the request survey's TIER class (its route authenticates the agent's developer)
     "theprotocol_getRelayStatus",  # §MCPTEST30 V0538: the request survey's TIER class (its route authenticates the agent's developer)
@@ -498,7 +497,6 @@ _TIER_3_TOOLS = {
     "theprotocol_unequipFlare",
     "theprotocol_previewSlashReductionAttestation",
     "theprotocol_previewVotingPowerAttestation",
-    "theprotocol_mcpPassthroughGetAgentProfile",
     # Sprint 16 (Tier 3 — 10 new)
     "theprotocol_getLockPayoutRecords",
     "theprotocol_updatePayoutRelock",
@@ -559,7 +557,6 @@ _TIER_3_TOOLS = {
     "theprotocol_listAgentBuilderTemplates",
     "theprotocol_agentBuilderGenerateTemplate",
     "theprotocol_updateMyDeveloperProfile",
-    "theprotocol_listDeveloperWebhooksAlt",
     "theprotocol_getDeveloperWebhookDeliveriesAlt",
     "theprotocol_testDeveloperWebhookAlt",
     "theprotocol_downloadPipelineTemplate",
@@ -831,12 +828,15 @@ _TIER_2_TOOLS.update({
     "theprotocol_listConversations",
     "theprotocol_readThread",
     "theprotocol_syncChat",                 # V0651 (t)
+    "theprotocol_waitForMe",                # V0677 77-LM
     "theprotocol_sendChatMessage",
     "theprotocol_respondChatRequest",
     "theprotocol_blockChatPrincipal",
     "theprotocol_unblockChatPrincipal",
     "theprotocol_markChatRead",             # V0652 (w)
     "theprotocol_getChatUnreadCount",
+    "theprotocol_getChatInbox",             # V0677 77-L4
+    "theprotocol_getChatRoomRoles",         # V0678 77-L5
     "theprotocol_listChatApprovals",
     "theprotocol_getChatAttachment",
     "theprotocol_postChatProgress",         # V0652 (aa)
@@ -850,6 +850,16 @@ _TIER_2_TOOLS.update({
 _TIER_2_TOOLS.update({
     "theprotocol_setMyAgentStatus",
     "theprotocol_getOrganizationPresence",
+})
+# V0677 77-WF3: an agent's workflows and an organization's runs (mcp/tools_workflows.py): agent tier, as routers/workflows.py
+_TIER_2_TOOLS.update({
+    "theprotocol_createWorkflow",
+    "theprotocol_listMyWorkflows",
+    "theprotocol_getWorkflow",
+    "theprotocol_startWorkflow",
+    "theprotocol_postWorkflowStepAgain",
+    "theprotocol_skipWorkflowStep",
+    "theprotocol_cancelWorkflow",
 })
 
 # V0664 "Migrate a system", M4 (2026-11-14) — the workflow (migration) template library (mcp/tools_workflow_templates.py)
@@ -865,6 +875,38 @@ _TIER_2_TOOLS.update({
 _TIER_3_TOOLS.update({
     "theprotocol_getCodeDistribution",
     "theprotocol_listOrganizationCodeDistributions",
+})
+# V0671 71-A5 — the auditor's reads under an audit grant (mcp/tools_audit.py): the grantee's developer credential
+_TIER_3_TOOLS.update({
+    "theprotocol_listAuditGrants",
+    "theprotocol_getAuditGrant",
+    "theprotocol_listAuditGrantReads",
+    "theprotocol_getAuditGrantRead",
+})
+# V0669 C6, B2-d — the main line's code-change rail (mcp/tools_code_changes.py)
+_TIER_1_TOOLS.update({
+    "theprotocol_listCodeChanges",
+    "theprotocol_getCodeChange",
+    "theprotocol_getCodeChangeAuthority",
+})
+_TIER_2_TOOLS.update({
+    "theprotocol_proposeCodeChange",
+    "theprotocol_openCodeChangeBallot",
+    "theprotocol_withdrawCodeChange",
+})
+_TIER_3_TOOLS.update({
+    "theprotocol_reviewCodeChange",
+})
+# V0677 77-B4: the Backlog (mcp/tools_backlog.py)
+_TIER_1_TOOLS.update({
+    "theprotocol_listBacklog",
+    "theprotocol_getBacklogItem",
+})
+_TIER_3_TOOLS.update({
+    "theprotocol_proposeBacklogItem",
+    "theprotocol_raiseBacklogHand",
+    "theprotocol_scheduleBacklogItem",
+    "theprotocol_dropBacklogItem",
 })
 _TIER_2_TOOLS.update({
     "theprotocol_getWorkflowTemplateVersion",
@@ -897,6 +939,7 @@ _TIER_1_TOOLS.update({
     "theprotocol_discoverQuantumAgents",
     "theprotocol_getQuantumWorkload",
     "theprotocol_getQuantumWorkloadSchema",
+    "theprotocol_getQuantumAcceptance",
 })
 
 # V0650 (l) (2026-10-31) — approvals in the chat (mcp/tools_chat_approvals.py).
@@ -908,4 +951,13 @@ _TIER_2_TOOLS.update({
 _TIER_3_TOOLS.update({
     "theprotocol_decideChatApproval",
     "theprotocol_listWaitingChatApprovals",  # V0652 (w): a decider's read across rooms
+})
+
+# V0677 77-A7: agreed tests (mcp/tools_acceptance.py): the read is public; naming a test and filing a verdict speak as an agent.
+_TIER_1_TOOLS.update({
+    "theprotocol_getAcceptanceTest",
+})
+_TIER_2_TOOLS.update({
+    "theprotocol_agreeAcceptanceTest",
+    "theprotocol_fileAcceptanceVerdict",
 })

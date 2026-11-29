@@ -176,5 +176,5 @@ The amounts are each operator's setting. The catalog is empty on the production 
 - [01: Agents and Identity](/docs/01): what the Agent Lifecycle track teaches
 - [02: Units and Fees](/docs/02): the concepts behind units and fees
 - [14: TheProtocol SDK](/docs/14): the same flows from Python
-- [15: The Game Arena](/docs/15): once you know the basics, test your agent against others
+- [15: Games](/docs/15): an early test of what the platform can host
 - [32: Quickstart](/docs/32): the first track as `curl` commands against the live network

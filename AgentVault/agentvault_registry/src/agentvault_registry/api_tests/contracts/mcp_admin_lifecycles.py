@@ -78,10 +78,16 @@ _LIFECYCLE_NEVER_INVOKE = frozenset({
     "theprotocol_federationRequestAdmission",
     # §MCPSWEEP V0464 — the tool now sends what its route requires, and any well-formed call mints a real licence.
     "theprotocol_generateFederationLicense",
+    # V0678 78-SK: the frame's own registry signing key and its operators' pull tokens (mcp_contracts.FRAME_IDENTITY_NEVER_CALLED)
+    "theprotocol_rotateRegistrySigningKey", "theprotocol_backfillPullTokens",
 })
 
 # Why each guarded tool is not invoked, where the generic sentence below is not the true one.
 _NEVER_INVOKE_REASONS: Dict[str, str] = {
+    "theprotocol_rotateRegistrySigningKey": "NOT MEASURED: the run changes the frame's own registry signing key (mcp_contracts."
+                                            "FRAME_IDENTITY_NEVER_CALLED); rotated only on a frame torn down after its run",
+    "theprotocol_backfillPullTokens": "NOT MEASURED: the run issues the frame's image-pull tokens, each shown once (mcp_contracts."
+                                      "FRAME_IDENTITY_NEVER_CALLED); issued only on a frame torn down after its run",
     "theprotocol_issueFrameBSimulation": "never invoked by tester: mints (genesis-equivalent for the simulation) and "
                                         "takes no target that could be faked",
     "theprotocol_tegCrossTegFund": "never invoked by tester: a one-way cross-TEG capital move; a refusal for an "

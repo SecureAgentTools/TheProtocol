@@ -161,7 +161,7 @@ def test_the_mcp_tool_is_wired_as_an_agent_tool():
     name = "theprotocol_withdrawTegDispute"
     assert server.TOOL_DISPATCH[name] is ta.withdraw_teg_dispute
     assert name in server.TIER2_TOOLS and name in audit._TIER_2_TOOLS
-    assert tool_categories.get_category(name) == "payments-a2a"
+    assert tool_categories.get_category(name) == "disputes"   # V0669 T7
     schema = next(t for t in ta.AGENT_TOOL_SCHEMAS if t["name"] == name)
     assert schema["inputSchema"]["required"] == ["dispute_log_id"]
     assert set(schema["inputSchema"]["properties"]) == {"dispute_log_id", "reason", "agent_jwt"}

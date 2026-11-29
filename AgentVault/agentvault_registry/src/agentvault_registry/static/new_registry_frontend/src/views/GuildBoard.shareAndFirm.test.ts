@@ -37,6 +37,10 @@ vi.mock('@/services/api/organizationService', () => ({
 }))
 vi.mock('@/utils/copyText', () => ({ copyText: (...a: any[]) => h.copy(...a) }))
 
+// V0679 79-GP: every read the board makes is answered here, so no real request leaves the harness (one that failed logged after
+// the file's environment closed: EnvironmentTeardownError in a whole console run)
+vi.mock('@/composables/useRegistryConfig', () => ({ loadRegistryConfig: vi.fn(async () => ({})) }))
+
 import GuildBoard from './GuildBoard.vue'
 
 const opts = { global: { stubs: { Icon: true, ReadFailedNotice: true } } }

@@ -276,13 +276,22 @@ async def get_federation_policy_compliance(
         f"hash={policy_hash[:16]}... version={policy.version} source={policy.source}"
     )
 
-    return {
+    out = {
         "registry_did": registry_did,
         "policy_version": policy.version,
         "policy_source": policy.source,
         "policy_hash": policy_hash,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+    # V0679 79-CDS (N1): an operator answers its PARENT frame its compliance checks' summary (counts only, audit_grants without counts);
+    # any other caller (the other frame, a sibling operator) gets the answer above and no `checks` key. A summary never costs the answer.
+    from ..services import compliance_checks as cc
+    if cc.is_parent_frame_caller(spiffe_id):
+        try:
+            out["checks"] = await cc.summary(db)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[federation/policy-compliance] the checks summary was not built: {type(exc).__name__}")
+    return out
 
 
 @router.get("/peers", response_model=List[FederationPeerInfo])
@@ -493,6 +502,20 @@ GROUP BY 1
 # mirrors still held the v1 snapshot from 07:49, because no card's clock had moved and nothing
 # told ASIA the shape of what it had already read was stale.
 CARD_EXPORT_VERSION = "2026-09-11.bondfill3"
+# V0677 77-R2 — the export shape under TRACK_RECORD_SPLIT_MODE=on: the work record's compact then says something else inside an extension
+# every card with history already carries (`jobs`, the marks, is the work for others, and the split rides beside it; services/
+# track_record.py). The record re-splits by itself at read time and no card's clock moves, so the version the watermark and the digest
+# publish follows the switch (card_export_version): when it moves, either way, every peer re-reads this registry once from epoch and takes
+# its own copies (the ingest's §ECHO rule: a copy from the card's home replaces ours whenever it differs). Under off nothing is published
+# that was not before, and the version is the one before this part, so the roll starts no walk. The ingest's half for a relayed copy is
+# crud_peer_registry.new_fields_offered (track_record.compact_shape).
+SPLIT_EXPORT_VERSION = "2026-11-25.split77r2"
+
+
+def card_export_version() -> str:
+    """The export shape this registry serves now (above): SPLIT_EXPORT_VERSION under TRACK_RECORD_SPLIT_MODE=on, else CARD_EXPORT_VERSION."""
+    from agentvault_registry.services.track_record import split_mode
+    return SPLIT_EXPORT_VERSION if split_mode() == "on" else CARD_EXPORT_VERSION
 
 
 async def compute_digest_buckets(db: AsyncSession, own_name: str) -> Dict[str, Dict[str, Any]]:
@@ -533,7 +556,7 @@ async def get_sync_watermark(
         # STORED rows. A derived field added to the export changes no row, so a peer would skip
         # here and never reach the digest probe, let alone the feed. Publish the export shape at
         # the first gate too, or the version check sits behind a door nobody opens.
-        "export_version": CARD_EXPORT_VERSION,
+        "export_version": card_export_version(),
     }
 
 
@@ -558,7 +581,7 @@ async def get_sync_digest(
         "algo": FEDSYNC_DIGEST_ALGO,
         "own_name": own_name,
         "buckets": buckets,
-        "export_version": CARD_EXPORT_VERSION,
+        "export_version": card_export_version(),
         "computed_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -812,6 +835,26 @@ async def get_agent_cards_for_sync(
     except Exception as _om_e:  # noqa: BLE001 — the fan-out must not fail on this read; say so
         logger.error("[ORGMARK] fan-out organization mark load failed: %s", _om_e)
         _org_card_state = {}
+    # V0677 77-HB5 — and the agent's REACHABILITY reading (services/reachability_card.py, 77-HB3's reading): the home
+    # states it, a mirror carries the home's copy and never its own guess. In a savepoint, as the organization above.
+    from agentvault_registry.services import reachability_card as _rc
+    try:
+        async with db.begin_nested():
+            _reach_card_state = await _rc.card_states(db, [c.agent_did for c in cards if c.agent_did])
+    except Exception as _rc_e:  # noqa: BLE001 — the fan-out must not fail on this read; say so
+        logger.error("[REACHCARD] fan-out reachability load failed: %s", _rc_e)
+        _reach_card_state = {}
+    # V0677 77-R5 — and the declared links of the agent's owner and the firms of the organization it shows (services/declared_links.py):
+    # each live only after both homes confirmed it; nothing is read while DECLARED_LINKS_ENABLED is off. In a SAVEPOINT, as the mark's read.
+    from agentvault_registry.services import declared_links as _dl
+    _dl_card_state: Dict[str, Dict[str, Any]] = {}
+    if _dl.enabled():
+        try:
+            async with db.begin_nested():
+                _dl_card_state = await _dl.card_states(db, [c.agent_did for c in cards if c.agent_did])
+        except Exception as _dl_e:  # noqa: BLE001 — the fan-out must not fail on this read; say so
+            logger.error("[DECLARED-LINKS] fan-out declared links load failed: %s", _dl_e)
+            _dl_card_state = {}
     # §TRAVELREC (2026-09-11) — and the WORK RECORD, which until now did not travel at all.
     # The bond crossed because it is injected here; the record did not because its injector was
     # only ever called on the agent's OWN well-known card. So a peer mirrored a bonded, certified,
@@ -831,6 +874,32 @@ async def get_agent_cards_for_sync(
     _listing_mode = _lp.propagation_mode()
     _listing_tombstones = 0
     _listing_carried = 0
+    # V0673 73-P5b: an organization's data_residency pack, asked about the peer reading this feed: for each organization whose regions do not hold the peer, its NATIVE cards leave as
+    # the content-free unlisted tombstone (never dropped silently, never carried in full) while the pack enforces, and are counted while it only shadows. Nothing is read while
+    # the frame's switch is off. A pack read that fails answers 503 under enforce, so nothing leaves and the peer's cursor stays where it was (it asks again); a shadow read
+    # that fails is logged and the feed goes on as before.
+    from agentvault_registry.services import pack_rules as _pk
+    _res_orgs: Dict[str, tuple] = {}
+    _res_withheld: Dict[str, int] = {}
+    try:
+        if _pk.active():
+            async with db.begin_nested():
+                _res_orgs = await _pk.export_residency(db, spiffe_id)
+    except Exception as _pk_e:  # noqa: BLE001
+        logger.error("[COMPLIANCE] fan-out residency read failed for peer %s: %s", spiffe_id, _pk_e)
+        if _pk.enforcing():
+            raise HTTPException(status_code=503, detail="the organizations' compliance packs could not be read, so no card was exported (nothing leaves); retry shortly")
+    # V0674 74-X25: the served-log. For the organizations whose residency rule is ENFORCED, one row per card, peer and card version this read puts on the wire (served in full, or the
+    # content-free tombstone), written after the loop from what actually LEFT. It is evidence and never enforcement: a basis or a write that fails is logged and counted, and
+    # changes nothing about what is exported.
+    _log_basis: Dict[str, Dict[str, Any]] = {}
+    try:
+        if _pk.active():
+            async with db.begin_nested():
+                _log_basis = await _pk.export_log_basis(db, spiffe_id)
+    except Exception as _pk_e:  # noqa: BLE001
+        logger.error("[COMPLIANCE] fan-out served-log basis failed for peer %s: %s", spiffe_id, _pk_e)
+        _pk._count("data_residency", "export_log_failed")
     _unexportable: Dict[str, int] = {}     # first failing field -> how many cards a fail-closed peer would refuse
     for card in cards:
         # OWL24 + OWL30: Echo prevention with hub relay.
@@ -857,11 +926,38 @@ async def get_agent_cards_for_sync(
         # §DARKSYNC (2026-09-22): to a puller that asked (`listing_carry`), under enforce, the unlisted card leaves IN
         # FULL with its listing block and the envelope flag (below), because unlisted means "not in discovery", not
         # "never leaves home". Everyone else still receives the tombstone.
+        # V0673 73-P5b: a NATIVE card of an organization's agent, read by a peer the organization's residency pack does not allow
+        _res_hit = None
+        if _res_orgs and not card_source and card.agent_did:
+            _res_agent = _agent_by_did.get(card.agent_did)
+            _res_hit = _res_orgs.get(str(_res_agent.organization_id)) if _res_agent is not None and _res_agent.organization_id else None
+        _withheld = _res_hit is not None and _res_hit[1].outcome == "refused"
+        if _res_hit is not None:
+            _res_withheld[_res_hit[0]["id"]] = _res_withheld.get(_res_hit[0]["id"], 0) + 1
         _carry_unlisted = bool(listing_carry) and _listing_mode == "enforce" and bool(getattr(card, "unlisted", False))
         # §ECHO-2 (2026-09-28): the block names the card's HOME, so two relays of one mirror hand out the same block
         # (see listing_propagation.export_state); used by both unlisted branches below, so a listed card skips it.
         _listing_state = (_lp.export_state(card_data, card.updated_at, relayed=bool(card_source))
                           if bool(getattr(card, "unlisted", False)) else None)
+        if _withheld:
+            # V0673 73-P5b: the organization's residency pack keeps this peer from the card: it leaves as the content-free unlisted tombstone (the DID and the listing block, nothing
+            # of the card), whatever the puller asked for and whatever the listing mode says: served as unlisted, never dropped and never carried in full
+            _listing_tombstones += 1
+            _lp.count("exported_tombstone", _listing_mode)
+            sync_data.append(AgentCardSyncData(
+                id=str(card.id),
+                developer_id=card.developer_id,
+                developer_name=_lp.TOMBSTONE_NAME,
+                developer_verified=False,
+                card_data=_lp.tombstone_card_data(card.agent_did, _lp.export_state(card_data, card.updated_at, relayed=False), None),
+                name=_lp.TOMBSTONE_NAME,
+                description=None,
+                is_active=False,
+                created_at=card.created_at,
+                updated_at=_lp.TOMBSTONE_EPOCH,
+                source_registry=our_spiffe_id,
+            ))
+            continue
         if _listing_mode != "off" and bool(getattr(card, "unlisted", False)) and not _carry_unlisted:
             _listing_tombstones += 1
             _lp.count("exported_tombstone", _listing_mode)
@@ -898,6 +994,8 @@ async def get_agent_cards_for_sync(
             export_card_data = _rb.inject_extension(export_card_data, _bond_card_state.get(card.agent_did))
             export_card_data = _ep.inject_extension(export_card_data, _enf_card_state.get(card.agent_did))
             export_card_data = _om.inject_extension(export_card_data, _org_card_state.get(card.agent_did))
+            export_card_data = _rc.inject_extension(export_card_data, _reach_card_state.get(card.agent_did))
+            export_card_data = _dl.inject_extension(export_card_data, _dl_card_state.get(card.agent_did))   # V0677 77-R5
             # §TRAVELREC — only when there IS history. An agent with no settled work exports no
             # extension at all, so a peer distinguishes "no record" from "a record of zero", which
             # are different facts and must not render the same.
@@ -988,6 +1086,17 @@ async def get_agent_cards_for_sync(
             unlisted=_carry_unlisted,
         ))
     
+    if _log_basis and sync_data:
+        try:
+            await _pk.record_served(_pk.served_rows(sync_data, {str(_c.id): _c for _c in cards}, _agent_by_did, _log_basis, _lp.TOMBSTONE_NAME))
+        except Exception as _pk_e:  # noqa: BLE001 — the log is evidence: a failure to write it never changes what was exported
+            logger.error("[COMPLIANCE] fan-out served-log write failed for peer %s: %s", spiffe_id, _pk_e)
+            _pk._count("data_residency", "export_log_failed")
+    if _res_withheld:
+        try:
+            await _pk.record_export(_res_orgs, _res_withheld)        # V0673 73-P5b: one event per organization per read, on its own session
+        except Exception as _pk_e:  # noqa: BLE001 — the record is a count; a failure to write it never changes what was exported
+            logger.error("[COMPLIANCE] fan-out residency record failed for peer %s: %s", spiffe_id, _pk_e)
     if skipped_federated:
         logger.info(f"OWL24: Skipped {skipped_federated} federated cards (echo prevention)")
     if _listing_tombstones:
@@ -1131,6 +1240,12 @@ async def get_registry_cards_for_sync(
     except Exception as e:
         logger.warning(f"[RegistryCardsFanout] own card build failed (non-fatal): {e}")
 
+    # V0674 74-X2: mode own answers this registry's own card only; far cards come from the federated index (design 3, 3.2).
+    from ..services import registry_card_fanout as _fanout
+    if _fanout.mode() == "own":
+        logger.info(f"[RegistryCardsFanout] peer={spiffe_id} mode own: returned {len(out)} (own card only)")
+        return out
+
     # 2. Every cached peer card we know about (status='ACTIVE').
     peers = (await db.execute(
         _sel(models.PeerRegistry).where(
@@ -1181,8 +1296,11 @@ async def receive_sync_request(
     """
     logger.info(f"Received sync request from {spiffe_id} with {len(sync_request.agent_cards)} cards")
     
-    # Verify source_registry matches authenticated SPIFFE ID (anti-spoofing)
-    if sync_request.source_registry != spiffe_id:
+    # Verify source_registry matches authenticated SPIFFE ID (anti-spoofing). V0677 77-XP: a peer authenticated by its
+    # frame licence may name itself in the nested spelling that licence wore before V0677 (core/licence_identity.py:
+    # the same licence row); the forms are one-way and exact, so no other licence's spelling passes.
+    from ..core.licence_identity import licence_identity_forms
+    if sync_request.source_registry != spiffe_id and sync_request.source_registry not in licence_identity_forms(spiffe_id):
         logger.error(f"Source registry mismatch: claimed {sync_request.source_registry}, authenticated as {spiffe_id}")
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1368,7 +1486,10 @@ async def require_sync_trigger_identity(
             )
         if not FEDERATION_INTERNAL_SECRET or not _secrets.compare_digest(fed_secret, FEDERATION_INTERNAL_SECRET):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid federation secret")
-        if not any(fed_spiffe_id.startswith(f"spiffe://{d}/") for d in TRUSTED_SPIFFE_DOMAINS):
+        # V0677 77-XP: the federation licence namespace is never a trusted domain (core/mtls_auth.is_trusted_spiffe_id)
+        from ..core.licence_identity import in_licence_namespace
+        if in_licence_namespace(fed_spiffe_id) or not any(
+                fed_spiffe_id.startswith(f"spiffe://{d}/") for d in TRUSTED_SPIFFE_DOMAINS):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Federation identity from untrusted domain")
         return await require_peer_registry_identity(spiffe_id=fed_spiffe_id)
 

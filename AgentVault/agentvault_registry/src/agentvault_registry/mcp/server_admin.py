@@ -35,7 +35,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .arguments import argument_problems  # §MCPTEST30 V0524: arguments checked against the inputSchema
+from .arguments import argument_problems, coerce_arguments  # §MCPTEST30 V0524: arguments checked against the inputSchema
 from .arguments import ToolArgumentsRefused, refuse_unbindable  # §MCPTEST30 V0545: arguments bound before the call
 from .audit import emit_mcp_audit
 from .protocol_version import negotiate_protocol_version
@@ -1289,6 +1289,7 @@ async def handle_admin_rpc(request: Request) -> JSONResponse:
             _arg_problems = argument_problems(_input_schema(tool_name), arguments)
             if _arg_problems:
                 return _err(request_id, -32602, "Invalid params: " + "; ".join(_arg_problems))
+            arguments = coerce_arguments(_input_schema(tool_name), arguments)   # V0669: "false" is False, never bool("false")
 
             tool_fn = ADMIN_TOOL_DISPATCH[tool_name]
 

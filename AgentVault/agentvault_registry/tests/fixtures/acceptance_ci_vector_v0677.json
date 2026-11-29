@@ -1,0 +1,588 @@
+{
+ "about": "V0677 77-A3 (DESIGN_2026-11-25_AGREED_TESTS.md part A3, order gwo_60790ebed1fd79586ab2a0d9): the ci kind's one shared test vector, the same file byte for byte in AgentVault (agentvault_registry/tests/fixtures/) and in the stack (scripts/codecheck/); both repositories pin its SHA-256 in a test. The registry (services/acceptance.sign_verdict, services/acceptance_ci) and the host checker (scripts/codecheck/code_change_check.py ci-verdict) give exactly these digests, bytes, outcomes and words. The verdict carries the evidence's digest only: the evidence is filed beside it and never recorded; the public read names the delivered commit only by commit_digest. The key is a TEST key made from a fixed seed and is configured nowhere.",
+ "agreement": {
+  "binding": {
+   "rail": "guild_work_order",
+   "ref": "gwo_77a3vector000000000000",
+   "seq": null,
+   "spec_digest": "sha256:78779471bebbfa7b13667f4ccce30bf328bdf51d8dcc4db9054684ec4ceccfb5"
+  },
+  "checker": {
+   "kind": "host_checker"
+  },
+  "kind": "ci",
+  "on_pass": "gate",
+  "params": {
+   "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+   "checks": [
+    "ci / sanity (push)",
+    "ci / image-build (push)"
+   ],
+   "paths": [
+    "agentvault_registry/src/agentvault_registry/services/",
+    "agentvault_registry/tests/",
+    "docs/grün/"
+   ],
+   "repository": "theprotocol/AgentVault"
+  },
+  "type": "theprotocol.acceptance/1",
+  "verdict_within_hours": 72
+ },
+ "agreement_digest": "sha256:234bc374317a35e67a3261abff295ad526b871426556273384450c0dcb52484a",
+ "commit_digest": "sha256:8e55d092edca872f32c4e09d308b15204c2a453ea55f535ddce47f8f1b226852",
+ "deliverable": {
+  "commits": [
+   {
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "repo": "theprotocol/AgentVault"
+   }
+  ],
+  "text": "delivered"
+ },
+ "delivery_digest": "sha256:995227c6ff0609d46f8f5315959d7df8246323b4f82e540670d391cb791ad6ce",
+ "evidence": {
+  "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+  "checks": {
+   "ci / image-build (push)": "success",
+   "ci / sanity (push)": "success"
+  },
+  "ci_state": "success",
+  "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+  "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+  "outside": [],
+  "outside_count": 0,
+  "repository": "theprotocol/AgentVault",
+  "secret_findings": 0,
+  "touched_count": 2,
+  "type": "theprotocol.acceptance-ci-evidence/1"
+ },
+ "evidence_digest": "sha256:73f91af35a3dcbfdc881b49bb9d9de8a967e32b25d454a15f37dae4d661a5c95",
+ "evidence_utf8": {
+  "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+  "checks": {
+   "ci / image-build (push)": "success",
+   "ci / sanity (push)": "success"
+  },
+  "ci_state": "success",
+  "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+  "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+  "outside": [
+   "docs/über.md"
+  ],
+  "outside_count": 1,
+  "repository": "theprotocol/AgentVault",
+  "secret_findings": 0,
+  "touched_count": 3,
+  "type": "theprotocol.acceptance-ci-evidence/1"
+ },
+ "evidence_utf8_digest": "sha256:477730e36925bed1ca397a5b433bad9b61efbce1f4c285e68916be0cc7d9c7ef",
+ "public_key_b64": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+ "rule_cases": [
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "success"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 0,
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "every named check green, every touched path inside, no secret shape",
+   "outcome": "passed",
+   "reasons": [
+    "2 named check(s) green; 2 touched path(s), each inside the declared ones; no secret shape"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "failure"
+    },
+    "ci_state": "failure",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 0,
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "a named check failed",
+   "outcome": "failed",
+   "reasons": [
+    "the check 'ci / sanity (push)' is failure"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "error",
+     "ci / sanity (push)": "success"
+    },
+    "ci_state": "failure",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 0,
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "a named check errored",
+   "outcome": "failed",
+   "reasons": [
+    "the check 'ci / image-build (push)' is error"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "warning"
+    },
+    "ci_state": "failure",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 0,
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "a named check warned: only success is green",
+   "outcome": "failed",
+   "reasons": [
+    "the check 'ci / sanity (push)' is warning"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "success"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [
+     "docs/README.md"
+    ],
+    "outside_count": 1,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 0,
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "a touched path outside the declared ones (the reason names no path)",
+   "outcome": "failed",
+   "reasons": [
+    "1 touched path(s) outside the declared ones"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "success"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [
+     "docs/über.md"
+    ],
+    "outside_count": 1,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 0,
+    "touched_count": 3,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "a non-ASCII touched path outside the declared ones",
+   "outcome": "failed",
+   "reasons": [
+    "1 touched path(s) outside the declared ones"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "success"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 1,
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "a touched file holds a secret shape",
+   "outcome": "failed",
+   "reasons": [
+    "1 touched file(s) hold a secret shape"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "success"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 0,
+    "touched_count": 0,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "the commit changes nothing against the base",
+   "outcome": "failed",
+   "reasons": [
+    "the delivered commit changes nothing against its base"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "failure",
+     "ci / sanity (push)": "failure"
+    },
+    "ci_state": "failure",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [
+     "o0.txt",
+     "o1.txt",
+     "o2.txt",
+     "o3.txt",
+     "o4.txt",
+     "o5.txt",
+     "o6.txt",
+     "o7.txt",
+     "o8.txt",
+     "o9.txt"
+    ],
+    "outside_count": 11,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 2,
+    "touched_count": 12,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "every fault is named, in order",
+   "outcome": "failed",
+   "reasons": [
+    "11 touched path(s) outside the declared ones",
+    "2 touched file(s) hold a secret shape",
+    "the check 'ci / sanity (push)' is failure",
+    "the check 'ci / image-build (push)' is failure"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "pending",
+     "ci / sanity (push)": "failure"
+    },
+    "ci_state": "pending",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 0,
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "a definite failure is not held for a check still running",
+   "outcome": "failed",
+   "reasons": [
+    "the check 'ci / sanity (push)' is failure"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "failure",
+     "ci / sanity (push)": "cancelled"
+    },
+    "ci_state": "failure",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 0,
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "a definite failure is not held for a cancelled run",
+   "outcome": "failed",
+   "reasons": [
+    "the check 'ci / image-build (push)' is failure"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "pending"
+    },
+    "ci_state": "pending",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [
+     "a.txt",
+     "b.txt",
+     "x.txt"
+    ],
+    "outside_count": 3,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 0,
+    "touched_count": 4,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "a path outside is not held for a check still running",
+   "outcome": "failed",
+   "reasons": [
+    "3 touched path(s) outside the declared ones"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "pending"
+    },
+    "ci_state": "pending",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 0,
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "a named check still running: no verdict yet",
+   "outcome": null,
+   "reasons": [
+    "the check 'ci / sanity (push)' is still running"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "cancelled"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 0,
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "a named check's run cancelled: no verdict yet, never red",
+   "outcome": null,
+   "reasons": [
+    "the check 'ci / sanity (push)' was cancelled (a re-run may finish it)"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "missing",
+     "ci / sanity (push)": "missing"
+    },
+    "ci_state": "none",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 0,
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "no status reported yet: no verdict yet",
+   "outcome": null,
+   "reasons": [
+    "the check 'ci / sanity (push)' has no status yet",
+    "the check 'ci / image-build (push)' has no status yet"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "missing"
+    },
+    "ci_state": "pending",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 0,
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "a named check missing while another check runs: no verdict yet",
+   "outcome": null,
+   "reasons": [
+    "the check 'ci / sanity (push)' has no status yet"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "missing",
+     "ci / sanity (push)": "success"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 0,
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "CI finished without a named check",
+   "outcome": "could_not_check",
+   "reasons": [
+    "the check 'ci / image-build (push)' did not run on the commit (missing)"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {
+     "ci / image-build (push)": "success",
+     "ci / sanity (push)": "skipped"
+    },
+    "ci_state": "success",
+    "commit": "6fe179462c0ffee0ddba11decafbadc0de5eed00",
+    "merge_base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "outside": [],
+    "outside_count": 0,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": 0,
+    "touched_count": 2,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "a named check skipped",
+   "outcome": "could_not_check",
+   "reasons": [
+    "the check 'ci / sanity (push)' did not run on the commit (skipped)"
+   ]
+  },
+  {
+   "evidence": {
+    "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+    "checks": {},
+    "ci_state": null,
+    "commit": null,
+    "merge_base": null,
+    "outside": [],
+    "outside_count": null,
+    "repository": "theprotocol/AgentVault",
+    "secret_findings": null,
+    "touched_count": null,
+    "type": "theprotocol.acceptance-ci-evidence/1"
+   },
+   "name": "the delivery names no single full commit",
+   "outcome": "could_not_check",
+   "reasons": [
+    "the delivery names no single full commit of the agreed repository"
+   ]
+  }
+ ],
+ "rule_params": {
+  "base": "8118b9959ab1e2c3d4e5f60718293a4b5c6d7e8f",
+  "checks": [
+   "ci / sanity (push)",
+   "ci / image-build (push)"
+  ],
+  "paths": [
+   "agentvault_registry/src/agentvault_registry/services/",
+   "agentvault_registry/tests/",
+   "docs/grün/"
+  ],
+  "repository": "theprotocol/AgentVault"
+ },
+ "signed_bytes_sha256": "00d6f7de126a9155048ddd6cc935fd7e86aa43f484aa79f9cad390afbb64bdca",
+ "test_key_seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+ "verdict_digest": "sha256:786a18bd23f3c93fbec521dbd49b3b5d8ad5f7a3174305109390765056ae19ba",
+ "verdict_signed": {
+  "agreement_digest": "sha256:234bc374317a35e67a3261abff295ad526b871426556273384450c0dcb52484a",
+  "checker": {
+   "kind": "host_checker"
+  },
+  "delivery_digest": "sha256:995227c6ff0609d46f8f5315959d7df8246323b4f82e540670d391cb791ad6ce",
+  "evidence_digest": "sha256:73f91af35a3dcbfdc881b49bb9d9de8a967e32b25d454a15f37dae4d661a5c95",
+  "outcome": "passed",
+  "reason": "2 named check(s) green; 2 touched path(s), each inside the declared ones; no secret shape",
+  "signature": {
+   "algorithm": "Ed25519",
+   "public_key": {
+    "crv": "Ed25519",
+    "kty": "OKP",
+    "x": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"
+   },
+   "value": "p8oi_oXf5beySRW_QnAkahwU0n_Ka5FAp33x67lZEw-XsHOdHo4m36vzdYcSxS95CthSYiok3KTzSy7IgWf5Dg"
+  },
+  "signed_at": "2026-11-25T20:00:00Z",
+  "type": "theprotocol.acceptance-verdict/1"
+ },
+ "verdict_unsigned": {
+  "agreement_digest": "sha256:234bc374317a35e67a3261abff295ad526b871426556273384450c0dcb52484a",
+  "checker": {
+   "kind": "host_checker"
+  },
+  "delivery_digest": "sha256:995227c6ff0609d46f8f5315959d7df8246323b4f82e540670d391cb791ad6ce",
+  "evidence_digest": "sha256:73f91af35a3dcbfdc881b49bb9d9de8a967e32b25d454a15f37dae4d661a5c95",
+  "outcome": "passed",
+  "reason": "2 named check(s) green; 2 touched path(s), each inside the declared ones; no secret shape",
+  "signed_at": "2026-11-25T20:00:00Z",
+  "type": "theprotocol.acceptance-verdict/1"
+ }
+}

@@ -29,6 +29,20 @@ export interface IndexRegistry {
   indexName: string | null
   indexUrl: string | null
   indexReachable: boolean
+  /** V0674 74-X3: the indexes that serve this row */
+  indexes: string[]
+  /** two verified cards for this registry: the latest signed is shown, the others are named here */
+  indexesDisagree: boolean
+  otherCards: { index: string; cardEtag: string | null }[]
+  /** indexes that list this registry without a card, while another serves it verified */
+  listedWithoutCardBy: string[]
+}
+
+/** V0674 74-X3: each index this registry reads, and whether it answered */
+export interface IndexSource {
+  index: string
+  answered: boolean
+  error: string | null
 }
 
 export interface IndexRegistriesAnswer {
@@ -38,15 +52,17 @@ export interface IndexRegistriesAnswer {
   truncated: boolean
   counts: { index: number; read: number; verified: number; unverified: number }
   registries: IndexRegistry[]
+  indexes: IndexSource[]
 }
 
 const RELATIONS: readonly IndexRelation[] = ['self', 'peer', 'known', 'candidate']
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null)
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()) : [])
 
 function empty(state: IndexRegistriesAnswer['state'], error: string | null): IndexRegistriesAnswer {
   return { state, error, servesCards: true, truncated: false, counts: { index: 0, read: 0, verified: 0, unverified: 0 },
-    registries: [] }
+    registries: [], indexes: [] }
 }
 
 function row(r: any): IndexRegistry {
@@ -67,6 +83,12 @@ function row(r: any): IndexRegistry {
     indexName: str(ix.name),
     indexUrl: str(ix.public_url),
     indexReachable: ix.reachable === true,
+    indexes: strs(r?.indexes),
+    indexesDisagree: verified && r?.indexes_disagree === true,
+    otherCards: Array.isArray(r?.other_cards)
+      ? r.other_cards.filter((o: any) => o && typeof o.index === 'string').map((o: any) => ({ index: o.index, cardEtag: str(o.card_etag) }))
+      : [],
+    listedWithoutCardBy: verified ? strs(r?.listed_without_card_by) : [],
   }
 }
 
@@ -86,6 +108,10 @@ export function normaliseIndexRegistries(status: number, body: any): IndexRegist
     truncated: body.truncated === true,
     counts: { index: num(c.index), read: num(c.read), verified: num(c.verified), unverified: num(c.unverified) },
     registries: body.registries.filter((r: any) => r && typeof r === 'object').map(row),
+    indexes: Array.isArray(body.indexes)
+      ? body.indexes.filter((i: any) => i && typeof i.index === 'string')
+        .map((i: any) => ({ index: i.index, answered: i.answered !== false, error: str(i.error) }))
+      : [],
   }
 }
 

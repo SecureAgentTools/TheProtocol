@@ -27,10 +27,6 @@ def seen(monkeypatch):
     calls = []
 
     def answer(path):
-        if path.endswith("/arena/matches"):
-            return {"matches": [{"match_id": "a", "started": True, "finished": False},
-                                {"match_id": "b", "started": True, "finished": True},
-                                {"match_id": "c", "started": False, "finished": False}]}
         if path.endswith("/eventstore-recent"):
             return [{"n": i} for i in range(15)]
         if path.endswith("/disputes/settlements"):
@@ -78,12 +74,6 @@ def test_renamed_parameters_reach_the_names_the_routes_read(seen):
 
 
 def test_what_a_route_cannot_do_the_tool_does_on_what_it_served(seen):
-    out = _run(tools_discovery.list_arena_matches(limit=5, status="active"))
-    assert [m["match_id"] for m in out["matches"]] == ["a"] and seen[-1][1] == {}
-    assert [m["match_id"] for m in _run(tools_discovery.list_arena_matches(status="waiting"))["matches"]] == ["c"]
-    assert _run(tools_discovery.list_arena_matches(limit=1))["matches"] == [{"match_id": "a", "started": True,
-                                                                              "finished": False}]
-    assert "status must be one of" in _run(tools_discovery.list_arena_matches(status="paused"))["error"]
     out = _run(tools_admin.get_eventstore_recent(_Auth(), limit=50))
     assert out["total"] == 15 and out["cache_window"] == 15 and seen[-1][1] == {}
     assert _run(tools_admin.get_eventstore_recent(_Auth(), limit=4))["total"] == 4

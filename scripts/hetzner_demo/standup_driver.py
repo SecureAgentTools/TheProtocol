@@ -11,7 +11,7 @@ Design rules honored:
   * Never edits shared templates — renders via services/frame_test_provisioner,
     then mutates ONLY the rendered copies in the per-run stack dir.
   * Every text mutation is anchored + match-count-asserted (abort on 0 or >1).
-  * NO personal data in defaults (tests run as admin@hetzner-frame.dev).
+  * NO personal data in defaults (a sandbox standup runs as admin@<name>.dev; a production one passes its own address).
   * EMISSION GATE before any issuance the audience sees: ES + Redpanda + TEG health,
     then a 1.0-unit canary issuance whose TokensIssued MUST appear in the frame's
     own EventStore and whose supply-audit MUST read delta=0 — else HARD ABORT.
@@ -679,6 +679,15 @@ def tester_self_env(name, es_internal_key, fixture_secrets):
     return lines
 
 
+def _image_tag_pin(args):
+    """V0674 74-TH (the V0672 roll's finding, work room seq 992): the frame's own IMAGE_TAG env beats the image's BUNDLED_IMAGE_TAG
+    (CLAUDE.md, "TWO WAYS THE VERSION STRING LIES"), so a tag written at standup kept the card on that release until every roll moved
+    it by hand (Sandbox Regulator read V0671 after its V0672 roll). The standup now writes no IMAGE_TAG: the card follows the image
+    the frame runs, a roll changes the image and nothing else, and the operators it provisions get VERSION and IMAGE_TAG from that
+    same card chain (cloud_provisioner). Only an explicit --image-tag is a pin, because the caller chose it."""
+    return [("IMAGE_TAG", args.image_tag)] if getattr(args, "image_tag_pinned", False) else []
+
+
 def mutate_rendered(ctx, args):
     env_path = os.path.join(ctx.stack_dir_container, ".env.frame-test")
     compose_path = os.path.join(ctx.stack_dir_container, "docker-compose.frame-test.yml")
@@ -691,7 +700,7 @@ def mutate_rendered(ctx, args):
         ("FIRST_ADMIN_NAME", args.admin_name),
         ("PUBLIC_URL", args.public_url),
         ("VERSION", _version_tag(args)),
-        ("IMAGE_TAG", args.image_tag),
+        *_image_tag_pin(args),
         ("GENESIS_GRANT_AMOUNT", "1000.0"),
         ("FT_REG_PUSH_NTFY_PUBLIC_URL", args.push_public_url or ""),
         # §HELLOFRAME: the registry card's federation.spire_bundle_endpoint reads SPIRE_BUNDLE_ENDPOINT; without it the
@@ -1002,7 +1011,7 @@ def mutate_rendered(ctx, args):
         # not. Eight by default, and `--cloud-port-span` for a host that needs a different shape.
         ("CLOUD_PORT_MAX", f'"{args.cloud_port_base + args.cloud_port_span - 1}"'),
         ("VERSION", _version_tag(args)),
-        ("IMAGE_TAG", args.image_tag),
+        *_image_tag_pin(args),
         # The bilateral peer identity. The frame-test template leaves this as the
         # SANDBOX's ("Sandbox-A"), which is wrong in BOTH places it is read:
         #   • main.py adds BILATERAL_PEER_NAME to `_self_names`, the set used to skip
@@ -3157,6 +3166,14 @@ def validate_args(args):
     derived values written back onto args (the logo by theme, the normalised ledger URL, the federation address). main()
     dies on the first; plan() reports every one. One place for each sentence."""
     refusals = []
+    if getattr(args, "posture", "sandbox") == "production" and not args.admin_email and not getattr(args, "resume_stack_dir", None):
+        refusals.append("--admin-email is required for a production standup: pass the first administrator's own address (no default names a person or another frame)")
+    # V0674 74-TH: no default names a frame that is gone; a new standup states its own trust domain and public URL (a resume reads them
+    # from the stack's record)
+    if not getattr(args, "resume_stack_dir", None):
+        for _flag, _v in (("--trust-domain", args.trust_domain), ("--public-url", args.public_url)):
+            if not _v:
+                refusals.append(f"{_flag} is required: a frame names its own, there is no default")
     # §NIGHTPROV: --wire-only names pieces the manifest knows, and never beside --wire-prod (two wirings for one frame)
     _wo = wire_only_pieces(args)
     if _wo is not None:
@@ -3246,6 +3263,7 @@ def derive_run_values(args, interactive=True):
     if args.cloud_port_base is None:  # §BATCH6: the allocator fills in only when the operator was not given a range
         args.cloud_port_base = _free_cloud_port_base()
     log(f"operator port base: {args.cloud_port_base} (range {args.cloud_port_base}-{args.cloud_port_base + 299})")
+    args.image_tag_pinned = bool(args.image_tag)   # V0674 74-TH: only a tag the caller named is written as IMAGE_TAG
     if not args.image_tag:
         # §BEAT-B — VERSION/IMAGE_TAG is NOT cosmetic: the provisioner copies it into
         # the child operator's .env.operator, and the op's compose resolves
@@ -3500,14 +3518,44 @@ def _pre(step):
             PROGRESS.start(step)
 
 
+class _IdentityParser(argparse.ArgumentParser):
+    """V0674 74-TH: every parse (the driver's main, the plan tests, the frame runner's argument checks) gets the same derived identity."""
+    def parse_args(self, args=None, namespace=None):
+        ns = super().parse_args(args, namespace)
+        identity_defaults(ns, self)
+        return ns
+
+
+def identity_defaults(ns, parser):
+    """The labels a frame did not state, derived from the frame's OWN name. Nothing here names the retired Hetzner frame. A production
+    standup must pass its own first-administrator address; the trust domain and the public URL have no default either (validate_args
+    refuses a new standup without them; a resume reads them from the stack's own record)."""
+    if ns.frame_label is None:
+        ns.frame_label = ns.name.replace("-", " ").replace("_", " ").title()
+    if ns.admin_email is None and getattr(ns, "posture", "sandbox") != "production":
+        ns.admin_email = f"admin@{ns.name}.dev"   # a production standup keeps None: validate_args refuses it
+    if ns.admin_name is None:
+        ns.admin_name = f"{ns.frame_label} Admin"
+    if ns.currency_name is None:
+        ns.currency_name = f"{ns.frame_label} Token"
+    if ns.operator_label is None:
+        ns.operator_label = ns.frame_label
+    if ns.description is None:
+        ns.description = f"{ns.frame_label}, a frame of the TheProtocol network."
+    return ns
+
+
 def build_parser():
     """§FRAMEPROV P1: the parser, callable without running anything (the plan and progress tests build args from it)."""
-    ap = argparse.ArgumentParser(description="Hetzner Frame live-demo standup")
-    ap.add_argument("--name", default="hetzner-frame")
-    ap.add_argument("--frame-label", default="Hetzner Frame")
-    ap.add_argument("--trust-domain", default="hetzner.theprotocol.cloud")
+    # V0674 74-TH (the ask of work room seq 1141): no default names the retired Hetzner frame. The frame's own name is required and every
+    # label below is derived from it by identity_defaults() after parsing (the admin address, the labels), or required (the trust domain, the
+    # public URL): a standup states what it is, it never inherits what another frame was.
+    ap = _IdentityParser(description="Frame standup (TheProtocol frame template)")
+    ap.add_argument("--name", required=True, help="the frame's own name (its stack, containers, vhosts and secrets are named from it)")
+    ap.add_argument("--frame-label", default=None, help="the frame's display name; default: the name, title-cased")
+    ap.add_argument("--trust-domain", default=None, help="REQUIRED: the frame's SPIFFE trust domain (no default)")
     ap.add_argument("--ticker", default=None, help="asked LIVE; prompts if omitted")
-    ap.add_argument("--currency-name", default="Hetzner Token")
+    ap.add_argument("--currency-name", default=None, help="default: <frame label> Token")
     # §FRAMELIC (2026-09-07, findings row 153) — DEFAULT TO THE PROTOCOL MARK, BY THEME.
     # The default used to be `hetzner-logo.png` (this driver was born as the Hetzner demo
     # standup), so EU and ASIA both stood up wearing another company's logo on their
@@ -3531,15 +3579,15 @@ def build_parser():
                          "(panic-a|panic-b|panic-c|glitch|cascade|...). Empty string disables.")
     ap.add_argument("--lat", type=float, default=49.1157, help="Gunzenhausen HQ")
     ap.add_argument("--lng", type=float, default=10.7539)
-    ap.add_argument("--operator-label", default="Hetzner Online GmbH")
+    ap.add_argument("--operator-label", default=None, help="the operating company on the card; default: the frame label")
     ap.add_argument("--location-label", default="Gunzenhausen, Bavaria")
-    ap.add_argument("--website", default="https://www.hetzner.com")
-    ap.add_argument("--description",
-                    default="Sovereign region of TheProtocol network, dedicated to Hetzner. "
-                            "Hosted and operated by TheProtocol.")
+    ap.add_argument("--website", default="", help="the card's website link; default: none")
+    ap.add_argument("--description", default=None, help="default: a one-line description from the frame label")
     # NO personal data in defaults (Commander 2026-07-26)
-    ap.add_argument("--admin-email", default="admin@hetzner-frame.dev")
-    ap.add_argument("--admin-name", default="Hetzner Frame Admin")
+    ap.add_argument("--admin-email", default=None,
+                    help="the first administrator's address. A sandbox standup defaults to admin@<name>.dev; a PRODUCTION standup passes its own "
+                         "address or the driver refuses (no default names a person or another frame)")
+    ap.add_argument("--admin-name", default=None, help="default: <frame label> Admin")
     ap.add_argument("--admin-password", default=None)
     ap.add_argument("--admin-accepted", default="",
                     help="frame-up.py: the documents the person accepted before the standup (\"operators\"); the registry "
@@ -3549,7 +3597,7 @@ def build_parser():
     ap.add_argument("--mint", default="1000000")
     ap.add_argument("--image-tag", default=None,
                     help="VERSION/IMAGE_TAG reported on the card; default = current registry-a tag")
-    ap.add_argument("--public-url", default="https://hetzner.theprotocol.cloud")
+    ap.add_argument("--public-url", default=None, help="REQUIRED: the frame's public https URL (no default)")
     ap.add_argument("--es-public-url", default=os.getenv("FRAME_ES_PUBLIC_URL") or None,
                     help="REQUIRED: this frame's PUBLIC EventStore https URL (its operators emit their ledger events there). "
                          "No default on purpose — unset once fell back to Frame A's ledger (§pass78c), and a demo literal "
@@ -3613,7 +3661,7 @@ def build_parser():
                          "marker; the default is the last LOCAL build, for a hand-run standup only)")
     ap.add_argument("--teg-image", default=os.getenv("FRAME_TEG_IMAGE") or "agentvault2-teg-layer:latest",
                     help="local TEG image for this frame (default agentvault2-teg-layer:latest)")
-    ap.add_argument("--cert-writer-image", default=os.getenv("FRAME_CERT_WRITER_IMAGE", "agentvault2-cert-writer-test-a:spire1153"),
+    ap.add_argument("--cert-writer-image", default=os.getenv("FRAME_CERT_WRITER_IMAGE", "agentvault2-cert-writer-test-a:atomic1"),
                     help="§HELLOFRAME: the SVID writer six sidecars run (build.sh's PREFIX/cert-writer in the export; this host's local build tag by default)")
     # §HELLOFRAME (2026-09-18): a frame on a stranger's own host. No /host-stack symlink, no host nginx or certificate
     # (the edge is the export's own, a sibling compose project frame-up brings up), the stacks under --stack-root, the

@@ -16,12 +16,13 @@ route, a 410 route, a retired rail, a route that refuses every caller by design)
 
 Measured by hand on sbx-alpha (V0635, 2026-10-24 ~01:00Z) before it was written: the legacy and v2 contract doors
 (an offer of 0.01, accept, read, submit, approve; and accept, submit, the provider withdraws, the client is refunded),
-the transparency fixture's track record, an arena match's state and map.
+the transparency fixture's track record.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import re
@@ -880,8 +881,7 @@ async def lifecycle_earned_public_reads(rpc: RpcCall, parse: ParseResult, bag: A
                                         outcomes: Dict[str, dict]) -> None:
     """getOrgTrackRecord on the kept transparency fixture organization; getFiatPurchaseSession on the tester's own
     fixture purchase row (one, kept across nights: a checkout asked with provider 'phase-none', which the route writes
-    and then marks failed before any payment provider is reached: no money, no account). The arena reads earn their
-    rows in mcp_lifecycles.lifecycle_arena_safe_paths, on the match its createArenaMatch makes."""
+    and then marks failed before any payment provider is reached: no money, no account)."""
     m = ef.lc()
     await m._ensure_transparent_org(rpc, parse, bag)
     ok, body, _ = await rpc("theprotocol_listTransparentOrganizations", {"limit": 20}, jwt=bag.developer_jwt, timeout=30)
@@ -1418,6 +1418,607 @@ async def lifecycle_earned_guild_local(rpc: RpcCall, parse: ParseResult, bag: An
         await t.close()
 
 
+# ── the organization's agent door (V0670 70-T1) ───────────────────────────────────────────────────────────────
+
+GUILD_ORG_POST, GUILD_ORG_AWARD, GUILD_ORG_ROOM = "theprotocol_guildOrgPost", "theprotocol_guildOrgAward", "theprotocol_guildOrgSetRoom"
+GUILD_ORG_VERIFY, GUILD_ORG_CANCEL = "theprotocol_guildOrgVerify", "theprotocol_guildOrgCancel"
+GUILD_ORG_DISPUTE, GUILD_ORG_HELD = "theprotocol_guildOrgDisputePayout", "theprotocol_guildOrgEndHeldPayout"
+GUILD_ORG_TOOLS = tuple((t, "2") for t in (GUILD_ORG_POST, GUILD_ORG_AWARD, GUILD_ORG_ROOM, GUILD_ORG_VERIFY, GUILD_ORG_CANCEL,
+                                             GUILD_ORG_DISPUTE, GUILD_ORG_HELD))
+GUILD_ORG_CLOSED_ROW = "guild_org: every order the run opened ends settled or cancelled"
+GUILD_ORG_TREASURY_ROW = "guild_org: the treasury ends down the settled bounty and nothing else"
+GUILD_ORG_ORDERS = ("verify", "cancel", "room")
+# the two tools whose success needs a worker on ANOTHER registry, with why a sandbox run leaves them
+GUILD_ORG_REMOTE_ONLY = {
+    GUILD_ORG_DISPUTE: "a dispute ruling's payout is the door's own only for an order whose worker is on another registry: it needs two registries and an "
+                       "admin ruling, which the federation suite's two frames walk (K1 posts, awards, delivers and pays across the pair)",
+    GUILD_ORG_HELD: "a held payout exists only after a cross-registry transfer whose outcome nobody knows: nothing on a sandbox may be made to hold one "
+                    "(a worker on another registry and a transfer that leaves no answer)",
+}
+
+
+async def _org_treasury_balance(bag: Any, parse: ParseResult, org_id: str, owner_jwt: str) -> Optional[Decimal]:
+    """What the organization's treasury holds, read from the TEG by the organization's own route; None when unread (never a zero)."""
+    st, resp = await _rest(bag, parse, "GET", f"/api/v1/organizations/{org_id}/treasury", as_jwt=owner_jwt)
+    if st != 200 or _d(resp).get("balance") is None:
+        return None
+    try:
+        v = Decimal(str(_d(resp).get("balance")))
+    except (InvalidOperation, ValueError):
+        return None
+    return v if v.is_finite() else None
+
+
+async def lifecycle_earned_guild_org_door(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
+    """The organization's agent door (V0669 T9's seven tools), where the target ITSELF states "sandbox" (sandbox_stated) and the door is on
+    (ORG_AGENT_COMMISSION_ENABLED): a throwaway owner founds an organization, gives it a treasury of its own, the treasury is funded with dust, an
+    agent of the owner's is assigned and granted guild.post_for_org on the organization's word, a worker of ANOTHER developer (bonded by the
+    backstop) bids. Three orders of DUST, every leg on the door's own routes: one posted (and posted again under the same key, which answers the same
+    order), awarded, delivered, verified and paid; one cancelled; one named a room. The closing rows say every order ended settled or cancelled, and
+    the treasury ends down the one settled bounty and nothing else. The two payout tools (a ruling's payout, a held payout) are for a worker on
+    another registry: NOT MEASURED, with that said (GUILD_ORG_REMOTE_ONLY). What the agents hold goes back to the treasury when they are deleted
+    (Throwaways); the organization is deleted by its owner and what its treasury still holds (the cancelled bounties, dust) stays in that account."""
+    ok, body, code = await rpc("theprotocol_getPublicRegistryConfig", {}, jwt=bag.developer_jwt, timeout=30)
+    staged, why = sandbox_stated(bool(ok), code, _d(parse(body)) if ok else None)
+    if not staged:
+        return _unmeasured_all(outcomes, GUILD_ORG_TOOLS, "an organization's order is posted (its bounty escrowed) only where the target itself "
+                                                          f"states 'sandbox': {why}")
+    tag = _tag()
+    t = ef.Throwaways(rpc, parse, bag, "guild-org")
+    org_id, owner, C, W = "", {}, {}, {}
+    oids: Dict[str, str] = {}
+    start: Optional[Decimal] = None
+
+    def unmeasured(why_: str) -> None:
+        _unmeasured_all(outcomes, GUILD_ORG_TOOLS, why_)
+
+    try:
+        owner = await t.developer("guild-org-owner")
+        if owner.get("why"):
+            return unmeasured(f"no owner developer ({owner['why']})")
+        owner_jwt = owner["access_token"]
+        C = await t.agent(owner, "commissioner")
+        peer = await t.agent(owner, "peer")
+        W = await t.agent(await t.developer("guild-org-worker"), "worker")
+        if C.get("why") or peer.get("why") or W.get("why"):
+            return unmeasured(f"no commissioner, peer or worker agent ({C.get('why') or peer.get('why') or W.get('why')})")
+        ok, body, code = await rpc("theprotocol_createOrganization", {
+            "name": f"mcp-guild-org-{tag}"[:100], "description": "MCP tester: an organization that commissions Guild work through its agent door"},
+            jwt=owner_jwt, timeout=30)
+        org_id = str(_d(parse(body)).get("id") or "") if ok else ""
+        if not org_id:
+            return unmeasured(f"the owner could not found an organization (HTTP {code}: {ef.said(parse(body) if ok else {})})")
+        ok, body, code = await rpc("theprotocol_assignAgentToOrg", {"org_id": org_id, "agent_did": C["did"]}, jwt=owner_jwt, timeout=30)
+        if not ok:
+            return unmeasured(f"the commissioning agent could not be assigned to the organization (HTTP {code})")
+        st, resp = await _rest(bag, parse, "POST", f"/api/v1/organizations/{org_id}/treasury", {}, as_jwt=owner_jwt)
+        treasury_did = str(_d(resp).get("treasury_agent_did") or "")
+        if st not in (200, 201) or not treasury_did:
+            return unmeasured(f"the organization could not be given a treasury of its own (HTTP {st}: {ef.said(resp)})")
+        need = Decimal(DUST) * len(GUILD_ORG_ORDERS)
+        st, resp = await _rest(bag, parse, "POST", "/api/v1/teg/treasury/fund-agent", {
+            "target_agent_did": treasury_did, "amount": format(need, "f"), "reason": "admin_grant", "reference_id": f"mcp-guild-org-{tag}"})
+        if st != 200:
+            return unmeasured(f"the treasury could not fund the organization's treasury (HTTP {st}: {ef.said(resp)})")
+        start = await _org_treasury_balance(bag, parse, org_id, owner_jwt)
+        if start is None or start < need:
+            return unmeasured(f"the organization's treasury holds {'an unread balance' if start is None else format(start, 'f')} after funding, "
+                              f"and the {len(GUILD_ORG_ORDERS)} bounties need {need}")
+        st, resp = await _rest(bag, parse, "POST", f"/api/v1/agents/{C['did']}/delegations", {
+            "principal_type": "org", "principal_ref": org_id, "permissions": ["guild.post_for_org"]}, as_jwt=owner_jwt)
+        if st != 200:
+            return unmeasured("the commissioning agent could not be given the organization's guild.post_for_org grant "
+                              f"(HTTP {st}: {ef.said(resp)})")
+        why = await _backstop(bag, parse, W["did"], W.get("owner_jwt"))
+        if why:
+            return unmeasured(why.replace("provider", "worker"))
+
+        async def post(role: str, key: Optional[str] = None, *, own_row: bool = False) -> Tuple[bool, dict, str]:
+            args = {"org_id": org_id, "idempotency_key": key or f"mcp-guild-org-{tag}-{role}", "title": f"MCP tester org order {role} {tag}",
+                    "bounty": DUST, "agent_jwt": C["agent_jwt"]}
+            if own_row:
+                ok_, r_ = await ef.step(rpc, parse, GUILD_ORG_POST, "2", args, bag.developer_jwt, outcomes)
+                return bool(ok_), _d(r_), ef.said(r_)
+            ok_, b_, c_ = await rpc(GUILD_ORG_POST, args, jwt=bag.developer_jwt, timeout=30)
+            got_ = _d(parse(b_)) if ok_ else {}
+            return bool(ok_), got_, f"HTTP {c_}: {ef.said(got_)}" if not ok_ else ""
+
+        ok, got, said_ = await post("verify", own_row=True)
+        if not ok and str(outcomes.get(GUILD_ORG_POST, {}).get("status_code")) == "404":
+            outcomes.pop(GUILD_ORG_POST, None)      # a switch that is off is no failure of the tool: the row is NOT MEASURED, like its six siblings
+            return unmeasured("the organization's agent door is switched off on this target (ORG_AGENT_COMMISSION_ENABLED): the route answers "
+                              f"404 ({said_})")
+        oid = str(got.get("order_id") or "")
+        if ok:
+            _check(outcomes, GUILD_ORG_POST,
+                   "the answer names no order id" if not oid else
+                   f"the poster is {got.get('poster_did')!r}, not the organization's treasury {treasury_did!r}" if got.get("poster_did") != treasury_did else
+                   f"the order names {got.get('commissioned_by')!r} as its commissioner, not the agent" if got.get("commissioned_by") != C["did"] else
+                   f"the order is {got.get('status')!r}, not open" if str(got.get("status")) != "open" else None)
+        if not oid:
+            return unmeasured(f"the first order could not be posted ({said_})")
+        oids["verify"] = oid
+        # the same key again is a replay: the same order, never a second one
+        ok2, again, _s = await post("verify", key=f"mcp-guild-org-{tag}-verify")
+        if ok2 and str(again.get("order_id") or "") != oid:
+            _check(outcomes, GUILD_ORG_POST, f"a replay under the same idempotency key answered another order ({again.get('order_id')!r}, not {oid!r}): "
+                                              "a replay must never post a second one")
+            if again.get("order_id"):
+                oids["replay"] = str(again["order_id"])
+        for role in ("cancel", "room"):
+            okp, g, said_ = await post(role)
+            if not (okp and g.get("order_id")):
+                return unmeasured(f"only {len(oids)} of the {len(GUILD_ORG_ORDERS)} orders could be posted ({said_})")
+            oids[role] = str(g["order_id"])
+        # the treasury paid for the orders: the replay cost nothing
+        after_posts = await _org_treasury_balance(bag, parse, org_id, owner_jwt)
+        if after_posts is not None and start - after_posts != need:
+            _check(outcomes, GUILD_ORG_POST, f"the organization's treasury fell by {start - after_posts} for {len(GUILD_ORG_ORDERS)} bounties of {DUST} "
+                                              f"(a replay costs nothing): it must fall by {need}")
+        # name the room: a conversation the commissioner takes part in
+        okc, bc, _cc = await rpc("theprotocol_sendChatMessage", {
+            "body": f"MCP tester: the organization's order {oids['room']} shows in", "target_agent_did": peer["did"],
+            "client_ref": f"mcp-guild-org-{uuid.uuid4().hex[:12]}", "agent_jwt": C["agent_jwt"]}, jwt=bag.developer_jwt, timeout=30)
+        room = str(_d(parse(bc)).get("conversation_id") or "") if okc else ""
+        if not room:
+            ef.unmeasured(outcomes, GUILD_ORG_ROOM, "2", "the commissioning agent could not open a conversation to name")
+        else:
+            ok, r = await ef.step(rpc, parse, GUILD_ORG_ROOM, "2", {"org_id": org_id, "order_id": oids["room"], "room_id": room,
+                                                                    "agent_jwt": C["agent_jwt"]}, bag.developer_jwt, outcomes)
+            if ok:
+                oka, ob, _ca = await rpc("theprotocol_guildGetOrder", {"order_id": oids["room"]}, jwt=bag.developer_jwt, timeout=20)
+                seen = _d(_d(parse(ob)).get("order")).get("announce_conversation_id") if oka else None
+                _check(outcomes, GUILD_ORG_ROOM, None if str(seen or "") == room else
+                       f"guildGetOrder reads announce_conversation_id={seen!r}, not the room just named")
+        # award, deliver, verify: the worker's bid on the first order
+        okb, bb, _cb = await rpc("theprotocol_guildBid", {"order_id": oids["verify"], "price": DUST, "agent_jwt": W["agent_jwt"]},
+                                 jwt=bag.developer_jwt, timeout=30)
+        bid = _d(parse(bb)).get("bid_id") if okb else None
+        if bid is None:
+            ef.unmeasured(outcomes, GUILD_ORG_AWARD, "2", "the worker's bid on the order named no bid id")
+            ef.unmeasured(outcomes, GUILD_ORG_VERIFY, "2", "the order could not be awarded first")
+        else:
+            ok, r = await ef.step(rpc, parse, GUILD_ORG_AWARD, "2", {"org_id": org_id, "order_id": oids["verify"], "bid_id": bid,
+                                                                      "agent_jwt": C["agent_jwt"]}, bag.developer_jwt, outcomes)
+            if ok:
+                _check(outcomes, GUILD_ORG_AWARD, _status_is("awarded")(r))
+            oks, _bs, _cs = await rpc("theprotocol_guildSubmitWork", {
+                "order_id": oids["verify"], "deliverable_text": f"MCP tester deliverable {tag}", "agent_jwt": W["agent_jwt"]},
+                jwt=bag.developer_jwt, timeout=30)
+            if ok and oks:
+                ok, r = await ef.step(rpc, parse, GUILD_ORG_VERIFY, "2", {"org_id": org_id, "order_id": oids["verify"], "accept": True, "stars": 5,
+                                                                          "agent_jwt": C["agent_jwt"]}, bag.developer_jwt, outcomes)
+                if ok:
+                    _check(outcomes, GUILD_ORG_VERIFY, _status_is("settled")(r))
+            else:
+                ef.unmeasured(outcomes, GUILD_ORG_VERIFY, "2", "the order could not be awarded and delivered first")
+        ok, r = await ef.step(rpc, parse, GUILD_ORG_CANCEL, "2", {"org_id": org_id, "order_id": oids["cancel"], "agent_jwt": C["agent_jwt"]},
+                              bag.developer_jwt, outcomes)
+        if ok:
+            _check(outcomes, GUILD_ORG_CANCEL, _status_is("cancelled")(r))
+        for tool, why_ in GUILD_ORG_REMOTE_ONLY.items():
+            ef.unmeasured(outcomes, tool, "2", f"a sandbox run has no worker on another registry: {why_}")
+    finally:
+        if oids and org_id and C.get("agent_jwt"):
+            final: Dict[str, str] = {}
+            for oid in oids.values():
+                st_ = await _guild_status(rpc, parse, oid, bag.developer_jwt)
+                if st_ == "open":
+                    await rpc(GUILD_ORG_CANCEL, {"org_id": org_id, "order_id": oid, "agent_jwt": C["agent_jwt"]}, jwt=bag.developer_jwt, timeout=30)
+                elif st_ == "awarded" and W.get("agent_jwt"):
+                    await rpc("theprotocol_guildSubmitWork", {"order_id": oid, "deliverable_text": "MCP tester: closing the run's own order",
+                              "agent_jwt": W["agent_jwt"]}, jwt=bag.developer_jwt, timeout=30)
+                    st_ = await _guild_status(rpc, parse, oid, bag.developer_jwt)
+                if st_ == "submitted":
+                    await rpc(GUILD_ORG_VERIFY, {"org_id": org_id, "order_id": oid, "accept": True, "stars": 5, "agent_jwt": C["agent_jwt"]},
+                              jwt=bag.developer_jwt, timeout=30)
+                final[oid] = await _guild_status(rpc, parse, oid, bag.developer_jwt)
+            left = {o: s for o, s in final.items() if s not in GUILD_TERMINAL}
+            ef.tool_row(GUILD_ORG_CLOSED_ROW, outcomes, "2", not left, 200 if not left else 409, 0,
+                        (f"{len(left)} of the {len(final)} orders the run opened did not end settled or cancelled: "
+                         + ", ".join(f"{o} {s or 'unread'}" for o, s in left.items())) if left else None, {"orders": dict(final)})
+            settled = sum(1 for s in final.values() if s == "settled")
+            end = await _org_treasury_balance(bag, parse, org_id, owner.get("access_token", ""))
+            if start is None or end is None:
+                ef.unmeasured(outcomes, GUILD_ORG_TREASURY_ROW, "2", "the organization's treasury balance could not be read before and after")
+            else:
+                want = Decimal(DUST) * settled
+                paid = start - end
+                ef.tool_row(GUILD_ORG_TREASURY_ROW, outcomes, "2", paid == want, 200 if paid == want else 409, 0,
+                            None if paid == want else (f"the treasury fell by {paid} for {settled} settled order(s) of {DUST} and the rest cancelled (a "
+                                                       f"cancelled bounty is refunded): it must fall by {want}; "
+                                                       + ("a cancel did not refund its bounty (the treasury is short)" if paid > want else "it fell less than the settled bounty")),
+                            {"start": format(start, "f"), "end": format(end, "f"), "settled": settled})
+        if org_id and owner.get("access_token"):
+            await rpc("theprotocol_deleteOrganization", {"org_id": org_id}, jwt=owner["access_token"], timeout=30)
+        await t.close()
+
+
+# ── the main line's code-change rail (V0669 C6b) ───────────────────────────────────────────────────
+
+CODE_CHANGE_PROPOSE = "theprotocol_proposeCodeChange"
+CODE_CHANGE_BALLOT = "theprotocol_openCodeChangeBallot"
+CODE_CHANGE_WITHDRAW = "theprotocol_withdrawCodeChange"
+CODE_CHANGE_REVIEW = "theprotocol_reviewCodeChange"
+CODE_CHANGE_TOOLS = ((CODE_CHANGE_PROPOSE, "2"), (CODE_CHANGE_BALLOT, "2"), (CODE_CHANGE_WITHDRAW, "2"),
+                     (CODE_CHANGE_REVIEW, "3"))
+CODE_CHANGES_CLOSED_ROW = "code_changes: every change the run proposed ends withdrawn"
+# a path the console's open prefix covers (services/code_changes.CONSOLE_PREFIX), forbidden by none of the rules
+CODE_CHANGE_PATH = ("agentvault_registry/src/agentvault_registry/static/new_registry_frontend/src/assets/docs/"
+                    "mcp-tester-probe.md")
+CODE_CHANGE_REPOSITORY = "theprotocol/AgentVault"
+_CODE_CHANGE_BALLOT_WHY = (
+    "a ballot opens only on a change whose commit the host checker has signed as accepted (admin acceptance, a record "
+    "signed with the checker's Ed25519 key) and that independent members have approved; that key is held on the host, "
+    "never in the target a run executes in, so no run can accept a change. A reused sandbox fixture (one signed record, "
+    "taken once) is what would measure it. The refusal on the run's own change is kept as "
+    "'refusal: openCodeChangeBallot a change that is not accepted', beside this row and never in its place")
+_CODE_CHANGE_REVIEW_WHY = (
+    "a review needs an accepted change (a commit the host checker signed) whose proposer is another member; the checker's "
+    "signing key is held on the host, never in the target a run executes in, so no run can accept a change for another "
+    "member to review. A reused sandbox fixture would measure it. The refusal on the run's own change is kept as "
+    "'refusal: reviewCodeChange a review of the proposer's own change', beside this row and never in its place")
+
+
+async def _is_member(rpc: RpcCall, parse: ParseResult, owner_jwt: str) -> Tuple[Optional[bool], str]:
+    """Whether the developer holding `owner_jwt` is a member here (getMyMembership), or (None, why) when unread: an
+    unread membership is never a no."""
+    ok, body, code = await rpc("theprotocol_getMyMembership", {}, jwt=owner_jwt, timeout=20)
+    got = _d(parse(body)) if ok else {}
+    if not ok or "is_member" not in got:
+        return None, f"getMyMembership could not be read (HTTP {code}: {ef.said(got)})"
+    return bool(got.get("is_member")), ""
+
+
+async def lifecycle_earned_code_changes(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
+    """V0669 C6b (session-lead's verify of C6, room seq 6258): the four write tools of the main line's code-change rail.
+    Only where the target ITSELF states "sandbox" and governs code (sbx-alpha): a member's agent proposes a change as a branch
+    with a commit (no bounty: nothing is escrowed), the run reads it back, keeps three refusals on it (a ballot before it is
+    accepted, a review by the proposer's own developer, a path outside the open ones), then withdraws it, reads it back
+    withdrawn and keeps the refusal of a second withdrawal. The change is withdrawn in the same run: nothing is left behind
+    (CODE_CHANGES_CLOSED_ROW). openCodeChangeBallot and reviewCodeChange stay NOT MEASURED with the reason (the checker's
+    signed record that accepts a change cannot be made inside the target).
+    The proposer is a developer that is a member here: a throwaway one where bonds are not required, else the runner's admin
+    developer if it is one; neither is NOT MEASURED, naming what was read. Everything the run made is cleared away."""
+    def not_measured_all(why: str) -> None:
+        for tool, tier in CODE_CHANGE_TOOLS:
+            if tool not in outcomes:
+                ef.unmeasured(outcomes, tool, tier, why)
+        for tool, tier, reason in ((CODE_CHANGE_BALLOT, "2", _CODE_CHANGE_BALLOT_WHY),
+                                   (CODE_CHANGE_REVIEW, "3", _CODE_CHANGE_REVIEW_WHY)):
+            ef.unmeasured(outcomes, tool, tier, f"{why}; and wherever this runs, {reason}")
+
+    ok, body, code = await rpc("theprotocol_getPublicRegistryConfig", {}, jwt=bag.developer_jwt, timeout=30)
+    staged, why = sandbox_stated(bool(ok), code, _d(parse(body)) if ok else None)
+    if not staged:
+        return not_measured_all(f"a change is proposed only where the target itself states 'sandbox': {why}")
+    ok, body, code = await rpc("theprotocol_getCodeChangeAuthority", {}, jwt=bag.developer_jwt, timeout=20)
+    gov = _d(parse(body)) if ok else {}
+    if not ok or "self" not in gov:
+        return not_measured_all(f"which registry governs code could not be read (HTTP {code}: {ef.said(gov)})")
+    if not gov.get("self"):
+        return not_measured_all(str(gov.get("sentence") or "this registry does not govern code changes"))
+    tag = _tag()
+    t = ef.Throwaways(rpc, parse, bag, "code-change")
+    cid = ""
+    withdrawn = False
+    proposer: Dict[str, Any] = {}
+    try:
+        read: List[str] = []
+        for label, dev in (("a throwaway developer", await t.developer("code-change")),
+                           ("the runner's admin developer", _admin_dev(bag))):
+            if dev.get("why"):
+                read.append(f"{label}: {dev['why']}")
+                continue
+            agent = await t.agent(dev, "proposer")
+            if agent.get("why"):
+                read.append(f"{label}: no agent ({agent['why']})")
+                continue
+            member, unread = await _is_member(rpc, parse, agent["owner_jwt"])
+            if member:
+                proposer = agent
+                break
+            read.append(f"{label}: " + (unread if member is None else "not a member here"))
+        if not proposer:
+            return not_measured_all("no member developer to propose as (" + "; ".join(read) + ")")
+        digest = hashlib.sha1(f"mcp-tester-{tag}".encode()).hexdigest()
+        args = {"title": f"MCP tester probe {tag}", "problem": "The MCP tester's own change: proposed and withdrawn in "
+                "one run to measure the rail, never merged.", "paths": [CODE_CHANGE_PATH],
+                "repository": CODE_CHANGE_REPOSITORY, "branch": f"mcp-tester/probe-{tag}", "commit": digest,
+                "agent_jwt": proposer["agent_jwt"]}
+        ok, r = await ef.step(rpc, parse, CODE_CHANGE_PROPOSE, "2", args, bag.developer_jwt, outcomes)
+        cid = str(_d(r).get("id") or "") if ok else ""
+        if ok:
+            got = _d(r)
+            _check(outcomes, CODE_CHANGE_PROPOSE,
+                   "the answer names no change id" if not cid else
+                   f"the change reads {got.get('state')!r}, not proposed" if got.get("state") != "proposed" else
+                   f"the proposer is {got.get('proposer_did')!r}, not the asking agent"
+                   if got.get("proposer_did") != proposer["did"] else None)
+        if not cid:
+            ef.unmeasured(outcomes, CODE_CHANGE_WITHDRAW, "2", "no change could be proposed to withdraw")
+            ef.unmeasured(outcomes, CODE_CHANGE_BALLOT, "2", _CODE_CHANGE_BALLOT_WHY)
+            ef.unmeasured(outcomes, CODE_CHANGE_REVIEW, "3", _CODE_CHANGE_REVIEW_WHY)
+            return
+        # the read-back: the change exists, as proposed, naming the run's commit
+        ok, body, _c = await rpc("theprotocol_getCodeChange", {"code_change_id": cid}, jwt=bag.developer_jwt, timeout=20)
+        seen = _d(parse(body)) if ok else {}
+        if ok and (seen.get("state") != "proposed" or seen.get("commit") != digest):
+            _check(outcomes, CODE_CHANGE_PROPOSE, f"read back, the change is {seen.get('state')!r} at "
+                   f"{str(seen.get('commit'))[:12]!r}, not proposed at the commit sent")
+        elif not ok:
+            _check(outcomes, CODE_CHANGE_PROPOSE, "the change the answer named cannot be read back")
+        # three refusals on the run's own change, each under its own name: they never stand in for the tool's pass
+        await ef.refusal_step(rpc, parse, CODE_CHANGE_BALLOT, "2", {"code_change_id": cid, "agent_jwt": proposer["agent_jwt"]},
+                              bag.developer_jwt, outcomes, "a change that is not accepted", codes=(409,),
+                              text="a ballot opens on an accepted change")
+        await ef.refusal_step(rpc, parse, CODE_CHANGE_REVIEW, "3", {"code_change_id": cid, "verdict": "approve",
+                              "commit": digest}, proposer["owner_jwt"], outcomes, "a review of the proposer's own change",
+                              codes=(403,), text="do not review their own change")
+        await ef.refusal_step(rpc, parse, CODE_CHANGE_PROPOSE, "2", {**args, "paths": ["README.md"]}, bag.developer_jwt,
+                              outcomes, "a path outside the open paths", codes=(422,), text="is not open in this phase")
+        ef.unmeasured(outcomes, CODE_CHANGE_BALLOT, "2", _CODE_CHANGE_BALLOT_WHY)
+        ef.unmeasured(outcomes, CODE_CHANGE_REVIEW, "3", _CODE_CHANGE_REVIEW_WHY)
+        # the withdrawal, read back, and refused a second time
+        ok, r = await ef.step(rpc, parse, CODE_CHANGE_WITHDRAW, "2", {"code_change_id": cid,
+                              "reason": "the MCP tester's probe", "agent_jwt": proposer["agent_jwt"]},
+                              bag.developer_jwt, outcomes)
+        if ok:
+            _check(outcomes, CODE_CHANGE_WITHDRAW, None if _d(r).get("state") == "withdrawn" else
+                   f"the change reads {_d(r).get('state')!r}, not withdrawn")
+            withdrawn = _d(r).get("state") == "withdrawn"
+            await ef.refusal_step(rpc, parse, CODE_CHANGE_WITHDRAW, "2", {"code_change_id": cid,
+                                  "agent_jwt": proposer["agent_jwt"]}, bag.developer_jwt, outcomes,
+                                  "a change already withdrawn", codes=(409,), text="withdrawn before its ballot")
+    finally:
+        if cid:
+            if not withdrawn:
+                # the step failed or never ran: the change is still the run's to clear (best effort, then read)
+                await rpc(CODE_CHANGE_WITHDRAW, {"code_change_id": cid, "reason": "the MCP tester's probe, cleared",
+                          "agent_jwt": proposer.get("agent_jwt", "")}, jwt=bag.developer_jwt, timeout=30)
+            # a refusal the run probed that UNEXPECTEDLY SUCCEEDED (a broken path rule) made a second change: it is the run's too.
+            # The run's own changes are the proposed ones of this proposer carrying this run's title.
+            mine = [cid]
+            ok, body, _c = await rpc("theprotocol_listCodeChanges", {"state": "proposed", "limit": 50}, jwt=bag.developer_jwt, timeout=20)
+            for row in (_d(parse(body)).get("code_changes") or []) if ok else []:
+                if (_d(row).get("title") == args["title"] and _d(row).get("proposer_did") == proposer.get("did")
+                        and _d(row).get("id") and _d(row).get("id") not in mine):
+                    mine.append(str(row["id"]))
+                    await rpc(CODE_CHANGE_WITHDRAW, {"code_change_id": row["id"], "reason": "the MCP tester's probe, cleared",
+                              "agent_jwt": proposer.get("agent_jwt", "")}, jwt=bag.developer_jwt, timeout=30)
+            states: Dict[str, str] = {}
+            for one in mine:
+                ok, body, _c = await rpc("theprotocol_getCodeChange", {"code_change_id": one}, jwt=bag.developer_jwt, timeout=20)
+                states[one] = str(_d(parse(body)).get("state") or "unread") if ok else "unread"
+            left = {k: v for k, v in states.items() if v != "withdrawn"}
+            ef.tool_row(CODE_CHANGES_CLOSED_ROW, outcomes, "2", not left, 200 if not left else 409, 0,
+                        None if not left else "the run's change(s) not withdrawn: " + ", ".join(f"{k} {v}" for k, v in left.items()),
+                        {"changes": len(states), "states": dict(states)})
+        await t.close()
+
+
+# ── an organization's code distribution: its release line (V0670 70-T3) ───────────────────────────────────────
+
+CODE_DIST_GET, CODE_DIST_LIST = "theprotocol_getCodeDistribution", "theprotocol_listOrganizationCodeDistributions"
+CODE_DIST_PROPOSE, CODE_DIST_VOTE = "theprotocol_proposeCodeDistributionChange", "theprotocol_voteCodeDistributionChange"
+CODE_DIST_TOOLS = ((CODE_DIST_GET, "3"), (CODE_DIST_LIST, "3"), (CODE_DIST_PROPOSE, "2"), (CODE_DIST_VOTE, "2"))
+CODE_DIST_CLOSED_ROW = "code_distributions: the run's line is paused and its change withdrawn"
+_CODE_DIST_VOTE_WHY = (
+    "a decider's vote needs a change in an open ballot, and a ballot opens only on a change whose commit the host checker has signed as accepted: "
+    "the checker's signing key is held on the host, never in the target a run executes in, so no run can open one. The refusal on the run's own "
+    "unaccepted change is kept as 'refusal: voteCodeDistributionChange a change not in a ballot', beside this row and never in its place")
+
+
+async def lifecycle_earned_code_distributions(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
+    """V0670 70-T3: the four tools of an organization's release line (V0666 D1) on a throwaway organization and a line of the run's own, so nothing
+    changes what the sandbox's real release line serves. Only where the target ITSELF states "sandbox", governs code (getCodeChangeAuthority.self) and
+    has CODE_DISTRIBUTIONS_ENABLED on. A throwaway owner founds an organization and creates the line (a name of the run's own, one open path);
+    getCodeDistribution and listOrganizationCodeDistributions read it back; an agent of the owner's proposes a change into it
+    (proposeCodeDistributionChange) and the run withdraws it (the main line's withdrawCodeChange), read back withdrawn. voteCodeDistributionChange needs a change
+    in an open ballot, which only the host checker's signed record opens: NOT MEASURED, with the refusal on the run's own change kept beside it. No route
+    removes a line, so the run PAUSES it (admin) and deletes the organization: nothing is left that serves or accepts a change. A step the target refuses
+    for a reason of its own (a proposer the line does not take) is NOT MEASURED with the target's sentence, never a pass."""
+    def not_measured_all(why: str) -> None:
+        for tool, tier in CODE_DIST_TOOLS:
+            if tool not in outcomes:
+                ef.unmeasured(outcomes, tool, tier, f"{why}; the vote besides: {_CODE_DIST_VOTE_WHY}" if tool == CODE_DIST_VOTE else why)
+
+    ok, body, code = await rpc("theprotocol_getPublicRegistryConfig", {}, jwt=bag.developer_jwt, timeout=30)
+    staged, why = sandbox_stated(bool(ok), code, _d(parse(body)) if ok else None)
+    if not staged:
+        return not_measured_all(f"a line is created only where the target itself states 'sandbox': {why}")
+    ok, body, code = await rpc("theprotocol_getCodeChangeAuthority", {}, jwt=bag.developer_jwt, timeout=20)
+    gov = _d(parse(body)) if ok else {}
+    if not ok or "self" not in gov:
+        return not_measured_all(f"which registry governs code could not be read (HTTP {code}: {ef.said(gov)})")
+    if not gov.get("self"):
+        return not_measured_all(str(gov.get("sentence") or "this registry does not govern code changes"))
+    tag = _tag()
+    slug = "mcp-tester-" + hashlib.sha1(tag.encode()).hexdigest()[:10]
+    t = ef.Throwaways(rpc, parse, bag, "code-dist")
+    org_id, cid, proposer, withdrawn, paused, made_line = "", "", {}, False, False, False
+    owner: Dict[str, Any] = {}
+    try:
+        owner = await t.developer("code-dist-owner")
+        if owner.get("why"):
+            return not_measured_all(f"no owner developer ({owner['why']})")
+        owner_jwt = owner["access_token"]
+        proposer = await t.agent(owner, "proposer")
+        if proposer.get("why"):
+            return not_measured_all(f"no proposing agent ({proposer['why']})")
+        ok, body, code = await rpc("theprotocol_createOrganization", {"name": f"mcp-code-dist-{tag}"[:100],
+                                   "description": "MCP tester: an organization for one release line of the run's own"}, jwt=owner_jwt, timeout=30)
+        org_id = str(_d(parse(body)).get("id") or "") if ok else ""
+        if not org_id:
+            return not_measured_all(f"the owner could not found an organization (HTTP {code}: {ef.said(parse(body) if ok else {})})")
+        ok, body, code = await rpc("theprotocol_assignAgentToOrg", {"org_id": org_id, "agent_did": proposer["did"]}, jwt=owner_jwt, timeout=30)
+        st, resp = await _rest(bag, parse, "POST", "/api/v1/code-distributions", {
+            "organization_id": org_id, "slug": slug, "title": f"MCP tester line {tag}", "base_release": "V0669",
+            "open_paths": [CODE_CHANGE_PATH]}, as_jwt=owner_jwt)
+        if st == 404 and "no organization" not in json.dumps(resp, default=str).lower():
+            return not_measured_all("code distributions are switched off on this target (CODE_DISTRIBUTIONS_ENABLED): the route answers 404 Not Found")
+        if st not in (200, 201):
+            return not_measured_all(f"the owner could not create a line (HTTP {st}: {ef.said(resp)})")
+        made_line = True
+        ok, r = await ef.step(rpc, parse, CODE_DIST_GET, "3", {"slug": slug}, owner_jwt, outcomes)
+        if ok:
+            got = _d(r)
+            _check(outcomes, CODE_DIST_GET, f"the answer names {got.get('slug')!r}, not the line asked for" if got.get("slug") != slug else
+                   f"the line reads {got.get('state')!r}, not active" if got.get("state") != "active" else
+                   f"the line's organization is {got.get('organization_id')!r}, not the run's" if got.get("organization_id") != org_id else None)
+        ok, r = await ef.step(rpc, parse, CODE_DIST_LIST, "3", {"organization_id": org_id}, owner_jwt, outcomes)
+        if ok:
+            items = _d(r).get("items") if isinstance(_d(r).get("items"), list) else []
+            _check(outcomes, CODE_DIST_LIST, None if any(_d(i).get("slug") == slug for i in items) else
+                   f"the organization's lines ({len(items)}) do not list the line the run created")
+        digest = hashlib.sha1(f"mcp-tester-dist-{tag}".encode()).hexdigest()
+        args = {"code_distribution": slug, "title": f"MCP tester line change {tag}", "problem": "The MCP tester's own change: proposed into its own line and "
+                "withdrawn in one run, never merged.", "paths": [CODE_CHANGE_PATH], "branch": f"mcp-tester/line-{tag}", "commit": digest,
+                "agent_jwt": proposer["agent_jwt"]}
+        ok, r = await ef.step(rpc, parse, CODE_DIST_PROPOSE, "2", args, bag.developer_jwt, outcomes)
+        cid = str(_d(r).get("id") or "") if ok else ""
+        if ok:
+            got = _d(r)
+            _check(outcomes, CODE_DIST_PROPOSE,
+                   "the answer names no change id" if not cid else
+                   f"the change reads {got.get('state')!r}, not proposed" if got.get("state") != "proposed" else
+                   f"the change is not in the line {slug!r} ({str(got.get('code_distribution'))[:80]})"
+                   if (_d(got.get("code_distribution")).get("slug") or got.get("code_distribution")) not in (None, slug) else None)
+        elif CODE_DIST_PROPOSE in outcomes and not outcomes[CODE_DIST_PROPOSE].get("healthy"):
+            # the target refused a step of its own (a proposer or a repository account it does not take): not a fault of the tool, not a pass
+            said_ = str(outcomes[CODE_DIST_PROPOSE].get("fail_reason") or "")
+            outcomes.pop(CODE_DIST_PROPOSE, None)
+            ef.unmeasured(outcomes, CODE_DIST_PROPOSE, "2", f"the target refused the run's agent a proposal into its own line: {said_[:200]}")
+        if cid:
+            # the vote on a change that is in no ballot: the refusal kept beside the NOT MEASURED row, never in its place
+            await ef.refusal_step(rpc, parse, CODE_DIST_VOTE, "2", {"code_change_id": cid, "vote": True, "agent_jwt": proposer["agent_jwt"]},
+                                  bag.developer_jwt, outcomes, "a change not in a ballot", codes=(403, 404, 409, 422))
+            ok, r = await ef.step(rpc, parse, CODE_CHANGE_WITHDRAW, "2", {"code_change_id": cid, "reason": "the MCP tester's probe",
+                                  "agent_jwt": proposer["agent_jwt"]}, bag.developer_jwt, {}, record_as_separate=False)
+            withdrawn = bool(ok) and _d(r).get("state") == "withdrawn"
+        ef.unmeasured(outcomes, CODE_DIST_VOTE, "2", _CODE_DIST_VOTE_WHY)
+    finally:
+        left = {}
+        if cid and not withdrawn:
+            await rpc(CODE_CHANGE_WITHDRAW, {"code_change_id": cid, "reason": "the MCP tester's probe, cleared", "agent_jwt": proposer.get("agent_jwt", "")},
+                      jwt=bag.developer_jwt, timeout=30)
+        if cid:
+            ok, body, _c = await rpc("theprotocol_getCodeChange", {"code_change_id": cid}, jwt=bag.developer_jwt, timeout=20)
+            state = str(_d(parse(body)).get("state") or "unread") if ok else "unread"
+            if state != "withdrawn":
+                left[cid] = state
+        if made_line:
+            st, resp = await _rest(bag, parse, "POST", f"/api/v1/admin/code-distributions/{slug}/pause", {"reason": "the MCP tester's own line, ended with its run"})
+            paused = st in (200, 201)
+            if not paused:
+                left["line"] = f"not paused (HTTP {st}: {ef.said(resp)})"
+        if org_id and owner.get("access_token"):
+            await rpc("theprotocol_deleteOrganization", {"org_id": org_id}, jwt=owner["access_token"], timeout=30)
+        if made_line:
+            ef.tool_row(CODE_DIST_CLOSED_ROW, outcomes, "2", not left, 200 if not left else 409, 0,
+                        None if not left else "left behind by the run: " + ", ".join(f"{k} {v}" for k, v in left.items()), {"line": slug, "paused": paused})
+        await t.close()
+
+
+# ── the contract-template purchase (V0670 70-T2) ──────────────────────────────────────────────────────────────
+
+CTPL_BUY = "theprotocol_purchaseContractTemplate"
+CTPL_DELTA_ROW = "contract_template: the ledger's delta stays 0 around a purchase"
+
+
+async def _supply_delta(bag: Any, parse: ParseResult) -> Tuple[Optional[float], str]:
+    """The supply audit's delta through the admin bridge (the registry does not serve it: the EventStore does), or (None, why)."""
+    rpc_admin = getattr(bag, "rpc_admin", None)
+    if rpc_admin is None:
+        return None, "this flow carries no admin bridge"
+    ok, body, code = await rpc_admin("theprotocol_adminQueryEventStore", {"path": "/api/v1/projections/supply-audit"}, jwt=bag.developer_jwt, timeout=30)
+    got = _d(parse(body)) if ok else {}
+    inner = _d(got.get("response")) or got
+    if not ok or inner.get("delta") is None:
+        return None, f"the supply audit could not be read (HTTP {code})"
+    try:
+        return float(str(inner["delta"])), ""
+    except ValueError:
+        return None, f"the supply audit's delta is not a number ({inner['delta']!r})"
+
+
+async def lifecycle_earned_contract_template_purchase(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
+    """V0670 70-T2: purchaseContractTemplate, in the shape of the V0669 probe (scratchpad/mcpsel/probe_contract_template_purchase.py). Only where the
+    target ITSELF states "sandbox" and has contract templates on: an author (the runner's admin developer's agent, the publishing role for an hour)
+    publishes a 0.01 purchase-priced template; a funded buyer (an agent of a throwaway developer) buys it through the tool. The tool's row is healthy
+    only when the answer is ok at the price, the buyer's balance fell by the price and the author's rose by it, and a SECOND purchase reads
+    "already purchased" and moves nothing. The ledger's delta is read before and after and kept in CTPL_DELTA_ROW. Dust only; the template is made
+    private again, what the agents hold goes back to the treasury."""
+    def not_measured(why: str) -> None:
+        ef.unmeasured(outcomes, CTPL_BUY, "2", why)
+
+    ok, body, code = await rpc("theprotocol_getPublicRegistryConfig", {}, jwt=bag.developer_jwt, timeout=30)
+    cfg = _d(parse(body)) if ok else None
+    staged, why = sandbox_stated(bool(ok), code, cfg)
+    if not staged:
+        return not_measured(f"a template is bought only where the target itself states 'sandbox': {why}")
+    if _d(cfg).get("contract_templates_enabled") is False:
+        return not_measured("contract templates are switched off on this target (CONTRACT_TEMPLATES_ENABLED)")
+    tag = _tag()
+    t = ef.Throwaways(rpc, parse, bag, "ctpl-buy")
+    tpl = ""
+    author: Dict[str, Any] = {}
+    try:
+        author = await t.agent(_admin_dev(bag), "author")
+        buyer = await t.agent(await t.developer("ctpl-buyer"), "buyer")
+        if author.get("why") or buyer.get("why"):
+            return not_measured(f"no author or buyer agent ({author.get('why') or buyer.get('why')})")
+        st, resp = await _rest(bag, parse, "POST", f"/api/v1/agents/{author['did']}/authz/roles", {
+            "role": "legacy-full", "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()})
+        if st not in (200, 201):
+            return not_measured(f"the author could not be given the publishing role (HTTP {st}: {ef.said(resp)})")
+        st, resp = await _rest(bag, parse, "POST", "/api/v1/teg/treasury/fund-agent", {
+            "target_agent_did": buyer["did"], "amount": "1.0", "reason": "admin_grant", "reference_id": f"mcp-ctpl-{tag}"})
+        if st != 200:
+            return not_measured(f"the treasury could not fund the buyer (HTTP {st}: {ef.said(resp)})")
+        st, resp = await _rest(bag, parse, "POST", "/api/v1/contracts/templates", {
+            "slug": f"mcp-tester-buy-{tag}"[:60], "title": f"MCP tester purchase probe {tag}", "contract_type": "service", "visibility": "unlisted",
+            "pricing_model": "purchase", "price": DUST, "suggested_amount": "0", "terms": {"probe": "bought once by the MCP tester"}}, as_jwt=author["agent_jwt"])
+        tpl = str(_d(resp).get("template_id") or "")
+        if st not in (200, 201) or not tpl:
+            return not_measured(f"the author could not create a priced template (HTTP {st}: {ef.said(resp)})")
+        st, resp = await _rest(bag, parse, "POST", f"/api/v1/contracts/templates/{tpl}/versions/1/publish", {}, as_jwt=author["agent_jwt"])
+        if st not in (200, 201):
+            return not_measured(f"the author could not publish the template (HTTP {st}: {ef.said(resp)})")
+        d0, why0 = await _supply_delta(bag, parse)
+        b0, a0 = await _guild_held(rpc, parse, buyer["did"], buyer["owner_jwt"]), await _guild_held(rpc, parse, author["did"], author["owner_jwt"])
+        ok, r = await ef.step(rpc, parse, CTPL_BUY, "2", {"template_id": tpl, "agent_jwt": buyer["agent_jwt"]}, bag.developer_jwt, outcomes)
+        price = Decimal(DUST)
+        if ok:
+            got = _d(r)
+            b1, a1 = await _guild_held(rpc, parse, buyer["did"], buyer["owner_jwt"]), await _guild_held(rpc, parse, author["did"], author["owner_jwt"])
+            _check(outcomes, CTPL_BUY,
+                   f"the answer is not ok at the price ({got})" if not (got.get("ok") is True and not got.get("already")
+                                                                        and Decimal(str(got.get("price") or 0)) == price) else
+                   "a balance could not be read" if None in (b0, b1, a0, a1) else
+                   f"the buyer's balance read {b0} then {b1}, not {price} less" if b0 - b1 != price else
+                   f"the template's author was not paid the price ({a0} then {a1})" if a1 - a0 != price else None)
+            ok2, body2, _c2 = await rpc(CTPL_BUY, {"template_id": tpl, "agent_jwt": buyer["agent_jwt"]}, jwt=bag.developer_jwt, timeout=60)
+            again = _d(parse(body2)) if ok2 else {}
+            b2, a2 = await _guild_held(rpc, parse, buyer["did"], buyer["owner_jwt"]), await _guild_held(rpc, parse, author["did"], author["owner_jwt"])
+            _check(outcomes, CTPL_BUY,
+                   "a second purchase was refused instead of reading already purchased" if not ok2 else
+                   f"a second purchase does not read already purchased ({again})" if again.get("already") != "purchased" else
+                   f"a second purchase moved money (buyer {b1} then {b2}, author {a1} then {a2})" if (b2, a2) != (b1, a1) else None)
+        d1, why1 = await _supply_delta(bag, parse)
+        if d0 is None or d1 is None:
+            ef.unmeasured(outcomes, CTPL_DELTA_ROW, "2", f"the ledger's delta could not be read around the purchase ({why0 or why1})")
+        else:
+            moved = abs(d0) > 1e-9 or abs(d1) > 1e-9
+            ef.tool_row(CTPL_DELTA_ROW, outcomes, "2", not moved, 200 if not moved else 409, 0,
+                        None if not moved else f"the supply audit's delta read {d0} before and {d1} after a purchase: it must stay 0",
+                        {"before": d0, "after": d1})
+    finally:
+        if tpl and author.get("agent_jwt"):
+            await _rest(bag, parse, "PATCH", f"/api/v1/contracts/templates/{tpl}", {"visibility": "private"}, as_jwt=author["agent_jwt"])
+        await t.close()
+
+
 # ── a payment to the frame's own treasury ─────────────────────────────────────────────────────────────────────
 
 SYSTEM_TRANSFER = "theprotocol_tegSystemTransfer"
@@ -1749,6 +2350,14 @@ LIFECYCLES: List[Dict[str, Any]] = [
     {"name": "earned_guild_cross_registry", "runner": lifecycle_earned_guild_cross_registry,
      "needs": ("target_db", "peer")},
     {"name": "earned_guild_local",        "runner": lifecycle_earned_guild_local},
+    # V0670 70-T1: the organization's agent door, its five success legs
+    {"name": "earned_guild_org_door",     "runner": lifecycle_earned_guild_org_door},
+    # V0669 C6b: the main line's code-change rail (propose and withdraw for real on the governing sandbox)
+    {"name": "earned_code_changes",       "runner": lifecycle_earned_code_changes},
+    # V0670 70-T3: an organization's release line (the four code-distribution tools)
+    {"name": "earned_code_distributions", "runner": lifecycle_earned_code_distributions},
+    # V0670 70-T2: the contract-template purchase (the tool that buys a template, once)
+    {"name": "earned_contract_template_purchase", "runner": lifecycle_earned_contract_template_purchase},
     {"name": "earned_system_transfer",    "runner": lifecycle_earned_system_transfer},
     {"name": "earned_onboard_bundle",     "runner": lifecycle_earned_onboard_bundle},
 ]

@@ -587,7 +587,7 @@ async def _record(ctx: _Ctx, move: Move) -> None:
     try:
         ok = await ctx.emitter.emit(event_type="SlashMoved", aggregate_id=move.agent_did, data=data,
                                     idempotency_key=f"slashmoved-{move.key}")
-        if ok is False:
+        if not ok:   # V0679 79-EM: the answer is an EmitResult (an int): `not ok` is what `is False` asked of a bool
             logger.error("[SlashOrder] SlashMoved emit returned False (key %s)", move.key)
     except Exception as e:  # noqa: BLE001 — the units moved; the audit record must not undo the slash
         logger.error("[SlashOrder] SlashMoved emit failed (key %s): %s", move.key, e)

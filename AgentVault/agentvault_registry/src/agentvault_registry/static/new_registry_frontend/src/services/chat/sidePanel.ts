@@ -5,8 +5,8 @@
  * itself, never guessed from the window, because the console's sidebar and the conversation list take their own share.
  * Each section's fold is kept per person on this device.
  */
-export type SideSection = 'approvals' | 'board' | 'live' | 'present' | 'agentstatus' | 'mentions'
-export const SIDE_SECTIONS: readonly SideSection[] = ['approvals', 'board', 'live', 'present', 'agentstatus', 'mentions']   // V0662: agentstatus: agent status in a room, the session board (operators)
+export type SideSection = 'approvals' | 'board' | 'live' | 'present' | 'agentstatus' | 'mentions' | 'room'
+export const SIDE_SECTIONS: readonly SideSection[] = ['approvals', 'board', 'live', 'present', 'agentstatus', 'mentions', 'room']   // V0662: agentstatus: agent status in a room, the session board (operators)
 
 /** V0651's message column: the panel never makes the column narrower than it was. */
 export const COLUMN_KEEP_PX = 760
@@ -24,7 +24,8 @@ export function chatSurfaceFor(base: string): ChatSurface {
 
 export function showSidePanel(paneWidth: number, kind: string | null | undefined, orgId: string | null | undefined,
                               surface: ChatSurface): boolean {
-  return surface === 'desk' && kind === 'org' && !!orgId && Number(paneWidth) >= SIDE_PANEL_MIN_PX
+  // V0670 70-C6 (his report, the work room 2026-11-21): a cross-frame room has the panel too, hosted here or a copy
+  return surface === 'desk' && ((kind === 'org' && !!orgId) || kind === 'room') && Number(paneWidth) >= SIDE_PANEL_MIN_PX
 }
 
 /** V0652 (aj): under this width (a phone) the composer's speaker chip drops its "as" and tightens, so the message field

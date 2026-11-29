@@ -7,7 +7,8 @@ changes nothing there (the census, 2026-11-15). This gate reads every call to sh
   - a call that discards its answer is listed in tests/opa_gate/exceptions.json with its reason, and every listed site
     still discards (a wired site leaves the manifest in the same change): a NEW discarding site fails here until it uses
     the answer or is listed
-  - the sites that use the answer are exactly the three access checks today
+  - the sites that use the answer are exactly the three access checks and, since V0671 71-A1, the audit grant's read check
+    (DESIGN_2026-11-21_REGULATOR_FRAME_AUDITOR_RAIL.md revision 2 point 7: under OPA_ENFORCE its mirror policy may only refuse more)
   - OPA is queried directly only by opa_shadow.py and the admin routes (routers/admin_opa.py)
 NOTHING ENFORCES ANYTHING NEW (step 1 is pure code): OPA_ENFORCE stays off by default and every site behaves as before;
 the pins below fail if either moves. The gate's own files are on the forbidden list (catch B), so no governed change can
@@ -23,8 +24,12 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "src" / "agentvault_registry"
 MANIFEST = Path(__file__).resolve().parent / "opa_gate" / "exceptions.json"
 ACCESS_CHECKS = {("security.py", "agentvault/developer/allow"), ("security.py", "agentvault/admin/allow"),
-                 ("security.py", "agentvault/agent/allow")}
-DIRECT_QUERY_ALLOWED = {"opa_shadow.py", "routers/admin_opa.py"}
+                 ("security.py", "agentvault/agent/allow"),
+                 # V0671 71-A1: a read under an audit grant (services/audit_grants.py serve_read; policy agentvault.audit)
+                 ("services/audit_grants.py", "agentvault/audit/allow")}
+# V0677 77-OI: opa_invariants.py asks the sidecar directly for the shadow invariants, detached and never reading the answer back into a
+# decision (its own tests: an observation returns None at once and changes nothing under OPA_ENFORCE=true).
+DIRECT_QUERY_ALLOWED = {"opa_shadow.py", "routers/admin_opa.py", "opa_invariants.py"}
 
 
 def decision_sites(text: str, rel: str):
@@ -128,7 +133,7 @@ def test_opa_is_queried_directly_only_by_the_shadow_module_and_the_admin_routes(
 
 # --- nothing enforces anything new -------------------------------------------------------------------------------------
 
-def test_the_sites_that_use_the_answer_are_exactly_the_three_access_checks():
+def test_the_sites_that_use_the_answer_are_exactly_the_access_checks():
     using = {(rel, rule) for rel, rule, disc, _ln in _all_sites() if not disc}
     assert using == ACCESS_CHECKS, f"the sites that bind under OPA_ENFORCE moved: {sorted(using ^ ACCESS_CHECKS)}"
 

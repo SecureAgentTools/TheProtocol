@@ -112,17 +112,18 @@ def test_docker_stats_on_the_runner_route_is_this_frames_project_computed_the_sa
     assert out["source"].startswith("runner")
     # the view's own arithmetic, unchanged: the same numbers the SDK route computes from the same stats document
     sdk_like = types.SimpleNamespace(name="sbx-registry", short_id="aaaaaaaaaa", status="running",
-                                     stats=lambda stream=False: _stats_doc())
+                                     stats=lambda stream=False, one_shot=False: _stats_doc())
     assert out["containers"]["sbx-registry"] == ah._stats_for_one_container(sdk_like)[1]
 
 
 def test_docker_stats_unset_keeps_todays_answer(monkeypatch, runner_calls):
     calls, _ = runner_calls
     monkeypatch.delenv(ho.OBSERVE_VIA_ENV, raising=False)
+    monkeypatch.setattr(ah, "_sleep", lambda s: None)   # V0674: the socket route waits once between its two readings
     legacy = types.SimpleNamespace(name="agentvault-registry-a", short_id="cccccccccc", status="running",
-                                   stats=lambda stream=False: _stats_doc())
+                                   stats=lambda stream=False, one_shot=False: _stats_doc())
     other = types.SimpleNamespace(name="eu-registry", short_id="dddddddddd", status="running",
-                                  stats=lambda stream=False: _stats_doc())
+                                  stats=lambda stream=False, one_shot=False: _stats_doc())
     fake = types.ModuleType("docker")
     fake.from_env = lambda: types.SimpleNamespace(containers=types.SimpleNamespace(list=lambda **kw: [legacy, other]))
     monkeypatch.setattr(ah, "docker", fake, raising=False)

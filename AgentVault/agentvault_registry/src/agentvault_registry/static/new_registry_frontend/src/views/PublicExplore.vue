@@ -17,6 +17,7 @@ import { registryImageSrc } from '@/services/registryImage'   // V0663: outside 
 import Discovery from '@/views/Discovery.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
+import { registryDisplayName } from '@/services/registryName'
 // §BRANDEXPLORE (2026-09-08: the protocol's logo and background on /explore, the logo top left in
 // place of the random one). The mark was a 10px rounded square drawn in CSS — a shape,
 // not a brand. This is the real one, and it is the SAME FILE the frames serve as their registry-card
@@ -69,7 +70,7 @@ const mark = computed(() => {
     <header class="pub-bar">
       <a class="pub-brand" href="#/" :aria-label="t('publicExplore.home', 'Home')">
         <img class="pub-mark" :src="mark" alt="" width="26" height="26" decoding="async" />
-        <span class="pub-name">{{ config.registry_name || 'TheProtocol' }}</span>
+        <span class="pub-name">{{ registryDisplayName(config) || 'TheProtocol' }}</span>
         <span class="pub-sub">{{ t('publicExplore.registry', 'registry') }}</span>
       </a>
       <div class="pub-actions">

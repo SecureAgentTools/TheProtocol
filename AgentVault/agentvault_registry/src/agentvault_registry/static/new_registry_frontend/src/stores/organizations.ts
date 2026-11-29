@@ -16,6 +16,10 @@ import { useAuthStore } from './auth'
 import { useUIStore } from './ui'
 // §FESUITE — a refusal is shown in the server's words (axios' error.message is "Request failed with status code 422")
 import { messageOf } from '@/utils/httpError'
+import { useI18n } from '@/composables/useI18n'
+
+// V0677 77-TR1: the store's notices in the reader's language (useI18n is a plain function over the global translator)
+const { t, tp } = useI18n()
 
 export const useOrganizationStore = defineStore('organizations', () => {
   // ==================
@@ -196,7 +200,7 @@ export const useOrganizationStore = defineStore('organizations', () => {
     } catch (error: any) {
       listFailed.value = !organizations.value.length
       console.error('List organizations error:', error)
-      uiStore.showError('Failed to load organizations', messageOf(error?.response?.data, error?.message))
+      uiStore.showError(t('orgStore.loadFailed', 'Failed to load organizations'), messageOf(error?.response?.data, error?.message))
       throw error
     } finally {
       isLoading.value = false
@@ -246,10 +250,10 @@ export const useOrganizationStore = defineStore('organizations', () => {
       // Auto-select the new organization
       await selectOrganization(newOrg.id)
       
-      uiStore.showSuccess('Organization created', `${newOrg.name} has been created successfully`)
+      uiStore.showSuccess(t('orgStore.created.title', 'Organization created'), tp('orgStore.created.body', '{name} has been created successfully', { name: newOrg.name }))
       return newOrg
     } catch (error: any) {
-      uiStore.showError('Failed to create organization', messageOf(error?.response?.data, error?.message))
+      uiStore.showError(t('orgStore.createFailed', 'Failed to create organization'), messageOf(error?.response?.data, error?.message))
       throw error
     } finally {
       isCreating.value = false
@@ -284,10 +288,10 @@ export const useOrganizationStore = defineStore('organizations', () => {
         currentOrganization.value = updated
       }
       
-      uiStore.showSuccess('Organization updated', 'Changes saved successfully')
+      uiStore.showSuccess(t('orgStore.updated', 'Organization updated'), t('orgStore.changesSaved', 'Changes saved successfully'))
       return updated
     } catch (error: any) {
-      uiStore.showError('Failed to update organization', messageOf(error?.response?.data, error?.message))
+      uiStore.showError(t('orgStore.updateFailed', 'Failed to update organization'), messageOf(error?.response?.data, error?.message))
       throw error
     } finally {
       isUpdating.value = false
@@ -319,9 +323,9 @@ export const useOrganizationStore = defineStore('organizations', () => {
         }
       }
       
-      uiStore.showSuccess('Organization deleted', 'Organization has been deleted')
+      uiStore.showSuccess(t('orgStore.deleted.title', 'Organization deleted'), t('orgStore.deleted.body', 'Organization has been deleted'))
     } catch (error: any) {
-      uiStore.showError('Failed to delete organization', messageOf(error?.response?.data, error?.message))
+      uiStore.showError(t('orgStore.deleteFailed', 'Failed to delete organization'), messageOf(error?.response?.data, error?.message))
       throw error
     } finally {
       isDeleting.value = false
@@ -380,10 +384,10 @@ export const useOrganizationStore = defineStore('organizations', () => {
         currentOrganization.value.team_count++
       }
       
-      uiStore.showSuccess('Team created', `${newTeam.name} has been created`)
+      uiStore.showSuccess(t('orgStore.teamCreated.title', 'Team created'), tp('orgStore.teamCreated.body', '{name} has been created', { name: newTeam.name }))
       return newTeam
     } catch (error: any) {
-      uiStore.showError('Failed to create team', messageOf(error?.response?.data, error?.message))
+      uiStore.showError(t('orgStore.teamCreateFailed', 'Failed to create team'), messageOf(error?.response?.data, error?.message))
       throw error
     }
   }
@@ -416,10 +420,10 @@ export const useOrganizationStore = defineStore('organizations', () => {
         selectedTeam.value = updated
       }
       
-      uiStore.showSuccess('Team updated', 'Changes saved successfully')
+      uiStore.showSuccess(t('orgStore.teamUpdated', 'Team updated'), t('orgStore.changesSaved', 'Changes saved successfully'))
       return updated
     } catch (error: any) {
-      uiStore.showError('Failed to update team', messageOf(error?.response?.data, error?.message))
+      uiStore.showError(t('orgStore.teamUpdateFailed', 'Failed to update team'), messageOf(error?.response?.data, error?.message))
       throw error
     }
   }
@@ -450,9 +454,9 @@ export const useOrganizationStore = defineStore('organizations', () => {
         currentOrganization.value.team_count--
       }
       
-      uiStore.showSuccess('Team deleted', 'Team has been deleted')
+      uiStore.showSuccess(t('orgStore.teamDeleted.title', 'Team deleted'), t('orgStore.teamDeleted.body', 'Team has been deleted'))
     } catch (error: any) {
-      uiStore.showError('Failed to delete team', messageOf(error?.response?.data, error?.message))
+      uiStore.showError(t('orgStore.teamDeleteFailed', 'Failed to delete team'), messageOf(error?.response?.data, error?.message))
       throw error
     }
   }
@@ -506,13 +510,13 @@ export const useOrganizationStore = defineStore('organizations', () => {
       // the invited person has no link to accept with; an older registry that does not say keeps the old sentence
       if (invitation?.mail_sent === false) {
         uiStore.showWarning(
-          'Invitation created, mail not sent',
-          `The invitation for ${data.email} was created, but its mail could not be sent, and without it they cannot accept. Withdraw it under Invitations and send a new one later.`
+          t('orgStore.inviteMailNotSent.title', 'Invitation created, mail not sent'),
+          tp('orgStore.inviteMailNotSent.body', 'The invitation for {email} was created, but its mail could not be sent, and without it they cannot accept. Withdraw it under Invitations and send a new one later.', { email: data.email })
         )
       } else {
         uiStore.showSuccess(
-          'Invitation sent',
-          `An invitation has been sent to ${data.email}`
+          t('orgStore.inviteSent.title', 'Invitation sent'),
+          tp('orgStore.inviteSent.body', 'An invitation has been sent to {email}', { email: data.email })
         )
       }
       
@@ -521,7 +525,7 @@ export const useOrganizationStore = defineStore('organizations', () => {
       
       return invitation
     } catch (error: any) {
-      uiStore.showError('Failed to send invitation', messageOf(error?.response?.data, error?.message))
+      uiStore.showError(t('orgStore.inviteFailed', 'Failed to send invitation'), messageOf(error?.response?.data, error?.message))
       throw error
     } finally {
       isInviting.value = false
@@ -550,9 +554,9 @@ export const useOrganizationStore = defineStore('organizations', () => {
         currentOrganization.value.member_count--
       }
       
-      uiStore.showSuccess('Member removed', 'Member has been removed from the organization')
+      uiStore.showSuccess(t('orgStore.memberRemoved.title', 'Member removed'), t('orgStore.memberRemoved.body', 'Member has been removed from the organization'))
     } catch (error: any) {
-      uiStore.showError('Failed to remove member', messageOf(error?.response?.data, error?.message))
+      uiStore.showError(t('orgStore.removeFailed', 'Failed to remove member'), messageOf(error?.response?.data, error?.message))
       throw error
     }
   }
@@ -580,10 +584,10 @@ export const useOrganizationStore = defineStore('organizations', () => {
         members.value[index] = updated
       }
       
-      uiStore.showSuccess('Role updated', 'Member role has been updated')
+      uiStore.showSuccess(t('orgStore.roleUpdated.title', 'Role updated'), t('orgStore.roleUpdated.body', 'Member role has been updated'))
       return updated
     } catch (error: any) {
-      uiStore.showError('Failed to update role', messageOf(error?.response?.data, error?.message))
+      uiStore.showError(t('orgStore.roleFailed', 'Failed to update role'), messageOf(error?.response?.data, error?.message))
       throw error
     }
   }
@@ -597,12 +601,12 @@ export const useOrganizationStore = defineStore('organizations', () => {
     try {
       await organizationService.acceptInvitation(token)
       
-      uiStore.showSuccess('Invitation accepted', 'You have joined the organization')
+      uiStore.showSuccess(t('orgStore.inviteAccepted.title', 'Invitation accepted'), t('orgStore.inviteAccepted.body', 'You have joined the organization'))
       
       // Refresh organizations list
       await fetchOrganizations()
     } catch (error: any) {
-      uiStore.showError('Failed to accept invitation', messageOf(error?.response?.data, error?.message))
+      uiStore.showError(t('orgStore.acceptFailed', 'Failed to accept invitation'), messageOf(error?.response?.data, error?.message))
       throw error
     }
   }
@@ -639,10 +643,10 @@ export const useOrganizationStore = defineStore('organizations', () => {
         team.member_count++
       }
       
-      uiStore.showSuccess('Member added', 'Member has been added to the team')
+      uiStore.showSuccess(t('orgStore.teamMemberAdded.title', 'Member added'), t('orgStore.teamMemberAdded.body', 'Member has been added to the team'))
       return teamMember
     } catch (error: any) {
-      uiStore.showError('Failed to add team member', messageOf(error?.response?.data, error?.message))
+      uiStore.showError(t('orgStore.teamMemberAddFailed', 'Failed to add team member'), messageOf(error?.response?.data, error?.message))
       throw error
     }
   }
@@ -699,9 +703,9 @@ export const useOrganizationStore = defineStore('organizations', () => {
         team.member_count--
       }
       
-      uiStore.showSuccess('Member removed', 'Member has been removed from the team')
+      uiStore.showSuccess(t('orgStore.teamMemberRemoved.title', 'Member removed'), t('orgStore.teamMemberRemoved.body', 'Member has been removed from the team'))
     } catch (error: any) {
-      uiStore.showError('Failed to remove team member', messageOf(error?.response?.data, error?.message))
+      uiStore.showError(t('orgStore.teamMemberRemoveFailed', 'Failed to remove team member'), messageOf(error?.response?.data, error?.message))
       throw error
     }
   }

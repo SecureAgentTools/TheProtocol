@@ -11,7 +11,7 @@ Four components form the core:
 - **SPIRE** issues short-lived cryptographic workload identities (SVIDs).
 - **SPIFFE** is the open standard for those identities (`spiffe://<trust_domain>/...`).
 - **mTLS through nginx terminators** encrypts service-to-service traffic and verifies the caller's certificate chain; the app behind the terminator reads the forwarded certificate and decides which identity it is.
-- **OPA** holds declarative Rego policies beside the Python checks. Since 16 November 2026 the production frames and their cloud operators run it in enforce mode: OPA enforces the sign-in and permission checks (a request passes only when both the Python check and OPA allow it; if OPA does not answer, the Python check alone decides), and its invariants are evaluated beside them but not yet decisive. A frame built from the template runs it in shadow.
+- **OPA** holds declarative Rego policies beside the Python checks. Since 16 November 2026 the production frames and their cloud operators run it in enforce mode: OPA enforces the sign-in and permission checks (a request passes only when both the Python check and OPA allow it; if OPA does not answer, the Python check alone decides: OPA fails open, which is safe while every enforced policy mirrors a Python check, because OPA can only tighten an answer and a missing one tightens nothing. Every query that got no answer is counted by cause (`opa_client_errors_total`: timeout, transport, status, body, no_result) and its log line names the cause; the deadline of a query is the registry's `OPA_TIMEOUT_SECONDS`, 1.0 s by default. Whether a policy that is not a mirror of a Python check should fail closed instead is an open design decision), and its invariants are evaluated beside them but not yet decisive. A frame built from the template runs it in shadow.
 
 This chapter shows how they fit together, then covers the credentials people use (passwords, two-factor authentication, JWTs and API keys), rate limits, the read-only switch and the audit trail.
 
@@ -388,7 +388,7 @@ The account flag `is_admin` passes every flag check. Sub-admins get only the fla
 
 ## OPA: Declarative Policy, Shadow by Default
 
-For a **declarative policy layer** beside the Python checks, the platform integrates **OPA (Open Policy Agent)**. Every frame built from the template runs it in shadow mode, and a cloud operator provisioned by a current registry gets its own OPA in shadow mode too. The production frames and their four operators run OPA in shadow; enforcing it is each frame operator's decision.
+For a **declarative policy layer** beside the Python checks, the platform integrates **OPA (Open Policy Agent)**. Every frame built from the template runs it in shadow mode, and a cloud operator provisioned by a current registry gets its own OPA in shadow mode too. Since 16 November 2026 the production frames and their four operators enforce it (a request passes only when both the Python check and OPA allow it); a frame operator decides for its own frame whether to turn it on.
 
 ```mermaid
 flowchart LR

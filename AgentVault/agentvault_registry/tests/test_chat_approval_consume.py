@@ -351,7 +351,7 @@ def test_the_mcp_tool_is_tier_2_audited_categorized_listed_and_contracted():
     assert server.TOOL_DISPATCH[name].__name__ == "consume_chat_approval"
     assert name in server.TIER2_TOOLS and name in server.AUTH_REQUIRED_TOOLS and name not in server.TIER3_TOOLS
     assert name in audit._TIER_2_TOOLS
-    assert get_category(name) == "account"
+    assert get_category(name) == "chat"   # V0669 T7: OurChat has its own bucket
     schema = next(t for t in server.ALL_TOOL_SCHEMAS if t["name"] == name)
     assert schema["inputSchema"]["required"] == ["approval_id", "act_label", "act_sha256"]
     assert MCP_CONTRACTS[name].expect_error_message_contains == "approval request not found"

@@ -111,7 +111,8 @@ describe('the admin pages read at least 4.5:1 where axe measured them too faint'
 describe('the findings that rode with them stay fixed', () => {
   it('CI/CD and evals: the last table header, which holds only a marker or buttons, has text for a screen reader', () => {
     expect(read('views/AdminCICD.vue')).toContain('<th><span class="sr-only">Organization</span></th>')
-    expect(read('views/AdminEvals.vue')).toContain('<th><span class="sr-only">Actions</span></th>')
+    // V0677 77-TR1: the page is keyed; the header's screen-reader text is the translated 'Actions'
+    expect(read('views/AdminEvals.vue')).toContain(`<th><span class="sr-only">{{ t('adminEvalsView.col.actions', 'Actions') }}</span></th>`)
   })
   it('agents: the select checkboxes are named by aria-label, not by title alone', () => {
     const src = read('views/AdminAgents.vue')

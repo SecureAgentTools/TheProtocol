@@ -1,7 +1,7 @@
 # vmalert rules of the OPA layer C verifier (V0666, gwo_bec4b18190831482a6463d46; design section 4: a breach pages `critical`).
 # The verifier exposes /metrics (verifier/__main__.py); Prometheus scrapes it as the job `opa-verifier`, and these rules are loaded
 # by vmalert beside monitoring/prometheus_alerts.yml (a card puts them on the stack's compose: nothing here is live by itself).
-# Rules judged: iron_pairing, jurisdiction_coherent, fiat_buy_only, merge_needs_the_record, deletion_on_schedule.
+# Rules judged: iron_pairing, jurisdiction_coherent, fiat_buy_only, merge_needs_the_record, deletion_on_schedule, pack_rooms_coherent, pack_payments_coherent, pack_exports_coherent.
 groups:
   - name: opa-verifier
     interval: 60s
@@ -13,7 +13,7 @@ groups:
           severity: critical
         annotations:
           summary: "OPA verifier: {{ $labels.rule }} is violated ({{ $value }} subject(s))"
-          description: "The independent verifier judged {{ $value }} subject(s) in violation of {{ $labels.rule }} (iron_pairing, jurisdiction_coherent, fiat_buy_only, merge_needs_the_record or deletion_on_schedule). It detects and blocks nothing: the finding, with the input the rule saw, is in the verifier's findings file."
+          description: "The independent verifier judged {{ $value }} subject(s) in violation of {{ $labels.rule }} (iron_pairing, jurisdiction_coherent, fiat_buy_only, merge_needs_the_record, deletion_on_schedule, pack_rooms_coherent, pack_payments_coherent or pack_exports_coherent). It detects and blocks nothing: the finding, with the input the rule saw, is in the verifier's findings file."
       - alert: OpaVerifierStale
         expr: time() - opa_verifier_last_run_unixtime > 3 * 300 + 120
         for: 5m

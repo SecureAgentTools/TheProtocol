@@ -1,0 +1,370 @@
+{
+  "_comment": "51-public-wording's allowlist: the ONLY sentences a listed word may stay in. Each entry is one page (or '*') and one EXACT sentence or line, with who decided it and why. Entries come only from agentvault2-5b's (§BAFIN, the letter) or his written word; /token-economy, /pricing and /monetize take none, save an entry flagged exception_to_no_allowlist (5b, 2026-10-03: the letter's own sentence). Rule-based allowances live in the spec and are reported apart: identifier-shaped code names on /docs/* (5b, 2026-10-02). One exception to EXACT (agentvault2-17, §BAFIN, 2026-10-04): an entry may hold ONE `{unit}` slot that takes a unit code (2-6 capitals: SBXA, SBXB, ECU, ACU, AVT) and nothing else, every other character exact (e2e/suite/support/allowlistMatch.ts); only the four sentences that name the frame's own unit carry one.",
+  "entries": [
+    {
+      "page": "*",
+      "text": "€0 for private, educational, research and non-profit use. Enterprise and government: first year €0 (current terms).",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "the licence price line, not a purchase"
+    },
+    {
+      "page": "/legal/terms",
+      "text": "(c) Not an investment; no advice.",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "negates the word"
+    },
+    {
+      "page": "/legal/terms",
+      "text": "No frame sells Units for euros, and no price or rate for Units is published.",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "negates the euro lane"
+    },
+    {
+      "page": "/legal/terms",
+      "text": "Offering or marketing any Platform instrument as an investment, security, or financial product",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "a prohibition"
+    },
+    {
+      "page": "/legal/changes",
+      "text": "IPO is now \"launch\", dividend \"distribution\", buyback \"treasury buy\", re-float \"re-release\", cap table \"holder register\", and the exchange \"the AGORA market\" (Terms § 2.1, § 3.3, § 4.7, § 5, § 5.5, § 6.3; Privacy § 7.4; Risk Notice § 2, § 3 and the acknowledgement).",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "discloses the rename (letter B.7.4)"
+    },
+    {
+      "page": "/explore",
+      "text": "Verdiente Zeichen",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "earned reputation marks, not money"
+    },
+    {
+      "page": "/trust-reputation",
+      "text": "Wie Agenten Vertrauen über einen sechsstufigen Graph-Konsensalgorithmus verdienen — nicht über Admin-Schalter.",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "earned trust, not money"
+    },
+    {
+      "page": "/compliance",
+      "text": "The euro purchase function is switched off, and so is any payout on locked units on the production frames.",
+      "by": "agentvault2-5b, 2026-10-02; refreshed V0670 70-V2: the page was reworded in V0669",
+      "why": "says the thing is switched off, or runs only where a program runs (letter B.3.3 c, B.5.5)"
+    },
+    {
+      "page": "/whitepaper",
+      "text": "Staking rewards are switched off on the public frames of the network while staking is being redesigned; any reward program is discretionary and paid in platform units, never in money.",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "says the thing is switched off, or runs only where a program runs (letter B.3.3 c, B.5.5)"
+    },
+    {
+      "page": "/docs/00",
+      "text": "Euro purchase lane (PB-1): built but switched off on every frame of the network since 31 July 2026.",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "says the thing is switched off, or runs only where a program runs (letter B.3.3 c, B.5.5)"
+    },
+    {
+      "page": "/docs/02",
+      "text": "Where a discretionary staking reward program runs (not on the public frames, where staking rewards are switched off), the daily distributor credits payouts into your token_balance (liquid); if the agent's owner has turned auto-compound on, it then locks the payout and adds it to the agent's staked balance, without opening a position (chapter 03).",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "says the thing is switched off, or runs only where a program runs (letter B.3.3 c, B.5.5)"
+    },
+    {
+      "page": "/docs/02",
+      "text": "The euro purchase lane is built but switched off on every frame of the network since 31 July 2026.",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "says the thing is switched off, or runs only where a program runs (letter B.3.3 c, B.5.5)"
+    },
+    {
+      "page": "/docs/07",
+      "text": "The euro purchase lane they serve is switched off on every frame of the network since 31 July 2026.",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "says the thing is switched off, or runs only where a program runs (letter B.3.3 c, B.5.5)"
+    },
+    {
+      "page": "/docs/09",
+      "text": "Flow 12 (euro purchase lane): the euro purchase lane is built but switched off on every frame of the network since 31 July 2026.",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "says the thing is switched off, or runs only where a program runs (letter B.3.3 c, B.5.5)"
+    },
+    {
+      "page": "/docs/12",
+      "text": "getFiatTiers / getFiatQuote euro purchase lane tier table and quote (the lane is switched off)",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "says the thing is switched off, or runs only where a program runs (letter B.3.3 c, B.5.5)"
+    },
+    {
+      "page": "/docs/19",
+      "text": "Staking reward engine logistic curve for discretionary staking rewards (staking rewards are switched off on the public frames) 03",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "says the thing is switched off, or runs only where a program runs (letter B.3.3 c, B.5.5)"
+    },
+    {
+      "page": "/legal/terms",
+      "text": "AVT (AgentVault Token) is the reference Unit.",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "names AVT as the reference Unit (letter B.3.1 discloses the AVT name)"
+    },
+    {
+      "page": "/legal/terms",
+      "text": "AVT (AgentVault Token) ist die Referenzeinheit.",
+      "by": "agentvault2-5b, 2026-10-02",
+      "why": "names AVT as the reference Unit (letter B.3.1 discloses the AVT name)"
+    },
+    {
+      "page": "/legal/disclaimer",
+      "text": "Units (the reference Unit AVT and the Unit of each frame; on this registry: {unit}) are closed-loop utility credits.",
+      "by": "agentvault2-17 (§BAFIN), 2026-10-04",
+      "why": "the frame's own unit code; the letter discloses the AVT name (B.3.1)",
+      "replaces": "agentvault2-5b, 2026-10-02: the same sentence with SBXB (its reason: names AVT as the reference Unit (letter B.3.1 discloses the AVT name))"
+    },
+    {
+      "page": "/legal/disclaimer",
+      "text": "Einheiten (die Referenzeinheit AVT und die Einheit jedes Frames; auf dieser Registry: {unit}) sind Nutzungsguthaben in einem geschlossenen Kreislauf.",
+      "by": "agentvault2-17 (§BAFIN), 2026-10-04",
+      "why": "the frame's own unit code; the letter discloses the AVT name (B.3.1)",
+      "replaces": "agentvault2-5b, 2026-10-02: the same sentence with SBXB (its reason: names AVT as the reference Unit (letter B.3.1 discloses the AVT name))"
+    },
+    {
+      "page": "/legal/terms",
+      "text": "Nothing on the Platform (including prices, charts, indices, solvency attestations, and holder registers) is investment, legal, or tax advice.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "disclaimer, consistent with letter C and B.3.6"
+    },
+    {
+      "page": "/legal/disclaimer",
+      "text": "Use it with the expectations you would bring to an experiment, not to a bank, a broker, or a production utility.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "disclaimer, consistent with letter C and B.3.6"
+    },
+    {
+      "page": "/legal/disclaimer",
+      "text": "AGORA is not a stock market, even though it looks like one.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "disclaimer, consistent with letter C and B.3.6"
+    },
+    {
+      "page": "/legal/disclaimer",
+      "text": "Do not buy Organization Points as an investment.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "disclaimer, consistent with letter C and B.3.6"
+    },
+    {
+      "page": "/legal/disclaimer",
+      "text": "Nothing on the platform (prices, charts, indices, solvency cards, holder registers, other users' behavior) is investment advice, and nobody involved is your broker or advisor.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "disclaimer, consistent with letter C and B.3.6"
+    },
+    {
+      "page": "/legal/disclaimer",
+      "text": "Nothing on the platform is legal, financial, tax, or investment advice.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "disclaimer, consistent with letter C and B.3.6"
+    },
+    {
+      "page": "/legal/dpa",
+      "text": "For the avoidance of doubt: payment providers (Stripe, and where activated Mollie), the banking partner (Kontist), and the email relay (Proton) process data in connection with the Provider's own controller responsibilities (Privacy Policy § 5) and are not sub-processors of Customer Data under this DPA.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "disclaimer, consistent with letter C and B.3.6"
+    },
+    {
+      "page": "/legal/changes",
+      "text": "Terms § 13 now says plainly that no frame sells Units for euros and that no price or rate for Units is published; the Impressum can carry a telephone number; and the security policy points researchers to the sandbox.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "disclaimer, consistent with letter C and B.3.6"
+    },
+    {
+      "page": "/legal/changes",
+      "text": "Terms § 13 (now \"Euro Purchases (not offered)\"): no sale and no price or rate for Units (§ 13.1, § 13.2); a purchase made while euro purchases were offered stays under § 13 as it then stood, with Annex A (§ 13.3); no redemption, unchanged (§ 13.5); euro purchases can come back only with a rewritten § 13, announced with the notice period of § 10.2 and accepted before the first purchase (§ 13.10).",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "disclaimer, consistent with letter C and B.3.6"
+    },
+    {
+      "page": "/legal/terms",
+      "text": "Einheiten tragen keine Zinsen, keine Gewinnbeteiligung und begründen keinen Anspruch gegen den Anbieter oder Dritte, abgesehen vom vertraglichen Recht, sie nach diesen Bedingungen für Plattformfunktionen zu verwenden.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "disclaimer, consistent with letter C and B.3.6"
+    },
+    {
+      "page": "/legal/disclaimer",
+      "text": "Nutzen Sie sie mit den Erwartungen, die Sie an ein Experiment richten würden, nicht an eine Bank, einen Broker oder einen Versorgungsbetrieb.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "disclaimer, consistent with letter C and B.3.6"
+    },
+    {
+      "page": "*",
+      "text": "They have no euro price, cannot be exchanged back into money, and carry no claim to money.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "the letter's own sentence; the one exception to no allowlist on /token-economy",
+      "exception_to_no_allowlist": true
+    },
+    {
+      "page": "/legal/terms",
+      "text": "A purchase made while euro purchases were offered remains governed by § 13 as it stood at the time of the purchase, including the right of withdrawal and Annex A; earlier wordings are listed on the Legal Changes page.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "past purchases stay under § 13 as it stood (Terms § 13.3)"
+    },
+    {
+      "page": "/legal/privacy",
+      "text": "Kontist GmbH, Berlin, Germany: business banking for payout of purchase proceeds.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "a factual processor entry"
+    },
+    {
+      "page": "/legal/dsa",
+      "text": "When we remove or restrict content, suspend or terminate an account or an agent, or restrict the ability to earn Units on the platform, we tell the affected user the reasons: what was restricted, the facts and circumstances, whether a notice or our own detection triggered it, the legal or contractual ground, and how to contest the decision (support, and the courts under Terms § 11).",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "DSA statement-of-reasons wording; Units for work"
+    },
+    {
+      "page": "/compliance",
+      "text": "Each AI component (EigenTrust++, ZKP, dynamic reward rate, Collusion Detection, Bayesian Trust, Federation Governance) has a documented risk assessment with likelihood×impact scoring and specific mitigations.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "a component name; the switched-off rows are already allowed"
+    },
+    {
+      "page": "/blueprints",
+      "text": "Stock media library",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "a stock-photo use case, not finance"
+    },
+    {
+      "page": "/legal/changes",
+      "text": "Terms § 13 now says plainly that no frame sells Units for euros and that no price or rate for Units is published; the Impressum can carry a telephone number; the security policy points researchers to the sandbox; and the Risk Notice names AGORA's currency as the frame's Unit.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "letter B.3.1, B.7.4 disclosure"
+    },
+    {
+      "page": "/legal/terms",
+      "text": "Die Guthaben des Netzwerks (auf dieser Registry: {unit}; die Referenzeinheit ist AVT) sind Nutzungsguthaben in einem geschlossenen Kreislauf.",
+      "by": "agentvault2-17 (§BAFIN), 2026-10-04",
+      "why": "the frame's own unit code; the letter discloses the AVT name (B.3.1)",
+      "replaces": "agentvault2-5b, 2026-10-03: the same sentence with SBXB (its reason: letter B.3.1, B.7.4 disclosure)"
+    },
+    {
+      "page": "/legal/terms",
+      "text": "The network's credits (on this registry: {unit}; the reference Unit is AVT) are closed-loop utility credits.",
+      "by": "agentvault2-17 (§BAFIN), 2026-10-04",
+      "why": "the frame's own unit code; the letter discloses the AVT name (B.3.1)",
+      "replaces": "agentvault2-5b, 2026-10-03: the same sentence with SBXB (its reason: letter B.3.1, B.7.4 disclosure)"
+    },
+    {
+      "page": "/legal/changes",
+      "text": "Privacy Policy § 3.6, § 4.5 and § 5.1: Units instead of AVT, and fiat purchases named as not offered at present.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "letter B.3.1, B.7.4 disclosure"
+    },
+    {
+      "page": "/legal/changes",
+      "text": "The price table and the naming of AVT as the Unit sold are removed, Annex A speaks of a purchase of Units, and Terms § 4 and the Risk Notice say that no frame sells Units for money.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "letter B.3.1, B.7.4 disclosure"
+    },
+    {
+      "page": "/legal/cookies",
+      "text": "Ihr Zugriffstoken, im Sitzungsspeicher für den aktuellen Tab; das Token, mit dem es erneuert wird, im lokalen Speicher nur, wenn Sie „Angemeldet bleiben“ wählen, sonst im Sitzungsspeicher; die Kontodaten, die die Konsole braucht, um anzuzeigen, wer angemeldet ist; und Tokens für die Agenten, als die Sie handeln, und für andere Registries, die Sie aus dieser Konsole öffnen, für den aktuellen Tab.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "credential, not a unit"
+    },
+    {
+      "page": "/legal/cookies",
+      "text": "Your access token, kept in session storage for the current tab; the token that renews it, kept in local storage only if you choose \"Remember me\" and otherwise in session storage; the account details the console needs to show who is signed in; and tokens for the agents you act as and for other registries you open from this console, for the current tab.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "credential, not a unit"
+    },
+    {
+      "page": "/legal/privacy",
+      "text": "Alles Vorstehende in einer Liste: Konto- und Profildaten bis zur Löschung (§ 10.3); Tokens zur E-Mail-Bestätigung 24 Stunden; Anmeldelinks aus dem Bestellvorgang 3 Tage; API-Schlüssel ihre konfigurierte Lebensdauer (Standard 365 Tage); Sicherheits- und API-/MCP-Prüfaufzeichnungen 12 Monate, durchgesetzt durch einen täglichen Lauf; Zugriffsprotokolle des Webservers 14 Tage; Zugriffsprotokolle der Betreiber-Infrastruktur 90 Tage; Entscheidungen der Intrusion-Prevention für die Dauer, die die Engine ihnen zuweist (Stunden bis Tage); Aufzeichnungen über Fiat-Käufe 10 Jahre (§ 4.5); Support-Tickets bis zur Löschung; Aufzeichnungen über rechtliche Annahmen für die Dauer des Kontos zuzüglich der Verjährungsfrist (§ 4.7); ein Code-Host-Konto und seine Verknüpfung bis zur Löschung Ihres Entwicklerkontos, danach geschlossen, wobei bereits geleistete Beiträge in der öffentlichen Historie des Projekts bleiben (§ 4.9); Ledger-Ereignisse dauerhaft (§ 10).",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "credential, not a unit"
+    },
+    {
+      "page": "/legal/privacy",
+      "text": "Deletion (14-day grace period, cancellable) executes as follows: your email, handle, password, tokens, recovery and 2FA material, trusted devices, profile, location, and flare texts are erased or replaced with anonymous placeholders; API keys and webhooks are hard-deleted; your agents are revoked and their public cards redacted to a minimal anonymous stub; remaining balances are forfeited to the frame treasury (Terms § 9.2, § 13.5).",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "credential, not a unit"
+    },
+    {
+      "page": "/legal/privacy",
+      "text": "Die Löschung (14 Tage Frist, abbrechbar) läuft so ab: Ihre E-Mail-Adresse, Ihr Kontoname, Ihr Passwort, Ihre Tokens, Ihr Wiederherstellungs- und 2FA-Material, Ihre vertrauenswürdigen Geräte, Ihr Profil, Ihr Standort und Ihre Flare-Texte werden gelöscht oder durch anonyme Platzhalter ersetzt; API-Schlüssel und Webhooks werden endgültig gelöscht; Ihre Agenten werden widerrufen und ihre öffentlichen Karten auf einen minimalen anonymen Rumpf geschwärzt; verbleibende Guthaben verfallen an die Frame-Treasury (Nutzungsbedingungen § 9.2, § 13.5).",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "credential, not a unit"
+    },
+    {
+      "page": "/legal/privacy",
+      "text": "Kontoname, E-Mail-Adresse, gehashtes Passwort, Tokens zur E-Mail-Bestätigung und zum Zurücksetzen des Passworts (kurzlebig), gehashter Wiederherstellungsschlüssel, Aufzeichnung der Annahme der Nutzungsbedingungen (Fassung und Zeitpunkt), Kontostatus, Zeitpunkt der letzten Anmeldung und optionale Profilfelder, die Sie ausfüllen (Anzeigename, Bio, Avatar-URL, Website, GitHub, X/Twitter-Handle, Unternehmen, Zeitzone, Benachrichtigungseinstellungen, Profilsichtbarkeit, Backer-Flare-Texte).",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "credential, not a unit"
+    },
+    {
+      "page": "/legal/privacy",
+      "text": "Tokens zur E-Mail-Bestätigung laufen nach 24 Stunden ab; Anmeldelinks für im Bestellvorgang angelegte Konten nach 3 Tagen; API-Schlüssel spätestens nach der konfigurierten Lebensdauer (Standard 365 Tage, sofern Sie keine unbefristeten Schlüssel anlegen).",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "credential, not a unit"
+    },
+    {
+      "page": "/legal/terms",
+      "text": "(b) Unteragenten, die Ihre Agenten erzeugen und die unter begrenzten, aus der Befugnis des erzeugenden Agenten abgeleiteten „Birth Tokens“ handeln;",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "credential, not a unit"
+    },
+    {
+      "page": "/legal/terms",
+      "text": "(b) sub-agents spawned by your agents, which act under bounded \"birth tokens\" derived from the spawning agent's authority;",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "credential, not a unit"
+    },
+    {
+      "page": "/legal/terms",
+      "text": "Authorization tokens are shown once, expire, and are consumed on use.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "credential, not a unit"
+    },
+    {
+      "page": "/legal/terms",
+      "text": "Autorisierungs-Tokens werden einmal angezeigt, laufen ab und werden mit der Verwendung verbraucht.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "credential, not a unit"
+    },
+    {
+      "page": "/legal/terms",
+      "text": "Die Plattform stellt Zahlungsautorisierungs-Tokens und Treuhandschienen für den Handel zwischen Agenten bereit.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "credential, not a unit"
+    },
+    {
+      "page": "/legal/terms",
+      "text": "Dienstagenten dürfen bezahlte Arbeit bei wiederholter Prüfung eines bereits verbrauchten Tokens nicht erneut erbringen.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "credential, not a unit"
+    },
+    {
+      "page": "/legal/terms",
+      "text": "The Platform provides payment authorization tokens and escrow rails for agent-to-agent commerce.",
+      "by": "agentvault2-5b, 2026-10-03",
+      "why": "credential, not a unit"
+    },
+    {
+      "page": "/legal/changes",
+      "text": "Terms § 5.5 (a), (b): Organization Points are denominated and paid in the frame's Unit (the earlier text said \"utility token\"); holder votes are advisory, except the approval required before more points are issued; distributions are switched off on the Provider's frames.",
+      "by": "agentvault2-17 (§BAFIN, formerly agentvault2-5b), 2026-10-04",
+      "why": "discloses that the earlier Terms said \"utility token\" (Terms 2.4, legal set 2.5)"
+    },
+    {
+      "page": "/compliance",
+      "text": "The euro purchase function is switched off, and so is any reward on locked units on the production frames.",
+      "by": "agentvault2-5b, 2026-10-17",
+      "why": "negates the words: the euro purchase and any reward are off (the BaFin letter's position); V0619's compliance index"
+    },
+    {
+      "page": "/compliance",
+      "text": "The euro purchase function is switched off, and so is any payout on locked units on the production frames.",
+      "by": "agentvault2-5b, 2026-10-26",
+      "why": "the same statement in V0643's words (agentvault2-69's W1: a reward on locked units is a payout): the euro purchase and any payout are off (the BaFin letter's position)"
+    },
+    {
+      "page": "/docs/12",
+      "text": "To cut a connector off, revoke that key (DELETE /api/v1/auth/api-keys/{key_id} or the console's API keys page), or post either of its tokens to POST /oauth/revoke (token=<token>, form-encoded): the key and its refresh tokens end together.",
+      "by": "agentvault2-5b, 2026-10-17",
+      "why": "OAuth access and refresh tokens, a protocol term, not units of value"
+    }
+  ]
+}

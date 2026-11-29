@@ -18,10 +18,13 @@ from ..config import settings
 # (services/repo_accounts). ONE pair of dates, the same in the console's content/legal/suiteV2.ts: the V0667 cut sets the
 # publication day, the effective day is 30 days after it (tests/test_legal_set_26_v0667.py). Set 2.5: published 2026-10-04,
 # effective 2026-11-03.
-DOCUMENTS_VERSION = "2.6"
-PUBLISHED = "2026-11-17"
-EFFECTIVE = "2026-12-17"
-EFFECTIVE_LABEL = "17 December 2026"
+# Set 2.7 (V0674): the regulator role (Federation Operator Terms 1.3 § 4.4 and § 4.11; Terms 2.6 § 5.13; Privacy Policy 2.5 § 4.11; Risk Notice 2.4 § 9). Existing members and
+# operators accept the Terms and the Operator Terms again 30 days after publication. PROVISIONAL pair, the V0674 cut sets the publication day (tests/test_legal_set_27_v0674.py).
+# Set 2.6: published 2026-11-17, effective 2026-12-17.
+DOCUMENTS_VERSION = "2.7"
+PUBLISHED = "2026-11-26"
+EFFECTIVE = "2026-12-26"
+EFFECTIVE_LABEL = "26 December 2026"
 
 # Set 2.4 (2026-09-30) changed only the Federation Operator Terms (1.2) materially: DOCUMENTS_VERSION moved, so every
 # account holding an operator relationship accepts them again; the Terms stay at 2.3 and are not asked again.
@@ -32,7 +35,7 @@ TOS_VERSION = settings.TOS_VERSION
 # Unit): every account accepts the Terms again at its next login. The Federation Operator Terms did not change, so an
 # operator's acceptance stays keyed to the set they last changed in (2.4) and is not asked again. Move this only when
 # the Operator Terms themselves change.
-OPERATOR_TERMS_SET_VERSION = "2.4"
+OPERATOR_TERMS_SET_VERSION = "2.7"
 
 # Documents that ask for an acceptance, and the version each is currently served at.
 ACCEPTABLE_DOCUMENTS = {

@@ -5,6 +5,9 @@
  *              and the verdict becomes the lifecycle's last row, `page-clean`
  *   - api      the registry's API, for SETUP and READ-BACK only (what a lifecycle drives, it drives through the page)
  *   - a11y     an axe-core check of the page as it stands, recorded per page
+ *   - page     answers the legal re-consent prompt with "Later" wherever it stands in the way, every press counted
+ *              (support/accounts.ts passReconsentWhenever; reconsentPassed reads the count), and so does every page
+ *              openAs opens
  * and its browser context serves a local build when FESUITE_DIST is set (support/target.ts). A lifecycle about the first
  * visit tags its title @first-visit and meets the banner and the tours as a person does; every other one is a returning
  * visitor.
@@ -17,7 +20,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { BASE_URL, API_URL, PEER_URL, OUT_DIR } from './env'
 import { routeLocalBuild, seedReturningVisitor } from './target'
-import { seedSession } from './accounts'
+import { answerReconsentNow, passReconsentWhenever, seedSession } from './accounts'
+import { readsLanded, trackRequests } from './ui'
 import { CAPTURE_ATTACHMENT } from './names'
 import { OPT_OUT_TAG, guardOverlays, overlayNote } from './overlays'
 
@@ -123,10 +127,19 @@ type Fixtures = {
   steps: Steps
   capture: Capture
   api: Api
-  a11y: (page: Page, label: string) => Promise<A11yFinding[]>
+  /** `scope`: a selector the check is limited to, when a step names one subject (a banner, not the page under it) */
+  /** whole: the check is of the whole page (the route sweeps): the re-consent prompt is answered first, and a dialog
+   *  still standing makes the row fail, naming it (V0662, gwo_810dc610), never a pass on the dialog alone */
+  a11y: (page: Page, label: string, opts?: { scope?: string; whole?: boolean }) => Promise<A11yFinding[]>
 }
 
 export const test = base.extend<Fixtures>({
+  page: async ({ page }, use) => {
+    trackRequests(page)
+    await passReconsentWhenever(page)
+    await use(page)
+  },
+
   context: async ({ context }, use, testInfo) => {
     await routeLocalBuild(context)
     if (!/@first-visit/.test(testInfo.title)) await seedReturningVisitor(context)
@@ -145,6 +158,8 @@ export const test = base.extend<Fixtures>({
       if (!testInfo.title.includes(OPT_OUT_TAG)) await guardOverlays(ctx, (what) => { testInfo.annotations.push({ type: OVERLAY_ANNOTATION, description: what }) })
       await seedSession(ctx, token)
       const p = await ctx.newPage()
+      trackRequests(p)
+      await passReconsentWhenever(p)
       capture.attach(p)
       return p
     })
@@ -174,6 +189,7 @@ export const test = base.extend<Fixtures>({
       skip_reason: null,
       response_excerpt: `${v.summary.requests} calls, ${v.summary.refused} refused (${v.allowedRefusals} expected), ${v.summary.console_errors} console errors, ${v.summary.env_drops} dropped by the host`
         + (Number(v.summary.peer_cors_refused) ? `, ${v.summary.peer_cors_refused} refused by the peer's CORS (see peer_accepts_this_console)` : '')
+        + (Number(v.summary.interception_drops) ? `, ${v.summary.interception_drops} call(s) net::ERR_FAILED, not cancelled by the page (not judged, Capture.interceptionDrop: ${(v.summary.interception_dropped as string[]).slice(0, 3).join(', ')})` : '')
         + overlayNote(testInfo.annotations.filter((a) => a.type === OVERLAY_ANNOTATION).map((a) => String(a.description))),
       kind: clean ? null : 'bug',
     })
@@ -193,19 +209,49 @@ export const test = base.extend<Fixtures>({
     // serious or critical violation, so an accessibility defect is never a quiet pass.
     const failures: string[] = []
     const a11yLog: A11yFinding[] = []
-    await use(async (page: Page, label: string) => {
+    await use(async (page: Page, label: string, opts?: { scope?: string; whole?: boolean }) => {
       // axe injects itself into every frame and waits for each to answer; a sandboxed preview frame (srcdoc, no
       // allow-scripts: the admin's mail preview) refuses the injection and the wait never ends (measured 2026-10-01: one
       // page held the sweep 20 minutes). A time limit, then once more without frames, then NOT MEASURED, never a pass.
       // An open modal dialog is the page a person can perceive and use; the page behind its scrim is dimmed on purpose
       // (scored as "contrast" it fails everywhere, worker A measured 14 nodes on My Agents behind the quick-create sheet).
       // With one open, the check covers the dialog; a dialog without aria-modal leaves the whole page in scope.
+      // The page's reads first: a check that runs while a view's read is in flight measures the view's skeleton (Pocket
+      // Earn's peer line, V0615's proof). At most 15 s; a read still pending then is named in the row, never hidden.
+      if (opts?.whole) await answerReconsentNow(page)
+      const t0 = Date.now()
+      const pending = await readsLanded(page).catch(() => [] as string[])
+      const waited = Date.now() - t0
       const modal = await page.locator('[role="dialog"][aria-modal="true"]:visible').count().catch(() => 0)
+      // V0662: which dialog. With one open, axe checks only it; a row must say so, or a leftover dialog reads as a clean page
+      // read through the DOM, never a locator: a locator call fires the re-consent handler and changes what is measured
+      const dialogName = modal > 0 ? await page.evaluate(() => {
+        const el = [...document.querySelectorAll('[role="dialog"][aria-modal="true"]')]
+          .find((e) => e.getBoundingClientRect().width > 0)
+        if (!el) return '(gone before it was read)'
+        const by = el.getAttribute('aria-labelledby')
+        const named = el.getAttribute('aria-label') || (by ? (document.getElementById(by)?.textContent || '') : '')
+        const id = el.getAttribute('data-testid') || el.id || String(el.className || '').split(/\s+/)[0] || el.tagName.toLowerCase()
+        return `${(named || (el.textContent || '').trim()).replace(/\s+/g, ' ').slice(0, 60)} [${id}]`
+      }).catch(() => '(unreadable)') : ''
+      if (opts?.whole && modal > 0) {
+        const why = `an aria-modal dialog stood over the page, ${dialogName}: the page behind it was not checked`
+        steps.rows.push({
+          tool: `ui:${testInfo.title}.a11y-${label}`, tier: 'ui:public', healthy: false, skipped: false,
+          status: 'fail', elapsed: 0, error: why, skip_reason: null,
+          response_excerpt: `not checked: ${why}`, kind: 'bug',
+        })
+        failures.push(`${label}: ${why}`)
+        return []
+      }
       const run = (frames: boolean) => {
         const b = new AxeBuilder({ page })
           .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
           .disableRules(Object.keys(A11Y_DEFERRED))
-        if (modal > 0) b.include('[role="dialog"][aria-modal="true"]')
+        // a step that names one subject checks that subject (lifecycle 08's banner scanned all of Mission Control and
+        // reported the Economy Pulse's labels as the banner's, 2026-10-04); the route sweeps check whole pages
+        if (opts?.scope) b.include(opts.scope)
+        else if (modal > 0) b.include('[role="dialog"][aria-modal="true"]')
         if (!frames) b.options({ iframes: false }).exclude('iframe')
         return Promise.race([
           b.analyze(),
@@ -256,7 +302,10 @@ export const test = base.extend<Fixtures>({
         error: findings.length ? detail.slice(0, 400)
           : known.length ? known.map((f) => `${f.id}: ${f.nodes} node(s), within the ratchet's baseline`).join(' | ') : null,
         skip_reason: null,
-        response_excerpt: `${res.passes.length} rules passed, ${res.violations.length} violated (${findings.length} serious or critical)${framesSkipped ? '; frames not checked (axe stalled on one)' : ''}`,
+        response_excerpt: `${res.passes.length} rules passed, ${res.violations.length} violated (${findings.length} serious or critical)${framesSkipped ? '; frames not checked (axe stalled on one)' : ''}`
+          + (dialogName ? `; checked only the open dialog ${dialogName}, not the page behind it` : '')
+          + (pending.length ? `; checked with ${pending.length} read(s) still in flight after ${Math.round(waited / 1000)} s: ${pending.slice(0, 3).join(', ')}`
+            : waited >= 1000 ? `; the page's reads landed after ${Math.round(waited / 1000)} s` : ''),
         kind: findings.length ? 'bug' : known.length ? 'expected' : null,
       })
       if (findings.length) failures.push(`${label}: ${detail}`)

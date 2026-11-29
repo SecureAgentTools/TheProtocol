@@ -71,3 +71,51 @@ def test_the_web_manifest_names_the_frame():
     assert m["short_name"] == "Pocket" and m["start_url"] == "/ui/#/pocket/home" and m["theme_color"] == "#07090d"
     assert fh.render_webmanifest(raw, None) == raw
     assert fh.render_webmanifest("not json", ASIA) == "not json"
+
+
+# --- V0676 76-IC: the apex's preview names the network, not the frame that serves it ------------------------------------------------------
+# The apex (theprotocol.cloud) proxies its "/" to EU's registry, Host kept, so a shared #/ link previewed as "EU — TheProtocol" with EU's
+# image (session-lead's measurement, 2026-11-25 13:55Z). On an apex host the head says TheProtocol, its own address and the branded image;
+# every other host keeps its frame's head (the control).
+
+EU = {**ASIA, "key": "eu", "name": "EU", "display_name": "EU", "theme": "neural",
+      "public_url": "https://eu.theprotocol.cloud", "console_url": "https://eu.theprotocol.cloud", "currency": "ECU", "currency_name": "Euro Compute Unit"}
+
+
+def test_the_apex_says_theprotocol_with_its_own_address_and_the_branded_image():
+    out = fh.render_index(BUILT, EU, host="theprotocol.cloud")
+    assert "<title>TheProtocol</title>" in out
+    assert '<meta property="og:title" content="TheProtocol">' in out and '<meta name="twitter:title" content="TheProtocol">' in out
+    assert '<link rel="canonical" href="https://theprotocol.cloud/">' in out
+    assert '<meta property="og:url" content="https://theprotocol.cloud/">' in out
+    assert '<meta property="og:image" content="https://theprotocol.cloud/static/og-image.jpg">' in out
+    assert '<meta name="twitter:image" content="https://theprotocol.cloud/static/og-image.jpg">' in out
+    assert "EU — TheProtocol" not in out and "eu.theprotocol.cloud" not in out
+
+
+def test_www_and_a_port_are_the_apex_too():
+    for host in ("www.theprotocol.cloud", "theprotocol.cloud:443", "THEPROTOCOL.CLOUD"):
+        assert "<title>TheProtocol</title>" in fh.render_index(BUILT, EU, host=host), host
+
+
+def test_a_frame_host_keeps_its_frames_head():
+    """The control: EU's own host, an unknown host and no host at all render EU's head as before."""
+    for host in ("eu.theprotocol.cloud", "frame.example.org", None):
+        out = fh.render_index(BUILT, EU, host=host)
+        assert "<title>EU — TheProtocol</title>" in out and '<meta property="og:url" content="https://eu.theprotocol.cloud/">' in out, host
+
+
+def test_the_apex_hosts_follow_the_setting(monkeypatch):
+    monkeypatch.setenv("APEX_HOSTS", "example.org")
+    assert "<title>TheProtocol</title>" in fh.render_index(BUILT, EU, host="example.org")
+    assert "<title>EU — TheProtocol</title>" in fh.render_index(BUILT, EU, host="theprotocol.cloud")
+
+
+def test_the_ui_route_passes_its_host_to_the_head():
+    """The apex's "/" is the registry's /ui (the apex vhost: location = / proxies /ui, Host kept): that route must hand the head its host."""
+    import ast
+    import pathlib
+    src = (pathlib.Path(fh.__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+    fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.AsyncFunctionDef) and n.name == "serve_ui")
+    calls = [c for c in ast.walk(fn) if isinstance(c, ast.Call) and getattr(c.func, "id", "") == "_frame_index_html"]
+    assert calls and all(any(k.arg == "host" for k in c.keywords) for c in calls), "serve_ui renders the head without its host"

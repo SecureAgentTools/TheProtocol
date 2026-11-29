@@ -23,7 +23,7 @@ describe('§FRESHFRAME mcpEndpoints — forms every console vhost routes', () =>
     expect(e.publicSse).toBe('https://sandbox-a.theprotocol.cloud/mcp/sse')
     expect(e.adminSse).toBe('https://sandbox-a.theprotocol.cloud/mcp/admin/sse')
     expect(e.gateway).toBe('https://sandbox-a.theprotocol.cloud/mcp/rpc?mode=gateway')
-    expect(e.toolsets).toBe('https://sandbox-a.theprotocol.cloud/mcp/rpc?toolsets=wallet,discovery')
+    expect(e.toolsets).toBe('https://sandbox-a.theprotocol.cloud/mcp/rpc?toolsets=wallet,discovery,identity-keys,operators-frames,organizations,quantum,workflows')
   })
   it('never the bare /mcp?mode= form (a POST 301 is a POST downgraded)', () => {
     for (const u of [e.publicSse, e.adminSse, e.gateway, e.toolsets]) expect(u).not.toMatch(/\/mcp\?/)
@@ -31,7 +31,7 @@ describe('§FRESHFRAME mcpEndpoints — forms every console vhost routes', () =>
   it('the on-screen short forms drop the scheme, the mode forms drop the host too', () => {
     expect(e.publicSseShort).toBe('sandbox-a.theprotocol.cloud/mcp/sse')
     expect(e.gatewayShort).toBe('/mcp/rpc?mode=gateway')
-    expect(e.toolsetsShort).toBe('/mcp/rpc?toolsets=wallet,discovery')
+    expect(e.toolsetsShort).toBe('/mcp/rpc?toolsets=wallet,discovery,identity-keys,operators-frames,organizations,quantum,workflows')
   })
   it('a toolset-scoped endpoint (the Pocket connect page) takes the /mcp/rpc form too', () => {
     expect(mcpToolsetUrl('https://sandbox-a.theprotocol.cloud/', 'pocket')).toBe('https://sandbox-a.theprotocol.cloud/mcp/rpc?toolsets=pocket')

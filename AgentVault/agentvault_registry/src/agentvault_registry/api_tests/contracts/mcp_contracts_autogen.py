@@ -166,10 +166,6 @@ MCP_AUTOGEN_CONTRACTS: Dict[str, McpContract] = {
         tier="3",
         skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
     ),
-    "theprotocol_createArenaMatch": McpContract(
-        tier="1",
-        skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
-    ),
     "theprotocol_createAttestationSchedule": McpContract(
         tier="2",
         skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
@@ -404,10 +400,6 @@ MCP_AUTOGEN_CONTRACTS: Dict[str, McpContract] = {
         tier="1",
         skip_reason="autogen-skip: required param 'human_readable_id' has no fixture mapping",
     ),
-    "theprotocol_getAgentCardByHumanReadableId": McpContract(
-        tier="1",
-        skip_reason="autogen-skip: required param 'human_readable_id' has no fixture mapping",
-    ),
     "theprotocol_getAgentCardById": McpContract(
         tier="1",
         skip_reason="autogen-skip: required param 'card_id' has no fixture mapping",
@@ -487,26 +479,6 @@ MCP_AUTOGEN_CONTRACTS: Dict[str, McpContract] = {
     "theprotocol_getLockPayoutTiers": McpContract(
         tier="1",
         skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
-    ),
-    "theprotocol_getArenaAgentStats": McpContract(
-        tier="1",
-        arguments={"agent_did": "${sentinel_did}"},
-    ),
-    "theprotocol_getArenaLeaderboard": McpContract(
-        tier="1",
-        skip_reason="autogen-skip: required param 'game_type' has no fixture mapping",
-    ),
-    "theprotocol_getArenaMatch": McpContract(
-        tier="1",
-        skip_reason="autogen-skip: required param 'match_id' has no fixture mapping",
-    ),
-    "theprotocol_getArenaMatchBets": McpContract(
-        tier="1",
-        skip_reason="autogen-skip: required param 'match_id' has no fixture mapping",
-    ),
-    "theprotocol_getArenaMatchMap": McpContract(
-        tier="1",
-        skip_reason="autogen-skip: required param 'match_id' has no fixture mapping",
     ),
     "theprotocol_getAttestationBundle": McpContract(
         tier="3",
@@ -1048,16 +1020,10 @@ MCP_AUTOGEN_CONTRACTS: Dict[str, McpContract] = {
     "theprotocol_listAgentTemplates": McpContract(
         tier="3",
     ),
-    "theprotocol_listArenaMatches": McpContract(
-        tier="1",
-    ),
     "theprotocol_listDeveloperApikeysMe": McpContract(
         tier="3",
     ),
     "theprotocol_listDeveloperWebhooks": McpContract(
-        tier="3",
-    ),
-    "theprotocol_listDeveloperWebhooksAlt": McpContract(
         tier="3",
     ),
     "theprotocol_listFederationAgentCards": McpContract(
@@ -1117,10 +1083,6 @@ MCP_AUTOGEN_CONTRACTS: Dict[str, McpContract] = {
     "theprotocol_markNotificationRead": McpContract(
         tier="3",
         skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
-    ),
-    "theprotocol_mcpPassthroughGetAgentProfile": McpContract(
-        tier="3",
-        arguments={"agent_did": "${sentinel_did}"},
     ),
     "theprotocol_moveFlare": McpContract(
         tier="3",

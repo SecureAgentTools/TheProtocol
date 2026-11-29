@@ -71,8 +71,14 @@ except Exception:  # pragma: no cover
 # Measured live on frame-c (32 workers): a 10s TTL left denials in place for seconds
 # after a profile was cleared, which is exactly the behaviour a compliance surface
 # must not have.
-_CACHE: Dict[str, Any] = {"value": None, "loaded_at": 0.0}
+_CACHE: Dict[str, Any] = {"value": None, "loaded_at": 0.0, "stamp": None}
 _CACHE_TTL_S = 2.0
+# V0674 74-JC (73-R3's live finding): the cache carries ONE version for every worker. A PUT/DELETE used to clear only the worker that served
+# it, so a newly declared regulated act was not enforced on the others until their cache expired. The write bumps VERSION_KEY in Redis after
+# it commits (invalidate()), every check reads the stamp, and a worker whose cached stamp differs reads the database: the next request on ANY
+# worker reads the new profile. A Redis that cannot be read gives no stamp, and then every check reads the database (never a possibly stale
+# cache: a compliance gate does not fail open). The TTL stays as the bound for a write that bumped nothing.
+VERSION_KEY = "registry:jurisdiction:profile_version"
 
 
 def mode() -> str:
@@ -135,12 +141,49 @@ def features_denied(doc: Dict[str, Any]) -> List[str]:
 def clear_cache() -> None:
     _CACHE["value"] = None
     _CACHE["loaded_at"] = 0.0
+    _CACHE["stamp"] = None
+
+
+async def _version() -> Optional[str]:
+    """The profile's version as every worker sees it, or None when Redis cannot be read (absent or raising)."""
+    from agentvault_registry.background_tasks.leader import get_redis
+    try:
+        r = await get_redis()
+        if r is None:
+            return None
+        v = await r.get(VERSION_KEY)
+    except Exception as e:  # noqa: BLE001 - an unreadable stamp is no stamp: the check reads the database
+        logger.warning("[JURISDICTION] the profile's version could not be read (%s): reading the database", type(e).__name__)
+        return None
+    if isinstance(v, bytes):
+        v = v.decode("ascii", "replace")
+    return str(v) if v is not None else "0"
+
+
+async def invalidate() -> None:
+    """After a profile write COMMITS: clear this worker's cache and bump the version every worker reads, so their next check reads the database.
+    A bump that cannot reach Redis is logged; the other workers then converge within the TTL, and a Redis they cannot read sends them to the
+    database anyway."""
+    clear_cache()
+    from agentvault_registry.background_tasks.leader import get_redis
+    try:
+        r = await get_redis()
+        if r is not None:
+            await r.incr(VERSION_KEY)
+            return
+        logger.warning("[JURISDICTION] no Redis: the other workers converge on the new profile within %ss", _CACHE_TTL_S)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[JURISDICTION] the profile's version was not bumped (%s): the other workers converge within %ss",
+                       type(e).__name__, _CACHE_TTL_S)
 
 
 async def get_profile(db: AsyncSession, *, fresh: bool = False) -> Optional[Dict[str, Any]]:
-    """Load the declared profile (or None). Cached per worker for _CACHE_TTL_S."""
+    """Load the declared profile (or None). Cached per worker for _CACHE_TTL_S while the version every worker reads is unchanged; with no
+    readable version, read from the database every time (V0674 74-JC)."""
     now = time.monotonic()
-    if not fresh and _CACHE["loaded_at"] and (now - _CACHE["loaded_at"]) < _CACHE_TTL_S:
+    stamp = await _version()
+    if (not fresh and stamp is not None and _CACHE["loaded_at"] and _CACHE.get("stamp") == stamp
+            and (now - _CACHE["loaded_at"]) < _CACHE_TTL_S):
         return _CACHE["value"]
     from agentvault_registry.services.exchange_service import get_flag
     raw = await get_flag(db, FLAG_KEY)
@@ -158,7 +201,8 @@ async def get_profile(db: AsyncSession, *, fresh: bool = False) -> Optional[Dict
         except (ValueError, TypeError):
             logger.error("[JURISDICTION] stored profile is not JSON; treating as ABSENT")
     _CACHE["value"] = value
-    _CACHE["loaded_at"] = now
+    _CACHE["loaded_at"] = now if stamp is not None else 0.0      # no readable version: nothing is kept for the next check
+    _CACHE["stamp"] = stamp
     return value
 
 

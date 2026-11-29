@@ -538,7 +538,7 @@ def test_close_dispute_settlement_is_wired_like_its_siblings():
     name = "theprotocol_closeDisputeSettlement"
     assert server.TOOL_DISPATCH[name] is tools_developer.close_dispute_settlement
     assert name in server.TIER3_TOOLS and name in audit._TIER_3_TOOLS
-    assert tool_categories.PUBLIC_TOOL_CATEGORIES["closeDisputeSettlement"] == "payments-a2a"
+    assert tool_categories.PUBLIC_TOOL_CATEGORIES["closeDisputeSettlement"] == "disputes"   # V0669 T7
     (schema,) = [t for t in server.ALL_TOOL_SCHEMAS if t["name"] == name]
     props = schema["inputSchema"]["properties"]
     assert schema["inputSchema"]["required"] == ["settlement_id", "reason"]

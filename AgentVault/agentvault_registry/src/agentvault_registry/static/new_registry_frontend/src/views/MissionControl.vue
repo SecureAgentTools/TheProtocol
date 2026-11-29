@@ -13,16 +13,19 @@
           </div>
           <template v-if="fleetData.agent_count > 0">
             <div class="mc-fleet-grid">
-              <div class="mc-fleet-stat">
+              <!-- V0674 74-HB: LOCKED is everything held (services/fleetHeld); the split on hover (title) and on tap (heldOpen) -->
+              <button type="button" class="mc-fleet-stat mc-fleet-tap" data-testid="mc-liquid" :title="fleetLiquidLines.join('\n') || undefined"
+                      :aria-expanded="heldOpen" @click="heldOpen = !heldOpen">
                 <span class="mc-fleet-val mc-val-cyan">{{ formatNumber(fleetData.total_liquid_balance) }}</span>
                 <span class="mc-fleet-lbl">LIQUID {{ fleetCurrency }}</span>
-              </div>
-              <div class="mc-fleet-stat">
-                <span class="mc-fleet-val mc-val-blue">{{ formatNumber(fleetData.total_staked_balance) }}</span>
+              </button>
+              <button type="button" class="mc-fleet-stat mc-fleet-tap" data-testid="mc-locked" :title="fleetHeldLines.join('\n')"
+                      :aria-expanded="heldOpen" @click="heldOpen = !heldOpen">
+                <span class="mc-fleet-val mc-val-blue">{{ formatNumber(fleetHeldNow.total) }}</span>
                 <span class="mc-fleet-lbl">LOCKED {{ fleetCurrency }}</span>
-              </div>
+              </button>
               <div class="mc-fleet-stat">
-                <span class="mc-fleet-val mc-val-green">{{ formatNumber(fleetData.total_balance) }}</span>
+                <span class="mc-fleet-val mc-val-green" data-testid="mc-total">{{ formatNumber(fleetTotal(fleetData)) }}</span>
                 <span class="mc-fleet-lbl">{{ t('mc.yourFleet.totalBalance', 'TOTAL BALANCE') }}</span>
               </div>
               <div class="mc-fleet-stat">
@@ -30,6 +33,9 @@
                 <span class="mc-fleet-lbl">{{ t('mc.yourFleet.avgReputation', 'AVG REPUTATION') }}</span>
               </div>
             </div>
+            <ul v-if="heldOpen" class="mc-fleet-split" data-testid="mc-held-split">
+              <li v-for="line in [...fleetHeldLines, ...fleetLiquidLines]" :key="line">{{ line }}</li>
+            </ul>
             <div v-if="achievementCount > 0" class="mc-fleet-achievements">
               <span class="mc-fleet-ach-badge">{{ achievementCount }}/{{ achievementTotal }} achievements</span>
               <span class="mc-fleet-ach-avt">{{ achievementAvt }} {{ fleetCurrency }} paid</span>
@@ -168,8 +174,8 @@
                 <div class="mc-prop-seg mc-prop-seg-against" :style="{ width: senateAgainstPct(p) + '%' }"></div>
               </div>
               <div class="mc-prop-foot">
-                <span class="mc-prop-leg mc-prop-leg-for"><i class="mc-prop-dot mc-prop-dot-for"></i>{{ p.votes_for || 0 }}</span>
-                <span class="mc-prop-leg mc-prop-leg-against"><i class="mc-prop-dot mc-prop-dot-against"></i>{{ p.votes_against || 0 }}</span>
+                <span class="mc-prop-leg mc-prop-leg-for"><i class="mc-prop-dot mc-prop-dot-for"></i>{{ ballotFigure(p.votes_for, p.tally_weight_mode) }}</span>
+                <span class="mc-prop-leg mc-prop-leg-against"><i class="mc-prop-dot mc-prop-dot-against"></i>{{ ballotFigure(p.votes_against, p.tally_weight_mode) }}</span>
                 <span class="mc-prop-meta">{{ p.total_voters || 0 }} voted</span>
                 <span v-if="senateEndsIn(p)" class="mc-prop-ends">{{ senateEndsIn(p) }}</span>
               </div>
@@ -308,6 +314,7 @@ import { useTegStore } from '@/stores/teg'
 import { useStakingStore } from '@/stores/staking'
 import { useI18n } from '@/composables/useI18n'
 import { useRegistryConfig, loadRegistryConfig } from '@/composables/useRegistryConfig'
+import { useBallotUnit } from '@/composables/useBallotUnit'
 // §DASHRESTORE — this view predates the §LOCALESWEEP (2026-08-31) by two weeks,
 // so it came back carrying bare toLocaleString() calls that format in the OS
 // locale, not the app's. Same module the other ~130 files use.
@@ -318,6 +325,7 @@ import { apiClient } from '@/services/api/client'
 import { useLogger } from '@/composables/useLogger'
 import { useCurrency } from '@/composables/useCurrency'
 import { liveNames } from '@/services/ledgerNames'
+import { fleetHeld, fleetTotal, heldLines, liquidLines } from '@/services/fleetHeld'
 
 const log = useLogger('MissionControl')
 
@@ -331,6 +339,11 @@ const { t, tp } = useI18n()
 // settlement currency — AVT on Frame A/B, BVT on Frame C. Was hardcoded "AVT".
 const { localCurrency } = useCurrency()
 const fleetCurrency = computed(() => localCurrency.value)
+// V0674 74-HB: LOCKED is everything the fleet's own agents hold, TOTAL is liquid plus held (services/fleetHeld)
+const heldOpen = ref(false)
+const fleetHeldNow = computed(() => fleetHeld(fleetData.value))
+const fleetHeldLines = computed(() => heldLines(fleetHeldNow.value, n => formatNumber(n), fleetCurrency.value, tp))
+const fleetLiquidLines = computed(() => liquidLines(fleetData.value, n => formatNumber(n), fleetCurrency.value, tp))
 const federationStore = useFederationStore()
 const uiStore = useUIStore()
 // §ONBOARDQOL P7 — the desk area is async so a registry with the flag OFF never loads it.
@@ -338,6 +351,7 @@ const DeskArea = defineAsyncComponent(() => import('@/components/cockpit/DeskAre
 // §MCFOLD — the ledger strip (BridgeLedger + the stream) loads only when its fold opens.
 const McLedger = defineAsyncComponent(() => import('@/components/dashboard/McLedger.vue'))
 const { cockpitDeskEnabled, config: mcRegistryCfg, readFailed: mcCfgReadFailed } = useRegistryConfig()
+const { figure: ballotFigure } = useBallotUnit()   // V0669 T2: a ballot's votes in the unit of the proposal
 // §BAFIN (2026-10-01): no rate and no lock link where the registry switched locking (payouts) off.
 const mcStakingOn = computed(() => mcRegistryCfg.value.staking_enabled !== false)
 // §BAFIN B.5.5 (agentvault2-5b, 2026-10-03): fail-closed. No rate or payout figure shows until the registry has
@@ -866,6 +880,9 @@ onUnmounted(() => {
 .mc-fleet-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
 .mc-fleet-stat { text-align: center; padding: 0.6rem 0.5rem; background: rgba(var(--nc-primary-rgb),0.02); border-radius: 6px; border: 1px solid rgba(var(--nc-primary-rgb),0.04); }
 .mc-fleet-val { display: block; font-size: 1.1rem; font-weight: 300; font-family: 'Fira Code', monospace; color: rgba(255,255,255,0.85); }
+.mc-fleet-tap { cursor: pointer; font: inherit; color: inherit; width: 100%; }
+.mc-fleet-split { list-style: none; margin: 0.5rem 0 0; padding: 0.5rem 0.6rem; font-size: 0.7rem; line-height: 1.5; color: rgba(255,255,255,0.6);
+  border: 1px solid rgba(var(--nc-primary-rgb),0.08); border-radius: 6px; }
 .mc-fleet-lbl { display: block; font-size: 0.5rem; letter-spacing: 0.12em; color: rgba(255,255,255,0.25); margin-top: 0.25rem; }
 .mc-val-cyan { color: rgba(var(--nc-primary-rgb),0.9); }
 .mc-val-blue { color: rgba(59,130,246,0.9); }

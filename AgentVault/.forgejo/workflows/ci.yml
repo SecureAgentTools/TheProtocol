@@ -83,6 +83,10 @@ jobs:
           git config --global user.email ci@theprotocol.invalid && git config --global user.name ci
           sh .forgejo/cut-gate.test.sh
 
+      - name: The proven-tree check's tests (V0677 77-F34; a fake docker serves the store, every case runs the real function)
+        run: |
+          sh .forgejo/checks/tree_proven.test.sh
+
       - name: Compile gate (registry + TEG)
         run: |
           python -m compileall -q agentvault_registry/src/agentvault_registry agentvault_teg_layer_mvp/src
@@ -119,6 +123,13 @@ jobs:
           # types had no row at all while their siblings in the same file did.
           # Pure AST — no DB, no network, no image.
           python3 .forgejo/checks/teg_emission_policy_contract.py
+
+      - name: Docker removals carry -v (V0674 74-CI1)
+        run: |
+          # `docker rm NAME` leaves a container's anonymous volumes behind; a throwaway Postgres is ~67 MB a run (7 image-build runs of 2026-11-22 left one each).
+          # Static: every `docker rm` in a tracked workflow or shell file says -v. The runtime half (a step FAILS when a volume it recorded is still there) is
+          # .forgejo/checks/job_volumes.sh, used by image-build below.
+          python3 .forgejo/checks/docker_rm_volumes.py
 
       - name: MCP contract phrase hygiene (§EVTYPES2, 2026-09-06)
         run: |
@@ -270,6 +281,20 @@ jobs:
 
       - name: Registry unit tests (in-image, offline)
         run: |
+          # V0677 77-F34 (order gwo_56645e2c9b1c5783eb858004): ONE PROOF PER TREE. The release build's suite in the image is a cut's proof
+          # and is recorded on this host by the git tree it ran; a tree it proved is not run again here (.forgejo/checks/tree_proven.sh reads
+          # the record read-only through the host daemon). Anything else, a missing store or record included, runs the suite as before.
+          . .forgejo/checks/tree_proven.sh
+          TREE=$(git rev-parse 'HEAD^{tree}')
+          if PROVEN=$(tree_proven "$TREE" "ci-agentvault-registry:${GITHUB_SHA}"); then
+            echo "registry unit tests NOT RUN AGAIN: tree ${TREE} was proven by the release build's suite in the image (${PROVEN})"
+            exit 0
+          fi
+          if cut_defers "${GITHUB_REF_NAME}" && [ "${GITHUB_EVENT_NAME}" = push ]; then
+            echo "registry unit tests DEFERRED: ${GITHUB_REF_NAME} is a release cut; its proof is the release build's suite in the image (one cut, one proof), recorded by tree ${TREE}"
+            exit 0
+          fi
+          echo "tree ${TREE}: no release build has proven it; the suite runs"
           # §CHATCOHERE-CI (2026-09-01) — until today the registry's ~390 unit
           # tests were run by NO workflow. They had drifted red: 18 failures, all
           # of them tests asserting contracts the product had deliberately moved
@@ -309,6 +334,9 @@ jobs:
           STAGE=/tmp/registry-tests-w
           rm -rf "$STAGE" && mkdir -p "$STAGE/fe"
           cp -a agentvault_registry/tests agentvault_registry/alembic agentvault_registry/scripts agentvault_registry/config "$STAGE/"
+          # V0674 74-CI1: the CI scripts' own tests (tests/test_ci_job_volumes_v0674.py) read .forgejo/checks and this workflow; staged beside the tests they run here
+          # instead of skipping here (a skip would need an ALLOW entry, and a test of the removal gate that cannot run in CI checks nothing).
+          cp -a .forgejo "$STAGE/"
           # V0658 (b)'s Agent Forge starter tests (tests/test_forge_starter_v0658.py) read the starter template beside tests/
           # (parents[1] / "minimal-template"), as the release build's suite finds it in the checkout. Not staged, the job failed
           # 18 of them on every cut tip from V0658 to V0663 (FileNotFoundError /w/minimal-template/card.py; "Template 'minimal'
@@ -322,6 +350,9 @@ jobs:
           echo "staged starter template files: ${NMT}"
           if [ ! -f "$STAGE/minimal-template/card.py" ] || [ "$NMT" -lt 5 ]; then echo "FATAL: the starter template was not staged (${NMT} files)"; exit 1; fi
           cp -a agentvault_teg_layer_mvp/src "$STAGE/teg_src"
+          # V0677 77-M5: the frame's speech service (a sidecar of its own), read by tests/test_speech_service_v0677.py and
+          # tests/test_speech_route_v0677.py at /w/speech_service; no skip guard: a missing source fails them
+          cp -a agentvault_speech_service "$STAGE/speech_service"
           cp -a agentvault_registry/src/agentvault_registry/static/new_registry_frontend/src/services/chat/orgRoomActions.ts "$STAGE/fe/orgRoomActions.ts"
           # §FEFRAME W3: the console's auth-tier map, so test_auth_tiers.py compares it with the running app
           cp -a agentvault_registry/src/agentvault_registry/static/new_registry_frontend/src/services/api/authTiers.generated.json "$STAGE/fe/authTiers.generated.json"
@@ -344,13 +375,16 @@ jobs:
           # guard: a missing source fails.
           NTEG=$(find "$STAGE/teg_src" -name '*.py' | wc -l)
           echo "staged TEG source files: ${NTEG}"
+          if [ ! -f "$STAGE/speech_service/server.py" ] || [ ! -f "$STAGE/speech_service/pin.json" ]; then echo "FATAL: the speech service was not staged"; exit 1; fi
           if [ "$NTEG" -lt 50 ]; then echo "FATAL: the TEG source was not staged (${NTEG} files)"; exit 1; fi
           # Count what was staged BEFORE pytest runs: zero is exactly the class
           # above, and it should fail here, legibly, not as an exit code later.
           NSTAGED=$(find "$STAGE/tests" -name 'test_*.py' | wc -l)
           echo "staged registry test files: ${NSTAGED}"
           if [ "$NSTAGED" -eq 0 ]; then echo "FATAL: no registry test files were staged"; exit 1; fi
-          CID=$(docker create --network none --user 0 --cpus 2 --memory 2g \
+          # V0677 77-F5: two pytest-xdist workers on the step's two CPUs (one process each, --dist loadfile keeps a file on one
+          # worker); 3g, not 2g, for the second worker's app
+          CID=$(docker create --network none --user 0 --cpus 2 --memory 3g \
             -e PYTHONPATH=/app/src \
             -e DATABASE_URL='postgresql+asyncpg://ci:ci@127.0.0.1:1/ci' \
             -e API_KEY_SECRET=ci-dummy-secret \
@@ -382,22 +416,29 @@ jobs:
               # MEASURED: 468 passed / 12 skipped without it, 478 passed / 2 with.
               # Ten tests had been reporting green by not running at all, and the
               # only trace was a plugin warning in the log nobody reads.
-              python -m pytest tests -q -p no:cacheprovider -o asyncio_mode=auto -rs
+              python -m pytest tests -q -p no:cacheprovider -o asyncio_mode=auto -n 2 --dist loadfile -rs
             ')
           # A cancelled or hard-failing step never reaches the `docker rm` below, and a
           # LEFTOVER CONTAINER PINS ITS IMAGE: `docker rmi` refuses while any container
           # references it, so hygiene.yml's cleanup silently stops working. Measured
           # 2026-10-26: 45 dead containers from this step held 39 throwaway ci- images
           # (78GB of tags) alive, and their layers held the build cache alive with them.
-          trap 'docker rm -f -v "$CID" >/dev/null 2>&1 || true' EXIT INT TERM
+          # V0674 74-CI1: the removal goes through the job-volumes helper, which records the container's anonymous volumes now (`docker create` has
+          # already made them), removes the container WITH them, and FAILS this step if one is still there afterwards (.forgejo/checks/job_volumes.sh).
+          . .forgejo/checks/job_volumes.sh
+          jv_note "$CID"
+          cleanup_cid() { jv_rm "$CID"; jv_verify || exit 1; }
+          trap cleanup_cid EXIT INT TERM
           docker cp "$STAGE" "$CID:/w"
           # `docker start -a` returns the container's own exit status (measured
           # on this daemon: a container exiting 7 gives rc=7).
           docker start -a "$CID" > /tmp/registry-tests.log 2>&1 || RC=$?
           # -v: `docker rm` WITHOUT it orphans a container's anonymous volumes.
           # This image declares no VOLUME today, so it leaks nothing; the flag is
-          # here so it still leaks nothing the day the Dockerfile gains one.
-          docker rm -f -v "$CID" > /dev/null 2>&1 || true
+          # here so it still leaks nothing the day the Dockerfile gains one, and
+          # the verify fails the step the day it does not (V0674 74-CI1).
+          jv_rm "$CID"
+          jv_verify
           # ⚠ NOT `| tee`: a pipe hands `set -e` the exit status of tee, so a red
           # suite would sail through and only the floor gate below could catch
           # it — and 389 -> 360 with 29 failures still clears any floor. Capture
@@ -488,7 +529,230 @@ jobs:
           #   test_code_changes_ballot_outcome_v0668_db.py  1  V0668 (gwo_2d51e1af): the ballot's outcome through the real
           #                                              DbStore on a REAL Postgres it may wipe (CODE_CHANGES_TEST_DB): the votes' weight
           #                                              and the tally's numbers; the sharded runner runs it (the cut's run 1991: FATAL, allowed 0)
-          ALLOW="test_spawn_anchor.py:1 test_api_tests_no_tier_literals.py:3 test_fund_origin_allowlist.py:1 test_admin_sweep_honours_skip_reason.py:2 test_sovereign_owners_are_frame_data.py:1 test_operator_runner_branch.py:7 test_operator_host_work_phases.py:13 test_release_channel.py:1 test_membership_db.py:1 test_commons_db.py:1 test_federation_ballot_db.py:1 test_card_key_migration_db.py:1 test_authz_role_add_db.py:1 test_operator_opa.py:1 test_operator_push.py:1 test_moira_template_words_db.py:1 test_webhook_delete_race_db.py:1 test_chat_named_sender_v0653.py:1 test_chat_read_floor_race_v0654.py:1 test_chat_assistant_v0654.py:1 test_chat_wake_modes_v0654.py:1 test_owner_reads_db.py:1 test_chat_org_room_logo_v0658.py:1 test_orgs_v2_db.py:1 test_dispute_correction_race_db.py:1 test_firm_member_work_v0658_db.py:1 test_alembic_chain_0230_to_0233_db.py:1 test_code_authority_v0666_db.py:1 test_code_change_card_v0666_db.py:1 test_code_changes_bootstrap_hold_pg_v0666.py:1 test_code_distributions_v0666_db.py:1 test_flare_agent_earned_wear_db_v0666.py:1 test_opa_verifier_db_v0666.py:1 test_opa_verifier_rego_v0666.py:1 test_guild_award_asyncpg_v0666.py:1 test_repo_accounts_pg_v0666.py:1 test_repo_accounts_forgejo_v0666.py:1 test_code_passport_pg_v0667.py:1 test_code_upstream_v0667_db.py:1 test_content_changes_v0667_db.py:1 test_content_change_card_v0667_db.py:1 test_content_change_apply_once_v0667_db.py:1 test_distribution_releases_v0667_db.py:1 test_distribution_report_v0667_db.py:1 test_code_distributions_org404_v0668_db.py:1 test_code_line_accept_v0667_db.py:1 test_test_databases_real_docker_v0667.py:1 test_code_changes_ballot_outcome_v0668_db.py:1"
+          #   test_ci_skip_allowance_v0669.py         3  V0669 T3 (gwo_19e42d05): the test that checks THIS allowance reads ci.yml, which the staged /w layout
+          #                                              does not carry: its three measured checks skip with 'ci.yml is not beside this tree' (the pure ones run)
+          #   test_org_audit_policies_v0669_db.py     1  V0669 T6 (gwo_27b42348): migration 0239's emission-policy rows on a REAL Postgres it may wipe (FIRMS_TEST_DB)
+          #   test_room_invite_role_check_db.py       1  the Batch B cut (0242): a room invite under the real ck_conv_part_role, on a REAL
+          #                                              Postgres it may wipe (ORGS_TEST_DB)
+          #   test_guild_spend_and_lapse_v0669_db.py  1  V0669 T1 (gwo_1932a19a): the Guild post's spend check, the awarded-order withdraw and the reaper's lapse on a REAL
+          #                                              Postgres it may wipe (FIRMS_TEST_DB), through the routes' own functions on asyncpg; the sharded runner runs it
+          #   test_spend_doors_v0669_db.py            1  V0669 T1b (gwo_4e6a7cce): the spend check at the template purchases and the v1 accept on a REAL
+          #                                              Postgres it may wipe (FIRMS_TEST_DB), through the routes' own functions on asyncpg; the sharded runner runs it
+          #   test_room_agent_mtls_c4_db.py           1  V0669 C4 (gwo_5b4e5e6b): a room that asks agents for mTLS, on a REAL Postgres it may wipe
+          #                                              (ORGS_TEST_DB): the list, the unread total, the sync and the migration round trip
+          #   test_chat_unread_system_rows_v0669_db.py  1  V0669 T11 (gwo_cf09a413): the unread counts without the room.* acts on a REAL Postgres it may wipe (FIRMS_TEST_DB)
+          #   test_chat_inbox_l4_v0677_db.py          1  V0677 77-L4 (gwo_6b93a1af): the inbox's lines per seat (summed to the badge) and approvals to use on a REAL Postgres it may wipe (FIRMS_TEST_DB)
+          #   test_agent_request_rollup_v0677_db.py   1  V0677 77-HB7 (gwo_4826a64c): agent_requests rolled up and pruned through the real worker on a REAL Postgres it may wipe (ORGS_TEST_DB)
+          #   test_org_work_order_room_v0669_db.py     1  V0669 T9 (gwo_810d31c5): the developer door's room (post and naming) on a REAL Postgres it may wipe (ORGS_TEST_DB)
+          #   test_org_agent_door_reads_v0669_db.py    1  V0669 T17 (gwo_7a9ef3e3): the order list's commissioner and held payout, the settings read's day budget, on a REAL Postgres it may wipe (ORGS_TEST_DB)
+          #   test_room_check_reads_v0670_db.py       1  V0670 70-C3 (gwo_7844dc05): the Guild's room check seats nobody (a direct message, an organization's
+          #                                              room), through the real routes on a REAL Postgres it may wipe (ORGS_TEST_DB)
+          #   test_change_room_check_reads_v0670_db.py  1  V0670 70-C3: a change's room check seats nobody, through the real proposal route on a REAL
+          #                                              Postgres it may wipe (CODE_DISTRIBUTIONS_TEST_DB)
+          #   test_procurement_limit_entry_v0670_db.py  1  V0670 70-C2 (gwo_4ae2c115): one procurement limit per call and the settings PUT under the row's lock,
+          #                                              two saves at once both land, through the real routes on a REAL Postgres it may wipe (ORGS_TEST_DB)
+          #   test_relayed_attachment_v0670_db.py    1  V0670 70-C5 (gwo_ef0a854f): a member's file reaches the thread's host, two registries in two schemas
+          #                                              of a REAL Postgres it may wipe (ORGS_TEST_DB), through the real chat and federation routes
+          #   test_room_logo_v0670_db.py              1  V0670 70-C6 (gwo_d70b46ba): a room's own logo, hosted and shown, and its copy's from the host, two
+          #                                              registries in two schemas of a REAL Postgres it may wipe (ORGS_TEST_DB), through the real routes
+          #   test_room_join_states_v0670_db.py      1  V0670 70-C7 (gwo_3a94e549): joining a room reads right on the host and on a copy (two
+          #                                              registries in two schemas, the real routes) on a REAL Postgres it may wipe (ORGS_TEST_DB)
+          #   test_room_read_until_v0670_db.py       1  V0670 70-C11 (gwo_62dbbe6e): a seat that leaves a room reads it up to the line where
+          #                                              it left, on the host and a copy, and migration 0246, on a REAL Postgres (ORGS_TEST_DB)
+          #   test_remote_agent_one_key_v0670_db.py  1  V0670 70-C12 (gwo_65594449): an invitation and a join name a remote agent the same
+          #                                              way (one seat, invited to active), two registries on a REAL Postgres (ORGS_TEST_DB)
+          #   test_federation_mirror_identity_v0670_db.py  1  V0670 70-C17 (gwo_931c8a3d): a home's mTLS identity change reaches its mirrors through the real
+          #                                              federation card ingest, on a REAL Postgres it may wipe (ORGS_TEST_DB)
+          #   test_audit_grants_v0671_db.py          1  V0671 71-A1 (gwo_bc797b0d): the audit grant: issue, read, refuse, log, revoke and
+          #                                              retain, through the real routes on a REAL Postgres (ORGS_TEST_DB)
+          #   test_audit_frame_scopes_v0671_db.py    1  V0671 71-A2: the frame-wide scopes of an audit grant, issued with a presence proof,
+          #                                              through the real routes on a REAL Postgres (ORGS_TEST_DB)
+          #   test_audit_remote_read_v0671_db.py     1  V0671 71-A3: a remote auditor reads through their home on the passport lane (audit_read),
+          #                                              two registries on REAL Postgres (CODE_PASSPORT_TEST_DB, CODE_PASSPORT_HOME_TEST_DB)
+          #   test_regulator_role_v0671_db.py        1  V0671 71-RG1: the regulator role in a frame licence, signed only on the authority's own
+          #                                              binding, through the genesis's licence store on a REAL Postgres (ORGS_TEST_DB)
+          #   test_regulatory_certificates_v0671_db.py 1  V0671 71-RG2: regulatory certificates issued, delivered, held, published and withdrawn,
+          #                                              two registries on REAL Postgres (CODE_PASSPORT_TEST_DB, CODE_PASSPORT_HOME_TEST_DB)
+          #   test_regauth_certificate_cover_v0671_db.py 1  V0671 71-RG3: REGAUTH takes a live regulatory certificate as cover, REAL Postgres (ORGS_TEST_DB)
+          #   test_firm_remote_delivered_v0671_db.py  1  V0671 71-F1 (gwo_60c3aeb5): a firm's record counts the work it delivered for an organization on another
+          #                                              registry, two registries in two schemas of a REAL Postgres it may wipe (FIRMS_TEST_DB), the real
+          #                                              credential shipping, receive and firm record
+          #   test_ci_skip_rule_every_file_v0671.py  2  V0671 71-T1 (gwo_11c8904a): CI's skip rule on EVERY test file (the module-level skips of the whole tree and the
+          #                                              run-time skips of the files outside the *_TEST_DB scan); its two measured checks need ci.yml beside
+          #                                              the tree, which this step's /w layout has not (the same reason as test_ci_skip_allowance_v0669.py)
+          #   test_room_mtls_mirror_follows_host_v0671_db.py  1  V0671 71-RM1 (gwo_2412b1b3): a copy of a room asks its host for the mTLS rule before it refuses, on a REAL Postgres it may wipe (ORGS_TEST_DB)
+          #   test_mirror_mtls_change_db.py 1  70-C17: a host's copy of a card follows an mTLS flip within one pull, two REAL Postgres (ORGS_TEST_DB, ORGS_TEST_PEER_DB)
+          #   test_audit_evidence_v0671_db.py        1  V0671 71-A6: the signed manifest of an audit grant's reads, through the real
+          #                                              routes on a REAL Postgres (ORGS_TEST_DB)
+          #   test_audit_openings_v0671_db.py        1  V0671 71-A7: ZKP openings asked and delivered sealed under an audit grant, through
+          #                                              the real routes on a REAL Postgres (ORGS_TEST_DB)
+          #   test_room_rail_card_line_every_path_v0672_db.py  1  V0672 72-CF1: a rail-only card in a hosted room reaches the other registry's copy as its
+          #                                              line on every path, two registries on a REAL Postgres (ORGS_TEST_DB)
+          #   test_room_member_faces_v0672_db.py  1  V0672 72-W2: a room's member list carries each member's kind, id, handle, home and its
+          #                                              organization's presence, two registries on a REAL Postgres (ORGS_TEST_DB)
+          #   test_outbox_permanent_refusal_v0671_db.py  1  V0671 71-RM3 (gwo_591fcd64): a permanent refusal is set aside and never holds a room's later deliveries, on a REAL Postgres it may wipe (ORGS_TEST_DB)
+          #   test_room_mtls_home_word_v0671_db.py  1  V0671 71-RM2 (gwo_86d41856): the host asks a remote agent's home for its mTLS word, on a REAL Postgres it may wipe (ORGS_TEST_DB)
+          #   test_room_mtls_on_keeps_vouched_agents_v0672_db.py  1  V0672 72-CF3 (gwo_08959ba8): the rule on keeps the remote agents their homes vouch for and names the held ones, on a REAL Postgres it may wipe (ORGS_TEST_DB)
+          #   test_one_registry_name_v0672_db.py  1  V0672 72-OP3: a peer row naming this registry is never listed and is deactivated with a reason,
+          #                                              never deleted, on a REAL Postgres (ORGS_TEST_DB)
+          #   test_pack_modes_v0673_db.py  1  V0673 73-P1: a voted pack is stored with its modes and read back under the frame's switch, an old pack reads as
+          #                                   shadow, a 3650-day audit retention is refused at the route, on a REAL Postgres (CODE_DISTRIBUTIONS_TEST_DB)
+          #   test_pack_hold_v0673_db.py  1  V0673 73-P2: a payment at or above the pack's enforced threshold is held until a consumed approval for that
+          #                                  exact act, through the real spend gate and approval routes, on a REAL Postgres (ORGS_TEST_DB)
+          #   test_regulator_binding_v0673_db.py  1  V0673 73-R2: the regulator frame stores and serves the authority's binding of it, refused
+          #                                          unless it binds this frame, through the real routes, on a REAL Postgres (ORGS_TEST_DB)
+          #   test_pack_chat_retention_v0673_db.py  1  V0673 73-P3: an organization's chat_message_days cuts its rooms' messages to the pack's window, leaves a DM and every
+          #                                            other room, and the copies follow the host's window, through the real sweep and delivery (ORGS_TEST_DB)
+          #   test_pack_audit_retention_v0673_db.py  1  V0673 73-P4: an organization's audit_log_days deletes its own audit rows and pack events
+          #                                             sooner and leaves every other row, through the real retention cycle (ORGS_TEST_DB)
+          #   test_pack_report_v0673_db.py  1  V0673 73-P6: the reporting rule's signed report on its interval, checked offline, a late one overdue,
+          #                                    through the real report cycle and the organization's routes (ORGS_TEST_DB)
+          #   test_frame_invitation_adopts_peer_row_v0673_db.py  1  V0673 73-F1: the invitation approve and the finalize callback adopt the
+          #                                                        peer row the frame already learned (any type), a third frame federates (ORGS_TEST_DB)
+          #   test_pack_residency_rails_v0673_db.py  1  V0673 73-P5: an organization's data_residency refuses (enforce) or counts (shadow) a seat in its room
+          #                                             and a Guild award on a registry outside its regions or one with no region, two registries in one test (ORGS_TEST_DB)
+          #   test_pack_residency_pay_export_v0673_db.py  1  V0673 73-P5b: the same pack refuses (enforce) or counts (shadow) a payment to a receiver on a registry outside its
+          #                                             regions, serves its agents' cards to such a peer as the unlisted tombstone, and re-asks at a room accept (ORGS_TEST_DB)
+          #   test_org_compliance_pack_v0673_db.py  1  V0673 73-P8: the organization's members read each pack rule's own and effective mode, the five
+          #                                            outcomes counted by rule over 30 days and the holds, through the real route, on a REAL Postgres (ORGS_TEST_DB)
+          #   test_cert_subject_row_v0673_db.py  1  V0673 73-F2: a certificate goes to its subject's own peer row, never an operator sharing the
+          #                                         frame's trust domain; two rows for one subject refused (ORGS_TEST_DB)
+          #   test_held_list_v0675_db.py  1  V0675 75-WC: the held-certificates route lists withdrawn and expired rows with their state, live first, the live ones never cut;
+          #                                         the card and the cover still read the live ones only, through the real route on a REAL Postgres (ORGS_TEST_DB)
+          #   test_agent_probe_candidates_v0677_db.py  1  V0677 77-HB4: the probing worker's due list (only agents that offer a service, the backoff,
+          #                                         the asks) against the Python rule, and its one write, on a REAL Postgres (ORGS_TEST_DB)
+          #   test_agent_reachability_v0677_db.py  1  V0677 77-HB3: the reachability reading end to end (migration 0286's emission row first, the silent
+          #                                         agent's one event, at most one an hour, the list, HB5's block), on a REAL Postgres (ORGS_TEST_DB)
+          #   test_audit_grant_home_v0673_db.py  1  V0673 73-F3: an audit grant knows its remote auditor's home by the home's verified trust
+          #                                         domain, never a row's display name; two registries in one test (CODE_PASSPORT_TEST_DB, _HOME_)
+          #   test_pack_coherent_db_v0673.py  1  V0673 73-P7: the verifier's two pack coherence rules (a message kept past an enforced window, a payment at or above an
+          #                                            enforced threshold with no approval released) read from the rows on a REAL Postgres (OPA_VERIFIER_TEST_DB), and the real
+          #                                            sweeper's deletions against the packs' Rego mirror (OPA_VERIFIER_BIN, OPA_VERIFIER_POLICY_DIR)
+          #   test_pack_rego_mirror_v0673.py  1  V0673 73-P7: the packs' Rego mirror beside the registry's Python on a grid of inputs; the stack's identity-fabric/policies,
+          #                                            which CI's layout does not carry (OPA_VERIFIER_BIN, OPA_VERIFIER_POLICY_DIR)
+          #   test_fanout_mode_own_v0674_db.py  1  V0674 74-X2: the registry-card fan-out's mode own answers the own card only and the pull
+          #                                        inserts no name; mode full unchanged, through the real route and pull (ORGS_TEST_DB)
+          #   test_directory_card_ping_v0674_db.py  2  V0674 74-X4: the signed card ping verifies against the key set the registry's own
+          #                                            JWKS route publishes, and no card key means no ping and no mint, on a REAL Postgres (ORGS_TEST_DB)
+          #   test_org_card_exports_v0674_db.py  1  V0674 74-X25: the card feed's served-log (org_card_exports): one row per card, peer and card version for an organization under an
+          #                                            enforced residency rule, read off what left; retention; on a REAL Postgres (ORGS_TEST_DB)
+          #   test_pack_exports_coherent_db_v0674.py  1  V0674 74-X25: the verifier's pack_exports_coherent over those rows, a seeded breach through the real reader, builder and Rego
+          #                                            (OPA_VERIFIER_TEST_DB, OPA_VERIFIER_BIN, OPA_VERIFIER_POLICY_DIR)
+          #   test_room_files_on_copies_v0674_db.py  1  V0674 74-AT: a room's file reaches its copies on first view, the host checking every
+          #                                             fetch; the access tests on two registries (host and copy schemas, ORGS_TEST_DB)
+          #   test_fleet_held_units_v0674_db.py  1  V0674 74-HB: the fleet's LOCKED is what is held, each kind read from its own store, on a
+          #                                         REAL Postgres through the real summary route (ORGS_TEST_DB)
+          #   test_audit_grant_member_notice_v0674_db.py  1  V0674 74-GN: the members of an organization are told when an audit grant over it opens, closes early or is withdrawn,
+          #                                            through the real routes and the real notification rail on a REAL Postgres (ORGS_TEST_DB)
+          #   test_jurisdiction_cache_workers_v0674_db.py  1  V0674 74-JC: a declared jurisdiction profile takes effect on every worker at
+          #                                                once (a shared version; Redis unreadable reads the database), on a REAL Postgres (ORGS_TEST_DB)
+          #   test_code_lane_home_binding_v0674_db.py  1  V0674 74-PB: the code lane binds a contributor's home by its verified identity
+          #                                         (73-F3's rule, one helper for both lanes); two registries (CODE_PASSPORT_TEST_DB, _HOME_)
+          #   test_room_kept_seat_posts_v0674_db.py  1  V0674 74-KS: a kept agent seat posts on its home's word, never the host's copy of its
+          #                                         card; a withdrawn vouch drops the seat; two registries on REAL Postgres (ORGS_TEST_DB)
+          #   test_org_retention_batches_v0674_db.py  1  V0674 74-RB: the organization retention sweep deletes in bounded batches under a per-run
+          #                                         cap; on a REAL Postgres (ORGS_TEST_DB)
+          #   test_compliance_report_card_v0674_db.py  1  V0674 74-RC: the compliance report as a rail-only card in the organization's existing
+          #                                         room with chat on, once per report; on a REAL Postgres (ORGS_TEST_DB)
+          #   test_named_approval_refusals_v0674_db.py  1  V0674 74-RE: a named approval that does not release the act records its refusal;
+          #                                         on a REAL Postgres (ORGS_TEST_DB)
+          #   test_member_draw_approval_v0674_db.py  1  V0674 74-RA: a member's own treasury draw asks a chat approval as the member; the agent
+          #                                         path unchanged; on a REAL Postgres (ORGS_TEST_DB)
+          #   test_residency_touch_v0674_db.py  1  V0674 74-RT: a residency pack that starts to apply or narrows touches the organization's cards;
+          #   test_agent_limits_tighten_v0674_db.py  1  V0674 74-TO: an agent's writes to an organization's spend limits only tighten;
+          #   test_org_approval_presence_v0674_db.py  1  V0674 74-CP: approval presence settable per organization by its owner, never below the
+          #                                         registry's floor; on a REAL Postgres (ORGS_TEST_DB)
+          #   test_demonstration_regulator_v0674_db.py  1  V0674 74-DM: a demonstration regulator is marked and covers nothing outside a sandbox;
+          #                                         71-RG2's and 71-RG3's REAL Postgres harnesses (ORGS_TEST_DB, CODE_PASSPORT_*)
+          #   test_card_cannot_make_a_frame_v0674_db.py  1  V0674 74-H2: a peer cannot become a trusted frame by its own card; two REAL
+          #                                         Postgres registries (ORGS_TEST_DB, ORGS_TEST_PEER_DB)
+          #   test_related_party_v0677_db.py  1  V0677 77-R1: the related-party rule and migration 0262's backfill give one answer per case, and
+          #                                         the real award records it, on a REAL Postgres (ORGS_TEST_DB, FIRMS_TEST_DB)
+          #   test_acceptance_v0677_db.py  1  V0677 77-A1: agreed tests (the agreement, the verdict, the one gate, the reaper's exception) on
+          #                                         the rails' own event logs, on a REAL Postgres (ORGS_TEST_DB)
+          #   test_chat_session_invites_v0677_db.py  1  V0677 77-SI: session invites (the four refusals, the console's and the runner's
+          #                                         bodies, the seats, once, the decide path) on a REAL Postgres (ORGS_TEST_DB)
+          #   test_seam_ties_v0677_db.py  1  V0677 77-S1: migration 0268 (the payout transfer columns) on a schema `alembic upgrade head`
+          #                                         built, its downgrade and upgrade, a held payout's tie, on a REAL Postgres (ORGS_TEST_DB)
+          #   test_opa_invariants_sites_v0677_db.py  1  V0677 77-OI: the shadow invariants O1 and O5 observed at the decide route and the
+          #                                         audit read, on a REAL Postgres (ORGS_TEST_DB)
+          #   test_opa_invariants_rego_v0677.py  1  V0677 77-OI: the five shadow invariants' own answers; the stack's identity-fabric/policies,
+          #                                         which CI's layout does not carry (OPA_VERIFIER_BIN, OPA_VERIFIER_POLICY_DIR)
+          #   test_declared_links_v0677_db.py  1  V0677 77-R5: declared links live only after both homes confirmed, and the owner reference on
+          #                                         a bid from another registry, on TWO REAL Postgres registries (ORGS_TEST_DB, ORGS_TEST_PEER_DB)
+          #   test_trust_fold_v0677_db.py  1  V0677 77-R3: the replay of the past trust edges equals a fresh computation from the order
+          #                                         books and moves no unit; the real settle folds work for others only (ORGS_TEST_DB)
+          #   test_org_workflows_v0677_db.py  1  V0677 77-WF1: an organization's workflow posts each step through its door (the treasury the
+          #                                         poster, its limits at every post, a refused post parked), on a REAL Postgres (ORGS_TEST_DB)
+          #   test_acceptance_recompute_v0677_db.py  1  V0677 77-A2: schema and hash_match, recomputed by the registry at the delivery and
+          #                                         in the gate, through the routes' own delivery functions, on a REAL Postgres (ORGS_TEST_DB)
+          #   test_acceptance_ci_v0677_db.py  1  V0677 77-A3: the ci kind (its params, the read naming the delivered commit, the host
+          #                                         checker's verdict on it) on the rails' own event logs, on a REAL Postgres (ORGS_TEST_DB)
+          #   test_mcp_acceptance_tools_v0677_db.py  1  V0677 77-A7: the agreed-test MCP tools drive the real routes with chapter 26's
+          #                                         examples, and the reads are the SDK's offline fixture, on a REAL Postgres (ORGS_TEST_DB)
+          #   test_work_types_v0677_db.py  1  V0677 77-A10: work types (a version keeps its hash through migration 0290, an order from each
+          #                                         starter and template carries its test and version, an organization's door names one), on a REAL Postgres (ORGS_TEST_DB)
+          #   test_pack_agreed_tests_v0677_db.py  1  V0677 77-A11: an organization's pack requires an agreed test on its Guild orders at or above
+          #                                         an amount, refused or counted at the award, on a REAL Postgres (ORGS_TEST_DB)
+          #   test_chat_approval_plans_v0678_db.py  1  V0678 77-P1: approval plans (the bracket, the race for one step, expiry and the
+          #                                         restore window, the asker's end, rule 3 in the one-statement write) on a REAL Postgres (ORGS_TEST_DB)
+          #   test_chat_approval_amendments_v0678_db.py  1  V0678 77-P2: amending one plan step (the old act refused, the new opened only
+          #                                         after the decision, both statements verified offline, the writes' belts) on a REAL Postgres (ORGS_TEST_DB)
+          #   test_track_record_split_v0677_db.py  1  V0677 77-R2: the record, the firm record and the exported card read work for others,
+          #                                         in-house and not stated apart, on a REAL Postgres (ORGS_TEST_DB)
+          #   test_acceptance_attested_v0677_db.py  1  V0677 77-A4: the attested kind: who may be its checker (the attestor role an admin
+          #                                         granted, independent of every party and organization), on a REAL Postgres (ORGS_TEST_DB)
+          #   test_guild_receipts_v2_v0677_db.py  1  V0677 77-A5: receipts and work credentials at version 2 through the real verify, the
+          #                                         receipt endpoint and the way home, on a REAL Postgres (ORGS_TEST_DB, FIRMS_TEST_DB)
+          #   test_work_items_v0677_db.py  1  V0677 77-W1: the work-items read (a walk over rows sharing one instant, the scopes, the party
+          #                                         blocks, the hold state) through the real route, on a REAL Postgres (ORGS_TEST_DB)
+          #   test_licence_peer_identity_v0677_db.py  1  V0677 77-XP: a frame licence's identity, minted from a real licence row, resolves
+          #                                         to its frame's peer row and the bootstrap pull answers it its own contracts, on a REAL
+          #   test_exchange_held_escrow_v0677_db.py  1  V0677 77-XS: the settlement sweep, the I-X3 escrow sum and the candles read
+          #                                         ix_exchange_orders_held_escrow (migration 0282), on a REAL Postgres (ORGS_TEST_DB)
+          #   test_relation_withheld_v0678_db.py  1  V0678 78-CF: an order's and a contract's related-party answer is read by their parties
+          #                                         and an admin only (the order read, the federation read, the contract read), on a REAL Postgres (ORGS_TEST_DB)
+          #   test_org_door_permits_v0677_db.py  1  V0677 77-H1: the organization's door under a narrowed permit (read on one order, post
+          #                                         only, the day count and amount, the grant taken away, the self-dealing rule) on a REAL
+          #                                         Postgres (ORGS_TEST_DB)
+          #   test_workflow_permit_join_v0678_db.py  1  V0678 78-CF: an organization's run started by a hand posts every step under its permit,
+          #                                         read again at each post (its limits, revoked or expired parks), on a REAL Postgres (ORGS_TEST_DB)
+          #   test_backlog_v0677_db.py  1  V0677 77-B1: the backlog (the gate on a linked code host account, the rail, on no board) through the
+          #                                         real routes, and a passport contributor on two registries (ORGS_TEST_DB, CODE_PASSPORT_*)
+          #   test_chat_hand_seats_v0677_db.py  1  V0677 77-H3: a hand in the room (seated on its door permit, re-read at every touch,
+          #                                         ended by a revoke, a kick or its permit's end) through the routes on a REAL Postgres
+          #                                         (ORGS_TEST_DB)
+          #   test_fx_held_close_v0679_db.py  1  V0679 78-HS: a held swap dead letter closed on the ledger's own evidence (three outcomes,
+          #                                         the race, the keeper's refund on the swap's own leg), on a REAL Postgres (ORGS_TEST_DB)
+          #   test_emit_outcome_v0679_db.py  1  V0679 79-EM: the emitter names a policy refusal (the same events reach the store for every policy
+          #                                    row; the drainer closes a refused row dead), on a REAL Postgres (ORGS_TEST_DB)
+          #   test_compliance_checks_v0679_db.py  1  V0679 79-CD0: the compliance poll's shared frame (readings, events on a change of state,
+          #                                         modes, acts only in enforcing, the routes, migration 0302), on a REAL Postgres (ORGS_TEST_DB)
+          #   test_compliance_cadence_v0679_db.py  1  V0679 79-CD1: the compliance poll on operators and each check at its own cadence, on a REAL
+          #                                          Postgres (ORGS_TEST_DB)
+          #   test_policy_hash_readings_v0679_db.py  1  V0679 79-CDQ: policy_hash's readings per peer; an unanswered peer is unreadable and a notice,
+          #                                            never a quarantine; a mismatch keeps its act; on a REAL Postgres (ORGS_TEST_DB)
+          #   test_compliance_licence_check_v0679_db.py  1  V0679 79-CDL: the compliance check licence, one test per state against its own
+          #                                            source, notify only in enforcing; on a REAL Postgres (ORGS_TEST_DB)
+          #   test_compliance_regulator_withdrawals_v0679_db.py  1  V0679 79-CDW: the withdrawals check every 30 minutes, the pull verified as a
+          #                                            push is, a withdrawn certificate leaving REGAUTH's cover; on a REAL Postgres (ORGS_TEST_DB)
+          #   test_operator_checks_summary_v0679_db.py  1  V0679 79-CDS: an operator's checks summary to its parent only, audit_grants without
+          #                                            counts; the frame keeps it sanitized from its poll; on a REAL Postgres (ORGS_TEST_DB)
+          #   test_compliance_residency_check_v0679_db.py  1  V0679 79-CDP: the residency check against the peers' regions, enforcing touching
+          #                                            only the organization's own cards; on a REAL Postgres (ORGS_TEST_DB)
+          #   test_compliance_audit_grants_check_v0679_db.py  1  V0679 79-CDA: the audit grants check, private (no event, no counts in a summary),
+          #                                            notices to the audited side in enforcing, never a revocation; on a REAL Postgres (ORGS_TEST_DB)
+          #   test_compliance_regulator_certificates_v0679_db.py  1  V0679 79-CDC: the regulator's issued certificates against its subjects' cards,
+          #                                            enforcing delivering again or pushing the list again; on a REAL Postgres (ORGS_TEST_DB)
+          #   test_compliance_regulator_binding_v0679_db.py  1  V0679 79-CDB: a regulator's binding still served and verifying, notify only;
+          #                                            fetch_binding_reading's mapping; on a REAL Postgres (ORGS_TEST_DB)
+          #   test_regcert_subject_is_this_registry_v0679_db.py  1  V0679 79-OPC: a registry holds and counts only the certificates that name
+          #                                            it (receive, the cover, the card; the regulator refusing an operator subject); on REAL
+          #                                            Postgres (CODE_PASSPORT_TEST_DB, CODE_PASSPORT_HOME_TEST_DB, ORGS_TEST_DB)
+          #   test_regcert_operator_relay_v0679_db.py  1  V0679 79-OPD: a cloud operator receives a regulator's certificate through its
+          #                                            parent (the relay, the operator's own verification, withdrawals both roads, inert);
+          #                                            on THREE REAL Postgres (CODE_PASSPORT_TEST_DB, CODE_PASSPORT_HOME_TEST_DB, ORGS_TEST_DB)
+          ALLOW="test_org_door_permits_v0677_db.py:1 test_pack_exports_coherent_db_v0674.py:1 test_federation_mirror_identity_v0670_db.py:1 test_agent_batch_reads_v0674_db.py:1 test_card_cannot_make_a_frame_v0674_db.py:1 test_demonstration_regulator_v0674_db.py:1 test_agent_limits_tighten_v0674_db.py:1 test_org_approval_presence_v0674_db.py:1 test_residency_touch_v0674_db.py:1 test_member_draw_approval_v0674_db.py:1 test_named_approval_refusals_v0674_db.py:1 test_compliance_report_card_v0674_db.py:1 test_org_retention_batches_v0674_db.py:1 test_room_kept_seat_posts_v0674_db.py:1 test_code_lane_home_binding_v0674_db.py:1 test_jurisdiction_cache_workers_v0674_db.py:1 test_audit_grant_member_notice_v0674_db.py:1 test_fleet_held_units_v0674_db.py:1 test_room_files_on_copies_v0674_db.py:1 test_org_card_exports_v0674_db.py:1 test_directory_card_ping_v0674_db.py:2 test_fanout_mode_own_v0674_db.py:1 test_spawn_anchor.py:1 test_chat_remote_faces_db_v0670.py:1 test_room_join_states_v0670_db.py:1 test_room_logo_v0670_db.py:1 test_relayed_attachment_v0670_db.py:1 test_org_door_deliverable_read_v0670_db.py:1 test_procurement_limit_entry_v0670_db.py:1 test_room_check_reads_v0670_db.py:1 test_change_room_check_reads_v0670_db.py:1 test_room_agent_mtls_c4_db.py:1 test_room_invite_role_check_db.py:1 test_chat_room_names_doors_b2_db.py:1 test_org_procurement_scope_db.py:1 test_org_commission_db.py:1 test_api_tests_no_tier_literals.py:3 test_fund_origin_allowlist.py:1 test_admin_sweep_honours_skip_reason.py:2 test_sovereign_owners_are_frame_data.py:1 test_operator_runner_branch.py:7 test_operator_host_work_phases.py:13 test_release_channel.py:1 test_membership_db.py:1 test_commons_db.py:1 test_federation_ballot_db.py:1 test_card_key_migration_db.py:1 test_authz_role_add_db.py:1 test_operator_opa.py:1 test_operator_push.py:1 test_moira_template_words_db.py:1 test_webhook_delete_race_db.py:1 test_chat_named_sender_v0653.py:1 test_chat_read_floor_race_v0654.py:1 test_chat_assistant_v0654.py:1 test_chat_wake_modes_v0654.py:1 test_owner_reads_db.py:1 test_chat_org_room_logo_v0658.py:1 test_orgs_v2_db.py:1 test_dispute_correction_race_db.py:1 test_firm_member_work_v0658_db.py:1 test_alembic_chain_0230_to_0233_db.py:1 test_code_authority_v0666_db.py:1 test_code_change_card_v0666_db.py:1 test_code_changes_bootstrap_hold_pg_v0666.py:1 test_code_distributions_v0666_db.py:1 test_flare_agent_earned_wear_db_v0666.py:1 test_opa_verifier_db_v0666.py:1 test_opa_verifier_rego_v0666.py:1 test_guild_award_asyncpg_v0666.py:1 test_repo_accounts_pg_v0666.py:1 test_repo_accounts_forgejo_v0666.py:1 test_code_passport_pg_v0667.py:1 test_code_upstream_v0667_db.py:1 test_content_changes_v0667_db.py:1 test_content_change_card_v0667_db.py:1 test_content_change_apply_once_v0667_db.py:1 test_distribution_releases_v0667_db.py:1 test_distribution_report_v0667_db.py:1 test_code_distributions_org404_v0668_db.py:1 test_code_line_accept_v0667_db.py:1 test_test_databases_real_docker_v0667.py:1 test_code_changes_ballot_outcome_v0668_db.py:1 test_ci_skip_allowance_v0669.py:3 test_org_audit_policies_v0669_db.py:1 test_guild_spend_and_lapse_v0669_db.py:1 test_spend_doors_v0669_db.py:1 test_chat_unread_system_rows_v0669_db.py:1 test_org_work_order_room_v0669_db.py:1 test_org_agent_door_reads_v0669_db.py:1 test_registry_logos_v0669_db.py:1 test_room_org_approvals_v0670_db.py:1 test_room_read_until_v0670_db.py:1 test_remote_agent_one_key_v0670_db.py:1 test_audit_grants_v0671_db.py:1 test_audit_frame_scopes_v0671_db.py:1 test_audit_remote_read_v0671_db.py:1 test_regulator_role_v0671_db.py:1 test_regulatory_certificates_v0671_db.py:1 test_regauth_certificate_cover_v0671_db.py:1 test_firm_remote_delivered_v0671_db.py:1 test_ci_skip_rule_every_file_v0671.py:2 test_room_mtls_mirror_follows_host_v0671_db.py:1 test_mirror_mtls_change_db.py:1 test_audit_evidence_v0671_db.py:1 test_audit_openings_v0671_db.py:1 test_room_rail_card_line_every_path_v0672_db.py:1 test_room_member_faces_v0672_db.py:1 test_outbox_permanent_refusal_v0671_db.py:1 test_room_mtls_home_word_v0671_db.py:1 test_room_mtls_on_keeps_vouched_agents_v0672_db.py:1 test_one_registry_name_v0672_db.py:1 test_pack_modes_v0673_db.py:1 test_pack_hold_v0673_db.py:1 test_regulator_binding_v0673_db.py:1 test_pack_chat_retention_v0673_db.py:1 test_pack_audit_retention_v0673_db.py:1 test_pack_report_v0673_db.py:1 test_frame_invitation_adopts_peer_row_v0673_db.py:1 test_pack_residency_rails_v0673_db.py:1 test_pack_residency_pay_export_v0673_db.py:1 test_org_compliance_pack_v0673_db.py:1 test_cert_subject_row_v0673_db.py:1 test_audit_grant_home_v0673_db.py:1 test_pack_coherent_db_v0673.py:1 test_pack_rego_mirror_v0673.py:1 test_held_list_v0675_db.py:1 test_regulator_binding_kind_v0676_db.py:1 test_related_party_v0677_db.py:1 test_acceptance_v0677_db.py:1 test_chat_session_invites_v0677_db.py:1 test_seam_ties_v0677_db.py:1 test_agent_probe_candidates_v0677_db.py:1 test_opa_invariants_sites_v0677_db.py:1 test_opa_invariants_rego_v0677.py:1 test_chat_inbox_l4_v0677_db.py:1 test_backlog_v0677_db.py:1 test_declared_links_v0677_db.py:1 test_agent_reachability_v0677_db.py:1 test_trust_fold_v0677_db.py:1 test_pack_agreed_tests_v0677_db.py:1 test_work_types_v0677_db.py:1 test_mcp_acceptance_tools_v0677_db.py:1 test_acceptance_ci_v0677_db.py:1 test_acceptance_recompute_v0677_db.py:1 test_chat_approval_plans_v0678_db.py:1 test_chat_approval_amendments_v0678_db.py:1 test_track_record_split_v0677_db.py:1 test_acceptance_attested_v0677_db.py:1 test_guild_receipts_v2_v0677_db.py:1 test_agent_request_rollup_v0677_db.py:1 test_work_items_v0677_db.py:1 test_licence_peer_identity_v0677_db.py:1 test_exchange_held_escrow_v0677_db.py:1 test_relation_withheld_v0678_db.py:1 test_workflow_permit_join_v0678_db.py:1 test_org_workflows_v0677_db.py:1 test_registry_key_archive_v0678_db.py:1 test_chat_hand_seats_v0677_db.py:1 test_fx_held_close_v0679_db.py:1 test_emit_outcome_v0679_db.py:1 test_compliance_regulator_binding_v0679_db.py:1 test_compliance_regulator_certificates_v0679_db.py:1 test_compliance_audit_grants_check_v0679_db.py:1 test_compliance_residency_check_v0679_db.py:1 test_operator_checks_summary_v0679_db.py:1 test_compliance_regulator_withdrawals_v0679_db.py:1 test_compliance_licence_check_v0679_db.py:1 test_policy_hash_readings_v0679_db.py:1 test_compliance_cadence_v0679_db.py:1 test_compliance_checks_v0679_db.py:1 test_regcert_subject_is_this_registry_v0679_db.py:1 test_regcert_operator_relay_v0679_db.py:1"
           SKIPS=$(awk '/^SKIPPED \[[0-9]+\] tests\// { n = $2; gsub(/[][]/, "", n); f = $3; sub(/^tests\//, "", f); sub(/:.*/, "", f); c[f] += n } END { for (k in c) print k ":" c[k] }' /tmp/registry-tests.log | sort)
           echo "registry unit tests skipped, by file: $(echo $SKIPS)"
           BAD=0
@@ -539,23 +803,33 @@ jobs:
           # volumes. 638 freshly-initdb'd ~70MB clusters (45G) had piled up since
           # 2026-03-16 that way, one per run. -v removes only ANONYMOUS volumes,
           # never a named one, so it cannot touch a volume a job declared.
-          cleanup() { docker rm -f -v "$PG" >/dev/null 2>&1 || true; docker network rm "$NET" >/dev/null 2>&1 || true; }
+          #
+          # V0674 74-CI1: the data directory is a tmpfs, so the image's VOLUME never becomes an anonymous volume at all (measured 2026-11-23 on this
+          # daemon: pg_isready answers, the container mounts no volume, nothing is left after it); the removal and the verify stay as the second
+          # line (.forgejo/checks/job_volumes.sh records what the container mounts, removes it with -v, and fails this step if a volume it
+          # recorded is still there). The seven image-build runs of 2026-11-22 whose workflow still had `docker rm -f "$PG"` leaked one each.
+          . .forgejo/checks/job_volumes.sh
+          cleanup() { jv_rm "$PG"; docker network rm "$NET" >/dev/null 2>&1 || true; jv_verify || exit 1; }
           trap cleanup EXIT
           docker network create "$NET" >/dev/null
-          docker run -d --rm --name "$PG" --network "$NET" \
+          docker run -d --rm --name "$PG" --network "$NET" --tmpfs /var/lib/postgresql/data \
             -e POSTGRES_USER=teg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=tegtest \
             postgres:16-alpine >/dev/null
+          jv_note "$PG"
+          # V0675: ready means the REAL server answers on TCP. The image initialises under a temporary server on the socket only, then restarts into
+          # the real one: a socket check answered the temporary one and the next check landed in the restart ("never came up", 7 of 10 runs on
+          # 2026-11-24, after every test had passed). tests/test_pg_readiness_tcp_v0675.py keeps every call here on TCP.
           i=0
           while [ $i -lt 40 ]; do
-            docker exec "$PG" pg_isready -U teg -d tegtest >/dev/null 2>&1 && break
+            docker exec "$PG" pg_isready -h 127.0.0.1 -U teg -d tegtest >/dev/null 2>&1 && break
             sleep 1; i=$((i+1))
           done
-          docker exec "$PG" pg_isready -U teg -d tegtest \
+          docker exec "$PG" pg_isready -h 127.0.0.1 -U teg -d tegtest \
             || { echo "FATAL: throwaway postgres never came up"; exit 1; }
           DBU="postgresql://teg:test@${PG}:5432/tegtest"
           : > /tmp/teg-tests.log
           RC=0
-          for f in test_conservation.py test_reward_fund_idem.py test_single_transfer_idem.py test_admin_key_defaults.py test_reputation_signal_atomic.py test_fund_send_resume.py test_balance_outbox_txid_reuse.py test_ledger_health_cycle.py test_token_exchange_auth.py test_move_replay_key.py test_bootstrap_token_hash.py test_bridge_unlock_bound.py test_cross_teg_partner_legs.py; do
+          for f in test_conservation.py test_reward_fund_idem.py test_single_transfer_idem.py test_admin_key_defaults.py test_reputation_signal_atomic.py test_fund_send_resume.py test_balance_outbox_txid_reuse.py test_ledger_health_cycle.py test_token_exchange_auth.py test_move_replay_key.py test_bootstrap_token_hash.py test_bridge_unlock_bound.py test_cross_teg_partner_legs.py test_ledger_event_ties_cycle_v0677.py test_fx_move_read_v0678.py; do
             echo "===== $f" >> /tmp/teg-tests.log
             # 300s outer bound: the per-scenario alarm already makes a hang
             # legible; this only stops a wedged docker from holding the runner.
@@ -592,10 +866,15 @@ jobs:
           # (test_bootstrap_token_hash: the row holds the hash, never the token) + SEC-03's 6
           # (test_bridge_unlock_bound: an unlock releases its own journaled lock, once) = 73, + the partner rule's 7
           # (test_cross_teg_partner_legs: a leg with a peer that is no current partner moves nothing, on real money) = 80;
+          # + V0677 77-S1's 5 (test_ledger_event_ties_cycle_v0677: the outbox's real cycle writes the movement's reference and
+          # the unit, nothing else changes; the fx mover stamps its leg's key as the journal's entry_ref, a plain transfer
+          # runs the statements it always ran) = 85;
+          # + V0679 78-HS's 5 (test_fx_move_read_v0678: the read of one fx/move leg's key moves nothing, a moved leg reads its execution,
+          # failed and pending read as they stand, the route holds no statement that moves, a bad key is refused) = 90;
           # adding a test raises this number deliberately.
           PASSED=$(command grep -oE '^[0-9]+/[0-9]+ passed' /tmp/teg-tests.log | cut -d/ -f1 | awk '{s+=$1} END {print s+0}')
-          echo "TEG tests passed=${PASSED} (floor 80)"
-          if [ "$PASSED" -lt 80 ]; then
+          echo "TEG tests passed=${PASSED} (floor 90)"
+          if [ "$PASSED" -lt 90 ]; then
             echo "FATAL: only ${PASSED} TEG tests ran; the suite collapsed rather than passed"
             exit 1
           fi
@@ -626,6 +905,7 @@ jobs:
               tests/test_inbound_reconciler.py tests/test_ledger_names_teg.py \
               tests/test_home_frame_async_check_v0653.py tests/test_validation_log_no_input_v0653.py tests/test_d8_onboarding_mint_flag.py \
               tests/test_metrics_multiproc_v0657.py tests/test_release_sql_tag_v0658.py tests/test_dispute_withdraw_v0658.py \
+              tests/test_ledger_event_ties_v0677.py tests/test_gates_statement_v0677.py \
               -q -p no:cacheprovider -o asyncio_mode=auto -rs > /tmp/teg-pytest.log 2>&1 || RC2=$?
           : "${RC2:=0}"
           cat /tmp/teg-pytest.log
@@ -645,12 +925,16 @@ jobs:
           # V0658 (c): + test_release_sql_tag_v0658 (5: every statement of both engines names the TEG's release, a constant
           # of the source) and test_dispute_withdraw_v0658 (13: a claimant withdraws its own OPEN dispute, nobody else, no
           # other status, once) = 220.
+          # V0677 77-S1: + test_ledger_event_ties_v0677 (6: a LedgerBalanceChanged's payload builder, old shape == new minus
+          # the reference and the unit) = 226.
+          # V0677 77-K5: + test_gates_statement_v0677 (6: GET /api/v1/gates states how the ledger gate and the partner rule
+          # are set, read the way each gate decides, a reader the ledger gate passes, nothing else) = 232 (the V0677 cut: both).
           # adding a test raises the floor.
           P2=$(command grep -oE '[0-9]+ passed' /tmp/teg-pytest.log | tail -1 | cut -d' ' -f1)
           S2=$(command grep -oE '[0-9]+ skipped' /tmp/teg-pytest.log | tail -1 | cut -d' ' -f1)
           : "${P2:=0}"; : "${S2:=0}"
-          echo "TEG pytest-style tests passed=${P2} skipped=${S2} (floor 220, skip ceiling 0)"
-          if [ "$P2" -lt 220 ] || [ "$S2" -gt 0 ]; then
+          echo "TEG pytest-style tests passed=${P2} skipped=${S2} (floor 232, skip ceiling 0)"
+          if [ "$P2" -lt 232 ] || [ "$S2" -gt 0 ]; then
             echo "FATAL: TEG pytest-style suites collapsed (passed=${P2} skipped=${S2})"
             exit 1
           fi

@@ -146,7 +146,6 @@ const CATEGORY_LABELS: Record<string, string> = {
   supply: 'Supply Events',
   bridge: 'Bridge Events',
   webhook: 'Webhook Events',
-  game: 'Arena Events',
 }
 
 export function categoryForEvent(event: string): string {

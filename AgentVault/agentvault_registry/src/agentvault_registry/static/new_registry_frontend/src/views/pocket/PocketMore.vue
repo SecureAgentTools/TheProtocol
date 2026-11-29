@@ -134,6 +134,8 @@
         <span class="pm-val">{{ t('pocket.more.useClaudeVal', 'connect your claude.ai subscription') }}</span>
         <Icon name="mdi:chevron-right" class="pm-chev" />
       </router-link>
+      <!-- V0677 77-M3: the microphone (its permission, the engine and where the voice goes, send on release) -->
+      <div class="pm-item pm-voice" data-testid="pm-voice"><VoiceSettings /></div>
       <button class="pm-item" data-tour="pk-more-tour" @click="startTour">
         <Icon name="mdi:map-marker-path" /><span>{{ t('pocket.more.tour', 'App tour') }}</span>
         <span class="pm-val">{{ t('pocket.more.tourVal', 'replay the walkthrough') }}</span>
@@ -188,6 +190,7 @@
 import { ref, onMounted, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
+import VoiceSettings from '@/components/voice/VoiceSettings.vue'
 import { rememberUiMode, savedUiMode, clearUiMode } from '@/services/uiMode'
 import PocketFrame from '@/views/PocketFrame.vue'
 import ChatYouSettings from '@/components/ourstate/ChatYouSettings.vue'

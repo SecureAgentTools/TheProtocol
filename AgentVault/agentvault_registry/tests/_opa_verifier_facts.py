@@ -27,6 +27,15 @@ GOOD = {
                    "merged": {"commit": "a" * 40, "into": "main", "at": NOW.isoformat()}, "proposal_status": "PASSED"},
         "reviews": [{"reviewer_developer_id": 2, "verdict": "approve", "commit": "a" * 40, "at": 1.0}],
         "env": {"CODE_CHANGE_VETO_HOURS": "24"}},
+    # V0673 73-P7: an organization's enforced chat window (hours) and the age of the oldest message in the rooms it owns; the sweep interval's env
+    "pack_rooms_coherent": {"window_hours": 168, "oldest_message_age_seconds": 100000.0, "env": {"CHAT_RETENTION_INTERVAL": "900"}},
+    # V0673 73-P7: the enforced payment threshold, the payments of the organization's agents settled at or above it since the first recorded hold,
+    # and the approvals released for payments (a spelling of an amount is not an amount: 500 and 500.00 are one)
+    "pack_payments_coherent": {"threshold": "100", "settled": [{"payer": "did:a", "amount": "500"}, {"payer": "did:a", "amount": "20"}],
+                               "released": [{"payer": "did:a", "amount": "500.00"}]},
+    # V0674 74-X25: the cards served in full to a peer, grouped by the region the decision used and the enforced packs' regions at that moment (n = how many rows)
+    "pack_exports_coherent": {"groups": [{"region": "be", "rules": [{"pack": "supervisor", "regions": ["de", "be"]}], "n": 3},
+                                         {"region": "de-by", "rules": [{"pack": "supervisor", "regions": ["de", "be"]}], "n": 1}]},
     "deletion_on_schedule": {"account": {"deletion_status": "pending_deletion", "deletion_requested_at": NOW - dt.timedelta(days=3),
                                          "anonymized_at": None},
                              "env": {"ACCOUNT_DELETION_COOLING_OFF_DAYS": "14"}, "now": NOW},

@@ -662,12 +662,16 @@ async def issued_list_jws(db, *, public_name: str) -> Tuple[str, Dict[str, Any]]
 
 
 async def issue(db, *, type_: str, sub: Dict[str, Any], plan: str, days: Optional[int], public_name: str,
-                created_by: Optional[int] = None) -> Tuple[Any, Cert]:
+                created_by: Optional[int] = None, regulator: Optional[Dict[str, Any]] = None) -> Tuple[Any, Cert]:
     """Issue a certificate signed by THIS registry's licence key. Rules:
        genesis   only where this registry's trust domain IS the configured genesis, self-issued, once
        frame     only by the genesis (it holds the network's root)
        operator  by any frame, for a subject in its OWN trust domain, under its own operator policy
-    Returns (row, cert). Raises ValueError with the refusal sentence."""
+    V0671 71-RG1: a frame licence may carry the regulator role (`regulator`, services/regulator_role.py), signed by the genesis
+    only after the authority's own binding verifies; no other licence carries it.
+    Returns (row, cert). Raises ValueError with the refusal sentence (regulator_role.RoleRefusal, a ValueError, carries its status)."""
+    if regulator is not None and type_ != "frame":
+        raise ValueError("only a frame licence carries the regulator role: the genesis signs it, never a frame for its operators")
     local_td = local_trust_domain()
     gtd = genesis_trust_domain()
     key_row, priv = await get_or_create_key(db)
@@ -705,6 +709,9 @@ async def issue(db, *, type_: str, sub: Dict[str, Any], plan: str, days: Optiona
                                                             "kid": key_row.kid, "licence": root.hash},
                                 plan=plan, network=local_td, key=subject_key,
                                 days=(days if days is not None else NETWORK_PLANS.get(plan)))
+        if regulator is not None:
+            from . import regulator_role
+            payload["roles"] = await regulator_role.signed_claim(regulator, trust_domain=sub_td, licence_key=subject_key)
     elif type_ == "operator":
         sub_td = normalize_trust_domain(sub.get("trust_domain") or local_td)
         if sub_td != local_td:

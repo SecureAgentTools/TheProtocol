@@ -32,6 +32,7 @@ import { useCockpitBus } from '@/composables/useCockpitBus'
 import { useConsentPosture } from '@/composables/useConsentPosture'
 import { useDeviceSigner } from '@/composables/useDeviceSigner'
 import { buildPresentation, presentationHash, RENDER_VERSION, type PresentedLine } from './presentation'
+import { challengePlanSteps, planStepsComplete } from '@/services/chat/approvalPlans'   // V0678 77-P4
 
 interface Challenge {
   id: string; mandate_id: string | null; action_type: string
@@ -406,7 +407,10 @@ const eligibleAt = computed(() => {
   return (acked.get(c.id) ?? new Date(c.created_at).getTime()) + (floorMs.value || 0)
 })
 const waitMs = computed(() => Math.max(0, eligibleAt.value - now.value))
-const canConsent = computed(() => !!head.value && waitMs.value <= 0 && !acting.value)
+// V0678 77-P4: a plan's steps as its challenge names them; the button never works on a plan the phone cannot show whole
+const headPlanSteps = computed(() => challengePlanSteps((head.value as any)?.facts))
+const headPlanComplete = computed(() => planStepsComplete(headPlanSteps.value))
+const canConsent = computed(() => !!head.value && waitMs.value <= 0 && !acting.value && headPlanComplete.value)
 const secsLeft = computed(() => {
   const c = head.value
   if (!c) return 0
@@ -711,6 +715,21 @@ defineExpose({ reload: load })
             <dt>{{ l.label }}</dt><dd>{{ l.value }}</dd>
           </div>
         </dl>
+        <!-- V0678 77-P4: one presence covers a whole plan, so the phone lists every step by its label and the tail of its hash before
+             the button works; a step it cannot name keeps the button shut -->
+        <div v-if="headPlanSteps.length" class="dq-plan" data-testid="dq-plan">
+          <p class="dq-plan-h">{{ tp('cockpit.decide.planSteps', 'This covers {n} steps, each opened once:', { n: headPlanSteps.length }) }}</p>
+          <ol class="dq-plan-steps">
+            <li v-for="s in headPlanSteps" :key="`${s.approval_id}-${s.step}`" class="dq-plan-step" :data-testid="`dq-plan-step-${s.step}`">
+              <span>{{ s.step }}. {{ s.label }}</span>
+              <span v-if="s.kind === 'restore'" class="dq-plan-tag">{{ t('cockpit.decide.planRestore', 'restore') }}</span>
+              <span v-if="s.production" class="dq-plan-tag dq-plan-prod">{{ t('cockpit.decide.planProduction', 'production') }}</span>
+              <code class="dq-plan-sha">…{{ s.sha256_tail }}</code>
+            </li>
+          </ol>
+          <p v-if="!headPlanComplete" class="dq-plan-incomplete" role="alert" data-testid="dq-plan-incomplete">
+            {{ t('cockpit.decide.planIncomplete', 'A step of this plan has no label or no hash to show, so it cannot be confirmed here.') }}</p>
+        </div>
 
         <!-- consent -->
         <div v-if="answerElsewhere" class="dq-elsewhere" data-testid="dq-answer-elsewhere">
@@ -858,6 +877,14 @@ defineExpose({ reload: load })
   font-size: .72rem; padding: .28rem .55rem;
 }
 .dq-btn:disabled { opacity: .45; cursor: not-allowed; }
+.dq-plan { display: grid; gap: 4px; margin: 6px 0; }
+.dq-plan-h { margin: 0; font-size: 12px; color: #8b97a8; }
+.dq-plan-steps { margin: 0; padding-left: 0; list-style: none; display: grid; gap: 2px; }
+.dq-plan-step { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: 13px; }
+.dq-plan-tag { padding: 0 6px; border-radius: 999px; font: 600 10px/1.6 'IBM Plex Mono', monospace; background: rgba(255, 255, 255, .06); color: #8b97a8; }
+.dq-plan-prod { color: var(--nc-warning, #ffcf5a); }
+.dq-plan-sha { font-size: 11px; color: #8b97a8; }
+.dq-plan-incomplete { margin: 0; color: var(--nc-danger, #ff9b8a); font-size: 12px; }
 .dq-btn-yes { border-color: rgba(63,185,80,.5); color: var(--nc-success, #3fb950); }
 .dq-btn-no { border-color: rgba(248,81,73,.4); color: var(--nc-danger, #f85149); }
 .dq-code { width: 5.5rem; font-family: var(--nc-font-mono, ui-monospace, monospace); font-size: .78rem;

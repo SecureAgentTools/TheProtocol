@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia'
 import { ref, shallowRef } from 'vue'
 import type { Notification } from '@/components/common/NotificationSystem.vue'
-import { wholeLedgerMessage } from '@/services/api/ledgerRefusal'
+import { LEDGER_SENTENCE, wholeLedgerMessage } from '@/services/api/ledgerRefusal'
+import { useI18n } from '@/composables/useI18n'
 
 // Brand themes — the accent palette applied via body class.
 // Built-ins ('neural', 'sovereign') match a `body.theme-X` block in
@@ -458,9 +459,17 @@ export const useUIStore = defineStore('ui', () => {
   let ledgerSaidAt = 0
   const LEDGER_SAID_FRESH_MS = 5_000
 
-  function showLedgerRefusal(sentence: string) {
+  // V0677 77-TR1: the refusal in the reader's language, chosen by its code: this is said only for a refusal that carried
+  // ledger_unavailable (client.ts and wholeLedgerMessage find the code), never by matching the English
+  function ledgerWords(): { title: string, sentence: string } {
+    const { t } = useI18n()
+    return { title: t('ledgerRefusal.title', 'Ledger busy'), sentence: t('ledgerRefusal.sentence', LEDGER_SENTENCE) }
+  }
+
+  function showLedgerRefusal(_sentence: string) {
     ledgerSaidAt = Date.now()
-    return showNotification({ type: 'warning', title: 'Ledger busy', message: sentence })
+    const w = ledgerWords()
+    return showNotification({ type: 'warning', title: w.title, message: w.sentence })
   }
 
   function showNotification(notification: Omit<Notification, 'id'>) {
@@ -468,7 +477,7 @@ export const useUIStore = defineStore('ui', () => {
     if (sentence !== null) {
       if (Date.now() - ledgerSaidAt < LEDGER_SAID_FRESH_MS) return
       ledgerSaidAt = Date.now()
-      notification = { ...notification, message: sentence }
+      notification = { ...notification, message: ledgerWords().sentence }
     }
     if (notificationSystem.value) {
       return notificationSystem.value.addNotification(notification)

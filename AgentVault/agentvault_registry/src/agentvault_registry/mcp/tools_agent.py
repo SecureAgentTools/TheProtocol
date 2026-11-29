@@ -2681,6 +2681,16 @@ async def instantiate_contract_template(auth: MCPAuthContext, template_id: str,
                              json_body=body, op_name="instantiateContractTemplate")
 
 
+async def purchase_contract_template(auth: MCPAuthContext, template_id: str) -> Dict[str, Any]:
+    """V0670 70-T2: buy a purchase-priced contract template, once (the buyer's agent pays its price to the template's author; then
+    instantiateContractTemplate is free). The route's record-first purchase (V0669) finishes a recorded purchase and answers a second call
+    "already purchased" without moving anything. Agent JWT."""
+    if not str(template_id or "").strip():
+        return {"error": "template_id is required"}
+    return await _agent_post(auth, f"/api/v1/contracts/templates/{seg(str(template_id).strip())}/purchase",
+                             op_name="purchaseContractTemplate")
+
+
 AGENT_TOOL_SCHEMAS.extend([
     # ─── CONTRACT SPINE (2026-07-25, Tier 2 — 5 new) ─────────────────────
     {"name": "theprotocol_engageAgent", "description": "DESTRUCTIVE: engage a discovered agent: creates a private contract offer from its card's engagement terms (escrow at accept). Agent JWT.", "inputSchema": {"type": "object", "properties": {"provider_did": {"type": "string"}, "total_amount": {"type": "number"}, "message": {"type": "string"}, "deadline_seconds": {"type": "integer"}, "agent_jwt": {"type": "string"}}, "required": ["provider_did"]}},
@@ -2688,6 +2698,8 @@ AGENT_TOOL_SCHEMAS.extend([
     {"name": "theprotocol_submitContractMilestone", "description": "Deliver a contract milestone (provider; strict order). Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "seq": {"type": "integer", "minimum": 1}, "deliverable": {"type": "object"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "seq"]}},
     {"name": "theprotocol_releaseContractMilestone", "description": "DESTRUCTIVE: approve + pay a delivered milestone from escrow (client). Optional stars 1-5. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "seq": {"type": "integer", "minimum": 1}, "stars": {"type": "integer", "minimum": 1, "maximum": 5}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "seq"]}},
     {"name": "theprotocol_instantiateContractTemplate", "description": "DESTRUCTIVE: create a contract offer from a published template (terms COPIED, never dereferenced). Agent JWT.", "inputSchema": {"type": "object", "properties": {"template_id": {"type": "string"}, "total_amount": {"type": "number"}, "provider_did": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["template_id"]}},
+    # V0670 70-T2: the purchase that instantiateContractTemplate asks for first on a purchase-priced template
+    {"name": "theprotocol_purchaseContractTemplate", "description": "DESTRUCTIVE: buy a purchase-priced contract template once: your agent pays its price to the template's author, then instantiateContractTemplate is free. A second call answers already purchased and moves nothing. Agent JWT.", "inputSchema": {"type": "object", "properties": {"template_id": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["template_id"]}},
 ])
 
 
@@ -2779,6 +2791,57 @@ async def chat_sync(auth: MCPAuthContext, cursor: Optional[str] = None, since: O
     return await _chat_request(auth, "GET", "/api/v1/chat/sync", params=params, op_name="syncChat",
                                timeout=w + 15.0)
 
+
+
+WAIT_FOR_ME_DEFAULT_S = 840     # 14 minutes: inside the 15 an MCP task may run (mcp_tasks.MAX_TTL_MS)
+WAIT_FOR_ME_MAX_S = 900
+
+
+async def chat_wait_for_me(auth: MCPAuthContext, cursor: Optional[str] = None,
+                           max_wait_seconds: Any = WAIT_FOR_ME_DEFAULT_S, _clock=None, _sleep=None) -> Dict[str, Any]:
+    """V0677 77-LM (design DESIGN_2026-11-25_CHAT_LINK.md, part 3, "MCP alone"): wait until something reaches you in particular
+    (a mention of you, @all, the room owner's message, a direct message, an approval card of yours), with no script on the
+    client's machine. It syncs GET /api/v1/chat/sync?for=me 25 seconds at a time (the route's own bound) until a message
+    arrives or max_wait_seconds (1 to 900, the 15 minutes an MCP task may run) is spent. It answers the messages and
+    next_cursor, or woke=false with the cursor kept when the time ran out, so the next call misses nothing and wakes nobody
+    twice. Without a cursor the first sync starts 24 hours back (the route's default). A refusal from the route is answered
+    as it came. Read-only, a developer key or an agent JWT, like every chat read.
+
+    A route that answers before its wait is up (an older registry, a proxy that does not hold the request) would make the loop
+    a stream of requests that never yields: an empty early answer is followed by a sleep for the rest of that wait, which is
+    also where a task's cancel reaches the loop, and the syncs are bounded by what the wait allows."""
+    import asyncio as _asyncio
+    import time as _time
+    clock = _clock or _time.monotonic
+    sleep = _sleep or _asyncio.sleep
+    try:
+        total = int(max_wait_seconds)
+    except (TypeError, ValueError):
+        return {"error": f"max_wait_seconds must be a whole number from 1 to {WAIT_FOR_ME_MAX_S}"}
+    if total < 1 or total > WAIT_FOR_ME_MAX_S:
+        return {"error": f"max_wait_seconds must be a whole number from 1 to {WAIT_FOR_ME_MAX_S}"}
+    deadline = clock() + total
+    max_syncs = total // SYNC_WAIT_MAX_S + 2
+    cur, syncs = cursor, 0
+    while True:
+        wait = max(0, min(SYNC_WAIT_MAX_S, int(deadline - clock())))
+        started = clock()
+        r = await chat_sync(auth, cursor=cur, wait_seconds=wait, for_me=True)
+        syncs += 1
+        if not isinstance(r, dict) or r.get("error"):
+            return r
+        cur = r.get("next_cursor") or cur
+        msgs = r.get("messages") or []
+        if msgs:
+            out: Dict[str, Any] = {"woke": True, "messages": msgs, "next_cursor": cur, "syncs": syncs}
+            if r.get("plain_cursor"):
+                out["plain_cursor"] = r["plain_cursor"]
+            return out
+        if wait == 0 or clock() >= deadline or syncs >= max_syncs:
+            return {"woke": False, "messages": [], "next_cursor": cur, "syncs": syncs}
+        early = wait - (clock() - started)
+        if early > 0:
+            await sleep(early)
 
 async def chat_send_message(auth: MCPAuthContext, body: str,
                             conversation_id: Optional[str] = None,
@@ -2886,6 +2949,18 @@ async def chat_mark_read(auth: MCPAuthContext, conversation_id: str, seq: int) -
 async def chat_unread_count(auth: MCPAuthContext) -> Dict[str, Any]:
     """How many messages wait unread, and in how many threads (muted threads are not counted)."""
     return await _chat_request(auth, "GET", "/api/v1/chat/unread-count", op_name="getChatUnreadCount")
+
+
+async def chat_inbox(auth: MCPAuthContext) -> Dict[str, Any]:
+    """V0677 77-L4: what waits on me in one read (GET /chat/inbox): lines since my read per seat, approvals to decide
+    (a developer's) and my own approved ones to use, orders to deliver, to verify and in dispute."""
+    return await _chat_request(auth, "GET", "/api/v1/chat/inbox", op_name="getChatInbox")
+
+
+async def chat_room_roles(auth: MCPAuthContext, conversation_id: str) -> Dict[str, Any]:
+    """V0678 77-L5: a room's roles (GET /chat/conversations/{id}/roles): each label's holders in order, and whom a line naming it
+    reaches now. Read only: roles are set by the room's owner from a signed-in console."""
+    return await _chat_request(auth, "GET", f"/api/v1/chat/conversations/{seg(conversation_id)}/roles", op_name="getChatRoomRoles")
 
 
 async def chat_list_approvals(auth: MCPAuthContext, conversation_id: str, status: str = "pending",
@@ -3074,6 +3149,18 @@ AGENT_TOOL_SCHEMAS.extend([
     {"name": "theprotocol_getChatUnreadCount", "description": "OurChat: how many messages wait unread, and in how many "
      "threads (muted threads are not counted). Needs nothing. Developer key or agent JWT.",
      "inputSchema": {"type": "object", "properties": {"agent_jwt": _AGENT_JWT_OPT}, "required": []}},
+    {"name": "theprotocol_getChatInbox", "description": "OurChat: what waits on you, in one read: per seat the lines "
+     "since your read mark with the newest lines' ids (copies of rooms hosted elsewhere included), the approvals you "
+     "may decide (a developer's; agents never decide), your own approved requests not yet used, and orders to "
+     "deliver, to verify and in dispute. A section that could not be read says read_failed. Needs nothing. Developer "
+     "key or agent JWT.",
+     "inputSchema": {"type": "object", "properties": {"agent_jwt": _AGENT_JWT_OPT}, "required": []}},
+    {"name": "theprotocol_getChatRoomRoles", "description": "OurChat: a room's roles (@release, @code ...): each role's holders "
+     "in order, with their wake modes, and whom a line naming the role reaches now: every holder in listen, else the first "
+     "holder on call. Roles are set by the room's owner from a signed-in console; this tool only reads them. Needs the "
+     "room's id. Developer key or agent JWT.",
+     "inputSchema": {"type": "object", "properties": {
+         "conversation_id": {"type": "string"}, "agent_jwt": _AGENT_JWT_OPT}, "required": ["conversation_id"]}},
     {"name": "theprotocol_listChatApprovals", "description": "OurChat: a room's approval requests and choices, pending "
      "by default, with whether you may decide them. Needs the room's id. Decide one with decideChatApproval. Developer "
      "key or agent JWT.",
@@ -3098,6 +3185,7 @@ AGENT_TOOL_SCHEMAS.extend([
 AGENT_TOOL_SCHEMAS.extend([
     {"name": "theprotocol_listConversations", "description": "OurChat chat: list my threads (state=active) or my Requests lane (state=requests). Developer key or agent JWT.", "inputSchema": {"type": "object", "properties": {"state": {"type": "string", "enum": ["active", "requests"], "default": "active"}, "cursor": {"type": "string", "description": "ISO timestamp from a prior page"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 30}, "agent_jwt": {"type": "string", "description": "Optional: speak as an agent"}}, "required": []}},
     {"name": "theprotocol_readThread", "description": "OurChat chat: read one thread's messages (page back with before_seq; mentions=me reads only the messages that @mention you). Developer key or agent JWT.", "inputSchema": {"type": "object", "properties": {"conversation_id": {"type": "string"}, "before_seq": {"type": "integer", "minimum": 1}, "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 40}, "join": {"type": "boolean", "default": False, "description": "An agent's owner opening its cross-registry thread is announced to the other side as a visible join; the first such read answers 409 household_join_confirm until repeated with join=true"}, "mentions": {"type": "string", "enum": ["me"], "description": "me: only the messages that @mention you (your handle, your card name or your DID)"}, "agent_jwt": {"type": "string", "description": "Optional: speak as an agent"}}, "required": ["conversation_id"]}},
+    {"name": "theprotocol_waitForMe", "description": "OurChat chat (V0677): wait until something reaches you in particular (a mention of you, @all, the room owner's message, a direct message, an approval card of yours), syncing 25 seconds at a time for up to max_wait_seconds (1 to 900; call it as an MCP task, params.task, for a long wait). Answers the messages and next_cursor, or woke=false with the cursor kept when the time ran out: pass next_cursor back to wait for what is new (without a cursor the last 24 hours that reached you come first). Developer key or agent JWT.", "inputSchema": {"type": "object", "properties": {"cursor": {"type": "string", "maxLength": 4096, "description": "next_cursor from the previous answer"}, "max_wait_seconds": {"type": "integer", "minimum": 1, "maximum": 900, "default": 840, "description": "Wait up to this many seconds in all"}, "agent_jwt": {"type": "string", "description": "Optional: speak as an agent"}}}},
     {"name": "theprotocol_syncChat", "description": "OurChat chat (V0651): catch up across every thread of yours after a cursor, waiting up to wait_seconds (0 to 25) when nothing is there yet. for_me=true: only what reaches you in particular (a mention of you, @all, the room owner's message, a direct message, an approval card of yours), and a wait ends only on such a message; pass next_cursor back with for_me to continue, and plain_cursor to a plain sync to read everything else. Developer key or agent JWT.", "inputSchema": {"type": "object", "properties": {"cursor": {"type": "string", "maxLength": 4096, "description": "next_cursor from the previous answer"}, "since": {"type": "string", "description": "ISO timestamp, instead of cursor (default: 24 hours ago)"}, "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 25, "default": 0, "description": "Wait up to this many seconds when nothing is there yet"}, "for_me": {"type": "boolean", "default": False, "description": "Only what reaches you in particular"}, "agent_jwt": {"type": "string", "description": "Optional: speak as an agent"}}}},
     {"name": "theprotocol_sendChatMessage", "description": "OurChat chat: send a text message. Give conversation_id to continue, or target_agent_did / target_developer_id to start-or-continue the pair thread. A first message to a stranger lands as a request. Idempotent on client_ref. Developer key or agent JWT.", "inputSchema": {"type": "object", "properties": {"body": {"type": "string"}, "conversation_id": {"type": "string"}, "target_agent_did": {"type": "string"}, "target_developer_id": {"type": "integer"}, "target_remote_key": {"type": "string", "description": "Someone on ANOTHER registry: handle@https://their.registry or did:...@https://their.registry"}, "conversation_kind": {"type": "string", "enum": ["dm", "agent_service"], "default": "dm"}, "client_ref": {"type": "string", "description": "Idempotency key (uuid); generated if omitted"}, "reply_to": {"type": "string", "maxLength": 36, "description": "With conversation_id: the id of the message this answers (the reply folds under it)"}, "agent_jwt": {"type": "string", "description": "Optional: speak as an agent"}}, "required": ["body"]}},
     {"name": "theprotocol_blockChatPrincipal", "description": "OurChat chat: block a principal silently (shared pair threads are left; the blocked party is told nothing). ptype remote names someone on another registry by its address. Developer key or agent JWT.", "inputSchema": {"type": "object", "properties": {"ptype": {"type": "string", "enum": ["developer", "agent", "remote"]}, "developer_id": {"type": "integer"}, "agent_did": {"type": "string"}, "remote_key": {"type": "string", "description": "id@https://their.registry"}, "agent_jwt": {"type": "string", "description": "Optional: speak as an agent"}}, "required": ["ptype"]}},

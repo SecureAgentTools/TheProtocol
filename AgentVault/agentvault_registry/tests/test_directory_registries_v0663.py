@@ -367,7 +367,7 @@ def _app(monkeypatch, *, index=None, error=None, configured=True):
     from agentvault_registry import database
     from agentvault_registry.routers import public_directory as route
 
-    async def index_rows():
+    async def index_rows(url=None):          # V0674 74-X3: the reader names the index it asks
         if error:
             raise dr.IndexUnavailable(error)
         return index or []
@@ -431,7 +431,7 @@ def test_an_index_that_serves_no_cards_yet_still_lists_its_registries_each_unver
     """The registry may ship before the Directory that serves `card`: its rows are listed, each unverified, and why."""
     asked = []
 
-    async def ask(query):
+    async def ask(query, url=None):
         asked.append(query)
         if query == dr.INDEX_QUERY:      # (cardEpoch is in both queries; only the first asks for card)
             return {"errors": [{"message": "Cannot query field 'card' on type 'Registry'."}]}
@@ -446,7 +446,7 @@ def test_an_index_that_serves_no_cards_yet_still_lists_its_registries_each_unver
 
 
 def test_an_index_that_refuses_the_query_is_unavailable_with_its_reason(monkeypatch):
-    async def ask(query):
+    async def ask(query, url=None):
         return {"errors": [{"message": "the reader gate refused this caller"}]}
     monkeypatch.setattr(dr, "_ask_index", ask)
     with pytest.raises(dr.IndexUnavailable) as e:
@@ -462,7 +462,7 @@ def test_the_route_keeps_its_answer_for_a_while(monkeypatch):
     async def redis():
         return shared
 
-    async def rows():
+    async def rows(url=None):
         calls.append(1)
         return [_row(eu)]
     monkeypatch.setattr(dr, "redis_handle", redis)

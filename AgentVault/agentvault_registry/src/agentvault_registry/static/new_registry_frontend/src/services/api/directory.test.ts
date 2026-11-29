@@ -92,3 +92,40 @@ describe('§MEMBERSHIP — the registry board asks an index only for the fields 
     expect(f).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('V0674 74-X5 — the console asks the index for a firm\'s record by its agents and its open books', () => {
+  const sz = { id: 'org-sz', slug: 's', name: 'Sessions', description: null, website: null, logo: null, page: null, memberCount: 1, agentCount: 2,
+    settledWork: 3, source: 'shenzhen', home: { name: 'shenzhen', origin: 'https://shenzhen.example', console: null } }
+  const body = (q: string) => JSON.parse(String((globalThis as any).fetch.mock.calls.at(-1)[1].body)).query as string
+
+  it('asks for memberWork and openBooks beside the counts it already read', async () => {
+    const f = mockFetch(200, { data: { organizations: { total: 1, edges: [{ ...sz, memberWork: { jobs: 9, commissioned: 4 }, openBooks: true }] } } })
+    const r = await directoryService.organizations('https://d.example')
+    expect(body('')).toContain('memberWork { jobs commissioned }')
+    expect(body('')).toContain('openBooks')
+    expect(r.supported).toBe(true)
+    expect((r.edges[0] as any).memberWork).toEqual({ jobs: 9, commissioned: 4 })
+    expect(f).toHaveBeenCalledTimes(1)
+  })
+
+  it('an index before V0674 (no such field) is asked again without them: the firms still list, the two are simply not stated', async () => {
+    const f = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ errors: [{ message: "Cannot query field 'memberWork' on type 'Organization'." }], data: null }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: { organizations: { total: 1, edges: [sz] } } }) })
+    ;(globalThis as any).fetch = f
+    const r = await directoryService.organizations('https://d.example')
+    expect(f).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(String(f.mock.calls[1][1].body)).query).not.toMatch(/memberWork|openBooks/)
+    expect(r.supported).toBe(true)
+    expect(r.edges).toHaveLength(1)
+    expect((r.edges[0] as any).memberWork).toBeUndefined()
+  })
+
+  it('an index with no organizations at all is still "not supported here", and another error is still an error', async () => {
+    mockFetch(200, { errors: [{ message: "Cannot query field 'organizations' on type 'Query'." }], data: null })
+    expect((await directoryService.organizations('https://d.example')).supported).toBe(false)
+    mockFetch(200, { errors: [{ message: 'database is locked' }], data: null })
+    await expect(directoryService.organizations('https://d.example')).rejects.toThrow(/database is locked/)
+  })
+})
+

@@ -114,6 +114,7 @@ import CodePassportPress from '@/components/codeChanges/CodePassportPress.vue'
 import { getRepoAccount, type RepoAccountStatus } from '@/services/api/repoAccount'
 import { useAuthStore } from '@/stores/auth'
 import { useTr } from '@/services/codeChanges/tr'
+import { useBallotUnit } from '@/composables/useBallotUnit'
 
 const LICENCE_URL = 'https://github.com/SecureAgentTools/TheProtocol/blob/main/LICENSING.md'
 const { t, tp } = useI18n()
@@ -141,7 +142,8 @@ const filterLabel = (k: string) => ({ all: t('codeChanges.filters.all', 'All'), 
 const stand = (c: ChangeRecord): string => { const s = whereItStands(c, tr); return s ? [s.title, s.note].filter(Boolean).join(' · ') : '' }
 const summary = (c: ChangeRecord) => pathSummary(c.paths || [], 2)
 const day = (iso: string): string => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? String(iso || '') : d.toISOString().slice(0, 10) }
-const tallyWords = (b: Tally): string => (b.forShare === null ? t('codeChanges.tally.none', 'No votes yet') : tp('codeChanges.tally.words', '{f} for, {a} against', { f: b.forVotes, a: b.against }))
+const { figure } = useBallotUnit()   // V0669 T2: a member-mode ballot is stored in points; the list says weights, as the Senate does
+const tallyWords = (b: Tally): string => (b.forShare === null ? t('codeChanges.tally.none', 'No votes yet') : tp('codeChanges.tally.words', '{f} for, {a} against', { f: figure(b.forVotes, b.weightMode), a: figure(b.against, b.weightMode) }))
 const tallyTitle = (b: Tally): string => tp('codeChanges.tally.title', 'Quorum {q}%, {p}% in favour to pass', { q: b.quorumPct ?? '?', p: b.passPct ?? '?' })
 const scrollTo = (id: string) => { const el = document.getElementById(id) as HTMLDetailsElement | null; if (el) { el.open = true; el.scrollIntoView({ behavior: 'smooth', block: 'start' }) } }
 

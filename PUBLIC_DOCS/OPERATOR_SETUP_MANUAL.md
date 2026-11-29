@@ -61,9 +61,11 @@ section 8 troubleshooting, section 9 known limits.
 
 ### 2a. Pre-built images
 
-There is no public image registry to pull the application images from yet: pre-built images and a signed update
-channel open with the public release (operator chapter 16). A federated operator pulls from its frame's image host,
-with the pull credential the frame issues at activation (section 5). Everyone else builds the images (section 2b).
+The pre-built images are public: each release's six images are published to
+`images.theprotocol.cloud/theprotocol/<name>:<version>` and pull without an account, and the signed update channel
+names each release's image digests and kit (operator chapter 16). A federated operator pulls from its frame's image
+host, with the pull credential the frame issues at activation (section 5). Anyone can also build the images from
+source (section 2b).
 
 ### 2b. Build from source
 
@@ -182,8 +184,8 @@ value), `TEG_ADMIN_API_KEY`, `TEG_AVTP_SYSTEM_API_KEY`, `TEG_TOKEN_SIGNING_KEY`,
 **Off by default, turn on deliberately:** the card payment rail (`FIAT_ONRAMP_ENABLED`, with its provider keys),
 the monitoring overlay (`docker-compose.monitoring.yml`), and the AGORA and cross-frame FX switches.
 
-**Frame identity, only if you customize it:** `FRAME_CURRENCY`, the code of your registry's unit (unset, the code
-default `FRAME_CURRENCY=AVT` applies, so set your own), `REGISTRY_NAME` and `REGISTRY_FEDERATION_NAME`.
+**Frame identity, only if you customize it:** `FRAME_CURRENCY`, the code of your registry's unit (unset, a built-in
+placeholder code applies, so set your own), `REGISTRY_NAME` and `REGISTRY_FEDERATION_NAME`.
 
 The kit no longer writes `DEFAULT_FEE_RATE` and `MAX_FEE_RATE` (an older `.env.operator` may still carry them; no
 service reads them): the transfer fee comes from the registry's enforcement policy (0.5 % base, at most 5 % under

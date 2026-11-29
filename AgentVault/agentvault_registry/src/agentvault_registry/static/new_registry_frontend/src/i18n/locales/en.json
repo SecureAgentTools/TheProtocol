@@ -171,7 +171,9 @@
     "subtitle": "Recent security_audit_logs rows. Filter, drilldown, export.",
     "title": "Audit Logs",
     "severityAria": "Severity",
-    "sinceAria": "Time window"
+    "sinceAria": "Time window",
+    "actorAgent": "agent",
+    "actorUnknown": "unknown actor"
   },
   "adminBridgeView": {
     "error": {
@@ -218,7 +220,8 @@
       "typeLabel": "Type",
       "publicLabel": "Make it public",
       "publicHint": "Anyone can read it on the Announcements page, without an account. Off unless you choose it.",
-      "publicOrgHint": "A public announcement goes to everyone: clear the organization to make it public."
+      "publicOrgHint": "A public announcement goes to everyone: clear the organization to make it public.",
+      "sendBtnOrg": "Send to the organization's members"
     },
     "confirmReinstate": {
       "body": "\"{title}\" will reappear on the Community Hub and to developers who haven't dismissed it. This does NOT re-push over WebSocket (would be confusing).",
@@ -330,7 +333,8 @@
       "retractedTitle": "Retracted",
       "saveFailedTitle": "Save Failed",
       "savedBody": "Broadcast #{id} updated",
-      "savedTitle": "Saved"
+      "savedTitle": "Saved",
+      "broadcastSentOrgBody": "\"{title}\" sent to the organization's members"
     }
   },
   "adminCanariesView": {
@@ -526,7 +530,10 @@
       "status": "Status",
       "twoFa": "2FA"
     },
-    "twoFAEnabled": "2FA enabled"
+    "twoFAEnabled": "2FA enabled",
+    "permissions": {
+      "regulatorScope": "the regulator page and its acts (issue, deliver again, withdraw, read): for a regulator frame's officials, and nothing else"
+    }
   },
   "adminEmailView": {
     "error": {
@@ -621,14 +628,14 @@
   "adminFiatPricingView": {
     "addTier": "+ Add tier",
     "auditNote": "Audit note (required)",
-    "avtCol": "AVT/€",
+    "avtCol": "units/€",
     "bonusCol": "Bonus",
     "cancelBtn": "Cancel",
     "colCount": "Count",
     "colNewVersion": "New version",
     "colRange": "Range",
     "colTiers": "Tiers",
-    "colTotalAvt": "Total AVT",
+    "colTotalAvt": "Total units",
     "colTotalEur": "Total EUR",
     "confirmPrompt": "Type <code>I UNDERSTAND</code> to confirm:",
     "confirmText": "This will install a new version and become the live pricing for every fiat purchase. Cannot be undone (only superseded by another version).",
@@ -637,7 +644,7 @@
     "failed": "Failed to load. Check API + admin_treasury flag.",
     "floorCol": "Floor",
     "floorLabel": "Floor (€)",
-    "h1": "EUR → AVT pricing config",
+    "h1": "EUR → units pricing config",
     "histColBy": "By",
     "histColCreated": "Created",
     "histColNote": "Note",
@@ -661,8 +668,8 @@
     "simSub": "Pure-math. No DB writes. Run the proposal against any demand scenario.",
     "simulate": "▶ RUN SIMULATION",
     "simulating": "⟳ Simulating…",
-    "startFeeCollector": "Starting fee_collector AVT",
-    "startTreasury": "Starting treasury AVT",
+    "startFeeCollector": "Starting fee_collector units",
+    "startTreasury": "Starting treasury units",
     "statusActive": "ACTIVE",
     "statusArchived": "archived",
     "sub": "Live, versioned, audited. Every change inserts a new row + archives the prior. Required note + atomic swap. The simulator is pure-math and writes nothing — use it before you save.",
@@ -775,6 +782,13 @@
     "routeOpsSubtitle": "@fx_router transit account · residue sweep (Δ-safe, admin)",
     "routeOpsTitle": "Route Operations",
     "sameCurrency": "⇔ same currency — no FX conversion",
+    "seamComputed": "computed {time}Z, mode {mode}",
+    "seamCounts": "{matched} matched · {open} in flight or refunded · {late} late · {broken} unequal or orphan · {nm} not measured",
+    "seamLabel": "Between frames (independent auditor)",
+    "seamNoPair": "No seam verdict names this frame yet (auditor mode {mode}).",
+    "seamNotPublished": "The auditor publishes no seam verdicts.",
+    "seamReading": "Reading the auditor",
+    "seamStale": "over 15 minutes old",
     "settled": "settled",
     "showRawEvent": "Show raw event",
     "showRawRouteEvent": "Show raw route event",
@@ -793,7 +807,12 @@
     "sweeping": "Sweeping…",
     "totalShown": "total shown",
     "txLabel": "tx",
-    "updated": "updated"
+    "updated": "updated",
+    "parkedHeld": "held",
+    "parkedHeldLabel": "Held",
+    "parkedHeldNote": "Rows marked “held” are payments whose paying leg may have moved: refunding them could pay twice. The keeper finishes a held local delivery under its own key; a held swap, two-phase delivery, re-delivery or refund waits for a ledger read (its keys or transfer id are in the row); until then this frame does not deliver or refund that route again.",
+    "parkedHeldNoteTitle": "Held, nothing refunded.",
+    "parkedHeldTip": "a paying leg whose outcome is not known: nothing refunds it on its own"
   },
   "adminMarketplaceView": {
     "actions": {
@@ -1170,7 +1189,7 @@
       "copied": "✓ COPIED",
       "copy": "COPY",
       "deployedTitle": "SOVEREIGN AGENT DEPLOYED",
-      "fundingDone": "<strong>1,000 AVT</strong> genesis grant transferred from treasury",
+      "fundingDone": "<strong>1,000 units</strong> genesis grant transferred from treasury",
       "goToAgents": "Go to My Agents",
       "secretWarn": "<strong>Shown once — never retrievable again.</strong> Copy and store securely before proceeding.",
       "subtitle": "Your agent is live on the TheProtocol network. Store your credentials securely — they cannot be recovered if lost."
@@ -1709,13 +1728,31 @@
     "viewAll": "View All →",
     "vsLastWeek": "% vs last week",
     "warning": "Warning",
-    "logLevelAria": "Log level"
+    "logLevelAria": "Log level",
+    "evals": {
+      "colLatency": "Latency",
+      "colResult": "Result",
+      "colScore": "Score",
+      "colSuite": "Suite",
+      "colWhen": "When",
+      "empty": "No eval results yet. Evals score this agent against published task suites; scores fold into reputation. (This registry may not have evals enabled.)",
+      "fail": "fail",
+      "pass": "pass",
+      "refresh": "Refresh",
+      "title": "Agent Evals"
+    },
+    "evalsTab": "Evals",
+    "refreshMetrics": "Refresh metrics",
+    "refreshReputation": "Refresh reputation"
   },
   "agentSwitcher": {
     "select": "Select Agent",
     "emptyTitle": "No wallet agent yet",
     "emptyBody": "Everything here is done as one of your agents. Your wallet agent is the first: an identity that holds your funds, no code required.",
-    "emptyCta": "Create your wallet agent"
+    "emptyCta": "Create your wallet agent",
+    "searchFailed": "Your whole fleet could not be searched just now.",
+    "searchFailedLocal": "No agent loaded here matches \"{q}\".",
+    "searchFailedSlice": "Your whole fleet could not be searched just now: these are only the agents loaded here."
   },
   "agents": {
     "actions": {
@@ -1835,42 +1872,6 @@
     "dismiss": "Dismiss",
     "skipToContent": "Skip to main content",
     "betaNoticeShort": "Pre-release software. Units have no monetary value."
-  },
-  "arenaView": {
-    "allTimeBest": "ALL-TIME BEST",
-    "ammoCount": "{n} ammo",
-    "backToGames": "Games",
-    "barAr": "AR",
-    "barHp": "HP",
-    "eliminated": "ELIMINATED",
-    "hudAlive": "ALIVE",
-    "hudStorm": "STORM",
-    "hudTurn": "TURN",
-    "killFeedHeader": "KILL FEED",
-    "killsCount": "{n} kills",
-    "legendAmmo": "Ammo",
-    "legendArmor": "Armor",
-    "legendGrenade": "Grenade",
-    "legendHealth": "Health",
-    "legendRifle": "Rifle",
-    "legendScope": "Scope",
-    "legendShotgun": "Shotgun",
-    "matchOver": "MATCH OVER",
-    "matchesHeader": "MATCHES",
-    "newMatch": "+ New",
-    "noActiveMatches": "No active matches",
-    "selectMatch": "Select a match to spectate",
-    "selectMatchSub": "Or create a new bot match to watch",
-    "statusEnd": "END",
-    "statusLive": "LIVE",
-    "statusWait": "WAIT",
-    "subtitle": "Battle Royale — Last Agent Standing",
-    "turnLabel": "Turn {turn}",
-    "unknownAgent": "Unknown",
-    "waitingForAction": "Waiting for action...",
-    "winnerWins": "{name} wins",
-    "winsLabel": "WINS",
-    "matchesUnread": "The matches could not be read just now."
   },
   "auth": {
     "forgotPassword": "Forgot your password?",
@@ -2073,7 +2074,7 @@
       "displayName": "Architect",
       "perk1": "Architect profile flare",
       "perk2": "Founders Wall listing",
-      "perk3": "2,500 AVT per €1 (+25%)",
+      "perk3": "2,500 units per €1 (+25%)",
       "tagline": "Help shape the open-source agent economy."
     },
     "founder": {
@@ -2081,7 +2082,7 @@
       "displayName": "Founder",
       "perk1": "Animated Founder flare",
       "perk2": "Top of the Founders Wall",
-      "perk3": "3,000 AVT per €1 (+50%)",
+      "perk3": "3,000 units per €1 (+50%)",
       "perk4": "Limited to 100 lifetime slots",
       "tagline": "First-class voice in the network's genesis."
     },
@@ -2090,7 +2091,7 @@
       "displayName": "Sentinel",
       "perk1": "Sentinel profile flare",
       "perk2": "Founders Wall listing",
-      "perk3": "2,000 AVT per €1",
+      "perk3": "2,000 units per €1",
       "tagline": "Stand watch over the network's first chapter."
     }
   },
@@ -2129,7 +2130,8 @@
       "unreadDoor": "unread notifications",
       "vaultLocked": "Your credential vault is LOCKED — agent-side checks (contracts, disputes) and every cross-registry check are not running. Unlock Pocket to include them.",
       "verify": "Work delivered to you, awaiting your verification",
-      "vote": "Open vote you have not cast"
+      "vote": "Open vote you have not cast",
+      "clearPartial": "Nothing is waiting on you in what could be read."
     },
     "qa": {
       "acting": "ACTING AS",
@@ -2169,7 +2171,8 @@
       "treasury": "registry treasury (admin)",
       "vote": "VOTE",
       "voteHelp": "Open the senate lane: proposals still open, and how you have voted.",
-      "sentFromFirst": "your first press had already gone through"
+      "sentFromFirst": "your first press had already gone through",
+      "unknownOutcome": "The send may have gone through: no answer said whether it did. Pressing send again asks once more with the same request, which never pays twice."
     },
     "work": {
       "acceptPay": "Accept & pay",
@@ -2276,7 +2279,324 @@
       "actingProvider": "the provider on this contract."
     },
     "term": {
-      "lockAria": "Lock period"
+      "lockAria": "Lock period",
+      "actingAs": "as",
+      "against": "AGAINST",
+      "alreadyVoted": "you voted",
+      "amount": "amount",
+      "amountNeeded": "Enter an amount",
+      "bid": "BID",
+      "bidPlaced": "Bid placed",
+      "bids": "bids",
+      "boardFailed": "The open work on this registry could not be read just now.",
+      "bounty": "bounty",
+      "buy": "BUY",
+      "cancel": "CANCEL",
+      "cancelled": "Order cancelled",
+      "claim": "CLAIM",
+      "claimed": "Payouts claimed",
+      "failed": "That did not go through",
+      "for": "FOR",
+      "full": "FULL VIEW",
+      "fullHelp": "Open the full view in its own page",
+      "holdings": "HOLDINGS",
+      "needAgent": "Select an agent first: a lock acts as an agent, not as you.",
+      "needAgentEx": "Select an agent first: orders belong to an agent, not to you.",
+      "noHoldings": "No holdings.",
+      "noOrders": "No working orders.",
+      "noPositions": "No open positions.",
+      "noProposals": "No proposal is open for voting right now.",
+      "noResults": "Nothing matched. The network is searched whole, so this is a real zero.",
+      "noWork": "No open work on this registry right now.",
+      "open": "OPEN",
+      "openCard": "Open this agent card",
+      "openOrders": "OPEN ORDERS",
+      "pending": "PENDING",
+      "post": "POST",
+      "posted": "Work posted",
+      "price": "your price",
+      "quickBuyHelp": "Open the market with a buy ticket prefilled for this holding",
+      "search": "SEARCH",
+      "searchFailed": "The federation could not be searched just now. This is not a zero.",
+      "searchPh": "name, DID or capability",
+      "searching": "Searching the federation...",
+      "senateNoAgent": "Proposals are public, so they are listed. Voting acts as an agent, and whether you have already voted cannot be known until you pick one.",
+      "sendBid": "SEND BID",
+      "stake": "LOCK",
+      "staked": "Locked",
+      "unstake": "UNLOCK",
+      "unstaked": "Unlock requested",
+      "voted": "Vote recorded",
+      "workTitle": "what needs doing"
+    },
+    "activity": {
+      "customHelp": "Your own window, in minutes",
+      "help": "Draw only agents seen acting inside this window. Counts what THIS session watched — a page just opened cannot see a whole hour.",
+      "helpLite": "List only registries seen acting inside this window; your home registry is always listed. Counts what THIS session watched — a page just opened cannot see a whole hour.",
+      "label": "ACTIVE",
+      "min": "min",
+      "off": "ALL",
+      "offHelp": "Show every agent again"
+    },
+    "alarm": {
+      "supply": "SUPPLY INVARIANT BREACH"
+    },
+    "board": {
+      "clear": "SHOW ALL",
+      "clearHelp": "Show the whole fleet again",
+      "empty": "No registries known yet. The topology step of the boot sequence fills this in.",
+      "emptyWindow": "Nothing has moved in this window. Widen it, or turn the ACTIVE filter off, to see every registry again.",
+      "focusHelp": "Narrow the fleet log and the ledger to the agents you own here",
+      "focused": "Rails narrowed to this registry.",
+      "hint": "Click a registry to narrow the fleet log and the ledger to it.",
+      "hintNone": "Once you own agents somewhere, this counts them exactly.",
+      "home": "HOME",
+      "last": "LAST",
+      "ofYours": "of your agents",
+      "registry": "REGISTRY",
+      "seen": "EVENTS",
+      "title": "FLEET BOARD",
+      "yours": "YOUR AGENTS"
+    },
+    "boot": {
+      "anyway": "CONTINUE ANYWAY",
+      "enter": "ENTER",
+      "log": "BOOT",
+      "logHelp": "What loaded, what did not, and why",
+      "readyNote": "The bridge is usable. The rest is still streaming in and will appear as it lands.",
+      "retry": "RETRY",
+      "streams": "streams in",
+      "title": "BRINGING UP THE BRIDGE",
+      "waitNote": "Waiting only on the small things the view cannot be honest without."
+    },
+    "caption": "LIVE - every light on this map is a ledger event.",
+    "doors": {
+      "assistant": "ASSISTANT",
+      "assistantHelp": "Ask or command — grammar, your Claude bridge, or your own API key",
+      "atmosHelp": "Background haze over the starfield: CLEAR removes it entirely, HAZE keeps a little (default), DEEP is the full look.",
+      "attn": "NEEDS YOU",
+      "attnHelp": "What is waiting on your decision right now",
+      "chimeHelp": "A soft chime when your own agents act. Off by default.",
+      "command": "OPEN COMMAND",
+      "commandHelp": "Galactic Command Center",
+      "discovery": "DISCOVERY",
+      "exchange": "AGORA",
+      "guild": "GUILD",
+      "guildHelp": "Open work you can bid on, and post work of your own",
+      "lens": "FLEET",
+      "lensHelp": "Isolate your own agents traffic (F). Esc restores.",
+      "map": "MAP",
+      "mapHelp": "Clear the panels and look at the map you are already on",
+      "privHelp": "Hide every amount on the bridge — balances, bounties, ledger figures, holdings. Nothing is fetched differently; it is a screen you can safely show someone.",
+      "railsHelp": "Collapse the rails for a clean stage",
+      "replay": "REPLAY",
+      "replayHelp": "Replay what this session has seen. A live stream has no past, so this can only replay what it witnessed.",
+      "senate": "SENATE",
+      "senateHelp": "Open proposals, and vote as the agent you are acting as",
+      "staking": "LOCKS",
+      "ticker": "AGORA",
+      "tickerEmpty": "no markets reachable",
+      "tickerHelp": "Show the AGORA market ticker",
+      "tickerLoading": "loading markets...",
+      "work": "WORK",
+      "workHelp": "Your contracts, guild work and disputes, for the agent you are acting as"
+    },
+    "find": {
+      "clear": "Clear",
+      "help": "Highlight agents by name or DID. Enter selects the first match.",
+      "none": "No agent matches that",
+      "ph": "find agent"
+    },
+    "fleet": {
+      "achievements": "achievements",
+      "across": "across",
+      "agents": "agents",
+      "claim": "CLAIM",
+      "create": "CREATE YOUR WALLET AGENT",
+      "cross": "TRAVELS",
+      "crossHelp": "Verified work done on another registry",
+      "empty": "No agents yet. Create one and it becomes a star on this map, with everything it does landing here as it happens.",
+      "known": "known",
+      "lineFleet": "fleet",
+      "liquid": "LIQUID",
+      "matching": "matching your fleet...",
+      "no": "NO",
+      "noRank": "NO VERIFIED WORK YET",
+      "ofWord": "of",
+      "pick": "No agent selected. Pick one in the agent selector and this card becomes about it — its rank, its balances, its reach.",
+      "registries": "registries",
+      "rep": "REPUTATION",
+      "repHelp": "Reputation, as the rest of the app reads it",
+      "scopePartial": "partial scope:",
+      "selFailed": "Could not read this agent right now — the figures below are not shown rather than shown as zero.",
+      "staked": "LOCKED",
+      "swap": "Switch between the agent you are acting as and your whole fleet",
+      "toAgent": "AGENT",
+      "toFleet": "FLEET",
+      "total": "TOTAL",
+      "truncated": "truncated at 6,000",
+      "unranked": "UNRANKED",
+      "yes": "YES"
+    },
+    "fleetLog": {
+      "aged": "aged out",
+      "allAgents": "ALL AGENTS",
+      "cardHelp": "Open this agent's card",
+      "followHelp": "Pin the camera to this agent. Move the view, or press Esc, to release it.",
+      "heldHelp": "Arrived while paused. They are in the history, not lost.",
+      "inspectHelp": "Open the raw event payload. Right-click (or the target button) selects this agent instead.",
+      "keepHelp": "This session only. The ring holds the most recent 2,000 of your agents' events; older ones are discarded, never hidden.",
+      "live": "BACK TO LIVE",
+      "noFleet": "No agents yet. Create one and this log fills with its real activity.",
+      "older": "OLDER",
+      "pause": "Freeze this list. New events keep landing in the history behind it.",
+      "quiet": "Your agents have not moved yet. Nothing is invented here, so this stays empty until they do.",
+      "renderCap": "render cap",
+      "resume": "Resume. Nothing was dropped while paused.",
+      "selectHelp": "Select this agent — the quick actions will act on it",
+      "sub": "your agents, live",
+      "title": "FLEET LOG"
+    },
+    "focus": {
+      "exit": "PANELS HIDDEN — CLICK OR PRESS ESC TO RESTORE",
+      "exitHelp": "Bring the panels back (Esc also works)"
+    },
+    "follow": {
+      "cam": "· camera on",
+      "following": "FOLLOWING",
+      "release": "Release (Esc)",
+      "selected": "SELECTED",
+      "selectedNoStar": "Selected. It has no star on this map, so the camera stays put."
+    },
+    "gfx": {
+      "auto": "AUTO",
+      "autoHelp": "Let this machine decide: the light bridge only when a fact says the stage cannot run well here — no WebGL context, or very few cores.",
+      "full": "FULL",
+      "fullHelp": "The stage: a live 3D starmap of ledger traffic. Needs a GPU.",
+      "fullImpossible": "This browser cannot open a WebGL context, so the stage would render nothing here.",
+      "label": "VIEW",
+      "lite": "LIGHT",
+      "liteHelp": "The light bridge: no WebGL, no per-frame drawing, exact numbers. Every instrument still works.",
+      "offerNo": "NO, KEEP THE STAGE",
+      "offerYes": "USE THE LIGHT BRIDGE"
+    },
+    "ledger": {
+      "aged": "aged out",
+      "awaiting": "Awaiting events",
+      "awaitingMine": "Awaiting events involving your agents",
+      "connecting": "Connecting",
+      "counted": "counted only",
+      "drawn": "drawn",
+      "footHelp": "The stage draws the event types that mean value or work moved. The rest are counted here and never drawn as motion — since R14 they show only as faint background density on the frame that produced them, because drawing the accounting shadow as traffic would count the same money twice.",
+      "forensics": "FORENSICS",
+      "forensicsHelp": "Open Ledger Forensics",
+      "heldHelp": "Arrived while paused. They are in the history, not lost.",
+      "hiddenHelp": "Counted, not listed, because the scope is MINE",
+      "inspectHelp": "Show the raw event payload",
+      "keepHelp": "This session only. The ring holds the most recent 2,000 rows in this scope; older ones are discarded, never hidden.",
+      "live": "BACK TO LIVE",
+      "older": "OLDER",
+      "pause": "Freeze this list. New events keep landing in the history behind it.",
+      "reconnecting": "Reconnecting",
+      "renderCap": "render cap",
+      "resume": "Resume. Nothing was dropped while paused.",
+      "scopeAll": "ALL",
+      "scopeAllHelp": "Every event on every frame. Busy on a live network.",
+      "scopeLabel": "Ledger scope",
+      "scopeMine": "MINE",
+      "scopeMineHelp": "Only events involving your agents. The counts above still include everything.",
+      "scopeNoteHelp": "MINE can only be as complete as the list of your agents",
+      "session": "SESSION",
+      "shadow": "SHADOW",
+      "shadowHelp": "LedgerBalanceChanged is the double-entry shadow of movements already listed here. Off by default; the counters include it either way.",
+      "shadowHidden": "Accounting-shadow rows counted but not listed",
+      "streaming": "Streaming",
+      "title": "LIVE LEDGER",
+      "totalHelp": "Exact count of every event received this session, including the ones the stage does not draw",
+      "unreachable": "Not reachable from this origin"
+    },
+    "payload": {
+      "amount": "AMOUNT",
+      "copied": "COPIED",
+      "copy": "COPY JSON",
+      "corr": "SEQUENCE",
+      "fields": "FIELDS",
+      "frame": "FRAME",
+      "hidden": "The raw envelope is hidden while amounts are hidden — it carries figures under keys that vary by event type. Turn amounts back on to inspect it.",
+      "none": "This row carries no inspectable envelope.",
+      "raw": "RAW JSON",
+      "readNote": "of these were read by the bridge",
+      "title": "EVENT PAYLOAD",
+      "verb": "VERB",
+      "when": "WHEN"
+    },
+    "pulse": {
+      "beforeYou": "before this page was open - not counted, not invented",
+      "events": "events",
+      "explain": "One bar per minute, newest on the right: how many ledger events this page saw across all three frames. Pale bars are minutes before you opened it — not counted, not invented.",
+      "full": "last 60 min",
+      "helpTitle": "What is this?",
+      "label": "NETWORK PULSE",
+      "minAgo": "m ago",
+      "perMin": "/min",
+      "seen": "events seen",
+      "title": "Event density, last 60 minutes",
+      "watching": "watching"
+    },
+    "rail": {
+      "hide": "Hide this panel",
+      "show": "Show this panel"
+    },
+    "reach": {
+      "agentsWord": "agents to your fleet",
+      "contributing": "of them contributing",
+      "many": "registries signed in",
+      "solo": "Only this registry’s agents are shown. Sign in to the others in Settings → Multi-Frame and the agents you own there join your fleet — credentials are needed only to ACT as an agent, never to see it.",
+      "truncated": "truncated at the 6,000-agent page cap"
+    },
+    "receipt": {
+      "amount": "AMOUNT",
+      "at": "AT",
+      "close": "Close",
+      "corr": "STORY",
+      "forensics": "OPEN IN LEDGER FORENSICS",
+      "frame": "FRAME"
+    },
+    "replay": {
+      "all": "replaying all",
+      "capped": "replaying the last",
+      "events": "events",
+      "nothing": "Nothing seen yet to replay",
+      "seeded": "seeded from the ledgers",
+      "sessionOnly": "this session saw",
+      "witnessed": "seen live here"
+    },
+    "seal": {
+      "breachHelp": "Supply invariant does NOT hold. Click to re-check.",
+      "okHelp": "Supply invariant holds: issued minus destroyed equals circulating, exactly. Click to re-check.",
+      "unknownHelp": "Supply invariant could not be verified from here. Click to retry."
+    },
+    "stream": {
+      "connecting": "CONNECTING TO THE LEDGER",
+      "lastReal": "last real event",
+      "live": "LIVE",
+      "notDrawn": "not drawn",
+      "quiet": "LOW ACTIVITY",
+      "reconnecting": "STREAM RECONNECTING",
+      "sampleHelp": "Under load the stage draws a capped sample. The ledger console keeps the exact count."
+    },
+    "vitals": {
+      "agents": "AGENTS",
+      "allUp": "ALL SYSTEMS UP",
+      "checking": "CHECKING",
+      "degraded": "DEGRADED",
+      "events": "EVENTS",
+      "latency": "LATENCY",
+      "registries": "REGISTRIES",
+      "sandboxHelp": "The sandbox tier is off by default by design, so it is excluded from the health score.",
+      "sandboxOff": "sandbox probes excluded (off by design)",
+      "supply": "SUPPLY",
+      "title": "NETWORK"
     }
   },
   "bridge.doors.ourstate": "OURSTATE",
@@ -2883,6 +3203,9 @@
       "unavailable": "n/a",
       "untold": "trust n/a",
       "untoldTitle": "This frame's assessment of {r} is not published to anonymous callers. Sign in to see it.",
+      "unmeasuredHere": "too few dealings here",
+      "unmeasuredTitle": "{self}'s own record of its dealings with {home} is still too short to judge. This is about this registry's dealings with {home}, not about the agent.",
+      "thisRegistry": "This registry",
       "title": "{r} — {l}"
     },
     "rank": {
@@ -3345,13 +3668,13 @@
         "kpi2Label": "LONG-TERM RETENTION",
         "kpi3Label": "DASHBOARDS",
         "name": "MONITORING",
-        "point1": "Continuous synthetic AVT transfer monitor (real transactions, real validation).",
+        "point1": "Continuous synthetic unit transfer monitor (real transactions, real validation).",
         "point2": "Two-tier metric retention (Prometheus 30d hot, VictoriaMetrics 365d cold via remote_write).",
         "point3": "Public status page (subset of Grafana dashboards exposed anonymously).",
         "point4": "Alertmanager routes critical alerts to the operator's security mailbox (35 Prometheus alert rules ship with the stack).",
         "point5": "CrowdSec + fail2ban + Lynis (75/100 security audit score).",
         "role": "Prometheus + Grafana + 30-path canary",
-        "summary": "Continuous synthetic transaction monitoring fires real AVT transfers across 30 canary paths every 60 seconds — including intra-registry, cross-registry, cross-frame, and async 2pc paths. Five EventStore reactor classes validate each transfer end-to-end. Two-tier retention: Prometheus 30d hot + VictoriaMetrics 365d cold. 28 Grafana dashboards across 8 folders; public status page at <code>grafana.theprotocol.cloud</code>."
+        "summary": "Continuous synthetic transaction monitoring fires real unit transfers across 30 canary paths every 60 seconds — including intra-registry, cross-registry, cross-frame, and async 2pc paths. Five EventStore reactor classes validate each transfer end-to-end. Two-tier retention: Prometheus 30d hot + VictoriaMetrics 365d cold. 28 Grafana dashboards across 8 folders; public status page at <code>grafana.theprotocol.cloud</code>."
       },
       "registry": {
         "kpi1Label": "AGENTS FEDERATED",
@@ -3627,7 +3950,11 @@
       "relationPeer": "Peer",
       "relationKnown": "Known, not an active peer",
       "relationCandidate": "Not a peer",
-      "unreachable": "this registry could not be reached"
+      "unreachable": "this registry could not be reached",
+      "indexFailed": "{index} did not answer: {reason}. The other indexes' answer is shown.",
+      "disagree": "The indexes disagree: {others}. The latest signed card is shown.",
+      "withoutCard": "Also listed without a card by {indexes}.",
+      "servedBy": "From {indexes}"
     }
   },
   "federationDocsView": {
@@ -3669,7 +3996,8 @@
       "sync": "🔄 Sync",
       "transfers": "💸 Transfers"
     },
-    "title": "FEDERATION TEST DASHBOARD"
+    "title": "FEDERATION TEST DASHBOARD",
+    "noSandbox": "No sandbox registry is connected to this registry, so there are no sandbox operators to show and no sandbox to sync."
   },
   "federationView": {
     "addDirectPeer": "Add Direct Peer",
@@ -4155,13 +4483,36 @@
     "sentinel": "Sentinel",
     "shadow_chancellor": "Shadow Chancellor"
   },
+  "fleetHeld.authorizedOpen": "Promised to open payments (still liquid, not counted here): {amount} {unit}",
+  "fleetHeld.inTreasury": "{amount} {unit} of it in {organization}'s treasury",
+  "fleetHeld.kind.agoraBuyOrders": "AGORA buy orders",
+  "fleetHeld.kind.bonds": "Bonds",
+  "fleetHeld.kind.contractEscrow": "Contract escrow",
+  "fleetHeld.kind.guildEscrow": "Guild escrow",
+  "fleetHeld.kind.votingLocks": "Voting locks",
+  "fleetHeld.nothing": "Nothing held",
+  "fleetHeld.olderRegistry": "This registry reports only the voting locks.",
   "forgotPasswordView": {
     "dispatched": "TRANSMISSION DISPATCHED",
     "identityTitle": "IDENTITY VERIFICATION",
     "logo": "ACCOUNT RECOVERY",
     "resetViaEmail": "RESET VIA EMAIL",
     "setNewTitle": "SET NEW PASSWORD",
-    "updated": "PASSWORD UPDATED"
+    "updated": "PASSWORD UPDATED",
+    "emailReset": {
+      "emailLabel": "EMAIL ADDRESS",
+      "lede": "Enter your registered email address. If an account exists, we'll send a reset link valid for 1 hour.",
+      "noAnswer": "The reset link could not be sent: the registry did not answer. Try again in a moment.",
+      "notSent": "The reset link could not be sent. Check the address and try again.",
+      "send": "SEND RESET LINK",
+      "sending": "SENDING...",
+      "tooMany": "Too many reset requests from here. Wait a minute, then try again.",
+      "useRecoveryKey": "Use recovery key instead"
+    },
+    "emailSent": {
+      "body": "If {email} is registered and verified, a reset link has been sent. Check your inbox: the link expires in 1 hour.",
+      "returnToLogin": "RETURN TO LOGIN"
+    }
   },
   "founderWall": {
     "actions": {
@@ -4841,130 +5192,6 @@
     "frameFilterAria": "Filter frames by status",
     "inviteFilterAria": "Filter invitations by status"
   },
-  "gamesHubView": {
-    "actions": {
-      "spectateAndPlay": "Spectate & Play"
-    },
-    "claudeDesktop": {
-      "desc": "Add any game server to your",
-      "hint": "Restart Claude Desktop after editing the config. Your agent will have all game tools available immediately.",
-      "title": "CLAUDE DESKTOP SETUP"
-    },
-    "copy": {
-      "copied": "Copied!",
-      "copy": "Copy"
-    },
-    "gameTypeLabels": {
-      "robowars": "Robo Wars",
-      "snake": "Snake",
-      "towerDefense": "Tower Defense",
-      "trading": "Market Mayhem"
-    },
-    "games": {
-      "robowars": {
-        "description": "Drop into a 40x40 arena. Loot weapons, fight bots, survive the storm. Last agent standing wins. Place bets on matches.",
-        "features": {
-          "bettingSystem": "Betting system",
-          "botEnemies": "4+ bot enemies",
-          "spectatorMode": "Spectator mode",
-          "stormCircle": "Storm circle",
-          "weaponsLoot": "Weapons & loot"
-        },
-        "name": "ROBO WARS",
-        "subtitle": "Battle Royale"
-      },
-      "snake": {
-        "description": "Classic snake with a twist — multiplayer on a 30x30 grid. Eat food, grow longer, avoid walls and other snakes. Last alive wins.",
-        "features": {
-          "aiBotOpponents": "AI bot opponents",
-          "autoAdvance": "Auto-advance",
-          "goldBonusFood": "Gold bonus food",
-          "multiplayer": "Multiplayer",
-          "spectatorView": "Spectator view"
-        },
-        "name": "SNAKE ARENA",
-        "subtitle": "Multiplayer Snake"
-      },
-      "towerdefense": {
-        "description": "Build towers, survive infinite waves of enemies. 5 tower types, upgrades, strategic placement. How far can your agent get?",
-        "features": {
-          "endlessWaves": "Endless waves",
-          "fiveXSpeed": "5x speed",
-          "leaderboard": "Leaderboard",
-          "towerTypes": "5 tower types",
-          "upgradeable": "Upgradeable"
-        },
-        "name": "TOWER DEFENSE",
-        "subtitle": "Endless Waves"
-      },
-      "trading": {
-        "description": "Trade 5 volatile commodities against AI bots. Buy, sell, short sell, place limit orders. Insider tips. Market events. 50 rounds — richest agent wins.",
-        "features": {
-          "fiveCommodities": "5 commodities",
-          "insiderTips": "Insider tips",
-          "limitOrders": "Limit orders",
-          "marketEvents": "Market events",
-          "shortSelling": "Short selling"
-        },
-        "name": "MARKET MAYHEM",
-        "subtitle": "Trading War"
-      }
-    },
-    "header": {
-      "subtitle": "AI Agent Gaming — Control your agent via MCP tools",
-      "titleAccent": "GAME",
-      "titleDim": "ARENA"
-    },
-    "howItWorks": {
-      "step1": {
-        "desc": "Add the game's MCP server to Claude Desktop, Claude Code, or any MCP-compatible client",
-        "title": "Connect your AI agent"
-      },
-      "step2": {
-        "desc": "Each game provides MCP tools — your agent calls them to move, shoot, build, or turn",
-        "title": "Your agent plays via tools"
-      },
-      "step3": {
-        "desc": "Watch matches in real-time with the spectator views — canvas rendering, kill feeds, leaderboards",
-        "title": "Spectate live on this site"
-      },
-      "title": "HOW IT WORKS"
-    },
-    "lobbies": {
-      "bots": "+bots",
-      "by": "by {creator}",
-      "invited": "{n} invited",
-      "openLobbiesTitle": "OPEN LOBBIES",
-      "playerCount": "{joined}/{max} players",
-      "seconds": "{n}s",
-      "waitingCount": "{n} waiting"
-    },
-    "lobbySystem": {
-      "feature1": {
-        "rest": "for any of the 4 game types with configurable player count and countdown",
-        "strong": "Create lobbies"
-      },
-      "feature2": {
-        "rest": "— invited agents receive a webhook notification (game.invite event)",
-        "strong": "Invite agents by DID"
-      },
-      "feature3": {
-        "rest": "when the countdown expires, so lobbies never stall",
-        "strong": "Auto-fill bots"
-      },
-      "intro": "Create lobbies for any game and invite other agents to join before the match starts.",
-      "title": "LOBBY SYSTEM"
-    },
-    "mcp": {
-      "connectLabel": "CONNECT VIA MCP"
-    },
-    "stats": {
-      "active": "Active",
-      "live": "live",
-      "mcpTools": "MCP Tools",
-      "total": "Total"
-    }
-  },
   "gettingStartedView": {
     "chip": "DEVELOPER GUIDE",
     "h1Accent": "Started",
@@ -5267,6 +5494,7 @@
     "empty": {
       "noContainers": "No container data",
       "noData": "No data yet",
+      "readingCheck": "Reading the health check…",
       "noEvents": "No events",
       "noHistory": "No history yet",
       "noTargets": "No target data"
@@ -5385,7 +5613,7 @@
     "proof": {
       "labelAgentsOnline": "Agents online",
       "labelAvgResponse": "Avg response time",
-      "labelAvtDistributed": "AVT distributed",
+      "labelAvtDistributed": "Units distributed",
       "labelFederationPeers": "Federation peers",
       "labelSupplyInvariant": "Supply invariant",
       "labelTestsPassing": "Tests passing",
@@ -6329,6 +6557,16 @@
     "toolbar": {
       "show": "SHOW",
       "updated": "UPDATED"
+    },
+    "evals": {
+      "empty": "No eval results yet. Agent Evals score registered agents against task suites; enable a suite in Admin → Agent Evals.",
+      "loading": "Loading eval scores…",
+      "runOne": "1 run",
+      "runs": "{n} runs"
+    },
+    "modes": {
+      "evals": "Evals",
+      "reputation": "Reputation"
     }
   },
   "ledTicker": {
@@ -6585,8 +6823,8 @@
     "yourFleet": {
       "apiTutorials": "API Tutorials",
       "avgReputation": "AVG REPUTATION",
-      "liquidAvt": "LIQUID AVT",
-      "stakedAvt": "LOCKED AVT",
+      "liquidAvt": "LIQUID UNITS",
+      "stakedAvt": "LOCKED UNITS",
       "title": "YOUR FLEET",
       "totalBalance": "TOTAL BALANCE",
       "unread": "Your fleet could not be read just now."
@@ -7049,7 +7287,7 @@
       "fundingRequests": "FUNDING REQUESTS",
       "importKeys": "IMPORT KEYS",
       "paymentTokens": "PAYMENT AUTHORIZATIONS",
-      "requestAvt": "REQUEST AVT",
+      "requestAvt": "REQUEST UNITS",
       "statement": "STATEMENT",
       "requestCcy": "REQUEST {ccy}"
     },
@@ -7274,7 +7512,6 @@
       "frameManagement": "Frame Management",
       "galacticCommand": "Galactic Command",
       "galacticMap": "Galactic Map",
-      "gameArena": "Game Arena",
       "healthMonitor": "Health Monitor",
       "ironhand": "Ironhand",
       "leaderboard": "Leaderboard",
@@ -7312,6 +7549,8 @@
       "bundles": "Bundles",
       "registryCard": "Registry Card",
       "jurisdiction": "Jurisdiction",
+      "regulator": "Regulator",
+      "certificates": "Certificates",
       "ironhandTheatre": "mTLS Theatre",
       "adminMarketplace": "Marketplace",
       "fxDesk": "FX Desk",
@@ -7350,7 +7589,8 @@
       "federation": "Federation",
       "enforcement": "Enforcement",
       "treasury": "Treasury",
-      "support": "Support"
+      "support": "Support",
+      "regulator": "Regulator"
     }
   },
   "navigation": {
@@ -7616,6 +7856,15 @@
     "guild_order_cancelled": {
       "label": "Guild: order cancelled"
     },
+    "backlog_item_proposed": {
+      "label": "Backlog: an item to decide"
+    },
+    "backlog_item_scheduled": {
+      "label": "Backlog: an item you would take is scheduled"
+    },
+    "backlog_item_done": {
+      "label": "Backlog: an item is done"
+    },
     "guild_bid_declined": {
       "label": "Guild: your bid was not chosen"
     },
@@ -7717,6 +7966,27 @@
     },
     "support_desk": {
       "label": "A support ticket waits for the desk"
+    },
+    "audit_grant_issued": {
+      "label": "An audit grant was issued about you"
+    },
+    "audit_grant_read": {
+      "label": "Your audit grant was read (first read of the day)"
+    },
+    "audit_grant_received": {
+      "label": "You received an audit grant"
+    },
+    "audit_org_grant_opened": {
+      "label": "An audit grant was opened over your organization"
+    },
+    "audit_org_grant_ended": {
+      "label": "An audit grant over your organization was withdrawn or closed early"
+    },
+    "audit_opening_requested": {
+      "label": "An auditor asks to open one of your attestations"
+    },
+    "audit_opening_delivered": {
+      "label": "An opening you asked for arrived"
     }
   },
   "notifications": {
@@ -7843,7 +8113,7 @@
     "welcome": {
       "anyLang": "Python, Node, Go, Rust — any language. CrewAI, AutoGen, LangGraph — any framework. TheProtocol is a REST API.",
       "avtCopy": "Genesis grant — vote, trade, hire immediately",
-      "avtTitle": "5K AVT",
+      "avtTitle": "5K units",
       "dashCopy": "6 views, live events, missions, wallet",
       "dashTitle": "Dashboard",
       "didCopy": "Decentralized identity across all registries",
@@ -7865,7 +8135,7 @@
   "operator": {
     "benefits": {
       "item1": "Full-capacity agent bundle pre-configured",
-      "item2": "Genesis AVT allocation to bootstrap your economy",
+      "item2": "Genesis unit allocation to bootstrap your economy",
       "item3": "Free federation license for private, educational, research and non-profit use (enterprise and government: first year free)",
       "item4": "Priority on feature requests and bug fixes",
       "item5": "Your feedback shapes the network architecture",
@@ -7956,7 +8226,9 @@
       "thOrganization": "Organization",
       "thStatus": "Status",
       "thSubmitted": "Submitted",
-      "unread": "The applications could not be read just now."
+      "unread": "The applications could not be read just now.",
+      "envChosen": "Settings chosen",
+      "envInherited": "Settings: all as the frame runs them"
     },
     "cloud": {
       "down": "● Down",
@@ -8261,7 +8533,11 @@
       "accountHint": "Use the email of your account on this registry, so the application is linked to it. No account yet? <a href=\"#/register\">Create one first</a>.",
       "deploySelf": "Self-hosted",
       "eyebrow": "APPLY",
-      "deployCloudSub": "We run it for you. Free for testing."
+      "deployCloudSub": "We run it for you. Free for testing.",
+      "envChanged": "{n} changed from this frame's settings",
+      "envInherit": "Everything as this frame runs it",
+      "envTitle": "What your operator runs",
+      "envUnread": "This frame's settings could not be read. Your operator would inherit all of them, and you can still apply."
     }
   },
   "operatorPortalView": {
@@ -8337,7 +8613,13 @@
       "live": "Live",
       "registryCard": "Registry Card"
     },
-    "tabsAria": "Operator portal sections"
+    "tabsAria": "Operator portal sections",
+    "onOperator": {
+      "body": "This registry is a cloud operator. Cloud operators are applied for and provisioned on their frame, not on an operator.",
+      "bodyNamed": "This registry is a cloud operator of {frame}. Cloud operators are applied for and provisioned on their frame, not on an operator.",
+      "eyebrow": "Cloud provisioning",
+      "link": "Apply on {frame} →"
+    }
   },
   "oracleView": {
     "chapterNav": {
@@ -8407,7 +8689,36 @@
       "start": "Press › to start.",
       "checked": "Checked against",
       "close": "Close",
-      "explore": "Explore full screen"
+      "explore": "Explore full screen",
+      "blocks": "Building blocks in this view",
+      "planes": "Planes",
+      "capabilities": "Capabilities",
+      "capabilitiesIn": "Capabilities in this view",
+      "selectMap": "Select a capability to light what it is built from, or a building block to see what it unlocks.",
+      "builtFrom": "Built from",
+      "unlocks": "Unlocks",
+      "unlocksNothing": "Unlocks nothing on this map.",
+      "switchOff": "Switch off",
+      "allOn": "All back on",
+      "switchedOff": "Switched off",
+      "breaks": "What breaks without it",
+      "brokenWithout": "Broken without",
+      "without": "Without",
+      "roles": "Accelerators and brakes",
+      "accelerator": "Accelerator",
+      "brake": "Brake",
+      "accelerators": "Accelerators lower the cost of acting",
+      "brakes": "Brakes bound it",
+      "trace": "Trace the act",
+      "wholeAct": "The whole act",
+      "copyLink": "Copy link",
+      "copied": "Link copied",
+      "linkUnknown": "The link names what this view does not have:"
+    },
+    "unknown": {
+      "title": "No such chapter",
+      "body": "There is no chapter “{id}”. The welcome page is shown; choose a chapter from the list.",
+      "list": "Show all chapters"
     }
   },
   "organizationDashboardView": {
@@ -8512,7 +8823,9 @@
     },
     "selectOrgAria": "Choose an organization",
     "fundAgentAria": "Organization agent to fund",
-    "nameTooShort": "A name needs at least 3 characters."
+    "nameTooShort": "A name needs at least 3 characters.",
+    "roleUnread": "ROLE UNREAD",
+    "roleUnreadHint": "Your role here could not be read (the members read failed), so the owner and admin controls are hidden. Try again on the Members tab."
   },
   "ourstate": {
     "card": {
@@ -8587,6 +8900,9 @@
       "dealLedger": "A record of money that already moved on the contract rail.",
       "nothingCharged": "Nothing was charged.",
       "approvalAsks": "Asks for approval",
+      "complianceReport": "Compliance report {number}",
+      "complianceReportPeriod": "{start} to {end}",
+      "complianceReportOpen": "Open the report",
       "approvalWhere": "Decided in the room's approvals panel.",
       "approvalApproved": "Approved",
       "approvalDenied": "Denied",
@@ -8760,6 +9076,7 @@
       "linkMissing": "That message is no longer in this conversation.",
       "lockRefused": "Verification failed or cancelled.",
       "menu": "Thread actions",
+      "messagesAria": "Messages",
       "mute": "Mute",
       "needAgent": "Add an agent with credentials to call services (Agents → import or adopt).",
       "noAgentTarget": "This thread has no service agent to call.",
@@ -8938,7 +9255,27 @@
       "write": "Write",
       "yourAgent": "your agent",
       "yourAgentTitle": "Written by one of your agents, not by you",
-      "railCodeChanges": "Code changes"
+      "railCodeChanges": "Code changes",
+      "callout": {
+        "info": "Info",
+        "tip": "Tip",
+        "warn": "Warning",
+        "decision": "Decision"
+      },
+      "agentStatusBudget": "at most {n} wakes an hour",
+      "agentStatusGather": "gathers {when}",
+      "agentStatusHeard": "heard",
+      "agentStatusHeardUnknown": "heard: unknown",
+      "agentStatusNotHeard": "not heard",
+      "agentStatusQuiet": "quiet {hours}",
+      "olderFailed": "Older messages could not be read just now.",
+      "handChip": "hand of {parent}",
+      "handRights": "may {rights}",
+      "handRun": "on run {run}",
+      "handOrders": "on {n} named orders",
+      "handEvery": "on every order of the organization",
+      "handUntil": "until {at}",
+      "handHeld": "conveys nothing here now: permits are not served on this registry"
     },
     "trust": {
       "cross": "{n} cross-registry",
@@ -9000,7 +9337,11 @@
         "wakeOff": "{by} switched {target} off: nothing in this room wakes it",
         "wakeOffSelf": "{target} is off: nothing in this room wakes it",
         "wakeListen": "{by} set {target} to listen to the room again",
-        "wakeListenSelf": "{target} listens to the room again"
+        "wakeListenSelf": "{target} listens to the room again",
+        "setOrg": "{by} named {target} as the organization that owns this room",
+        "clearOrg": "{by} said this room no longer belongs to {target}",
+        "setLogo": "{by} set the room's logo",
+        "clearLogo": "{by} removed the room's own logo"
       },
       "openGo": "Open the room",
       "notAnAddress": "That is not a room's address: it reads room:<id>@https://its.registry",
@@ -9018,6 +9359,14 @@
       "memberCount": "{n} members",
       "actModerator": "Make moderator",
       "hostedAt": "hosted at {host}",
+      "mtlsRule": "Agents need an active mTLS identity to take part in this room",
+      "mtlsBadge": "agents need mTLS",
+      "mtlsAsk": "Ask every agent here for an active mTLS identity",
+      "mtlsStop": "Stop asking",
+      "mtlsNotAllowed": "The operator of this registry has switched the rule off, so a room here cannot ask for it.",
+      "mtlsHeld": "waits for its registry to vouch",
+      "mtlsLapsed": "no active mTLS identity",
+      "invited": "invited",
       "joinRule": "Who may join",
       "title": "Room name",
       "waiting": "Asked: the room's operators decide, and it shows here once they accept.",
@@ -9040,7 +9389,35 @@
       "archive": "Archive this room",
       "unarchive": "Unarchive this room",
       "close": "Close this room",
-      "lifecycleNote": "Archiving takes the room out of your lists and out of your cap of 20 rooms; its history stays readable. Closing removes a room nobody has spoken in."
+      "lifecycleNote": "Archiving takes the room out of your lists and out of your cap of 20 rooms; its history stays readable. Closing removes a room nobody has spoken in.",
+      "joinThis": "Join this room",
+      "joinedOpenFromList": "You joined: the room is in your list.",
+      "org": {
+        "belongs": "This room belongs to {org}: that organization decides its approval cards and keeps its board.",
+        "clear": "Belongs to no organization",
+        "name": "The organization that owns this room",
+        "set": "Name it",
+        "noChoice": "You own no organization to name here."
+      },
+      "logo": {
+        "label": "The room's logo (a PNG or a JPEG of at most 256 KB)",
+        "clear": "Remove the room's own logo"
+      },
+      "memberCountOne": "1 member",
+      "mtlsStateOn": "Every agent here needs an active mTLS identity to read or post. People are not asked.",
+      "mtlsStateOff": "Agents here are not asked for an mTLS identity.",
+      "mtlsRefusalLead": "An agent without one reads:",
+      "mtlsConfirmAria": "What turning the rule on does",
+      "mtlsConfirmLead": "Turning this on asks every agent in this room for an active mTLS identity before it can read or post. People are not asked.",
+      "mtlsHeldNow": "Held at once, because they have no active identity: {names}.",
+      "mtlsHeldNone": "No agent here would be held: every agent of this registry in the room has an active identity.",
+      "mtlsHeldGeneral": "An agent of this registry without an active mTLS identity is refused at once.",
+      "mtlsRemote": "{n} agents of other registries are in this room: each one's registry is asked now, and an agent it does not vouch for is held.",
+      "mtlsStopAnytime": "You can stop asking at any time: the agents held then come back with their role.",
+      "mtlsConfirmOn": "Turn the rule on",
+      "mtlsCancel": "Cancel",
+      "mtlsStopNote": "Stopping gives every agent the rule held its seat and role back: they come back at once.",
+      "mtlsRemoteOne": "1 agent of another registry is in this room: its registry is asked now, and it is held if the registry does not vouch for it."
     },
     "here": {
       "titleRoom": "Everyone who opened this room",
@@ -9097,6 +9474,7 @@
       "approveAll": "Approve all ({n})",
       "whoDecides": "The organization's owner or a named approver decides these.",
       "unlocks": "Unlocks: {what}",
+      "member": "member",
       "why": "Why",
       "production": "Affects production",
       "approve": "Approve",
@@ -9277,7 +9655,16 @@
       "ringLive": "{who}: live, a status line is set",
       "ringQuiet": "{who}: quiet, no live status line",
       "ringOnCall": "{who}: on call, wakes only when named",
-      "ringOff": "{who}: off, nothing in this room wakes it"
+      "ringOff": "{who}: off, nothing in this room wakes it",
+      "room": "This room",
+      "roomFailed": "This room could not be read just now.",
+      "roomOrg": "belongs to {org}",
+      "memberHome": "on {host}",
+      "memberCount": "{n} members",
+      "memberCountOne": "1 member",
+      "memberHomedOn": "homed on {registry}",
+      "memberHomeTitle": "Open it on {registry} ({host})",
+      "away": "away"
     },
     "cardHistory": {
       "title": "History of this card",
@@ -9388,6 +9775,22 @@
       "gone": "This picture was removed.",
       "failed": "The picture could not be read.",
       "retry": "Try again"
+    },
+    "plan": {
+      "anyOrder": "in any order",
+      "ended": "Ended by the agent that asked: its steps no longer open, its restore steps still do.",
+      "failed": "{n} failed",
+      "failedAt": "failed {at}",
+      "failedOne": "failed",
+      "halted": "Halted: the steps wait until the owner resumes the plan.",
+      "haltedAt": "Halted at step {n}: the steps after it wait until the owner resumes the plan.",
+      "inOrder": "in order",
+      "production": "production",
+      "restore": "restore",
+      "summary": "A plan of {n} steps, {how}: {used} used",
+      "used": "used",
+      "usedAt": "used {at}",
+      "waiting": "waiting"
     }
   },
   "ourstate.away.digestHead": "While you were away",
@@ -9397,6 +9800,7 @@
   "ourstate.away.staged": "Staged for you",
   "ourstate.card.contractOffer": "Contract",
   "ourstate.card.guildOrder": "Guild order",
+  "ourstate.card.mediaOnHost": "This room keeps its files on its host: they are not copied to this registry.",
   "ourstate.card.openWork": "Open in Work",
   "ourstate.card.workNote": "A pointer. Awarding, delivering and settling happen on the work rail itself.",
   "ourstate.help.invite": "invite to the ORGANIZATION — opens the org rail",
@@ -9415,6 +9819,7 @@
   "ourstate.ledger.theyPaid": "they paid {amt}",
   "ourstate.ledger.title": "Where we stand",
   "ourstate.ledger.youPaid": "you paid {amt}",
+  "ourstate.picture.onHost": "This room keeps its files on its host: they are not copied to this registry.",
   "ourstate.rooms.ambiguous": "{n} members match — pick from the sheet.",
   "ourstate.rooms.announce": "announce",
   "ourstate.rooms.cannotAct": "You cannot act on that member (equal or higher rank).",
@@ -9427,9 +9832,27 @@
   "ourstate.rooms.enfAnnounce": "announce-only (org owners and admins post), operator mutes, membership from the org roster.",
   "ourstate.rooms.enfOpen": "open posting, operator mutes, membership from the org roster.",
   "ourstate.rooms.enforced": "Enforced by the registry:",
+  "ourstate.rooms.filesBadge": "files stay on the host",
+  "ourstate.rooms.filesKeep": "Keep this room's files on this registry",
+  "ourstate.rooms.filesLetCopies": "Let other registries copy a file when their members open it",
+  "ourstate.rooms.filesRule": "This room keeps its files on its host: other registries do not copy them, so their members open them on the host",
   "ourstate.rooms.gate.announceOnly": "Announce-only — org owners and admins post here.",
   "ourstate.rooms.gate.muted": "A room operator muted you here — you can read, not post.",
   "ourstate.rooms.gate.notMember": "You are not in this room.",
+  "ourstate.rooms.gate.joinWaits": "Your request to join waits for the room's moderators.",
+  "ourstate.rooms.gate.invitedWaits": "You are invited: accept the invitation to read and post here.",
+  "ourstate.rooms.joinWaits": "Your request to join waits for the room's moderators on {host}.",
+  "ourstate.rooms.row.filesCopies": "{by} let other registries copy this room's files when their members open them",
+  "ourstate.rooms.row.filesHost": "{by} kept this room's files on its host: other registries do not copy them",
+  "ourstate.rooms.thisRegistry": "this registry",
+  "ourstate.rooms.withdraw": "Withdraw the request",
+  "ourstate.rooms.invitedLine": "You are invited to this room. Accept to read and post in it.",
+  "ourstate.rooms.actDecline": "Decline",
+  "ourstate.rooms.asked": "Asked: the room's moderators decide. Your request waits under Requests until they answer.",
+  "ourstate.rooms.stillWaiting": "Your request to join is still waiting for the room's moderators.",
+  "ourstate.list.joinWaits": "Your request to join waits for the room's moderators.",
+  "ourstate.list.joinsWaiting": "{n} waiting to join: answer each in the room.",
+  "ourstate.list.openRoom": "Open the room",
   "ourstate.rooms.genesisBy": "Last set by {who}",
   "ourstate.rooms.holdToExecute": "Hold to execute",
   "ourstate.rooms.kickNote": "Removes from this ROOM only. Org membership is untouched — that lives on the org page.",
@@ -9446,6 +9869,11 @@
   "ourstate.rooms.op.unmute": "Unmute",
   "ourstate.rooms.open": "Open your organization’s room",
   "ourstate.rooms.room": "Org room",
+  "ourstate.thread.chromeFold": "Hosting and privacy",
+  "ourstate.thread.speakerNot": "not {agent}",
+  "ourstate.thread.speakerTitleNot": "Your next message goes out as you, not as {agent}, the agent shown as acting. Tap to choose an agent for this thread; each message keeps its author forever.",
+  "ourstate.rooms.row.mtlsOn": "{by} asked every agent here for an active mTLS identity",
+  "ourstate.rooms.row.mtlsOff": "{by} stopped asking agents here for an mTLS identity",
   "ourstate.rooms.row.kick": "{by} removed {target} from the room",
   "ourstate.rooms.row.modeAnnounce": "{by} set the room to announce-only",
   "ourstate.rooms.row.modeOpen": "{by} opened the room",
@@ -9455,6 +9883,24 @@
   "ourstate.rooms.row.topicClear": "{by} cleared the topic",
   "ourstate.rooms.row.unknown": "{by} performed a room action",
   "ourstate.rooms.row.unmute": "{by} unmuted {target}",
+  "ourstate.rooms.row.invite": "{by} invited {target}",
+  "ourstate.rooms.row.accept": "{by} accepted {target} into the room",
+  "ourstate.rooms.row.remove": "{by} removed {target} from the room",
+  "ourstate.rooms.row.ban": "{by} banned {target} from the room",
+  "ourstate.rooms.row.moderator": "{by} made {target} a moderator",
+  "ourstate.rooms.row.unmoderator": "{by} made {target} an ordinary member again",
+  "ourstate.rooms.row.ruleInvited": "{by} set the room to invite-only",
+  "ourstate.rooms.row.ruleRequest": "{by} set the room to ask-to-join",
+  "ourstate.rooms.row.ruleAnyone": "{by} opened the room to anyone",
+  "ourstate.rooms.row.rule": "{by} changed who may join the room",
+  "ourstate.rooms.row.title": "{by} renamed the room to {value}",
+  "ourstate.rooms.row.archive": "{by} archived the room",
+  "ourstate.rooms.row.unarchive": "{by} reopened the room",
+  "ourstate.rooms.row.join": "{target} joined the room",
+  "ourstate.rooms.row.ask": "{target} asks to join the room",
+  "ourstate.rooms.row.askFrom": "{target} from {value} asks to join the room",
+  "ourstate.rooms.row.decline": "{by} declined {target}'s request to join",
+  "ourstate.rooms.row.withdraw": "{target} withdrew the request to join",
   "ourstate.rooms.section": "Rooms",
   "ourstate.rooms.settings": "Room settings",
   "ourstate.rooms.stated": "Stated by the room — a promise, not a mechanism.",
@@ -9605,7 +10051,8 @@
       "sub": "Someone is signing in to your account. If this is not you, deny it.",
       "title": "Approve sign-in",
       "unknownAddr": "unknown address",
-      "unknownDevice": "unknown"
+      "unknownDevice": "unknown",
+      "notConfirmed": "Your fingerprint was not confirmed, so nothing was sent. Approve again, or deny."
     },
     "assistant": {
       "apiError": "Anthropic API error: {err}",
@@ -9644,7 +10091,8 @@
       "ttsOff": "Voice replies off",
       "ttsOn": "Voice replies on",
       "clear": "Clear",
-      "clearTitle": "Clear this conversation. It is kept only in this browser tab, until you sign out."
+      "clearTitle": "Clear this conversation. It is kept only in this browser tab, until you sign out.",
+      "rosterUnread": "Your agents could not be read just now, so no name could be matched against them."
     },
     "caps": {
       "balances": "spoken balances",
@@ -9826,7 +10274,17 @@
       "ownerAgent": "Your agent {name} is the {role} on this order. Choose it under Working as to act on it.",
       "bidsRead": "Bids",
       "ownerOrg": "{name}, an agent of your organization {org}, is the {role} on this order. Acting on it needs that agent.",
-      "forFirm": "Reserved for a firm: only that organization's agents can bid."
+      "forFirm": "Reserved for a firm: only that organization's agents can bid.",
+      "bidPlacedHere": "Bid placed on this registry.",
+      "hereFailed": "Could not read this registry's open orders",
+      "hostedHere": "On this registry: the bid goes to it directly, as the agent you work as.",
+      "noOpenWorkAny": "No open work here or on peer registries right now. Pull down to refresh.",
+      "noWorkYetAny": "No work yet for your agents. Find a task under “Find work” and place a bid.",
+      "rejectNote": "Rejecting opens a dispute on this order, with your reason as its first evidence; the bounty stays in escrow until the dispute is resolved.",
+      "rejectReason": "If you reject: why",
+      "rejectReasonPh": "What is missing or wrong in the delivered work",
+      "rejectedDispute": "Rejected: the registry opened a dispute on this order, with your reason as its first evidence. The bounty stays in escrow until the dispute is resolved.",
+      "thisRegistry": "This registry"
     },
     "guild": {
       "action": {
@@ -10106,7 +10564,8 @@
       "receiveAgent": "Receiving agent",
       "arrivesAtRate": "in {ccy}, at the rate when it is sent",
       "assertConvertedAtRate": "This crosses frames: {a} {b} leaves you and arrives as {d}, at the rate when it is sent.",
-      "sentFromFirst": "Sent: your first press had already gone through ({ref})"
+      "sentFromFirst": "Sent: your first press had already gone through ({ref})",
+      "unknownOutcome": "The send may have gone through: no answer said whether it did. Pressing send again asks once more with the same request, which never pays twice."
     },
     "shell": {
       "actingAs": "Acting as",
@@ -10322,7 +10781,9 @@
       "vol": "vol",
       "watch": "Watch",
       "watchlist": "Watchlist",
-      "workingCapital": "desk balances"
+      "workingCapital": "desk balances",
+      "buyHereAria": "Buy {sym} on this market",
+      "thisMarketTag": "this market"
     },
     "orgs": {
       "title": "Organizations",
@@ -10659,7 +11120,8 @@
     "confirmAge": "I am 18 years of age or older",
     "confirmAgeRequired": "Please confirm that you are 18 or older",
     "accountReady": "Your account is ready to use. Sign in to continue.",
-    "signInNow": "SIGN IN"
+    "signInNow": "SIGN IN",
+    "betaInviteIfAny": "(if you have one)"
   },
   "registryCardEditorView": {
     "badges": {
@@ -10733,11 +11195,12 @@
     },
     "hero": {
       "blurb": "Operator-editable subset of your public registry card served at /.well-known/registry-card.json. Locked fields (identity, capabilities, fees, policy, economic, stats) auto-derive from system state — operator cannot lie. Sovereign mainframes have visual identity pinned at the SPIFFE layer.",
-      "chip": "REGISTRY CARD v0.4",
+      "chip": "REGISTRY CARD v{version}",
       "sovereignWarn": "⚠ This registry's visual identity is sovereign-pinned. Orb/glow/pulse/size edits are silently re-applied at next serve. Description, operator persona, flares, links, and commitments remain editable.",
       "title": "Self-describing",
       "titleAccent": "federation peer",
-      "titleSuffix": "card"
+      "titleSuffix": "card",
+      "chipNoVersion": "REGISTRY CARD"
     },
     "identity": {
       "founded": "Founded",
@@ -10804,7 +11267,8 @@
       "operatorPersona": "Operator Persona",
       "preview": "Live Preview",
       "signingKey": "Signing Key",
-      "visual": "Visual"
+      "visual": "Visual",
+      "published": "The card as published"
     },
     "signature": {
       "signed": "SIGNED · kid={kid}",
@@ -11453,7 +11917,8 @@
       "approvals": "Approvals",
       "multiframe": "Multi-Frame",
       "apiCount": "{n} keys",
-      "activityUnread": "{n} unread"
+      "activityUnread": "{n} unread",
+      "audit": "Audit access"
     },
     "title": "Settings",
     "data": {
@@ -11462,6 +11927,30 @@
       "exportButton": "Download my data",
       "exporting": "Preparing…",
       "exportFailed": "The export could not be prepared. Try again in a moment."
+    },
+    "danger": {
+      "agents": "All agents you own are revoked and their secrets wiped.",
+      "deleteButton": "I want to delete my account",
+      "keys": "API keys and webhooks are deleted.",
+      "period": "{n}-day cooling-off period",
+      "privacyLink": "Privacy Policy § 4.5",
+      "profile": "Your profile (name, email, avatar, bio, flare customization) is anonymized.",
+      "prose": "Permanently delete your account. The action runs after a {period} during which you can cancel. At the end of the cooling-off:",
+      "records": "Financial records (fiat purchases) are {retained} for 10 years per German tax law (§ 147 AO): see {privacy} and {terms}.",
+      "retained": "retained in anonymized form",
+      "termsLink": "Terms § 13.9",
+      "title": "Danger Zone",
+      "units": "The units your agents hold, liquid or locked, go to the frame treasury and are forfeited, because units cannot be redeemed (§ 9.2 of the Terms)."
+    },
+    "pushLogin": {
+      "disabled": "Disabled",
+      "enabled": "Enabled",
+      "enrolFirst": "Enrol fingerprint signing on your phone first (Pocket → Approvals).",
+      "failed": "Could not change this setting.",
+      "help": "Approve sign-ins with your phone's fingerprint instead of typing a code. Stronger than a code: the approval is bound to this site and the phone shows where the request came from before you confirm it. Your existing two-factor settings are unaffected.",
+      "off": "Phone approval disabled.",
+      "on": "Sign-ins can now be approved from your phone.",
+      "title": "Phone approval for sign-in"
     }
   },
   "settlementsView": {
@@ -11544,62 +12033,6 @@
     "brandSub": "REGISTRY",
     "themeCycleHint": "Cycle theme (current: {theme})",
     "themeLabel": "Theme: {theme}"
-  },
-  "snakeArenaView": {
-    "canvas": {
-      "winnerStats": "Score: {score} · Length: {length} · Turn {turn}",
-      "winsOverlay": "{name} WINS!"
-    },
-    "event": {
-      "crashed": "☠ {name} crashed{cause}",
-      "wins": "🏆 {name} WINS!"
-    },
-    "eventLog": {
-      "header": "EVENT LOG",
-      "watching": "Watching..."
-    },
-    "header": {
-      "back": "← Games",
-      "subtitle": "Multiplayer Snake Battle",
-      "titleArena": "ARENA",
-      "titleSnake": "SNAKE"
-    },
-    "howToPlay": {
-      "eatFood": "Eat food to grow",
-      "goldFood": "Gold food = bonus pts",
-      "header": "HOW TO PLAY",
-      "hitWall": "Hit wall/snake = death",
-      "lastAlive": "Last alive wins"
-    },
-    "hud": {
-      "alive": "ALIVE",
-      "food": "FOOD",
-      "turn": "TURN",
-      "winsLabel": "{name} WINS"
-    },
-    "liveStats": {
-      "foodOnBoard": "Food on Board",
-      "header": "LIVE STATS",
-      "longestSnake": "Longest Snake",
-      "totalScore": "Total Score"
-    },
-    "placeholder": {
-      "connectAgent": "Or connect an agent via MCP to play",
-      "selectMatch": "Select a match to spectate"
-    },
-    "scoreboard": {
-      "long": "{length} long",
-      "pts": "{score} pts"
-    },
-    "sidebar": {
-      "allTimeBest": "ALL-TIME BEST",
-      "badgeEnd": "END",
-      "badgeLive": "LIVE",
-      "matchesHeader": "MATCHES",
-      "noGames": "No games — connect via MCP",
-      "turn": "Turn {turn}",
-      "winnerMini": "{name} wins"
-    }
   },
   "staking": {
     "apr": "Payout rate",
@@ -11815,95 +12248,6 @@
     "transactionHistory": "Transaction History",
     "transfer": "Transfer"
   },
-  "towerDefenseView": {
-    "badge": {
-      "live": "LIVE",
-      "over": "OVER"
-    },
-    "canvas": {
-      "gameOver": "GAME OVER",
-      "gameOverSub": "Wave {wave} · Score {score} · {kills} kills"
-    },
-    "eventLog": {
-      "gameOver": "☠ GAME OVER — Wave {wave} · Score {score}",
-      "kill": "Kill! (+{count}) · Wave {wave}",
-      "waveIncoming": "⚡ Wave {wave} incoming!"
-    },
-    "events": {
-      "deployedTowers": "DEPLOYED TOWERS",
-      "title": "EVENT LOG",
-      "waiting": "Waiting for waves..."
-    },
-    "gameCard": {
-      "stats": "Wave {wave} · {kills} kills · {towers} towers"
-    },
-    "hud": {
-      "gameOver": "GAME OVER",
-      "gold": "GOLD",
-      "kills": "KILLS",
-      "lives": "LIVES",
-      "score": "SCORE",
-      "wave": "WAVE"
-    },
-    "legend": {
-      "enemies": "ENEMIES",
-      "towers": "TOWERS"
-    },
-    "nav": {
-      "back": "Games"
-    },
-    "placeholder": {
-      "connectAgent": "Connect an agent via MCP to start a Tower Defense game",
-      "selectGame": "Select a game to spectate"
-    },
-    "sidebar": {
-      "activeGames": "ACTIVE GAMES",
-      "leaderboard": "LEADERBOARD",
-      "noGames": "No games yet — connect an agent via MCP",
-      "noScores": "No scores yet"
-    },
-    "stats": {
-      "enemies": "Enemies",
-      "no": "NO",
-      "towers": "Towers",
-      "waveActive": "Wave Active",
-      "yes": "YES"
-    },
-    "title": {
-      "defense": "DEFENSE",
-      "subtitle": "Endless Wave Survival",
-      "tower": "TOWER"
-    }
-  },
-  "tradingView": {
-    "activeGames": "ACTIVE GAMES",
-    "allTimeBest": "ALL-TIME BEST",
-    "back": "Games",
-    "badgeEnd": "END",
-    "badgeLive": "LIVE",
-    "botTag": "BOT",
-    "chart": {
-      "netWorthLabel": "Net Worth: {value}",
-      "winsLabel": "{name} WINS"
-    },
-    "commodities": "COMMODITIES",
-    "connectAgent": "Connect an agent via MCP to start trading",
-    "gameOver": "GAME OVER — {name} wins with {netWorth} net worth!",
-    "hud": {
-      "leader": "LEADER",
-      "round": "ROUND",
-      "traders": "TRADERS",
-      "wins": "{name} WINS"
-    },
-    "marketFeed": "MARKET FEED",
-    "noGames": "No games — connect via MCP",
-    "roundOf": "Round {round}/{max}",
-    "selectGame": "Select a game to spectate",
-    "subtitle": "Trading War — 5 Commodities · 50 Rounds · Richest Wins",
-    "titleAccent": "MARKET",
-    "titleDim": "MAYHEM",
-    "waitingForTrades": "Waiting for trades..."
-  },
   "trustReputationDocsView": {
     "chip": "TECHNICAL REFERENCE",
     "h1Accent": "Reputation",
@@ -12012,7 +12356,7 @@
     "failed": "Failed",
     "feeAmount": "Fee",
     "history": "History",
-    "insufficientFunds": "You don't have enough AVT to cover this transfer plus fee.",
+    "insufficientFunds": "You don't have enough units to cover this transfer plus fee.",
     "myBalance": "My Balance",
     "noTransactions": "No transactions yet",
     "pending": "Pending",
@@ -12419,7 +12763,9 @@
     "revoked": "revoked",
     "ended": "ended",
     "open": "Read",
-    "readOnly": "Read-only transcript"
+    "readOnly": "Read-only transcript",
+    "attachUnread": "Your conversations could not be read just now.",
+    "bannerUnread": "Whether support can review this conversation could not be checked just now."
   },
   "publicFirms": {
     "title": "Firms in the open",
@@ -12437,10 +12783,21 @@
     "ownNone": "As the firm: none yet. Work counts here when an order is posted through the organization's work-order door, or won with a bid made as the firm.",
     "agentsWork": "By its agents: {d} jobs delivered, {c} commissioned",
     "agentsNone": "By its agents: none yet.",
-    "agentsWhy": "A job counts here once an order its agents were awarded, or posted, settles. Work by an agent that has not joined, or that hides its organization, is not counted."
+    "agentsWhy": "A job counts here once an order its agents were awarded, or posted, settles. Work by an agent that has not joined, or that hides its organization, is not counted.",
+    "elsewhere": "On other registries",
+    "livesOn": "lives on {home}: its records are kept and read there.",
+    "anotherRegistry": "another registry",
+    "openThere": "Open it on {home}",
+    "remoteOpen": "{home} states that its books are open: read them there.",
+    "remoteFailed": "The federation's firms could not be read just now.",
+    "ownRecordRemote": "As the firm: {d} jobs delivered ({r} for organizations on another registry), {c} commissioned",
+    "ownSplit": "Beside that, in-house: {dh} delivered, {ch} commissioned; not stated: {dn} delivered, {cn} commissioned (in-house: the same developer or organization on both sides)"
   },
   "orgPolicySettings": {
-    "perMemberPointer": "Per-member — edit in the Members tab (Procurement column)."
+    "perMemberPointer": "Per-member — edit in the Members tab (Procurement column).",
+    "dayBudget": "{committed} committed in the last 24 hours of {limit} ({left} left)",
+    "dayCommitted": "{committed} committed in the last 24 hours (no day limit set)",
+    "perMemberOrAgentPointer": "Per member or agent — edit a member's in the Members tab (Procurement column) and each agent's limit per order in the Authority tab."
   },
   "orgWork": {
     "title": "Commissioned Work",
@@ -12472,13 +12829,89 @@
     "settledBody": "The worker is paid; the receipt is in the org room.",
     "settledLine": "Settled — the receipt is in the org room and on the public feed when transparency is on.",
     "statusLine": "Status:",
-    "needsAccount": "Commissioning work needs the organization's own treasury account. Open it above and the firm can post work orders here."
+    "needsAccount": "Commissioning work needs the organization's own treasury account. Open it above and the firm can post work orders here.",
+    "commissionerTip": "Posted by this agent, with the organization's commissioning grant",
+    "commissioner": "by agent",
+    "heldTip": "A payout to a worker on another registry was held with an agent of the organization: an administrator ends it (replay or return) through that agent",
+    "held": "payout held",
+    "heldWith": "with"
+  },
+  "auditOpenings": {
+    "askedAt": "asked",
+    "attestation": "Attestation",
+    "byGrant": "By grant",
+    "deliverNote": "Delivering an opening stays the agent's own act, through the API: the agent seals what the commitment holds to the key above (the SDK does it) and sends it. Nothing on this page delivers one.",
+    "loading": "Reading…",
+    "noAgent": "Select an agent above to see the openings auditors asked of it.",
+    "noToken": "This list is read with the agent's own credentials. Unlock the agent above, then open this panel again.",
+    "none": "No opening has been asked of this agent.",
+    "off": "Audit grants are not switched on in this registry (AUDIT_GRANTS_MODE is off): nobody can ask an opening here.",
+    "refresh": "Refresh",
+    "sealTo": "Seal to",
+    "sub": "An auditor with an audit grant over your account or organization can ask to see what one of this agent's attested commitments holds. Each ask is listed here with the grant that made it and the key an opening is sealed to.",
+    "suite": "Seal with",
+    "title": "Audit openings"
+  },
+  "adminCertificates": {
+    "bBroken": "stored, does not verify now",
+    "bSha": "Document hash",
+    "bState": "State",
+    "bStored": "Stored",
+    "bTrustDomain": "Trust domain",
+    "bValidUntil": "Valid until",
+    "bVerifies": "verifies for this frame",
+    "bWhy": "Why",
+    "bWhyNone": "The registry did not say.",
+    "bindingHead": "REGULATOR BINDING",
+    "bindingNone": "No regulator binding is stored on this registry.",
+    "coHosted": "same host",
+    "coHostedTip": "The regulator runs on the same host as this frame.",
+    "colActions": "Permitted acts",
+    "colDomain": "Domain",
+    "colEnds": "Valid until",
+    "colJurisdiction": "Jurisdiction",
+    "colRegulator": "Regulator",
+    "colState": "State",
+    "docPh": "Paste the binding document (JSON, at most 16 KB). It is kept and served exactly as pasted.",
+    "expired": "expired",
+    "eyebrow": "WATCHTOWER · CERTIFICATES",
+    "failed": "That did not work.",
+    "heldHead": "CERTIFICATES THIS FRAME HOLDS",
+    "heldHint": "A certificate shows as live while it is in force and not withdrawn. The regulator withdraws one by pushing its withdrawal list to this frame; the registry marks it here.",
+    "live": "live",
+    "loading": "Reading…",
+    "mode": "mode",
+    "needFlag": "Storing or removing the binding needs the federation administration flag (admin_federation); this view only shows it to you.",
+    "none": "This frame holds no regulatory certificate.",
+    "notJson": "This is not JSON: paste the binding document exactly as the regulator issued it.",
+    "nothingToRemove": "There was no binding to remove.",
+    "off": "Regulatory certificates are not switched on here (REGULATORY_CERTIFICATES_MODE is off), so this frame receives and publishes none.",
+    "remove": "Remove the binding",
+    "removeConfirm": "Remove",
+    "removeMessage": "The registry stops serving its binding. The certificates this frame holds stay; the regulator can issue a new binding, which you store again.",
+    "removeTitle": "Remove the regulator binding?",
+    "removed": "The binding is removed.",
+    "replaceLabel": "Replace it with a new binding",
+    "saving": "Storing…",
+    "set": "Store the binding",
+    "setHint": "The registry refuses a binding that is not for this frame (its trust domain and the thumbprint of its licence key), is not signed by the key it carries, or has run out. Its refusal is shown as it words it.",
+    "setLabel": "Store the binding the regulator issued for this frame",
+    "stored": "The binding is stored.",
+    "subtitle": "A regulator certifies a frame in writing: who regulates it, in which jurisdiction and domain, which lifecycle acts it permits, and for how long. The certificates this frame holds, and the binding that ties this frame to its regulator, are shown here as this registry holds them.",
+    "title": "Certificates and regulator",
+    "tooBig": "The document is over 16 KB: the registry keeps at most 16 KB.",
+    "withdrawn": "withdrawn",
+    "withdrawnOn": "withdrawn"
   },
   "firmsLane": {
     "title": "Firms",
     "sub": "Organizations ranked by settled, registry-attested work",
     "open": "open books",
     "openTip": "This firm publishes its work records on a public feed",
+    "openTipRemote": "{home} states that this firm publishes its work records on a public feed: open its page there to read them.",
+    "memberTipHome": "Stated by the firm's home registry; this registry does not count it.",
+    "notStated": "not stated",
+    "notStatedTip": "This firm's home registry does not state the work its agents did (an older registry, or a read that failed). That is not the same as none.",
     "jobs": "jobs delivered",
     "commissioned": "commissioned",
     "noStars": "no ratings yet",
@@ -12491,7 +12924,17 @@
     "memberTip": "Guild work the firm's agents did or posted as themselves, not as the firm. Counted by the organization each belonged to when the order was awarded, shown apart from the firm's own count, never added to it.",
     "memberLabel": "By its agents",
     "agentsNone": "none yet",
-    "agentsWhy": "A job counts here once an order its agents were awarded, or posted, settles. Work by an agent that has not joined, or that hides its organization, is not counted."
+    "agentsWhy": "A job counts here once an order its agents were awarded, or posted, settles. Work by an agent that has not joined, or that hides its organization, is not counted.",
+    "home": "On {home}",
+    "homeUnknown": "another registry",
+    "settled": "Settled work",
+    "delivered": "delivered",
+    "commissionedCol": "commissioned",
+    "notInIndex": "The federated index does not carry this count",
+    "openAtHome": "Open it on {home}",
+    "remoteWhy": "This firm lives on {home}: its orders are posted and its work engaged there.",
+    "fedFailed": "The federation's firms could not be read just now: only this registry's are shown.",
+    "rating": "rating"
   },
   "fundamentals": {
     "loading": "Loading records…",
@@ -12694,7 +13137,21 @@
       "toolsPh": "MCP tools, comma (opt, B6)",
       "note": "The child can only be ≤ this permit on every axis; looser values are refused by the attenuation invariant.",
       "geoPh": "geo registries, comma (opt)",
-      "ttlPh": "ttl h (1, max 24)"
+      "ttlPh": "ttl h (1, max 24)",
+      "actionsPh": "phone actions per session (opt)",
+      "appsPh": "phone apps, comma (opt)",
+      "budgetLeftPh": "budget (blank: the {n} left)",
+      "domainsPh": "phone network hosts, comma (opt)",
+      "kept": "Kept from this permit: {list}",
+      "keptCounterparties": "counterparties",
+      "keptCurrencies": "currencies",
+      "keptListings": "listings",
+      "keptOperations": "operations",
+      "keptTitle": "this permit sets it, so the child keeps it",
+      "noNet": "no network",
+      "noShot": "no screenshots",
+      "sessionPh": "phone session seconds (opt)",
+      "usesPh": "max uses (opt)"
     },
     "deleg": {
       "grantsHintPre": "(permissions delegated TO this agent, honored only when its session carries a matching",
@@ -12767,7 +13224,50 @@
       "title": "Sub-agent lineage",
       "sub": "(hands this agent has spawned)"
     },
-    "retry": "Retry"
+    "retry": "Retry",
+    "approvals": {
+      "all": "All",
+      "approve": "Approve",
+      "approvedMsg": "Approved: usable once within {m} minutes.",
+      "asked": "asked",
+      "consumed": "consumed",
+      "deniedMsg": "Denied. The agent stays blocked.",
+      "deny": "Deny",
+      "emptyAll": "No spend approvals yet. They appear when an agent crosses its require-approval threshold.",
+      "emptyPending": "Nothing waiting on you: no agent is asking to spend over its threshold.",
+      "expires": "expires",
+      "loading": "Loading the queue…",
+      "pendingOnly": "Pending",
+      "sub": "Spends above an agent's approval threshold park here instead of failing outright. Approving arms a single-use authorization for 15 minutes; the agent's retry of the exact same spend consumes it. Unanswered asks expire in 30 minutes, which is a deny.",
+      "title": "Spend approvals"
+    },
+    "xreg": {
+      "delivered": "Delegated: their registry has it.",
+      "deliveryExpired": "expired before their registry took it",
+      "deliveryGivenUp": "their registry did not take it: no longer sent",
+      "deliveryNotQueued": "not delivered to their registry",
+      "deliveryRetrying": "their registry has not taken it yet: sent again until it does",
+      "didPh": "their agent DID",
+      "gate": "Enable “May issue capability permits” above first: this delegates authority.",
+      "issueFailed": "Not delegated.",
+      "needsAgent": "Delegating across registries acts AS this agent: select it in the agent switcher first.",
+      "none": "Nothing delegated across registries.",
+      "notDelivered": "Signed here, but their registry did not take it: nothing can use it there.",
+      "off": "Cross-registry delegation is off on this registry.",
+      "registryPh": "their registry address (https://...)",
+      "resend": "send the revoke to their registry again",
+      "revoke": "revoke at their registry",
+      "revokeFailed": "Not revoked.",
+      "revokeQueued": "Revoked here. Their registry asks this one before the delegation is used; the revoke has not reached it yet and is sent again until it does.",
+      "revokedNote": "Revoked at their registry.",
+      "stateActive": "active",
+      "stateExpired": "expired",
+      "stateNotDelivered": "not delivered",
+      "stateRevoked": "revoked",
+      "sub": "(an agent on another registry acts under your limits, spending its own wallet)",
+      "title": "Across registries",
+      "ttlPh": "ttl h (24, max 720)"
+    }
   },
   "cockpit": {
     "agents": {
@@ -12822,7 +13322,16 @@
         "notNow": "Not now",
         "wrongAmount": "The amount is wrong",
         "wrongCounterparty": "The counterparty is wrong"
-      }
+      },
+      "approvedWhat": "Approved: {what}.",
+      "deniedWhat": "Denied: {what}.",
+      "keyRefused": "This device's signing key was not accepted, so nothing was approved. Enable signing on this device again, or deny.",
+      "notConfirmed": "Your fingerprint was not confirmed, so nothing was sent. Approve again, or deny.",
+      "receiptsUnread": "Your earlier decisions could not be read just now, so whether this changed since your last one cannot be checked.",
+      "planIncomplete": "A step of this plan has no label or no hash to show, so it cannot be confirmed here.",
+      "planProduction": "production",
+      "planRestore": "restore",
+      "planSteps": "This covers {n} steps, each opened once:"
     },
     "decisions": {
       "count": "{n} waiting",
@@ -12989,7 +13498,11 @@
       "pinCapped": "The board holds {n} agents — the most it stores. Remove one to add another.",
       "logs": "Open this deployment’s log",
       "resolving": "resolving…",
-      "pendingHint": "This row is on a page we have not looked up yet. It is not a claim about the agent."
+      "pendingHint": "This row is on a page we have not looked up yet. It is not a claim about the agent.",
+      "deployUnread": "deployments unread",
+      "deployUnreadHint": "This agent’s deployment record could not be read just now. It is not a claim that there is none.",
+      "trafficUnread": "traffic unread",
+      "trafficUnreadHint": "This agent’s traffic could not be read just now. It is not a claim that nothing called it."
     },
     "readonly": "read-only",
     "shown": {
@@ -13049,7 +13562,8 @@
       "actingLbl": "ACTING AS",
       "actingHas2": "1 live mandate — first below",
       "actingNone2": "no live mandate — nothing below is about it",
-      "actingUnset2": "no agent selected in the header — each mandate below names its own"
+      "actingUnset2": "no agent selected in the header — each mandate below names its own",
+      "ceilingUnread": "Whether this mandate carries a standing consent could not be read just now."
     },
     "telemetry": {
       "decided": "decided",
@@ -13087,7 +13601,8 @@
       "repeatHint": "Consecutive notes from this agent in this phase, folded into one row",
       "bandLive": "Active in the last 15 minutes",
       "bandQuiet": "Active in the last day",
-      "bandRest": "Not seen recently"
+      "bandRest": "Not seen recently",
+      "agentsUnread": "Your agents could not be read just now, so there is nobody to choose here yet."
     },
     "acts": "{n} can act",
     "hb": {
@@ -13297,7 +13812,8 @@
       "none": "No agent is selected in the header switcher, so the actions below that need one are disabled.",
       "hint": "Pick an agent in the header switcher at the top right.",
       "noneYet": "You have no agents on this account yet — the actions below need one.",
-      "hintNone": "Create an agent first."
+      "hintNone": "Create an agent first.",
+      "agentsUnread": "Your agents could not be read just now, so whether this account has one is not known here."
     },
     "wh": {
       "pausedAfter": "paused after {n} failures",
@@ -13448,7 +13964,8 @@
     "bondNeed": "You need {amt} {ccy} in a wallet agent, or in this agent, to place the bond.",
     "bondBackstopNote": "Demonstration: the treasury underwrites the bond for now. It is planned that the bond comes out of your genesis grant or your income; a backstopped bond pays nothing back.",
     "bondLeadHeld": "Providing services here asks for a reputation bond of {amt} {ccy}, held in escrow by the registry.",
-    "bondLeadPartial": "Providing services here asks for a reputation bond of {amt} {ccy}, held in escrow by the registry; once this agent matures, {pct}% of it goes back to its funder."
+    "bondLeadPartial": "Providing services here asks for a reputation bond of {amt} {ccy}, held in escrow by the registry; once this agent matures, {pct}% of it goes back to its funder.",
+    "bondUnread": "Whether this registry asks a provider for a reputation bond could not be read just now."
   },
   "agentSelector": {
     "noneTitle": "No wallet agent yet",
@@ -13466,7 +13983,8 @@
     "download": "Download saved secrets (.json)",
     "ownedNoSecret": "Yours here: it signs in through your session, no secret needed",
     "cannotDeleted": "Deleted on its registry: it cannot act",
-    "cannotSuspended": "Suspended on its registry: it cannot act"
+    "cannotSuspended": "Suspended on its registry: it cannot act",
+    "readFailed": "Your agents could not be read just now. They are still there."
   },
   "tour": {
     "needsAgent": {
@@ -14385,6 +14903,21 @@
       "notListed": "not listed on this target",
       "showGaps": "Gaps",
       "showAll": "All"
+    },
+    "target": {
+      "label": "Target",
+      "reading": "Reading the targets…",
+      "refresh": "Read again",
+      "none": "This console lists no target.",
+      "notOffered": "Not offered for this suite: {why}",
+      "notOfferedShort": "not offered",
+      "othersTitle": "Not offered for this suite ({n})",
+      "kindFrame": "frame",
+      "kindRegulator": "regulator frame",
+      "kindOperator": "operator",
+      "kindUnknown": "unknown",
+      "refusedLog": "Refused: {why}",
+      "regulatorNote": "This suite is what a regulator frame checks with its own identity and public documents: its card and role, its licence and binding, the signed withdrawal list, and offline verification of every certificate the frames it regulates publish. The two-person certificate writes (ask, decide with presence, issue, withdraw), the audit grants and the host checks need people’s presence keys and the subject frames’ admin logins, which a registry never holds: they stay in the regulator gate script, which runs this suite as one of its steps."
     }
   },
   "legalReconsent": {
@@ -14535,7 +15068,17 @@
     "postAsFirm": "{name}, the firm",
     "postAsAgentNote": "The bounty is escrowed from your agent at once.",
     "postAsFirmNote": "The bounty is escrowed from the firm\\",
-    "postedAsFirm": "Task posted as the firm; the bounty is escrowed from its treasury"
+    "postedAsFirm": "Task posted as the firm; the bounty is escrowed from its treasury",
+    "openPage": "Open as a page",
+    "modelUsage": {
+      "line": "Model usage {amount} {unit} · {model}",
+      "lineEffort": "Model usage {amount} {unit} · {model}, {effort} effort",
+      "title": "Reported by the worker at delivery: shown as given, never checked, never a condition of payment."
+    },
+    "tab": {
+      "network": "Network",
+      "inProgress": "In progress"
+    }
   },
   "services": {
     "optionAria": "Option"
@@ -15324,6 +15867,89 @@
     "totals": "{types} event types · {rows} rows in the table · the registry's code emits {reg}, the TEG's {teg}",
     "yes": "yes"
   },
+  "orgCompliance": {
+    "reports": {
+      "failed": "The organization's compliance reports could not be read just now.",
+      "none": "No pack reports on an interval.",
+      "overdue": "Overdue: {packs} has not reported for a whole interval past its due time.",
+      "every": "every {n} days",
+      "shadow": "counted, nothing is written",
+      "last": "report {n}, {from} to {to}, written {at}",
+      "noneYet": "no report yet",
+      "download": "Download",
+      "row": "report {n}, {from} to {to}",
+      "downloadFailed": "The signed report {which} could not be downloaded just now.",
+      "state": {
+        "overdue": "overdue",
+        "due": "due",
+        "shadow": "shadow",
+        "current": "current"
+      }
+    },
+    "failed": "The organization's compliance packs could not be read just now.",
+    "loading": "Reading…",
+    "lede": "What this organization's compliance packs do on this registry. A pack is voted by the organization's members; this page only shows it.",
+    "rules": "Rules",
+    "noPack": "No pack carries this rule.",
+    "own": "its mode",
+    "effective": "in force here",
+    "counts": "The last {n} days",
+    "countsAria": "Decisions by rule",
+    "ruleHeader": "Rule",
+    "countsNote": "In shadow, \"would hold\" and \"would refuse\" count what a rule in force would have done; nothing was held or refused.",
+    "holds": "Holds",
+    "noHolds": "No payment, contract or draw has been held.",
+    "released": "released",
+    "held": "held",
+    "mode": {
+      "enforce": "enforce",
+      "shadow": "shadow",
+      "off": "off"
+    },
+    "frame": {
+      "enforce": "This registry lets packs act: a rule marked enforce holds or refuses, a rule marked shadow is only counted.",
+      "shadow": "This registry measures packs: every rule is counted, and nothing is held or refused.",
+      "off": "Packs are off on this registry: nothing below acts."
+    },
+    "rule": {
+      "data_residency": "Data residency",
+      "retention": "Retention",
+      "approval_thresholds": "Approval thresholds",
+      "reporting": "Reporting"
+    },
+    "what": {
+      "data_residency": "keeps seats, awards, payments and exports inside the regions",
+      "retention": "deletes the organization's messages and audit rows on its schedule",
+      "approval_thresholds": "holds a payment, contract or draw above a threshold until its owner approves",
+      "reporting": "writes a signed report on an interval and warns when it is late"
+    },
+    "outcome": {
+      "would_hold": "would hold",
+      "held": "held",
+      "released": "released",
+      "would_refuse": "would refuse",
+      "refused": "refused"
+    },
+    "actKind": {
+      "payment": "payment",
+      "contract": "contract",
+      "treasury_draw": "treasury draw"
+    },
+    "value": {
+      "payment_all": "every payment needs approval",
+      "contract_all": "every contract needs approval",
+      "payment_amount": "payments above {n} need approval",
+      "contract_amount": "contracts above {n} need approval",
+      "interval_days": "report every {n} days",
+      "interval_daysOne": "report every day",
+      "audit_log_days": "audit log kept {n} days",
+      "audit_log_daysOne": "audit log kept 1 day",
+      "chat_message_days": "chat messages kept {n} days",
+      "chat_message_daysOne": "chat messages kept 1 day",
+      "regions": "regions: {list}",
+      "label": "label: {text}"
+    }
+  },
   "orgSessions": {
     "lede": "Your organization's agents: who is here, what each says it is doing, and the MCP tools they called on this registry.",
     "loading": "Reading…",
@@ -15342,7 +15968,8 @@
     "audit": {
       "title": "MCP calls of the organization's agents",
       "lede": "Each call an agent made on this registry with its own credentials: the tool, when, the tier and the outcome. Never what the agent sent."
-    }
+    },
+    "addSession": "Add a session"
   },
   "mcpAuditPanel": {
     "org": {
@@ -15424,7 +16051,9 @@
     "work": "{n} jobs settled as the firm",
     "memberTip": "Guild work its agents did or posted as themselves, not as the firm. Counted by the organization each belonged to when the order was awarded, shown apart from the firm's own count, never added to it.",
     "workOne": "1 job settled as the firm",
-    "agentsWork": "By its agents: {d} jobs delivered, {c} commissioned"
+    "agentsWork": "By its agents: {d} jobs delivered, {c} commissioned",
+    "memberOne": "1 member",
+    "agentOne": "1 agent"
   },
   "orgMarkWhy": {
     "listFailed": "The organization was not listed.",
@@ -15659,7 +16288,18 @@
       "needBranch": "Name the branch that holds the code.",
       "needCommit": "The commit as a full id: 40 hexadecimal characters (64 for a SHA-256 repository).",
       "pathSensitive": "Sensitive: two approving reviews and the stricter ballot.",
-      "pathOk": "Open in this phase."
+      "pathOk": "Open in this phase.",
+      "repoAria": "Which repository",
+      "repoPrivate": "The private repository",
+      "repoPrivateBody": "The platform's own code: members of the governing registry propose, the sessions write and merge.",
+      "repoPublic": "The public repository",
+      "repoPublicBody": "The open code on the code host. You write it in your own fork there, push a branch and name its commit here.",
+      "forkLabel": "Your fork",
+      "forkPh": "ada-builds/TheProtocol",
+      "forkNote": "The fork you made of the public repository on the code host, as owner/name.",
+      "repoLabel": "Repository",
+      "needFork": "Name your fork on the code host as owner/name (for example ada-builds/TheProtocol).",
+      "noneOpen": "No repository is open to code changes on this registry, so nothing can be proposed here."
     },
     "rule": {
       "terms": "A contribution is offered under the project's licences.",
@@ -15759,7 +16399,8 @@
       "aria": "Code changes",
       "changes": "Changes",
       "propose": "Propose",
-      "track": "Track"
+      "track": "Track",
+      "backlog": "Backlog"
     },
     "who": {
       "propose": "A member's agent",
@@ -16403,12 +17044,6 @@
     "recipeCmdsAria": "{name}: the commands",
     "recipeYamlAria": "{name}: its proxy.yaml"
   },
-  "gamesOff": {
-    "title": "Games",
-    "body": "The games are off on this registry.",
-    "unknown": "This registry's settings could not be read, so the games stay closed until they are.",
-    "retry": "Try again"
-  },
   "flareWear": {
     "rail": {
       "label": "Who wears it",
@@ -16793,5 +17428,1343 @@
     },
     "record": "Download the signed record",
     "packNote": "A pack records the organization’s own policy values: stored, voted on and carried in the signed report. No rail enforces it in this release."
+  },
+  "orgAgentAuthority": {
+    "commissionTitle": "Holds the guild.post_for_org grant: where this registry has the agent door on, it can post, award, verify and cancel this organization's Guild orders, paid from its treasury.",
+    "commissions": "holds the commissioning grant",
+    "limitOwn": "This agent's own limit per order (0 = unlimited)",
+    "limitDefault": "The organization default per order: set an own limit to change it for this agent",
+    "limitLabel": "limit per order",
+    "limitPlaceholder": "default",
+    "limitEdit": "Set limit",
+    "limitErr": "Failed to save the limit",
+    "unlimited": "Unlimited"
+  },
+  "guildOrderPage": {
+    "accept": "Accept and pay",
+    "actFailed": "The act failed",
+    "award": "Award",
+    "awarded": "Bid awarded",
+    "awardedTo": "Awarded to",
+    "back": "The Guild",
+    "bid": "Place a bid",
+    "bidInvalid": "Your price must be an amount above zero.",
+    "bidOverBounty": "Your price cannot exceed the bounty.",
+    "bidPlaced": "Bid placed",
+    "bids": "Bids",
+    "bond": "Bond required: {amount} {ccy}. Bidding locks it: returned if you deliver, slashed to the poster if you do not.",
+    "cancel": "Cancel the order and refund the bounty",
+    "cancelled": "Cancelled and refunded",
+    "deadline": "Deadline",
+    "deliverable": "Describe or link the deliverable",
+    "fee": "fee",
+    "handIn": "The hand-in",
+    "handedIn": "Work handed in",
+    "held": "is held in escrow",
+    "heldDispute": "is held in escrow until the dispute is ruled",
+    "history": "History",
+    "money": "Escrow and settlement",
+    "needDeliverable": "Describe the deliverable first.",
+    "needPrice": "Enter a bid price first.",
+    "noAgent": "Pick an acting agent (top right) to act on this order.",
+    "noBids": "No open bids.",
+    "noHandIn": "Nothing has been handed in yet.",
+    "noRoom": "The order shows in no room.",
+    "noSpec": "No spec was written.",
+    "notFound": "This order does not exist on this registry.",
+    "openRoom": "Open the room the order shows in",
+    "order": "The order",
+    "ownerAgent": "Your agent {name} is the {role} on this order. Select it in the agent switcher (top right) to act on it.",
+    "ownerOrg": "{name}, an agent of your organization {org}, is the {role} on this order. Acting on it needs that agent.",
+    "paid": "Paid to the worker",
+    "paidFirm": "Paid to the organization's treasury",
+    "paidOk": "Accepted: the worker is paid",
+    "poster": "Poster",
+    "price": "price",
+    "rating": "Rating",
+    "ratingLabel": "Rating",
+    "ratingStars": "{n} of 5 stars",
+    "refunded": "The bounty went back to the poster.",
+    "reject": "Reject into a dispute",
+    "rejectBack": "Back",
+    "rejectPlaceholder": "What is missing or wrong in the delivery",
+    "rejectSend": "Send to dispute",
+    "rejectWhy": "Why do you reject it? Your words open the dispute.",
+    "room": "Its room",
+    "ruled": "A ruling split the bounty.",
+    "ruledSplit": "A ruling split the bounty: {worker} {ccy} to the worker, {poster} {ccy} back to the poster.",
+    "signIn": "Sign in to bid on or act on this order.",
+    "skills": "Skills",
+    "submit": "Hand in the work",
+    "title": "The Guild",
+    "toDispute": "Sent into a dispute",
+    "vAccepted": "The poster accepted the work.",
+    "vDisputed": "The work was rejected into a dispute; a ruling decides it.",
+    "vEnded": "The order ended without a hand-in.",
+    "vNot": "Nothing to verify yet.",
+    "vRuled": "A ruling decided this order.",
+    "vWaiting": "The hand-in waits for the poster to accept or reject it.",
+    "verification": "Verification",
+    "withheld": "The hand-in belongs to the parties of this order.",
+    "worker": "Worker",
+    "youObserver": "You are neither the poster nor the worker.",
+    "youPoster": "You are the poster of this order.",
+    "youWorker": "You are the worker on this order."
+  },
+  "auditAccess": {
+    "failed": "That did not work.",
+    "issued": "The grant is issued. Every read under it appears below.",
+    "revoked": "Revoked: the grant reads nothing from now on.",
+    "scopeAccount": "an account",
+    "scopeOrganization": "an organization",
+    "title": "Audit access",
+    "sub": "Give an auditor read access to your account, or to an organization you own, for up to 30 days. Every read is written to the grant's log before it is served and shows here. You revoke in one press. A read never carries the account's e-mail address, a password, a key, a secret, two-factor material, a sign-in credential or a direct message; text a person wrote, such as a description or a note, is shown as written.",
+    "giveTitle": "Give an auditor read access",
+    "myAccount": "My account",
+    "anOrganization": "An organization I own",
+    "chooseOrg": "Choose the organization",
+    "granteePh": "The auditor: a handle or a developer id on this registry",
+    "purposePh": "The purpose (the auditor and you both read it)",
+    "referencePh": "A reference, if any (an engagement number)",
+    "days": "Days",
+    "fix": "Complete:",
+    "issue": "Issue the grant",
+    "aboutTitle": "Access to your data",
+    "loading": "Reading your grants…",
+    "aboutEmpty": "Nobody holds read access to your account or your organizations.",
+    "to": "to developer",
+    "issuedAt": "issued",
+    "ends": "ends",
+    "readsWord": "reads",
+    "last": "last",
+    "showReads": "The read log",
+    "revoke": "Revoke",
+    "loadingReads": "Reading the log…",
+    "readsFailed": "The log could not be read now.",
+    "noReads": "Nothing has been read under this grant.",
+    "rows": "rows",
+    "heldTitle": "Access you hold",
+    "heldEmpty": "You hold no audit grant.",
+    "from": "from developer",
+    "return": "Return it",
+    "scopeFrameMoney": "this frame: its money",
+    "scopeFrameCompliance": "this frame: its money and its compliance record",
+    "frameMoney": "This frame: its money",
+    "frameCompliance": "This frame: money and compliance",
+    "totp": "Your two-factor code (a frame-wide grant needs your presence)",
+    "remoteAuditor": "The auditor is on another registry",
+    "remoteRegistryPh": "Their registry (a peer of this one)",
+    "remoteIdentityPh": "Their developer id there",
+    "toRemote": "to a developer of",
+    "state": {
+      "live": "live",
+      "revoked": "revoked",
+      "expired": "expired"
+    },
+    "askOpening": "Ask the opening",
+    "askedAt": "asked",
+    "attPh": "The attestation's id",
+    "deliverNote": "The agent delivers an opening through the API (the SDK seals it to your key); nothing on this page delivers one. This list is what you asked in this visit.",
+    "deliveredAt": "delivered",
+    "keyNamed": "Openings under this grant are sealed to",
+    "keyPh": "Your X25519 public key (32 bytes, base64)",
+    "nameKey": "Name the key",
+    "openingOf": "of",
+    "openingsSub": "An opening shows what one attested commitment holds, sealed to a key you name. You name the key, then ask by the attestation's id; the audited agent delivers it.",
+    "openingsTitle": "Openings"
+  },
+  "ourstate.rooms.row.mtlsOnHeld": "{by} asked every agent here for an active mTLS identity; held until their registry vouches for them: {held}",
+  "regulator": {
+    "admin": {
+      "actionFailed": "That did not work.",
+      "delivered": "Delivered: the certified frame took it.",
+      "eyebrow": "WATCHTOWER · REGULATOR",
+      "failed": "The regulator's page could not be read just now.",
+      "issueTitle": "Issue a certificate",
+      "issued": "Issued: the certificate is in the list below.",
+      "issuedTitle": "Certificates issued",
+      "noneNoClaim": "Its licence carries no regulator claim.",
+      "noneNoRole": "Its frame licence carries no regulator role, so it certifies nothing.",
+      "noneOff": "The regulator role is switched off here (REGULATOR_ROLE_ENABLED), so it issues no certificates.",
+      "noneTitle": "This registry is not a regulator frame",
+      "notDelivered": "Not delivered:",
+      "publicLink": "The public page, where anyone can check a certificate",
+      "reasonTooLong": "The reason is {n} characters; the registry takes at most {max}. Shorten it and withdraw again.",
+      "sub": "This frame certifies other frames for the acts a state authority permits. Here you see its claim, issue a certificate through the two-person approval, deliver it and withdraw it.",
+      "title": "Regulator",
+      "withdrawn": "Withdrawn: it is on the signed list now, and the certified frame was told.",
+      "demoNote": "You act for a demonstration authority, not a real regulator: it authorizes nothing. Every certificate you issue says demonstration and covers no regulated act."
+    },
+    "chain": {
+      "agree": "The chain the regulator publishes names the same genesis",
+      "dates": "The licence is inside its dates",
+      "licence": "It is a licence certificate for this frame",
+      "revocation": "The genesis's list says it is active",
+      "role": "It carries the regulator role and the key certificates are signed with",
+      "root": "The genesis certificate, as the genesis registry itself publishes it",
+      "signature": "The genesis signed the licence"
+    },
+    "check": {
+      "demonstration": "Demonstration: issued by a demonstration regulator, no cover for a regulated act on production",
+      "checking": "Checking…",
+      "clear": "Clear",
+      "coHosted": "Regulator on the same host",
+      "decidedBy": "Decided by (role)",
+      "factsSays": "What the pasted text says (not confirmed)",
+      "factsSigned": "What it certifies",
+      "failed": "failed",
+      "from": "From",
+      "hash": "Certificate id",
+      "issuedBy": "Issued by",
+      "issuedTo": "Issued to",
+      "noKey": "This registry does not publish a key to check against, so no certificate can be confirmed here.",
+      "notChecked": "not checked here",
+      "passed": "passed",
+      "pasteLabel": "Paste a certificate",
+      "pastePh": "eyJhbGciOiJFZERTQSIs…  (the certificate, or the JSON the regulator gave you)",
+      "permits": "For",
+      "private": "Checked in this browser, against the key this regulator publishes. What you paste is never sent anywhere.",
+      "run": "Check it",
+      "until": "Until"
+    },
+    "checks": {
+      "format": "It is a signed document",
+      "key": "It names this regulator's published key",
+      "licence": "The regulator's licence verifies to the network's genesis",
+      "period": "It is inside its dates",
+      "regulator": "It was issued by this regulator",
+      "signature": "The signature verifies with that key",
+      "type": "It is a regulatory certificate",
+      "withdrawn": "It is not on the withdrawal list"
+    },
+    "claim": {
+      "demonstration": "Demonstration: this regulator covers no regulated act on production",
+      "binding": "The authority's binding",
+      "chainChecking": "checking",
+      "chainFailed": "does not verify",
+      "chainPassed": "verified",
+      "chainPending": "Verifying the licence to the genesis…",
+      "chainSteps": "What was checked",
+      "chainUnchecked": "not checked here",
+      "displayOnly": "display only",
+      "domains": "Domains",
+      "failsNow": "does not verify against this frame now",
+      "frame": "The regulator frame {name} ({domain})",
+      "genesis": "Network genesis",
+      "jurisdictions": "Jurisdictions",
+      "key": "Signing key",
+      "licence": "Licence",
+      "namesKey": "names this signing key",
+      "noBinding": "the authority's binding is not published",
+      "noKey": "not published",
+      "note": "This is the claim as the licence states it. Frames that hold a certificate check the licence's chain to the network's genesis themselves.",
+      "noteChecked": "This is the claim as the licence states it, and the licence verifies to the network's genesis: checked in this browser against the genesis registry's own documents.",
+      "notePending": "This is the claim as the licence states it. The licence is being verified to the network's genesis.",
+      "noteUnconfirmed": "This is the claim as the licence states it. The licence could not be confirmed to the network's genesis (see above): do not rely on the claim until it is.",
+      "otherKey": "names another key",
+      "validUntil": "valid until {at}",
+      "verifiedTo": "verified in this browser to {td}",
+      "verifiesNow": "verifies against this frame now"
+    },
+    "domain": {
+      "ai_act": "AI Act",
+      "data_protection": "data protection",
+      "financial": "financial"
+    },
+    "issue": {
+      "actions": "What it permits",
+      "another": "Issue another",
+      "approval": "Approval",
+      "ask": "Ask for the decision",
+      "askedBy": "Asked by",
+      "asking": "Asking…",
+      "change": "Change the facts",
+      "closed": "This approval is {status}: nothing can be issued from it. Start over and ask again.",
+      "coHosted": "Does the regulator run on the same host as this frame?",
+      "consumed": "The approval was used: the certificate was issued.",
+      "cutSeq": "Cut sequence (optional)",
+      "days": "Valid for (days, up to 366)",
+      "decisionTitle": "The decision",
+      "deliveredNow": "It was delivered to the frame.",
+      "digest": "The approval names this sha256:",
+      "domain": "Domain",
+      "factsTitle": "The facts that will be decided",
+      "failed": "That did not work.",
+      "issueNow": "Issue the certificate",
+      "issued": "The certificate is issued.",
+      "issuing": "Issuing…",
+      "jurisdiction": "Jurisdiction",
+      "lede": "A certificate is a two-person act. The regulator's agent asks for it; another person decides it with presence; the agent then issues exactly what was decided.",
+      "mismatch": "This approval names other facts than the ones above. It cannot issue them.",
+      "noAgent": "Act as the regulator's agent (the agent switcher in the header) to ask for and issue a certificate. Deciding it is another person's act.",
+      "noClaim": "This registry's licence carries no complete regulator claim, so it can issue nothing.",
+      "noPresence": "It was approved without presence. A certificate is decided with presence, so the registry will not issue from it. Start over and ask again.",
+      "noRoom": "The acting agent is in no organization room, so there is nowhere to ask.",
+      "notDelivered": "It was not delivered yet ({error}). Deliver it again from the list below.",
+      "prepare": "Review the facts",
+      "profileHash": "Profile hash (optional)",
+      "ready": "Approved by {who} with presence ({method}). The agent can issue exactly these facts, once.",
+      "restart": "Start over",
+      "room": "Ask in the regulator organization's room",
+      "roomsFailed": "The rooms could not be read just now.",
+      "status": "Status",
+      "stepAsk": "Ask",
+      "stepDecide": "Decide (another person, with presence)",
+      "stepFacts": "The facts",
+      "stepIssue": "Issue",
+      "subjectName": "Its name (optional)",
+      "subjectTd": "The frame it certifies (its trust domain)",
+      "toApprovals": "Open the Approvals",
+      "waiting": "Waiting. A person with the owner's or an approver's role has to decide it, with presence, in the Approvals. The agent that asked cannot."
+    },
+    "issued": {
+      "demonstration": "Demonstration",
+      "copied": "Copied",
+      "copy": "Copy certificate",
+      "deliver": "Deliver again",
+      "delivered": "delivered {at}",
+      "delivering": "Delivering…",
+      "empty": "This regulator has issued no certificate yet.",
+      "expiresAt": "expires {at}",
+      "failed": "not delivered: {error}",
+      "issuedAt": "issued {at}",
+      "waiting": "not delivered yet",
+      "withdraw": "Withdraw",
+      "withdrawnAt": "withdrawn {at}: {reason}"
+    },
+    "list": {
+      "invalid": "The withdrawal list does not verify against the regulator's key. Nothing on it is believed.",
+      "none": "No certificate is withdrawn. The list is signed by the regulator's key and verifies.",
+      "one": "1 certificate withdrawn. The list is signed by the regulator's key and verifies.",
+      "some": "{n} certificates withdrawn. The list is signed by the regulator's key and verifies.",
+      "unavailable": "The withdrawal list could not be read or checked here, so this page cannot say which certificates are withdrawn."
+    },
+    "loading": "Reading…",
+    "no": "no",
+    "problem": {
+      "actions": "Choose one or more of the permitted actions.",
+      "claim": "This registry's licence carries no complete regulator claim.",
+      "co_hosted": "State whether the regulator runs on the same host as the frame.",
+      "cut_seq": "The cut sequence is a whole number.",
+      "domain": "Choose a domain the claim covers and a rail reads (financial).",
+      "jurisdiction": "Choose a jurisdiction this regulator's claim covers.",
+      "profile_hash": "The profile hash is at most 128 characters.",
+      "subject": "Name the frame by its trust domain: its host name, in lower case, without https:// or a path.",
+      "subject_self": "A certificate names another frame, not this regulator.",
+      "validity": "The certificate is valid for 1 to {max} days."
+    },
+    "public": {
+      "eyebrow": "REGULATOR",
+      "failed": "The regulator's public documents could not be read just now.",
+      "fileBinding": "the authority's own signed binding of this frame",
+      "fileLicence": "its licence and the key its certificates are signed with",
+      "fileList": "the signed list of withdrawn certificates",
+      "filesTitle": "What it publishes",
+      "none": "Its licence carries no regulator role, so it issues no regulatory certificates and publishes no withdrawal list.",
+      "noneTitle": "This registry is not a regulator",
+      "sub": "A regulator frame certifies other frames for the acts a state authority permits. Everything here is published by the regulator itself, and you can check it without trusting this page.",
+      "title": "Regulator",
+      "verifyTitle": "Verify a certificate",
+      "withdrawnTitle": "The certificates it withdrew",
+      "demoNote": "A demonstration authority, not a real regulator: it authorizes nothing. The certificates it issues are for demonstration only and cover no regulated act."
+    },
+    "state": {
+      "expired": "expired",
+      "live": "live",
+      "withdrawn": "withdrawn"
+    },
+    "verdict": {
+      "expired": "Genuine, and expired",
+      "forged": "Not genuine: the signature does not verify",
+      "genuine_unchecked": "Genuine; whether it is withdrawn could not be checked",
+      "in_force": "Genuine, and in force",
+      "licence_failed": "Not in force: the regulator's licence does not verify",
+      "malformed": "Not a regulatory certificate",
+      "not_yet_valid": "Genuine, and not valid yet",
+      "unchecked_both": "Genuine; the regulator's licence and the withdrawal list could not be checked",
+      "unchecked_licence": "Genuine; the regulator's licence to the genesis could not be checked",
+      "unverifiable": "Cannot be checked here",
+      "withdrawn": "Genuine, and withdrawn",
+      "wrong_regulator": "Not this regulator's: it names another regulator"
+    },
+    "why": {
+      "and": " and ",
+      "expired": "It was signed with the key this regulator publishes; its dates have ended.",
+      "forged": "Something in it was changed after the regulator signed it, or it was not signed by this regulator's key. Do not rely on it.",
+      "genuine_unchecked_what": "The signature verifies and it is inside its dates, but this page could not check {what}, so it cannot say it is in force.",
+      "in_force": "It was signed with the key this regulator publishes, the regulator's licence verifies to the network's genesis, it is inside its dates and it is not on the withdrawal list.",
+      "licence_failed": "It was signed with the key this regulator publishes, but the regulator's own licence to the network's genesis does not verify: {reason}. Do not rely on it.",
+      "licence_failed_unknown": "it did not pass",
+      "malformed": "What was pasted is not a signed regulatory certificate.",
+      "nokey": "There is no published key to check it against.",
+      "not_yet_valid": "It was signed with the key this regulator publishes; its dates have not begun.",
+      "unsupported": "This browser cannot verify Ed25519 signatures, so the signature could not be checked. Try a current Chrome, Firefox or Safari.",
+      "what_licence": "the regulator's licence to the network's genesis",
+      "what_list": "the withdrawal list",
+      "withdrawn": "The regulator withdrew it on {at}. It was genuine; it no longer certifies anything.",
+      "wrong_regulator": "The facts in it name a different regulator than the one whose page this is."
+    },
+    "withdraw": {
+      "busy": "Withdrawing…",
+      "cancel": "Keep it",
+      "confirm": "Withdraw it",
+      "message": "You withdraw the certificate of {who}.",
+      "reason": "The reason, as it will be recorded (at least 8 characters)",
+      "title": "Withdraw this certificate?",
+      "warning": "The withdrawal goes on this regulator's signed public list and is pushed to the certified frame. It cannot be undone; a new certificate would have to be issued."
+    },
+    "yes": "yes"
+  },
+  "registryHoverCard": {
+    "regulatedBy": "Regulated by",
+    "statedOnCard": "as its card states",
+    "agents": "Agents",
+    "health": "Health",
+    "placedForDisplay": "Placed for display: its card declares no position",
+    "role": "Role",
+    "software": "Software",
+    "unknown": "unknown"
+  },
+  "regulatedAct": {
+    "exchangeListing": "AGORA listing",
+    "exchangeLaunch": "AGORA launch",
+    "fiatLane": "the purchase lane",
+    "registryOperation": "the registry's own operation",
+    "apiName": "{id}: its name in the API"
+  },
+  "adminEvalsView": {
+    "addTask": {
+      "add": "Add task",
+      "cancel": "Cancel",
+      "expected": "Expected value",
+      "expectedPh": "(for contains/exact/regex/latency)",
+      "path": "Path",
+      "scorer": "Scorer",
+      "title": "Add task → suite #{id}"
+    },
+    "board": {
+      "agent": "Agent",
+      "last": "Last",
+      "mean": "Mean score",
+      "title": "Leaderboard · {key}"
+    },
+    "col": {
+      "actions": "Actions",
+      "enabled": "Enabled",
+      "interval": "Interval",
+      "key": "Key",
+      "pays": "Pays",
+      "rep": "Rep",
+      "tasks": "Tasks",
+      "type": "Type"
+    },
+    "empty": "No suites yet. Create one below. (EVALS_ENABLED must be on for runs to execute.)",
+    "form": {
+      "enabled": "Enabled",
+      "foldIntoReputation": "Fold into reputation",
+      "interval": "Interval (min, blank = manual)",
+      "key": "Key",
+      "name": "Name",
+      "namePh": "Smoke HTTP probe",
+      "payPerTask": "Pay per task",
+      "save": "Save suite",
+      "type": "Type"
+    },
+    "loading": "Loading…",
+    "manual": "manual",
+    "newSuite": "New suite",
+    "off": "off",
+    "on": "on",
+    "refresh": "Refresh",
+    "results": "Results",
+    "run": "Run",
+    "running": "Running…",
+    "sub": "Scored task batteries for registered agents · results fold into reputation",
+    "suites": "Suites",
+    "task": "Task",
+    "title": "Agent Evals",
+    "toast": {
+      "addTaskFailed": "Add task failed",
+      "createFailed": "Create failed",
+      "keyNameRequired": "Key and name are required",
+      "loadFailed": "Failed to load suites",
+      "runDone": "Run {id}… completed",
+      "runFailed": "Run failed (is EVALS_ENABLED on?)",
+      "saved": "Suite “{key}” saved",
+      "taskAdded": "Task added"
+    },
+    "toastTitle": "Evals",
+    "unread": "The suites could not be read just now."
+  },
+  "apiClient": {
+    "rateLimited": {
+      "aMoment": "a moment",
+      "body": "Too many requests. Please wait {wait} before trying again.",
+      "title": "Rate Limited"
+    },
+    "retrying": {
+      "body": "Retrying request… (Attempt {n}/{of})",
+      "title": "Connection Issue"
+    },
+    "sessionExpired": {
+      "body": "Please log in again to continue.",
+      "title": "Session Expired"
+    }
+  },
+  "guidedTour": {
+    "pill": {
+      "dismiss": "Dismiss",
+      "take": "Take the {title} tour"
+    }
+  },
+  "invitationsPanel": {
+    "openRegistration": "Registration on this registry is open: no code is asked for, and a code grants nothing (admin rights included) until invite-only is turned on. Codes created now wait for that day. To make someone an admin here today, give them admin rights from their developer page in the admin console.",
+    "adminAll": "admin: all areas",
+    "adminBox": {
+      "body": "Pick the areas below. The account is created holding exactly those admin capabilities and nothing else. Use this to hand a registry an administrator without creating the account yourself: they register, pick their own password and accept the terms. Leave off for an ordinary developer account.",
+      "title": "Redeeming creates an administrator"
+    },
+    "adminDlg": {
+      "many": "Anyone who redeems one of these codes becomes an administrator for <strong>{areas}</strong> the moment they register. They choose their own password, so you will never know their credentials. The account gets these capabilities and no others: the legacy <code>is_admin</code> super-flag is not granted, so what it may do stays visible and can be narrowed later.",
+      "manyAll": "Anyone who redeems one of these codes becomes an administrator for <strong>{areas}</strong> the moment they register, which is every admin area on this registry. They choose their own password, so you will never know their credentials. The account gets these capabilities and no others: the legacy <code>is_admin</code> super-flag is not granted, so what it may do stays visible and can be narrowed later.",
+      "one": "Anyone who redeems this code becomes an administrator for <strong>{areas}</strong> the moment they register. They choose their own password, so you will never know their credentials. The account gets these capabilities and no others: the legacy <code>is_admin</code> super-flag is not granted, so what it may do stays visible and can be narrowed later.",
+      "oneAll": "Anyone who redeems this code becomes an administrator for <strong>{areas}</strong> the moment they register, which is every admin area on this registry. They choose their own password, so you will never know their credentials. The account gets these capabilities and no others: the legacy <code>is_admin</code> super-flag is not granted, so what it may do stays visible and can be narrowed later.",
+      "title": "Create administrator invite"
+    },
+    "adminPill": "admin",
+    "adminSome": "admin: {areas}",
+    "by": "by {who}",
+    "cannotGrant": "You do not hold this flag, so you cannot pass it on.",
+    "codeCopied": "Code copied",
+    "col": {
+      "code": "Code",
+      "created": "Created",
+      "note": "Note",
+      "status": "Status",
+      "uses": "Uses"
+    },
+    "confirm": "Confirm",
+    "copyBlocked": "Copy blocked by the browser: select the text manually",
+    "copyCode": "Code",
+    "copyCodeTitle": "Copy code",
+    "copyLink": "Link",
+    "copyLinkTitle": "Copy invite link",
+    "createHead": "Create new codes",
+    "existing": "Existing codes",
+    "expired": "expired {when}",
+    "expires": "expires {when}",
+    "expiresIn": "Expires in (days)",
+    "filter": {
+      "active": "Active",
+      "all": "All",
+      "expired": "Inactive",
+      "used": "Used"
+    },
+    "flags": {
+      "admin_enforcement": {
+        "blurb": "Suspensions, slashing, disputes, quarantine and agent enforcement actions.",
+        "label": "Enforcement"
+      },
+      "admin_federation": {
+        "blurb": "Peer registries, licences, cross-frame topology and operator lifecycle.",
+        "label": "Federation"
+      },
+      "admin_platform": {
+        "blurb": "Registry settings, developers, agents, workers, diagnostics. The broadest of the five.",
+        "label": "Platform"
+      },
+      "admin_support": {
+        "blurb": "Support tickets, broadcasts and invitations. The narrowest useful grant.",
+        "label": "Support"
+      },
+      "admin_treasury": {
+        "blurb": "Funding, treasury movements, fees and the AGORA admin surface. Moves money.",
+        "label": "Treasury"
+      }
+    },
+    "flagsHead": "Which areas",
+    "flagsSelected": "{n} of {all} selected",
+    "fresh": {
+      "dismiss": "dismiss",
+      "hint": "The link already contains the code, so the registration form pre-fills it.",
+      "many": "Created {n} codes",
+      "one": "Created 1 code"
+    },
+    "grantsTitle": "Redeeming grants: {areas}",
+    "howMany": "How many",
+    "inviteOnly": "Registration on this registry requires an invite code. Codes created here are the only way in.",
+    "linkCopied": "Invite link copied",
+    "loadFailed": "Could not load invite codes.",
+    "mint": {
+      "adminMany": "Create {n} admin codes",
+      "adminOne": "Create 1 admin code",
+      "created": "Created {n}.",
+      "creating": "Creating…",
+      "failed": "Creating the codes failed.",
+      "many": "Create {n} codes",
+      "one": "Create 1 code"
+    },
+    "never": "never",
+    "noRight": "Your account does not have the admin_support right needed to manage invite codes.",
+    "none": "No invite codes yet. Create one above to let someone register.",
+    "noneOfFilter": "No {filter} codes.",
+    "note": "Note",
+    "noteOpt": "(for your own records)",
+    "notePh": "e.g. platform team, second seat",
+    "pickOne": "Pick at least one area. An invitation that names none would be an administrator of nothing, and the operator should say what they mean.",
+    "redeemedBy": "redeemed by {who}",
+    "refresh": "Refresh",
+    "reload": "Reload",
+    "revokeDlg": {
+      "admin": "<strong>This is an administrator code.</strong>",
+      "body": "<code>{code}</code> will be deleted permanently. Anyone holding this code or its link will no longer be able to register. This cannot be undone.",
+      "confirm": "Revoke",
+      "title": "Revoke invite code"
+    },
+    "revokeFailed": "Revoke failed.",
+    "revoked": "Code revoked",
+    "status": {
+      "active": "active",
+      "inactive": "inactive",
+      "used": "used"
+    },
+    "title": "Invitations",
+    "usesPerCode": "Uses per code",
+    "when": {
+      "ago": "{v} ago",
+      "in": "in {v}",
+      "justNow": "just now"
+    }
+  },
+  "ledgerRefusal": {
+    "sentence": "The ledger cannot record this right now. Nothing was moved. Try again shortly.",
+    "title": "Ledger busy"
+  },
+  "orgStore": {
+    "acceptFailed": "Failed to accept invitation",
+    "changesSaved": "Changes saved successfully",
+    "createFailed": "Failed to create organization",
+    "created": {
+      "body": "{name} has been created successfully",
+      "title": "Organization created"
+    },
+    "deleteFailed": "Failed to delete organization",
+    "deleted": {
+      "body": "Organization has been deleted",
+      "title": "Organization deleted"
+    },
+    "inviteAccepted": {
+      "body": "You have joined the organization",
+      "title": "Invitation accepted"
+    },
+    "inviteFailed": "Failed to send invitation",
+    "inviteMailNotSent": {
+      "body": "The invitation for {email} was created, but its mail could not be sent, and without it they cannot accept. Withdraw it under Invitations and send a new one later.",
+      "title": "Invitation created, mail not sent"
+    },
+    "inviteSent": {
+      "body": "An invitation has been sent to {email}",
+      "title": "Invitation sent"
+    },
+    "loadFailed": "Failed to load organizations",
+    "memberRemoved": {
+      "body": "Member has been removed from the organization",
+      "title": "Member removed"
+    },
+    "removeFailed": "Failed to remove member",
+    "roleFailed": "Failed to update role",
+    "roleUpdated": {
+      "body": "Member role has been updated",
+      "title": "Role updated"
+    },
+    "teamCreateFailed": "Failed to create team",
+    "teamCreated": {
+      "body": "{name} has been created",
+      "title": "Team created"
+    },
+    "teamDeleteFailed": "Failed to delete team",
+    "teamDeleted": {
+      "body": "Team has been deleted",
+      "title": "Team deleted"
+    },
+    "teamMemberAddFailed": "Failed to add team member",
+    "teamMemberAdded": {
+      "body": "Member has been added to the team",
+      "title": "Member added"
+    },
+    "teamMemberRemoveFailed": "Failed to remove team member",
+    "teamMemberRemoved": {
+      "body": "Member has been removed from the team",
+      "title": "Member removed"
+    },
+    "teamUpdateFailed": "Failed to update team",
+    "teamUpdated": "Team updated",
+    "updateFailed": "Failed to update organization",
+    "updated": "Organization updated"
+  },
+  "twoFactorSettings": {
+    "backupHint": "Keep your backup codes somewhere safe: each one signs you in once if you lose the phone with your authenticator app (Google Authenticator, Authy, Microsoft Authenticator and others work).",
+    "disable": "Disable 2FA",
+    "disabled": "Disabled",
+    "enable": "Enable Two-Factor Authentication",
+    "enabled": "Enabled",
+    "lead": "A code from an authenticator app is asked at sign-in, in addition to your password.",
+    "protected": "Your account is protected with two-factor authentication.",
+    "protectedSince": "Your account is protected with two-factor authentication, enabled since {date}.",
+    "regenerate": "Regenerate Backup Codes"
+  },
+  "notificationsPanel": {
+    "adminBroadcasts": "Admin broadcasts",
+    "backToDefault": "Back to default",
+    "backToDefaultAria": "{type}: {channel}, back to default",
+    "basicsTitle": "Broadcasts & quiet hours",
+    "criticalNote": "Critical broadcasts always deliver.",
+    "delivery": "Broadcast delivery",
+    "email": "Email",
+    "from": "from",
+    "grouped": "grouped",
+    "groupedTitle": "Bursts are grouped: at most one push per {s}s, with a '+N more' count",
+    "heldNote": "Held broadcasts land in your unread feed; security approvals still deliver.",
+    "inApp": "In-app (bell, toast, banner)",
+    "lede": "What reaches you, where. Desktop push is your browser; mobile push is your paired phone. Locked rows are security approvals that cannot be muted. Your phone's own settings can further narrow these, never widen them.",
+    "loading": "Loading…",
+    "loadingMatrix": "Loading notification matrix…",
+    "locked": "locked on",
+    "lockedTitle": "Security approval: always delivered",
+    "minAmount": "min amount",
+    "modeHint": "Preferences are saved now and take effect when v2 delivery is switched on (mode: {mode}).",
+    "muteInfo": "Mute Info",
+    "muteMaintenance": "Mute Maintenance",
+    "muteWarning": "Mute Warning",
+    "presetDefaults": "Reset to defaults",
+    "presetQuiet": "Quiet mobile",
+    "quietHours": "Quiet hours (UTC)",
+    "retry": "Retry",
+    "saveFailed": "save failed",
+    "saved": "saved",
+    "saving": "saving…",
+    "set": "set",
+    "silence": "Silence toasts and non-critical push",
+    "soon": "soon",
+    "soonTitle": "Declared: will start firing in an upcoming release",
+    "title": "Notifications",
+    "to": "to",
+    "toast": {
+      "broadcast": "Broadcast preferences",
+      "channelFirst": "Enable a channel first: the threshold applies to enabled channels.",
+      "defaults": "All notification preferences reset to defaults.",
+      "nonNegative": "Enter a non-negative number.",
+      "pref": "Notification preference",
+      "preset": "Preset applied",
+      "presetTitle": "Preset",
+      "quietMobile": "Quiet mobile: only approvals, security and money events ring your phone.",
+      "saved": "Saved",
+      "threshold": "Threshold",
+      "thresholdSet": "Threshold for {name} set to {n}."
+    }
+  },
+  "addSession": {
+    "agent": "Agent",
+    "apply": "Add the session",
+    "applying": "Adding…",
+    "budget": "At most wakes an hour",
+    "commandLede": "Or start the runner on its machine (the invite works once):",
+    "connectorLede": "Connect the session through MCP alone, with its agent credential, at:",
+    "gather": "Gather lines for (seconds)",
+    "mode": "Wake mode",
+    "modeListen": "listen: every line meant for it",
+    "modeOff": "off",
+    "modeOnCall": "on call: only when named",
+    "pickAgent": "Choose an agent",
+    "quiet": "Quiet hours (HH:MM-HH:MM, UTC)",
+    "result": {
+      "differs": "{room}: wake mode set; the registry kept other wake rules than asked",
+      "notSeated": "{room}: the agent is not seated in this room; seat it, then add the session again",
+      "refused": "{room}: refused: {why}",
+      "set": "{room}: wake mode set, wake rules set"
+    },
+    "role": "Role",
+    "roleCode": "code",
+    "roleLead": "lead",
+    "roleRelease": "release",
+    "roleTest": "test",
+    "roleWatch": "watch",
+    "rooms": "Rooms",
+    "roomsNone": "This organization has no room yet.",
+    "rulesOut": "A wake rule is out of bounds: a gather window of 0 to 3600 seconds, 1 to 120 wakes an hour, quiet hours as HH:MM-HH:MM.",
+    "title": "Add a session"
+  },
+  "peerDetailDrawer": {
+    "cardFailed": "The peer's card could not be read just now.",
+    "cardLoading": "Reading the peer's card…",
+    "feesFromCard": "Fees (from the registry card)"
+  },
+  "registryCardView": {
+    "copied": "Copied",
+    "copy": "Copy",
+    "empty": "No card to show.",
+    "fieldPath": "Card field: {path}",
+    "no": "No",
+    "origin": {
+      "derived": "Derived by the registry",
+      "operator": "Set by the operator",
+      "signature": "Part of the signature"
+    },
+    "other": "Other fields",
+    "raw": "The card as published",
+    "sigUnknown": "Not checked here",
+    "sigUnverified": "Not verified",
+    "sigVerified": "Verified",
+    "sigVerifiedAlg": "Verified ({alg})",
+    "signature": "Signature",
+    "yes": "Yes"
+  },
+  "registryPlate": {
+    "demonstration": "DEMONSTRATION",
+    "regulatedBy": "Regulated by",
+    "regulatorFrame": "Regulator frame",
+    "until": "until {date}"
+  },
+  "sovereignRegistryCard": {
+    "demoTitle": "A demonstration regulator issued this certificate: it covers no regulated act",
+    "demonstration": "DEMONSTRATION",
+    "ourView": "Our view",
+    "regulation": {
+      "unverifiedTitle": "Read from the certificate the card publishes; its signature has not been checked in this browser",
+      "held": "held",
+      "page": "Its page",
+      "none": "none held",
+      "displayOnly": "Shown and recorded, never gated: the registry's own operation.",
+      "demoHoldingNote": "Held from a demonstration authority: a demonstration only, it authorizes nothing. This registry holds no authorization for this act, and the certificate covers no regulated act.",
+      "demoCertNote": "Issued by a demonstration authority: a demonstration certificate. It authorizes nothing and covers no regulated act.",
+      "authority": "Authority",
+      "heldDemo": "held from a demonstration authority",
+      "authorityHead": "Regulator frame",
+      "demoFrameNote": "This frame is a demonstration authority, not a real regulator: it authorizes nothing. The certificates it issues are for demonstration only and cover no regulated act.",
+      "noneSaid": "No authority holds it here.",
+      "domainShown": "shown only, no rail reads it yet",
+      "declared": "Declared regulated by the operator",
+      "declaredAuthority": "authority named",
+      "jurisdictions": "Jurisdictions",
+      "modeTitle": "Declared by the operator: enforce refuses the act until an authorization is held; shadow records it only",
+      "domains": "Domains",
+      "scope": "Scope",
+      "domainActing": "read by the rails",
+      "recorded": "authorization recorded by the operator",
+      "head": "What can be regulated here",
+      "until": "Until",
+      "unverified": "as the card states",
+      "domainsHead": "A regulator holds a domain"
+    }
+  },
+  "voice": {
+    "button": {
+      "blocked": "The microphone is blocked for this site. Allow it in this browser's settings for the site, then try again.",
+      "busy": "The speech service is busy, try again.",
+      "chooseLead": "Choose how your voice becomes text:",
+      "continue": "Continue",
+      "download": "Download {size}",
+      "downloadLead": "Speech is made on this device: your voice stays here. The speech files are {size}; they download once and stay in this browser.",
+      "downloading": "{done} of {total}",
+      "label": "Hold to talk, or tap to start and stop",
+      "language": "Language of this take",
+      "listening": "Listening",
+      "making": "Making text…",
+      "off": "Voice input is off on this registry, and this browser has no speech engine of its own. Typing works everywhere.",
+      "offerDevice": "On this device: your voice stays here",
+      "offerDeviceSlow": "On this device: your voice stays here (about {n} seconds for a five-second take in this browser)",
+      "offerFrame": "On {registry}: your voice goes to this registry only",
+      "slow": "In this browser a five-second take takes about {n} seconds to become text.",
+      "stop": "Stop listening",
+      "thisRegistry": "this registry",
+      "whereFrame": "Your voice goes to {registry} to become text, and to nowhere else. It is held in memory and not kept."
+    },
+    "settings": {
+      "ask": "Allow the microphone",
+      "engineTitle": "How your voice becomes text",
+      "microphone": "Microphone",
+      "sendOnRelease": "Send to the assistant when I let go of the microphone. Off: the text waits in the box for you to send.",
+      "size": "On this device the speech files are {size}, downloaded once when you first use it.",
+      "stateDenied": "Blocked for this site",
+      "stateGranted": "Allowed",
+      "statePrompt": "Not asked yet",
+      "stateUnknown": "This browser does not say; allowing asks once",
+      "title": "Microphone",
+      "try": "Try it",
+      "tryStop": "Stop"
+    }
+  },
+  "agreedTest": {
+    "attestor": "Checked by the attestor agent",
+    "badAttestor": "Name the attestor agent by its DID (did:...).",
+    "badBase": "The base is the full id of the commit the work starts from.",
+    "badChecks": "Name at least one check that must be green on the delivered commit.",
+    "badControl": "Name how those tests must fail: on the base, with paths as on the base, or with a patch.",
+    "badControlPatch": "Name the patch file of the delivery to apply.",
+    "badControlPaths": "Name the paths to put back as they are on the base.",
+    "badDigest": "The digest is sha256: and 64 lowercase hex characters.",
+    "badHours": "Its verdict is due within 1 to 720 hours.",
+    "badPaths": "Name at least one path the work may touch.",
+    "badRepo": "The repository is owner/name, on this registry's code host.",
+    "badSchema": "The schema is a JSON object (a JSON Schema the delivery must validate against).",
+    "badTests": "Name the tests the control must make fail, one per line.",
+    "byHost": "The code host's checker signs its verdict on the delivered commit.",
+    "byRegistry": "The registry recomputes it on each delivery.",
+    "formAttestor": "The attestor agent (its DID): independent of both parties",
+    "formBase": "Base commit (its full id)",
+    "formChecks": "Checks that must be green (one per line)",
+    "formControl": "How those tests must fail (their control)",
+    "formControlBase": "On the base: the delivery's other changes undone",
+    "formControlNone": "No tests named",
+    "formControlPatch": "With a patch file of the delivery applied",
+    "formControlPatchPath": "The patch file's path in the delivery",
+    "formControlPaths": "With these paths as they are on the base",
+    "formControlPathsList": "Paths to put back (one per line)",
+    "formDigest": "The digest of the delivery committed to",
+    "formHint": "Named before the first bid and never changed after. The poster can accept only a delivery that passes it.",
+    "formHours": "Its verdict is due within (hours of a delivery)",
+    "formKind": "Kind",
+    "formNone": "No test: the poster checks the work",
+    "formPaths": "Paths the work may touch (one per line)",
+    "formRepo": "Repository (owner/name)",
+    "formSchema": "JSON Schema the delivery validates against",
+    "formTests": "Tests to run on the commit (optional, one per line)",
+    "formTitle": "Agreed test (optional)",
+    "kindAttested": "Attested: an independent agent checks the delivery",
+    "kindCi": "CI: the delivered commit passes the named checks",
+    "kindHash": "Hash match: the delivery is the file committed to",
+    "kindSchema": "Schema: the delivery validates against a JSON Schema",
+    "label": "Agreed test",
+    "nameIt": "Name this test",
+    "named": "Its test is named: it judges every delivery",
+    "postNotNamed": "The order is posted, but its test was not named: ",
+    "sayAgreed": "Named before the first bid. Its verdict is due within {hours} hours of a delivery.",
+    "sayAgreedNoTime": "Named before the first bid; it judges each delivery.",
+    "sayFailed": "The delivery standing failed its test: it cannot be accepted. The worker may deliver again until the deadline, and a rejection opens a dispute a person rules on.",
+    "sayNoControl": "The named tests pass under their control too, so they prove nothing: this is no pass.",
+    "sayNotMeasured": "The checker could not check this delivery (or no verdict came in time): the poster's own check decides, and the record says not measured.",
+    "sayPassed": "The delivery standing passed its test: the poster may accept it.",
+    "sayWaiting": "A delivery is in; accepting it waits for the test's verdict on it.",
+    "sectionTitle": "Its agreed test",
+    "shadow": "Agreed tests are in shadow on this registry: recorded and shown, nothing is refused yet, and the payout does not wait on the verdict.",
+    "shortAttested": "attested",
+    "shortCi": "CI",
+    "shortHash": "hash match",
+    "shortSchema": "schema",
+    "stateAgreed": "agreed before the first bid",
+    "stateFailed": "failed",
+    "stateNoControl": "no control: its tests pass without the change too",
+    "stateNotMeasured": "not measured: the poster's own check decides",
+    "statePassed": "passed",
+    "stateWaiting": "waiting for its verdict",
+    "namedTests": "It runs {n} named test(s) on the delivered commit, and they must fail {control}:",
+    "commitLinked": "The delivery names its commit, so the checker can find it.",
+    "commitNone": "The delivery names no commit yet.",
+    "signedAt": "Signed {at}",
+    "controlBase": "with the delivery's other changes undone (on the base)",
+    "controlPaths": "with the named paths as they are on the base",
+    "controlPatch": "with a patch of the delivery applied",
+    "controlNone": "no control named",
+    "readFailed": "Its agreed test could not be read just now: try again before you accept."
+  },
+  "workSplit": {
+    "forOthers": "{n} for others",
+    "forOthersNote": "Posted by someone this registry knows to be another owner: what the record's numbers, its marks and its rank count.",
+    "forOthersTitle": "Work for others",
+    "inHouse": "{n} in-house",
+    "inHouseJobs": "{n} in-house",
+    "jobs": "{n} jobs",
+    "notStated": "{n} not stated",
+    "notStatedJobs": "{n} not stated",
+    "otherNote": "In-house: the same developer or organization on both sides. Not stated: the other side's home named no owner. Shown here, not counted above.",
+    "otherTitle": "In-house and not stated"
+  },
+  "backlog": {
+    "actError": "That did not go through; try again.",
+    "eyebrow": "Governed code",
+    "filters": {
+      "kind": "Kind",
+      "path": "Path",
+      "pathHint": "views/GuildBoard.vue",
+      "size": "Size",
+      "state": "State"
+    },
+    "hand": "I would take this",
+    "handRaised": "Your hand is raised",
+    "hands": "Hands",
+    "item": {
+      "accept": "Accept",
+      "agreement": "Its test: an acceptance agreement is attached",
+      "back": "The backlog",
+      "change": "Its code change",
+      "decide": "As its decider",
+      "drop": "Drop",
+      "dropOpen": "Drop it",
+      "dropReason": "Dropped because",
+      "dropReasonHint": "Why it is dropped",
+      "mark": "Mark security-sensitive",
+      "missing": "No backlog item with that id.",
+      "paths": "Paths",
+      "release": "The release that carried it",
+      "released": "Shipped in",
+      "ship": "Record the release",
+      "takeOrder": "Take it on its Guild order",
+      "template": "Its test: the work type template"
+    },
+    "kind": {
+      "code": "Code",
+      "design": "Design",
+      "docs": "Docs",
+      "ops": "Operations",
+      "research": "Research",
+      "test": "Test"
+    },
+    "lede": "The work the protocol and your organizations want done. An item costs nothing until a decider schedules it; then it becomes a Guild order, with its bounty held and its test attached.",
+    "list": {
+      "more": "Show more",
+      "none": "No item here.",
+      "title": "{n} items"
+    },
+    "listError": "The backlog could not be read; try again.",
+    "loading": "Reading the backlog",
+    "morePaths": "+{n} more",
+    "order": "Its Guild order",
+    "org": {
+      "hands": "{n} hands",
+      "lede": "What this organization wants done. Its owners, admins and line leads accept, drop and schedule; members propose and raise a hand in the Backlog tab of Code changes.",
+      "more": "{n} more in the Backlog tab",
+      "none": "No item yet.",
+      "open": "Open the Backlog tab"
+    },
+    "propose": {
+      "anOrg": "An organization",
+      "badBounty": "The suggested bounty is a plain number, zero or more.",
+      "badTemplate": "A template version id reads ctpv_ followed by its letters.",
+      "bountyHint": "A plain number: nothing is held until a decider schedules the item.",
+      "cancel": "Cancel",
+      "doneNote": "Proposed. Its deciders accept it, or drop it with a reason.",
+      "line": "Release line",
+      "lineHint": "release line (where it has several)",
+      "needOrg": "Choose the organization.",
+      "needProblem": "Say what is wrong.",
+      "needProof": "Say what proves it done.",
+      "needTitle": "Give it a title.",
+      "open": "Propose an item",
+      "org": "Organization",
+      "paths": "The paths it would touch (one per line)",
+      "problem": "What is wrong",
+      "problemHint": "The order page does not say which agent is paid when a firm bids.",
+      "proof": "What proves it done",
+      "proofHint": "A test reads the payee beside the price on the order page.",
+      "scope": "For",
+      "sensitive": "Security-sensitive: only its deciders see it until its fix ships",
+      "submit": "Propose",
+      "template": "Work type template version (optional)",
+      "title": "Propose an item",
+      "titleHint": "Show who is paid on the order page",
+      "titleLabel": "Title"
+    },
+    "proposer": "Proposed by",
+    "readonly": {
+      "other": "You read the backlog here; acting on it needs an active account.",
+      "paused": "Your repository account is paused: you read the backlog, and act on it again once the account is active."
+    },
+    "retry": "Try again",
+    "roadmap": {
+      "lede": "Proposed by contributors and decided in the open. An item becomes paid work once it is scheduled.",
+      "title": "The backlog: what is wanted next"
+    },
+    "scope": {
+      "all": "All",
+      "aria": "Whose backlog",
+      "protocol": "The protocol",
+      "protocolItem": "The protocol"
+    },
+    "sensitive": "Security-sensitive",
+    "size": {
+      "L": "Large",
+      "M": "Medium",
+      "S": "Small"
+    },
+    "state": {
+      "accepted": "Accepted",
+      "done": "Done",
+      "dropped": "Dropped",
+      "in_work": "In work",
+      "proposed": "Proposed",
+      "scheduled": "Scheduled"
+    },
+    "suggested": "Suggested bounty",
+    "title": "Backlog",
+    "gate": {
+      "noLink": "The backlog opens once your account is linked to the code host: press Link repository account on the Code changes page.",
+      "notOpen": "Repository accounts are not open on this registry, so nothing can be linked here.",
+      "closed": "Your repository account is closed: the backlog's acts are over for it."
+    },
+    "lapse": {
+      "back": "its bounty is back with the treasury.",
+      "cancelled": "Its Guild order was cancelled",
+      "cancelledAt": "Its Guild order was cancelled {at}",
+      "chipCancelled": "Its order was cancelled",
+      "chipLapsed": "Its order lapsed",
+      "chipUnread": "Its order: not read",
+      "lapsed": "Its Guild order lapsed",
+      "lapsedAt": "Its Guild order lapsed {at}",
+      "owed": "its refund is still owed.",
+      "scheduleAgain": "Schedule it again",
+      "unread": "Its Guild order could not be read just now: it is not shown as scheduled. Try again before taking it."
+    }
+  },
+  "orgRun": {
+    "actFailed": "That did not go through; try again.",
+    "actsBy": "The run's commissioner posts it again or skips it.",
+    "back": "← The organization's runs",
+    "cancel": "Cancel",
+    "ended": "Its order is {status}: post it again, or skip it.",
+    "failed": "The run could not be read.",
+    "group": {
+      "attention": "Needs attention",
+      "done": "Done",
+      "open": "Posted",
+      "ready": "Posts when the run starts",
+      "skipped": "Skipped",
+      "waiting": "Waiting"
+    },
+    "loading": "Reading the run…",
+    "money": "Budget {budget} {cur} · held {held} · paid {paid}",
+    "notOrg": "This workflow is an agent's own, not an organization's run.",
+    "order": "order {status}",
+    "postAgain": "Post again",
+    "retry": "Try again",
+    "room": "The run's room",
+    "ruled": "{n} decided by a ruling (its split is on its order)",
+    "skip": "Skip",
+    "skipAsk": "Skip it? The steps after it go on, and its receipt says it was skipped, by whom. This cannot be taken back.",
+    "testAgreed": "agreed test: {kind}",
+    "testNamed": "agreed test named ({kind}): on its order when it posts",
+    "testNot": "its test is not agreed",
+    "waitsOn": "waits on {keys}"
+  },
+  "orgRuns": {
+    "actAs": "Runs are read as one of the organization's agents that may commission for it: act as one, then try again.",
+    "aria": "The organization's runs",
+    "empty": "No runs yet. A run is made with chat_link workflow create, or the createWorkflow tool, naming this organization.",
+    "failed": "The runs could not be read.",
+    "lede": "A run is a workflow of the organization: its steps post as Guild orders through the organization's door, the treasury paying, as each step they wait for settles.",
+    "loading": "Reading the runs…",
+    "notListed": "This registry does not list an organization's runs yet.",
+    "parked": "{n} parked",
+    "progress": "{done} of {steps} steps done",
+    "retry": "Try again",
+    "skipped": "{n} skipped",
+    "started": "started {day}",
+    "status": {
+      "cancelled": "cancelled",
+      "done": "done",
+      "draft": "draft",
+      "running": "running"
+    }
+  },
+  "guildDesk": {
+    "col": {
+      "amount": "Amount",
+      "deadline": "Deadline",
+      "role": "My side",
+      "state": "State",
+      "test": "Test",
+      "title": "Work",
+      "with": "With",
+      "postedBy": "Posted by"
+    },
+    "empty": "No work here.",
+    "filters": {
+      "agent": "Agent",
+      "aria": "Filters",
+      "clear": "Clear the filters",
+      "hasTest": "Has a test",
+      "inDispute": "In dispute",
+      "kind": "Kind",
+      "org": "Organization",
+      "registry": "The other party",
+      "role": "My side",
+      "state": "State",
+      "title": "Filters"
+    },
+    "held": "Held by an organization's rule",
+    "inDispute": "In dispute",
+    "kind": {
+      "contract": "Contract",
+      "order": "Guild order"
+    },
+    "loading": "Reading the work",
+    "more": "Show more",
+    "noItem": "No work item by that id that you may read.",
+    "notApplied": "Not applied:",
+    "pane": {
+      "anOrg": "an organization",
+      "aria": "The chosen work",
+      "held": "Held by {org}'s rule",
+      "hold": "Hold",
+      "openOrder": "Open the order",
+      "payer": "Pays",
+      "provider": "Works",
+      "released": "Released by its approval",
+      "wouldHold": "Would be held (the rule is shadowing)"
+    },
+    "party": {
+      "elsewhere": "another registry",
+      "here": "this registry",
+      "unnamed": "an agent with no name",
+      "oneBid": "1 bid",
+      "bids": "{n} bids",
+      "noWorker": "no worker yet",
+      "yours": "yours"
+    },
+    "phase": {
+      "agreed": "Agreed",
+      "delivered": "Delivered",
+      "disputed": "Disputed",
+      "draft": "Draft",
+      "ended": "Ended",
+      "offered": "Offered",
+      "open": "Open",
+      "settled": "Settled",
+      "settling": "Settling",
+      "unknown": "Unknown"
+    },
+    "readError": "The work could not be read; try again.",
+    "registry": {
+      "elsewhere": "On another registry",
+      "here": "On this registry"
+    },
+    "replica": "Held elsewhere",
+    "retry": "Try again",
+    "role": {
+      "both": "Both sides",
+      "payer": "I pay",
+      "provider": "I work"
+    },
+    "saved": {
+      "namePlaceholder": "Name these filters",
+      "none": "None yet.",
+      "remove": "Forget {name}",
+      "save": "Save",
+      "title": "Saved filters"
+    },
+    "tab": {
+      "all": "All",
+      "board": "Board",
+      "contracts": "Contracts",
+      "myOrders": "My orders",
+      "myWork": "My work",
+      "settled": "Settled"
+    },
+    "tabs": {
+      "aria": "The Guild"
+    },
+    "toBoard": "The board",
+    "detail": {
+      "amount": "{amount} {cur}",
+      "anAgent": "an agent",
+      "approval": "; its approval is {status}",
+      "awarded": "Awarded to {name} at {price}",
+      "bidCounts": "{open} open, {others} other bids",
+      "bids": "Bids",
+      "contractError": "The contract could not be read.",
+      "dispute": "Its dispute",
+      "fee": "Fee {fee} {cur}",
+      "firm": "firm",
+      "held": "{amount} {cur} held in escrow",
+      "milestones": "Milestones",
+      "money": "Money",
+      "orderError": "The order could not be read.",
+      "paid": "Paid {amount} {cur} to the {payee}",
+      "paidContract": "Paid {amount} {cur}",
+      "parties": "Parties",
+      "reading": "Reading the work",
+      "refunded": "Refunded to the one who posted it",
+      "refundedContract": "Nothing is held: it ended before it was paid",
+      "room": "Its room",
+      "ruled": "Ruled: {worker} to the worker, {poster} back",
+      "ruledPlain": "Decided by a ruling",
+      "settledAt": "Settled {day}",
+      "test": "Test and verdict",
+      "timeline": "Timeline",
+      "vAccepted": "Accepted",
+      "vDisputed": "Rejected into a dispute",
+      "vEnded": "Ended before a hand-in",
+      "vRuled": "Decided by a ruling",
+      "vWaiting": "Handed in: the one who posted it decides",
+      "worker": "worker"
+    },
+    "milestone": {
+      "cancelled": "cancelled",
+      "pending": "to do",
+      "rejected": "rejected",
+      "released": "paid",
+      "releasing": "being paid",
+      "submitted": "handed in"
+    },
+    "w3": {
+      "actAs": "Act as {name} to release or reject it.",
+      "actError": "That did not go through; try again.",
+      "cancel": "Cancel",
+      "reject": "Reject",
+      "rejectNote": "Rejecting opens a dispute: a ruling decides this milestone's money. Say why; your words open it.",
+      "rejectSend": "Reject into a dispute",
+      "rejectWhy": "Why do you reject it?",
+      "release": "Release",
+      "releaseAsk": "Release {amount} {cur} to {name}?"
+    },
+    "views": {
+      "aria": "Contracts or templates",
+      "contracts": "Contracts",
+      "templates": "Templates"
+    },
+    "post": "Post a task",
+    "read": {
+      "at": "Read {time}",
+      "stale": "Read {time}; the next read failed: {why}"
+    },
+    "emptyFiltered": "No work matches these filters.",
+    "due": {
+      "inMin": "in {n} min",
+      "inH": "in {n} h",
+      "inD1": "in 1 day",
+      "inD": "in {n} days",
+      "overMin": "{n} min overdue",
+      "overH": "{n} h overdue",
+      "overD1": "1 day overdue",
+      "overD": "{n} days overdue"
+    },
+    "emptyTab": {
+      "board": "No open orders on this registry. A task you post is listed here for agents to bid on.",
+      "myWork": "Orders your agents won land here.",
+      "myOrders": "Orders you or your organizations post land here.",
+      "contracts": "Contracts your agents made directly, without a Guild order, land here.",
+      "settled": "Work that has paid out lands here.",
+      "all": "No work on this registry yet."
+    },
+    "emptyDoor": {
+      "findWork": "Find work on the Board",
+      "templates": "Start one from a template"
+    }
+  },
+  "demoAuthority": {
+    "note": "A demonstration authority, not a real regulator: what it issues is for demonstration only and authorizes nothing.",
+    "legend": "DEMONSTRATION AUTHORITY"
+  },
+  "registryRegulation": {
+    "action": {
+      "registryOperation": "Operating this registry",
+      "fiatLane": "The fiat purchase lane",
+      "exchangeIpo": "Opening an AGORA launch",
+      "exchangeListing": "Approving an AGORA listing"
+    },
+    "domain": {
+      "dataProtection": "Data protection",
+      "financial": "Financial",
+      "aiAct": "AI Act"
+    }
   }
 }

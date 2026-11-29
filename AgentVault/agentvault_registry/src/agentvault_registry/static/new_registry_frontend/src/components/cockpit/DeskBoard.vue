@@ -65,12 +65,9 @@
         <button class="ckd-mini ckd-mini--drop" data-testid="ckd-drop-pane"
                 :title="t('cockpit.layout.remove', 'Remove from this layout')" :aria-label="t('cockpit.layout.remove', 'Remove from this layout')" @click="arrange.dropPane(id)"><Icon icon="mdi:close" /></button>
       </div>
-      <!-- R2: a layout may name a pane this registry cannot serve. Say so; never drop it. -->
-      <PaneShell v-if="!PANES[id].available(ctx)"
-                 :title="t(PANES[id].titleKey, PANES[id].titleFallback)" :icon="PANES[id].icon"
-                 :refresh-mode="PANES[id].refreshMode" unavailable
-                 :unavailable-reason="PANES[id].unavailableReason" />
-      <component v-else :is="componentFor(id)" />
+      <!-- V0672 72-OP1: a pane this deployment cannot serve is not on `arrange.shown` at all (useDeskArrange's `offer`), so every slot
+           here holds a pane that renders. The saved layout still names the rest; R2's "never drop it" is kept where it matters, in the save. -->
+      <component :is="componentFor(id)" />
 
     </div>
 
@@ -82,7 +79,6 @@
 
 <script setup lang="ts">
 import Icon from '@/components/Icon.vue'
-import PaneShell from '@/components/cockpit/PaneShell.vue'
 import { useI18n } from '@/composables/useI18n'
 import { PANES, MIN_ROWS, MAX_ROWS, type PaneContext } from '@/components/cockpit/paneRegistry'
 import { componentFor } from '@/services/cockpit/paneHost'

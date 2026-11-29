@@ -20,6 +20,21 @@ logger = logging.getLogger(__name__)
 _task = None
 _stop = False
 _INTERVAL = int(os.getenv("GUILD_REAPER_INTERVAL_SECONDS", "60"))
+DEFAULT_LAPSE_DAYS = 7
+
+
+def lapse_days() -> int:
+    """Days after its work deadline an awarded order with no hand-in and no dispute lapses (V0669 T1). GUILD_LAPSE_DAYS, 7 by default; nonsense falls back to 7."""
+    try:
+        d = int(os.getenv("GUILD_LAPSE_DAYS", "") or DEFAULT_LAPSE_DAYS)
+    except ValueError:
+        return DEFAULT_LAPSE_DAYS
+    return d if 1 <= d <= 90 else DEFAULT_LAPSE_DAYS
+
+
+def lapse_words() -> str:
+    n = lapse_days()
+    return "a day" if n == 1 else f"{n} days"
 
 
 def _card_follows(oid: str, seq, event_type: str) -> None:
@@ -93,26 +108,35 @@ async def _sweep_once() -> int:
                     await guild_escrow.escrow_payout(db, b["bidder_did"], Decimal(str(b["stake_amount"])), o["id"], f"stake_refund:{b['bidder_did'][-12:]}")
                     await db.execute(text("UPDATE guild_bids SET stake_status='released' WHERE order_id=:o AND bidder_did=:d"), {"o": o["id"], "d": b["bidder_did"]})
                 await db.commit()
+                # V0677 77-B2: the record that the bounty is back (the expired event above came before the money)
+                from agentvault_registry.routers.guild import _refunded
+                await _refunded(db, o["id"], "reaper", o["bounty"])
                 n += 1
             except Exception as e:  # noqa: BLE001
                 await db.rollback()
                 logger.warning("[GUILD-REAPER] expire/refund %s failed (order already 'expired' — no re-drain): %s", o["id"], e)
-        # AWARDED past its work deadline (V0658 (e): set at the award from the winning bid's ETA) and the grace (one rule
-        # with contracts, services/deadline_grace) with no submit → flag disputed
-        # + file a DDR dispute for the audit trail (contracts precedent; DDR moves no money).
-        # V0657 (a): the order is CLAIMED first (a hand-in in that moment wins and no record is left without its order,
-        # item 19), its 'disputed' event says why (item 10: the sweep wrote none), and the record knows its order, why
-        # it opened and that the system filed it (a ruling on it settles the escrow; nobody accused anybody, item 11)
-        from agentvault_registry.services.deadline_grace import grace_hours
-        overdue = (await db.execute(text(
-            "SELECT id, poster_did, worker_did FROM guild_work_orders "
-            "WHERE status='awarded' AND deadline IS NOT NULL AND deadline <= now() - make_interval(hours => :grace_h) "
-            "LIMIT 50"
-        ), {"grace_h": grace_hours()})).mappings().all()
-        for o in overdue:
-            if await _flag_disputed(db, o["id"], o["poster_did"], o["worker_did"],
-                                    {"reason": "deadline_missed"}, from_status="awarded"):
+        # AWARDED past its work deadline (V0658 (e): set at the award from the winning bid's ETA) with no hand-in and no dispute a party filed: it LAPSES
+        # LAPSE_DAYS after that deadline (V0669 T1, his answer 5, room seq 6092): the bounty and every stake return through the one refund path
+        # (routers/guild.return_order_bounty: the claim first, so a hand-in in that moment wins and the refund runs once). This replaces the automatic
+        # dispute at the deadline plus the grace: an order the reaper disputed was no longer awarded, so it could never lapse, and its bounty waited for an admin.
+        # A party that wants a ruling files the dispute itself, which holds the order (status disputed, or its dispute_id set): it never lapses.
+        from agentvault_registry.routers.guild import return_order_bounty
+        from fastapi import HTTPException
+        lapsed = (await db.execute(text(
+            "SELECT id FROM guild_work_orders "
+            "WHERE status='awarded' AND dispute_id IS NULL AND deadline IS NOT NULL AND deadline <= now() - make_interval(days => :d) "
+            "ORDER BY deadline LIMIT 50"
+        ), {"d": lapse_days()})).mappings().all()
+        for o in lapsed:
+            try:
+                await return_order_bounty(db, o["id"], actor="reaper", via="reaper_lapse", only_from="awarded",
+                                          reason=f"no hand-in {lapse_days()} days after the work deadline: the order lapsed and the bounty returned")
                 n += 1
+            except HTTPException:
+                await db.rollback()              # a hand-in, a dispute or a withdraw won in that moment: nothing to return
+            except Exception as e:  # noqa: BLE001
+                await db.rollback()
+                logger.warning("[GUILD-REAPER] lapse %s failed (the claim is made before the money, so it never re-runs): %s", o["id"], e)
         n += await _sweep_stuck_money_states(db)
         n += await _sweep_abandoned_submitted(db)
     return n
@@ -128,6 +152,16 @@ async def _flag_disputed(db, oid: str, poster_did: str, worker_did: str, note: d
     if getattr(claimed, "rowcount", 0) == 0:
         await db.rollback()
         return False
+    # V0677 77-A2 (the review's finding 3): a person rules on this dispute too, so it names the agreed test and the registry's verdict on
+    # the delivery standing, as the reject's does; read before this event's seq, since the note may record the registry's verdict first
+    try:
+        from agentvault_registry.services import acceptance as _acceptance
+        _test = await _acceptance.dispute_note(db, "guild_work_order", oid)
+    except Exception as e:  # noqa: BLE001 — the dispute stands without its note
+        logger.warning("[GUILD-REAPER] the agreed test of %s could not be named on its dispute: %s", oid, e)
+        _test = None
+    if _test is not None:
+        note = {**(note or {}), "agreed_test": _test}
     seq = (await db.execute(text("SELECT COALESCE(MAX(seq),0)+1 FROM guild_order_events WHERE order_id=:o"), {"o": oid})).scalar()
     await db.execute(text(
         "INSERT INTO guild_order_events (order_id, seq, event_type, actor_did, payload) "
@@ -273,12 +307,16 @@ async def _sweep_abandoned_submitted(db) -> int:
     # bootstrap go (services/code_changes.SWEEP_OWNED_STATES, constants, not input)
     from agentvault_registry.services.code_changes import SWEEP_OWNED_STATES as _CC_OWNED
     _cc_states = ", ".join(f"'{s}'" for s in _CC_OWNED)
+    # V0677 77-A1: nor is an order whose agreed test still waits for its verdict inside its time (services/acceptance.py); under
+    # GUILD_ACCEPTANCE_MODE=off nothing of it counts, as before
+    from agentvault_registry.services import acceptance as _acc
+    _waiting = f" AND NOT {_acc.REAPER_WAITING_SQL}" if _acc.mode() != "off" else ""
     rows = (await db.execute(text(
         "SELECT id, poster_did, worker_did FROM guild_work_orders "
         "WHERE status='submitted' AND submitted_at IS NOT NULL "
         "AND submitted_at <= now() - (:d * interval '1 day') "
         "AND NOT EXISTS (SELECT 1 FROM code_changes c WHERE c.order_id = guild_work_orders.id "
-        f"AND c.state IN ({_cc_states})) LIMIT 20"
+        f"AND c.state IN ({_cc_states})){_waiting} LIMIT 20"
     ), {"d": days})).mappings().all()
     for o in rows:
         try:
@@ -311,12 +349,11 @@ async def _tell_the_agent(agent_did: str, oid: str, deadline, message: str) -> N
 
 async def remind_deadlines() -> int:
     """V0652 (af): guild.deadline_soon, a day before an order's deadline: an OPEN order expires at it (its poster hears
-    it), an AWARDED order with no work submitted is disputed the grace after it (V0658 (e): one rule with contracts,
-    a day by default; its worker hears it). Once per order,
+    it), an AWARDED order with no work submitted may be taken back by its poster after it and lapses GUILD_LAPSE_DAYS
+    after it (V0669 T1; its worker hears it, and the message says so). Once per order,
     status and deadline (claimed on all three: a moved deadline is a new occasion). Its own read and its own claims:
     it never touches the money sweeps. Returns how many it told."""
     from agentvault_registry.background_tasks import push_notify
-    from agentvault_registry.services.deadline_grace import grace_words
     told = 0
     try:
         async with AsyncSessionLocal() as db:
@@ -334,7 +371,7 @@ async def remind_deadlines() -> int:
             when = o["deadline"].strftime("%Y-%m-%d %H:%M UTC") if hasattr(o["deadline"], "strftime") else str(o["deadline"])
             message = (f"\u201c{title}\u201d expires at its deadline, {when}, unless you award it."
                        if o["status"] == "open" else
-                       f"\u201c{title}\u201d is due {when}: submit the work, or the order goes to a dispute {grace_words()} after.")
+                       f"\u201c{title}\u201d is due {when}: submit the work, or the poster may take the order back after it, and {lapse_words()} after the deadline it lapses and the bounty returns.")
             await push_notify.notify_agent_owners("guild.deadline_soon", [who], title="Guild: a deadline is near",
                                                   message=message, tags="hourglass", click="/ui/#/guild")
             await _tell_the_agent(who, o["id"], o["deadline"], message)

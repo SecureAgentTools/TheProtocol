@@ -13,7 +13,11 @@ const B = 'did:theprotocol:owned-b'
 const h = vi.hoisted(() => ({ mine: [] as any[] }))
 vi.mock('@/services/api/agentOps', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/api/agentOps')>()),
-  agentOpsApi: { metrics: vi.fn(async () => ({ total_requests: 0, success_rate: 0, last_active: null })), deployments: vi.fn(async () => []) },
+  agentOpsApi: {
+    metrics: vi.fn(async () => ({ total_requests: 0, success_rate: 0, last_active: null })), deployments: vi.fn(async () => []),
+    metricsBatch: vi.fn(async (dids: string[]) => ({ metrics: Object.fromEntries(dids.map((d) => [d, { total_requests: 0, success_rate: 0, last_active: null }])), skipped: [] })),
+    deploymentsBatch: vi.fn(async (dids: string[]) => ({ deployments: Object.fromEntries(dids.map((d) => [d, []])), skipped: [] })),
+  },
 }))
 vi.mock('@/services/api/agents', () => ({ agentApi: { getMyAgents: vi.fn(async () => h.mine) } }))
 vi.mock('@/composables/useFillCount', () => ({ useFillCount: () => ({ count: ref(8) }) }))

@@ -151,6 +151,7 @@ import { computed, ref } from 'vue'
 import Icon from '@/components/Icon.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
+import { registrySelfNames } from '@/services/registryName'
 import { useLiveRefresh } from '@/composables/useLiveRefresh'
 import {
   directoryService,
@@ -188,8 +189,9 @@ const sources = computed<DirectorySource[]>(() => {
 })
 
 function isSelf(name: string): boolean {
-  const me = (config.value?.registry_name || '').trim().toLowerCase()
-  return !!me && (name || '').trim().toLowerCase() === me
+  // V0672 72-OP3: under any name this registry goes by (an operator's index row says `shenzhen`, its label `cloud-op-shenzhen`)
+  const n = (name || '').trim().toLowerCase()
+  return !!n && registrySelfNames(config.value).has(n)
 }
 
 /** Hops from HERE. 0 is this frame; a source we hold no peer row for has no answer, not a zero. */

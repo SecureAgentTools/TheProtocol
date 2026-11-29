@@ -77,6 +77,9 @@ class Developer(Base):
     # V0667 the developer passport (migration 0235): when this developer pressed "Take part" on the governing registry; NULL: never, or
     # taken back. Nothing is relayed or disclosed for code governance without it (services/code_passport).
     code_passport_consent_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # V0677 77-R5 (migration 0285): when this developer pressed for the owner reference; NULL: never, or taken back. Without it a bid of their
+    # agents to another registry carries no owner reference and nothing about them is disclosed for it (services/declared_links)
+    owner_reference_consent_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     
     # --- ADDED: 2FA/TOTP Support Fields ---
     totp_secret: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, comment='Encrypted TOTP secret for 2FA (Fernet token when TWO_FACTOR_ENCRYPTION_KEY is set; mig 0110 widened 64→255)')
@@ -154,6 +157,10 @@ class Developer(Base):
         Boolean, default=False, server_default=sa.text("false"), nullable=False
     )
     admin_platform: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=sa.text("false"), nullable=False
+    )
+    # V0675 75-RO (mig 0259): a regulator frame's officials' NARROW flag: the regulator acts behind an admin gate and nothing else
+    admin_regulator: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=sa.text("false"), nullable=False
     )
     # --- END ADMIN FLAG SPLIT ---
@@ -490,6 +497,11 @@ class Agent(Base):
     last_health_at: Mapped[Optional[datetime.datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # V0677 77-HB2 (mig 0275): when WE last reached it (a probe that read healthy), kept apart from
+    # `last_active_at`, when IT last called us. services/agent_presence.py.
+    last_reached_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     # Relationship to Developer
     creator_developer: Mapped["Developer"] = relationship(
@@ -509,6 +521,65 @@ class Agent(Base):
     def __repr__(self):
         return f"<Agent(id={self.id}, did='{self.did}', client_id='{self.client_id}', status='{self.status}')>"
 # --- END ADDED ---
+
+
+# V0677 77-HB3 (mig 0286; services/agent_reachability.py): the reachability reading of an agent this registry holds, and the
+# durable list of its changes. Keyed to agents.did: a reading never belongs to another registry's agent.
+_REACH_STATES_SQL = "('reachable', 'quiet', 'not_reachable', 'unknown')"
+
+
+class AgentReachability(Base):
+    """The stated reading of one agent: reachable, quiet, not_reachable or unknown, and when it took that state (None
+    where the stamps cannot say), never a cause. The card states it (77-HB5). `ledger_state` is the ledger's last word for
+    the agent (reachable or not_reachable; its first word is a baseline, set without an event) and `ledger_at` when the
+    ledger last heard of it (at most one AgentReachabilityChanged an hour)."""
+    __tablename__ = "agent_reachability"
+
+    agent_did: Mapped[str] = mapped_column(String, ForeignKey("agents.did", ondelete="CASCADE"), primary_key=True)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    since: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    changed_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    ledger_state: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    ledger_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        sa.CheckConstraint(f"state IN {_REACH_STATES_SQL}", name="ck_agent_reachability_state"),
+        sa.CheckConstraint("ledger_state IS NULL OR ledger_state IN ('reachable', 'not_reachable')",
+                           name="ck_agent_reachability_ledger"),
+    )
+
+
+class AgentReachabilityChange(Base):
+    """One change of an agent's stated reading (from, to, when it took the new state). An announced change carries its
+    ledger event's key, the ledger's previous word and when it was announced; `emitted_at` is when the emitter took it
+    (an announced change it did not take is sent again, under the same key). A first reading has no `from_state`."""
+    __tablename__ = "agent_reachability_changes"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    agent_did: Mapped[str] = mapped_column(String, ForeignKey("agents.did", ondelete="CASCADE"), nullable=False)
+    from_state: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    to_state: Mapped[str] = mapped_column(String(16), nullable=False)
+    since: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    recorded_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    event_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    event_from: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    announced_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    emitted_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # the emit pass's own columns (the review of 33c551f3b): sends so far, the claim of the pass sending it, and when it
+    # was given up after a day of refusals
+    emit_attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    emit_claimed_until: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    emit_gave_up_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("event_key", name="uq_agent_reachability_changes_event_key"),
+        Index("ix_agent_reachability_changes_did", "agent_did", "id"),
+        Index("ix_agent_reachability_changes_unemitted", "id",
+              postgresql_where=text("event_key IS NOT NULL AND emitted_at IS NULL AND emit_gave_up_at IS NULL")),
+        sa.CheckConstraint(f"to_state IN {_REACH_STATES_SQL}", name="ck_agent_reachability_changes_to"),
+        sa.CheckConstraint(f"from_state IS NULL OR from_state IN {_REACH_STATES_SQL}",
+                           name="ck_agent_reachability_changes_from"),
+    )
 
 
 # --- AgentCard Model ---
@@ -700,10 +771,13 @@ class RegistryCardAsset(Base):
     card_etag and SIGNED on every serve, so image bytes do not belong in it.
     """
     __tablename__ = "registry_card_assets"
+    # V0676 76-BK: the check migrations 0141 and 0260 put on every migrated registry, declared here too, so a schema built from the models refuses
+    # what the real one refuses (73-R2's test built its tables from the models and never met 0141's narrower check)
+    __table_args__ = (sa.CheckConstraint("kind IN ('icon','avatar','regulator')", name="ck_registry_card_assets_kind"),)
 
     kind: Mapped[str] = mapped_column(
         String(16), primary_key=True,
-        doc="'icon' or 'avatar' — one row per kind, mirroring the singleton card."
+        doc="'icon' or 'avatar' (one row per kind, mirroring the singleton card), or 'regulator': the authority's binding of a regulator frame (73-R2)."
     )
     content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     mime: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -737,9 +811,10 @@ class RegistrySigningKey(Base):
     registry_spiffe_id: Mapped[str] = mapped_column(String(255), primary_key=True)
     rotation_seq: Mapped[int] = mapped_column(Integer, primary_key=True)
     public_jwk: Mapped[Dict[str, Any]] = mapped_column(PG_JSONB, nullable=False)
-    private_pem_encrypted: Mapped[str] = mapped_column(
-        Text, nullable=False,
-        doc="AES-GCM-encrypted PEM blob. Key derived from REGISTRY_SIGNING_KEY_PASSPHRASE env."
+    private_pem_encrypted: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True,
+        doc="AES-GCM-encrypted PEM blob. Key derived from REGISTRY_SIGNING_KEY_PASSPHRASE env. NULL once the key is "
+            "retired or revoked (V0678 78-JA, mig 0297): a retired key signs nothing again."
     )
     algorithm: Mapped[str] = mapped_column(String(32), nullable=False, default="EdDSA")
     created_at: Mapped[datetime.datetime] = mapped_column(
@@ -749,6 +824,14 @@ class RegistrySigningKey(Base):
         DateTime(timezone=True), nullable=True,
         doc="NULL = current; set to NOW() + 7 days at rotation."
     )
+    # V0678 78-JA (mig 0297): the key's window ends at its retirement; a key revoked for compromise verifies nothing
+    retired_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, doc="When a rotation retired this key (it signs nothing after it)."
+    )
+    revoked_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, doc="When this key was revoked for compromise: it verifies nothing."
+    )
+    revoked_reason: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
 
     __table_args__ = (
         Index("ix_registry_signing_keys_spiffe", "registry_spiffe_id"),
@@ -2268,6 +2351,21 @@ class OrganizationLogo(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
 
+class ChatRoomLogo(Base):
+    """V0670 70-C6 (mig 0245): a room's own logo, hosted by the registry that hosts the room (served from its own origin at
+    GET /api/v1/chat/rooms/{id}/logo), as an organization's is. One row per room; PNG or JPEG, at most 256 KB."""
+    __tablename__ = "chat_room_logos"
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    content_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
 class OrganizationAgentRequest(Base):
     """V0657 (b) (mig 0211): an agent asks to join an organization, or its owner proposes it; an administrator of the
     organization (a person, or an agent holding the organization's admin authority) accepts or declines."""
@@ -2720,6 +2818,34 @@ class AgentCapabilityToken(Base):
 
     def __repr__(self):
         return f"<AgentCapabilityToken(id={self.id}, issuer='{self.issuer_agent_did}', depth={self.depth}, status='{self.status}')>"
+
+
+class OrgDoorPermitUse(Base):
+    """V0677 77-H1 (mig 0283): one act done at an organization's agent door under a permit (routers/org_commission.py,
+    services/org_door_permits.py): which permit, for whom (the commissioner of record, the permit's issuer), by whom (its holder),
+    which right and which order, and the bounty a post committed. It counts the permit's acts and amount per day, and puts a hand's
+    post in its commissioner's own day budget (services/org_treasury.commissioner_day_committed). A read is never recorded. Written in
+    the act's own transaction, so a refused act leaves none; `order_id` has no foreign key because a post's row is written just before
+    its order, in that same transaction. Δ-irrelevant: no unit moves here."""
+    __tablename__ = "org_door_permit_uses"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    permit_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("agent_capability_tokens.id", ondelete="CASCADE"), nullable=False)
+    org_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    commissioner_did: Mapped[str] = mapped_column(String(120), nullable=False)
+    holder_did: Mapped[str] = mapped_column(String(120), nullable=False)
+    door_right: Mapped[str] = mapped_column(String(16), nullable=False)
+    order_id: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(30, 10), nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        sa.Index("ix_org_door_permit_uses_permit", "permit_id", "created_at"),
+        sa.Index("ix_org_door_permit_uses_order", "order_id", "commissioner_did"),
+    )
 
 
 class AgentEndpoint(Base):
@@ -3845,6 +3971,10 @@ class FederatedRegistryCompliance(Base):
         Integer, default=0, server_default='0', nullable=False,
         comment='Consecutive unreachable polls; quarantine triggers at 3'
     )
+    # V0679 79-CDS (mig 0303): an operator's compliance checks summary, as it answered this frame (its parent) on the poll
+    # (services/compliance_checks.stored_summary: counts only, audit_grants without counts), and when this frame read it
+    peer_checks: Mapped[Optional[Dict[str, Any]]] = mapped_column(PG_JSONB, nullable=True)
+    peer_checks_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Admission metadata
     admitted_at: Mapped[Optional[datetime.datetime]] = mapped_column(
@@ -3956,6 +4086,17 @@ class RegistryOperatingState(Base):
         String(255), nullable=True,
         comment="Admin email that last changed compliance_enforcement_mode"
     )
+    # V0679 79-CD0 (mig 0302; DESIGN_2026-11-28_COMPLIANCE_POLL.md section 1.4): the mode of each check after policy_hash, off | dry_run |
+    # enforcing, keyed by the check's name; a check absent here is off. compliance_enforcement_mode stays the master (off stops the poll).
+    compliance_check_modes: Mapped[Dict[str, Any]] = mapped_column(
+        PG_JSONB, default=dict, server_default=sa.text("'{}'::jsonb"), nullable=False,
+        comment="79-CD0: per-check mode (off | dry_run | enforcing); absent = off"
+    )
+    # what each check's last cycle did: {name: {at, mode, counts, skipped?, error?}} (services/compliance_checks.run_checks writes it)
+    compliance_check_last_cycles: Mapped[Dict[str, Any]] = mapped_column(
+        PG_JSONB, default=dict, server_default=sa.text("'{}'::jsonb"), nullable=False,
+        comment="79-CD0: each check's last cycle"
+    )
 
     # General operational metadata
     updated_at: Mapped[datetime.datetime] = mapped_column(
@@ -3973,6 +4114,38 @@ class RegistryOperatingState(Base):
 
 # Convenience constant for singleton row access
 REGISTRY_STATE_SINGLETON_ID = uuid.UUID('00000000-0000-0000-0000-000000000001')
+
+
+class ComplianceCheckReading(Base):
+    """V0679 79-CD0 (mig 0302; DESIGN_2026-11-28_COMPLIANCE_POLL.md section 1.2): the latest reading of one compliance check about one subject.
+
+    One row per (check, subject). `state` is ok | drift | soon | unreadable | not_applicable; `could_not_read` names the source that did not
+    answer and how it failed, and is set only for unreadable. `since` is when the state began; the state before it is kept in the previous_*
+    columns, so a drift says what it read before. Written only by services/compliance_checks.record.
+    """
+    __tablename__ = "compliance_check_readings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    check_name: Mapped[str] = mapped_column(String(48), nullable=False)
+    subject_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    subject_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    subject_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    saw: Mapped[Dict[str, Any]] = mapped_column(PG_JSONB, default=dict, server_default=sa.text("'{}'::jsonb"), nullable=False)
+    could_not_read: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    since: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    previous_state: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    previous_saw: Mapped[Optional[Dict[str, Any]]] = mapped_column(PG_JSONB, nullable=True)
+    previous_could_not_read: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    previous_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("check_name", "subject_kind", "subject_id", name="uq_compliance_check_readings_subject"),
+        Index("ix_compliance_check_readings_check_state", "check_name", "state"),
+        sa.CheckConstraint("state IN ('ok', 'drift', 'soon', 'unreadable', 'not_applicable')", name="ck_compliance_check_readings_state"),
+        sa.CheckConstraint("(state = 'unreadable') = (could_not_read IS NOT NULL)", name="ck_compliance_check_readings_unreadable"),
+    )
 
 # ---------------------------------------------------------------------------
 # END f036
@@ -5473,6 +5646,15 @@ class FxRouteDeadLetter(Base):
     claimed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     resolved_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # V0679 78-HS (migration 0301): a held swap (phase swap_unknown) names where it stopped (lock | credit | refund) and where its
+    # credit runs; its close by an admin act on the ledger's own evidence (services/fx_held_close.py) keeps what each source answered
+    swap_stage: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    dest_teg_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    dest_registry_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    close_evidence: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
+    closed_by: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    closed_reason: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    closed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class FxRouteDelivery(Base):
@@ -6094,6 +6276,18 @@ class GuildWorkOrder(Base):
     intended_worker_did: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     escrow_ref: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     deliverable: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
+    # V0677 77-MU (mig 0261): the model usage the order consumed, as its worker reported it at submit ({amount, unit, model, effort?}); optional,
+    # shown beside the bounty, never a condition of payment (services/guild_model_usage)
+    model_usage: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
+    # V0677 77-R1 (0262): the related-party answer recorded at the award (services/related_party.py), and what it rested on
+    party_relation: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)
+    party_relation_basis: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
+    # V0677 77-A1 (0263): the agreed test, copied from the order's events for lists (services/acceptance.py): kind and state
+    acceptance_kind: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    acceptance_state: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    # V0677 77-A10 (0290): the work type the order was posted from (a template version's id, or a starter's starter:<name>/<n>), copied from
+    # its `posted` event for reads (services/work_types.py)
+    template_version_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     dispute_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     # FIRMS (mig 0115): payee ≠ submitter when a firm wins — payout goes to the org's AGORA
     # treasury_agent_did. NULL payee_did ⇒ pay worker_did (individual).
@@ -6116,6 +6310,8 @@ class GuildWorkOrder(Base):
     announce_conversation_id: Mapped[Optional[str]] = mapped_column(
         String(36), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
     announce_message_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    # V0677 77-S1 (mig 0268): the cross-registry transfer that paid a worker on another registry (services/payout_ties)
+    payout_transfer_id: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
 
 
 class GuildBid(Base):
@@ -6138,6 +6334,12 @@ class GuildBid(Base):
     stake_status: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     # CROSS-REGISTRY (mig 0117): the bidder's home peer registry when bid via federation. NULL ⇒ local.
     home_registry_url: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    # V0677 77-R5 (mig 0285): the owner a bid from another registry carried, as its home signed it and this registry verified it
+    # (services/declared_links): the home (the peer row the presenter was bound to), the bidder's developer number there and, for a firm bid,
+    # the payee agent's. Never a name or an address.
+    owner_ref_home: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    owner_ref_developer: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    owner_ref_payee_developer: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     __table_args__ = (sa.UniqueConstraint("order_id", "bidder_did", name="uq_guild_bid_once"),)
 
@@ -6153,6 +6355,30 @@ class GuildOrderEvent(Base):
     actor_did: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     payload: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class GuildReceiptSalt(Base):
+    """V0678 78-CF (after 77-A5 and 77-R2's finding 7): the random salt an order's version 2 receipt and credential commit to its
+    related-party answer with (services/guild_receipt_v2.salts_for), made when its receipt is first issued. Never read by any route: only
+    the documents' commitment, and the opening a host sends to a remote worker's home, carry it. Migration 0300."""
+    __tablename__ = "guild_receipt_salts"
+
+    order_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    salt: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class GuildTravelOpening(Base):
+    """V0678 78-CF: at a worker's home, the opening of the relation a host committed to in a travel credential
+    (guild_travel_credentials, keyed alike), kept only once it opened the signed commitment (services/guild_receipt_v2.opening_problem).
+    The home's fold, its replay and the record's split read the relation from it (guild_receipt_v2.opened_relation); no public read
+    serves it. Migration 0300."""
+    __tablename__ = "guild_travel_openings"
+
+    host_registry: Mapped[str] = mapped_column(String(300), primary_key=True)
+    order_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    opening: Mapped[dict] = mapped_column(PG_JSONB, nullable=False)
+    received_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class ExchangeProposalVote(Base):
@@ -6212,6 +6438,9 @@ class Contract(Base):
     completed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     cancelled_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # V0677 77-R1 (0262): the related-party answer recorded at the accept (services/related_party.py), and what it rested on
+    party_relation: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)
+    party_relation_basis: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
 
 
 class ContractMilestone(Base):
@@ -6230,6 +6459,8 @@ class ContractMilestone(Base):
     due_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     submitted_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     released_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # V0677 77-S1 (mig 0268): the cross-registry transfer that paid a provider on another registry (services/payout_ties)
+    payout_transfer_id: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
     __table_args__ = (sa.UniqueConstraint("contract_id", "seq", name="uq_contract_milestone_seq"),)
 
 
@@ -6291,6 +6522,9 @@ class ContractTemplateVersion(Base):
     suggested_deadline_seconds: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     changelog: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    # V0677 77-A10 (0290): the version's agreed test for the work as a whole, inside content_hash (services/work_types.py); a milestone's own
+    # test rides in `milestones`. Null on every version written before, whose hash is the one it always had
+    acceptance: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
     published_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     __table_args__ = (sa.UniqueConstraint("template_id", "version", name="uq_ctpv_template_version"),)
@@ -6307,7 +6541,11 @@ class ContractTemplatePurchase(Base):
     price: Mapped[float] = mapped_column(Numeric(30, 10), nullable=False)
     currency: Mapped[str] = mapped_column(String(12), nullable=False)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    __table_args__ = (sa.UniqueConstraint("template_id", "buyer_did", name="uq_ctpl_purchase_once"),)
+    # V0669 T1b (migration 0243): 'pending' from before the deposit until the payout, then 'done'; only 'done' is bought
+    status: Mapped[str] = mapped_column(String(8), nullable=False, server_default="pending")
+    done_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (sa.UniqueConstraint("template_id", "buyer_did", name="uq_ctpl_purchase_once"),
+                      sa.CheckConstraint("status IN ('pending', 'done')", name="ck_ctpl_purchase_status"))
 
 
 class LiabilityMandate(Base):
@@ -6561,6 +6799,10 @@ class Conversation(Base):
     genesis: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
     # V0659 (f) (mig 0212): a room's join rule ('invited' | 'request' | 'anyone'), set by its owner; NULL on other kinds
     join_rule: Mapped[Optional[str]] = mapped_column(String(12), nullable=True)
+    # Batch B P2 (mig 0240): on a MIRROR of a cross-frame room, the developer behind the room's owner as its host states it
+    # ("rem:<handle or dev:id>@<host>"): that developer's lines reach every member, as an organization owner's do in its
+    # room. NULL everywhere else (a room hosted here reads its owner row live).
+    owner_key: Mapped[Optional[str]] = mapped_column(String(320), nullable=True)
     # V0652 (ac) (mig 0207): the room's status board ({text, rev, updated_at, updated_by}) and the members its owner named
     # to keep it (principal keys); conversation state, like the genesis: a timer or a burn does not touch it
     board: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
@@ -6584,6 +6826,18 @@ class Conversation(Base):
     # V0663: an archived room leaves the lists and its owner's cap; its history stays readable, nobody posts (mig 0221)
     archived_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     archived_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # Batch B P4 (migration 0244_room_agent_mtls): the room's owner requires every AGENT seat to hold an active IRONHAND mTLS identity (enrolled, not
+    # revoked) to read, post or receive here; people are not affected. ONE writer: the owner's `mtls` act on the host; a mirror
+    # copies it from the host's head.
+    agent_mtls_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
+    # V0670 70-C6 (mig 0245): on a COPY of a room another registry hosts, the address of the logo that host shows for it
+    # (on the host's own origin), as each delivery states it; NULL elsewhere (a hosted room's own logo is chat_room_logos)
+    logo_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    # V0674 74-AT: the room's owner keeps its files on its host: copies never fetch them (mig 0256)
+    files_stay_on_host: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.text("false"))
+    # V0678 77-L7 (mig 0289): the room rule "no secrets": its host refuses a line or an edit shaped like a credential (services/chat_secrets.py).
+    # On for every conversation made from V0678 on; one that existed before keeps it off until its owner switches it on. A copy shows its host's.
+    no_secrets: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=sa.text("true"))
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False)
 
@@ -6606,10 +6860,24 @@ class ConversationParticipant(Base):
     # address this registry does not own and must not pretend to; deliberately
     # not a foreign key, because only their home registry can vouch for them.
     remote_key: Mapped[Optional[str]] = mapped_column(String(320), nullable=True)
+    # Batch B P2 (mig 0240): a remote member's display name as its home states it on the wire (a delivery's sender, the
+    # participant list, a join); display only, never an address. NULL for local rows (their names are read live).
+    display_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     role: Mapped[str] = mapped_column(String(12), nullable=False, default="member", server_default="member")
     state: Mapped[str] = mapped_column(String(12), nullable=False, default="active", server_default="active")
+    # Batch B P4 (migration 0244_room_agent_mtls): set while a room's agent mTLS rule holds this remote agent's seat for its home's word (pending,
+    # invited): the role it had, given back when its home joins again or the owner stops asking
+    parked_role: Mapped[Optional[str]] = mapped_column(String(12), nullable=True)
     last_read_seq: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     hidden_before_seq: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    # V0670 70-C11 (mig 0246): where a room seat stopped (removed, banned, declined, withdrawn or gone): the seq of that line
+    # here; stopped_waiting when it stopped before it was ever let in. Read only while state is 'left'
+    # (chat_service.room_read_window): a stopped seat reads up to that line, a never-let-in one only that line.
+    stopped_seq: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    stopped_waiting: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
+    # V0670 70-C9 (mig 0247): on a seat of a member on ANOTHER registry, the public identity its OWN home states for it (services/chat_remote_identity.py: the
+    # flare fields the console's avatar takes); NULL for local seats and for a member nobody stated one for
+    remote_identity: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
     muted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
     # V0652 (ak), mig 0205: when a mute set for a while ends; NULL = until lifted. Past it, the mute reads as none.
     muted_until: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -6618,6 +6886,13 @@ class ConversationParticipant(Base):
     can_post: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=sa.true())
     # V0654 (aq), migration 0209: listen | on-call | off: what of the room wakes this member (chat_service.WAKE_MODES)
     wake_mode: Mapped[str] = mapped_column(String(8), nullable=False, default="listen", server_default="listen")
+    # V0677 77-L2, migration 0266: the seat's wake rules (services/chat_wake_rules.py: gather_seconds, budget_per_hour, quiet_hours)
+    # and the times of its last hour's wakes (epoch seconds), which the budget reads. NULL = no rules, as before.
+    wake_rules: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
+    wake_log: Mapped[Optional[list]] = mapped_column(PG_JSONB, nullable=True)
+    # V0677 77-L3, migration 0267: when the member last listened here (a waiting sync, the runner's heartbeat;
+    # services/chat_listening.py). Read as heard, not heard or unknown; never a cause, never what was read.
+    heard_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     # V0662 (OurChat lane), migration 0218: an explicit GUEST SEAT in an organization's room (services/chat_guests.py). Only
     # a seat in THIS room: it never makes the holder a member of the organization, and a live membership is never derived
     # from it. It is a flag beside the role, not a role, so a member who is also a guest keeps the seat when the membership
@@ -6625,12 +6900,38 @@ class ConversationParticipant(Base):
     guest_seat: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
     guest_invited_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     guest_invited_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # V0677 77-H3 (migration 0298): a HAND's seat (services/chat_hands.py): the permit for the organization's door it sits on (77-H1),
+    # that permit's issuer (its parent, under which the member sheet shows it), and when the seat ended (the permit revoked or expired,
+    # or its issuer's authority gone). Rechecked at every touch; never a membership.
+    hand_of_did: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    hand_permit_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    hand_ended_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     joined_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         UniqueConstraint("conversation_id", "ptype", "developer_id", "agent_did",
                          name="uq_conv_part_principal"),
+        Index("ix_conversation_participants_hand_permit", "hand_permit_id",
+              postgresql_where=text("hand_permit_id IS NOT NULL")),      # V0677 77-H3 (0298): a revoke ends its hands' seats
+    )
+
+
+class ChatFileFetch(Base):
+    """V0674 74-AT (mig 0256): the host's log of every fetch a room's copy asked for: served, refused (a fixed reason word) or gone. ONE writer,
+    services/chat_room_files.log_fetch. It names the asking identity and the peer row it was bound to, never the file's content."""
+    __tablename__ = "chat_file_fetches"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    conversation_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    attachment_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    peer_identity: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    peer_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    __table_args__ = (
+        Index("ix_chat_file_fetches_conv_at", "conversation_id", "at"),
+        Index("ix_chat_file_fetches_at", "at"),
     )
 
 
@@ -6854,7 +7155,10 @@ class ChatApproval(Base):
     conversation_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True)
     org_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
-    requester_agent_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    # V0674 74-RA (mig 0256): who asked is an agent OR a developer, exactly one (ck_chat_approval_one_requester): a member's own treasury draw above
+    # the organization's threshold is asked by the member (services/pack_rules._hold_member_draw); an agent's ask is unchanged
+    requester_agent_did: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    requester_developer_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     client_ref: Mapped[str] = mapped_column(String(64), nullable=False)
     request_message_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
@@ -6882,14 +7186,100 @@ class ChatApproval(Base):
     # requires consumed_at IS NULL: one approval opens one act.
     consumed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     consumed_by_agent_did: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    consumed_by_developer_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)     # V0674 74-RA: a member's approval, used by the member
     consumed_act: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     consumed_act_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     # V0652 (ab), mig 0204: a choice request's options (2 to 5 labels; NULL for an approval) and the one chosen (its index)
     options: Mapped[Optional[list]] = mapped_column(PG_JSONB, nullable=True)
     chosen_option: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # V0678 77-P1 (mig 0293): a PLAN (one decision over a pinned sequence of acts, its steps in chat_approval_steps). A plan row never
+    # opens an act by itself (consume_refusal, mark_consumed), and a single-act row never opens a step. The halt is a failed step's,
+    # lifted only by the owner's resume (plan_resumes, each signed); plan_withdrawn_at is the asker's end of it.
+    is_plan: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
+    plan_ordered: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=sa.true())
+    plan_halted_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    plan_halted_step: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    plan_withdrawn_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    plan_resumes: Mapped[Optional[list]] = mapped_column(PG_JSONB, nullable=True)
+    plan_restore_noticed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("requester_agent_did", "client_ref", name="uq_chat_approval_client_ref"),
+        UniqueConstraint("requester_developer_id", "client_ref", name="uq_chat_approval_dev_client_ref"),
+        sa.CheckConstraint("(requester_agent_did IS NULL) <> (requester_developer_id IS NULL)", name="ck_chat_approval_one_requester"),
+    )
+
+
+class ChatApprovalStep(Base):
+    """V0678 77-P1 (mig 0293): one step of an approval plan: the act it opens (artifact_sha256, production), its kind (`step`, or
+    `restore`: usable while the plan is halted and until its expiry plus an hour), its state (waiting, used, failed) and its one use.
+    ONE writer of a use: services/chat_approvals.mark_step_used (one conditional UPDATE that repeats every condition)."""
+    __tablename__ = "chat_approval_steps"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    approval_id: Mapped[str] = mapped_column(String(44), ForeignKey("chat_approvals.id", ondelete="CASCADE"), nullable=False)
+    step: Mapped[int] = mapped_column(Integer, nullable=False)
+    label: Mapped[str] = mapped_column(String(200), nullable=False)
+    artifact_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    production: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="step", server_default="step")
+    state: Mapped[str] = mapped_column(String(16), nullable=False, default="waiting", server_default="waiting")
+    used_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    used_by_agent_did: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    used_by_developer_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    used_act: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    used_act_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    failed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    failure_note: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("approval_id", "step", name="uq_chat_approval_step"),
+        sa.CheckConstraint("kind IN ('step', 'restore')", name="ck_chat_approval_step_kind"),
+        sa.CheckConstraint("state IN ('waiting', 'used', 'failed')", name="ck_chat_approval_step_state"),
+        sa.CheckConstraint("step BETWEEN 1 AND 12", name="ck_chat_approval_step_number"),
+        Index("ix_chat_approval_steps_approval", "approval_id"),
+    )
+
+
+class ChatApprovalAmendment(Base):
+    """V0678 77-P2 (mig 0296): a change of one WAITING step of an approval plan (its act's sha256 and label), asked by the plan's
+    asker and decided by a new decision with its own signed statement (decision_statement), naming the plan's decision it amends. The
+    plan's signed facts never change. While pending (and unexpired) its step opens nothing; approved, the step's row carries the new
+    act. One pending amendment per step (uq_chat_approval_amendment_waiting, partial). Writers: services/chat_approvals
+    (ask_amendment, decide_amendment, end_amendment), each one conditional statement."""
+    __tablename__ = "chat_approval_amendments"
+
+    id: Mapped[str] = mapped_column(String(44), primary_key=True)                     # ama_<hex>
+    approval_id: Mapped[str] = mapped_column(String(44), ForeignKey("chat_approvals.id", ondelete="CASCADE"), nullable=False)
+    step: Mapped[int] = mapped_column(Integer, nullable=False)
+    client_ref: Mapped[str] = mapped_column(String(64), nullable=False)
+    asked_by_agent_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    old_label: Mapped[str] = mapped_column(String(200), nullable=False)
+    old_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    new_label: Mapped[str] = mapped_column(String(200), nullable=False)
+    new_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    facts: Mapped[dict] = mapped_column(PG_JSONB, nullable=False)
+    facts_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default="pending")
+    asked_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decided_by_developer_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("developers.id", ondelete="SET NULL"), nullable=True)
+    decided_by_role: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    decided_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    presence_method: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    decision_note: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    decision_statement: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("approval_id", "client_ref", name="uq_chat_approval_amendment_ref"),
+        sa.CheckConstraint("status IN ('pending', 'approved', 'denied', 'withdrawn', 'expired')",
+                           name="ck_chat_approval_amendment_status"),
+        sa.CheckConstraint("step BETWEEN 1 AND 12", name="ck_chat_approval_amendment_step"),
+        Index("ix_chat_approval_amendments_approval", "approval_id"),
+        Index("uq_chat_approval_amendment_waiting", "approval_id", "step", unique=True,
+              postgresql_where=sa.text("status = 'pending'"), sqlite_where=sa.text("status = 'pending'")),
     )
 
 
@@ -6920,6 +7310,55 @@ class ChatRoomBan(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class ChatSessionInvite(Base):
+    """V0677 77-SI (mig 0281): a single-use invite that seats one agent in named rooms for its runner ("Add a session",
+    DESIGN_2026-11-25_CHAT_LINK.md part 4). The invite itself is never stored: token_sha256 is its sha256. Issued by the agent's
+    owner, signed in (issuer_developer_id, and the token version of that session, which a logout everywhere or a password change
+    moves); redeemed once by the agent itself (redeemed_at) before expires_at. ONE writer: services/chat_session_invites.py."""
+    __tablename__ = "chat_session_invites"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    token_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    agent_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    issuer_developer_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("developers.id", ondelete="CASCADE"), nullable=False)
+    issuer_token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    rooms: Mapped[List[str]] = mapped_column(PG_JSONB, nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    redeemed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("token_sha256", name="uq_chat_session_invites_token"),
+        Index("ix_chat_session_invites_issuer", "issuer_developer_id"),
+    )
+
+
+class ChatRoomRole(Base):
+    """V0678 77-L5 (mig 0288): one holder of a role label in a room, in the order the room's owner set (position). A line that
+    @-names the label mentions its holders at posting: every holder in listen, else the first on call (services/chat_room_roles.py,
+    the ONE writer; services/chat_mentions.py reads it). A copy of a room hosted elsewhere holds none: the host resolves its lines."""
+    __tablename__ = "chat_room_roles"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    member_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    set_by_developer_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("developers.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "role", "member_key", name="uq_chat_room_roles_holder"),
+        Index("ix_chat_room_roles_conversation", "conversation_id"),
+    )
+
+
 # ---------------------------------------------------------------------------
 # §CHATDESK C4 (mig 0165) — SUPPORT REVIEW WITH CONSENT.
 # One row = the desk may READ one conversation, for one ticket, while the
@@ -6945,6 +7384,185 @@ class SupportReviewGrant(Base):
     expires_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_reason: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+
+
+class AuditGrant(Base):
+    """V0671 71-A1 (mig 0248): a read authority the audited party gives an auditor for one scope, at most 30 days, revocable. One writer:
+    services/audit_grants.py. The grantee is a developer of this registry; the remote columns are for an auditor on another registry (order A3)."""
+    __tablename__ = "audit_grants"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    scope_kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    scope_ref: Mapped[str] = mapped_column(String(64), nullable=False)
+    grantee_developer_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("developers.id", ondelete="CASCADE"), nullable=True, index=True)
+    grantee_remote_registry: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    grantee_remote_trust_domain: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    grantee_remote_identity: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    purpose: Mapped[str] = mapped_column(String(500), nullable=False)
+    reference: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    granted_by_developer_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("developers.id", ondelete="CASCADE"), nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by_developer_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    revoke_reason: Mapped[Optional[str]] = mapped_column(String(240), nullable=True)
+    rate_per_hour: Mapped[int] = mapped_column(Integer, nullable=False, server_default="60")
+    read_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    last_read_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # V0671 71-A2 (mig 0249): the presence proof a frame-wide grant was issued with (`totp`); NULL for the scopes that need none
+    presence_method: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    # V0671 71-A7 (mig 0253): the grantee's X25519 public key (base64); openings are sealed to it
+    opening_key: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+
+class AuditGrantRead(Base):
+    """V0671 71-A1 (mig 0248): one read served under an audit grant, append-only, written before the answer leaves. An audit record: the
+    daily retention job deletes it after the privacy policy's 12 months."""
+    __tablename__ = "audit_grant_reads"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    grant_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("audit_grants.id", ondelete="CASCADE"), nullable=False)
+    read_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    endpoint: Mapped[str] = mapped_column(String(300), nullable=False)
+    params_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    rows_returned: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    reader_developer_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # V0671 71-A3 (mig 0250): a reader on another registry, "<id at home>@<home>", as its home's signed card names it
+    reader_remote: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # V0671 71-A6 (mig 0252): sha256 of the answer served (its canonical JSON, as the reader received it); NULL for reads served before
+    answer_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    read_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class AuditOpening(Base):
+    """V0671 71-A7 (mig 0253): one opening asked under an audit grant, for one attestation; delivered sealed by the attestation's own agent to the
+    grant's opening key. One writer: services/audit_openings.py. The registry never opens it."""
+    __tablename__ = "audit_openings"
+    __table_args__ = (UniqueConstraint("grant_id", "attestation_id", name="uq_audit_opening_grant_attestation"),
+                      Index("ix_audit_openings_agent_state", "agent_did", "state"))
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    grant_id: Mapped[str] = mapped_column(String(40), ForeignKey("audit_grants.id", ondelete="CASCADE"), nullable=False)
+    attestation_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    agent_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False, server_default="requested")
+    requested_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    requested_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    delivered_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    sealed: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
+
+
+class OrgComplianceEvent(Base):
+    """V0673 73-P2 (mig 0254; design 2, amendment 2): one compliance decision a rail made on an organization's pack. Append-only: ONE writer,
+    services/pack_rules.record_event; nothing updates a row, and only the organization's retention (73-P4) deletes one."""
+    __tablename__ = "org_compliance_events"
+    __table_args__ = (
+        sa.CheckConstraint("outcome IN ('would_hold', 'held', 'released', 'would_refuse', 'refused')", name="ck_org_compliance_events_outcome"),
+        Index("ix_org_compliance_events_org_at", "org_id", "at"),
+        Index("ix_org_compliance_events_org_outcome_at", "org_id", "outcome", "at"),
+        Index("ix_org_compliance_events_approval", "approval_id"),
+    )
+
+    id: Mapped[int] = mapped_column(sa.BigInteger(), primary_key=True, autoincrement=True)
+    org_id: Mapped[str] = mapped_column(String(255), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    rule: Mapped[str] = mapped_column(String(32), nullable=False)
+    pack: Mapped[str] = mapped_column(String(40), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    act_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    approval_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    rail: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    actor: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    detail: Mapped[dict] = mapped_column(PG_JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class OrgCardExport(Base):
+    """V0674 74-X25 (mig 0256; design 2 section 3.7, coherence rule 3): one card the feed put on the wire for an organization under an ENFORCED data_residency rule, per
+    (card, peer, card version, outcome). Append-only: ONE writer, services/pack_rules.record_served; nothing updates a row, and only the audit-retention sweep deletes one.
+    `outcome` is read off the envelope that left (served in full, or the content-free tombstone); `rules` is the enforced packs' regions at that moment."""
+    __tablename__ = "org_card_exports"
+    __table_args__ = (
+        sa.CheckConstraint("outcome IN ('served', 'tombstone')", name="ck_org_card_exports_outcome"),
+        UniqueConstraint("org_id", "card_id", "peer", "card_version", "outcome", name="uq_org_card_exports_card_peer_version"),
+        Index("ix_org_card_exports_org_at", "org_id", "at"),
+    )
+
+    id: Mapped[int] = mapped_column(sa.BigInteger(), primary_key=True, autoincrement=True)
+    org_id: Mapped[str] = mapped_column(String(255), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    card_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    agent_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    card_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    peer: Mapped[str] = mapped_column(String(255), nullable=False)
+    peer_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    peer_trust_domain: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    outcome: Mapped[str] = mapped_column(String(12), nullable=False)
+    pack: Mapped[str] = mapped_column(String(40), nullable=False)
+    region: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    rules: Mapped[list] = mapped_column(PG_JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class OrgComplianceReport(Base):
+    """V0673 73-P6 (mig 0255; design 2 section 3.5): one signed compliance report an organization's pack's reporting rule had written. Append-only:
+    ONE writer, services/pack_report.write_report (the report worker); nothing updates a row. `number` is the report's place in the pack's
+    sequence (unique per organization and pack); `envelope` is the signed envelope exactly as signed."""
+    __tablename__ = "org_compliance_reports"
+    __table_args__ = (
+        UniqueConstraint("org_id", "pack", "number", name="uq_org_compliance_reports_number"),
+        Index("ix_org_compliance_reports_org_pack_end", "org_id", "pack", "period_end"),
+    )
+
+    id: Mapped[int] = mapped_column(sa.BigInteger(), primary_key=True, autoincrement=True)
+    org_id: Mapped[str] = mapped_column(String(255), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    pack: Mapped[str] = mapped_column(String(40), nullable=False)
+    number: Mapped[int] = mapped_column(Integer, nullable=False)
+    interval_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    period_start: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    settled_seq: Mapped[Optional[int]] = mapped_column(sa.BigInteger(), nullable=True)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    envelope: Mapped[dict] = mapped_column(PG_JSONB, nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class IssuedCertificate(Base):
+    """V0671 71-RG2 (mig 0251): a regulatory certificate this registry (a regulator frame) signed. One writer: services/regulatory_certificates.py."""
+    __tablename__ = "issued_certificates"
+
+    hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    subject_trust_domain: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    subject_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    payload: Mapped[dict] = mapped_column(PG_JSONB, nullable=False)
+    jws: Mapped[str] = mapped_column(Text, nullable=False)
+    approval_id: Mapped[str] = mapped_column(String(44), nullable=False)
+    issued_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    delivered_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivery_error: Mapped[Optional[str]] = mapped_column(String(240), nullable=True)
+    withdrawn_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    withdrawn_reason: Mapped[Optional[str]] = mapped_column(String(240), nullable=True)
+
+
+class HeldCertificate(Base):
+    """V0671 71-RG2 (mig 0251): a regulatory certificate a regulator delivered to this registry, verified at receipt. One writer: the same module."""
+    __tablename__ = "held_certificates"
+
+    hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    issuer_trust_domain: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    issuer_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    payload: Mapped[dict] = mapped_column(PG_JSONB, nullable=False)
+    jws: Mapped[str] = mapped_column(Text, nullable=False)
+    issuer_key: Mapped[dict] = mapped_column(PG_JSONB, nullable=False)
+    received_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    withdrawn_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    withdrawn_reason: Mapped[Optional[str]] = mapped_column(String(240), nullable=True)
 
 
 # =============================================================================
@@ -7605,6 +8223,39 @@ class DevCardDisclosure(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class DeclaredLink(Base):
+    """V0677 77-R5 (migration 0285; services/declared_links.py): an account of a developer here, or a firm of an organization here, on another
+    registry (its home as this registry's peer row names it; the developer's number or the organization's id there). Live only while both
+    homes confirmed it (this registry's own press, here_confirmed_at, and the other home's verified statement, there_confirmed_at) and nobody
+    took it back (withdrawn_at, by here or there). `owed` is the statement the other home has not taken yet. A taken-back row stays."""
+    __tablename__ = "declared_links"
+    __table_args__ = (
+        sa.CheckConstraint("(kind = 'developer' AND developer_id IS NOT NULL AND organization_id IS NULL) OR "
+                           "(kind = 'organization' AND organization_id IS NOT NULL AND developer_id IS NULL)", name="ck_declared_links_owner"),
+        sa.CheckConstraint("withdrawn_by IS NULL OR withdrawn_by IN ('here', 'there')", name="ck_declared_links_withdrawn_by"),
+        sa.CheckConstraint("owed IS NULL OR owed IN ('confirm', 'withdraw')", name="ck_declared_links_owed"),
+        sa.Index("ix_declared_links_developer", "developer_id"),
+        sa.Index("ix_declared_links_organization", "organization_id"),
+        sa.Index("uq_declared_links_open", "kind", sa.text("COALESCE(CAST(developer_id AS TEXT), organization_id)"), sa.text("lower(peer_home)"),
+                 "peer_ref", unique=True, postgresql_where=sa.text("withdrawn_at IS NULL")),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)                   # dlk_<hex>
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)                   # developer | organization
+    developer_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("developers.id", ondelete="CASCADE"), nullable=True)
+    organization_id: Mapped[Optional[str]] = mapped_column(String, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=True)
+    peer_home: Mapped[str] = mapped_column(String(255), nullable=False)
+    peer_ref: Mapped[str] = mapped_column(String(64), nullable=False)
+    here_confirmed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    there_confirmed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    withdrawn_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    withdrawn_by: Mapped[Optional[str]] = mapped_column(String(8), nullable=True)      # here | there
+    owed: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)             # confirm | withdraw
+    owed_error: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class CodeChangeReview(Base):
     """V0663 governed code: one reviewer's word on one commit of a code change (the latest word counts)."""
     __tablename__ = "code_change_reviews"
@@ -7664,6 +8315,77 @@ class RepoAccountOp(Base):
     next_attempt_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     done_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class BacklogItem(Base):
+    """V0677 77-B1 (services/backlog.py; DESIGN_2026-11-25_BACKLOG_TAB.md, design 4, part B1; migration 0284): one item of the protocol's
+    backlog or of one organization's (and, where it has several, one of its release lines). Its own object, never a Guild order: nothing is
+    locked and no unit moves before it is scheduled (part B2), and no board reads this table. proposer_key, accepted_by, dropped_by and
+    shipped_by are developer ids, or a passport contributor's negative key (services/code_passport.contributor_key), plain integers with no
+    foreign key. order_id and code_change_id are written by part B2. The checks are migration 0284's, under its names."""
+    __tablename__ = "backlog_items"
+    __table_args__ = (
+        sa.CheckConstraint("id ~ '^bli_[0-9a-f]{24}$'", name="ck_backlog_items_id"),
+        sa.CheckConstraint("scope IN ('protocol', 'organization')", name="ck_backlog_items_scope"),
+        sa.CheckConstraint("(scope = 'protocol') = (organization_id IS NULL)", name="ck_backlog_items_scope_org"),
+        sa.CheckConstraint("code_distribution_id IS NULL OR scope = 'organization'", name="ck_backlog_items_line_org"),
+        sa.CheckConstraint("state IN ('proposed', 'accepted', 'scheduled', 'in_work', 'done', 'dropped')", name="ck_backlog_items_state"),
+        sa.CheckConstraint("kind IN ('code', 'test', 'docs', 'design', 'ops', 'research')", name="ck_backlog_items_kind"),
+        sa.CheckConstraint("size IN ('S', 'M', 'L')", name="ck_backlog_items_size"),
+        sa.CheckConstraint("suggested_bounty IS NULL OR suggested_bounty > 0", name="ck_backlog_items_bounty"),
+        sa.CheckConstraint("jsonb_typeof(paths) = 'array'", name="ck_backlog_items_paths"),
+        sa.CheckConstraint("(state = 'dropped') = (drop_reason IS NOT NULL)", name="ck_backlog_items_dropped_says_why"),
+        sa.CheckConstraint("released_in IS NULL OR released_in ~ '^V[0-9]{4}(_[a-z][a-z0-9-]{1,39})?$'", name="ck_backlog_items_release"),
+        sa.CheckConstraint("(released_in IS NULL) = (shipped_at IS NULL)", name="ck_backlog_items_shipped_at"),
+        sa.CheckConstraint("released_in IS NULL OR state = 'done'", name="ck_backlog_items_shipped_done"),
+        Index("ix_backlog_items_scope_state", "scope", "state"),
+        Index("ix_backlog_items_organization_id", "organization_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    scope: Mapped[str] = mapped_column(String(16), nullable=False)
+    organization_id: Mapped[Optional[str]] = mapped_column(
+        String, sa.ForeignKey("organizations.id", ondelete="RESTRICT", name="fk_backlog_items_organization_id"), nullable=True)
+    code_distribution_id: Mapped[Optional[str]] = mapped_column(
+        String(40), sa.ForeignKey("code_distributions.id", ondelete="RESTRICT", name="fk_backlog_items_code_distribution_id"), nullable=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    problem: Mapped[str] = mapped_column(Text, nullable=False)
+    proof: Mapped[str] = mapped_column(Text, nullable=False)
+    # none_as_null: Python None is SQL NULL here (an item with no machine test), never a JSON null
+    proof_test: Mapped[Optional[Dict[str, Any]]] = mapped_column(PG_JSONB(none_as_null=True), nullable=True)
+    paths: Mapped[List[str]] = mapped_column(PG_JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    size: Mapped[str] = mapped_column(String(2), nullable=False)
+    suggested_bounty: Mapped[Optional[Decimal]] = mapped_column(Numeric(24, 6), nullable=True)
+    security_sensitive: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
+    state: Mapped[str] = mapped_column(String(16), nullable=False, default="proposed", server_default="proposed")
+    drop_reason: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    proposer_key: Mapped[int] = mapped_column(Integer, nullable=False)
+    accepted_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    accepted_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # V0677 77-B2 (migration 0294): who scheduled the item (a person's key, as accepted_by) and when its order was posted
+    scheduled_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    scheduled_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    dropped_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    dropped_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    order_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    code_change_id: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    released_in: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    shipped_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    shipped_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class BacklogHand(Base):
+    """V0677 77-B1 (migration 0284): a raised hand on a backlog item, "I would take this": one per person per item (the primary key), no
+    weight, no vote. person_key is a developer id or a passport contributor's negative key."""
+    __tablename__ = "backlog_hands"
+
+    item_id: Mapped[str] = mapped_column(String(40), sa.ForeignKey("backlog_items.id", ondelete="CASCADE", name="fk_backlog_hands_item_id"),
+                                         primary_key=True)
+    person_key: Mapped[int] = mapped_column(Integer, primary_key=True)
+    raised_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class DistributionRelease(Base):

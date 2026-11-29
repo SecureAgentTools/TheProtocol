@@ -68,7 +68,7 @@ def test_the_new_tools_are_wired_like_every_chat_tool():
     for tool in ("theprotocol_blockChatPrincipal", "theprotocol_unblockChatPrincipal"):
         assert tool in names and tool in server.TOOL_DISPATCH and tool in server.TIER2_TOOLS
         assert tool in audit._TIER_2_TOOLS
-        assert tool_categories.PUBLIC_TOOL_CATEGORIES.get(tool.split("_", 1)[1]) == "account"
+        assert tool_categories.PUBLIC_TOOL_CATEGORIES.get(tool.split("_", 1)[1]) == "chat"   # V0669 T7
     send = next(s for s in AGENT_TOOL_SCHEMAS if s["name"] == "theprotocol_sendChatMessage")
     assert "target_remote_key" in send["inputSchema"]["properties"]
 

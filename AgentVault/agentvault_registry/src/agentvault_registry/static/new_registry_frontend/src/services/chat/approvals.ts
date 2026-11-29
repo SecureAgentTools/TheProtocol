@@ -6,6 +6,8 @@
  * "Approve all" sends: exactly the requests on screen that have not expired by the time the button is pressed.
  */
 
+import { isPlan, type PlanBlock } from './approvalPlans'
+
 export interface ApprovalItem {
   id: string
   conversation_id: string
@@ -16,13 +18,16 @@ export interface ApprovalItem {
   artifact_sha256?: string | null
   artifact_label?: string | null
   production_impact?: boolean
-  requester?: { agent_did?: string; name?: string } | null
+  // V0674 74-RA: an agent's ask names its DID; a member's own treasury draw names the member (developer_id)
+  requester?: { agent_did?: string; developer_id?: number; name?: string } | null
   created_at?: string | null
   expires_at?: string | null
   request_message_id?: string | null
   // V0652 (ab): a choice: its options (2 to 5) and, once decided, the one chosen
   options?: string[] | null
   chosen?: { index: number; label: string } | null
+  // V0678 77-P4: a plan (P1): its steps, which the panel lists before the decision
+  plan?: PlanBlock | null
 }
 
 /** V0652 (ab): a choice is decided by one of its options (or declined), never approved. */
@@ -59,9 +64,10 @@ export function pendingShown(items: ApprovalItem[], nowMs: number): ApprovalItem
 }
 
 /** The ids "Approve all" sends: the shown requests that are still pending and unexpired NOW. A choice is not among
- *  them (V0652 (ab)): it is decided by one of its options, one at a time. */
+ *  them (V0652 (ab)): it is decided by one of its options, one at a time. Nor is a plan (V0678 77-P3's rule, work room seq
+ *  2797): it is approved by itself, never in a batch, and the decide route answers 409 to a batch that holds one. */
 export function approveAllIds(items: ApprovalItem[], nowMs: number): string[] {
-  return pendingShown(items, nowMs).filter((i) => i.status === 'pending' && !isExpired(i, nowMs) && !isChoice(i))
+  return pendingShown(items, nowMs).filter((i) => i.status === 'pending' && !isExpired(i, nowMs) && !isChoice(i) && !isPlan(i))
     .map((i) => i.id)
 }
 
@@ -141,4 +147,10 @@ export function decidedElsewhere(record: any, myDeveloperId: number | string | n
   const by = d.decided_by || {}
   const mine = myDeveloperId != null && myDeveloperId !== '' && String(by.developer_id) === String(myDeveloperId)
   return { id: String(record?.id || ''), decision: st, at: String(d.decided_at), mine, name: String(by.name || '') }
+}
+
+
+/** V0674 74-RA: a request a MEMBER asked (its own treasury draw above the organization's threshold), not one of the organization's agents. */
+export function askedByMember(a: Pick<ApprovalItem, 'requester'> | null | undefined): boolean {
+  return !a?.requester?.agent_did && typeof a?.requester?.developer_id === 'number'
 }

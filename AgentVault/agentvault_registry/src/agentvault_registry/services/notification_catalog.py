@@ -117,6 +117,20 @@ CATALOG: Tuple[NotificationType, ...] = (
        default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}),
     _t("security.api_key_created", "security", "info",
        default_enabled={"push_desktop": True}),
+    # V0671 71-A1: the audit grant (services/audit_grants.py). The audited party learns of a grant issued about it and of the first read of
+    # each day; the auditor learns it holds one. In-app by default, pushed only by choice: a read is information, not a decision.
+    _t("audit.grant_issued", "security", "warning", default_enabled={"inapp": True}),
+    _t("audit.grant_read", "security", "info", default_enabled={"inapp": True}),
+    _t("audit.grant_received", "security", "info", default_enabled={"inapp": True}),
+    # V0674 74-GN: an organization grant is announced to every active member (services/audit_grant_notices): when it opens, and when it ends
+    # (withdrawn by an owner or admin, or closed early by the grantee). In-app by default; a member's own preferences decide the rest.
+    _t("audit.org_grant_opened", "security", "warning", default_enabled={"inapp": True}),
+    _t("audit.org_grant_ended", "security", "info", default_enabled={"inapp": True}),
+    # V0679 79-CDA: the compliance check audit_grants in enforcing tells the audited side that the grantee's home changed standing (and when it
+    # stands again); never a revocation (services/compliance_check_audit_grants)
+    _t("audit.grantee_home_changed", "security", "warning", default_enabled={"inapp": True}),
+    _t("audit.opening_requested", "security", "info", default_enabled={"inapp": True}),   # V0671 71-A7
+    _t("audit.opening_delivered", "security", "info", default_enabled={"inapp": True}),
     _t("account.reinstated", "security", "info",
        default_enabled={"push_desktop": True},
        es_event_types=("DeveloperReinstated",)),
@@ -324,6 +338,21 @@ CATALOG: Tuple[NotificationType, ...] = (
        default_enabled={"inapp": True}, coalesce_window_s=60),
     _t("org.session_offline", "chat", "info",
        default_enabled={"inapp": True}, coalesce_window_s=600),
+    # V0677 77-L3: lines wait on an agent's seat that has not listened for ten minutes (services/chat_listening.py, from the
+    # session-offline sweep), to the agent's owner, once per silence, in the app. It names no cause.
+    _t("chat.seat_not_heard", "chat", "info",
+       default_enabled={"inapp": True}, coalesce_window_s=600),
+    # V0678 77-P1: an approval plan's restore window closed with a restore step unused (services/chat_approvals.notify_unused_restores,
+    # from the session-offline sweep), to its decider and the organization's owner, once per plan, in the app and pushed
+    _t("chat.plan_restore_unused", "chat", "warning",
+       default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}, coalesce_window_s=60),
+    # V0678 77-P1: a step of an approval plan failed and the plan is halted until its decider resumes it, to that decider, pushed
+    _t("chat.plan_halted", "chat", "warning",
+       default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}, coalesce_window_s=60),
+    # V0678 77-P2: an approval plan's asker asks to change one waiting step's act; the step opens nothing until it is decided, to the
+    # plan's decider and the organization's owner, pushed
+    _t("chat.plan_amend_requested", "chat", "info",
+       default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}, coalesce_window_s=60),
     # §CHATDESK C5 — org money moved (fund/remit/dividend/guild settlement to
     # the firm). One bell per RECEIPT, coalesced so a dividend run over many
     # members does not machine-gun anyone; the room card is the record.
@@ -356,6 +385,14 @@ CATALOG: Tuple[NotificationType, ...] = (
        default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}),
     _t("commons.season_paid", "governance", "info",
        default_enabled={"inapp": True, "push_desktop": True}),
+    # V0677 77-B4 (DESIGN_2026-11-25_BACKLOG_TAB.md): the Backlog's three notices: an item proposed (to its deciders), scheduled (to those
+    # who raised a hand on it: its Guild order is open), done (to its proposer and those hands). Quiet: in-app and the desktop.
+    _t("backlog.item_proposed", "governance", "info",
+       default_enabled={"inapp": True, "push_desktop": True}, coalesce_window_s=300),
+    _t("backlog.item_scheduled", "governance", "info",
+       default_enabled={"inapp": True, "push_desktop": True}),
+    _t("backlog.item_done", "governance", "info",
+       default_enabled={"inapp": True}),
 
     # ── organizations (V0652 (af)) ────────────────────────────────────────
     # An invitation waits for you (pushed: it is yours to answer); the one you sent was accepted; a member joined or
@@ -402,6 +439,18 @@ CATALOG: Tuple[NotificationType, ...] = (
     # failing is said before it is switched off (the developer who owns it).
     _t("federation.invitation_received", "ops", "warning", audience="admin",
        default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}),
+    # V0679 79-CDQ (his Q1): a peer that did not answer the compliance poll three times in a row is said to the frame's admins, never
+    # quarantined (background_tasks/compliance_poller._notice_unanswered)
+    _t("compliance.peer_unanswered", "ops", "warning", audience="admin",
+       default_enabled={"inapp": True, "push_desktop": True}),
+    # V0679 79-CDL (Q2, notify only): the compliance check `licence` in enforcing says a refused licence verdict, and its passing again,
+    # to the frame's admins; the crossing gate is the act (services/compliance_check_licence)
+    _t("compliance.licence_changed", "ops", "warning", audience="admin",
+       default_enabled={"inapp": True, "push_desktop": True}),
+    # V0679 79-CDB (Q3a, notify only): the compliance check regulator_binding in enforcing says that a regulator's binding no longer holds, and
+    # when it holds again, to this frame's admins (services/compliance_check_regulator_binding); never a suspension or a reissue
+    _t("compliance.regulator_binding_changed", "ops", "warning", audience="admin",
+       default_enabled={"inapp": True, "push_desktop": True}),
     _t("operator.application_received", "ops", "info", audience="admin",
        default_enabled={"inapp": True, "push_desktop": True}),
     _t("operator.application_decided", "ops", "info",

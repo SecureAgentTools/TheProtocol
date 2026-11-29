@@ -42,6 +42,8 @@
         {{ t('orgAgentAuthority.agentsTitle', 'ORG AGENTS · GRANTED AUTHORITY') }}
         <span class="ap-muted">({{ agents.length }})</span>
       </header>
+      <!-- V0669 T17 (review, finding 2): a settings read that failed is not "every agent is Unlimited": say so, draw no limit, offer no editor until it is read -->
+      <ReadFailedNotice v-if="settingsFailed && agents.length && !grantsLoading" dense :retry="loadSettings" data-testid="ap-settings-failed" />
       <div v-if="grantsLoading" class="ap-muted">{{ t('orgAgentAuthority.loading', 'Loading…') }}</div>
       <ReadFailedNotice v-else-if="grantsFailed && agents.length" :retry="loadGrants" data-testid="ap-grants-failed" />
       <div v-else-if="!agents.length" class="ap-muted ap-empty">
@@ -63,6 +65,28 @@
               </span>
             </template>
             <span v-else class="ap-muted">{{ t('orgAgentAuthority.noGrant', 'no org authority granted') }}</span>
+          </div>
+          <!-- V0669 T17: whether this agent may commission work for the organization (the guild.post_for_org grant) and its own limit per order -->
+          <div class="ap-agent-door" data-testid="ap-door">
+            <span v-if="holdsCommissionGrant(grantFor(a.did))" class="ap-chip ap-chip--commission" :data-testid="'ap-commission-' + a.did"
+                  :title="t('orgAgentAuthority.commissionTitle', 'Holds the guild.post_for_org grant: where this registry has the agent door on, it can post, award, verify and cancel this organization\'s Guild orders, paid from its treasury.')">
+              {{ t('orgAgentAuthority.commissions', 'holds the commissioning grant') }}
+            </span>
+            <span v-if="!settingsFailed" class="ap-limit" :data-testid="'ap-limit-' + a.did" :class="{ 'ap-limit--unlimited': limitOf(a.did).unlimited }"
+                  :title="limitOf(a.did).overridden ? t('orgAgentAuthority.limitOwn', 'This agent\'s own limit per order (0 = unlimited)') : t('orgAgentAuthority.limitDefault', 'The organization default per order: set an own limit to change it for this agent')">
+              {{ t('orgAgentAuthority.limitLabel', 'limit per order') }}: {{ limitOf(a.did).unlimited ? t('orgAgentAuthority.unlimited', 'Unlimited') : limitOf(a.did).text }}
+            </span>
+            <template v-if="canEdit && !settingsFailed">
+              <span v-if="editingLimitDid === a.did" class="ap-limit-editor">
+                <input v-model="limitDraft" type="number" min="0" class="ap-limit-input" data-testid="ap-limit-input"
+                       :placeholder="t('orgAgentAuthority.limitPlaceholder', 'default')" :disabled="limitSaving"
+                       @keyup.enter="saveLimit" @keyup.escape="editingLimitDid = ''" />
+                <button class="ap-btn" :disabled="limitSaving" data-testid="ap-limit-save" @click="saveLimit">{{ limitSaving ? '…' : t('common.save', 'Save') }}</button>
+                <button class="ap-btn" :disabled="limitSaving" @click="editingLimitDid = ''">{{ t('common.cancel', 'Cancel') }}</button>
+                <span v-if="limitError" class="ap-warn" role="alert" data-testid="ap-limit-error">{{ limitError }}</span>
+              </span>
+              <button v-else class="ap-btn" :data-testid="'ap-limit-edit-' + a.did" @click="openLimit(a.did)">{{ t('orgAgentAuthority.limitEdit', 'Set limit') }}</button>
+            </template>
           </div>
           <div v-if="canEdit" class="ap-agent-actions">
             <button
@@ -90,21 +114,25 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { organizationService } from '@/services/api/organizationService'
 import { agentDelegationApi } from '@/services/api/agentDelegation'
 import { useUIStore } from '@/stores/ui'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import { permissionLabel, permissionTitle } from '@/services/permissionLabel'
+import { agentProcurementCap, holdsCommissionGrant } from '@/services/organizations/agentDoor'
+import { saveProcurementLimit } from '@/services/organizations/procurementLimits'
 
 const props = defineProps<{
   orgId: string
   orgSlug: string
   agents: any[]
   canEdit: boolean
+  /** the dashboard's own copy of the organization's settings (its Members tab edits caps too): when it changes, this panel shows it */
+  settings?: Record<string, any> | null
 }>()
-const emit = defineEmits<{ changed: [] }>()
+const emit = defineEmits<{ changed: []; settings: [Record<string, any>] }>()
 
 const { t } = useI18n()
 const uiStore = useUIStore()
@@ -144,6 +172,55 @@ async function loadCatalog() {
     uiStore.showError(t('orgAgentAuthority.catalogErr', 'Catalog failed'), e?.message || '')
   } finally {
     catalogLoading.value = false
+  }
+}
+
+// V0669 T17: each agent's own procurement limit lives in the organization's settings (procurement_limits, keyed by the agent's DID beside a member's developer id)
+const orgSettings = ref<Record<string, any>>({})
+const editingLimitDid = ref('')
+const limitDraft = ref<string | number>('')
+const limitSaving = ref(false)
+const limitError = ref('')
+
+function limitOf(did: string) {
+  return agentProcurementCap(orgSettings.value, did)
+}
+function openLimit(did: string) {
+  const cur = (orgSettings.value.procurement_limits || {})[did]
+  limitDraft.value = cur !== undefined && cur !== null ? String(cur) : ''
+  limitError.value = ''
+  editingLimitDid.value = did
+}
+const settingsFailed = ref(false)
+async function loadSettings() {
+  try {
+    const r = await organizationService.getOrgSettings(props.orgId)
+    const s = r && (r as any).settings
+    if (!s || typeof s !== 'object') throw new Error('no settings')
+    orgSettings.value = s
+    settingsFailed.value = false
+  } catch {
+    settingsFailed.value = true               // never `{}`: that read as Unlimited on every agent, and one Save then deleted every other cap
+  }
+}
+watch(() => props.settings, (s) => {
+  if (s && typeof s === 'object') { orgSettings.value = s; settingsFailed.value = false }
+}, { deep: true })
+async function saveLimit() {
+  const did = editingLimitDid.value
+  if (!did || limitSaving.value) return
+  limitSaving.value = true
+  limitError.value = ''
+  try {
+    // ONE entry, written by the server alone (V0670 70-C2): no other entry is touched, the Members tab's included
+    const stored = await saveProcurementLimit(props.orgId, did, limitDraft.value)
+    orgSettings.value = stored
+    emit('settings', stored)
+    editingLimitDid.value = ''
+  } catch (e: any) {
+    limitError.value = e?.detail || e?.message || t('orgAgentAuthority.limitErr', 'Failed to save the limit')
+  } finally {
+    limitSaving.value = false
   }
 }
 
@@ -239,7 +316,7 @@ async function bulkRevoke() {
   }
 }
 
-onMounted(() => { loadCatalog(); loadGrants() })
+onMounted(() => { loadCatalog(); loadGrants(); loadSettings() })
 </script>
 
 <style scoped>
@@ -297,6 +374,13 @@ onMounted(() => { loadCatalog(); loadGrants() })
 .ap-agent-grant { flex: 1; min-width: 220px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ap-warn { font-size: 0.64rem; color: rgba(255,180,80,0.85); }
 .ap-agent-actions { display: flex; gap: 6px; }
+/* V0669 T17: the commissioning badge, the agent's limit per order and its editor */
+.ap-agent-door { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.72rem; }
+.ap-chip--commission { background: rgba(var(--nc-primary-rgb),0.14); color: var(--nc-primary, #00d2d2); border-color: rgba(var(--nc-primary-rgb),0.4); }
+.ap-limit { color: var(--nc-text-secondary, #9aa4b2); white-space: nowrap; }
+.ap-limit--unlimited { opacity: .7; }
+.ap-limit-editor { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ap-limit-input { width: 90px; background: transparent; color: inherit; border: 1px solid rgba(128,128,128,.4); border-radius: 4px; padding: 2px 6px; }
 .ap-btn {
   font-family: 'IBM Plex Mono', monospace; font-size: 0.58rem; font-weight: 700;
   letter-spacing: 0.08em; padding: 4px 9px; border-radius: 5px; cursor: pointer;

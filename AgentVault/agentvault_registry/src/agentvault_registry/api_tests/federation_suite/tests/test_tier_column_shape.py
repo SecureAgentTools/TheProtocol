@@ -40,8 +40,9 @@ from __future__ import annotations
 
 import json
 
+from agentvault_registry.api_tests import http_road
 from agentvault_registry.api_tests.federation_suite.decorator import federation_test
-from agentvault_registry.api_tests.federation_suite.rig import AssertionResult
+from agentvault_registry.api_tests.federation_suite.rig import AssertionResult, PreconditionUnmet
 from agentvault_registry.api_tests.multiframe_helpers import (
     REG_DB_A, run_psql_in_db_container,
 )
@@ -74,6 +75,13 @@ _CENSUS_SQL = (
     tags=["schema", "jsoncast", "r57"],
 )
 async def test_tier_column_shape(rig):
+    # V0679 79-TH2: the census is psql in the database container, which needs docker exec; no registry route answers the column
+    # types. On a frame without a Docker socket it is NOT MEASURED, said why, and never a pass (before, the exec's refusal read red
+    # as an unreadable census on every run there); with a socket an unreadable census stays red, below.
+    if not http_road.docker_socket_present():
+        raise PreconditionUnmet(
+            f"NOT MEASURED: the census reads information_schema with psql in {REG_DB_A!r}, which needs docker exec, and this "
+            f"registry holds no Docker socket (a frame shaped like production); no registry route answers the column types")
     rc, out = run_psql_in_db_container(REG_DB_A, _CENSUS_SQL, db_name=None)
     if rc != 0 or not (out or "").strip():
         return AssertionResult(

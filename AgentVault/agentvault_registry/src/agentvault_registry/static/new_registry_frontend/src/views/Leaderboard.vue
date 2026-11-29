@@ -62,25 +62,25 @@
     <!-- Rank-by tabs: Reputation (default) vs Agent Evals -->
     <div class="lb-modetabs">
       <button class="lb-modetab" :class="{ 'lb-modetab--active': mode === 'reputation' }" @click="mode = 'reputation'">
-        <Icon name="mdi:star-circle" class="lb-modetab-icon" /> Reputation
+        <Icon name="mdi:star-circle" class="lb-modetab-icon" /> {{ t('leaderboardView.modes.reputation', 'Reputation') }}
       </button>
       <button class="lb-modetab" :class="{ 'lb-modetab--active': mode === 'evals' }" @click="setEvalsMode()">
-        <Icon name="mdi:clipboard-check-multiple-outline" class="lb-modetab-icon" /> Evals
+        <Icon name="mdi:clipboard-check-multiple-outline" class="lb-modetab-icon" /> {{ t('leaderboardView.modes.evals', 'Evals') }}
       </button>
     </div>
 
     <!-- Evals leaderboard (ranked by mean eval score) -->
     <div v-if="mode === 'evals'" class="lb-body">
-      <div v-if="evalsLoading" class="lb-center"><div class="lb-spinner"></div><p class="lb-loading-text">Loading eval scores…</p></div>
+      <div v-if="evalsLoading" class="lb-center"><div class="lb-spinner"></div><p class="lb-loading-text">{{ t('leaderboardView.evals.loading', 'Loading eval scores…') }}</p></div>
       <div v-else-if="evalsFailed" class="lb-center"><ReadFailedNotice :retry="setEvalsMode" /></div>
-      <div v-else-if="!evalRows.length" class="lb-center"><p class="lb-loading-text">No eval results yet. Agent Evals score registered agents against task suites; enable a suite in Admin → Agent Evals.</p></div>
+      <div v-else-if="!evalRows.length" class="lb-center"><p class="lb-loading-text">{{ t('leaderboardView.evals.empty', 'No eval results yet. Agent Evals score registered agents against task suites; enable a suite in Admin → Agent Evals.') }}</p></div>
       <div v-else class="lb-list">
         <div v-for="(r, i) in evalRows" :key="r.agent_did" class="lb-row" :class="{ 'lb-row--top3': i < 3 }">
           <span class="lb-rank" :class="rankMedalClass(i + 1)">{{ i + 1 }}</span>
           <span class="lb-row-name lb-evalmono">{{ r.agent_did }}</span>
           <span class="lb-row-spacer"></span>
           <span class="lb-evalscore">{{ (r.mean_score * 100).toFixed(0) }}%</span>
-          <span class="lb-evalruns">{{ r.runs }} run{{ r.runs === 1 ? '' : 's' }}</span>
+          <span class="lb-evalruns">{{ r.runs === 1 ? t('leaderboardView.evals.runOne', '1 run') : tp('leaderboardView.evals.runs', '{n} runs', { n: r.runs }) }}</span>
         </div>
       </div>
     </div>
@@ -287,7 +287,7 @@ import {
 } from '@/services/api/leaderboard'
 
 const uiStore = useUIStore()
-const { t } = useI18n()
+const { t, tp } = useI18n()
 // FX multi-currency: balances are denominated in THIS registry's settlement
 // currency (AVT on Frame A/B, BVT on Frame C). Strategy §17.5 [LOCAL].
 const { localCurrency } = useCurrency()

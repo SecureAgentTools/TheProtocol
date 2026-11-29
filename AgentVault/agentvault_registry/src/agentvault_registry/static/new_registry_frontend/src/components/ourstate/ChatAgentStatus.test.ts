@@ -81,3 +81,44 @@ describe('the session board', () => {
     expect(w.find('[data-testid="ost-agent-agt:old-room"]').exists()).toBe(false)
   })
 })
+
+/**
+ * V0677 77-LA (DESIGN_2026-11-25_CHAT_LINK.md, parts 1 L2 and L3, and 4): the room's side panel shows whether each seat is heard
+ * and its wake rules. The registry says heard, not heard or unknown (77-L3) and the rules on the seat (77-L2); the board draws them
+ * in words and never a cause (why a seat is not heard is nobody's business here), and nothing when the registry says nothing.
+ * The two fields are test doubles of their stated shape until 77-L2 and 77-L3 land: `listening` and `wake_rules`.
+ */
+describe('the board: heard, not heard or unknown, and the wake rules', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] }) })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('says heard, not heard or unknown for each seat, and unknown when the registry says nothing', async () => {
+    h.status = vi.fn().mockResolvedValue({ sessions: [
+      row('agt:a', { listening: 'heard' }), row('agt:b', { listening: 'not_heard' }), row('agt:c'), row('agt:d', { listening: 'asleep' }),
+    ] })
+    const w = board()
+    await flush()
+    expect(w.find('[data-testid="ost-heard-agt:a"]').text()).toBe('heard')
+    expect(w.find('[data-testid="ost-heard-agt:b"]').text()).toBe('not heard')
+    expect(w.find('[data-testid="ost-heard-agt:c"]').text()).toBe('heard: unknown')
+    expect(w.find('[data-testid="ost-heard-agt:d"]').text()).toBe('heard: unknown')
+    expect(w.find('[data-testid="ost-heard-agt:b"]').attributes('title') || '').not.toMatch(/because|since|offline|crash/i)
+  })
+  it('draws the wake rules the seat carries, and none when it carries none', async () => {
+    h.status = vi.fn().mockResolvedValue({ sessions: [
+      row('agt:a', { wake_rules: { gather_seconds: 120, budget_per_hour: 12, quiet_hours: '22:00-07:00' } }),
+      row('agt:b', { wake_rules: { gather_seconds: null, budget_per_hour: 6, quiet_hours: null } }),
+      row('agt:c'),
+    ] })
+    const w = board()
+    await flush()
+    const a = w.find('[data-testid="ost-rules-agt:a"]').text()
+    expect(a).toContain('gathers 2 min')
+    expect(a).toContain('at most 12 wakes an hour')
+    expect(a).toContain('quiet 22:00-07:00')
+    const b = w.find('[data-testid="ost-rules-agt:b"]').text()
+    expect(b).toContain('at most 6 wakes an hour')
+    expect(b).not.toContain('gathers')
+    expect(w.find('[data-testid="ost-rules-agt:c"]').exists()).toBe(false)
+  })
+})

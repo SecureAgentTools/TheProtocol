@@ -95,7 +95,7 @@ def test_a_hung_notice_does_not_hold_the_owners_webhook(monkeypatch):
     from agentvault_registry.services import chat_service as cs
     told, sent = [], []
 
-    async def dispatch(event_type, data, dids, source_label=""):
+    async def dispatch(event_type, data, dids, source_label="", name_agents=None):     # V0678 77-L6: the delivery names the agents
         told.append((event_type, list(dids), data["message"]["id"]))
         return 1
     _modules(monkeypatch, _hang, dispatch, sent)
@@ -158,7 +158,7 @@ def test_a_delivery_task_nothing_else_holds_survives_a_collection(monkeypatch):
     from agentvault_registry.services import chat_service as cs
     held = []
 
-    async def dispatch(event_type, data, dids, source_label=""):
+    async def dispatch(event_type, data, dids, source_label="", name_agents=None):     # V0678 77-L6: the delivery names the agents
         held.append(weakref.ref(asyncio.current_task()))
         await asyncio.get_running_loop().create_future()
     _modules(monkeypatch, _told_nothing, dispatch, [])

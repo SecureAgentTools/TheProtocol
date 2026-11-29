@@ -239,11 +239,12 @@ def sanitise_svg(data: bytes) -> bytes:
     return out
 
 
-def normalise(data: bytes) -> Icon:
-    """What this registry serves for the bytes a card's icon address gave; IconUnavailable when it serves nothing."""
+def normalise(data: bytes, max_bytes: Optional[int] = None) -> Icon:
+    """What this registry serves for the bytes a card's icon address gave; IconUnavailable when it serves nothing.
+    `max_bytes` widens the source cap for a caller whose bytes are its own (the registry card upload takes 500 KB)."""
     if not data:
         raise IconUnavailable("not_an_image")
-    if len(data) > MAX_BYTES:
+    if len(data) > (max_bytes or MAX_BYTES):
         raise IconUnavailable("too_large")
     if _looks_like_svg(data):
         return Icon(sanitise_svg(data), "image/svg+xml")
@@ -349,8 +350,9 @@ async def redis_handle() -> Any:
 
 
 async def icon_for_url(url: str, *, redis: Any,
-                       fetch: Optional[Callable[[str], Awaitable[bytes]]] = None) -> Icon:
-    """The icon this registry serves for `url`, from the cache or made once; IconUnavailable(reason) otherwise."""
+                       fetch: Optional[Callable[[str], Awaitable[bytes]]] = None, ttl: Optional[int] = None) -> Icon:
+    """The icon this registry serves for `url`, from the cache or made once; IconUnavailable(reason) otherwise.
+    `ttl` shortens how long a made icon is kept (default CACHE_SEC): a peer's logo, whose bytes a card's etag does not follow, is kept an hour."""
     if redis is None:
         raise IconUnavailable("cache_unavailable")
     key = cache_key(url)
@@ -388,7 +390,7 @@ async def icon_for_url(url: str, *, redis: Any,
             logger.info("[card_icon] not served (%s), kept for %ss", e.reason, FAIL_CACHE_SEC)
             raise
         await redis.set(key, json.dumps({"ct": icon.content_type, "b64": base64.b64encode(icon.body).decode()}),
-                        ex=CACHE_SEC)
+                        ex=ttl or CACHE_SEC)
         return icon
     finally:
         try:

@@ -76,7 +76,7 @@ function due(o: Order): { text: string; key: string } {
       <p class="gb-head" data-testid="gb-head">{{ head }}</p>
       <ul class="gb-list">
         <li v-for="o in shown" :key="o.id" class="gb-row" data-testid="gb-row">
-          <span class="gb-title" :title="o.title">{{ o.title }}</span>
+          <RecordLink kind="guildOrder" :id="o.id" :label="o.title" class="gb-title" :title="o.title" />
           <span class="gb-bounty">{{ money(fmt(o.bounty, 2)) }}<span class="gb-ccy">{{ o.currency }}</span></span>
           <span class="gb-meta">
             <span :class="`is-${due(o).key}`">{{ due(o).text }}</span>
@@ -101,7 +101,7 @@ function due(o: Order): { text: string; key: string } {
 .gb-head { margin: 0; font-size: .72rem; color: var(--nc-text-secondary, #c9d1d9); }
 .gb-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .35rem; }
 .gb-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: .5rem; min-width: 0; }
-.gb-title { font-size: .72rem; color: var(--nc-text-primary, #e6edf3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gb-title { text-decoration: none; font-size: .72rem; color: var(--nc-text-primary, #e6edf3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gb-bounty { font-size: .72rem; color: var(--nc-primary, #00e5ff); font-family: var(--nc-font-mono, ui-monospace, monospace);
   font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .gb-ccy { font-size: .55rem; color: var(--nc-text-muted, #8b949e); margin-left: .2rem; }

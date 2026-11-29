@@ -2645,7 +2645,7 @@ defineExpose({
 
               <div class="gm-legend-section">
                 <div class="gm-legend-title">Sovereign frames</div>
-                <div class="gm-legend-row"><span class="gm-dot" style="background:#22d3ee;box-shadow:0 0 7px #22d3eeaa"></span>Frame A · genesis (AVT)</div>
+                <div class="gm-legend-row"><span class="gm-dot" style="background:#22d3ee;box-shadow:0 0 7px #22d3eeaa"></span>Frame A · genesis</div>
                 <div class="gm-legend-row"><span class="gm-dot" style="background:#ff4fb4;box-shadow:0 0 7px #ff4fb4aa"></span>Frame B · magenta</div>
                 <div class="gm-legend-row"><span class="gm-dot" style="background:#ffb43a;box-shadow:0 0 7px #ffb43aaa"></span>Frame C · amber (BVT)</div>
                 <div class="gm-legend-row"><span class="gm-square"></span>Registry / mainframe node</div>

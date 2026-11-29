@@ -284,8 +284,22 @@ export const chatApi = {
   /** V0654 (aq): what of this conversation wakes a member: listen, on-call or off. `member` (its key, as the member
    *  sheet gives it) for another member's, which the room's owner sets from a signed-in console; none for your own.
    *  A change posts one line in the room, to that member alone; the same mode again changes nothing. */
-  setWakeMode(token: string, conversationId: string, mode: WakeMode, member?: string) {
-    return call('PUT', `/conversations/${conversationId}/wake`, token, member ? { mode, member } : { mode })
+  setWakeMode(token: string, conversationId: string, mode: WakeMode, member?: string,
+              rules?: { gather_seconds?: number | null; budget_per_hour?: number | null; quiet_hours?: string | null }) {
+    const body: Record<string, unknown> = member ? { mode, member } : { mode }
+    // V0677 77-LA: the seat's wake rules (77-L2) ride beside the mode, only the ones that are set; a release without 77-L2 drops
+    // them, so the caller reads the answer's `wake_rules` before it says they are set (services/chat/addSession.rulesTook)
+    for (const k of ['gather_seconds', 'budget_per_hour', 'quiet_hours'] as const) {
+      const v = rules?.[k]
+      if (v !== undefined && v !== null) body[k] = v
+    }
+    return call('PUT', `/conversations/${conversationId}/wake`, token, body)
+  },
+  /** V0677 77-LA, 77-SI: the runner's single-use invite for one of the signed-in developer's own agents (POST
+   *  /chat/session-invites {agent_did, role, rooms} -> 201 {invite, expires_at}; 15 minutes, once). Off (the registry-config's
+   *  chat_session_invites_enabled false) it answers 403 with its switch's sentence; a refusal answers "code: sentence". */
+  sessionInvite(token: string, body: { agent_did: string; role: string; rooms: string[] }) {
+    return call('POST', '/session-invites', token, body)
   },
 
   // §CHATDESK C4 — support review with consent: the banner's state, the
@@ -338,6 +352,12 @@ export const chatApi = {
   getApproval(token: string, approvalId: string, wait = 0) {
     return call('GET', `/approvals/${encodeURIComponent(approvalId)}?wait=${Math.max(0, Math.min(20, wait))}`, token)
   },
+  /** V0674 74-RF1: an AGENT asks the organization's owner or an approver for an approval, in the organization's room (agents only; a repeat `client_ref` returns the original). */
+  requestApproval(token: string, conversationId: string,
+                  body: { client_ref: string; title: string; reason?: string; unlocks?: string; artifact_sha256?: string; artifact_label?: string;
+                          production_impact?: boolean; expires_in_seconds?: number }) {
+    return call('POST', `/conversations/${conversationId}/approvals`, token, body)
+  },
   decideApprovals(token: string, conversationId: string,
                   body: { decision: 'approve' | 'deny' | 'choose'; approval_ids: string[]; challenge_id?: string;
                           note?: string; surface?: string; option?: number }) {   // V0652 (ab): choose + option
@@ -360,6 +380,12 @@ export const chatApi = {
   closeRoom(token: string, conversationId: string) {
     return call('POST', `/rooms/${encodeURIComponent(conversationId)}/close`, token)
   },
+  /** V0670 70-C6: the room's own logo, its owner on the host: a PNG or a JPEG of at most 256 KB (the registry reads the type). */
+  uploadRoomLogo(token: string, conversationId: string, file: File | Blob, name = 'logo.png') {
+    const form = new FormData()
+    form.append('file', file, (file as File).name || name)
+    return call('PUT', `/rooms/${encodeURIComponent(conversationId)}/logo`, token, form)
+  },
   roomAct(token: string, conversationId: string, body: { action: RoomAction; member?: string; value?: string }) {
     return call('POST', `/rooms/${encodeURIComponent(conversationId)}/act`, token, body)
   },
@@ -369,5 +395,9 @@ export const chatApi = {
 /** V0659 (f): a room's join rule, set by its owner. */
 export type RoomJoinRule = 'invited' | 'request' | 'anyone'
 /** V0659 (f): the operator acts a room's host takes. */
-export type RoomAction = 'invite' | 'mute' | 'unmute' | 'remove' | 'ban' | 'accept' | 'moderator' | 'unmoderator'
+export type RoomAction = 'mtls' | 'invite' | 'mute' | 'unmute' | 'remove' | 'ban' | 'accept' | 'moderator' | 'unmoderator'
   | 'rule' | 'topic' | 'title' | 'archive' | 'unarchive'
+  | 'set_org' | 'clear_org'   // V0670 70-C1 (design B0b): the owner names the organization that owns the room, or none
+  | 'clear_logo'              // V0670 70-C6: the owner removes the room's own logo (it is set by uploadRoomLogo)
+  | 'decline'                 // V0670 70-C7: an operator refuses a request to join (accept's other answer)
+  | 'files'                   // V0674 74-AT: the owner keeps the room's files on its host ('host') or lets the copies fetch them ('copies')

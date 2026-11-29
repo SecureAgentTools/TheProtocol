@@ -310,3 +310,32 @@ def topology_self_names(env: Dict[str, str], local_name: Optional[str]) -> set:
     names.discard("")
     return names
 
+
+
+def is_self_peer_row(name: Optional[str], base_url: Optional[str], *, env: Dict[str, str],
+                     federation_name: Optional[str]) -> bool:
+    """V0672 72-OP3: is this peer row THIS registry? By its name or by its address's host, against every name and host
+    the topology writeback already treats as itself (topology_self_names) and the federation name the signed card
+    carries. Every operator held an ACTIVE `discovered` row for itself (shenzhen on Shenzhen, written before the fan-out
+    recognised its own card), so its public registry list showed it as its own peer. Pure."""
+    from urllib.parse import urlparse
+
+    # never BILATERAL_PEER_NAME: every registry sets it to its own name today, but its name invites a deployment to set it to
+    # the PEER's, and this rule deactivates the rows it matches (session-lead's guard on 72-OP3). Self is what this registry
+    # calls itself (its label, its federation name, its display name) and the hosts it is reached at.
+    env = {k: v for k, v in (env or {}).items() if k != "BILATERAL_PEER_NAME"}
+    selves = topology_self_names(env, federation_name)
+    if federation_name:
+        selves.add(federation_name.strip().lower())
+    # a row with an address is self only when that address is ours: a NAME that matches with a foreign host (a peer that
+    # happens to share our label, slug, display name or federation name) must never be deactivated (session-lead's guard).
+    # Only a row with no address is judged by its name. An address that does not parse is never ours.
+    u = (base_url or "").strip()
+    if u:
+        try:
+            h = (urlparse(u if u.startswith("http") else f"https://{u}").hostname or "").lower()
+        except Exception:  # noqa: BLE001
+            return False
+        return bool(h) and h in selves
+    n = (name or "").strip().lower()
+    return bool(n) and n in selves

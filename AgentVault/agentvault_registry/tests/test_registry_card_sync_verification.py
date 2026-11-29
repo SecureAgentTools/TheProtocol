@@ -25,7 +25,7 @@ from agentvault_registry.background_tasks import federation_sync as fs
 from agentvault_registry.crud import crud_peer_registry
 from agentvault_registry.routers import teg_integration
 from agentvault_registry.services import regulatory_auth
-from agentvault_registry.services.registry_card_signer import SIGNED_CANONICAL_PATHS, extract_paths
+from agentvault_registry.services.registry_card_signer import SIGNED_CANONICAL_PATHS, extract_paths, signed_paths_for
 
 BASE = "https://peer.example:8443"
 KID = "spiffe://peer.example/registry/peer#1"
@@ -34,7 +34,7 @@ JWK = {"kty": "OKP", "crv": "Ed25519", "kid": KID, "alg": "EdDSA", "use": "sig",
        "x": base64.urlsafe_b64encode(KEY.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)).rstrip(b"=").decode()}
 
 
-def _card(variant=None, compliance=None):
+def _card(variant=None, compliance=None, newest=False):
     now = datetime.now(timezone.utc)
     card = {"registry_card_version": "0.6",
             "identity": {"spiffe_id": "spiffe://peer.example/registry/peer", "registry_name": "peer",
@@ -45,6 +45,11 @@ def _card(variant=None, compliance=None):
                           "signed_at": now.isoformat(), "expires_at": (now + timedelta(hours=1)).isoformat()}}
     if compliance is not None:
         card["compliance"] = dict(compliance, digest=regulatory_auth.compliance_digest(compliance))
+    if newest:   # V0677 77-K1: the 0.7 shape, signed over its posture block and identity.environment too
+        card["registry_card_version"] = "0.7"
+        card["identity"]["environment"] = "sandbox"
+        card["posture"] = {"environment": "sandbox", "liability_mode": "off", "commons_enabled": True}
+        card["signature"]["signed_canonical"] = signed_paths_for(card)
     sig = card["signature"]
     payload = extract_paths(card, sig["signed_canonical"])
     payload["_signed_at"], payload["_expires_at"] = sig["signed_at"], sig["expires_at"]
@@ -79,6 +84,7 @@ def sync(monkeypatch):
             return False
 
         async def get(self, url):
+            served.setdefault("urls", []).append(url)
             if url.endswith("/.well-known/registry-jwks.json"):
                 return _Resp({"keys": [JWK]})
             return _Resp(served["card"], {"etag": '"sha256:' + "b" * 64 + '"'})
@@ -110,6 +116,7 @@ def sync(monkeypatch):
         await worker._sync_registry_card(peer, {}, {})
         assert len(stored) == 1, "the card was not stored"
         return stored[0]
+    run.served = served
     return run
 
 
@@ -140,4 +147,28 @@ async def test_a_compliance_block_altered_after_signing_does_not_verify(sync):
     card = _card(compliance={"jurisdiction_profile": {"name": "p", "version": 1, "features_denied": ["fiat"]}})
     card["compliance"]["jurisdiction_profile"]["features_denied"] = []   # the signed digest leaf is left alone
     _card_, kw = await sync(card)
+    assert kw["signature_verified"] is False
+
+
+# V0677 77-K1: the puller asks for the newest shape, and a 0.7 card's new signed fields verify and bind like the rest
+
+async def test_the_puller_asks_for_the_newest_shape_and_a_newest_card_verifies(sync):
+    card, kw = await sync(_card(newest=True))
+    assert BASE + "/.well-known/registry-card.json?version=0.8" in sync.served["urls"]   # V0679 79-JS: the newest shape is 0.8
+    assert kw["signature_verified"] is True
+    assert card["posture"]["environment"] == "sandbox" and card["identity"]["environment"] == "sandbox"
+    assert "posture" in card["signature"]["signed_canonical"] and "identity.environment" in card["signature"]["signed_canonical"]
+
+
+async def test_a_newest_card_whose_posture_changed_after_signing_does_not_verify(sync):
+    tampered = _card(newest=True)
+    tampered["posture"]["liability_mode"] = "enforce"
+    _card_, kw = await sync(tampered)
+    assert kw["signature_verified"] is False
+
+
+async def test_a_newest_card_whose_environment_changed_after_signing_does_not_verify(sync):
+    tampered = _card(newest=True)
+    tampered["identity"]["environment"] = "production"
+    _card_, kw = await sync(tampered)
     assert kw["signature_verified"] is False

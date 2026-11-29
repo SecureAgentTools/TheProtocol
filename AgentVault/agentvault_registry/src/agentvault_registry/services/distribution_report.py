@@ -126,7 +126,7 @@ async def build_report(db: Any, dist: Dict[str, Any], verdict: Any = None) -> Di
     body["changes"] = changes
     body["counts"] = {"changes": len(changes), "code": sum(1 for c in changes if c["kind"] == "code"), "content": sum(1 for c in changes if c["kind"] == "content"),
                       "by_state": dict(sorted(by_state.items()))}
-    body["protected_set"] = protected_set_section(verdict)          # the line's latest build's verdict, when a build exists (D6 part 3 passes it); else not measured
+    body["protected_set"] = protected_set_section(verdict)          # the line's newest build's verdict (the report route passes it, V0675); else not measured
     return body
 
 

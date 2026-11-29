@@ -32,6 +32,7 @@
           <span><time :datetime="rec.created_at">{{ when(rec.created_at) }}</time></span>
           <span><code>{{ rec.repository }}</code></span>
           <span v-if="rec.order_id"><RouterLink :to="{ path: '/guild', query: { order: String(rec.order_id) } }" class="ccv-link" data-testid="ccv-order">{{ t('codeChanges.guildOrder', 'Guild order') }}</RouterLink><template v-if="rec.order_status"> · {{ rec.order_status }}</template></span>
+          <span v-if="orderUsage" data-testid="ccv-order-usage" :title="t(MODEL_USAGE_TITLE_KEY, MODEL_USAGE_TITLE)">{{ modelUsageLine(orderUsage, tp, appLocale()) }}</span>
         </p>
       </header>
 
@@ -118,7 +119,7 @@
             <h2>{{ t('codeChanges.ballot', 'The members\' ballot') }}</h2>
             <template v-if="tally">
               <div class="ccv-bar" aria-hidden="true"><i :style="{ width: (tally.forShare ?? 0) + '%' }"></i></div>
-              <p class="ccv-tally" data-testid="ccv-tally">{{ tally.forShare === null ? t('codeChanges.tally.none', 'No votes yet') : tp('codeChanges.tally.words', '{f} for, {a} against', { f: tally.forVotes, a: tally.against }) }}
+              <p class="ccv-tally" data-testid="ccv-tally">{{ tally.forShare === null ? t('codeChanges.tally.none', 'No votes yet') : tp('codeChanges.tally.words', '{f} for, {a} against', { f: figure(tally.forVotes, tally.weightMode), a: figure(tally.against, tally.weightMode) }) }}
                 <span class="ccv-note"> · {{ tp('codeChanges.tally.voters', '{n} voted', { n: tally.voters }) }}</span></p>
               <p class="ccv-note" data-testid="ccv-thresholds">{{ tp('codeChanges.tally.title', 'Quorum {q}%, {p}% in favour to pass', { q: tally.quorumPct ?? '?', p: tally.passPct ?? '?' }) }}<template v-if="tally.endsAt && tally.open"> · {{ t('codeChanges.tally.ends', 'closes') }} {{ when(tally.endsAt) }}</template></p>
             </template>
@@ -154,6 +155,8 @@ import CodeChangesTabs from '@/components/codeChanges/CodeChangesTabs.vue'
 import GovernedElsewhere from '@/components/codeChanges/GovernedElsewhere.vue'
 import { authorityView, useCodeAuthority } from '@/services/codeChanges/authority'
 import { useI18n } from '@/composables/useI18n'
+import { appLocale } from '@/services/appLocale'
+import { MODEL_USAGE_TITLE, MODEL_USAGE_TITLE_KEY, modelUsageLine, readModelUsage } from '@/services/guild/modelUsage'
 import { useAuthStore } from '@/stores/auth'
 import { getBallot, getChange, openBallot, proposeUpstream, refusalWords, reviewChange, withdrawChange, type ChangeRecord } from '@/services/api/codeChanges'
 import { canOpenBallot, canReview, nextStep, stateWord } from '@/services/codeChanges/codeChangeView'
@@ -163,6 +166,7 @@ import { labelOf, proposerOf, reviewerOf, sameNames } from '@/services/codeChang
 import PersonName from '@/components/codeChanges/PersonName.vue'
 import UpstreamPanel from '@/components/codeChanges/UpstreamPanel.vue'
 import { useTr } from '@/services/codeChanges/tr'
+import { useBallotUnit } from '@/composables/useBallotUnit'
 
 const { t, tp } = useI18n()
 const { authority } = useCodeAuthority()      // V0666: where code is not governed the record is read-only: the sentence, and none of the acting controls
@@ -174,6 +178,9 @@ const auth = useAuthStore() as any
 const uid = `ccv${Math.random().toString(36).slice(2, 8)}`
 
 const rec = ref<ChangeRecord | null>(null)
+// V0677 77-MU: the model usage the change's Guild order reported at delivery (a change with no order, or a report: no line)
+const orderUsage = computed(() => readModelUsage(rec.value?.order_model_usage))
+const { figure } = useBallotUnit()   // V0669 T2: the ballot's votes in the unit of the proposal
 const tally = ref<Tally | null>(null)
 const loading = ref(true)
 const missing = ref(false)

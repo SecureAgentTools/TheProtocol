@@ -143,6 +143,7 @@ class DeveloperRead(BaseModel):
     admin_enforcement: bool = Field(default=False, description="admin_enforcement sub-flag — settlements / suspensions / disputes gates.")
     admin_federation:  bool = Field(default=False, description="admin_federation sub-flag — peer ops / drift / frame management gates.")
     admin_platform:    bool = Field(default=False, description="admin_platform sub-flag — platform infra / agents / webhooks / event store gates.")
+    admin_regulator:   bool = Field(default=False, description="admin_regulator (V0675 75-RO) — a regulator frame's officials: the regulator acts only.")
     # 2FA
     two_fa_enabled: Optional[bool] = Field(None)
     # Geolocation (f033)
@@ -822,7 +823,8 @@ class SystemEventListResponse(BaseModel):
 class TEGSummaryResponse(BaseModel):
     """Schema for developer's aggregate TEG (Token Economic Graph) summary."""
     total_liquid_balance: DecimalStr = Field(..., description="Total liquid tokens across all developer's agents")
-    total_staked_balance: DecimalStr = Field(..., description="Total locked units across all of the developer's agents")
+    total_staked_balance: DecimalStr = Field(..., description="The voting locks across all of the developer's agents; "
+                                                         "everything held is `total_held_balance`")
     total_balance: DecimalStr = Field(..., description="Total units (liquid + locked) across all agents")
     aggregate_reputation_score: DecimalStr = Field(..., description="Average reputation score across all developer's agents")
     agent_count: int = Field(..., description="Total number of agents owned by the developer")
@@ -836,6 +838,18 @@ class TEGSummaryResponse(BaseModel):
     # viewer's own frame. §FOREIGNACT's rule, one level up — a label attached to
     # a number must come from the same place the number does.
     currency: Optional[str] = Field(None, description="Settlement currency these totals are denominated in")
+    # V0674 74-HB: what of the fleet's own units is HELD, each kind from its own store (services/held_units; display only)
+    held: Optional[Dict[str, DecimalStr]] = Field(None, description="Held units by kind: voting_locks, bonds, agora_buy_orders, guild_escrow, "
+                                                                    "contract_escrow, and their total")
+    total_held_balance: Optional[DecimalStr] = Field(None, description="Every held unit of the fleet's own agents (LOCKED)")
+    total_with_held: Optional[DecimalStr] = Field(None, description="Liquid plus held (TOTAL BALANCE)")
+    authorized_open: Optional[DecimalStr] = Field(None, description="Promised by open A2A payment authorizations: still liquid, never added "
+                                                                    "to the held total")
+    held_by_agent: Optional[Dict[str, Dict[str, DecimalStr]]] = Field(None, description="By agent DID: each kind, total and authorized_open "
+                                                                                       "(only agents holding something)")
+    held_excludes_treasuries: Optional[int] = Field(None, description="Organization treasury accounts in the fleet left out of every held figure")
+    liquid_in_treasuries: Optional[DecimalStr] = Field(None, description="How much of the liquid total sits in organizations' treasury accounts")
+    treasuries: Optional[List[Dict[str, Any]]] = Field(None, description="Those treasury accounts: organization, agent_did, liquid")
 # --- END ADDED ---
 
 # --- ADDED: Agent Log Schemas ---
@@ -1146,6 +1160,7 @@ class DeveloperAdminRead(BaseModel):
     admin_enforcement: bool = False
     admin_federation: bool = False
     admin_platform: bool = False
+    admin_regulator: bool = False      # V0675 75-RO
     # §FRAMELIC — service account: every agent this developer mints starts unlisted.
     agents_unlisted_by_default: bool = False
 
@@ -1159,6 +1174,7 @@ class DeveloperAdminFlagsUpdate(BaseModel):
     admin_enforcement: Optional[bool] = None
     admin_federation: Optional[bool] = None
     admin_platform: Optional[bool] = None
+    admin_regulator: Optional[bool] = None      # V0675 75-RO
     # §FRAMELIC (2026-09-07) — not an admin flag: the SERVICE-ACCOUNT marker. It rides here
     # because this is the one rail that already sets per-developer posture, with the audit
     # event and the self-lockout guard the change deserves.
@@ -1701,6 +1717,9 @@ class RegistryCardOperator(BaseModel):
     twitter_handle: Optional[str] = Field(None, pattern=r"^@?[A-Za-z0-9_]{1,15}$")
     timezone: Optional[str] = Field(None, max_length=64)
     location_label: Optional[str] = Field(None, max_length=128)
+    region: Optional[str] = Field(None, pattern=r"^[a-z]{2}(-[a-z0-9]{2,12})?$", max_length=16,
+        description="V0673 73-P5: where this registry stores its data, a lowercase code such as de or de-by (the shape a compliance pack's regions use). The registry's own "
+                    "attestation, signed as a leaf of the card while it is declared; an organization's residency rule reads it. Unset: the registry declares none.")
     latitude: Optional[float] = Field(None, ge=-90.0, le=90.0,
         description="Operator-set geo latitude — AUTHORITATIVE for the AgentWorld globe "
                     "(v0.4, 2026-06-14). Set on the card (editor / PUT); supersedes the "

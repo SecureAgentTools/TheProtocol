@@ -248,11 +248,19 @@ test('firms_surfaces_at_desktop_width', async ({ page, context, steps, api, a11y
         await expect.poll(() => imageLoaded(page, img), { timeout: 15_000, message: 'the hosted logo loads' }).toBe(true)
         const own = card.locator('[data-testid="fl-proof"]').first()
         await expect(own).toContainText('As the firm')
-        await expect(own).toContainText(new RegExp(`${place.row.verified_jobs}\\s*jobs delivered`))
+        // V0670 70-V5: ONE settled-work block: "delivered" and "commissioned" are its columns, said once; the firm's own row
+        // and, apart, its agents' row. The delivered count is the first number of the firm's own row.
+        await expect(own).toContainText('Settled work')
+        await expect(card.locator('[data-testid="fl-asfirm"] .fl-stat strong').first()).toHaveText(String(place.row.verified_jobs))
         const members = card.locator('[data-testid="fl-members"]')
         if (place.row.member_work) {
           await expect(members).toContainText('By its agents')
-          await expect(members).toContainText(place.row.member_work.jobs + place.row.member_work.commissioned > 0 ? new RegExp(`${place.row.member_work.jobs}\\s*jobs delivered`) : /none yet/)
+          if (place.row.member_work.jobs + place.row.member_work.commissioned > 0) {
+            await expect(members.locator('.fl-stat strong').nth(0)).toHaveText(String(place.row.member_work.jobs))
+            await expect(members.locator('.fl-stat strong').nth(1)).toHaveText(String(place.row.member_work.commissioned))
+          } else {
+            await expect(members).toContainText(/none yet/)
+          }
         } else {
           await expect(members, 'no member_work in the answer, no line').toHaveCount(0)
         }
@@ -301,6 +309,9 @@ test('firms_surfaces_at_desktop_width', async ({ page, context, steps, api, a11y
     await steps.run('the-sidebar-reaches-firms', 'ui:developer', async () => {
       await openRoute(page, '/discover')
       const entry = page.locator('[data-tour="nav-firms"]').first()
+      // Firms is in the Organizations group, which is shut while the page shows Discovery (the Agents group): the sidebar
+      // renders a group's items only while it is open (V0662's menu; DashboardSidebar.vue's v-if on the open group)
+      if (!(await entry.isVisible().catch(() => false))) await page.locator('[data-nav-group="organizations"] button').first().click()
       await expect(entry).toBeVisible()
       await entry.click()
       expect(await routerArrives(page, '/firms')).toBe('/firms')

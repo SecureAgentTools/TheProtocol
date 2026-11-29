@@ -28,6 +28,7 @@
 import { computed, type ComputedRef } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useMainframe } from './useMainframe'
+import { hasAdminFlag } from '@/services/adminFlagRule'
 
 export type AdminAction =
   | 'treasury'
@@ -35,16 +36,13 @@ export type AdminAction =
   | 'enforcement'
   | 'federation'
   | 'platform'
+  /** V0675 75-RO: a regulator frame's officials (admin_regulator); platform admin keeps opening it */
+  | 'regulator'
 
 /** The rule every check below uses, mirroring security.require_admin_flag: a legacy `is_admin` passes every flag,
  *  otherwise the named `admin_<area>` flag decides. Pure, so a component on a public page can ask it without the
  *  composable's mainframe probe (the registry card modal, §TRUSTWIRE's trust row). */
-export function hasAdminFlag(user: unknown, action: AdminAction): boolean {
-  const u = user as Record<string, unknown> | null | undefined
-  if (!u) return false
-  if (u.is_admin === true) return true
-  return Boolean(u[`admin_${action}`])
-}
+export { hasAdminFlag }   // V0675 75-RO: the rule lives in services/adminFlagRule.ts, read by the admin guard too
 
 export interface UsePermissionsReturn {
   /** True when the developer record has `is_admin: true` (super-flag). */
@@ -56,6 +54,7 @@ export interface UsePermissionsReturn {
   canEnforcement: ComputedRef<boolean>
   canFederation: ComputedRef<boolean>
   canPlatform: ComputedRef<boolean>
+  canRegulator: ComputedRef<boolean>
   /** True when the user has ANY admin sub-flag (or is_admin). Useful for
    *  showing the entire Administration section header in the sidebar. */
   hasAnyAdminFlag: ComputedRef<boolean>
@@ -87,13 +86,15 @@ export function usePermissions(): UsePermissionsReturn {
   const canEnforcement = computed(() => flags('enforcement'))
   const canFederation  = computed(() => flags('federation'))
   const canPlatform    = computed(() => flags('platform'))
+  const canRegulator   = computed(() => flags('regulator'))
   const hasAnyAdminFlag = computed(() =>
     isAdmin.value ||
     canTreasury.value ||
     canSupport.value ||
     canEnforcement.value ||
     canFederation.value ||
-    canPlatform.value,
+    canPlatform.value ||
+    canRegulator.value,
   )
 
   function can(action: AdminAction): boolean {
@@ -115,6 +116,7 @@ export function usePermissions(): UsePermissionsReturn {
     canEnforcement,
     canFederation,
     canPlatform,
+    canRegulator,
     hasAnyAdminFlag,
     can,
     isMainframe,

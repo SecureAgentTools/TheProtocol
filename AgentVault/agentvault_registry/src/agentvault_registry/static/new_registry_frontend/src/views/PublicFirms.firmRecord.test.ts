@@ -84,6 +84,33 @@ describe('the picked firm on #/firms', () => {
     } finally { w.unmount() }
   })
 
+  it('work delivered for an organization on another registry is counted in the total and named apart (V0671 71-F1)', async () => {
+    h.record['org-q'] = { verified_jobs: 3, remote_jobs: 2, commissioned: { orders: 1 } }
+    const w = await page()
+    try {
+      expect(w.find('[data-testid="pf-firm-record"]').text()).toContain('As the firm: 3 jobs delivered (2 for organizations on another registry), 1 commissioned')
+    } finally { w.unmount() }
+  })
+
+  it('a firm with only work for another registry is not told "none yet" (V0671 71-F1)', async () => {
+    h.record['org-q'] = { verified_jobs: 1, remote_jobs: 1, commissioned: { orders: 0 } }
+    const w = await page()
+    try {
+      const line = w.find('[data-testid="pf-firm-record"]').text()
+      expect(line).toContain('1 jobs delivered (1 for organizations on another registry)')
+      expect(line).not.toContain('none yet')
+    } finally { w.unmount() }
+  })
+
+  it('no remote work keeps the line as it was (control)', async () => {
+    h.record['org-q'] = { verified_jobs: 3, remote_jobs: 0, commissioned: { orders: 1 } }
+    const w = await page()
+    try {
+      expect(w.find('[data-testid="pf-firm-record"]').text()).toContain('As the firm: 3 jobs delivered, 1 commissioned')
+      expect(w.find('[data-testid="pf-firm-record"]').text()).not.toContain('another registry')
+    } finally { w.unmount() }
+  })
+
   it('a firm whose registry states no agents\' work gets no such line, never a zero', async () => {
     const w = await page()
     try {

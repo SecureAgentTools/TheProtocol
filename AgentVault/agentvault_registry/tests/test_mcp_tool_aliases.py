@@ -23,9 +23,12 @@ def _schema_names(schemas):
 def test_there_are_nineteen_agora_renames_and_thirty_eight_w3_ones_and_oauth_token_exchange_is_not_one():
     from agentvault_registry.mcp.tool_aliases import _AGORA_RENAMED, _W3_RENAMED
     # V0651 (p): bridgeMintWrapped -> bridgeIssueWrapped left with the retired token bridge (41 -> 40, 60 -> 59)
-    assert len(_AGORA_RENAMED) == 19 and len(_W3_RENAMED) == 40 and len(TOOL_ALIASES) == 59
+    from agentvault_registry.mcp.tool_aliases import _B2_FOLDED
+    # V0669 T7 (B2-c): three duplicates folded (59 -> 62)
+    assert len(_AGORA_RENAMED) == 19 and len(_W3_RENAMED) == 40 and len(_B2_FOLDED) == 3 and len(TOOL_ALIASES) == 62
     assert not any("oauthTokenExchange" in k for k in TOOL_ALIASES)
     assert not set(_AGORA_RENAMED) & set(_W3_RENAMED), "an old name in two families"
+    assert not set(_B2_FOLDED) & (set(_AGORA_RENAMED) | set(_W3_RENAMED)), "an old name in two families"
 
 
 def test_every_alias_target_is_a_dispatch_key_and_no_old_name_is_one():
@@ -126,3 +129,67 @@ def test_the_agora_router_is_mounted_twice_and_only_the_new_prefix_is_documented
         assert not any(paths[p]), f"{p}: the old name must be hidden from the schema"
     # the old word paths under the NEW prefix exist (same stacked function) but stay hidden
     assert not any(paths["/api/v1/agora/listings/{listing_ref}/ipo/buy"])
+
+
+
+# --- V0669 T7 (design B2-c): the duplicates folded into aliases --------------------------------------------------------------------------
+
+FOLDED = {
+    "theprotocol_listDeveloperWebhooksAlt": "theprotocol_listDeveloperWebhooks",
+    "theprotocol_getAgentCardByHumanReadableId": "theprotocol_getAgentCardByHRI",
+    "theprotocol_mcpPassthroughGetAgentProfile": "theprotocol_getAgentProfile",
+}
+# Read at the route and left alone, because the two answer differently (see tool_aliases._B2_FOLDED's comment).
+NOT_FOLDED = ("theprotocol_getDeveloperWebhookDeliveriesAlt", "theprotocol_testDeveloperWebhookAlt", "theprotocol_getAgentByDIDAlt")
+
+
+@pytest.mark.parametrize("old,new", sorted(FOLDED.items()))
+def test_a_folded_duplicate_resolves_to_its_survivor_and_is_no_longer_a_tool(old, new):
+    assert resolve_alias(old) == new and TOOL_ALIASES[old] == new
+    assert resolve_alias(old.replace("theprotocol_", "")) == new.replace("theprotocol_", "")
+    assert old not in PUBLIC and old not in ADMIN and old not in _schema_names(server.ALL_TOOL_SCHEMAS)
+    assert new in PUBLIC and new in _schema_names(server.ALL_TOOL_SCHEMAS)
+
+
+@pytest.mark.parametrize("old", sorted(FOLDED))
+def test_a_folded_name_is_in_no_tier_set_category_metadata_or_audit_table(old):
+    from agentvault_registry.mcp import audit, tool_categories, tool_metadata
+    bare = old.replace("theprotocol_", "")
+    assert old not in server.TIER2_TOOLS and old not in server.TIER3_TOOLS and old not in server.AUTH_REQUIRED_TOOLS
+    assert old not in audit._TIER_2_TOOLS and old not in audit._TIER_3_TOOLS
+    assert bare not in tool_categories.PUBLIC_TOOL_CATEGORIES
+    assert not any(bare in members for _desc, members in tool_categories.PUBLIC_OVERLAY_BUCKETS.values())
+    assert bare not in tool_metadata.ANNOTATION_OVERRIDES
+
+
+def test_the_pairs_not_folded_still_answer_as_themselves_a_control():
+    """The three the design listed that the route read showed to differ: still dispatch keys, still advertised."""
+    names = _schema_names(server.ALL_TOOL_SCHEMAS)
+    for n in NOT_FOLDED:
+        assert n in PUBLIC and n in names and n not in TOOL_ALIASES, n
+
+
+@pytest.mark.asyncio
+async def test_the_old_hri_path_form_name_executes_as_the_query_form_tool(monkeypatch):
+    seen = {}
+
+    async def _fake_public_get(path, params=None, op_name=""):
+        seen["path"], seen["params"], seen["op"] = path, params, op_name
+        return {"id": "c1", "name": "A"}
+
+    monkeypatch.setattr(tools_discovery, "_public_get", _fake_public_get)
+    payload, _ = await server._handle_tools_call("theprotocol_getAgentCardByHumanReadableId", {"human_readable_id": "org/agent"}, token=None)
+    assert payload["isError"] is False, payload
+    assert seen["path"] == "/api/v1/agent-cards/by-hri" and seen["params"] == {"hri": "org/agent"} and seen["op"] == "getAgentCardByHRI"
+
+
+def test_each_survivor_calls_the_route_its_duplicate_called():
+    """The equality the fold rests on, pinned on the source: both developer-webhook list tools were GET /api/v1/developers/webhooks; both HRI tools end in
+    one CRUD call (routers/agent_cards.py); the passthrough route calls get_agent_profile itself."""
+    import inspect
+    from agentvault_registry.mcp import tools_developer
+    assert '"/api/v1/developers/webhooks"' in inspect.getsource(tools_developer.list_developer_webhooks)
+    from agentvault_registry.routers import agent_cards, attestations
+    for fn in (agent_cards.get_agent_card_by_hri_query, agent_cards.get_agent_card_by_human_id):
+        assert "get_agent_card_by_human_readable_id(db=db" in inspect.getsource(fn)
+    assert "get_agent_profile(agent_did)" in inspect.getsource(attestations.admin_mcp_passthrough_get_agent_profile)

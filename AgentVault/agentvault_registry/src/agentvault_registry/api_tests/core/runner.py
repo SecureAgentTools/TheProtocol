@@ -84,7 +84,6 @@ READ_ONLY_CATEGORIES: Set[str] = {
     "federation_topology",
     "federation_disputes",  # most mTLS-only, default to read-only
     "anp_discovery",
-    "arena_spectator",
     "command_center",
     "consul_federation_compliance",
     "status",

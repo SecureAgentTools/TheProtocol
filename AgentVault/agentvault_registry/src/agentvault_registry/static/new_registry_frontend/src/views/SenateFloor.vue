@@ -854,7 +854,7 @@ import { hasAdminFlag } from '@/composables/usePermissions'
 import { useI18n } from '@/composables/useI18n'
 import { useCurrency } from '@/composables/useCurrency'
 import { apiClient } from '@/services/api/client'
-import { failureReason, proposalUnit, quorumMarkerLeft, requiredPower, storedQuorumRequired } from '@/services/governanceQuorum'
+import { ballotFigure, failureReason, quorumMarkerLeft, requiredPower, storedQuorumRequired } from '@/services/governanceQuorum'
 import StakeModal          from '@/components/senate/StakeModal.vue'
 import UnstakeModal        from '@/components/senate/UnstakeModal.vue'
 import VoteModal           from '@/components/senate/VoteModal.vue'
@@ -866,7 +866,7 @@ import VotePermissionNotice from '@/components/membership/VotePermissionNotice.v
 import FederationBallotPanel from '@/components/governance/FederationBallotPanel.vue'
 import { fetchOpenBallots, fedStatusPill, raisedBy, type BallotSummary, type OpenBallotProposal, type OpenBallotsDoc } from '@/services/governance/federationBallots'
 import { useMembership } from '@/composables/useMembership'
-import { commonsEnabled, governanceMode, memberVoteFigure, weightLabel, type StepUpChallenge } from '@/services/membership/membership'
+import { commonsEnabled, governanceMode, weightLabel, type StepUpChallenge } from '@/services/membership/membership'
 import { lockSentence, stakingOpen, stakingTabShown } from '@/services/membership/stakingTab'
 import type { MemberVoteOutcome } from '@/services/api/governance'
 import '@/components/senate/tp-senate.css'
@@ -1536,8 +1536,8 @@ function getQuorumDisplay(p: Proposal) {
 /** A vote figure as the floor speaks it, in the unit of the proposal's tally (or of the registry now): power in lock
  *  mode as before; weights in member mode, never points. */
 function voteAmount(v: string | number | null | undefined, p?: Proposal) {
-  const unit = p ? proposalUnit(p, memberMode.value) : (memberMode.value ? 'member' : 'lock')
-  return unit === 'member' ? memberVoteFigure(v, membershipStats.value?.points_per_weight, appLocale()) : formatNum(v)
+  // V0669 T2: the one function every place that shows a ballot's votes calls (services/governanceQuorum.ballotFigure); lock figures keep this page's format
+  return ballotFigure(v, p ?? {}, { memberModeNow: memberMode.value, pointsPerWeight: membershipStats.value?.points_per_weight, locale: appLocale(), lockFormat: formatNum })
 }
 
 // ── Actions ───────────────────────────────────────────────────────────────

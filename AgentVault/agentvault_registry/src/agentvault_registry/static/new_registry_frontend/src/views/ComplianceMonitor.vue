@@ -297,6 +297,70 @@
       <p class="cm-reach-clean">{{ peerTrust.note }}</p>
     </section>
 
+    <!-- V0679 79-CD0 (DESIGN_2026-11-28_COMPLIANCE_POLL.md section 1.5): the poll's checks. policy_hash first (it follows the master
+         mode above); then each registered check with its own mode, where it runs, its last cycle, its counts by state and what its
+         readings in drift, soon or unreadable say. A failed read keeps the heading; a registry without the route (404) shows none. -->
+    <section v-if="!checks && checksFailed" class="cm-section cm-checks" data-testid="cm-checks-unread">
+      <div class="cm-section-head"><h3>Compliance checks</h3></div>
+      <ReadFailedNotice dense :retry="loadChecks" />
+    </section>
+    <section v-if="checks" class="cm-section cm-checks" data-testid="cm-checks">
+      <div class="cm-section-head">
+        <h3>
+          Compliance checks
+          <span class="cm-reach-sub">{{ checks.checks.length }} · the master mode is {{ checks.master_mode }}</span>
+        </h3>
+      </div>
+      <table class="cm-table cm-reach-table">
+        <thead>
+          <tr><th>Check</th><th>Mode</th><th>Here</th><th>Last cycle</th><th>Readings</th></tr>
+        </thead>
+        <tbody>
+          <template v-for="c in checks.checks" :key="c.name">
+            <tr :data-testid="'cm-check-' + c.name">
+              <td><span class="cm-reach-peer">{{ c.name }}</span></td>
+              <td>
+                <span v-if="c.built_in" class="cm-dim">follows the master ({{ c.mode }})</span>
+                <template v-else>
+                  <span class="cm-reach-state" :data-testid="'cm-check-mode-' + c.name">{{ c.mode }}</span>
+                  <select v-if="canEnforce" class="cm-check-mode" :data-testid="'cm-check-set-' + c.name" :aria-label="'Mode of the ' + c.name + ' check'" :disabled="checkBusy === c.name"
+                          :value="c.mode" @change="onCheckMode(c.name, ($event.target as HTMLSelectElement).value as EnforcementMode)">
+                    <option value="off">off</option>
+                    <option value="dry_run">dry_run</option>
+                    <option value="enforcing">enforcing</option>
+                  </select>
+                </template>
+              </td>
+              <td>
+                <span v-if="c.runs_here">runs here</span>
+                <span v-else class="cm-dim" :data-testid="'cm-check-not-here-' + c.name">{{ c.why_not_here || 'does not run here' }}</span>
+              </td>
+              <td>
+                <span v-if="c.last_cycle && c.last_cycle.at">{{ dayjs(c.last_cycle.at).fromNow() }}</span>
+                <span v-else class="cm-reach-muted">—</span>
+                <div v-if="c.last_cycle && (c.last_cycle.skipped || c.last_cycle.error)" class="cm-dim">
+                  {{ c.last_cycle.skipped || c.last_cycle.error }}
+                </div>
+              </td>
+              <td>
+                <span v-if="c.built_in && !c.counts" class="cm-dim">the peer rows below</span>
+                <span v-else-if="c.counts" :data-testid="'cm-check-counts-' + c.name">
+                  {{ c.counts.ok }} ok · {{ c.counts.drift }} drift · {{ c.counts.soon }} soon ·
+                  {{ c.counts.unreadable }} unreadable · {{ c.counts.not_applicable }} not applicable
+                </span>
+              </td>
+            </tr>
+            <tr v-for="r in c.subjects" :key="c.name + ':' + r.subject.kind + ':' + r.subject.id" class="cm-check-reading"
+                :data-testid="'cm-check-reading-' + c.name">
+              <td></td>
+              <td colspan="4"><span class="cm-reach-state" :class="'cm-check-state-' + r.state">{{ r.state }}</span> {{ r.sentence }}</td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+      <p v-if="checkError" class="cm-error" data-testid="cm-check-error">{{ checkError }}</p>
+    </section>
+
     <section class="cm-section cm-preview" v-if="store.preview">
       <div class="cm-section-head">
         <div>
@@ -437,6 +501,11 @@
               <span class="cm-tile-stat"><b>{{ p.drift_events_count ?? 0 }}</b> drifts</span>
               <span class="cm-tile-stat"><b>{{ p.consecutive_poll_failures ?? 0 }}/3</b> fails</span>
               <span class="cm-tile-stat cm-tile-last">{{ timeAgo(p.last_poll_at) }}</span>
+            </div>
+            <!-- V0679 79-CDS: an operator's checks, as it answered this frame (its parent); where to act is its own console -->
+            <div v-if="p.role !== 'mainframe' && (p.peer_checks || p.role === 'operator')" class="cm-tile-checks"
+                 :class="{ 'cm-tile-checks-alarm': peerChecksAlarm(p.peer_checks) }" :data-testid="'cm-tile-checks-' + p.operator_id">
+              checks: {{ peerChecksLine(p.peer_checks, p.peer_checks_at, store.overview?.poll_interval_seconds ?? 21600) ?? 'no summary' }}
             </div>
           </button>
         </div>
@@ -722,13 +791,14 @@
 import Icon from '@/components/Icon.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
 dayjs.extend(relativeTime)
 
 import { useConsulStore } from '@/stores/consul'
 import { useFrameManifest } from '@/composables/useFrameManifest'
-import { consulApi, type PeerTrustOverview } from '@/services/api/consulApi'
+import { consulApi, type ComplianceChecksOverview, type PeerTrustOverview } from '@/services/api/consulApi'
 import type {
   EnforcementMode,
   PeerComplianceRow,
@@ -739,6 +809,7 @@ import CMEnforcementToggle from '@/components/consul/CMEnforcementToggle.vue'
 import CMBlacklistModal from '@/components/consul/CMBlacklistModal.vue'
 import CMLiftDialog from '@/components/consul/CMLiftDialog.vue'
 import CMPeerDrawer from '@/components/consul/CMPeerDrawer.vue'
+import { peerChecksAlarm, peerChecksLine } from '@/services/consul/peerChecks'
 import { useI18n } from '@/composables/useI18n'
 import { useLiveRefresh } from '@/composables/useLiveRefresh'
 import { usePermissions } from '@/composables/usePermissions'
@@ -872,6 +943,35 @@ const trustHidden = computed(() => {
   const rows = peerTrust.value?.peers || []
   return showAllTrust.value ? 0 : rows.filter(p => p.state === 'ok' || p.state === 'unmeasured').length
 })
+// V0679 79-CD0: the poll's checks
+const checks = ref<ComplianceChecksOverview | null>(null)
+const checksFailed = ref(false)
+const checkBusy = ref<string | null>(null)
+const checkError = ref<string | null>(null)
+async function loadChecks() {
+  try {
+    checks.value = await consulApi.getChecks()
+    checksFailed.value = false
+  } catch (e: any) {
+    checks.value = null
+    checksFailed.value = e?.response?.status !== 404
+  }
+}
+async function onCheckMode(name: string, mode: EnforcementMode) {
+  const reason = window.prompt(`Why set ${name} to ${mode}? (recorded with the change)`) || ''
+  if (reason.trim().length < 5) { await loadChecks(); return }
+  checkBusy.value = name
+  checkError.value = null
+  try {
+    await consulApi.setCheckMode(name, mode, reason.trim())
+  } catch (e: any) {
+    checkError.value = e?.response?.data?.detail || e?.message || 'the mode was not changed'
+  } finally {
+    checkBusy.value = null
+    await loadChecks()
+  }
+}
+
 async function loadPeerTrust() {
   try {
     peerTrust.value = await consulApi.getPeerTrust()
@@ -982,7 +1082,7 @@ watch(driftTypeFilter, () => { expandedDrifts.value = new Set(); driftLimit.valu
 // `loadDegradation()` owns its try/catch and sets `degradation=null` on failure, so it
 // is safe to fire unguarded and in parallel — neither call reads the other's state.
 onMounted(async () => {
-  await Promise.all([loadDegradation(), loadPeerTrust(), store.refreshAll()])
+  await Promise.all([loadDegradation(), loadPeerTrust(), loadChecks(), store.refreshAll()])
   live.markFetched()
 })
 
@@ -1014,6 +1114,16 @@ function openPeer(peer: PeerComplianceRow) {
   selectedPeer.value = peer
   store.loadPeerDetailByOperator(peer.operator_id).catch(() => {})
 }
+
+// V0679 79-CDG: ?peer=<operator id> opens that peer's drawer (the Galactic Command map's badge links here). Watched as well as read at
+// mount: a query-only change reuses this view. Opened once per value, when the overview holds the peer.
+const route = useRoute()
+let openedFromQuery: string | null = null
+watch([() => String(route?.query?.peer ?? ''), () => store.peers.length], ([want]) => {
+  if (!want || want === openedFromQuery) return
+  const p = store.peers.find((x) => x.operator_id === want)
+  if (p) { openedFromQuery = want; openPeer(p) }
+}, { immediate: true })
 
 function findPeerByRegistryId(peerId: number): PeerComplianceRow | null {
   return store.peers.find(p => p.peer_registry_id === peerId) ?? null
@@ -1245,6 +1355,9 @@ watch(() => store.lastActionResult, (val) => {
 .cm-reach-remedy { font-size: 0.8rem; opacity: 0.85; max-width: 34ch; }
 .cm-reach-muted { opacity: 0.4; }
 .cm-poller-line { margin: -6px 0 0; font-size: 12px; }
+.cm-check-mode { margin-left: 6px; font-size: 12px; }
+.cm-check-reading td { font-size: 12px; padding-top: 2px; }
+.cm-check-state-drift, .cm-check-state-unreadable { color: var(--nc-warning, #ffb020); }
 .cm-trust-frames { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
 /* §MCPTEST30 (V0561): a drift about a peer that is no longer active reads as history, not as a live problem */
 .cm-drift-gone { color: var(--nc-text-muted); font-style: italic; }
@@ -1448,6 +1561,8 @@ watch(() => store.lastActionResult, (val) => {
 .cm-tile-stat { font-size: 10px; color: var(--nc-text-muted); font-family: 'JetBrains Mono', ui-monospace, monospace; letter-spacing: 0.04em; }
 .cm-tile-stat b { color: var(--nc-text-primary); font-weight: 400; }
 .cm-tile-last { margin-left: auto; }
+.cm-tile-checks { margin-top: 6px; font-size: 11px; color: var(--nc-text-dim, #8a94a6); font-variant-numeric: tabular-nums; }
+.cm-tile-checks-alarm { color: var(--nc-warning, #e0a030); }
 
 /* Frame letter pill */
 .cm-frame-pill {

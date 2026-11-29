@@ -1,0 +1,408 @@
+{
+  "capabilities": {
+    "a2a_versions_supported": [
+      "sample a2a_versions_supported"
+    ],
+    "bridge_capability": "sample bridge_capability",
+    "federation_enabled": true,
+    "fiat_onramp_enabled": false,
+    "fiat_providers": [],
+    "minting_capability": "sample minting_capability",
+    "registry_card_versions_served": [
+      "0.6",
+      "0.7"
+    ],
+    "supports_payment_protocol": [
+      "sample supports_payment_protocol"
+    ],
+    "zkp_phases_enabled": [
+      2,
+      6
+    ]
+  },
+  "commitments": {
+    "breach_disclosure_policy": null,
+    "card_refresh_max_minutes": 5,
+    "data_residency": null,
+    "deprecation_notice_days": 30,
+    "gdpr_compliant": true,
+    "incident_disclosure_sla_hours": 72,
+    "key_rotation_max_days": 90,
+    "legally_binding_disclaimer": "sample legally_binding_disclaimer",
+    "open_source_license": "sample open_source_license",
+    "support_response_hours": 72,
+    "uptime_sla_pct": 99.0
+  },
+  "compliance": {
+    "digest": "sample digest",
+    "jurisdiction_profile": {
+      "declared_at": "2026-11-01T00:00:00Z",
+      "declared_by": "sample declared_by",
+      "features_denied": [
+        "sample features_denied"
+      ],
+      "name": "sample name",
+      "profile_hash": "sample profile_hash",
+      "regulated_actions": {
+        "fiat.lane": {
+          "authority": "sample authority",
+          "mode": "sample mode",
+          "scope": "sample scope"
+        }
+      },
+      "version": 3
+    }
+  },
+  "description": "sample description",
+  "economic": {
+    "supply_invariant_delta": "sample supply_invariant_delta",
+    "supply_invariant_status": "OK",
+    "supply_last_audited_at": null,
+    "supply_source": "sample supply_source",
+    "tokens_destroyed": "sample tokens_destroyed",
+    "tokens_fees_collected": "sample tokens_fees_collected",
+    "tokens_issued": "sample tokens_issued",
+    "total_circulating": "sample total_circulating"
+  },
+  "endpoints": {
+    "agent_card_well_known": null,
+    "agent_discovery": "https://registry.example.org/path",
+    "external_auditor": null,
+    "federation_info": "https://registry.example.org/path",
+    "fee_config": "https://registry.example.org/path",
+    "health_check": "https://registry.example.org/path",
+    "network_stats": "https://registry.example.org/path",
+    "openapi_spec": "https://registry.example.org/path",
+    "policy_compliance": "https://registry.example.org/path",
+    "public_status_page": null,
+    "registry_card": "https://registry.example.org/path",
+    "registry_jwks": "https://registry.example.org/path",
+    "spire_bundle": "https://registry.example.org/path",
+    "topology": "https://registry.example.org/path"
+  },
+  "federation": {
+    "active_peer_count": 5,
+    "is_genesis_registry": true,
+    "is_sovereign_frame": true,
+    "licence": {
+      "certificate": "sample certificate",
+      "chain": [],
+      "checked_at": "2026-11-01T00:00:00Z",
+      "expires_at": null,
+      "hash": "sample hash",
+      "issuer": "sample issuer",
+      "key": {
+        "crv": "sample crv",
+        "kty": "sample kty",
+        "x": "sample x"
+      },
+      "network": "sample network",
+      "operator_policy": {
+        "days": null,
+        "plan": "sample plan"
+      },
+      "plan": "sample plan",
+      "reason": "sample reason",
+      "state": "sample state"
+    },
+    "policy_hash": "sample policy_hash",
+    "policy_source": "sample policy_source",
+    "policy_updated_at": "2026-11-01T00:00:00Z",
+    "policy_version": 2,
+    "protocol_version": "1.0",
+    "spire_bundle_endpoint": "https://registry.example.org/path",
+    "supported_auth_methods": [
+      "sample supported_auth_methods",
+      "sample supported_auth_methods",
+      "sample supported_auth_methods"
+    ],
+    "trust_domains_accepted": [
+      "sample trust_domains_accepted",
+      "sample trust_domains_accepted"
+    ],
+    "uptime_started_at": "2026-11-01T00:00:00Z"
+  },
+  "fees": {
+    "cross_registry": {
+      "base_rate_percent": 0.5,
+      "customizable": false,
+      "fee_recipient": "sample fee_recipient",
+      "future_customization_in_bounded_params": [
+        0.1,
+        2.0
+      ],
+      "locked_by_network": true
+    },
+    "economic_disclosure": {
+      "fee_floor_avt": "sample fee_floor_avt",
+      "fees_emit_event_types": [
+        "sample fees_emit_event_types",
+        "sample fees_emit_event_types"
+      ],
+      "rounding": "sample rounding",
+      "spec_version": "v0.7"
+    },
+    "exchange": {
+      "currency": "sample currency",
+      "enabled": true,
+      "endpoints": {
+        "listings": "sample listings",
+        "order": "sample order",
+        "passport_inbound": "sample passport_inbound"
+      },
+      "fee_bps_default": 30,
+      "note": "sample note",
+      "passport_enabled": false,
+      "solvency_card": {
+        "as_of": "sample as_of",
+        "count": 3,
+        "digest": "sample digest",
+        "epoch": 5985448,
+        "freshness": "sample freshness",
+        "url": "https://registry.example.org/path"
+      },
+      "stock_card": {
+        "count": 3,
+        "digest": "sample digest",
+        "market_epoch": 1995149,
+        "market_freshness": "sample market_freshness",
+        "updated_at": "2026-11-01T00:00:00Z",
+        "url": "https://registry.example.org/path"
+      }
+    },
+    "fee_collector_address": "sample fee_collector_address",
+    "fee_waterfall_policy": "sample fee_waterfall_policy",
+    "fx": {
+      "breaker_pct": 0.0,
+      "currency": "sample currency",
+      "enabled": true,
+      "fee_pct": 0.5,
+      "fee_split": {
+        "fee_collector_pct": 0.0,
+        "pool_retained_pct": 100.0
+      },
+      "note": "sample note",
+      "rate_mode": "sample rate_mode",
+      "reserve_floor": {
+        "ECU": 0.0
+      },
+      "route_enabled": true,
+      "size_cap": {
+        "ECU": 0.0
+      },
+      "slippage_max": 0.0
+    },
+    "hosting": {
+      "applies_to_agent_dids": null,
+      "description": "sample description",
+      "enabled": false,
+      "min_avt": "sample min_avt",
+      "rate_percent_of_agent_service_fee": 0.0
+    },
+    "intra_registry": {
+      "base_rate_percent": 0.5,
+      "customizable": false,
+      "destination": "sample destination",
+      "locked_by_network": true,
+      "max_rate_percent": 5.0,
+      "velocity_scaling_factor": 1.0
+    },
+    "settlement_currency": "ECU"
+  },
+  "identity": {
+    "did_namespace": "sample did_namespace",
+    "display_name": "Sample Frame",
+    "federation_base_url": "https://registry.example.org/path",
+    "founded_at": "2026-11-01T00:00:00Z",
+    "public_url": "https://registry.example.org/path",
+    "registry_name": "sample",
+    "software_version": "TheProtocolReleaseV0675",
+    "spiffe_id": "sample spiffe_id",
+    "tier": "sovereign-mainframe",
+    "trust_domain": "sample trust_domain",
+    "environment": "sandbox"
+  },
+  "lifecycle": {
+    "card_etag": "sample card_etag",
+    "card_updated_at": "2026-11-01T00:00:00Z",
+    "next_card_refresh": "sample next_card_refresh",
+    "quarantine_reason": null,
+    "served_at": "2026-11-01T00:00:00Z",
+    "status": "active"
+  },
+  "links": {
+    "blog": null,
+    "code_of_conduct": null,
+    "discord": null,
+    "docs": "sample docs",
+    "github_source": null,
+    "incident_log": "sample incident_log",
+    "matrix": null,
+    "privacy_policy": "https://console.example.test/#/legal/privacy",
+    "rss": null,
+    "status_page": "sample status_page",
+    "support_url": "https://registry.example.org/path",
+    "terms_of_service": "https://console.example.test/#/legal/terms",
+    "whitepaper": null
+  },
+  "operator": {
+    "bio": null,
+    "company": "sample company",
+    "contact_email": null,
+    "display_name": "sample display_name",
+    "github_url": null,
+    "latitude": 50.8503,
+    "location_label": "sample location_label",
+    "longitude": 4.3517,
+    "operator_avatar_url": null,
+    "operator_since": "2026-11-01T00:00:00Z",
+    "successor_contact": null,
+    "timezone": null,
+    "twitter_handle": null,
+    "url": null
+  },
+  "policy": {
+    "bounded_params": {
+      "enforcement.bond_maturity_min_age_days": 30,
+      "enforcement.reputation_bond_min_avt": 250,
+      "governance.standard_pass_percent": 50.0,
+      "governance.standard_quorum_percent": 10.0,
+      "transaction_fees.base_rate_percent": 0.5,
+      "transaction_fees.max_rate_percent": 5.0,
+      "transaction_fees.velocity_scaling_factor": 1.0
+    },
+    "declared_params": {
+      "enforcement.bond_maturity_min_age_days": {
+        "allowed": {
+          "max": null,
+          "min": 7
+        },
+        "source": "sample source",
+        "value": 30
+      },
+      "enforcement.reputation_bond_min_avt": {
+        "allowed": {
+          "max": null,
+          "min": 50
+        },
+        "source": "sample source",
+        "value": 250
+      },
+      "governance.standard_pass_percent": {
+        "allowed": {
+          "max": 70,
+          "min": 40
+        },
+        "source": "sample source",
+        "value": 50.0
+      },
+      "governance.standard_quorum_percent": {
+        "allowed": {
+          "max": 40,
+          "min": 5
+        },
+        "source": "sample source",
+        "value": 10.0
+      },
+      "transaction_fees.base_rate_percent": {
+        "source": "sample source",
+        "value": 0.5
+      },
+      "transaction_fees.max_rate_percent": {
+        "source": "sample source",
+        "value": 5.0
+      },
+      "transaction_fees.velocity_scaling_factor": {
+        "source": "sample source",
+        "value": 1.0
+      }
+    },
+    "locked_params_hash": "sample locked_params_hash",
+    "policy_source": "sample policy_source",
+    "policy_version": 2
+  },
+  "quantum_workloads": {
+    "acceptance_tests": {
+      "rungs": [
+        1,
+        2
+      ],
+      "settled_through": [
+        "sample settled_through",
+        "sample settled_through"
+      ]
+    },
+    "metering_circuit": "sample metering_circuit",
+    "receipt_schema": {
+      "signature_algorithms": [
+        "sample signature_algorithms"
+      ],
+      "version": "sample version"
+    },
+    "status": "on"
+  },
+  "registry_card_version": "0.7",
+  "signature": {
+    "alg": "EdDSA",
+    "expires_at": "2026-11-01T00:00:00Z",
+    "jwks_url": "https://registry.example.org/path",
+    "kid": "sample kid",
+    "signed_at": "2026-11-01T00:00:00Z",
+    "signed_canonical": [
+      "sample signed_canonical",
+      "sample signed_canonical",
+      "sample signed_canonical"
+    ],
+    "value": "sample value"
+  },
+  "stats": {
+    "active_peers": 5,
+    "agent_count": 164,
+    "computed_at": "2026-11-01T00:00:00Z",
+    "developer_count": 21,
+    "federated_agent_count": 158,
+    "native_agent_count": 6,
+    "sovereign_agent_count": 11
+  },
+  "tags": [
+    "sample tags",
+    "sample tags",
+    "sample tags"
+  ],
+  "visual": {
+    "flare_corner_variant": null,
+    "flare_encirclement_overlay": "sample flare_encirclement_overlay",
+    "flare_encirclement_variant": "sample flare_encirclement_variant",
+    "halo_enabled": true,
+    "halo_thickness": 2.5,
+    "icon_url": "https://registry.example.org/path",
+    "orb_color": "sample orb_color",
+    "orb_glow_color": "sample orb_glow_color",
+    "orb_pulse_speed_hz": 1.9,
+    "orb_size_px": 24,
+    "sovereign_variant": null,
+    "theme": "neural"
+  },
+  "posture": {
+    "environment": "sandbox",
+    "is_federated_operator": false,
+    "governance_weight_mode": "member",
+    "governance_presence_mode": "conditional",
+    "commons_enabled": true,
+    "federation_ballot_mode": "on",
+    "liability_mode": "off",
+    "code_distributions_enabled": true,
+    "regulator_role_enabled": false,
+    "audit_grants_enabled": false,
+    "compliance_packs_mode": "shadow",
+    "ledger_gate_mode": "enforce",
+    "ledger_gate_inert": false,
+    "partner_rule_mode": "enforce"
+  },
+  "auditor": {
+    "url": "https://auditor.example.test",
+    "frame": "sample-frame",
+    "last_verdict_at": "2026-11-01T00:00:00Z",
+    "last_status": "OK"
+  }
+}

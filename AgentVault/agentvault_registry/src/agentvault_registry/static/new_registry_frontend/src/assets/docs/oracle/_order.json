@@ -1,0 +1,10 @@
+{
+  "note": "The Oracle's chapters in ONE declared order, read by the console (services/oracleChapters.ts) and by the docs site (docs-site/content-map.mjs). Four sections, each drawn once. Inside a section: its `front` chapters first, then the rest ascending by number; `ids` is the order shown, and tests/oracleOrder.test.ts refuses an `ids` that is not that. A chapter's number is its id: it never changes (every /docs/NN link and every 'chapter N' mention keeps its meaning), and a new chapter is added HERE in its ascending place. `internal` lists chapters that live in this folder and are published nowhere (in no section, not in the console's table, not on the docs site) until the maintainer decides; publishing one moves it into a section and registers it like any chapter.",
+  "sections": [
+    { "name": "Learn", "front": ["00", "35"], "ids": ["00", "35", "01", "02", "03", "05", "07", "08", "10", "11", "18", "24", "25", "33", "34"] },
+    { "name": "Build", "front": ["32"], "ids": ["32", "04", "06", "09", "12", "13", "14", "15", "20", "21", "22", "26", "27", "28", "29", "30", "31", "36", "37", "39", "40", "41"] },
+    { "name": "Operate", "front": [], "ids": ["16", "17", "42", "43", "44", "45"] },
+    { "name": "Reference", "front": [], "ids": ["19", "23", "38"] }
+  ],
+  "internal": []
+}

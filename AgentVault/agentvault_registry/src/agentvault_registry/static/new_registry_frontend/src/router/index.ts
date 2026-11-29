@@ -1,7 +1,7 @@
+import { contractsRedirect } from '@/services/workDesk/desk'
 import { createRouter, createWebHashHistory } from 'vue-router'
-import { gamesState } from '@/services/games/gamesSwitch'   // V0666 the games switch
 import { replayLocationMissedBeforeReady } from './missedFirstNavigation'
-import { loadRegistryConfig, peekRegistryConfig } from '@/composables/useRegistryConfig'
+import { loadRegistryConfig } from '@/composables/useRegistryConfig'
 import { whenFrameManifest, currentFrameManifest } from '@/composables/useFrameManifest'
 import { pocketLockEngaged } from '@/composables/usePocketLock'
 import { homeRoute, bindDoorRouter, arrivesInDesk, savedUiMode } from '@/services/uiMode'
@@ -388,6 +388,13 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: false, allowAnonymous: true, title: 'Announcements' }
       },
       {
+        // V0674 74-RF1: the public Regulator page: its claim, its withdrawal list, and "verify a certificate" in the browser (no sign-in)
+        path: 'regulator',
+        name: 'public-regulator',
+        component: () => import('@/views/RegulatorPublic.vue'),
+        meta: { requiresAuth: false, allowAnonymous: true, title: 'Regulator' }
+      },
+      {
         path: 'firms',
         name: 'public-firms',
         component: () => import('@/views/PublicFirms.vue'),
@@ -568,18 +575,12 @@ const routes: RouteRecordRaw[] = [
         }
       },
       {
+        // V0677 77-W4 (design 6): the legacy contracts page (its grid, drawer and analytics) is retired; /contracts is the work desk's Contracts tab, and
+        // a contract named in the address (a chat card's ?ref=, a dispute's #contract-N) lands on its row, every other parameter kept. The name stays
+        // so a link that names the route still resolves.
         path: 'contracts',
         name: 'contracts',
-        component: () => import('@/views/Contracts.vue'),
-        meta: {
-          requiresAuth: true,
-          // 2026-07-25: requiresAgent DROPPED (Commander bug: sidebar search → Contracts bounced
-          // to onboarding via the credential-less branch of the agent guard). The view is
-          // dual-auth (X34): browsing/analytics/templates work on a developer JWT; every
-          // mutation mints an agent JWT per-action itself.
-          title: 'Contract Management',
-          viewAmbientTone: 'default'
-        }
+        redirect: (to: any) => contractsRedirect(to),
       },
       {
         // §COCKPIT P1 (2026-08-31) — THE DESK. Deliberately NOT overloaded onto
@@ -641,6 +642,32 @@ const routes: RouteRecordRaw[] = [
           requiresRole: 'admin',
           requiresAdminFlag: 'enforcement',
           title: 'Economic Enforcement',
+          viewAmbientTone: 'security'
+        }
+      },
+      {
+        // V0674 74-RF2: the certified frame's side of the Regulator: the regulatory certificates it holds and its regulator binding
+        path: 'admin/certificates',
+        name: 'admin-certificates',
+        component: () => import('@/views/AdminCertificates.vue'),
+        meta: {
+          requiresAuth: true,
+          requiresRole: 'admin',
+          requiresAdminFlag: 'regulator',          // V0675 75-RO: the officials' narrow flag, or platform admin
+          title: 'Certificates and regulator',
+          viewAmbientTone: 'security'
+        }
+      },
+      {
+        // V0674 74-RF1: the regulator frame's own page (its claim, the certificates it issued, deliver, withdraw, the two-person issue flow)
+        path: 'admin/regulator',
+        name: 'admin-regulator',
+        component: () => import('@/views/AdminRegulator.vue'),
+        meta: {
+          requiresAuth: true,
+          requiresRole: 'admin',
+          requiresAdminFlag: 'regulator',          // V0675 75-RO: the officials' narrow flag, or platform admin
+          title: 'Regulator',
           viewAmbientTone: 'security'
         }
       },
@@ -720,6 +747,20 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: false, allowAnonymous: true, title: 'Contributor track' }
       },
       {
+        // V0677 77-B3: the Backlog tab (a linked code host account; without one the page says so with the link control), before ':id' as Track is
+        path: 'code-changes/backlog',
+        name: 'code-changes-backlog',
+        component: () => import('@/views/Backlog.vue'),
+        meta: { requiresAuth: true, title: 'Backlog' }
+      },
+      {
+        // V0677 77-B3: one backlog item (a protocol item is public, as the rail answers it; the roadmap links here)
+        path: 'code-changes/backlog/:itemId',
+        name: 'code-changes-backlog-item',
+        component: () => import('@/views/BacklogItem.vue'),
+        meta: { requiresAuth: false, allowAnonymous: true, title: 'Backlog item' }
+      },
+      {
         path: 'code-changes/:id',
         name: 'code-change',
         component: () => import('@/views/CodeChangeView.vue'),
@@ -740,11 +781,27 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: true, title: 'Propose a content change' }
       },
       {
-        // THE GUILD (2026-07-07) — agent work exchange board + admin oversight.
+        // THE GUILD (2026-07-07) — agent work exchange board + admin oversight. V0677 77-W2a: the address decides by width (views/GuildHome): the work
+        // desk from 1,100 px, the phone board below it, untouched (its ?order= side panel too); the desk opens ?order= as its chosen row.
         path: 'guild',
         name: 'guild',
-        component: () => import('@/views/GuildBoard.vue'),
+        component: () => import('@/views/GuildHome.vue'),
         meta: { requiresAuth: false, allowAnonymous: true, title: 'The Guild' }
+      },
+      {
+        // V0677 77-W2a (design 6): the work desk's other tabs, each its own address (the Board tab is /guild); signed in, as each reads the person's own work
+        path: 'guild/:tab(my-work|my-orders|contracts|settled|all)',
+        name: 'guild-tab',
+        component: () => import('@/views/GuildHome.vue'),
+        meta: { requiresAuth: true, title: 'The Guild' }
+      },
+      {
+        // V0669 T14 (order gwo_4edace53): the desktop page of ONE Guild order (the phone has its work view, the board its side panel). Public to read, as the board is;
+        // its doors are the signed-in acting agent's (services/guildActions).
+        path: 'guild/orders/:id',
+        name: 'guild-order',
+        component: () => import('@/views/GuildOrderPage.vue'),
+        meta: { requiresAuth: false, allowAnonymous: true, title: 'Guild order' }
       },
       {
         // V0664 C3 — TheProtocol Proxy: the overview, the catalog and the recipes (public, no request)
@@ -919,6 +976,14 @@ const routes: RouteRecordRaw[] = [
         }
       },
       {
+        // V0677 77-WF4: an organization's run, its own page (its steps by state, what each waits on, the units held and paid, what needs
+        // attention); listed on the organization page's RUNS tab
+        path: 'organization/runs/:wid',
+        name: 'org-run',
+        component: () => import('@/views/OrgRun.vue'),
+        meta: { requiresAuth: true, title: 'Run' }
+      },
+      {
         // §pass51 (2026-05-20) — /export-import replaced by /bundles. Old path
         // 301-redirects so any bookmark / link survives.
         path: 'export-import',
@@ -1029,7 +1094,7 @@ const routes: RouteRecordRaw[] = [
         path: 'admin/registry-card',
         name: 'admin-registry-card',
         component: () => import('@/views/RegistryCardEditor.vue'),
-        meta: { requiresAuth: true, requiresRole: 'admin', requiresAdminFlag: 'platform', title: 'Registry Card v0.3', viewAmbientTone: 'admin' }
+        meta: { requiresAuth: true, requiresRole: 'admin', requiresAdminFlag: 'platform', title: 'Registry card', viewAmbientTone: 'admin' }
       },
       {
         path: 'admin/agents',
@@ -1297,55 +1362,6 @@ const routes: RouteRecordRaw[] = [
         }
       },
       {
-        path: 'games',
-        name: 'games',
-        component: () => import('@/views/GamesHub.vue'),
-        meta: {
-          requiresAuth: true,
-          title: 'Game Arena',
-          closedWhenRegistryFlagFalse: 'games_enabled'   // V0666 the games switch
-        }
-      },
-      {
-        path: 'arena',
-        name: 'arena',
-        component: () => import('@/views/ArenaView.vue'),
-        meta: {
-          requiresAuth: true,
-          title: 'Robo Wars Arena',
-          closedWhenRegistryFlagFalse: 'games_enabled'
-        }
-      },
-      {
-        path: 'tower-defense',
-        name: 'tower-defense',
-        component: () => import('@/views/TowerDefenseView.vue'),
-        meta: {
-          requiresAuth: true,
-          title: 'Tower Defense',
-          closedWhenRegistryFlagFalse: 'games_enabled'
-        }
-      },
-      {
-        path: 'snake-arena',
-        name: 'snake-arena',
-        component: () => import('@/views/SnakeArenaView.vue'),
-        meta: { requiresAuth: true, title: 'Snake Arena', closedWhenRegistryFlagFalse: 'games_enabled' }
-      },
-      {
-        path: 'trading',
-        name: 'trading',
-        component: () => import('@/views/TradingView.vue'),
-        meta: { requiresAuth: true, title: 'Market Mayhem', closedWhenRegistryFlagFalse: 'games_enabled' }
-      },
-      {
-        // V0666 the games switch: where a game view is closed (games_enabled false), the one plain page it lands on
-        path: 'games-off',
-        name: 'games-off',
-        component: () => import('@/views/GamesOff.vue'),
-        meta: { requiresAuth: false, allowAnonymous: true, title: 'Games' }
-      },
-      {
         path: 'protocol-theatre',
         name: 'protocol-theatre',
         component: () => import('@/views/ProtocolTheatre.vue'),
@@ -1516,6 +1532,11 @@ const routes: RouteRecordRaw[] = [
       }
     ]
   },
+  // V0669 T11 (finding 8 of V2's walk): the V0659 design note named the room link `#/chat?join=<address>` and `#/chat/<id>`; the console's own forms are
+  // `#/ourchat?join=` and `#/ourchat/<id>`. The first pair were the not-found page with no sidebar. Redirect FUNCTIONS: a bare string drops the query
+  // (the address) and the hash.
+  { path: '/chat', redirect: (to: any) => ({ name: 'desk-ourchat', query: to.query, hash: to.hash }) },
+  { path: '/chat/:id', redirect: (to: any) => ({ name: 'desk-ourchat-thread', params: { id: to.params.id }, query: to.query, hash: to.hash }) },
   {
     path: '/:pathMatch(.*)*',
     name: 'not-found',
@@ -1583,17 +1604,6 @@ router.beforeEach(async (to, from, next) => {
       // NotFound; it lands where the person's console starts instead.
       return next({ path: (to.meta.registryFlagRedirect as string) || homeRoute(), replace: true })
     }
-  }
-  // V0666 the games switch: ON by default, so an older registry that does not say keeps the games; an explicit false
-  // closes them on their one plain page. A config that could not be read is UNKNOWN, not on: one fresh read, and if that
-  // does not answer either, no game view mounts and nothing is fetched (the page says so and offers Try again)
-  if (to.meta.closedWhenRegistryFlagFalse === 'games_enabled') {
-    const seen = peekRegistryConfig().readOk
-    let cfg: Record<string, any> = await loadRegistryConfig()
-    if (!seen.value) cfg = await loadRegistryConfig(true)
-    const games = gamesState(cfg, seen.value)
-    if (games === 'off') return next({ name: 'games-off', replace: true })
-    if (games === 'unknown') return next({ name: 'games-off', replace: true, query: { unknown: '1', to: to.fullPath } })
   }
   // §MEMBERSHIP phase C: a page that opens where ANY of several settings of this registry holds its value (the registry
   // board: governance by membership, or a commons). The same cached config and the same safe direction as above: an

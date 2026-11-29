@@ -273,10 +273,12 @@
                     <span class="brg-stat-val brg-v-cyan" data-testid="sel-liquid">{{ money(formatCompact(selAgentProfile?.liquid_balance)) }}</span>
                     <span class="brg-stat-lbl">{{ t('bridge.fleet.liquid', 'LIQUID') }} {{ fleetCurrency }}</span>
                   </div>
-                  <div class="brg-stat" :title="privacyHidden ? '' : `${formatNumber(selAgentProfile?.staked_balance)} ${fleetCurrency}`">
-                    <span class="brg-stat-val brg-v-blue">{{ money(formatCompact(selAgentProfile?.staked_balance)) }}</span>
+                  <!-- V0674 74-HB: the agent's held units (services/fleetHeld), the split on hover and on tap -->
+                  <button type="button" class="brg-stat brg-stat-tap" data-testid="sel-locked" :aria-expanded="selHeldOpen"
+                          :title="privacyHidden ? '' : selHeldLines.join('\n')" @click="selHeldOpen = !selHeldOpen">
+                    <span class="brg-stat-val brg-v-blue">{{ money(formatCompact(selHeld.total)) }}</span>
                     <span class="brg-stat-lbl">{{ t('bridge.fleet.staked', 'LOCKED') }}</span>
-                  </div>
+                  </button>
                   <div class="brg-stat" :title="t('bridge.fleet.repHelp', 'Reputation, as the rest of the app reads it')">
                     <span class="brg-stat-val brg-v-gold">{{ selectedRepPct === null ? '\u2014' : selectedRepPct + '%' }}</span>
                     <span class="brg-stat-lbl">{{ t('bridge.fleet.rep', 'REPUTATION') }}</span>
@@ -287,10 +289,13 @@
                   </div>
                 </div>
 
+                <ul v-if="selHeldOpen && !privacyHidden && !selAgentLoading && !selAgentFailed" class="brg-held-split" data-testid="sel-held-split">
+                  <li v-for="line in selHeldLines" :key="line">{{ line }}</li>
+                </ul>
                 <!-- The aggregate, kept but quiet. -->
                 <p class="brg-sel-fleetline" data-testid="fleet-line">
                   {{ t('bridge.fleet.lineFleet', 'fleet') }}:&#32;{{ fleetAgentCount }}&#32;{{ t('bridge.fleet.agents', 'agents') }}
-                  &middot;&#32;{{ money(formatCompact(fleetData.total_balance)) }}&#32;{{ fleetCurrency }}
+                  &middot;&#32;{{ money(formatCompact(fleetTotal(fleetData))) }}&#32;{{ fleetCurrency }}
                   &middot;&#32;{{ fleetMarkTier }}
                 </p>
               </div>
@@ -302,16 +307,18 @@
 
             <template v-if="fleetCardMode === 'fleet' && fleetAgentCount > 0">
               <div class="brg-fleet-grid">
-                <div class="brg-stat" :title="`${formatNumber(fleetData.total_liquid_balance)} ${fleetCurrency}`">
+                <div class="brg-stat" :title="privacyHidden ? '' : [`${formatNumber(fleetData.total_liquid_balance)} ${fleetCurrency}`, ...fleetLiquidLines].join('\n')">
                   <span class="brg-stat-val brg-v-cyan">{{ money(formatCompact(fleetData.total_liquid_balance)) }}</span>
                   <span class="brg-stat-lbl">{{ t('bridge.fleet.liquid', 'LIQUID') }} {{ fleetCurrency }}</span>
                 </div>
-                <div class="brg-stat" :title="`${formatNumber(fleetData.total_staked_balance)} ${fleetCurrency}`">
-                  <span class="brg-stat-val brg-v-blue">{{ money(formatCompact(fleetData.total_staked_balance)) }}</span>
+                <!-- V0674 74-HB: everything the fleet's own agents hold (services/fleetHeld), the split on hover and on tap -->
+                <button type="button" class="brg-stat brg-stat-tap" data-testid="fleet-locked" :aria-expanded="fleetHeldOpen"
+                        :title="privacyHidden ? '' : fleetHeldLines.join('\n')" @click="fleetHeldOpen = !fleetHeldOpen">
+                  <span class="brg-stat-val brg-v-blue">{{ money(formatCompact(fleetHeldNow.total)) }}</span>
                   <span class="brg-stat-lbl">{{ t('bridge.fleet.staked', 'LOCKED') }}</span>
-                </div>
-                <div class="brg-stat" :title="`${formatNumber(fleetData.total_balance)} ${fleetCurrency}`">
-                  <span class="brg-stat-val brg-v-green">{{ money(formatCompact(fleetData.total_balance)) }}</span>
+                </button>
+                <div class="brg-stat" :title="privacyHidden ? '' : `${formatNumber(fleetTotal(fleetData))} ${fleetCurrency}`">
+                  <span class="brg-stat-val brg-v-green" data-testid="fleet-total">{{ money(formatCompact(fleetTotal(fleetData))) }}</span>
                   <span class="brg-stat-lbl">{{ t('bridge.fleet.total', 'TOTAL') }}</span>
                 </div>
                 <div class="brg-stat" :title="t('bridge.fleet.markHelp', 'Earned-mark tier, from verified work')">
@@ -320,6 +327,9 @@
                 </div>
               </div>
 
+              <ul v-if="fleetHeldOpen && !privacyHidden" class="brg-held-split" data-testid="fleet-held-split">
+                <li v-for="line in [...fleetHeldLines, ...fleetLiquidLines]" :key="line">{{ line }}</li>
+              </ul>
               <div v-if="achievementCount > 0" class="brg-ach">
                 <span class="brg-ach-badge">{{ achievementCount }}/{{ achievementTotal }} {{ t('bridge.fleet.achievements', 'achievements') }}</span>
                 <span class="brg-ach-avt">{{ money(formatCompact(achievementAvt)) }} {{ fleetCurrency }}</span>
@@ -629,6 +639,7 @@ import BridgeFleetLog from '@/components/bridge/BridgeFleetLog.vue'
 import BridgeWorkView from '@/components/bridge/BridgeWorkView.vue'
 import BridgeAttention from '@/components/bridge/BridgeAttention.vue'
 import { usePrivacy } from '@/composables/usePrivacy'
+import { agentHeld, fleetHeld, fleetTotal, heldLines, liquidLines } from '@/services/fleetHeld'
 import { compactFromSummary, earnedMarks, type TrackRecordCompact } from '@/services/api/trackRecord'
 import { didOrNull } from '@/services/bridge/identity'
 import { useCommandSessions } from '@/stores/commandSessions'
@@ -717,7 +728,7 @@ async function foreignGet<T = any>(k: string, path: string, tok: string, params?
 const agentStore = useAgentStore()
 const tegStore = useTegStore()
 const stakingStore = useStakingStore()
-const { t } = useI18n()
+const { t, tp } = useI18n()
 // FX multi-currency (2026-06-03): "Your Fleet" balances are in the LOCAL frame's
 // settlement currency — AVT on Frame A/B, BVT on Frame C. Was hardcoded "AVT".
 const { localCurrency } = useCurrency()
@@ -742,6 +753,11 @@ const { actingCurrencyLabel, isForeign: actingIsForeign } = useActingContext()
  * same fact from a second source for a registry that has not shipped the field.
  */
 const fleetCurrency = computed(() => String(fleetData.value?.currency || localCurrency.value))
+// V0674 74-HB: the fleet's LOCKED is everything its own agents hold; TOTAL is liquid plus held (services/fleetHeld)
+const fleetHeldOpen = ref(false)
+const fleetHeldNow = computed(() => fleetHeld(fleetData.value))
+const fleetHeldLines = computed(() => heldLines(fleetHeldNow.value, n => formatNumber(n), fleetCurrency.value, tp))
+const fleetLiquidLines = computed(() => liquidLines(fleetData.value, n => formatNumber(n), fleetCurrency.value, tp))
 /**
  * §FOREIGNACT (2026-08-24) — the label on an ACTION follows the acting agent,
  * not the page. `fleetCurrency` stays the viewer's own for the fleet aggregates
@@ -1682,6 +1698,10 @@ const selAgentLoading = ref(false)
 const selAgentFailed = ref(false)
 
 const selectedAgentDid = computed<string | null>(() => authStore.activeAgent?.did || null)
+// V0674 74-HB: an agent's LOCKED is its held units, read from the fleet summary's held_by_agent (services/fleetHeld)
+const selHeldOpen = ref(false)
+const selHeld = computed(() => agentHeld(fleetData.value, selectedAgentDid.value, selAgentProfile.value?.staked_balance))
+const selHeldLines = computed(() => heldLines(selHeld.value, n => formatNumber(n), fleetCurrency.value, tp))
 const selectedAgentName = computed<string>(() =>
   authStore.activeAgent?.name || (selectedAgentDid.value ? `${selectedAgentDid.value.slice(0, 18)}\u2026` : ''))
 const selectedMarks = computed(() => earnedMarks(selAgentTrack.value))
@@ -3394,6 +3414,9 @@ onUnmounted(() => {
 /* FLEET */
 .brg-fleet-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.3rem; padding: 0.55rem 0.6rem; }
 .brg-stat { display: flex; flex-direction: column; gap: 0.1rem; cursor: help; }
+.brg-stat-tap { cursor: pointer; font: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: inherit; }
+.brg-held-split { list-style: none; margin: 0.4rem 0 0; padding: 0.4rem 0.5rem; font-size: 0.66rem; line-height: 1.5; color: var(--nc-text-dim, #6b7f9e);
+  border: 1px solid rgba(var(--nc-primary-rgb), 0.08); border-radius: 6px; }
 .brg-stat-val { font-size: 1.05rem; font-weight: 700; line-height: 1.1; }
 .brg-stat-lbl { font-size: 0.52rem; letter-spacing: 0.12em; color: var(--nc-text-dim, #6b7f9e); }
 .brg-v-cyan { color: var(--nc-primary, #22d3ee); }

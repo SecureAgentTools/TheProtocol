@@ -48,6 +48,13 @@ export const HOST_MAP: string[] = (process.env.FESUITE_HOST_MAP || '').split(','
 export const DIST_DIR: string = process.env.FESUITE_DIST ? path.resolve(process.env.FESUITE_DIST) : ''
 export const OUT_DIR: string = path.resolve(process.env.FESUITE_OUT || 'test-results/fesuite')
 export const FRAME_LABEL: string = process.env.FESUITE_FRAME_LABEL || ''
+/** The release the registry under test serves (its card's software_version, as global-setup.ts read it); 0 unknown. */
+export const TARGET_RELEASE: number = Number((process.env.FESUITE_TARGET_VERSION || '').match(/V(\d{3,6})$/)?.[1] || 0)
+/** The console under test is the one the registry serves (no local build named) and on release `n` or later: what that
+ *  release brought must then be on screen, so its absence fails instead of reading as "not on this console". */
+export const deployedConsoleAtLeast = (n: number): boolean => !DIST_DIR && TARGET_RELEASE >= n
+/** The passport round trip (lifecycle 93) moves dust across frames and can take 45 min: it runs only when asked. */
+export const PASSPORT_TRADE: boolean = process.env.FESUITE_PASSPORT_TRADE === '1'
 
 /** The console URL for an in-app route: consoleUrl('/my-agents') = <origin>/ui/#/my-agents */
 export function consoleUrl(route = '/'): string {

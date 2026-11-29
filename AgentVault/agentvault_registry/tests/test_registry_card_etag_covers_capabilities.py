@@ -46,9 +46,12 @@ def test_a_new_federation_address_turns_the_tag():
     assert _tag({"federation_base_url": "https://a.example:8443"}) != _tag({"federation_base_url": "https://b.example:8443"})
 
 
-def test_the_software_version_still_does_not():
-    # by design: every roll changes it, and it must not make every peer re-read every card (the spec, section 8)
-    assert _tag({"software_version": "TheProtocolReleaseV0618"}) == _tag({"software_version": "TheProtocolReleaseV0619"})
+def test_the_software_version_turns_the_tag():
+    # V0677 77-K1 (design 7, K2): identity.software_version is signed, and outside the basis a release roll answered 304 to
+    # every peer, which kept the old card. A roll now makes each peer read the card once.
+    a = rcb._etag_from_basis({}, rcb._id_subset({}), None, software_version="TheProtocolReleaseV0618")
+    b = rcb._etag_from_basis({}, rcb._id_subset({}), None, software_version="TheProtocolReleaseV0619")
+    assert a != b
 
 
 class _Rows:

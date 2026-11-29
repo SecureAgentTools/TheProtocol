@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from agentvault_registry import database
 from agentvault_registry.routers.code_distributions import _is_admin, _switch
 from agentvault_registry.security import get_current_developer
-from agentvault_registry.services import code_distributions, content_changes, distribution_report
+from agentvault_registry.services import code_distributions, content_changes, distribution_releases, distribution_report
 
 router = APIRouter(tags=["Code distributions"], dependencies=[Depends(_switch)])
 
@@ -49,8 +49,9 @@ async def report(slug: str, download: bool = Query(False), developer=Depends(get
     dist, refusal = await _line(db, developer, slug)
     if refusal is not None:
         return refusal
-    body = await distribution_report.build_report(db, dist)
     release = distribution_report.release_name(dist)
+    # V0675: the newest build's protected-set verdict (the build record holds it); none while the line has no build, and the report says not measured
+    body = await distribution_report.build_report(db, dist, await distribution_releases.latest_protected(db, release))
     return _send(await distribution_report.sign(db, distribution_report.REPORT_KIND, release, body), f"{release}.report.json" if download else None)
 
 

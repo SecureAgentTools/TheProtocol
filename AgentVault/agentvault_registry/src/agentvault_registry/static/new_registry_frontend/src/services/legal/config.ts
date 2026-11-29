@@ -93,6 +93,14 @@ export async function loadLegalConfig(force = false): Promise<LegalConfig | null
   return _inflight
 }
 
+/** V0670 70-D4: the static pages' release step (scripts/static-pages/generate.mjs) is made with no network, so it is handed the
+ *  registry's own answer to GET /api/v1/legal/config and puts it here before any page renders: the legal pages then read the
+ *  provider's details as the live console does. Not for the app, which reads the registry itself. */
+export function seedLegalConfig(cfg: LegalConfig): void {
+  _config.value = cfg
+  _state.value = 'loaded'
+}
+
 export function useLegalConfig() {
   // a failed read is asked again by the next user too (a page opened after the registry came back)
   if (_state.value === 'idle' || _state.value === 'failed') void loadLegalConfig()

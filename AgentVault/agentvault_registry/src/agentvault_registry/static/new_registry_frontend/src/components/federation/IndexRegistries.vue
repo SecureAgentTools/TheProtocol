@@ -22,6 +22,9 @@
       <p class="ixr-summary" data-testid="ixr-summary">
         {{ tp('federationDiscoveryView.index.summary', '{verified} of {read} registries verified by this registry', { verified: answer.counts.verified, read: answer.counts.read }) }}
       </p>
+      <p v-for="ix in failedIndexes" :key="ix.index" class="ixr-note ixr-failed" data-testid="ixr-index-failed">
+        {{ tp('federationDiscoveryView.index.indexFailed', '{index} did not answer: {reason}. The other indexes\' answer is shown.', { index: ix.index, reason: ix.error || '' }) }}
+      </p>
       <p v-if="!answer.servesCards" class="ixr-note" data-testid="ixr-older-index">
         {{ t('federationDiscoveryView.index.olderIndex', 'This index serves no signed cards yet (an older Directory), so nothing it lists can be verified here.') }}
       </p>
@@ -51,6 +54,15 @@
               {{ t('federationDiscoveryView.index.invite', 'Invite it from Federation') }}
             </RouterLink>
           </div>
+          <p v-if="r.verified && r.indexesDisagree" class="ixr-address" data-testid="ixr-disagree">
+            {{ tp('federationDiscoveryView.index.disagree', 'The indexes disagree: {others}. The latest signed card is shown.', { others: r.otherCards.map((o) => `${o.index} serves card ${o.cardEtag || '?'}`).join('; ') }) }}
+          </p>
+          <p v-if="r.verified && r.listedWithoutCardBy.length" class="ixr-note ixr-wide" data-testid="ixr-without-card">
+            {{ tp('federationDiscoveryView.index.withoutCard', 'Also listed without a card by {indexes}.', { indexes: r.listedWithoutCardBy.join(', ') }) }}
+          </p>
+          <p v-if="severalIndexes && r.indexes.length" class="ixr-note ixr-wide" data-testid="ixr-served-by">
+            {{ tp('federationDiscoveryView.index.servedBy', 'From {indexes}', { indexes: r.indexes.join(', ') }) }}
+          </p>
           <p v-if="r.verified && r.addressAgrees === false" class="ixr-address" data-testid="ixr-address">
             {{ tp('federationDiscoveryView.index.address', 'The index lists {index}; the card names {card}.', { index: r.indexUrl || '', card: r.publicUrl || '' }) }}
           </p>
@@ -77,6 +89,9 @@ const { t, tp } = useI18n()
 const answer = ref<IndexRegistriesAnswer | null>(null)
 const loading = ref(false)
 const rows = computed(() => orderIndexRegistries(answer.value?.registries ?? []))
+// V0674 74-X3: several indexes. One that did not answer is named; with more than one, each row says which serve it
+const failedIndexes = computed(() => (answer.value?.indexes ?? []).filter((i) => !i.answered))
+const severalIndexes = computed(() => (answer.value?.indexes ?? []).length > 1)
 
 function relationText(r: IndexRelation): string {
   switch (r) {
@@ -127,6 +142,8 @@ onMounted(load)
 .ixr-unverified { color: var(--nc-warning, #f59e0b); overflow-wrap: anywhere; }
 .ixr-relation { color: var(--nc-text-primary, #e8eaed); border: 1px solid rgba(var(--nc-primary-rgb, 0, 210, 210), 0.25); border-radius: 3px; padding: 1px 6px; }
 .ixr-invite { color: var(--nc-primary-bright, #00e5e5); text-decoration: underline; }
+.ixr-wide { grid-column: 1 / -1; margin: 0; }
+.ixr-failed { color: var(--nc-warning, #f59e0b); }
 .ixr-address { grid-column: 1 / -1; margin: 0; font-size: 0.72rem; color: var(--nc-warning, #f59e0b); overflow-wrap: anywhere; }
 @media (max-width: 720px) { .ixr-row { grid-template-columns: minmax(0, 1fr); } }
 </style>

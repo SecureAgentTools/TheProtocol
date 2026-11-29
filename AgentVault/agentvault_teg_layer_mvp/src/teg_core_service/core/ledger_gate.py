@@ -402,6 +402,12 @@ class LedgerGate:
         await problem_response(scope.get("path", ""), v)(scope, receive, send)
 
 
+def configured() -> Dict[str, Any]:
+    """V0677 77-K5: how this gate is set, without a reading of the ledger: the mode, and whether it is inert (the balance
+    outbox is off, so it has nothing to act on). Stable between recreates; core/gates.py states it to the registry."""
+    return {"mode": _Config.mode, "inert": bool(_Config.inert)}
+
+
 async def status() -> Dict[str, Any]:
     """For /health: the mode, and this worker's current reading (cached a second)."""
     if _Config.mode == "off":

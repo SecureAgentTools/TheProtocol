@@ -646,13 +646,27 @@ class DbStore:
             await store.update_template(target, updated_at=self.now())
             return ({"latest_version": n - 1}, {"version": n, "version_id": row["id"], "content_hash": row["content_hash"]})
         settings = await self._settings(org_id)
+        was = json.loads(json.dumps(settings))
         path = self._path(kind, target)
         before = self._get(settings, path)
         new = ({**(before if isinstance(before, dict) else {}), **content} if kind == "branding" else content["text"] if kind == "console_text"
                else verdict["after"] if kind == "compliance_pack" else content["value"])
         self._put(settings, path, new)
+        await self._touch_if_residency_tightened(org_id, kind, was, settings)
         await self._set_settings(org_id, settings)
         return ({"value": before}, {"value": new})
+
+    async def _touch_if_residency_tightened(self, org_id: str, kind: str, was: Dict[str, Any], now: Dict[str, Any]) -> None:
+        """V0674 74-RT (73-P5b's finding; CLAUDE.md §ENFPROP: touch the card at every flip): the card feed is incremental, so a peer outside the
+        regions keeps the full copies it pulled until each card changes. When a pack write makes the organization's residency start to apply or
+        narrow (pack_rules.residency_tightened: enforced rules only), its native cards move on this write's own transaction (_set_settings commits),
+        and the peer's next pull carries the tombstones. Widening and shadow touch nothing."""
+        if kind != "compliance_pack":
+            return
+        from . import pack_rules
+        from .org_mark import touch_org_cards_no_commit
+        if pack_rules.residency_tightened(was, now):
+            await touch_org_cards_no_commit(self.db, org_id)
 
     async def undo(self, org_id: str, kind: str, target: str, before: Optional[Dict[str, Any]], after: Optional[Dict[str, Any]]) -> None:
         await self.check_governing()
@@ -672,10 +686,12 @@ class DbStore:
             await self.db.commit()
             return
         settings = await self._settings(org_id)
+        was = json.loads(json.dumps(settings))
         path = self._path(kind, target)
         if self._get(settings, path) != (after or {}).get("value"):
             raise CodeChangeRefusal(409, "changed_since", "the content has been changed by something else since this change: it is not overwritten")
         self._put(settings, path, (before or {}).get("value"))
+        await self._touch_if_residency_tightened(org_id, kind, was, settings)       # V0674 74-RT: an undo can narrow too
         await self._set_settings(org_id, settings)
 
 

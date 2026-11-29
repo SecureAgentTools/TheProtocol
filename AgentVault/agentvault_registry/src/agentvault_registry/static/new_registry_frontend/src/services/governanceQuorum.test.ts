@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { failureReason, proposalUnit, quorumMarkerLeft, requiredPower, storedQuorumRequired } from './governanceQuorum'
+import { ballotFigure, failureReason, proposalUnit, quorumMarkerLeft, requiredPower, storedQuorumRequired } from './governanceQuorum'
 
 /** §BATCH0911 item 2b — see governanceQuorum.ts. Both directions: a stored value is drawn as
  *  stored, and an absent one draws nothing rather than a literal. */
@@ -60,5 +60,29 @@ describe('§MEMBERSHIP: why a decided proposal failed, as its tally stored it', 
     expect(failureReason({ status: 'passed', tallyQuorumMet: true })).toBeNull()
     expect(failureReason({ status: 'rejected', tallyQuorumMet: false })).toBeNull()
     expect(failureReason({ status: 'voting', tallyQuorumMet: false })).toBeNull()
+  })
+})
+
+describe('V0669 T2 (order gwo_d9e0ead8): one vote, one unit - a ballot figure shown in the unit its proposal was decided in', () => {
+  const ctx = (o: Record<string, unknown> = {}) => ({ memberModeNow: true, pointsPerWeight: 100, locale: 'en', ...o })
+  it('a member-mode ballot figure is points / points_per_weight with two decimals: 119 points read 1.19, never 119', () => {
+    expect(ballotFigure(119, { tallyWeightMode: null }, ctx())).toBe('1.19')
+    expect(ballotFigure('108', { tallyWeightMode: 'member' }, ctx())).toBe('1.08')
+    expect(ballotFigure(0, {}, ctx())).toBe('0.00')
+  })
+  it('the registry publishes its factor: a points_per_weight of 50 reads 119 points as 2.38', () => {
+    expect(ballotFigure(119, {}, ctx({ pointsPerWeight: 50 }))).toBe('2.38')
+  })
+  it('the proposal keeps its own unit: a lock-decided proposal on a registry now in member mode stays as it is, and the reverse converts', () => {
+    expect(ballotFigure(119, { tallyWeightMode: 'lock' }, ctx())).toBe('119')
+    expect(ballotFigure(119, { tallyWeightMode: 'member' }, ctx({ memberModeNow: false }))).toBe('1.19')
+  })
+  it('lock units are shown as they are, in the format the caller gives', () => {
+    expect(ballotFigure(119, {}, ctx({ memberModeNow: false }))).toBe('119')
+    expect(ballotFigure(119, {}, ctx({ memberModeNow: false, lockFormat: (v: number) => v.toFixed(2) }))).toBe('119.00')
+  })
+  it('control: a missing figure is zero, not NaN', () => {
+    expect(ballotFigure(null, {}, ctx())).toBe('0.00')
+    expect(ballotFigure(undefined, {}, ctx({ memberModeNow: false }))).toBe('0')
   })
 })

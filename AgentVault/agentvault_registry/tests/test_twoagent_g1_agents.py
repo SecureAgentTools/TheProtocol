@@ -297,7 +297,7 @@ async def test_the_deliver_fan_out_never_wakes_the_sender_and_announces_a_knock(
                 "message_id": "m1", "seq": 2}
 
     async def _conv(db, cid):
-        return types.SimpleNamespace(id=cid)
+        return types.SimpleNamespace(id=cid, kind="dm")        # V0677 77-L1: the route delivers under the copy's own kind
 
     async def _snapshot(db, conv, sender):
         seen["sender_key"] = sender.key

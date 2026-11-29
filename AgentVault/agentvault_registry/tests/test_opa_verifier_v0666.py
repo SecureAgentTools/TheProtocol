@@ -34,7 +34,9 @@ from tests._opa_verifier_facts import GOOD, NOW, deep as _deep
 PKG = pathlib.Path(__file__).resolve().parents[1] / "src" / "agentvault_registry" / "verifier"
 ALERTS = PKG / "opa_verifier_alerts.yml"
 
-EXPECTED_RULES = {"iron_pairing", "jurisdiction_coherent", "fiat_buy_only", "merge_needs_the_record", "deletion_on_schedule"}
+EXPECTED_RULES = {"iron_pairing", "jurisdiction_coherent", "fiat_buy_only", "merge_needs_the_record", "deletion_on_schedule",
+                  "pack_rooms_coherent", "pack_payments_coherent",   # V0673 73-P7: the two pack coherence rules that have rows to read
+                  "pack_exports_coherent"}                           # V0674 74-X25: the third, once the feed kept the served-log it reads
 
 
 def run(coro):
@@ -43,7 +45,7 @@ def run(coro):
 
 # --- 1. one shared builder, no literal inputs -----------------------------------------------------------------------------
 
-def test_the_five_rules_the_order_names_are_registered_with_one_builder_each():
+def test_the_rules_the_orders_name_are_registered_with_one_builder_each():
     assert set(rules.RULES) == EXPECTED_RULES
     for name, r in rules.RULES.items():
         assert r.build is getattr(inputs, name), name          # ONE builder, in one module, per rule
@@ -91,6 +93,14 @@ MOVES = [
     ("deletion_on_schedule", lambda f: f["env"].update(ACCOUNT_DELETION_COOLING_OFF_DAYS="30"), "cooling_off_seconds"),
     ("deletion_on_schedule", lambda f: f.update(now=NOW + dt.timedelta(days=2)), "now"),
     ("deletion_on_schedule", lambda f: f["env"].update(ACCOUNT_DELETION_INTERVAL_SECONDS="172800"), "grace_seconds"),
+    ("pack_rooms_coherent", lambda f: f.update(window_hours=24), "window_seconds"),
+    ("pack_rooms_coherent", lambda f: f["env"].update(CHAT_RETENTION_INTERVAL="1800"), "grace_seconds"),
+    ("pack_rooms_coherent", lambda f: f.update(oldest_message_age_seconds=999999.0), "oldest_age_seconds"),
+    ("pack_payments_coherent", lambda f: f.update(threshold="1000"), "threshold"),
+    ("pack_payments_coherent", lambda f: f["settled"].append({"payer": "did:b", "amount": "700"}), "settled_count"),
+    ("pack_payments_coherent", lambda f: f["released"].clear(), "matched_count"),
+    ("pack_exports_coherent", lambda f: f["groups"].append({"region": "de", "rules": [{"pack": "p", "regions": ["de"]}], "n": 2}), "served_count"),
+    ("pack_exports_coherent", lambda f: f["groups"][0].update(region="us"), "breach_count"),
 ]
 
 

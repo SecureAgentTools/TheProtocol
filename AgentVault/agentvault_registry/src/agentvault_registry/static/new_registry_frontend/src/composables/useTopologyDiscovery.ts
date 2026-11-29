@@ -1,5 +1,6 @@
 import { ref, reactive } from 'vue'
 import { useLogger } from './useLogger'
+import { rememberTopologyFacts } from '@/services/registryCard/topologyFacts'
 
 const log = useLogger('Topology')
 
@@ -204,6 +205,8 @@ export function useTopologyDiscovery() {
         // peer reaching the globe via a tier bucket (frame/discovered) but
         // missing from the flat BFS list still gets its encirclement. See the
         // peersByName note on TopologyState — no-op on prod.
+        // V0677 77-KH: each row's display name, unit and stated regulation, for the shared hover card
+        rememberTopologyFacts([...(data.registries || []), ...['frames', 'direct_peers', 'discovered', 'cloud_operators'].flatMap((t) => data[t] || [])])
         topology.peersByName.clear()
         for (const reg of (data.registries || [])) {
           const nm = (reg.name || '').trim().toLowerCase()

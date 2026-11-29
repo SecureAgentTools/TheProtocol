@@ -30,6 +30,7 @@ from sqlalchemy import func, select
 
 from agentvault_registry import models
 from agentvault_registry.database import get_db_context
+from agentvault_registry.event_emitter import is_refused
 
 from ._worker_base import BackgroundWorker
 
@@ -49,10 +50,17 @@ def outbox_enabled() -> bool:
     return (os.getenv("ES_EMIT_OUTBOX_ENABLED") or "true").strip().lower() == "true"
 
 
-def next_state(row_attempts: int, ok: bool, outcome: Dict[str, Any], max_attempts: int, now: datetime.datetime) -> Dict[str, Any]:
+def next_state(row_attempts: int, ok: Any, outcome: Dict[str, Any], max_attempts: int, now: datetime.datetime) -> Dict[str, Any]:
     """The pure decision of one drain attempt: what the row becomes. `outcome` is what the emitter reported
     (`retryable`, `status`, `error`); an empty outcome (the emitter refused before any attempt, e.g. a payload that
-    cannot serialise) is NOT retryable."""
+    cannot serialise) is NOT retryable.
+
+    V0679 79-EM: an answer the emission policy refused (the policy changed while the row waited) is truthy like a stored one, and
+    the row was stamped delivered. The store does not have it and never will: the row is closed as dead, its last_error naming the
+    refusal, never delivered_at. Nothing is emitted that was not before."""
+    if is_refused(ok):
+        return {"attempts": (row_attempts or 0) + 1, "dead_at": now,
+                "last_error": f"refused by the emission policy ({getattr(ok, 'rule', None) or 'its rule'}): not stored"[:500]}
     if ok:
         return {"delivered_at": now}
     attempts = (row_attempts or 0) + 1
@@ -90,7 +98,7 @@ class EsEmitOutboxDrainer(BackgroundWorker):
     async def _cycle_once(self) -> None:
         from agentvault_registry.event_emitter import get_event_emitter
         emitter = get_event_emitter()
-        drained = dead = retried = 0
+        drained = dead = retried = refused = 0
         pending = 0
         async with get_db_context() as db:
             now = datetime.datetime.now(datetime.timezone.utc)
@@ -114,7 +122,11 @@ class EsEmitOutboxDrainer(BackgroundWorker):
                 t = datetime.datetime.now(datetime.timezone.utc)
                 for k, v in next_state(row.attempts, ok, outcome, self.max_attempts, t).items():
                     setattr(row, k, v)
-                if ok:
+                if is_refused(ok):       # V0679 79-EM: said as a refusal, never counted as drained
+                    refused += 1
+                    logger.warning("[EMIT-REFUSED] %s aggregate=%s key=%s: the emission policy refused it on drain (%s); closed, not stored",
+                                   row.event_type, row.aggregate_id, row.idempotency_key, getattr(ok, "rule", None))
+                elif ok:
                     drained += 1
                 elif row.dead_at is not None:
                     dead += 1
@@ -135,9 +147,10 @@ class EsEmitOutboxDrainer(BackgroundWorker):
                 OUTBOX_PENDING.set(pending)
             except Exception:  # noqa: BLE001
                 pass
-        if drained or dead or retried:
-            logger.info("[es_emit_outbox] drained=%d retried=%d dead=%d pending=%d", drained, retried, dead, pending)
-        self._stats = {"drained_this_cycle": drained, "retried_this_cycle": retried, "dead_this_cycle": dead, "pending_now": pending}
+        if drained or dead or retried or refused:
+            logger.info("[es_emit_outbox] drained=%d retried=%d dead=%d refused=%d pending=%d", drained, retried, dead, refused, pending)
+        self._stats = {"drained_this_cycle": drained, "retried_this_cycle": retried, "dead_this_cycle": dead,
+                       "refused_this_cycle": refused, "pending_now": pending}
 
     def _last_stats(self) -> Dict[str, Any]:
         return dict(self._stats or {})

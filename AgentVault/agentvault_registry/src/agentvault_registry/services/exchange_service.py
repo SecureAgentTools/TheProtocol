@@ -3629,22 +3629,60 @@ async def repatriate_gateway_credits_aggregated(db: AsyncSession, bucket_batch: 
     return done
 
 
+# V0677 77-XS: an order still holding escrow (held = escrow - matched - refunded is not 0). The predicate of the partial index
+# ix_exchange_orders_held_escrow (migration 0282), written the same way, so a query that names it can use the index: a few
+# hundred rows, against the whole order history of a venue.
+HELD_ESCROW = ExchangeOrder.escrow_amount != (ExchangeOrder.matched_notional + ExchangeOrder.escrow_refunded)
+
+
+def terminal_buys_query(batch: int = 50):
+    """The refund sweep's select: terminal BUY orders that still hold escrow, oldest first, locked for this worker."""
+    return (
+        select(ExchangeOrder)
+        .where(
+            ExchangeOrder.side == "buy",
+            ExchangeOrder.status.in_(("cancelled", "expired", "filled")),
+            ExchangeOrder.escrow_amount
+            > (ExchangeOrder.matched_notional + ExchangeOrder.escrow_refunded),
+            # V0677 77-XS: the held-escrow index's own predicate (migration 0282), implied by the line above, so the
+            # planner reads the few orders that still hold escrow instead of the whole order history (measured on
+            # sbx-beta: 587,412 orders, 0 matching, 215 ms a call every 2 s).
+            HELD_ESCROW,
+        )
+        .order_by(ExchangeOrder.updated_at.asc())
+        .limit(batch)
+        .with_for_update(skip_locked=True)
+    )
+
+
+def buy_holds_query():
+    """I-X3's escrow side: the escrow every BUY order that deposited still holds (venue-global)."""
+    return select(
+        func.coalesce(
+            func.sum(
+                ExchangeOrder.escrow_amount
+                - ExchangeOrder.matched_notional
+                - ExchangeOrder.escrow_refunded
+            ),
+            0,
+        )
+    ).where(
+        ExchangeOrder.side == "buy",
+        ExchangeOrder.escrow_amount > 0,
+        # Only orders that ACTUALLY deposited into escrow hold money.
+        # 'rejected' (deposit failed) and 'funding' (deposit in transit
+        # — on the buyer or the Passport gateway, not in escrow yet) hold
+        # nothing here. Counting them inflated I-X3 expected. (2026-06-12.)
+        ExchangeOrder.status.notin_(("rejected", "funding")),
+        # V0677 77-XS: an order whose escrow is all matched or refunded adds exactly 0 to this sum, so leaving it
+        # out changes nothing, and the held-escrow index (migration 0282) then serves the sum.
+        HELD_ESCROW,
+    )
+
+
 async def refund_terminal_buys(db: AsyncSession, batch: int = 50) -> int:
     """Residual escrow on terminal BUY orders → buyer. held = escrow − matched − refunded."""
-    rows = (
-        await db.execute(
-            select(ExchangeOrder)
-            .where(
-                ExchangeOrder.side == "buy",
-                ExchangeOrder.status.in_(("cancelled", "expired", "filled")),
-                ExchangeOrder.escrow_amount
-                > (ExchangeOrder.matched_notional + ExchangeOrder.escrow_refunded),
-            )
-            .order_by(ExchangeOrder.updated_at.asc())
-            .limit(batch)
-            .with_for_update(skip_locked=True)
-        )
-    ).scalars().all()
+    rows = (await db.execute(terminal_buys_query(batch))).scalars().all()
     done = 0
     for o in rows:
         held = q18(o.escrow_amount - o.matched_notional - o.escrow_refunded)
@@ -4078,28 +4116,7 @@ async def compute_invariants(db: AsyncSession) -> Dict[str, Any]:
         out["ok"] = out["ok"] and ix1 and ix2
 
     # I-X3 components (venue-global)
-    buy_holds = (
-        await db.execute(
-            select(
-                func.coalesce(
-                    func.sum(
-                        ExchangeOrder.escrow_amount
-                        - ExchangeOrder.matched_notional
-                        - ExchangeOrder.escrow_refunded
-                    ),
-                    0,
-                )
-            ).where(
-                ExchangeOrder.side == "buy",
-                ExchangeOrder.escrow_amount > 0,
-                # Only orders that ACTUALLY deposited into escrow hold money.
-                # 'rejected' (deposit failed) and 'funding' (deposit in transit
-                # — on the buyer or the Passport gateway, not in escrow yet) hold
-                # nothing here. Counting them inflated I-X3 expected. (2026-06-12.)
-                ExchangeOrder.status.notin_(("rejected", "funding")),
-            )
-        )
-    ).scalar_one()
+    buy_holds = (await db.execute(buy_holds_query())).scalar_one()
     unsettled_notional = (
         await db.execute(
             select(func.coalesce(func.sum(ExchangeTrade.notional), 0)).where(
@@ -4438,26 +4455,45 @@ async def recent_trades(db: AsyncSession, listing: ExchangeListing, limit: int =
 _TF_SECONDS = {"1m": 60, "15m": 900, "1h": 3600, "1d": 86400}
 
 
-async def candles(db: AsyncSession, listing: ExchangeListing, tf: str = "1h", limit: int = 120) -> List[Dict[str, Any]]:
-    sec = _TF_SECONDS.get(tf)
-    if not sec:
-        raise ExchangeError(422, f"tf must be one of {sorted(_TF_SECONDS)}")
-    limit = min(max(limit, 1), 500)
-    # epoch-floor bucketing — PG-version-proof
-    q = text(
-        """
-        SELECT to_timestamp(floor(extract(epoch FROM created_at) / :sec) * :sec) AS bucket,
-               (array_agg(price ORDER BY seq ASC))[1]  AS o,
+# epoch-floor bucketing — PG-version-proof. V0677 77-XS: the same candles as aggregating the listing's whole tape, read from
+# the newest `lim` buckets only. `b` walks back one bucket per step on ix_exchange_trades_listing_created (the newest trade
+# before the bucket found last), at most `lim` index probes, so every bucket in it holds a trade; each bucket is then
+# aggregated from its own index range. A bucket k is the trades with k * sec <= epoch(created_at) < (k + 1) * sec, which is
+# exactly floor(epoch / sec) = k (whole seconds; created_at is timestamptz), so no trade moves bucket and none is dropped.
+# Measured before on sbx-beta: two listings of about 190,000 trades each, every call aggregated all of them.
+CANDLES_SQL = text(
+    """
+    WITH RECURSIVE b(k, n) AS (
+        SELECT (SELECT floor(extract(epoch FROM max(created_at)) / :sec)
+                FROM exchange_trades WHERE listing_id = :lid), 1
+      UNION ALL
+        SELECT (SELECT floor(extract(epoch FROM max(t.created_at)) / :sec)
+                FROM exchange_trades t WHERE t.listing_id = :lid AND t.created_at < to_timestamp(b.k * :sec)),
+               b.n + 1
+        FROM b WHERE b.k IS NOT NULL AND b.n < :lim
+    )
+    SELECT to_timestamp(b.k * :sec) AS bucket, g.o, g.h, g.l, g.c, g.v
+    FROM b CROSS JOIN LATERAL (
+        SELECT (array_agg(price ORDER BY seq ASC))[1]  AS o,
                MAX(price)                              AS h,
                MIN(price)                              AS l,
                (array_agg(price ORDER BY seq DESC))[1] AS c,
                SUM(qty)                                AS v
         FROM exchange_trades
-        WHERE listing_id = :lid
-        GROUP BY 1 ORDER BY 1 DESC LIMIT :lim
-        """
-    )
-    rows = (await db.execute(q, {"sec": sec, "lid": listing.id, "lim": limit})).all()
+        WHERE listing_id = :lid AND created_at >= to_timestamp(b.k * :sec) AND created_at < to_timestamp((b.k + 1) * :sec)
+    ) g
+    WHERE b.k IS NOT NULL
+    ORDER BY b.k DESC LIMIT :lim
+    """
+)
+
+
+async def candles(db: AsyncSession, listing: ExchangeListing, tf: str = "1h", limit: int = 120) -> List[Dict[str, Any]]:
+    sec = _TF_SECONDS.get(tf)
+    if not sec:
+        raise ExchangeError(422, f"tf must be one of {sorted(_TF_SECONDS)}")
+    limit = min(max(limit, 1), 500)
+    rows = (await db.execute(CANDLES_SQL, {"sec": sec, "lid": listing.id, "lim": limit})).all()
     return [
         {"t": r.bucket.isoformat(), "o": str(r.o), "h": str(r.h), "l": str(r.l), "c": str(r.c), "v": int(r.v)}
         for r in reversed(rows)

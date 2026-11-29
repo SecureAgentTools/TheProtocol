@@ -33,6 +33,20 @@ export type PaneId =
 
 export type RefreshMode = 'live' | 'poll' | 'once'
 
+/**
+ * V0672 72-OP1 (a pane the deployment cannot serve is missing on the whole desk): what a pane needs from the deployment, in the registry config's own words. A pane declares them in `needs`;
+ * `paneServed` is the ONE question the desk asks, and it answers false for a pane whose need is not met, so the pane is not drawn, not offered
+ * and not counted, on every board. A config that does not say (an older registry) reads as served: the desk asked before.
+ */
+export type PaneNeed = 'liability' | 'exchange' | 'fx' | 'guild'
+
+export const NEED_MET: Record<PaneNeed, (c: RegistryConfig) => boolean> = {
+  liability: c => c.liability_mode !== 'off',        // mandates, challenges, receipts: the Cockpit Card's routes answer 404 where off
+  exchange: c => c.exchange_enabled !== false,       // the AGORA venue (EXCHANGE_ENABLED)
+  fx: c => c.fx_enabled !== false,                   // the FX lane (a pool here, or a route through the parent)
+  guild: c => c.guild_enabled !== false,             // the Guild (GUILD_ENABLED)
+}
+
 export interface PaneContext {
   config: RegistryConfig
   isAdmin: boolean
@@ -52,7 +66,9 @@ export interface PaneDef {
   /** Seconds between re-reads for `poll` panes. Ignored otherwise. */
   pollSeconds?: number
   loader: () => Promise<Component>
-  /** False ⇒ the tile renders the honest unavailable state carrying `unavailableReason`. */
+  /** V0672 72-OP1: what this pane needs from the deployment (see PaneNeed); every pane says, `[]` for nothing. */
+  needs: PaneNeed[]
+  /** False ⇒ the pane is not served here (the desk leaves it out; `unavailableReason` says why, for the tests and the arrange tools). */
   available: (ctx: PaneContext) => boolean
   unavailableReason: string
   /** Two columns wide on a wide desk. */
@@ -73,6 +89,7 @@ export interface PaneDef {
 
 export const PANES: Record<PaneId, PaneDef> = {
   decisions: {
+    needs: ['liability'],
     id: 'decisions', titleKey: 'cockpit.pane.decisions', titleFallback: 'Decisions',
     icon: 'mdi:gavel', refreshMode: 'live', pollSeconds: 20, wide: true, acts: true,
     loader: () => import('@/components/cockpit/PaneDecisions.vue').then(m => m.default),
@@ -83,6 +100,7 @@ export const PANES: Record<PaneId, PaneDef> = {
    *  `agents` (Agents alive), which is a REGISTRY-WIDE population count: this one is
    *  yours, pinned, and says three separate things about each row instead of one light. */
   agentops: {
+    needs: [],
     id: 'agentops', titleKey: 'cockpit.pane.agentops', titleFallback: 'Your agents',
     icon: 'mdi:robot-outline', refreshMode: 'poll', pollSeconds: 30, wide: true,
     loader: () => import('@/components/cockpit/PaneAgentOps.vue').then(m => m.default),
@@ -97,6 +115,7 @@ export const PANES: Record<PaneId, PaneDef> = {
    *  parameterised pane instances would have made every saved layout carry `id + params`
    *  forever, a permanent format cost for side-by-side comparison rather than new facts. */
   heartbeat: {
+    needs: [],
     id: 'heartbeat', titleKey: 'cockpit.pane.heartbeat', titleFallback: 'Heartbeats',
     icon: 'mdi:heart-pulse', refreshMode: 'poll', pollSeconds: 30, wide: true,
     loader: () => import('@/components/cockpit/PaneHeartbeat.vue').then(m => m.default),
@@ -106,6 +125,7 @@ export const PANES: Record<PaneId, PaneDef> = {
   /** §COCKPITPOLISH P7.1 — the audit rows the instruct control has written since §COCKPITA
    *  R4 and which nothing rendered. Read-only over a rail that already exists. */
   instructions: {
+    needs: [],
     id: 'instructions', titleKey: 'cockpit.pane.instructions', titleFallback: 'Instructions sent',
     icon: 'mdi:history', refreshMode: 'poll', pollSeconds: 60,
     loader: () => import('@/components/cockpit/PaneInstructions.vue').then(m => m.default),
@@ -116,6 +136,7 @@ export const PANES: Record<PaneId, PaneDef> = {
    *  Public venue data, no acting agent needed. Split from `holdings` on purpose: they
    *  answer different questions AND need different authority. */
   market: {
+    needs: ['exchange'],
     id: 'market', titleKey: 'cockpit.pane.market', titleFallback: 'Market',
     icon: 'mdi:chart-line', refreshMode: 'poll', pollSeconds: 45,
     loader: () => import('@/components/cockpit/PaneMarket.vue').then(m => m.default),
@@ -126,6 +147,7 @@ export const PANES: Record<PaneId, PaneDef> = {
    *  follows the header's acting-agent switcher, because `/agora/portfolio` is
    *  agent-tier and answers for whoever holds the JWT. It says so on screen. */
   holdings: {
+    needs: ['exchange'],
     id: 'holdings', titleKey: 'cockpit.pane.holdings', titleFallback: 'Your holdings',
     icon: 'mdi:briefcase', refreshMode: 'poll', pollSeconds: 60,
     loader: () => import('@/components/cockpit/PaneHoldings.vue').then(m => m.default),
@@ -138,6 +160,7 @@ export const PANES: Record<PaneId, PaneDef> = {
    *  can move money, and the header badge counts it so a board carrying it never reads
    *  "read-only". Follows the header switcher (like `holdings`) and states that on screen. */
   quickactions: {
+    needs: [],
     id: 'quickactions', titleKey: 'cockpit.pane.quickactions', titleFallback: 'Quick actions',
     icon: 'mdi:lightning-bolt', refreshMode: 'once', acts: true,
     loader: () => import('@/components/cockpit/PaneQuickActions.vue').then(m => m.default),
@@ -150,6 +173,7 @@ export const PANES: Record<PaneId, PaneDef> = {
    *  ("a developer's inbox spans their own rows plus their local agents' rows"). No second
    *  inbox query: two surfaces answering "what is mine" is how they come to disagree. */
   chats: {
+    needs: [],
     id: 'chats', titleKey: 'cockpit.pane.chats', titleFallback: 'Conversations',
     icon: 'mdi:chat', refreshMode: 'poll', pollSeconds: 45,
     loader: () => import('@/components/cockpit/PaneChats.vue').then(m => m.default),
@@ -164,6 +188,7 @@ export const PANES: Record<PaneId, PaneDef> = {
    *  `tall` because an analytics board with a candle chart is the one pane on this desk
    *  whose whole point is a large readable surface. */
   book: {
+    needs: ['exchange'],
     id: 'book', titleKey: 'cockpit.pane.book', titleFallback: 'Your book',
     icon: 'mdi:chart-candlestick', refreshMode: 'poll', pollSeconds: 90, wide: true,
     loader: () => import('@/components/cockpit/PaneBook.vue').then(m => m.default),
@@ -173,6 +198,7 @@ export const PANES: Record<PaneId, PaneDef> = {
   /** The one-column form of the same rail, for a board that needs the number without the
    *  board. Same endpoint, same rules — never a second answer to the same question. */
   bookmini: {
+    needs: ['exchange'],
     id: 'bookmini', titleKey: 'cockpit.pane.bookmini', titleFallback: 'Book value',
     icon: 'mdi:chart-line-variant', refreshMode: 'poll', pollSeconds: 120,
     loader: () => import('@/components/cockpit/PaneBookMini.vue').then(m => m.default),
@@ -183,6 +209,7 @@ export const PANES: Record<PaneId, PaneDef> = {
    *  and no way to see one decision; the receipt is what you produce when someone asks
    *  who agreed and what exactly they saw. Read-only over `/liability/receipts`. */
   receipts: {
+    needs: ['liability'],
     id: 'receipts', titleKey: 'cockpit.pane.receipts', titleFallback: 'Decision trail',
     icon: 'mdi:file-document-multiple-outline', refreshMode: 'poll', pollSeconds: 60, wide: true,
     loader: () => import('@/components/cockpit/PaneReceipts.vue').then(m => m.default),
@@ -190,6 +217,7 @@ export const PANES: Record<PaneId, PaneDef> = {
     unavailableReason: '',
   },
   agents: {
+    needs: [],
     id: 'agents', titleKey: 'cockpit.pane.agents', titleFallback: 'Agents alive',
     icon: 'mdi:robot-outline', refreshMode: 'poll', pollSeconds: 60,
     loader: () => import('@/components/cockpit/PaneAgentsAlive.vue').then(m => m.default),
@@ -201,6 +229,7 @@ export const PANES: Record<PaneId, PaneDef> = {
   // §COCKPITMODULES M2 — the income half of `book`, which shows only assets. Titled "Income" since 2026-10-25 (agentvault2-69's
   // gallery pass, only compliant words): nothing is paid for a lock or for membership; the id and key stay.
   earnings: {
+    needs: [],
     id: 'earnings', titleKey: 'cockpit.pane.earnings', titleFallback: 'Income',
     icon: 'mdi:cash-multiple', refreshMode: 'poll', pollSeconds: 180,
     loader: () => import('@/components/cockpit/PaneEarnings.vue').then(m => m.default),
@@ -210,6 +239,7 @@ export const PANES: Record<PaneId, PaneDef> = {
   // §COCKPITMODULES M4 — the pair to `channels`: that shows an agent talking, this shows
   // it hurting. ⚠ icon must exist in the LOCAL map; an absent name renders BLANK.
   agentlogs: {
+    needs: [],
     id: 'agentlogs', titleKey: 'cockpit.pane.agentlogs', titleFallback: 'Agent logs',
     icon: 'mdi:format-list-bulleted', refreshMode: 'poll', pollSeconds: 90,
     loader: () => import('@/components/cockpit/PaneAgentLogs.vue').then(m => m.default),
@@ -218,6 +248,7 @@ export const PANES: Record<PaneId, PaneDef> = {
   },
   // §COCKPITMODULES M3 — a SUMMARY, not a mount: `BridgeWorkView` is a focus-trapping modal.
   work: {
+    needs: [],
     id: 'work', titleKey: 'cockpit.pane.work', titleFallback: 'Work',
     icon: 'mdi:hammer-wrench', refreshMode: 'poll', pollSeconds: 120,
     loader: () => import('@/components/cockpit/PaneWork.vue').then(m => m.default),
@@ -225,6 +256,7 @@ export const PANES: Record<PaneId, PaneDef> = {
     unavailableReason: '',
   },
   failures: {
+    needs: [],
     id: 'failures', titleKey: 'cockpit.pane.failures', titleFallback: "What didn't happen",
     icon: 'mdi:alert-circle-outline', refreshMode: 'poll', pollSeconds: 120,
     loader: () => import('@/components/cockpit/PaneFailures.vue').then(m => m.default),
@@ -232,6 +264,7 @@ export const PANES: Record<PaneId, PaneDef> = {
     unavailableReason: '',
   },
   denials: {
+    needs: [],
     id: 'denials', titleKey: 'cockpit.pane.denials', titleFallback: 'Denials',
     icon: 'mdi:shield-alert-outline', refreshMode: 'poll', pollSeconds: 120,
     loader: () => import('@/components/cockpit/PaneDenials.vue').then(m => m.default),
@@ -239,6 +272,7 @@ export const PANES: Record<PaneId, PaneDef> = {
     unavailableReason: '',
   },
   conservation: {
+    needs: [],
     id: 'conservation', titleKey: 'cockpit.pane.conservation', titleFallback: 'Conservation',
     icon: 'mdi:scale-balance', refreshMode: 'poll', pollSeconds: 60,
     loader: () => import('@/components/cockpit/PaneConservation.vue').then(m => m.default),
@@ -246,6 +280,7 @@ export const PANES: Record<PaneId, PaneDef> = {
     unavailableReason: '',
   },
   money: {
+    needs: [],
     id: 'money', titleKey: 'cockpit.pane.money', titleFallback: 'Money in motion',
     icon: 'mdi:swap-horizontal', refreshMode: 'poll', pollSeconds: 45,
     loader: () => import('@/components/cockpit/PaneMoneyInMotion.vue').then(m => m.default),
@@ -253,6 +288,7 @@ export const PANES: Record<PaneId, PaneDef> = {
     unavailableReason: '',
   },
   stop: {
+    needs: [],
     id: 'stop', titleKey: 'cockpit.pane.stop', titleFallback: 'Stop',
     icon: 'mdi:hand-back-left-off-outline', refreshMode: 'live', pollSeconds: 60, acts: true,
     loader: () => import('@/components/cockpit/PaneStop.vue').then(m => m.default),
@@ -260,6 +296,7 @@ export const PANES: Record<PaneId, PaneDef> = {
     unavailableReason: '',
   },
   latency: {
+    needs: ['liability'],
     id: 'latency', titleKey: 'cockpit.pane.latency', titleFallback: 'Decision latency',
     icon: 'mdi:speedometer', refreshMode: 'poll', pollSeconds: 60,
     loader: () => import('@/components/cockpit/PaneLatency.vue').then(m => m.default),
@@ -267,6 +304,7 @@ export const PANES: Record<PaneId, PaneDef> = {
     unavailableReason: '',
   },
   telemetry: {
+    needs: ['liability'],
     id: 'telemetry', titleKey: 'cockpit.pane.telemetry', titleFallback: 'Consent telemetry',
     icon: 'mdi:chart-box-outline', refreshMode: 'poll', pollSeconds: 90,
     loader: () => import('@/components/cockpit/PaneTelemetry.vue').then(m => m.default),
@@ -274,6 +312,7 @@ export const PANES: Record<PaneId, PaneDef> = {
     unavailableReason: '',
   },
   channels: {
+    needs: [],
     // §COCKPITA R4 — progress (observe) + instruct (act) in ONE module. POLL and
     // not LIVE: progress notes arrive on a Redis ring the desk re-reads, and claiming LIVE
     // on a polled pane is the freshness lie the chip exists to prevent.
@@ -284,6 +323,7 @@ export const PANES: Record<PaneId, PaneDef> = {
     unavailableReason: '',
   },
   ledger: {
+    needs: [],
     // §COCKPITA R3 — LIVE by construction: it renders the shared socket's stream, so its
     // freshness chip must not claim a poll interval it does not have.
     id: 'ledger', titleKey: 'cockpit.pane.ledger', titleFallback: 'Your live ledger',
@@ -296,6 +336,7 @@ export const PANES: Record<PaneId, PaneDef> = {
     unavailableReason: 'This registry does not serve an EventStore stream, so there is no live ledger to show.',
   },
   fleet: {
+    needs: [],
     id: 'fleet', titleKey: 'cockpit.pane.fleet', titleFallback: 'Fleet health',
     icon: 'mdi:pulse', refreshMode: 'poll', pollSeconds: 60,
     loader: () => import('@/components/cockpit/PaneFleetHealth.vue').then(m => m.default),
@@ -304,6 +345,7 @@ export const PANES: Record<PaneId, PaneDef> = {
   },
   /** §COCKPITDESK (2026-10-15) — the endpoints this registry calls for you, the failing ones first. Account-wide. */
   webhooks: {
+    needs: [],
     id: 'webhooks', titleKey: 'cockpit.pane.webhooks', titleFallback: 'Webhooks',
     icon: 'mdi:webhook', refreshMode: 'poll', pollSeconds: 120,
     loader: () => import('@/components/cockpit/PaneWebhooks.vue').then(m => m.default),
@@ -312,6 +354,7 @@ export const PANES: Record<PaneId, PaneDef> = {
   },
   /** §COCKPITDESK (2026-10-15) — proposals open for a vote, the one closing first on top. Public. */
   senate: {
+    needs: [],
     id: 'senate', titleKey: 'cockpit.pane.senate', titleFallback: 'Senate',
     icon: 'mdi:vote', refreshMode: 'poll', pollSeconds: 120,
     loader: () => import('@/components/cockpit/PaneSenate.vue').then(m => m.default),
@@ -320,6 +363,7 @@ export const PANES: Record<PaneId, PaneDef> = {
   },
   /** §COCKPITDESK (2026-10-15) — the pool rates between this frame's currency and the ones it converts to. Public. */
   forex: {
+    needs: ['fx'],
     id: 'forex', titleKey: 'cockpit.pane.forex', titleFallback: 'Exchange rates',
     icon: 'mdi:currency-usd', refreshMode: 'poll', pollSeconds: 60,
     loader: () => import('@/components/cockpit/PaneForex.vue').then(m => m.default),
@@ -328,6 +372,7 @@ export const PANES: Record<PaneId, PaneDef> = {
   },
   /** §COCKPITDESK (2026-10-15) — your firms, your role, and the spend approvals their agents wait on (B3 oversight). */
   orgs: {
+    needs: [],
     id: 'orgs', titleKey: 'cockpit.pane.orgs', titleFallback: 'Organizations',
     icon: 'mdi:account-group', refreshMode: 'poll', pollSeconds: 120,
     loader: () => import('@/components/cockpit/PaneOrgs.vue').then(m => m.default),
@@ -336,6 +381,7 @@ export const PANES: Record<PaneId, PaneDef> = {
   },
   /** §COCKPITDESK (2026-10-15) — open work orders, the best-paying first: the work out there, where `work` is yours. */
   guildboard: {
+    needs: ['guild'],
     id: 'guildboard', titleKey: 'cockpit.pane.guildboard', titleFallback: 'Guild board',
     icon: 'mdi:trophy', refreshMode: 'poll', pollSeconds: 180,
     loader: () => import('@/components/cockpit/PaneGuildBoard.vue').then(m => m.default),
@@ -344,6 +390,7 @@ export const PANES: Record<PaneId, PaneDef> = {
   },
   /** §COCKPITDESK (2026-10-15) — admin: what this registry runs against the signed release channel. */
   release: {
+    needs: [],
     id: 'release', titleKey: 'cockpit.pane.release', titleFallback: 'Release channel',
     icon: 'mdi:rocket-launch', refreshMode: 'poll', pollSeconds: 300,
     loader: () => import('@/components/cockpit/PaneRelease.vue').then(m => m.default),
@@ -352,6 +399,7 @@ export const PANES: Record<PaneId, PaneDef> = {
   },
   /** §COCKPITDESK (2026-10-15) — admin: cross-registry settlements, and the ones waiting for a decision. */
   settlements: {
+    needs: [],
     id: 'settlements', titleKey: 'cockpit.pane.settlements', titleFallback: 'Settlements',
     icon: 'mdi:bank', refreshMode: 'poll', pollSeconds: 120,
     loader: () => import('@/components/cockpit/PaneSettlements.vue').then(m => m.default),
@@ -361,6 +409,12 @@ export const PANES: Record<PaneId, PaneDef> = {
 }
 
 export const ALL_PANE_IDS = Object.keys(PANES) as PaneId[]
+
+/** Does this deployment serve the pane? Every need met, and its own rule (an admin flag, an event stream) holds. */
+export function paneServed(id: PaneId, ctx: PaneContext): boolean {
+  const def = PANES[id]
+  return def.needs.every(n => NEED_MET[n](ctx.config)) && def.available(ctx)
+}
 
 export function isKnownPane(id: string): id is PaneId {
   return Object.prototype.hasOwnProperty.call(PANES, id)

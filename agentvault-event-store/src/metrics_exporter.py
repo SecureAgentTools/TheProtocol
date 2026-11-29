@@ -148,6 +148,33 @@ KAFKA_CONSUMER_BATCH_SIZE_HIST = Histogram(
     buckets=(1, 2, 5, 10, 20, 50, 100, 150, 200, 300, 500),
 )
 
+# V0677 77-S2: the copy of each peer's events (services/cross_frame_replicator.py), labelled by the peer's frame id only.
+# Set by the worker that polls the peer, every poll turn. The lag gauge freezes if that worker's loop stops: for "is the
+# copy still moving" alert on time() - eventstore_replication_last_stored_batch_unixtime as well.
+REPLICATION_STORE_FAILURES = Counter(
+    'eventstore_replication_store_failures_total',
+    'Batches fetched from a peer that this store could not store (the position stayed; the batch is asked for again)',
+    ['frame'],
+)
+REPLICATION_POSITION = Gauge(
+    'eventstore_replication_position_seq',
+    "The peer's seq the copy holds up to (the replication position; it moves only after a batch was stored)",
+    ['frame'],
+    multiprocess_mode='livemostrecent',
+)
+REPLICATION_LAST_STORED_BATCH = Gauge(
+    'eventstore_replication_last_stored_batch_unixtime',
+    'When a batch fetched from the peer was last stored (unix seconds)',
+    ['frame'],
+    multiprocess_mode='livemostrecent',
+)
+REPLICATION_LAG_SECONDS = Gauge(
+    'eventstore_replication_lag_seconds',
+    "Seconds between now and the newest stored event's own timestamp (a quiet peer's lag grows too)",
+    ['frame'],
+    multiprocess_mode='livemostrecent',
+)
+
 
 # Known event types from the codebase
 KNOWN_EVENT_TYPES = [

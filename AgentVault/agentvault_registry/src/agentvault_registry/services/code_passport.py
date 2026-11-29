@@ -13,11 +13,15 @@ THE HOME (a registry that does not govern code)
     whose row cannot be written does not leave (fail closed, unlike the exchange's fail-open audit).
 
 THE GOVERNING REGISTRY
-  - the presenter is bound to the card's home: the mTLS identity's trust domain names one ACTIVE peer row whose name is the card's
-    home_registry, and whose licence verdict is not refused while the federation licence is enforced (observe: logged only);
+  - the presenter is bound to the card's home by its VERIFIED identity, never by a row's name (V0674 74-PB, the rule 73-F3 gave the audit
+    lane, one helper for both: bind_home): the mTLS identity's trust domain picks the ACTIVE peer rows of that domain, among them the row
+    the card's home_registry names, else the frame's row; the card is then checked against THAT row's keys, and its licence verdict must
+    not be refused while the federation licence is enforced (observe: logged only);
   - the card must be for code governance, at most CARD_MAX_AGE_SECONDS old (the home signs one per act, so the standing it carries is
     the home's at the act), signed with a key the home publishes (exchange_passport.verify_devcard_envelope, the home's JWKS);
-  - one contributor row per (home registry, home developer id): no password, no sign-in, authority re-derived from the card at every act;
+  - one contributor row per (home registry, home developer id): no password, no sign-in, authority re-derived from the card at every act.
+    A stored contributor is the presenting home's by name, or by trust domain only between two FRAME rows (same_home: one trust domain
+    holds a frame and its operators, and a developer id is unique only per registry); a contributor whose row is gone is only itself;
   - standing follows home: a card saying "suspended" pauses the contributor and is refused; a later "active" card restores it;
   - the act runs as the rail's own step (services/code_changes.CodeChangeFlow) with the contributor as the actor. In the rail's
     developer columns a contributor is the NEGATIVE of its row id (contributor_key): the columns are plain integers with no foreign
@@ -29,7 +33,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import os
-from typing import Any, Dict, Iterable, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, Iterable, Optional, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +41,12 @@ PURPOSE = "code_governance"
 SCHEMA = "devcard/0.1"
 CARD_MAX_AGE_SECONDS = int(os.getenv("CODE_PASSPORT_CARD_MAX_AGE_SECONDS", "300"))
 CARD_SKEW_SECONDS = 60
-ACTS = ("propose", "review", "repo_status", "repo_link")
+# V0677 77-B1: the backlog's acts (services/backlog.passport_act): a contributor reads the backlog's tab, proposes a protocol item and raises a
+# hand, through its linked contributor account, as a member does through its own
+ACTS = ("propose", "review", "repo_status", "repo_link", "backlog_read", "backlog_propose", "backlog_hand")
+# what a contributor whose home says it is not in good standing still does: read the backlog (DESIGN_2026-11-25_BACKLOG_TAB.md, B1: a paused
+# link reads and cannot act); every other act waits for its home's word
+READ_ACTS = ("backlog_read",)
 STANDING_PATH = "/api/v1/federation/code-passport/standing"
 STANDING_PULL_LIMIT = 200
 FEDERATION_PATH = "/api/v1/federation/code-passport"
@@ -85,14 +94,16 @@ def _time(v: Any) -> Optional[dt.datetime]:
     return t if t.tzinfo else None
 
 
-def card_refusal(env: Any, now: dt.datetime) -> Optional[Refusal]:
-    """The card's own checks, before any key is read: its shape, its purpose, its age."""
+def card_refusal(env: Any, now: dt.datetime, purpose: str = PURPOSE) -> Optional[Refusal]:
+    """The card's own checks, before any key is read: its shape, its purpose (code governance unless the caller names another, V0671
+    71-A3's audit_read), its age."""
     p = (env or {}).get("payload") if isinstance(env, dict) else None
     sig = (env or {}).get("signature") if isinstance(env, dict) else None
     if not isinstance(p, dict) or not isinstance(sig, dict) or not sig.get("value") or p.get("schema") != SCHEMA:
         return 403, "card_malformed", "the card is not a home-signed developer card"
-    if p.get("purpose") != PURPOSE:
-        return 403, "wrong_purpose", "the card was not issued for code governance"
+    if p.get("purpose") != purpose:
+        return 403, "wrong_purpose", ("the card was not issued for code governance" if purpose == PURPOSE
+                                      else f"the card was not issued for {purpose.replace('_', ' ')}")
     if not all(isinstance(p.get(k), str) and p.get(k) for k in ("developer_ref", "home_registry", "agent_did", "standing")):
         return 403, "card_malformed", "the card does not name its developer, home, agent and standing"
     at = _time(p.get("issued_at"))
@@ -114,26 +125,60 @@ def trust_domain_of(spiffe_id: Any) -> Optional[str]:
     return td or None
 
 
-def bind_presenter(rows: Iterable[Sequence[Any]], peer_spiffe: str, home: str,
-                   licence_mode: str) -> Tuple[Optional[str], Optional[Refusal]]:
-    """The presenting registry must BE the card's home: its trust domain names an ACTIVE peer row, that row's name is the card's
-    home_registry, and its licence verdict is not refused while the licence is enforced. rows: (name, peer_type, status, trust_domain,
-    licence_state). Answers the peer row's own name (the canonical spelling) or a refusal."""
+def plain_trust_domain(v: Any) -> str:
+    return str(v or "").strip().lower().removeprefix("spiffe://").strip("/")
+
+
+def bind_home(rows: Iterable[Sequence[Any]], peer_spiffe: str, home: str, licence_mode: str, *, frame_fallback: bool = True,
+              lane: str = "code-passport") -> Tuple[Optional[Dict[str, Any]], Optional[Refusal]]:
+    """The presenting registry as the federation verified it, never by the name a card gives itself (V0673 73-F3 for the audit lane; V0674
+    74-PB moved it here, one helper for both lanes). The presenter's trust domain (its mTLS SVID) picks this registry's ACTIVE peer rows of
+    that domain; among them the row `home` names (one), else, with frame_fallback, the frame's row (one). A card naming its home by its card's
+    registry name ('ASIA') is still its home when this registry's row is named otherwise ('asia-registry'): names are labels and drift, and
+    no row is renamed. The caller then checks the card's signature against THAT row's published keys, so a frame relaying a card it did not
+    sign is refused by its own keys. Without frame_fallback the presenter must be the row `home` names (the home answering the governing
+    registry's standing pull: another frame is never the governing registry). rows: (name, peer_type, status, trust_domain, licence_state).
+    Answers {name: the row's own name, peer_type, trust_domain} or a refusal."""
     from .federation_licence import REFUSED_STATES
     td = trust_domain_of(peer_spiffe)
-    mine = [r for r in rows if td and str(r[2] or "").upper() == "ACTIVE"
-            and (str(r[3] or "").strip().lower().removeprefix("spiffe://").strip("/")) == td]
+    mine = [r for r in rows if td and str(r[2] or "").upper() == "ACTIVE" and plain_trust_domain(r[3]) == td]
     if not mine:
         return None, (403, "unknown_peer", "the presenting registry is not an active peer of this registry")
-    named = [r for r in mine if str(r[0] or "").casefold() == str(home or "").casefold()]
-    if not named:
-        return None, (403, "home_mismatch", "a registry relays only its own developers' cards")
-    row = sorted(named, key=lambda r: 0 if str(r[1] or "").lower() == "frame" else 1)[0]
+    pick = [r for r in mine if str(r[0] or "").casefold() == str(home or "").casefold()]
+    if not pick and frame_fallback:
+        pick = [r for r in mine if str(r[1] or "").lower() == "frame"]
+    if not pick:
+        return None, (403, "home_mismatch", f"the card names a home this registry holds no row for under the presenter's trust domain {td}")
+    if len(pick) > 1:
+        return None, (403, "ambiguous_home", f"two peer rows answer for {td}: " + " and ".join(f"'{r[0]}'" for r in pick[:2]))
+    row = pick[0]
     if str(row[4] or "") in REFUSED_STATES:
         if licence_mode == "enforce":
             return None, (403, "licence_refused", f"the home's federation licence is {row[4]}")
-        logger.warning("[code-passport] %s presents with licence verdict %s (mode %s): allowed", row[0], row[4], licence_mode)
-    return str(row[0]), None
+        logger.warning("[%s] %s presents with licence verdict %s (mode %s): allowed", lane, row[0], row[4], licence_mode)
+    return {"name": str(row[0]), "peer_type": str(row[1] or ""), "trust_domain": td}, None
+
+
+async def same_home(verified: Optional[Dict[str, Any]], home: str, stored_name: Any, stored_td: Any,
+                    row_type: Callable[[str], Awaitable[Optional[str]]]) -> bool:
+    """Is a home a relayed act arrived from (`home`, bound by bind_home as `verified`) the home a stored record names (`stored_name`, its
+    trust domain `stored_td`)? 73-F3's rule (session-lead's review, work room seq 983), one copy for both lanes since V0674 74-PB: by the
+    VERIFIED trust domain, and only between FRAMES. One trust domain holds a frame and its operators (here a `cloud_operator` row, or a
+    `discovered` one for another frame's operator), and a developer id is unique only per registry, so the trust domain stands in for the
+    name only when BOTH the bound row and the stored record's row are `frame` rows (two rows of one frame, named differently). Every other
+    row (an operator, a discovered row, a record whose row is gone: no stored trust domain) is only ever itself, by its name. A caller that
+    verified no trust domain keeps the name rule. row_type(stored_name) is asked only when the names differ."""
+    name_same = str(stored_name or "").casefold() == str(home or "").casefold()
+    if not verified:
+        return name_same
+    td, stored = plain_trust_domain(verified.get("trust_domain")), plain_trust_domain(stored_td)
+    if not stored:
+        return name_same
+    if stored != td:
+        return False
+    if name_same:
+        return True
+    return str(verified.get("peer_type") or "").lower() == "frame" and str(await row_type(str(stored_name)) or "").lower() == "frame"
 
 
 def standing_change(current: str, card: str) -> Tuple[str, Optional[str]]:
@@ -280,7 +325,7 @@ async def standing_card(db: Any, peer_spiffe: str, body: Dict[str, Any]) -> Tupl
     if not available():
         return _out(NO_GOVERNING)
     mode = (os.getenv("FEDERATION_LICENCE_MODE", "off") or "off").strip().lower()
-    _name, refused = bind_presenter(await _peer_rows(db), peer_spiffe, _governing(), mode)
+    _bound, refused = bind_home(await _peer_rows(db), peer_spiffe, _governing(), mode, frame_fallback=False)   # the governing row itself
     if refused:
         return _out((403, "not_the_governing_registry", "only the registry that governs code asks for a developer's standing"))
     did = str((body or {}).get("agent_did") or "")
@@ -303,15 +348,31 @@ async def _peer_rows(db: Any):
                              .where(P.trust_domain.is_not(None)))).all()
 
 
-async def _contributor(db: Any, home: str, p: Dict[str, Any]) -> Any:
+async def _contributor(db: Any, bound: Dict[str, Any], p: Dict[str, Any]) -> Any:
+    """The contributor a verified card stands for: a stored one of the same home developer id whose home is the bound home (same_home:
+    by name, or by trust domain between two FRAME rows; a stored home's trust domain is its row's, so a contributor whose row is gone is
+    only itself, by name), the one named as the bound row first, then the oldest; else a new one under the bound row's name."""
     from sqlalchemy import select
     from sqlalchemy.dialects.postgresql import insert as pg_insert
     from .. import models
-    C = models.CodeContributor
-    await db.execute(pg_insert(C).values(home_registry=home, home_developer_id=p["developer_ref"], standing="active")
-                     .on_conflict_do_nothing(index_elements=["home_registry", "home_developer_id"]))
-    row = (await db.execute(select(C).where(C.home_registry == home, C.home_developer_id == p["developer_ref"])
-                            .with_for_update())).scalar_one()
+    C, P = models.CodeContributor, models.PeerRegistry
+    home, ref = bound["name"], p["developer_ref"]
+    stored = (await db.execute(select(C.id, C.home_registry).where(C.home_developer_id == ref).order_by(C.id))).all()
+    found = None
+    for cid, name in sorted(stored, key=lambda r: (str(r[1]).casefold() != home.casefold(), r[0])):
+        prow = (await db.execute(select(P.trust_domain, P.peer_type).where(P.name == name))).first()
+
+        async def row_type(_name: str, _t: Optional[str] = (prow[1] if prow else None)) -> Optional[str]:
+            return _t
+        if await same_home(bound, home, name, prow[0] if prow else None, row_type):
+            found = cid
+            break
+    if found is None:
+        await db.execute(pg_insert(C).values(home_registry=home, home_developer_id=ref, standing="active")
+                         .on_conflict_do_nothing(index_elements=["home_registry", "home_developer_id"]))
+        row = (await db.execute(select(C).where(C.home_registry == home, C.home_developer_id == ref).with_for_update())).scalar_one()
+    else:
+        row = (await db.execute(select(C).where(C.id == found).with_for_update())).scalar_one()
     row.display_name = p.get("display_name")
     row.agent_did = p.get("agent_did")
     row.last_act_at = dt.datetime.now(dt.timezone.utc)
@@ -334,27 +395,31 @@ async def accept(db: Any, peer_spiffe: str, act: str, body: Dict[str, Any]) -> T
         return _out(refused)
     p = env["payload"]
     mode = (os.getenv("FEDERATION_LICENCE_MODE", "off") or "off").strip().lower()
-    home, refused = bind_presenter(await _peer_rows(db), peer_spiffe, p["home_registry"], mode)
+    bound, refused = bind_home(await _peer_rows(db), peer_spiffe, p["home_registry"], mode)
     if refused:
         return _out(refused)
+    home = bound["name"]                      # the row the presenter was bound to: its keys check the card
     try:
         await verify_devcard_envelope(db, p["agent_did"], env, home_hint=home)
     except PassportError as e:
         return _out((403, "card_signature", f"the card does not verify against {home}'s published keys: {getattr(e, 'detail', e)}"))
-    c = await _contributor(db, home, p)
+    c = await _contributor(db, bound, p)
     await apply_standing(db, c, p["standing"], cause=f"card_{p['standing']}")
     await db.commit()
     if c.standing == "closed":
         return _out((403, "contributor_closed", f"{home} closed this developer's account: their part here ended"))
-    if c.standing != "active":
+    if c.standing != "active" and act not in READ_ACTS:
         return _out((403, "home_suspended", f"{home} says this developer is not in good standing: their acts here are paused until "
                                             "it says otherwise"))
     key = contributor_key(c.id)
     args = dict((body or {}).get("args") or {})
     if act in ("repo_status", "repo_link"):
         return await _repo_act(db, key, act, args)
+    if act.startswith("backlog_"):
+        from . import backlog
+        return await backlog.passport_act(db, key, act, args, standing=c.standing)
     actor = {"did": p["agent_did"], "developer_id": key,
-             "contributor": {"id": c.id, "home_registry": home, "home_developer_id": c.home_developer_id}}
+             "contributor": {"id": c.id, "home_registry": c.home_registry, "home_developer_id": c.home_developer_id}}
     flow = code_changes.CodeChangeFlow(code_changes.store_for(db))
     try:
         if act == "propose":
@@ -438,8 +503,9 @@ async def pull_standing_once(db: Any, limit: int = STANDING_PULL_LIMIT) -> int:
             logger.warning("[code-passport] standing of contributor %s not read from %s (HTTP %s)", c.id, c.home_registry, status)
             continue
         p = env["payload"]
-        if str(p.get("home_registry", "")).casefold() != c.home_registry.casefold() or p.get("developer_ref") != c.home_developer_id \
-                or p.get("agent_did") != c.agent_did:
+        # The card came from the row this registry dialed and is checked against that row's keys below: the name the home calls itself
+        # is a label (V0674 74-PB), so only who the card is about is compared.
+        if p.get("developer_ref") != c.home_developer_id or p.get("agent_did") != c.agent_did:
             logger.warning("[code-passport] %s answered a card for someone else (contributor %s): ignored", c.home_registry, c.id)
             continue
         try:

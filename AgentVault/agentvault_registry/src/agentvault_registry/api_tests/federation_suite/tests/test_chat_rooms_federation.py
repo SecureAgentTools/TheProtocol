@@ -26,7 +26,7 @@ from typing import Any, Dict, Optional, Tuple
 from agentvault_registry.api_tests.federation_suite.decorator import federation_test
 from agentvault_registry.api_tests.federation_suite.rig import FederationTestRig, AssertionResult
 from agentvault_registry.api_tests.federation_suite.tests.test_chat_g1_federation import (
-    _A, _ADMIN, _B, _REQUIRES, _Legs, _frames, _read, _run, _send, _until,
+    _A, _ADMIN, _B, _REQUIRES, _Legs, _frames, _note_room, _read, _run, _send, _until,
 )
 
 _TAG = "fedsuite-rooms"
@@ -66,6 +66,8 @@ async def _open(rig, legs: _Legs, rule: str) -> Optional[Dict[str, Any]]:
                           {"title": f"{_TAG} {rule} {uuid.uuid4().hex[:6]}", "join_rule": rule})
     ok = st == 201 and isinstance(room, dict) and str(room.get("address") or "").startswith("room:")
     legs.check("the_room_opens_on_a", ok, {"status": st, "answer": room})
+    if ok:
+        _note_room(_A, room["conversation_id"], _api)            # V0678 78-RM: the flow's end archives it
     return room if ok else None
 
 

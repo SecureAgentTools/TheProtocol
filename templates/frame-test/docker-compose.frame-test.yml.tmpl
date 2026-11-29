@@ -44,7 +44,7 @@ services:
   # The databases never hold the registry's SVID, which the TEG and the store accept as an internal service. It needs no
   # network: the SPIRE agent's socket is a volume.
   {{REGISTRY_NAME}}-data-cert-writer:
-    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:spire1153}
+    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:atomic1}
     container_name: {{REGISTRY_NAME}}-data-cert-writer
     restart: unless-stopped
     environment:
@@ -270,7 +270,7 @@ services:
   # Not half: a half margin holds only while every rotation's copy (up to REFRESH_SEC plus 10 s after it) lands before
   # half-life; sbx-alpha's 13:59Z rotation came 11 minutes before half-life (85), and a quarter does not depend on that lead.
   {{REGISTRY_NAME}}-redpanda-tls:
-    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:spire1153}
+    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:atomic1}
     container_name: {{REGISTRY_NAME}}-redpanda-tls
     restart: unless-stopped
     network_mode: none
@@ -402,7 +402,7 @@ services:
     logging: *default-logging
 
   {{REGISTRY_NAME}}-cert-writer:
-    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:spire1153}
+    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:atomic1}
     container_name: {{REGISTRY_NAME}}-cert-writer
     restart: unless-stopped
     environment:
@@ -431,7 +431,7 @@ services:
 
   {{REGISTRY_NAME}}-teg-cert-writer:
     # §F5 (2026-09-26): this identity's own writer; only the service(s) named in its volume's consumers mount it
-    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:spire1153}
+    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:atomic1}
     container_name: {{REGISTRY_NAME}}-teg-cert-writer
     restart: unless-stopped
     environment:
@@ -460,7 +460,7 @@ services:
 
   {{REGISTRY_NAME}}-es-cert-writer:
     # §F5 (2026-09-26): this identity's own writer; only the service(s) named in its volume's consumers mount it
-    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:spire1153}
+    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:atomic1}
     container_name: {{REGISTRY_NAME}}-es-cert-writer
     restart: unless-stopped
     environment:
@@ -489,7 +489,7 @@ services:
 
   {{REGISTRY_NAME}}-nginx-event-store-cert-writer:
     # §F5 (2026-09-26): this identity's own writer; only the service(s) named in its volume's consumers mount it
-    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:spire1153}
+    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:atomic1}
     container_name: {{REGISTRY_NAME}}-nginx-event-store-cert-writer
     restart: unless-stopped
     environment:
@@ -518,7 +518,7 @@ services:
 
   {{REGISTRY_NAME}}-nginx-teg-cert-writer:
     # §F5 (2026-09-26): this identity's own writer; only the service(s) named in its volume's consumers mount it
-    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:spire1153}
+    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:atomic1}
     container_name: {{REGISTRY_NAME}}-nginx-teg-cert-writer
     restart: unless-stopped
     environment:
@@ -547,7 +547,7 @@ services:
 
   {{REGISTRY_NAME}}-nginx-federation-cert-writer:
     # §F5 (2026-09-26): this identity's own writer; only the service(s) named in its volume's consumers mount it
-    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:spire1153}
+    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:atomic1}
     container_name: {{REGISTRY_NAME}}-nginx-federation-cert-writer
     restart: unless-stopped
     environment:
@@ -576,7 +576,7 @@ services:
 
   {{REGISTRY_NAME}}-redpanda-cert-writer:
     # §F5 (2026-09-26): this identity's own writer; only the service(s) named in its volume's consumers mount it
-    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:spire1153}
+    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:atomic1}
     container_name: {{REGISTRY_NAME}}-redpanda-cert-writer
     restart: unless-stopped
     environment:
@@ -1086,6 +1086,7 @@ services:
       OPA_ENABLED: ${FT_REG_OPA_ENABLED}
       OPA_ENFORCE: ${FT_REG_OPA_ENFORCE}
       OPA_URL: ${FT_REG_OPA_URL}
+      OPA_TIMEOUT_SECONDS: ${FT_REG_OPA_TIMEOUT_SECONDS}
       # V0668 (kit beta.38): the V0662-V0668 feature switches, values in the env template (contract rule R44)
       CODE_CHANGES_GOVERNING_REGISTRY: ${FT_REG_CODE_CHANGES_GOVERNING_REGISTRY}
       CODE_DISTRIBUTIONS_ENABLED: ${FT_REG_CODE_DISTRIBUTIONS_ENABLED}
@@ -1094,7 +1095,6 @@ services:
       GOVERNANCE_MEMBER_MIN_BOND_AGE_DAYS: ${FT_REG_GOVERNANCE_MEMBER_MIN_BOND_AGE_DAYS}
       CODE_PASSPORT_CARD_MAX_AGE_SECONDS: ${FT_REG_CODE_PASSPORT_CARD_MAX_AGE_SECONDS}
       CODE_PASSPORT_STANDING_INTERVAL: ${FT_REG_CODE_PASSPORT_STANDING_INTERVAL}
-      GAMES_ENABLED: ${FT_REG_GAMES_ENABLED}
       # §BATCH6 — cross-frame FX is federation state, filled at federation time (runbook §9): all six are env-carried, none inline
       FX_ENABLED: ${FT_REG_FX_ENABLED}
       FX_RATE_MODE: ${FT_REG_FX_RATE_MODE}
@@ -1114,7 +1114,6 @@ services:
       TREASURY_MM_ENABLED: ${FT_REG_TREASURY_MM_ENABLED}
       LEGACY_CONTRACTS_ENABLED: ${FT_REG_LEGACY_CONTRACTS_ENABLED}
       TOKEN_BRIDGE_ENABLED: ${FT_REG_TOKEN_BRIDGE_ENABLED}
-      ARENA_BETTING_ENABLED: ${FT_REG_ARENA_BETTING_ENABLED}
       REGISTRY_STAKING_CLAIM_REWARDS_ENABLED: ${FT_REG_REGISTRY_STAKING_CLAIM_REWARDS_ENABLED}
       PUBLIC_UI_URL: ${FT_REG_PUBLIC_UI_URL}
       JURISDICTION_MODE: ${FT_REG_JURISDICTION_MODE}
@@ -1205,6 +1204,11 @@ services:
       IRONHAND_SPIRE_MODE: ${FT_REG_IRONHAND_SPIRE_MODE}
       OPERATOR_LIFECYCLE_VIA: ${FT_REG_OPERATOR_LIFECYCLE_VIA}
       CONTAINER_OBSERVE_VIA: ${FT_REG_CONTAINER_OBSERVE_VIA}
+      # V0677 77-M4: the microphone's speech pack (off, device or device+frame; off unless set), read from the frame's
+      # speech-pack folder below, which frame-speech-pack.py fills with the pinned files.
+      VOICE_INPUT_MODE: ${FT_REG_VOICE_INPUT_MODE}
+      # V0677 77-M5: tier B, the frame's own speech service, on the socket the two share (the speech profile below)
+      SPEECH_SERVICE_SOCKET: ${FT_REG_SPEECH_SERVICE_SOCKET}
     # V0657 (c): 128m, from 16m (contract R43). A worker's death left its counter and histogram files here for good
     # (212,109 files when sbx-alpha's registry wedged for 11 h, 2026-11-06: every new worker died of SIGBUS at its first
     # write). The registry now folds a dead worker's files into one archive per kind and reports the fill
@@ -1221,6 +1225,11 @@ services:
       # three signer ids in one morning, and every peer worker that had cached the old one
       # answered 422 "could not be verified against the issuer-home pubkey" for good.
       - {{VOL_PREFIX}}_registry_data_{{TS}}:/app/data
+      # V0677 77-M4: the speech pack (frame-speech-pack.py install), read only; the registry serves a file of it only with
+      # its pinned checksum, and nothing while VOICE_INPUT_MODE is off. An empty folder until the operator installs it.
+      - {{STACK_DIR}}/speech-pack:/app/speech-pack:ro
+      # V0677 77-M5: the speech sidecar's socket (empty unless the speech profile runs); the registry is its only caller
+      - {{VOL_PREFIX}}_sock_speech_{{TS}}:/sock/speech
       - {{VOL_PREFIX}}_spire_socket_{{TS}}:/opt/spire/sockets:ro
       # §XFRAMEMTLS (2026-09-04) — THE REGISTRY HAD NO SVID AND COULD NOT DO mTLS.
       # cert-writer, nginx-federation, event-store and teg all mounted this volume;
@@ -1343,6 +1352,47 @@ services:
   # (measured), so no rm before exec. It exits when its unix listener cannot bind (measured: a read-only socket directory,
   # exit 1), and `test -S` fails once the file is gone under a running server (measured).
   # ════════════════════════════════════════════════════════════════
+  # V0677 77-M5 (DESIGN_2026-11-25_MICROPHONE.md, tier B): the frame's own speech service, an OPTIONAL part: it starts only
+  # with the "speech" profile (COMPOSE_PROFILES=speech in the frame's env) and the registry offers it only while
+  # VOICE_INPUT_MODE is device+frame. whisper.cpp at the commit agentvault_speech_service/pin.json names, behind a small
+  # server on a unix socket shared with the registry alone; no network at all. A take is held in memory and dropped when
+  # its text is made, never logged; one take at a time, two waiting, "busy" beyond. The processor cap is the container's
+  # CPU limit and the model's threads. The model is the operator's file in {{STACK_DIR}}/speech-model, checked against
+  # the pin before the first take (agentvault_speech_service/README.md); a model that is not the pinned one is refused.
+  {{REGISTRY_NAME}}-speech:
+    image: ${FT_SPEECH_IMAGE}
+    container_name: {{REGISTRY_NAME}}-speech
+    profiles: ["speech"]
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    # the frame's only C++ parser of uploads (session-code's review of 77-M5): no capabilities, no privilege gain, a
+    # bounded process count, on top of no network and a read-only root
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: ${FT_SPEECH_PIDS_LIMIT}
+    cpus: ${FT_SPEECH_CPUS}
+    mem_limit: ${FT_SPEECH_MEM_LIMIT}
+    environment:
+      SPEECH_SOCKET: ${FT_REG_SPEECH_SERVICE_SOCKET}
+      SPEECH_MODEL: ${FT_SPEECH_MODEL}
+      SPEECH_THREADS: ${FT_SPEECH_THREADS}
+      SPEECH_QUEUE: ${FT_SPEECH_QUEUE}
+    tmpfs:
+      - /tmp
+      - /dev/shm
+    volumes:
+      - {{STACK_DIR}}/speech-model:/models:ro
+      - {{VOL_PREFIX}}_sock_speech_{{TS}}:/sock/speech
+    healthcheck:
+      # 200 only while the model is the pinned one (the service answers 503 otherwise)
+      test: ["CMD", "python", "-I", "-c", "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.settimeout(5)\ns.connect('/sock/speech/speech.sock')\ns.sendall(b'GET /health HTTP/1.1\\r\\nHost: speech\\r\\n\\r\\n')\nsys.exit(0 if b' 200 ' in s.recv(64) else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    logging: *default-logging
+
   {{REGISTRY_NAME}}-ntfy:
     image: binwiederhier/ntfy:v2.28.0
     container_name: {{REGISTRY_NAME}}-ntfy
@@ -1412,7 +1462,7 @@ services:
   # passes for the registry at the store or the TEG. Its own SPIRE entry (the provisioner keys the selector on the label
   # below) and its own volume; the kit's services wait for its .ready marker.
   {{REGISTRY_NAME}}-kit-cert-writer:
-    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:spire1153}
+    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:atomic1}
     container_name: {{REGISTRY_NAME}}-kit-cert-writer
     restart: unless-stopped
     environment:
@@ -1654,7 +1704,7 @@ services:
   # socket shared with nginx-edge (the host's door to its page) and nginx-auditor (Prometheus's scrape lane) alone; its
   # frame-network membership is for its outbound reads (the three read-only DSNs and the gateway).
   {{REGISTRY_NAME}}-auditor-cert-writer:
-    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:spire1153}
+    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:atomic1}
     container_name: {{REGISTRY_NAME}}-auditor-cert-writer
     restart: unless-stopped
     environment:
@@ -1761,7 +1811,7 @@ services:
   # beside the registry's), the index itself (frame network ONLY: on the identity network the operators'
   # aliases hijack its crawl), and the mTLS read leg the registry dials with its SVID.
   {{REGISTRY_NAME}}-directory-cert-writer:
-    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:spire1153}
+    image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:atomic1}
     container_name: {{REGISTRY_NAME}}-directory-cert-writer
     restart: unless-stopped
     environment:
@@ -1937,6 +1987,13 @@ volumes:
       o: "mode=1777"
   {{VOL_PREFIX}}_sock_grafana_{{TS}}:
     name: {{VOL_PREFIX}}_sock_grafana_{{TS}}
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "mode=1777"
+  {{VOL_PREFIX}}_sock_speech_{{TS}}:
+    name: {{VOL_PREFIX}}_sock_speech_{{TS}}
     driver: local
     driver_opts:
       type: tmpfs

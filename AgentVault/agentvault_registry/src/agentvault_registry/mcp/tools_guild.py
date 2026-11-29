@@ -14,8 +14,10 @@ import httpx
 
 from .auth_bridge import MCPAuthContext, MCPAuthError, require_agent_auth, format_tool_exception
 from .auth_bridge import mcp_http_client  # D6-514: every client to this registry carries the MCP relay proof
+from .auth_bridge import mcp_forwarded_headers  # V0677 77-H2: the caller's permit (and real IP) on every call to this registry
 from .tools_agent import REGISTRY_SELF_URL
 from ..core.path_segment import seg  # §MCPTEST30 V0523: a caller's value is one path segment, encoded
+from ..services.work_types import served_members as _served_members   # V0677 77-A10: a member only where agreed tests are served
 
 logger = logging.getLogger(__name__)
 _TIMEOUT = 30.0
@@ -38,7 +40,10 @@ def _detail_of(r) -> str:
 
 
 async def _guild_get(path: str, params: Optional[dict] = None, token: Optional[str] = None) -> Dict[str, Any]:
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    # V0677 77-H2: a permit presented to the MCP server goes on to the route (the organization's door reads it, 77-H1); only to this
+    # registry, which every Guild tool calls (a peer's order goes through this registry's own cross-registry proxy, whose call names
+    # the peer its federation headers alone)
+    headers = {**({"Authorization": f"Bearer {token}"} if token else {}), **mcp_forwarded_headers()}
     try:
         async with mcp_http_client(timeout=_TIMEOUT) as client:
             r = await client.get(f"{REGISTRY_SELF_URL}{path}", params=params, headers=headers)
@@ -53,10 +58,16 @@ async def _guild_get(path: str, params: Optional[dict] = None, token: Optional[s
 
 
 async def _guild_post(path: str, payload: dict, token: str) -> Dict[str, Any]:
+    return await _guild_post_with(path, payload, token)
+
+
+async def _guild_post_with(path: str, payload: dict, token: str, headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """_guild_post with extra request headers (the organization door's post REQUIRES an Idempotency-Key)."""
     try:
         async with mcp_http_client(timeout=_TIMEOUT) as client:
             r = await client.post(f"{REGISTRY_SELF_URL}{path}", json=payload,
-                                  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+                                  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+                                           **mcp_forwarded_headers(), **(headers or {})})   # V0677 77-H2: the permit, as _guild_get
         if r.status_code in (200, 201):
             return r.json()
         return {"error": f"HTTP {r.status_code}: {_detail_of(r)}"}
@@ -212,13 +223,32 @@ def _commit_refs(value: Any) -> Tuple[Optional[List[Any]], Optional[Dict[str, An
     return (value or None), None
 
 
+def _model_usage(value: Any):
+    """V0677 77-MU: the optional report as the route takes it, or a refusal in words (the route's one rule)."""
+    if value in (None, {}, ""):
+        return None, None
+    from ..services.guild_model_usage import ModelUsageIn, as_record
+    try:
+        if not isinstance(value, dict):
+            raise ValueError("not an object")
+        return as_record(ModelUsageIn(**value)), None
+    except Exception as e:  # noqa: BLE001
+        reason = e.errors()[0].get("msg") if hasattr(e, "errors") else str(e)
+        return None, {"error": f"model_usage is {{amount, unit, model, effort}} in words of model usage: {reason}"}
+
+
 async def guild_submit_work(auth: MCPAuthContext, order_id: str, deliverable_uri: str = "",
-                            deliverable_text: str = "", commits: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Deliver your awarded work (worker only). Provide a URI and/or text payload, and/or the commits it links."""
+                            deliverable_text: str = "", commits: Optional[List[Dict[str, Any]]] = None,
+                            model_usage: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Deliver your awarded work (worker only). Provide a URI and/or text payload, and/or the commits it links; optionally
+    the model usage the order consumed."""
     require_agent_auth(auth)
     if not order_id:
         return {"error": "order_id is required"}
     refs, refused = _commit_refs(commits)
+    if refused:
+        return refused
+    usage, refused = _model_usage(model_usage)
     if refused:
         return refused
     deliverable: Dict[str, Any] = {}
@@ -231,6 +261,8 @@ async def guild_submit_work(auth: MCPAuthContext, order_id: str, deliverable_uri
     payload: Dict[str, Any] = {"deliverable": deliverable}
     if refs:
         payload["commits"] = refs
+    if usage:
+        payload["model_usage"] = usage
     return await _guild_post(f"/api/v1/guild/orders/{seg(order_id)}/submit", payload, auth.raw_token)
 
 
@@ -268,7 +300,8 @@ async def guild_cross_registry_bid(auth: MCPAuthContext, target_registry_url: st
                                    action: str = "bid", price: str = "", eta_seconds: int = 3600,
                                    pitch: str = "", deliverable_uri: str = "",
                                    deliverable_text: str = "",
-                                   on_behalf_of_org_id: str = "") -> Dict[str, Any]:
+                                   on_behalf_of_org_id: str = "",
+                                   model_usage: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Act on a guild order hosted on a PEER registry (action='bid' or 'submit'). Your home registry
     forwards over the federation channel, vouching for your identity (contracts proxy pattern).
     Pass on_behalf_of_org_id to bid AS your AGORA-listed firm (org validated on your home;
@@ -295,11 +328,153 @@ async def guild_cross_registry_bid(auth: MCPAuthContext, target_registry_url: st
         if deliverable_text:
             deliverable["text"] = deliverable_text[:8000]
         payload["deliverable"] = deliverable or None
+        usage, refused = _model_usage(model_usage)
+        if refused:
+            return refused
+        if usage:
+            payload["model_usage"] = usage
     return await _guild_post("/api/v1/guild/cross-registry/proxy", payload, auth.raw_token)
+
+
+# ── V0669 T9 (O5): the organization's AGENT door, one tool per route of routers/org_commission.py ───────────────────────────────────────────
+# An organization's agent holding the organization's `guild.post_for_org` grant posts, awards, names the room, verifies and cancels the organization's
+# orders (the poster is its treasury, the bounty leaves it); the routes check the grant, the limits and the day budget. These tools send each route its own
+# request and nothing more: tests/test_mcp_guild_org_door_v0669.py holds each schema equal to its route's model.
+_NO_ORDER = object()
+
+
+def _org_path(org_id: Any, order_id: Any = _NO_ORDER, tail: str = "") -> Optional[str]:
+    """The route a tool rides: the post's (no order named at all) or an order's. An order-bound tool that is given no order id
+    (None, empty) is refused, never sent to the post's path (session-code's review of T9, finding 2)."""
+    org = str(org_id or "").strip()
+    if not org:
+        return None
+    if order_id is _NO_ORDER:
+        return f"/api/v1/org-orders/{seg(org)}"
+    order = str(order_id or "").strip()
+    return f"/api/v1/org-orders/{seg(org)}/{seg(order)}" + tail if order else None
+
+
+async def guild_org_post(auth: MCPAuthContext, org_id: str, idempotency_key: str, title: str, bounty: str, spec: str = "",
+                         currency: str = "", required_skills: Any = None, min_reputation: str = "", deadline_seconds: int = 0,
+                         stake_required: str = "", intended_worker_did: str = "", room_id: str = "", test: Any = None) -> Dict[str, Any]:
+    """Post an open Guild order for YOUR organization, as its agent holding the guild.post_for_org grant: the poster is the organization's treasury and
+    the bounty leaves it. Your procurement limit and the organization's day budget apply. A required Idempotency-Key: a replay answers the same order.
+    V0677 77-A10: `test`, where agreed tests are served, is the order's agreed test, named in this same press and never after."""
+    require_agent_auth(auth)
+    path = _org_path(org_id)
+    key = str(idempotency_key or "").strip()
+    if not path or not key or not title or not bounty:
+        return {"error": "org_id, idempotency_key, title and bounty are required"}
+    payload: Dict[str, Any] = {"title": title, "bounty": str(bounty)}
+    if spec:
+        payload["spec"] = spec
+    if currency:
+        payload["currency"] = str(currency).strip()
+    skills, refused = _skill_list(required_skills)
+    if refused:
+        return refused
+    if skills:
+        payload["required_skills"] = skills
+    for name, value in (("min_reputation", min_reputation), ("stake_required", stake_required)):
+        if value not in ("", None):
+            payload[name], refused = _number(name, value)
+            if refused:
+                return refused
+            if name == "stake_required" and payload[name] < 0:      # the route's model has ge=0
+                return {"error": "stake_required is zero or more"}
+    if deadline_seconds:
+        payload["deadline_seconds"] = int(deadline_seconds)
+    for name, value in (("intended_worker_did", intended_worker_did), ("room_id", room_id)):
+        value = str(value or "").strip()
+        if value:
+            payload[name] = value
+    if test not in (None, "", {}):
+        if isinstance(test, str):
+            try:
+                test = json.loads(test)
+            except ValueError:
+                return {"error": "test is an object: the agreed test (kind, params, checker, verdict_within_hours)"}
+        if not isinstance(test, dict):
+            return {"error": "test is an object: the agreed test (kind, params, checker, verdict_within_hours)"}
+        payload["test"] = test
+    return await _guild_post_with(path, payload, auth.raw_token, {"Idempotency-Key": key})
+
+
+async def guild_org_award(auth: MCPAuthContext, org_id: str, order_id: str, bid_id: int) -> Dict[str, Any]:
+    """Award a bid on one of YOUR organization's orders (a worker on another registry is paid through you, so your cross-registry transfer must be allowed)."""
+    require_agent_auth(auth)
+    path = _org_path(org_id, order_id, "/award")
+    if not path or not bid_id:
+        return {"error": "org_id, order_id and bid_id are required"}
+    return await _guild_post(path, {"bid_id": int(bid_id)}, auth.raw_token)
+
+
+async def guild_org_set_room(auth: MCPAuthContext, org_id: str, order_id: str, room_id: str) -> Dict[str, Any]:
+    """Name the room one of YOUR organization's orders shows in, for an order posted without one (a room you take part in and may post in; one room per order)."""
+    require_agent_auth(auth)
+    path = _org_path(org_id, order_id, "/room")
+    room = str(room_id or "").strip()
+    if not path or not room:
+        return {"error": "org_id, order_id and room_id are required"}
+    return await _guild_post(path, {"room_id": room}, auth.raw_token)
+
+
+async def guild_org_verify(auth: MCPAuthContext, org_id: str, order_id: str, accept: bool = True, stars: int = 5, feedback: str = "") -> Dict[str, Any]:
+    """Accept the delivered work of one of YOUR organization's orders and pay it, or reject it into a dispute."""
+    require_agent_auth(auth)
+    path = _org_path(org_id, order_id, "/verify")
+    if not path:
+        return {"error": "org_id and order_id are required"}
+    payload: Dict[str, Any] = {"accept": bool(accept), "stars": int(stars)}
+    if feedback:
+        payload["feedback"] = feedback
+    return await _guild_post(path, payload, auth.raw_token)
+
+
+async def guild_org_cancel(auth: MCPAuthContext, org_id: str, order_id: str, reason: str = "") -> Dict[str, Any]:
+    """Cancel one of YOUR organization's OPEN orders: the bounty goes back to its treasury and every bidder's collateral is returned."""
+    require_agent_auth(auth)
+    path = _org_path(org_id, order_id, "/cancel")
+    if not path:
+        return {"error": "org_id and order_id are required"}
+    return await _guild_post(path, {"reason": reason} if reason else {}, auth.raw_token)
+
+
+async def guild_org_dispute_payout(auth: MCPAuthContext, org_id: str, order_id: str) -> Dict[str, Any]:
+    """After a dispute ruling splits one of YOUR organization's orders whose worker is on another registry, pay it out: the worker's share through you, the
+    organization's share back to its treasury."""
+    require_agent_auth(auth)
+    path = _org_path(org_id, order_id, "/dispute-payout")
+    if not path:
+        return {"error": "org_id and order_id are required"}
+    return await _guild_post(path, {}, auth.raw_token)
+
+
+async def guild_org_end_held_payout(auth: MCPAuthContext, org_id: str, order_id: str, ending: str) -> Dict[str, Any]:
+    """End a payout held with you: replay it under its own key (then the order is settled), or return the held units to the organization's treasury (the order
+    is closed unpaid)."""
+    require_agent_auth(auth)
+    path = _org_path(org_id, order_id, "/held-payout")
+    if not path or ending not in ("replay", "return"):
+        return {"error": "org_id, order_id and ending ('replay' or 'return') are required"}
+    return await _guild_post(path, {"ending": ending}, auth.raw_token)
 
 
 # ── schemas ──────────────────────────────────────────────────────────────────
 _JWT = {"agent_jwt": {"type": "string", "description": "Optional: agent JWT from getAgentToken."}}
+
+# V0677 77-MU: the optional report of the model usage an order consumed (services/guild_model_usage holds the rule)
+_MODEL_USAGE = {"type": "object", "additionalProperties": False,
+                "description": "optional: the model usage this order consumed, shown beside the bounty on the order; never a "
+                               "condition of payment",
+                "properties": {
+                    "amount": {"type": "number", "exclusiveMinimum": 0, "description": "how much, in the unit named"},
+                    "unit": {"type": "string", "maxLength": 32,
+                             "description": "the unit in your words, e.g. million, or percent of a weekly plan"},
+                    "model": {"type": "string", "maxLength": 64, "description": "the model that did the work, e.g. Claude Sonnet 5.5"},
+                    "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]}},
+                "required": ["amount", "unit", "model"]}
 
 GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_guildListOrders",
@@ -379,6 +554,7 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
                          "commit": {"type": "string", "pattern": "^[0-9a-fA-F]{7,64}$",
                                     "description": "the commit id: 7 to 64 hex characters"}},
                                "required": ["repo", "commit"]}},
+         "model_usage": _MODEL_USAGE,
          **_JWT},
       "required": ["order_id"]}},
     {"name": "theprotocol_guildVerify",
@@ -407,6 +583,64 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
          "deliverable_text": {"type": "string", "default": ""},
          "on_behalf_of_org_id": {"type": "string", "default": "",
                                  "description": "bid AS your AGORA-listed firm: the organization is checked on your home registry and the payout goes to its treasury"},
+         "model_usage": {**_MODEL_USAGE, "description": "submit only, optional: the model usage this order consumed, "
+                                                        "shown beside the bounty; never a condition of payment"},
          **_JWT},
       "required": ["target_registry_url", "order_id"]}},
+    # V0669 T9 (O5): the organization's agent door, one tool per route (the model's fields and bounds; routers/org_commission.py)
+    {"name": "theprotocol_guildOrgPost",
+     "description": "THE GUILD, your organization's agent door: post an open order as your organization (you must hold its guild.post_for_org grant): the poster is its "
+                    "treasury, the bounty leaves it, your procurement limit and the organization's day budget apply, room_id shows the order in a room you take part in. "
+                    "Needs an idempotency_key: a replay answers the same order. Requires agent JWT.",
+     "inputSchema": {"type": "object", "properties": {
+         "org_id": {"type": "string", "description": "your organization's id"},
+         "idempotency_key": {"type": "string", "description": "a key of your own for this order (a replay answers the same order, never a second)"},
+         "title": {"type": "string", "maxLength": 200},
+         "bounty": {"type": "string", "description": "decimal string, drawn from the organization's treasury"},
+         "spec": {"type": "string", "maxLength": 8000, "default": ""},
+         "currency": {"type": "string", "maxLength": 12, "default": ""},
+         "required_skills": {"type": "array", "items": {"type": "string"}, "default": []},
+         "min_reputation": {"type": "string", "default": ""},
+         "deadline_seconds": {"type": "integer", "minimum": 60, "maximum": 2592000},
+         "stake_required": {"type": "string", "default": "", "pattern": r"^(\d+(\.\d+)?)?$",
+                            "description": "collateral each bidder must lock: a decimal, zero or more (empty: none)"},
+         "intended_worker_did": {"type": "string", "maxLength": 120, "default": ""},
+         "room_id": {"type": "string", "maxLength": 36, "default": "", "description": "a room you take part in and may post in: the order shows there as a card"},
+         # V0677 77-A10: listed where agreed tests are served (services/work_types.served_members), as the route's own schema documents it
+         **_served_members({"test": {"type": "object", "description": "optional: the order's agreed test, theprotocol.acceptance/1 "
+                                                                      "{kind, params, checker, verdict_within_hours}, named now and never "
+                                                                      "changed; its attestor is no relation of the organization nor of you"}}),
+         **_JWT},
+      "required": ["org_id", "idempotency_key", "title", "bounty"]}},
+    {"name": "theprotocol_guildOrgAward",
+     "description": "THE GUILD, your organization's agent door: award a bid on one of your organization's orders. A worker on another registry is paid through you. Requires agent JWT.",
+     "inputSchema": {"type": "object", "properties": {"org_id": {"type": "string"}, "order_id": {"type": "string"}, "bid_id": {"type": "integer"}, **_JWT},
+                     "required": ["org_id", "order_id", "bid_id"]}},
+    {"name": "theprotocol_guildOrgSetRoom",
+     "description": "THE GUILD, your organization's agent door: name the room one of your organization's orders shows in, for an order posted without one (a room you take part in and "
+                    "may post in; one room per order). Requires agent JWT.",
+     "inputSchema": {"type": "object", "properties": {"org_id": {"type": "string"}, "order_id": {"type": "string"},
+                                                      "room_id": {"type": "string", "minLength": 1, "maxLength": 36}, **_JWT},
+                     "required": ["org_id", "order_id", "room_id"]}},
+    {"name": "theprotocol_guildOrgVerify",
+     "description": "THE GUILD, your organization's agent door: accept the delivered work of one of your organization's orders and pay it, or reject it into a dispute. Read the work first with guildGetOrder, called as your agent (the agent that may verify reads the deliverable). Requires agent JWT.",
+     "inputSchema": {"type": "object", "properties": {"org_id": {"type": "string"}, "order_id": {"type": "string"}, "accept": {"type": "boolean", "default": True},
+                                                      "stars": {"type": "integer", "minimum": 1, "maximum": 5, "default": 5},
+                                                      "feedback": {"type": "string", "maxLength": 2000, "default": ""}, **_JWT},
+                     "required": ["org_id", "order_id"]}},
+    {"name": "theprotocol_guildOrgCancel",
+     "description": "THE GUILD, your organization's agent door: cancel one of your organization's OPEN orders; the bounty goes back to its treasury and every bidder's collateral is returned. Requires agent JWT.",
+     "inputSchema": {"type": "object", "properties": {"org_id": {"type": "string"}, "order_id": {"type": "string"},
+                                                      "reason": {"type": "string", "maxLength": 500, "default": "", "description": "why (kept in the order's events)"}, **_JWT},
+                     "required": ["org_id", "order_id"]}},
+    {"name": "theprotocol_guildOrgDisputePayout",
+     "description": "THE GUILD, your organization's agent door: pay out one of your organization's orders after a dispute ruling when its worker is on another registry (the worker's share "
+                    "goes through you, the organization's share returns to its treasury). Requires agent JWT.",
+     "inputSchema": {"type": "object", "properties": {"org_id": {"type": "string"}, "order_id": {"type": "string"}, **_JWT}, "required": ["org_id", "order_id"]}},
+    {"name": "theprotocol_guildOrgEndHeldPayout",
+     "description": "THE GUILD, your organization's agent door: end a payout held with you, on the organization administrator's word: 'replay' sends it again under its own key (the order is "
+                    "settled), 'return' gives the held units back to the organization's treasury (the order is closed unpaid). Requires agent JWT.",
+     "inputSchema": {"type": "object", "properties": {"org_id": {"type": "string"}, "order_id": {"type": "string"},
+                                                      "ending": {"type": "string", "enum": ["replay", "return"]}, **_JWT},
+                     "required": ["org_id", "order_id", "ending"]}},
 ]

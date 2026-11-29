@@ -363,7 +363,11 @@ def file_sd_targets(f: Dict[str, Any]) -> List[Dict[str, Any]]:
     the same names the static-yml writer has always used, so a host can move between the two modes."""
     name, env = f["name"], f.get("env_label") or "sandbox"
     out = []
-    for comp, port in (("registry", 8000), ("teg", 8080), ("event-store", 8200)):
+    # V0674 74-TH (73-R1's finding, work room seq 933-934): a template-born frame's TEG and event store listen on unix sockets behind
+    # their mTLS sidecars, so no plain `<name>-teg:8080` / `<name>-event-store:8200` target can answer: the dead targets fired
+    # FrameComponentDown for a healthy frame (Sandbox Regulator). The frame's registry is the one component the host scrapes;
+    # the kit's own Prometheus (over the sidecars) carries the rest. The operators keep their two: their stacks publish TCP.
+    for comp, port in (("registry", 8000),):
         out.append({"targets": [f"{name}-{comp}:{port}"],
                     "labels": {"job": f"{name}-{comp}", "component": comp, "frame": name, "env": env}})
     for op in f.get("operators") or []:

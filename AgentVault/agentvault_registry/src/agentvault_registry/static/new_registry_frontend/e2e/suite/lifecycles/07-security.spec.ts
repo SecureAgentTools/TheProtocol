@@ -49,8 +49,8 @@ test('security_2fa_and_recovery_password', async ({ page, context, steps, api, a
     await page.locator('input[autocomplete="username"]').fill(dev.email)
     await page.locator('input[autocomplete="current-password"]').fill(dev.password)
     await page.locator('form button[type="submit"]').click()
-    await nextStepAfter(usedStep)  // the server refuses a code it has already accepted
-    await typeCode(totp(secret))
+    usedStep = await nextStepAfter(usedStep)  // the server refuses a code it has already accepted
+    await typeCode(totp(secret, usedStep))
     // The prompt submits itself on the sixth digit; a Verify button is pressed only if it is still waiting.
     const verify = page.getByRole('button', { name: /^verify$/i })
     const arrived = page.locator('.sidebar-logout')
@@ -67,6 +67,13 @@ test('security_2fa_and_recovery_password', async ({ page, context, steps, api, a
     await expect(pw).toBeVisible()
     await a11y(page, 'twofa-disable')
     await pw.fill(dev.password)
+    // since V0619 the dialog (and the server) ask for a current authenticator code as well as the password: a code
+    // from a step the sign-in did not use (the server refuses one it has already accepted)
+    const code = page.locator('#disable-code')
+    if (await code.count()) {
+      usedStep = await nextStepAfter(usedStep)
+      await code.fill(totp(secret, usedStep))
+    }
     await page.getByRole('button', { name: /^disable 2fa$/i }).last().click()
     // the outcome, not the press: the modal closes on success and the page says 2FA is off
     await expect(pw, 'the disable dialog closes on success').toHaveCount(0)

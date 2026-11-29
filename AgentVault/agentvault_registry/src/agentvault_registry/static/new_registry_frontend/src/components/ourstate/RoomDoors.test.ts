@@ -48,8 +48,39 @@ describe('the room doors', () => {
     const w = mount(RoomDoors, { props: { token: 't', joinAddress: ADDR } })
     await w.find('[data-testid="room-join-form"]').trigger('submit')
     await flushPromises()
-    expect(w.find('[data-testid="room-note"]').text()).toContain('operators decide')
+    // V0670 70-C7: the moderators decide, and the request waits under Requests (it no longer appears "here")
+    expect(w.find('[data-testid="room-note"]').text()).toContain('moderators decide')
+    expect(w.find('[data-testid="room-note"]').text()).toContain('Requests')
     expect(w.emitted('opened')).toBeUndefined()
+  })
+
+  it('a second join while the request waits says it is still waiting and opens nothing (V0670 70-C7)', async () => {
+    m.join.mockResolvedValue({ conversation_id: 'mirror2', state: 'pending', still_pending: true, local: false })
+    const w = mount(RoomDoors, { props: { token: 't', joinAddress: ADDR } })
+    await w.find('[data-testid="room-join-form"]').trigger('submit')
+    await flushPromises()
+    expect(w.find('[data-testid="room-note"]').text()).toContain('still waiting')
+    expect(w.emitted('opened')).toBeUndefined()
+  })
+
+  it('an address with text around it joins by the address alone (Batch B P2, R4)', async () => {
+    m.join.mockResolvedValue({ conversation_id: 'r1', state: 'active', local: true })
+    const w = mount(RoomDoors, { props: { token: 't' } })
+    await w.find('[data-testid="room-join-door"]').trigger('click')
+    await w.find('[data-testid="room-address-in"]').setValue(`the work room: ${ADDR}. Join it.`)
+    await w.find('[data-testid="room-join-form"]').trigger('submit')
+    await flushPromises()
+    expect(m.join).toHaveBeenCalledWith('t', ADDR)
+    expect(w.emitted('opened')?.[0]).toEqual(['r1'])
+  })
+
+  it('a join that names no conversation opens nothing and says where the room is (Batch B P2, R4)', async () => {
+    m.join.mockResolvedValue({ state: 'active', local: true })     // an answer from before the fix
+    const w = mount(RoomDoors, { props: { token: 't', joinAddress: ADDR } })
+    await w.find('[data-testid="room-join-form"]').trigger('submit')
+    await flushPromises()
+    expect(w.emitted('opened')).toBeUndefined()
+    expect(w.find('[data-testid="room-note"]').text()).toContain('in your list')
   })
 
   it('a link fills the address in and joins nobody until the press', async () => {

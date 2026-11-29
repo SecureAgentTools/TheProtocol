@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { resolvePeerAsset } from '@/services/peerAssets'
+import { registryLogo } from '@/services/peerAssets'
 import Icon from '@/components/Icon.vue'
 // RegistryHoverCard — the rich registry hover card, lifted verbatim from
 // AgentWorld's globe tooltip so GalacticMap + UniverseView show the EXACT same
@@ -18,6 +18,11 @@ import { computed } from 'vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import FlareEncirclement from '@/components/common/FlareEncirclement.vue'
 import { useCurrency } from '@/composables/useCurrency'
+import { useI18n } from '@/composables/useI18n'
+import RegistryPlate from '@/components/registry/RegistryPlate.vue'
+import { topologyFacts } from '@/services/registryCard/topologyFacts'
+import { hoverFacts } from '@/services/registryCard/hoverFacts'
+import { cachedPlates, plateKey } from '@/services/registryCard/usePlate'
 
 interface RegistryVisual {
   iconUrl?: string | null
@@ -48,6 +53,14 @@ export interface RegistryHoverData {
   lastSyncedAt?: string | null
   cardEtag?: string | null
   cardSignatureVerified?: boolean | null
+  /** the card's own registry_card_version; nothing is shown when it is not known */
+  cardVersion?: string | null
+  /** V0677 77-KP: the wider topology slice (DESIGN_2026-11-25_REGISTRY_CARD.md): shown when the row carries them */
+  role?: string | null
+  softwareVersion?: string | null
+  trustDomain?: string | null
+  /** V0677 77-KA: the registry's card declares no position; the view placed it where it could be seen */
+  placedForDisplay?: boolean
   visual?: RegistryVisual | null
   fees?: RegistryFees | null
   frame?: string | null          // 'A' | 'B' | frame name — gates the hop palette
@@ -73,12 +86,22 @@ function formatFeedTime(ts: number): string {
 }
 
 const r = computed(() => props.registry)
+const { t } = useI18n()
+// V0677 77-KP: what is measured and nothing else; the plate only from a verification this browser already made
+const plateEntry = computed(() => cachedPlates(plateKey({ trustDomain: r.value.trustDomain, name: r.value.name })))
+// V0677 77-KH: what the topology row says from the registry's own signed card (display name, unit, stated regulation)
+const rowFacts = computed(() => topologyFacts({ name: r.value.name, trustDomain: r.value.trustDomain }))
+const facts = computed(() => hoverFacts({
+  name: r.value.name, displayName: r.value.displayName || rowFacts.value?.displayName, status: r.value.status, health: r.value.health,
+  agentCount: r.value.agentCount, role: r.value.role, softwareVersion: r.value.softwareVersion,
+  unit: r.value.fees?.settlementCurrency || rowFacts.value?.unit || props.currency || null,
+}, { unknown: t('registryHoverCard.unknown', 'unknown'), plates: plateEntry.value?.plates, frame: plateEntry.value?.frame, stated: rowFacts.value?.regulatedBy }))
 const accent = computed(() => r.value.visual?.orbColor || '#00d2d2')
 const glow = computed(() => r.value.visual?.orbGlowColor || r.value.visual?.orbColor || '#00ffff')
-const statusClass = computed(() => (r.value.status || 'active').toLowerCase())
+const statusClass = computed(() => (facts.value.statusKnown ? String(r.value.status).toLowerCase() : 'unknown'))
 const hopFrame = computed(() => (r.value.frame === 'B' ? 'B' : 'A'))
 const hopHue = computed(() => hopColor(r.value.hopDepth || 0, hopFrame.value))
-const curDesc = computed(() => (props.currency ? describe(props.currency as any) : null))
+const curDesc = computed(() => (facts.value.unit ? describe(facts.value.unit as any) : null))
 const initials = computed(() => (r.value.displayName || r.value.name || '··').slice(0, 2).toUpperCase())
 
 // §2026-06-14 — a PEER registry's icon_url is stored SAME-ORIGIN-relative (the
@@ -88,7 +111,8 @@ const initials = computed(() => (r.value.displayName || r.value.name || '··').
 // against the peer's own host (publicUrl, from its trusted card) so peer avatars
 // (e.g. Frame-B's icon) display everywhere, not only on the peer's own site.
 // Absolute icon_urls + local registry (no host) pass through unchanged.
-const resolvedIconUrl = computed<string | undefined>(() => resolvePeerAsset(r.value.visual?.iconUrl, r.value.publicUrl))
+// T10: a peer registry's logo is drawn by NAME from this registry's route (services/peerAssets.registryLogo); hop 0 is this registry, whose logo stays on its own origin
+const resolvedIconUrl = computed<string | undefined>(() => registryLogo(r.value.name, r.value.visual?.iconUrl, r.value.publicUrl, r.value.hopDepth === 0))
 </script>
 
 <template>
@@ -121,12 +145,12 @@ const resolvedIconUrl = computed<string | undefined>(() => resolvePeerAsset(r.va
         <span style="font-weight:600; color:#001020; font-size:13px">{{ initials }}</span>
       </span>
       <div class="rhc-name-wrap">
-        <span class="rhc-name">{{ r.displayName || r.name }}</span>
-        <span class="rhc-status-badge" :class="statusClass">{{ (r.status || 'ACTIVE').toUpperCase() }}</span>
-        <span v-if="curDesc" class="rhc-hop-badge"
-          :title="`Settlement currency: ${currency}`"
+        <span class="rhc-name">{{ facts.title }}</span>
+        <span class="rhc-status-badge" :class="statusClass" data-testid="rhc-status">{{ facts.status }}</span>
+        <span v-if="curDesc" class="rhc-hop-badge" data-testid="rhc-unit"
+          :title="`Settlement currency: ${facts.unit}`"
           :style="{ borderColor: curDesc.accent + '88', color: curDesc.accent }">
-          <span aria-hidden="true">{{ curDesc.glyph }}</span> {{ currency }}
+          <span aria-hidden="true">{{ curDesc.glyph }}</span> {{ facts.unit }}
         </span>
         <span v-if="(r.hopDepth || 0) > 0" class="rhc-hop-badge"
           :style="{ borderColor: hopHue + '88', color: hopHue }">
@@ -148,12 +172,23 @@ const resolvedIconUrl = computed<string | undefined>(() => resolvePeerAsset(r.va
       </div>
     </div>
 
+    <RegistryPlate v-if="plateEntry" compact :plates="plateEntry.plates" :frame="plateEntry.frame" />
+    <!-- V0677 77-KH: no plate verified here yet, the card's own statement, said as such -->
+    <div v-if="facts.regulatedByStated" class="rhc-regulated" data-testid="rhc-regulated">
+      <span class="rhc-stat-label">{{ t('registryHoverCard.regulatedBy', 'Regulated by') }}</span>
+      <span class="rhc-reg-who">{{ facts.regulatedBy }}</span>
+      <span v-if="facts.demonstration" class="rhc-reg-demo">{{ t('registryPlate.demonstration', 'DEMONSTRATION') }}</span>
+      <span class="rhc-reg-note">{{ t('registryHoverCard.statedOnCard', 'as its card states') }}</span>
+    </div>
+    <div v-if="r.placedForDisplay" class="rhc-placed" data-testid="rhc-placed">{{ t('registryHoverCard.placedForDisplay', 'Placed for display: its card declares no position') }}</div>
     <div class="rhc-detail" v-if="r.publicUrl"><span class="rhc-url">{{ r.publicUrl }}</span></div>
     <div class="rhc-desc" v-if="r.description">{{ r.description }}</div>
 
     <div class="rhc-stats">
-      <span class="rhc-stat"><span class="rhc-stat-label">Health</span><span class="rhc-stat-value" style="color:#00e676">{{ r.health != null ? r.health + '%' : '100%' }}</span></span>
-      <span class="rhc-stat"><span class="rhc-stat-label">Agents</span><span class="rhc-stat-value">{{ r.agentCount ?? 0 }}</span></span>
+      <span class="rhc-stat"><span class="rhc-stat-label">{{ t('registryHoverCard.health', 'Health') }}</span><span class="rhc-stat-value" :class="{ 'rhc-v--ok': r.health != null }" data-testid="rhc-health">{{ facts.health }}</span></span>
+      <span class="rhc-stat"><span class="rhc-stat-label">{{ t('registryHoverCard.agents', 'Agents') }}</span><span class="rhc-stat-value" data-testid="rhc-agents">{{ facts.agents }}</span></span>
+      <span class="rhc-stat" v-if="facts.role"><span class="rhc-stat-label">{{ t('registryHoverCard.role', 'Role') }}</span><span class="rhc-stat-value" style="font-size:11px">{{ facts.role }}</span></span>
+      <span class="rhc-stat" v-if="facts.softwareVersion"><span class="rhc-stat-label">{{ t('registryHoverCard.software', 'Software') }}</span><span class="rhc-stat-value" style="font-size:11px">{{ facts.softwareVersion }}</span></span>
       <span class="rhc-stat" v-if="r.protocolVersion"><span class="rhc-stat-label">Protocol</span><span class="rhc-stat-value" style="font-size:11px">v{{ r.protocolVersion }}</span></span>
     </div>
 
@@ -186,7 +221,7 @@ const resolvedIconUrl = computed<string | undefined>(() => resolvePeerAsset(r.va
     <div class="rhc-sync" v-if="r.cardEtag">
       <span class="rhc-stat-label">Card</span>
       <span :style="{ color: r.cardSignatureVerified ? '#00e676' : '#ffaa00', fontSize: '10px', marginLeft: '4px' }">
-        {{ r.cardSignatureVerified ? '✓ SIGNED' : '⚠ UNSIGNED' }} v0.4
+        {{ r.cardSignatureVerified ? '✓ SIGNED' : '⚠ UNSIGNED' }}<template v-if="r.cardVersion"> v{{ r.cardVersion }}</template>
       </span>
     </div>
     <div class="rhc-sync" v-if="r.lastSyncedAt">
@@ -235,9 +270,17 @@ const resolvedIconUrl = computed<string | undefined>(() => resolvePeerAsset(r.va
 .rhc-stat { display: flex; flex-direction: column; gap: 1px; }
 .rhc-stat-label { font-size: 9px; text-transform: uppercase; letter-spacing: 0.5px; color: #78909c; }
 .rhc-stat-value { font-size: 13px; font-weight: 700; color: #e0e0e0; }
+.rhc-v--ok { color: #00e676; }
+.rhc-placed { font-size: 10px; font-style: italic; color: #90a4ae; margin: 2px 0; }
+.rhc-status-badge.unknown { background: rgba(144,164,174,0.15); border: 1px solid rgba(144,164,174,0.4); color: #90a4ae; }
 .rhc-fee-rail { background: rgba(255,255,255,0.03); border-radius: 6px; padding: 5px 8px; margin-top: 5px; }
 .rhc-auth { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .rhc-auth-tag { font-size: 9px; padding: 1px 5px; background: rgba(171,71,188,0.15); border: 1px solid rgba(171,71,188,0.35); border-radius: 3px; color: #ce93d8; text-transform: capitalize; }
 .rhc-sync { display: flex; align-items: center; gap: 4px; margin-top: 4px; }
 .rhc-hint { margin-top: 7px; font-size: 9.5px; letter-spacing: 0.04em; color: rgba(255,255,255,0.45); text-transform: uppercase; }
+/* V0677 77-KH: the regulated-by line a card states (a verified plate is RegistryPlate) */
+.rhc-regulated { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 6px 0 2px; font-size: 11px; }
+.rhc-reg-who { color: inherit; }
+.rhc-reg-demo { font-size: 9px; letter-spacing: 0.08em; padding: 0 4px; border: 1px solid currentColor; opacity: 0.8; }
+.rhc-reg-note { opacity: 0.6; font-style: italic; }
 </style>

@@ -19,7 +19,7 @@ from __future__ import annotations
 from agentvault_registry.main import app
 from agentvault_registry.services import admin_route_rule as R
 
-FLAGS = {"treasury", "support", "enforcement", "federation", "platform"}
+FLAGS = {"treasury", "support", "enforcement", "federation", "platform", "regulator"}  # V0675 75-RO: the regulator officials' narrow flag
 
 
 def _rule():

@@ -15,23 +15,30 @@
 // V0658 (v) also: each firm shows its hosted logo (services/orgMark.ts), and its
 // member agents' own settled work as a line of its own beside the firm's count.
 // ─────────────────────────────────────────────────────────────────────────────
-import { nextTick, reactive, ref, onMounted } from 'vue'
+import { nextTick, reactive, ref, onMounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import { useI18n } from '@/composables/useI18n'
 import { apiClient } from '@/services/api/client'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
-import { safeLogo } from '@/services/orgMark'
-import { agentsWork, agentsWorkIsNone, AGENTS_NONE_WHY } from '@/services/firmCounts'
+import { AGENTS_NONE_WHY, agentsWorkIsNone } from '@/services/firmCounts'
 import { firmBountyDoor } from './firmBountyDoor'
+// V0670 70-V5: the federation's firms beside this registry's own, drawn by the one rule the directory beside the open books reads too
+import { loadFederatedFirms } from '@/services/federatedFirms'
+import { byAgentsNotStated, countLine, firmFromLocal, foldFirms, firmDoors, settledBlock, type FirmCard } from '@/services/firmCard'
 
-const { t } = useI18n()
+const { t, tp } = useI18n()
 const router = useRouter()
 const route = useRoute()
 const emit = defineEmits<{ (e: 'engage', did: string): void }>()
 
 const loading = ref(true)
-const firms = ref<any[]>([])
+const localFirms = ref<FirmCard[]>([])
+const remoteFirms = ref<FirmCard[]>([])
+// the federation's part: 'off' = this registry reads no index; 'failed' = it could not be read (the local list stays and SAYS so: unknown is not none)
+const fedState = ref<'loading' | 'ready' | 'off' | 'unsupported' | 'failed'>('loading')
+const mine = ref<{ name?: string | null; origin?: string | null } | null>(null)
+const firms = computed<FirmCard[]>(() => foldFirms(localFirms.value, remoteFirms.value, mine.value).cards)
 
 const firmSpotlight = ref('')      // slug of the voice-matched card
 const firmMiss = ref('')           // the honest no-match note
@@ -45,10 +52,11 @@ async function load() {
   firmsFailed.value = false
   try {
     const { data } = await apiClient.get('/organizations/discover/firms', { params: { limit: 12 } })
-    firms.value = data?.firms || []
-  } catch { firms.value = []; firmsFailed.value = true }
+    localFirms.value = (data?.firms || []).map((f: any) => firmFromLocal(f, mine.value))
+  } catch { localFirms.value = []; firmsFailed.value = true }
   finally { loading.value = false }
   if (firmsFailed.value) return
+  await loadFederation()
   // §VOICEHIRE — "hire the firm <name>": spotlight the match, say a miss out
   // loud (never a silent lane pretending the ask landed), scrub the param.
   const asked = String(route.query.firm || '').trim().toLowerCase()
@@ -56,7 +64,7 @@ async function load() {
     const hit = firms.value.find(f =>
       String(f.name || '').toLowerCase().includes(asked) || String(f.slug || '').toLowerCase().includes(asked))
     if (hit) {
-      firmSpotlight.value = hit.slug
+      firmSpotlight.value = hit.slug || ''
       await nextTick()
       document.querySelector(`[data-testid="fl-firm-${hit.slug}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
     } else {
@@ -66,20 +74,34 @@ async function load() {
   }
 }
 
-function postBounty(f: any) {
-  router.push(firmBountyDoor({ org_id: f.org_id, name: f.name }))
+/** The federation's listed firms, read from the index this registry's config names. A registry with no index, an index that predates the question, and a read
+ *  that failed are three different sentences (the list of this registry's own firms is shown in all three). */
+async function loadFederation() {
+  fedState.value = 'loading'
+  remoteFirms.value = []
+  const out = await loadFederatedFirms()
+  mine.value = out.mine
+  localFirms.value = localFirms.value.map((c) => ({ ...c, homeOrigin: out.mine?.origin || c.homeOrigin }))
+  remoteFirms.value = out.firms
+  fedState.value = out.state === 'ready' ? 'ready' : out.state
+}
+
+/** the link to a remote firm's page at its home (the type of the door narrows here; a template cannot) */
+function homeUrl(f: FirmCard): string | null {
+  const d = firmDoors(f).bounty
+  return d.kind === 'remote' ? d.url : null
+}
+
+function postBounty(f: FirmCard) {
+  router.push(firmBountyDoor({ org_id: f.id, name: f.name }))
 }
 
 // V0658 (v), item 1: the logo this registry hosts for the organization (the list is this registry's own, so its address
 // is a path here); anything else, or an image that does not load, keeps the placeholder mark.
 const brokenLogo = reactive<Record<string, boolean>>({})
-function logoOf(f: any): string | null {
-  return brokenLogo[f.org_id] ? null : safeLogo({ logo: typeof f.logo === 'string' ? f.logo : null, home: null })
+function logoOf(f: FirmCard): string | null {
+  return brokenLogo[f.key] ? null : f.logo
 }
-
-// V0666: the firm's agents' settled work (delivered and commissioned, by the organization at the award), as the registry
-// answered it; absent means not known (services/firmCounts: the one reading)
-function agentsOf(f: any) { return agentsWork(f?.member_work) }
 
 onMounted(load)
 </script>
@@ -102,53 +124,76 @@ onMounted(load)
     <div v-else class="fl-grid">
       <p v-if="firmMiss" class="fl-miss" data-testid="fl-firm-miss">
         {{ t('firmsLane.voiceMiss', 'No firm here matched') }} “{{ firmMiss }}”</p>
-      <div v-for="f in firms" :key="f.org_id" class="fl-card"
-           :class="{ 'fl-spot': firmSpotlight === f.slug }" :data-testid="'fl-firm-' + f.slug">
+      <div v-for="f in firms" :key="f.key" class="fl-card"
+           :class="{ 'fl-spot': firmSpotlight === f.slug, 'fl-card--remote': f.remote }" :data-testid="'fl-firm-' + (f.slug || f.id)"
+           :data-remote="f.remote ? '1' : '0'">
         <div class="fl-card-top">
-          <span class="fl-logo" :data-testid="'fl-logo-' + f.slug" aria-hidden="true">
+          <span class="fl-logo" :data-testid="'fl-logo-' + (f.slug || f.id)" aria-hidden="true">
             <img v-if="logoOf(f)" :src="logoOf(f) || undefined" alt="" loading="lazy" referrerpolicy="no-referrer"
-                 @error="brokenLogo[f.org_id] = true" />
+                 @error="brokenLogo[f.key] = true" />
             <span v-else class="fl-logo-mark">◈</span>
           </span>
           <span class="fl-name">{{ f.name }}</span>
-          <span v-if="f.transparency" class="fl-open" :title="t('firmsLane.openTip', 'This firm publishes its work records on a public feed')">
+          <span v-if="f.openBooks" class="fl-open"
+                :title="f.remote ? tp('firmsLane.openTipRemote', '{home} states that this firm publishes its work records on a public feed: open its page there to read them.', { home: f.homeName || t('firmsLane.homeUnknown', 'another registry') })
+                  : t('firmsLane.openTip', 'This firm publishes its work records on a public feed')">
             {{ t('firmsLane.open', 'open books') }}
           </span>
         </div>
+        <p v-if="f.remote" class="fl-home" :data-testid="'fl-home-' + (f.slug || f.id)">
+          {{ tp('firmsLane.home', 'On {home}', { home: f.homeName || t('firmsLane.homeUnknown', 'another registry') }) }}
+          <template v-if="countLine(f, t, tp)"> · {{ countLine(f, t, tp) }}</template>
+        </p>
         <p v-if="f.description" class="fl-desc">{{ f.description }}</p>
-        <!-- honest zeros ARE the card face (§DISCREFINE) -->
-        <div class="fl-proof" data-testid="fl-proof">
-          <span class="fl-label">{{ t('firmsLane.asFirm', 'As the firm') }}</span>
-          <span class="fl-stat"><strong>{{ f.verified_jobs }}</strong> {{ t('firmsLane.jobs', 'jobs delivered') }}</span>
-          <span class="fl-stat"><strong>{{ f.commissioned }}</strong> {{ t('firmsLane.commissioned', 'commissioned') }}</span>
-          <span class="fl-stat" v-if="f.stars_n > 0"><strong>{{ f.stars_avg }}</strong>★ ({{ f.stars_n }})</span>
-          <span class="fl-stat fl-stat--zero" v-else>{{ t('firmsLane.noStars', 'no ratings yet') }}</span>
-        </div>
-        <!-- V0658 (v), item 6: what its member agents settled on their own, on a line of its own: never added into the
-             firm's count above, and no line at all when the registry could not say (unknown is not zero) -->
-        <div v-if="agentsOf(f)" class="fl-proof fl-members" data-testid="fl-members"
-             :title="t('firmsLane.memberTip', 'Guild work the firm\'s agents did or posted as themselves, not as the firm. Counted by the organization each belonged to when the order was awarded, shown apart from the firm\'s own count, never added to it.')">
-          <span class="fl-label">{{ t('firmsLane.memberLabel', 'By its agents') }}</span>
-          <template v-if="!agentsWorkIsNone(agentsOf(f))">
-            <span class="fl-stat"><strong>{{ agentsOf(f)!.jobs }}</strong> {{ t('firmsLane.jobs', 'jobs delivered') }}</span>
-            <span class="fl-stat"><strong>{{ agentsOf(f)!.commissioned }}</strong> {{ t('firmsLane.commissioned', 'commissioned') }}</span>
-          </template>
-          <span v-else class="fl-stat fl-stat--zero" data-testid="fl-members-none">{{ t('firmsLane.agentsNone', 'none yet') }} · {{ t('firmsLane.agentsWhy', AGENTS_NONE_WHY) }}</span>
+        <a v-if="f.website" class="fl-site" :href="f.website" target="_blank" rel="noopener noreferrer nofollow">{{ f.website }}</a>
+        <!-- V0670 70-V5: ONE compact block of settled work. "delivered" and "commissioned" are said once, as the columns; the rows are the firm's own work
+             and, apart, its agents' (never added into the firm's). A part the registry did not say has no row (unknown is not zero), and a "none yet" says why.
+             V0674 74-X5: a firm of ANOTHER registry whose home states nothing of its agents' work has a row that says "not stated", which is not "none". -->
+        <div class="fl-settled" data-testid="fl-proof">
+          <div class="fl-srow fl-shead">
+            <span class="fl-label">{{ t('firmsLane.settled', 'Settled work') }}</span>
+            <span class="fl-label">{{ t('firmsLane.delivered', 'delivered') }}</span>
+            <span class="fl-label">{{ t('firmsLane.commissionedCol', 'commissioned') }}</span>
+            <span class="fl-label">{{ t('firmsLane.rating', 'rating') }}</span>
+          </div>
+          <div v-if="settledBlock(f).asFirm" class="fl-srow" data-testid="fl-asfirm">
+            <span class="fl-label">{{ t('firmsLane.asFirm', 'As the firm') }}</span>
+            <span class="fl-stat"><strong>{{ settledBlock(f).asFirm!.delivered }}</strong></span>
+            <span class="fl-stat" :title="settledBlock(f).asFirm!.commissioned === null ? t('firmsLane.notInIndex', 'The federated index does not carry this count') : undefined">
+              <strong v-if="settledBlock(f).asFirm!.commissioned !== null">{{ settledBlock(f).asFirm!.commissioned }}</strong><span v-else>–</span>
+            </span>
+            <span v-if="f.stars" class="fl-stat fl-stars" data-testid="fl-rating"><strong>{{ f.stars.avg }}</strong>★ ({{ f.stars.n }})</span>
+            <span v-else class="fl-stat fl-stat--zero fl-stars" data-testid="fl-rating">{{ f.remote ? '–' : t('firmsLane.noStars', 'no ratings yet') }}</span>
+          </div>
+          <div v-if="f.byAgents" class="fl-srow fl-members" data-testid="fl-members"
+               :title="(t('firmsLane.memberTip', 'Guild work the firm\'s agents did or posted as themselves, not as the firm. Counted by the organization each belonged to when the order was awarded, shown apart.')) + (f.remote ? ' ' + t('firmsLane.memberTipHome', 'Stated by the firm\'s home registry; this registry does not count it.') : '')">
+            <span class="fl-label">{{ t('firmsLane.memberLabel', 'By its agents') }}</span>
+            <template v-if="!agentsWorkIsNone(f.byAgents)">
+              <span class="fl-stat"><strong>{{ f.byAgents.jobs }}</strong></span>
+              <span class="fl-stat"><strong>{{ f.byAgents.commissioned }}</strong></span>
+            </template>
+            <span v-else class="fl-stat fl-stat--zero fl-none" data-testid="fl-members-none">{{ t('firmsLane.agentsNone', 'none yet') }} · {{ t('firmsLane.agentsWhy', AGENTS_NONE_WHY) }}</span>
+          </div>
+          <div v-else-if="byAgentsNotStated(f)" class="fl-srow fl-members fl-members--unstated" data-testid="fl-members-unstated"
+               :title="t('firmsLane.notStatedTip', 'This firm\'s home registry does not state the work its agents did (an older registry, or a read that failed). That is not the same as none.')">
+            <span class="fl-label">{{ t('firmsLane.memberLabel', 'By its agents') }}</span>
+            <span class="fl-stat fl-stat--zero fl-none">{{ t('firmsLane.notStated', 'not stated') }}</span>
+          </div>
         </div>
         <div class="fl-doors">
-          <button
-            class="fl-btn fl-btn--primary"
-            :disabled="!f.engage_available"
-            :title="f.engage_available ? t('firmsLane.engageTip', 'Open the firm\'s intake agent') : f.engage_reason"
-            :data-testid="'fl-engage-' + f.slug"
-            @click="f.engage_available && emit('engage', f.intake_agent_did)"
-          >{{ t('firmsLane.engage', 'Engage') }}</button>
-          <button class="fl-btn" :data-testid="'fl-bounty-' + f.slug" @click="postBounty(f)">
+          <button v-if="firmDoors(f).engage" class="fl-btn fl-btn--primary" :title="t('firmsLane.engageTip', 'Open the firm\'s intake agent')"
+                  :data-testid="'fl-engage-' + (f.slug || f.id)" @click="emit('engage', firmDoors(f).engage!.did)">{{ t('firmsLane.engage', 'Engage') }}</button>
+          <button v-if="firmDoors(f).bounty.kind === 'local'" class="fl-btn" :data-testid="'fl-bounty-' + (f.slug || f.id)" @click="postBounty(f)">
             {{ t('firmsLane.bounty', 'Post a bounty to this firm') }}
           </button>
+          <a v-else-if="homeUrl(f)" class="fl-btn fl-link" :href="homeUrl(f)!" target="_blank" rel="noopener noreferrer"
+             :data-testid="'fl-home-link-' + (f.slug || f.id)">{{ tp('firmsLane.openAtHome', 'Open it on {home}', { home: f.homeName || '' }) }}</a>
         </div>
-        <p v-if="!f.engage_available" class="fl-shut">{{ f.engage_reason }}</p>
+        <p v-if="f.remote" class="fl-shut" :data-testid="'fl-remote-why-' + (f.slug || f.id)">
+          {{ tp('firmsLane.remoteWhy', 'This firm lives on {home}: its orders are posted and its work engaged there.', { home: f.homeName || t('firmsLane.homeUnknown', 'another registry') }) }}
+        </p>
       </div>
+      <p v-if="fedState === 'failed'" class="fl-fed" data-testid="fl-fed-failed">{{ t('firmsLane.fedFailed', 'The federation\'s firms could not be read just now: only this registry\'s are shown.') }}</p>
     </div>
   </section>
 </template>
@@ -218,4 +263,16 @@ onMounted(load)
 .fl-shut { font-size: 0.68rem; color: rgba(148, 163, 184, 0.8); margin: 6px 0 0; }
 .fl-miss { font-size: .8rem; color: var(--nc-warning, #e8b348); margin: 0 0 8px; }
 .fl-spot { outline: 2px solid var(--nc-accent, #22d3ee); outline-offset: 2px; border-radius: 10px; }
+
+/* V0670 70-V5: the compact settled-work block, the home line, the website, the federation note */
+.fl-settled { margin-top: 10px; display: grid; gap: 4px; }
+.fl-srow { display: grid; grid-template-columns: minmax(84px, 1.2fr) 1fr 1.2fr 1.2fr; align-items: baseline; gap: 10px; }
+.fl-shead .fl-label { font-size: 0.56rem; }
+.fl-stars { white-space: nowrap; }
+.fl-none { grid-column: 2 / -1; }
+.fl-card--remote { border-style: dashed; }   /* a firm of another registry: the card reads as someone else's */
+.fl-home { font-size: 0.7rem; color: rgba(148, 163, 184, 0.9); margin: 4px 0 0; }
+.fl-site { display: block; font-size: 0.7rem; margin-top: 4px; color: rgba(var(--nc-primary-rgb), 0.9); overflow-wrap: anywhere; }
+.fl-link { text-decoration: none; display: inline-block; }
+.fl-fed { grid-column: 1 / -1; font-size: 0.74rem; color: rgba(148, 163, 184, 0.9); margin: 0; }
 </style>

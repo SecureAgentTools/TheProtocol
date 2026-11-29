@@ -121,6 +121,54 @@ describe('the registries the index knows, on the Federation Peers page', () => {
   })
 })
 
+describe('V0674 74-X3: several indexes, their union', () => {
+  beforeEach(() => { h.get.mockReset() })
+
+  const two = (rows: any[], indexes: any[]) => ({ ...OK, registries: rows, indexes })
+  const both = [{ index: 'index-a.example.org', answered: true, registries: 2, error: null },
+    { index: 'index-b.example.org', answered: true, registries: 1, error: null }]
+
+  it('an index that did not answer is named, and the others still answer', async () => {
+    answer(200, two([reg('eu', 'peer', { indexes: ['index-b.example.org'] })], [
+      { index: 'index-a.example.org', answered: false, registries: null, error: 'the federated index is unreachable' },
+      { index: 'index-b.example.org', answered: true, registries: 1, error: null }]))
+    const w = await view()
+    const notes = w.findAll('[data-testid="ixr-index-failed"]')
+    expect(notes).toHaveLength(1)
+    expect(notes[0].text()).toContain('index-a.example.org')
+    expect(notes[0].text()).toContain('the federated index is unreachable')
+    expect(w.find('[data-testid="ixr-row-eu"]').exists()).toBe(true)
+    expect(w.find('[data-testid="ixr-error"]').exists()).toBe(false)
+  })
+
+  it('a disagreement between indexes is marked on the row, naming the other card', async () => {
+    answer(200, two([reg('eu', 'peer', { card_etag: 'e-new', indexes: ['index-a.example.org', 'index-b.example.org'], indexes_disagree: true,
+      other_cards: [{ index: 'index-b.example.org', card_etag: 'e-old', signed_at: '2026-11-22T10:00:00+00:00' }] })], both))
+    const w = await view()
+    const mark = w.find('[data-testid="ixr-row-eu"] [data-testid="ixr-disagree"]')
+    expect(mark.exists()).toBe(true)
+    expect(mark.text()).toContain('index-b.example.org')
+    expect(mark.text()).toContain('e-old')
+  })
+
+  it('a registry one index lists without a card is shown verified, that index noted', async () => {
+    answer(200, two([reg('eu', 'peer', { indexes: ['index-b.example.org'], listed_without_card_by: ['index-a.example.org'] })], both))
+    const w = await view()
+    expect(w.find('[data-testid="ixr-row-eu"] [data-testid="ixr-without-card"]').text()).toContain('index-a.example.org')
+  })
+
+  it('with several indexes each row names the indexes that serve it; with one, nothing more is said', async () => {
+    answer(200, two([reg('eu', 'peer', { indexes: ['index-a.example.org', 'index-b.example.org'] })], both))
+    let w = await view()
+    expect(w.find('[data-testid="ixr-row-eu"] [data-testid="ixr-served-by"]').text()).toContain('index-a.example.org, index-b.example.org')
+    answer(200, { ...OK, registries: [reg('eu', 'peer', { indexes: ['index-a.example.org'] })],
+      indexes: [{ index: 'index-a.example.org', answered: true, registries: 1, error: null }] })
+    w = await view()
+    expect(w.find('[data-testid="ixr-row-eu"] [data-testid="ixr-served-by"]').exists()).toBe(false)
+    expect(w.find('[data-testid="ixr-index-failed"]').exists()).toBe(false)
+  })
+})
+
 describe('the Federation Peers page mounts it', () => {
   it('with the invitation pointer only for the federation flag', async () => {
     const fs = await import('node:fs')

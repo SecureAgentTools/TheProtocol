@@ -13,7 +13,7 @@ import os
 import pkgutil
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from agentvault_registry.api_tests.federation_suite.decorator import (
     REGISTRY, TestOutcome, execute_test, finish_deferred,
@@ -66,6 +66,25 @@ def _discover_tests() -> int:
     return post
 
 
+def preflight_cause(e: BaseException) -> Tuple[str, str]:
+    """V0679 79-TH: why one registry's login failed, each case as itself: (cause, sentence).
+
+    missing_credential  the password's env var is not set (no login was attempted);
+    login_refused       the registry answered the login with an HTTP status (401, 403, ...);
+    unreachable         nothing answered: no road to it, a connection or name failure, a timeout (curl's own words, or the road's).
+    Before, all three read "credential preflight FAILED", and a registry that could not be reached at all read as a bad password."""
+    from .rig import MCPError, MissingCredential
+    if isinstance(e, MissingCredential):
+        return "missing_credential", f"missing credential: {e.detail.split(' — ')[0]}"
+    if isinstance(e, MCPError):
+        status = str(e.http_status or "").strip()
+        if status.isdigit() and status != "000":
+            return "login_refused", f"login refused (HTTP {status})"
+        said = " ".join(str(e.detail or "").split())[:320] or "no answer"   # room for the road's whole sentence
+        return "unreachable", f"unreachable: {said}"
+    return "unreachable", f"unreachable: {type(e).__name__}: {str(e)[:160]}"
+
+
 async def _preflight_credentials(rig, candidates) -> Optional[Dict[str, Any]]:
     """Authenticate once against every registry the selected tests require.
 
@@ -87,11 +106,14 @@ async def _preflight_credentials(rig, candidates) -> Optional[Dict[str, Any]]:
             await rig.mcp(label)._ensure_jwt()
         except Exception as e:                                     # noqa: BLE001
             rspec = SANDBOX_REGISTRIES[label]
+            cause, sentence = preflight_cause(e)
             broken.append({
                 "label": label,
                 "container": rspec.container,
                 "admin_email": rspec.admin_email,
                 "password_env": rspec.password_env or "(unset: falls back to the shared SANDBOX_ADMIN_PASSWORD)",
+                "cause": cause,
+                "why": sentence,
                 "error": str(e)[:180],
             })
     if not broken:
@@ -99,9 +121,11 @@ async def _preflight_credentials(rig, candidates) -> Optional[Dict[str, Any]]:
                     len(labels), ", ".join(labels))
         return None
 
+    # V0679 79-TH: each registry's own cause first (a missing credential, a refused login, an unreachable registry), then where
+    # it lives; the line keeps its "credential preflight FAILED" prefix, which the nightly reads from the target's log
     detail = "; ".join(
-        "%s -> container=%s email=%s password_env=%s" %
-        (b["label"], b["container"], b["admin_email"], b["password_env"]) for b in broken)
+        "%s: %s -> container=%s email=%s password_env=%s" %
+        (b["label"], b["why"], b["container"], b["admin_email"], b["password_env"]) for b in broken)
     logger.error("[FederationSuite] credential preflight FAILED: %s", detail)
     return {
         "flow_name": "flow_federation_suite_complete",
@@ -115,6 +139,7 @@ async def _preflight_credentials(rig, candidates) -> Optional[Dict[str, Any]]:
             "summary": {"total": len(candidates), "passed": 0, "failed": 0,
                         "skipped": len(candidates), "errored": 0, "vacuous": 0,
                         "pass_pct": 0.0, "skip_census": {"credential_preflight_failed": len(candidates)},
+                        "preflight_causes": {c: sum(1 for b in broken if b["cause"] == c) for c in sorted({b["cause"] for b in broken})},
                         "skips_ok": False,
                         "skip_complaints": ["credential preflight failed -- see broken_registries"]},
             "candidate_count": len(candidates),

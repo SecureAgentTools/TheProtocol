@@ -113,7 +113,7 @@ export const useAuthStore = defineStore('auth', () => {
     if (!u) return false
     return Boolean(
       u.admin_treasury || u.admin_support || u.admin_enforcement ||
-      u.admin_federation || u.admin_platform,
+      u.admin_federation || u.admin_platform || u.admin_regulator,    // V0675 75-RO: a regulator frame's officials
     )
   })
   const isAgent = computed(() => userRole.value === 'agent')
@@ -630,7 +630,7 @@ export const useAuthStore = defineStore('auth', () => {
       if (u.is_admin === true) return true
       const hasAnyAdminFlag = Boolean(
         u.admin_treasury || u.admin_support || u.admin_enforcement ||
-        u.admin_federation || u.admin_platform,
+        u.admin_federation || u.admin_platform || u.admin_regulator,    // V0675 75-RO: each page still asks its own flag
       )
       log.debug('checkAuth(admin):', { is_admin: u.is_admin, hasAnyAdminFlag })
       return hasAnyAdminFlag

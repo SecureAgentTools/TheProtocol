@@ -7,14 +7,18 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from '@/composables/useI18n'
+import { useBacklogTab } from '@/composables/useBacklogTab'
 
 defineProps<{ current: string }>()
 const { t } = useI18n()
+// V0677 77-B3: the Backlog is a fourth tab, there for a linked, active code host account on a registry whose backlog answers
+const { visible: backlogTab } = useBacklogTab()
 // the tab row is where the contributor track opens beside the changes (a tab is one entry here and one route)
 const items = computed(() => [
   { name: 'code-changes', label: t('codeChanges.tabs.changes', 'Changes') },
   { name: 'code-changes-new', label: t('codeChanges.tabs.propose', 'Propose') },
   { name: 'code-changes-track', label: t('codeChanges.tabs.track', 'Track') },
+  ...(backlogTab.value ? [{ name: 'code-changes-backlog', label: t('codeChanges.tabs.backlog', 'Backlog') }] : []),
 ])
 </script>
 

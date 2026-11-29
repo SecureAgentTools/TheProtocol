@@ -15,8 +15,9 @@ import { LOCAL_FRAME } from '@/services/api/eventStoreAdmin'
 import { fxService, fetchFxConfig, type FxConfig, type FxPool, type FxSwapRow, type FxQuote, type CrossFrameAudit, type FxRate, type FxRouteRow, type FxRouteStatus, type FxRouterKeeper, type FxReserveKeeper, type FxDeadLetterRow } from '@/services/api/fx'
 import JsonViewer from '@/components/common/JsonViewer.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import { seamLines, seamVerdictWord, type SeamDeskAnswer } from '@/services/fx/seamLine'
 
-const { t } = useI18n()
+const { t, tp } = useI18n()
 const { describe } = useCurrency()
 const { localFx, localCurrency } = useFrames()   // cached card fx (fallback); this frame's own unit
 const mf = useMultiFrameSession()                // foreign-frame admin tokens (peer-proxy)
@@ -61,6 +62,18 @@ const sweepConfirm = ref(false)
 const sweepError = ref<string | null>(null)
 const sweepResult = ref<{ amount: string; to: string; tx?: string } | null>(null)
 let refreshTimer: ReturnType<typeof setInterval> | null = null
+
+// V0677 77-S5: the seam between two frames, one line in the integrity card: the independent auditor's newest
+// verdict per pair this frame is in (TPSA-SEAM-1.0), read through the registry (the auditor serves no CORS headers).
+const seam = ref<SeamDeskAnswer | null>(null)
+const seamLoaded = ref(false)
+const seamFailed = ref(false)
+const seamRows = computed(() => seamLines(seam.value, Date.now()))
+async function loadSeam() {
+  try { seam.value = await fxService.seam(); seamFailed.value = false }
+  catch { seamFailed.value = true }
+  finally { seamLoaded.value = true }
+}
 
 // ── derived ────────────────────────────────────────────────────────────────
 // §FEFRAME W2: the pool's legs as the rate names them (local_currency = this frame's unit, the x leg; peer_currency =
@@ -310,7 +323,7 @@ async function doSweep() {
 }
 // loadConfig is part of refresh now — a transient miss on mount self-heals on the
 // next tick instead of stranding the desk on "FX off here" until a manual reload.
-function refreshAll() { void loadConfig(); void loadRate(); void loadPool(); void loadFeed(); void loadAudit(); void loadRouteStatus(); void loadKeepers(); void loadDeadLetters() }
+function refreshAll() { void loadConfig(); void loadRate(); void loadPool(); void loadFeed(); void loadAudit(); void loadRouteStatus(); void loadKeepers(); void loadDeadLetters(); void loadSeam() }
 
 // §FEDEVENTS: the default IS the local frame (sentinel — correct on every
 // deployment, hetzner included), so the old letter-guessing auto-target watches
@@ -322,7 +335,7 @@ watch(selectableFrames, (opts) => {
 
 onMounted(() => {
   void loadConfig(); void loadRate(); void loadPool(); void loadFeed(); void loadAudit(); void loadRouteStatus()
-  void loadKeepers(); void loadDeadLetters()
+  void loadKeepers(); void loadDeadLetters(); void loadSeam()
   refreshTimer = setInterval(refreshAll, 30000)
 })
 onUnmounted(() => { if (refreshTimer) clearInterval(refreshTimer) })
@@ -443,6 +456,24 @@ onUnmounted(() => { if (refreshTimer) clearInterval(refreshTimer) })
             </div>
           </div>
         </template>
+        <div class="fx-seam" data-testid="fx-seam">
+          <div class="fx-seam-label">{{ t('adminFxView.seamLabel', 'Between frames (independent auditor)') }}</div>
+          <ReadFailedNotice v-if="seamFailed" :retry="loadSeam" dense data-testid="fx-seam-unread" />
+          <div v-else-if="!seamLoaded" class="fx-muted">{{ t('adminFxView.seamReading', 'Reading the auditor') }}</div>
+          <div v-else-if="!seam" class="fx-muted" data-testid="fx-seam-none">{{ t('adminFxView.seamNotPublished', 'The auditor publishes no seam verdicts.') }}</div>
+          <div v-else-if="!seamRows.length" class="fx-muted" data-testid="fx-seam-nopair">
+            {{ tp('adminFxView.seamNoPair', 'No seam verdict names this frame yet (auditor mode {mode}).', { mode: seam.mode }) }}
+          </div>
+          <template v-else>
+          <a v-for="l in seamRows" :key="l.pair" class="fx-seam-row" :href="l.link" target="_blank" rel="noopener"
+             :data-verdict="l.verdict" data-testid="fx-seam-row">
+            <span class="fx-pill" :class="{ 'fx-pill--ok': l.tone === 'ok', 'fx-pill--refund': l.tone === 'warn', 'fx-pill--dead': l.tone === 'bad' }">{{ seamVerdictWord(l.verdict) }}</span>
+            <span class="fx-seam-pair">&harr; {{ l.other }}</span>
+            <span class="fx-seam-counts">{{ tp('adminFxView.seamCounts', '{matched} matched · {open} in flight or refunded · {late} late · {broken} unequal or orphan · {nm} not measured', { matched: l.matched, open: l.inFlight, late: l.late, broken: l.broken, nm: l.notMeasured }) }}</span>
+            <span class="fx-seam-at" :class="{ 'fx-seam-stale': l.stale }">{{ tp('adminFxView.seamComputed', 'computed {time}Z, mode {mode}', { time: l.computedAt.slice(11, 19), mode: l.mode }) }}<template v-if="l.stale"> · {{ t('adminFxView.seamStale', 'over 15 minutes old') }}</template></span>
+          </a>
+          </template>
+        </div>
       </section>
     </div>
 
@@ -802,6 +833,13 @@ onUnmounted(() => { if (refreshTimer) clearInterval(refreshTimer) })
 .fx-mono { font-family: 'Fira Code', monospace; }
 .fx-row--refund { opacity: 0.6; }
 .fx-pill { font-size: 0.6rem; padding: 2px 7px; border-radius: 10px; text-transform: uppercase; letter-spacing: 0.06em; }
+.fx-seam { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+.fx-seam-label { font-size: 0.66rem; letter-spacing: 0.08em; text-transform: uppercase; color: rgba(230, 249, 255, 0.55); margin-bottom: 6px; }
+.fx-seam-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 0.76rem; color: inherit; text-decoration: none; padding: 3px 0; }
+.fx-seam-row:hover .fx-seam-pair { text-decoration: underline; }
+.fx-seam-pair { font-family: 'Fira Code', monospace; }
+.fx-seam-counts, .fx-seam-at { color: rgba(230, 249, 255, 0.6); }
+.fx-seam-stale { color: #ffb74d; }
 .fx-pill--ok { color: #00e676; border: 1px solid rgba(0, 230, 118, 0.35); }
 .fx-pill--refund { color: #ffb74d; border: 1px solid rgba(255, 183, 77, 0.35); }
 .fx-pill--dead { color: #ff5252; border: 1px solid rgba(255, 82, 82, 0.4); }

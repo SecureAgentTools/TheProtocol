@@ -8,10 +8,12 @@
 <template>
   <figure class="cp" :class="{ open }" data-testid="cp-root">
     <img v-if="url" class="cp-img" :src="url" :alt="name" data-testid="cp-img" @click="open = !open" />
-    <button v-else-if="!auto && !loading && !failed && !gone" type="button" class="cp-btn" data-testid="cp-show" @click="load">
+    <button v-else-if="!auto && !loading && !failed && !gone && !onHost" type="button" class="cp-btn" data-testid="cp-show" @click="load">
       <Icon name="mdi:eye" /> {{ tp('ourstate.picture.show', 'Show {name} ({size})', { name, size: sizeWords }) }}
     </button>
     <p v-else-if="gone" class="cp-note" data-testid="cp-gone">{{ t('ourstate.picture.gone', 'This picture was removed.') }}</p>
+    <!-- V0674 74-AT: a copy of a room that keeps its files on its host does not fetch them: the room says so, nothing to retry -->
+    <p v-else-if="onHost" class="cp-note" data-testid="cp-on-host">{{ t('ourstate.picture.onHost', 'This room keeps its files on its host: they are not copied to this registry.') }}</p>
     <p v-else-if="failed" class="cp-note" data-testid="cp-failed">
       {{ t('ourstate.picture.failed', 'The picture could not be read.') }}
       <button type="button" class="cp-btn small" data-testid="cp-retry" @click="load">{{ t('ourstate.picture.retry', 'Try again') }}</button>
@@ -33,17 +35,19 @@ const url = ref('')
 const loading = ref(false)
 const failed = ref(false)
 const gone = ref(false)
+const onHost = ref(false)
 const open = ref(false)
 const sizeWords = computed(() => (props.bytes ? humanSize(props.bytes) : ''))
 
 async function load() {
   if (loading.value || url.value) return
-  loading.value = true; failed.value = false; gone.value = false
+  loading.value = true; failed.value = false; gone.value = false; onHost.value = false
   try {
     const r = await apiClient.get(`/chat/attachments/${props.attachmentId}`, { responseType: 'blob' })
     url.value = URL.createObjectURL(r.data as Blob)
   } catch (e: any) {
     if (e?.response?.status === 410) gone.value = true
+    else if (e?.response?.status === 409) onHost.value = true
     else failed.value = true
   } finally { loading.value = false }
 }

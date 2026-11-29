@@ -28,7 +28,7 @@ def test_both_tools_are_wired_in_every_place_and_listed_once():
     for n in TOOLS:
         assert names.count(n) == 1 and n in server.TOOL_DISPATCH and n in server.TIER2_TOOLS, n
         assert n in audit._TIER_2_TOOLS and n in server.AUTH_REQUIRED_TOOLS, n
-        assert n not in server_admin.ADMIN_TOOL_DISPATCH and tc.get_category(n) == "dev-lifecycle", n
+        assert n not in server_admin.ADMIN_TOOL_DISPATCH and tc.get_category(n) in ("agents", "organizations"), n   # V0669 T7: the agent reads in agents, the organization read in organizations
     by = {t["name"]: t for t in server.ALL_TOOL_SCHEMAS}
     assert by["theprotocol_getOrganizationPresence"]["annotations"]["readOnlyHint"] is True
     set_ann = by["theprotocol_setMyAgentStatus"]["annotations"]

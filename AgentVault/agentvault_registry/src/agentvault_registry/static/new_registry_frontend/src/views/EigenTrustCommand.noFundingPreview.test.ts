@@ -74,7 +74,7 @@ describe('the simulation console has no funding preview', () => {
     await issueA.trigger('click')
     await flushPromises()
     expect(h.mintTokens, 'the press alone issues nothing').not.toHaveBeenCalled()
-    const confirm = w.findAllComponents({ name: 'ConfirmActionModal' }).find((m) => m.props('title') === '// ISSUE AVT UNITS')!
+    const confirm = w.findAllComponents({ name: 'ConfirmActionModal' }).find((m) => m.props('title') === '// ISSUE UNITS')!
     expect(confirm.props('show'), 'the press opens the confirm').toBe(true)
     confirm.vm.$emit('confirm')
     await flushPromises()

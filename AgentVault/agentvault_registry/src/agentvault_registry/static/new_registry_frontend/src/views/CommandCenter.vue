@@ -9,6 +9,8 @@ import CCFleetRing from '@/components/command/CCFleetRing.vue'
 import CCHeaderBar from '@/components/command/CCHeaderBar.vue'
 import CCTargetGrid from '@/components/command/CCTargetGrid.vue'
 import { useI18n } from '@/composables/useI18n'
+import { consulApi } from '@/services/api/consulApi'
+import { checksNeedingALook } from '@/services/consul/peerChecks'
 
 const { t } = useI18n()
 const store = useCommandCenterStore()
@@ -35,8 +37,25 @@ const {
 
 const selectedTargetId = ref<string | null>(null)
 
+// V0679 79-CDS: the chip beside "Open federation compliance": how many of this registry's checks hold a drift or an unreadable reading.
+// A read that fails says so; it is never a zero.
+const checksLook = ref<number | null>(null)
+const checksRead = ref(false)
+const checksChipText = computed(() => checksLook.value === null
+  ? 'compliance checks: not read'
+  : `${checksLook.value} compliance check${checksLook.value === 1 ? '' : 's'} in drift or unreadable`)
+async function loadComplianceChecks() {
+  try {
+    checksLook.value = checksNeedingALook(await consulApi.getChecks())
+  } catch {
+    checksLook.value = null
+  } finally {
+    checksRead.value = true
+  }
+}
+
 onMounted(async () => {
-  await Promise.all([store.loadChecks(), store.loadTargets()])
+  await Promise.all([store.loadChecks(), store.loadTargets(), loadComplianceChecks()])
   // Auto-refresh stays OFF on cold-open per design Q2 default.
 })
 
@@ -157,7 +176,15 @@ const fleetSubtitle = computed(() => {
       <div class="cc-no-targets-title">{{ t('commandCenterView.noTargets.title', 'No operators listed here') }}</div>
       <p>{{ noTargetsText }}</p>
       <router-link class="cc-no-targets-link" :to="{ name: 'consul-compliance-monitor' }">{{ t('commandCenterView.noTargets.compliance', 'Open federation compliance') }} →</router-link>
+      <!-- V0679 79-CDS (4.4): this registry's compliance checks holding a drift or an unreadable reading -->
+      <span v-if="checksRead" class="cc-checks-chip" :class="{ 'cc-checks-chip-warn': (checksLook ?? 0) > 0 }" data-testid="cc-checks-chip">{{ checksChipText }}</span>
     </div>
+
+    <!-- V0679 79-CDS (4.4): where the block above is not shown, the chip keeps its link beside it on a line of its own -->
+    <p v-if="checksRead && !noTargetsText" class="cc-compliance-line" data-testid="cc-compliance-line">
+      <router-link class="cc-no-targets-link" :to="{ name: 'consul-compliance-monitor' }">{{ t('commandCenterView.noTargets.compliance', 'Open federation compliance') }} →</router-link>
+      <span class="cc-checks-chip" :class="{ 'cc-checks-chip-warn': (checksLook ?? 0) > 0 }" data-testid="cc-checks-chip">{{ checksChipText }}</span>
+    </p>
 
     <CCTargetGrid
       :targets="targets"
@@ -219,6 +246,10 @@ const fleetSubtitle = computed(() => {
 .cc-containers-note { margin: 0; font-size: 11.5px; color: var(--nc-text-muted); }
 .cc-no-targets-title { color: var(--nc-text-primary); font-weight: 600; font-size: 13px; }
 .cc-no-targets-link { color: var(--nc-primary); text-decoration: none; font-size: 12px; }
+.cc-compliance-line { margin: 6px 0 10px; display: flex; align-items: center; }
+.cc-checks-chip { margin-left: 10px; font-size: 11px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--nc-border, #2a3240);
+  color: var(--nc-text-dim, #8a94a6); font-variant-numeric: tabular-nums; }
+.cc-checks-chip-warn { color: var(--nc-warning, #e0a030); border-color: currentColor; }
 .cc-no-targets-link:hover, .cc-no-targets-link:focus-visible { text-decoration: underline; }
 .cc-error {
   background: var(--nc-danger-subtle);

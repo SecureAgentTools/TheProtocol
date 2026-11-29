@@ -16,9 +16,12 @@ import asyncio
 import json
 import logging
 import os
+import time
 from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
+
+from fastapi import HTTPException
 
 from agentvault_registry import opa_client
 
@@ -155,11 +158,53 @@ try:
         labelnames=["policy"],
         buckets=(0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0),
     )
+    # V0677 77-OC: the sidecar ANSWERED and holds no rule at the path (the policy was never loaded); mode=enforce counts the ones refused
+    OPA_POLICY_UNDEFINED_TOTAL = Counter(
+        "opa_policy_undefined_total",
+        "OPA answered with no result: the policy is not loaded on the sidecar",
+        labelnames=["policy", "mode"],
+    )
     _PROM_AVAILABLE = True
 except ImportError:  # pragma: no cover — prometheus_client is in requirements
     _PROM_AVAILABLE = False
     OPA_DECISIONS_TOTAL = None  # type: ignore[assignment]
     OPA_DECISION_LATENCY = None  # type: ignore[assignment]
+    OPA_POLICY_UNDEFINED_TOTAL = None  # type: ignore[assignment]
+
+
+class OpaPolicyNotLoaded(HTTPException):
+    """V0677 77-OC: under enforce, a decision whose policy the sidecar does not hold is refused (503), never allowed on Python alone.
+
+    The sidecar answered, so this is no outage: the rule at `policy_path` was never loaded (no roll wrote it; 76-OP). Only the case the
+    missing policy would open is refused: Python allows and OPA has no result. A sidecar that does not answer at all (a restart, a timeout)
+    keeps the fallback to Python's decision, or every sidecar restart would refuse every request for its seconds. A caller that only OBSERVES
+    (the invariant sites, inside their own `except Exception`) swallows it and goes on, as it does with any OPA outcome."""
+
+    def __init__(self, policy_path: str):
+        super().__init__(
+            status_code=503,
+            detail=(f"opa_policy_not_loaded: the policy {policy_path} is not loaded on this registry's policy service, so this request "
+                    "cannot be checked and is refused until the registry's operator loads it"),
+            headers={"Retry-After": "60"},
+        )
+        self.policy_path = policy_path
+
+
+# once a minute per policy and mode, per worker (a policy every request asks would otherwise write a line per request)
+_UNDEFINED_LOG_EVERY_S = 60.0
+_UNDEFINED_LOGGED: Dict[str, float] = {}
+
+
+def _policy_undefined(policy_path: str, mode: str) -> None:
+    """Count an answered "no result" and say so, at most once a minute per policy and mode."""
+    if _PROM_AVAILABLE and OPA_POLICY_UNDEFINED_TOTAL is not None:
+        OPA_POLICY_UNDEFINED_TOTAL.labels(policy=policy_path, mode=mode).inc()
+    key = f"{mode}:{policy_path}"
+    now = time.monotonic()
+    if now - _UNDEFINED_LOGGED.get(key, -1e9) >= _UNDEFINED_LOG_EVERY_S:
+        _UNDEFINED_LOGGED[key] = now
+        logger.warning("[OPA] the policy %s is not loaded on this registry's sidecar (it answered no result): %s", policy_path,
+                       "under enforce a request it would allow is refused (503)" if mode == "enforce" else "shadow: nothing is refused")
 
 
 def opa_enforce() -> bool:
@@ -192,7 +237,10 @@ async def shadow_check(
     In enforce mode (OPA_ENABLED=true AND OPA_ENFORCE=true) AND OPA returned a
     boolean: returns ``python_decision AND opa_decision``. Both must allow. If
     OPA is unreachable the result falls back to ``python_decision`` (fail-open
-    on shadow infrastructure error — Commander flips this later if desired).
+    on infrastructure error). V0677 77-OC: if OPA ANSWERED with no result (the
+    policy is not loaded on the sidecar) and Python would allow, the request is
+    refused with OpaPolicyNotLoaded (503, the policy named); counted in
+    opa_policy_undefined_total and logged once a minute per policy.
 
     Never raises. Any failure inside this function is logged at debug and the
     function returns ``python_decision`` unchanged so request flow is preserved.
@@ -200,6 +248,7 @@ async def shadow_check(
     ``label`` is a free-form tag (e.g. flag name, endpoint group) included in
     the structured log line for triage.
     """
+    refuse_for: Optional[str] = None
     try:
         # Kill-switch fast path: true no-op. No counters, no logs, no httpx.
         if not opa_client.opa_enabled():
@@ -213,7 +262,7 @@ async def shadow_check(
                 source="python",
             ).inc()
 
-        async def _observe() -> Optional[bool]:
+        async def _observe(seen: Optional[Dict[str, Any]] = None) -> Optional[bool]:
             """Query OPA, emit counters + the [OPA-SHADOW] log line, surface the
             decision into the per-request MCP audit contextvar. Returns OPA's boolean
             (or None). Touches NO database connection, so it is safe to run detached as
@@ -225,8 +274,18 @@ async def shadow_check(
                 raw = body.get("result")
                 opa_decision = bool(raw) if isinstance(raw, bool) else None
                 latency_ms = body.get("_latency_ms")
+                if opa_decision is None:
+                    # V0677 77-OC: an ANSWER without a boolean is a policy the sidecar does not hold (an unanswered query returns no body)
+                    _policy_undefined(policy_path, "enforce" if seen is not None else "shadow")
+                    if seen is not None:
+                        seen["no_result"] = True
             else:
                 opa_decision = None
+            # V0672 72-OPA1: a decision OPA did not answer names why, on the line that records it (the client's own cause: timeout, transport,
+            # status, body, client_rotated, other; an answer with no boolean in it is no_result). An answered decision carries no cause.
+            cause: Optional[str] = None
+            if opa_decision is None:
+                cause = opa_client.last_error_cause() or "no_result"
 
             # OPA-side counter + latency.
             if _PROM_AVAILABLE:
@@ -260,13 +319,14 @@ async def shadow_check(
 
             # Structured log — primary observability for sandbox (no Prom scraper there).
             logger.info(
-                "[OPA-SHADOW] policy=%s label=%s python=%s opa=%s match=%s latency_ms=%s",
+                "[OPA-SHADOW] policy=%s label=%s python=%s opa=%s match=%s latency_ms=%s%s",
                 policy_path,
                 label,
                 python_decision,
                 "null" if opa_decision is None else str(opa_decision).lower(),
                 "null" if match is None else str(match).lower(),
                 "null" if latency_ms is None else f"{latency_ms:.1f}",
+                "" if cause is None else f" cause={cause}",
             )
 
             # §pass68 — surface this shadow decision into the per-request contextvar so
@@ -293,25 +353,31 @@ async def shadow_check(
         # request's DB txn before this so even enforce never holds a connection across
         # the OPA network call.
         if opa_enforce():
-            opa_decision = await _observe()
+            seen: Dict[str, Any] = {}
+            opa_decision = await _observe(seen)
             if isinstance(opa_decision, bool):
                 return python_decision and opa_decision
+            if not (python_decision and seen.get("no_result")):
+                return python_decision      # a sidecar that did not answer: Python decides (fail-open on infrastructure)
+            refuse_for = policy_path        # V0677 77-OC: it answered and holds no rule here: never allowed on Python alone
+        else:
+            # SHADOW mode (default, LIVE on registry-a): FIRE-AND-FORGET. §2026-06-21 —
+            # shadow observation must never sit on the request's critical path. Running it
+            # inline held the request's DB transaction across the OPA call (added latency
+            # now; idle-in-transaction reaps if OPA ever degrades past its 1s timeout). The
+            # request returns python_decision immediately; the OPA observation runs detached
+            # (it touches no DB connection).
+            _t = asyncio.create_task(_observe())
+            _SHADOW_TASKS.add(_t)
+            _t.add_done_callback(_SHADOW_TASKS.discard)
             return python_decision
 
-        # SHADOW mode (default, LIVE on registry-a): FIRE-AND-FORGET. §2026-06-21 —
-        # shadow observation must never sit on the request's critical path. Running it
-        # inline held the request's DB transaction across the OPA call (added latency
-        # now; idle-in-transaction reaps if OPA ever degrades past its 1s timeout). The
-        # request returns python_decision immediately; the OPA observation runs detached
-        # (it touches no DB connection).
-        _t = asyncio.create_task(_observe())
-        _SHADOW_TASKS.add(_t)
-        _t.add_done_callback(_SHADOW_TASKS.discard)
-        return python_decision
     except Exception as exc:
         # Defense in depth: a bug in shadow_check must never affect request flow.
         logger.debug(f"shadow_check suppressed error: {exc!r}")
         return python_decision
+    # raised outside the catch-all above, which would otherwise turn the refusal back into Python's allow
+    raise OpaPolicyNotLoaded(refuse_for)
 
 
 def ring_stats() -> Dict[str, Any]:

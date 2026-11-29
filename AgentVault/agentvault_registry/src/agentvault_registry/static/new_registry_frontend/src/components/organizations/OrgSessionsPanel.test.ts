@@ -117,3 +117,22 @@ describe('the SESSIONS tab', () => {
     expect(row).toContain('T2')
   })
 })
+
+/** V0677 77-LA: the tab opens "Add a session" for the agents the presence lists (AddSessionPanel.test.ts holds its pass). */
+describe('Add a session from the SESSIONS tab', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    h.presence.mockReset().mockResolvedValue(PRESENCE)
+    h.rooms.mockReset().mockResolvedValue({ rooms: [] })
+    h.calls.mockReset().mockResolvedValue(CALLS)
+  })
+  it('shows the button once agents are listed, and the panel on a press', async () => {
+    const w = mount(OrgSessionsPanel, { props: { orgId: 'org-s', active: true }, global: { stubs: { McpAuditLogPanel: true } } })
+    for (let i = 0; i < 6; i++) await flushPromises()
+    expect(w.find('[data-testid="add-session"]').exists()).toBe(false)
+    await w.find('[data-testid="osp-add-session"]').trigger('click')
+    for (let i = 0; i < 4; i++) await flushPromises()
+    expect(w.find('[data-testid="add-session"]').exists()).toBe(true)
+  })
+})
+

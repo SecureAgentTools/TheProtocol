@@ -14,7 +14,12 @@ import { AxiosError } from 'axios'
 const h = vi.hoisted(() => ({ metrics: vi.fn(), deployments: vi.fn() }))
 vi.mock('@/services/api/agentOps', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/api/agentOps')>()),
-  agentOpsApi: { metrics: h.metrics, deployments: h.deployments },
+  agentOpsApi: {
+    metrics: h.metrics, deployments: h.deployments,
+    // V0674 74-AM: the pane reads a page in one batch each; the single-read mocks answer for each DID, a rejection rejects the batch
+    metricsBatch: async (dids: string[]) => ({ metrics: Object.fromEntries(await Promise.all(dids.map(async (d) => [d, await h.metrics(d)]))), skipped: [] }),
+    deploymentsBatch: async (dids: string[], limit = 5) => ({ deployments: Object.fromEntries(await Promise.all(dids.map(async (d) => [d, await h.deployments(d, limit)]))), skipped: [] }),
+  },
 }))
 const DID = 'did:theprotocol:pinned-1'
 vi.mock('@/services/api/agents', () => ({

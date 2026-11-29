@@ -1,0 +1,23 @@
+{
+ "about": "V0672 72-T3: the recovery sweep's row for /forex in fes-20261122T190153Z-bd85 (recovery_sweep_member, sbx-beta, V0671), the one first-try failure of five T2 runs. 'quietPage' is the page the sweep moved to once the answers were back (QUIET.member); 'freshAt' is where the page's fresh load showed (its text carried '// AGENT FOREX', so /forex). The router's position after the return press is DERIVED from the row (the kept text is the quiet page's empty state, and the recovered page lacked the page's own text): the run did not record it, which is what this order adds.",
+ "row": {
+  "audience": "member",
+  "page": "/forex",
+  "coldAt": "/mission-control",
+  "coldError": "",
+  "signout": "",
+  "crashes": [],
+  "hidden": [],
+  "inPlaceMs": null,
+  "inPlaceDiff": [],
+  "backRefused": [],
+  "backFailed": [],
+  "reloaded": false,
+  "secondReference": "a second fresh load agreed with the first (1 named)",
+  "kept": [
+   "You haven't created any API keys yet."
+  ]
+ },
+ "quietPage": "/api-keys",
+ "freshAt": "/forex"
+}

@@ -38,10 +38,12 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { chatApi } from '@/services/api/chat'
+import { chatApi, type TargetSpec } from '@/services/api/chat'
+import type { DmTarget } from '@/services/chat/roomMembers'
 import { useI18n } from '@/composables/useI18n'
 
-const props = defineProps<{ token: string; target: { did: string; name?: string | null } }>()
+// V0672 72-W2: a room's member too, here or on another registry (`spec`: the thread's target; none: the agent by `did`, as before)
+const props = defineProps<{ token: string; target: DmTarget }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'open', conversationId: string): void }>()
 const { t, tp } = useI18n()
 
@@ -57,7 +59,11 @@ const inputEl = ref<HTMLTextAreaElement | null>(null)
 const who = computed(() => String(props.target.name || '').trim() || props.target.did)
 const targetDid = computed(() => String(props.target.did || '').toLowerCase())
 
+const spec = computed<TargetSpec>(() => props.target.spec || { ptype: 'agent', agent_did: props.target.did })
 function fromTarget(m: any): boolean {
+  const sp = spec.value
+  if (sp.remote_key) return m?.sender_ptype === 'remote' && String(m?.sender_id || '').toLowerCase() === sp.remote_key.toLowerCase()
+  if (sp.ptype === 'developer') return m?.sender_ptype === 'developer' && String(m?.sender_id ?? '') === String(sp.developer_id ?? '')
   return m?.sender_ptype === 'agent' && String(m?.sender_id || '').toLowerCase() === targetDid.value
 }
 function bodyOf(m: any): string {
@@ -74,7 +80,7 @@ async function open() {
   const want = props.target.did
   convId.value = ''; lines.value = []; failed.value = ''; sendFailed.value = ''
   try {
-    const r = await chatApi.createConversation(props.token, 'dm', { ptype: 'agent', agent_did: want })
+    const r = await chatApi.createConversation(props.token, 'dm', spec.value)
     const id = String(r?.conversation_id || '')
     if (!id) throw new Error('no thread')
     const page = await chatApi.getMessages(props.token, id, undefined, LINES)

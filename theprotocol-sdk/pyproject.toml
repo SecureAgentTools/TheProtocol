@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "theprotocol-sdk"
-version = "0.11.1"
+version = "0.12.0"
 description = "Build sovereign AI agents with DID identity on TheProtocol. Speaks the A2A protocol (v1.0) natively, with bridges for Google A2A, ANP, and MCP. Works with Vertex AI, AWS AgentCore, LangGraph, CrewAI."
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -36,10 +36,12 @@ dependencies = [
 [project.optional-dependencies]
 server = ["fastapi>=0.111"]
 keyring = ["keyring>=24"]
-anp = ["cryptography>=42.0"]
+anp = ["cryptography>=47.0"]
+# V0676 76-SK: what the offline checkers (regulatory_certificate, audit_evidence, distribution_report) need beyond the base install
+verify = ["cryptography>=47.0"]
 # TheProtocol Proxy (theprotocol.proxy, the tp-proxy command): the spec's YAML and its schema, the HTTP listeners, and
 # the evidence export's signatures; an evidence export mirrored to SFTP or S3 adds one of the two below
-proxy = ["pyyaml>=6.0", "jsonschema>=4.18", "aiohttp>=3.9", "cryptography>=42.0"]
+proxy = ["pyyaml>=6.0", "jsonschema>=4.18", "aiohttp>=3.9", "cryptography>=47.0"]
 # The QPU recipe (theprotocol.proxy.quantum): its simulator is pure python and needs nothing beyond the
 # proxy extra. There is deliberately no accelerated-simulator extra here: an accelerated path we cannot
 # run cannot be tested, so a bigger simulator or a real QPU client is installed by whoever has it and
@@ -57,12 +59,14 @@ proxy-postgresql = ["theprotocol-sdk[proxy]", "psycopg[binary]>=3.1"]
 proxy-mysql = ["theprotocol-sdk[proxy]", "pymysql[rsa]>=1.1"]          # rsa: MySQL 8.4's caching_sha2 login
 proxy-sqlserver = ["theprotocol-sdk[proxy]", "pymssql>=2.3"]
 proxy-sql = ["theprotocol-sdk[proxy-postgresql,proxy-mysql,proxy-sqlserver]"]
-all = ["theprotocol-sdk[server,keyring,anp,proxy]"]
+# The chat link's runner (theprotocol.chat, the tp-chat command, V0677 77-LR1): session.yaml and its schema, /health and /metrics
+chat = ["pyyaml>=6.0", "jsonschema>=4.18", "aiohttp>=3.9"]
+all = ["theprotocol-sdk[server,keyring,anp,proxy,chat,verify]"]
 test = [
     "pytest>=7.0",
     "pytest-asyncio>=0.21",
     "respx>=0.20",
-    "cryptography>=42.0",
+    "cryptography>=47.0",
     "httpx>=0.27",
     # V0660 (a): the quantum workload models are checked against the shipped JSON Schema itself
     "jsonschema>=4.18",
@@ -70,12 +74,19 @@ test = [
 
 [project.scripts]
 tp-proxy = "theprotocol.proxy.cli:main"
+tp-chat = "theprotocol.chat.cli:main"
 
 # TheProtocol Proxy's sources found by their entry points, the way a community plugin is found (V0659 (m)). The core
 # also knows its own as built-ins (theprotocol.proxy.plugins.BUILTINS), for a source checkout with nothing installed;
 # an entry point that names the same class as a built-in is the same plugin.
 [project.entry-points."theprotocol.proxy.sources"]
 sqlpoll = "theprotocol.proxy.sources.sqlpoll:SqlPollSource"
+
+# tp-chat's wakers, interface version 1 (77-LR2): the three it ships, found the way a community waker is found
+[project.entry-points."theprotocol.chat.wakers"]
+command = "theprotocol.chat.wakers_builtin:CommandWaker"
+claude-code = "theprotocol.chat.wakers_builtin:ClaudeCodeWaker"
+webhook = "theprotocol.chat.wakers_builtin:WebhookWaker"
 
 [project.urls]
 Homepage = "https://theprotocol.cloud"

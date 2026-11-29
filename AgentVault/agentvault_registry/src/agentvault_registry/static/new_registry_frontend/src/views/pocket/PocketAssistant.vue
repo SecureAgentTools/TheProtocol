@@ -62,22 +62,12 @@
     </div>
 
     <p v-if="voice.error.value" class="pa-err" data-testid="pa-voice-err">{{ voice.error.value }}</p>
-    <p v-if="voice.listening.value" class="pa-listening" data-testid="pa-listening"><Icon name="mdi:microphone" /> {{ voice.interim.value || t('pocket.assistant.listeningRelease', 'Listening… release to send') }}</p>
+    <p v-if="voice.listening.value" class="pa-listening" data-testid="pa-listening"><Icon name="mdi:microphone" /> {{ voice.interim.value || (voice.sendOnRelease.value ? t('pocket.assistant.listeningRelease', 'Listening… release to send') : t('pocket.assistant.listening', 'Listening…')) }}</p>
 
     <!-- composer -->
     <form class="pa-compose" @submit.prevent="submit">
-      <button
-        v-if="voice.supported"
-        type="button"
-        class="pa-mic"
-        :class="{ live: voice.listening.value }"
-        data-testid="pa-mic"
-        :aria-label="t('pocket.shell.holdToTalk', 'Hold to talk')"
-        @pointerdown.prevent="micDown"
-        @pointerup.prevent="micUp"
-        @pointerleave="micUp"
-        @pointercancel="micUp"
-      ><Icon name="mdi:microphone" /></button>
+      <!-- V0677 77-M2: the shared microphone button; a take lands in the box, for the person to send -->
+      <VoiceButton v-if="voice.supported" class="pa-mic" testid-prefix="pa" :voice="voice" @take="onVoiceTake" />
       <input v-model="draft" class="pa-in" data-testid="pa-input" type="text" :placeholder="t('pocket.assistant.composePlaceholder', 'Ask or command…')" :aria-label="t('pocket.assistant.message', 'Message')" />
       <button type="submit" class="pa-send" data-testid="pa-send" :disabled="!draft.trim() || busy" :aria-label="t('pocket.assistant.send', 'Send')"><Icon name="mdi:send" /></button>
     </form>
@@ -89,6 +79,7 @@ import { ref, onMounted, nextTick } from 'vue'
 import Icon from '@/components/Icon.vue'
 import { useAssistantBrains } from '@/composables/useAssistantBrains'
 import { useVoice } from '@/composables/useVoice'
+import VoiceButton from '@/components/voice/VoiceButton.vue'
 import { useI18n } from '@/composables/useI18n'
 
 const { t } = useI18n()
@@ -108,17 +99,12 @@ const handle = brains.handle
 
 function submit() { const u = draft.value; draft.value = ''; void handle(u) }
 
-/* hold-to-talk */
-let micHeld = false
-function micDown() {
-  if (micHeld) return
-  micHeld = true
-  voice.start((heard) => { void handle(heard) })
-}
-function micUp() {
-  if (!micHeld) return
-  micHeld = false
-  voice.stop()
+/** V0677 77-M2/M3: a take lands in the box after what is typed, for the person to send; it goes to the assistant on
+ *  release only once "send on release" is switched on (the microphone settings) */
+function onVoiceTake(text: string) {
+  if (voice.sendOnRelease.value) { void handle(text); return }
+  const before = draft.value.replace(/\s+$/, '')
+  draft.value = before ? `${before} ${text}` : text
 }
 
 onMounted(async () => {
@@ -127,7 +113,7 @@ onMounted(async () => {
   // handoff from the shell mic (PocketShell captures, this panel answers)
   try {
     const pending = sessionStorage.getItem('tp_assistant_heard')
-    if (pending) { sessionStorage.removeItem('tp_assistant_heard'); void handle(pending) }
+    if (pending) { sessionStorage.removeItem('tp_assistant_heard'); onVoiceTake(pending) }   // V0677 77-M2: lands in the box, never sent by itself
   } catch { /* ok */ }
   // §POCKETBRIDGE4 WS-H — a Web Share lands as a DRAFT in the composer, never
   // auto-submitted: shared text is data, not a command.

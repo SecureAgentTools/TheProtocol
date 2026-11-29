@@ -305,6 +305,34 @@ async def _history(jobs: List[str]) -> Dict[str, Any]:
     return hist
 
 
+def attach_registries(services: List[Dict[str, Any]], fresh: List[Dict[str, Any]], own_label: str = "") -> List[Dict[str, Any]]:
+    """V0679 79-ST: every row names the registry it belongs to (`registry`), and a stack-health peer row is matched to the fresh-network
+    entry of the SAME registry by its name (case aside), taking that registry's job and group. Before, a peer whose name carries a space
+    ("Rosa Regulator") got no job from job_for_name, so it was never deduplicated against its own "ROSA REGULATOR registry" row: the
+    registry was listed twice, under two groups. A row this registry's own stack answers belongs to `own_label`; any other row is its own
+    registry."""
+    by_name: Dict[str, Dict[str, Any]] = {}
+    for f in fresh:
+        reg = str(f.get("registry") or "")
+        if reg and str(f.get("job") or "").endswith("-registry") and f.get("slug"):
+            by_name.setdefault(reg.casefold(), f)
+    out = []
+    for svc in services:
+        svc = dict(svc)
+        if not svc.get("registry"):
+            hit = by_name.get(str(svc.get("name") or "").casefold())
+            if hit is not None:
+                svc["registry"] = hit["registry"]
+                svc["job"] = svc.get("job") or hit["job"]
+                svc["group"] = hit.get("group") or svc.get("group")
+            elif str(svc.get("group") or "core") == "core":
+                svc["registry"] = own_label or "this registry"
+            else:
+                svc["registry"] = str(svc.get("name") or "")
+        out.append(svc)
+    return out
+
+
 def _shape_component(svc: Dict[str, Any], hist_days: Dict[str, Dict[str, float]], day_list: List[str]) -> Dict[str, Any]:
     name = str(svc.get("name") or "")
     job = str(svc.get("job") or "") or job_for_name(name, *own_identity())  # §BATCH7: synthetic components carry their job
@@ -316,7 +344,7 @@ def _shape_component(svc: Dict[str, Any], hist_days: Dict[str, Dict[str, float]]
         "key": component_key(name), "name": name, "group": str(svc.get("group") or "core"),
         "status": "up" if svc.get("status") == "healthy" else ("down" if svc.get("status") else "unknown"),
         "latency_ms": svc.get("ms"), "public_url": svc.get("publicUrl"), "job": job,
-        "infra_label": svc.get("infra_label"),
+        "infra_label": svc.get("infra_label"), "registry": svc.get("registry"),
         "availability": avail, "days_known": len(known), "days": days,
     }
 
@@ -376,9 +404,10 @@ def _fresh_network_components() -> List[Dict[str, Any]]:
         console = f.get("console") or f.get("registry_url")
         frame_group, operator_group = fresh_entry_groups(f)
         for label, job in ((f"{name} registry", f"{slug}-registry"), (f"{name} EventStore", f"{slug}-event-store"), (f"{name} TEG", f"{slug}-teg")):
-            out.append({"name": label, "job": job, "publicUrl": console, "group": frame_group})
+            out.append({"name": label, "job": job, "publicUrl": console, "group": frame_group, "registry": name, "slug": slug})
         for op in f.get("operators") or []:
-            out.append({"name": f"{name} operator {op}", "job": f"{op}-registry", "publicUrl": f"https://{op}.op.theprotocol.cloud", "group": operator_group})
+            out.append({"name": f"{name} operator {op}", "job": f"{op}-registry", "publicUrl": f"https://{op}.op.theprotocol.cloud", "group": operator_group,
+                        "registry": op})
     return out
 
 
@@ -425,7 +454,9 @@ async def build_status() -> Dict[str, Any]:
             logger.warning("status: fresh-network components unavailable: %s", str(e)[:120])
             fresh_services = []
         _own = own_identity()
-        services = dedupe_by_job(services + fresh_services, *_own)
+        # V0679 79-ST: each row names its registry; a stack-health peer takes its fresh-network registry's job, so one row survives per job
+        services = attach_registries(services, fresh_services, _own[0]) + attach_registries(fresh_services, [], _own[0])
+        services = dedupe_by_job(services, *_own)
         jobs = [j for j in ((str(s.get("job") or "") or job_for_name(str(s.get("name") or ""), *_own)) for s in services) if j]
         hist = await _history(jobs)
         today = checked_at.replace(hour=0, minute=0, second=0, microsecond=0)

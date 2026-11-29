@@ -141,6 +141,9 @@ export interface RunStartResponse {
   run_id: string
   started_at: number
   target: string
+  /** V0677 77-RT: the key and name of the target the run executes on */
+  target_key?: string
+  target_name?: string
   is_sandbox: boolean
   flow_name: string
   flow_label?: string
@@ -148,19 +151,55 @@ export interface RunStartResponse {
   status: string
 }
 
+/** V0677 77-RT: one registry the tester can run a suite on (GET /admin/mcp-tester/targets). */
+export interface McpTesterTarget {
+  key: string
+  name: string
+  url: string
+  trust_domain: string | null
+  kind: 'frame' | 'operator' | 'unknown'
+  source: 'configured' | 'self' | 'extra' | 'peer'
+  parent: string | null
+  sandbox: boolean
+  sandbox_why: string
+  regulator: boolean
+  regulator_why: string
+  reachable: boolean
+  operators: string[]
+  offers: Record<string, { fits: boolean; why: string }>
+}
+
+export interface McpTesterTargets {
+  targets: McpTesterTarget[]
+  default_target: string | null
+  test_genesis: string[]
+  regulator_suite_note?: string
+}
+
 export const mcpTesterApi = {
   /** Kick off a new sweep. Returns immediately with run_id.
    *  §pass73.3.19: optional flowName selects which suite (MCP tester /
    *  federation suite / cloud-op sweeps); omitted = strict MCP tester. */
-  async startRun(flowName?: string): Promise<RunStartResponse> {
-    const body = flowName ? { flow_name: flowName } : {}
+  async startRun(flowName?: string, target?: string): Promise<RunStartResponse> {
+    // V0677 77-RT: `target` (a key listTargets names) chooses the registry the suite runs on; omitted = the configured one. The server
+    // refuses a target that does not fit the suite (409, its reason first: "target_does_not_fit: ...")
+    const body: Record<string, string> = {}
+    if (flowName) body.flow_name = flowName
+    if (target) body.target = target
     const { data } = await apiClient.post('/admin/mcp-tester/run', body)
+    return data
+  },
+
+  /** V0677 77-RT: the registries this console can run a suite on, each classified from what it publishes, with, per suite, whether
+   *  it fits and the reason it does not. */
+  async listTargets(refresh = false): Promise<McpTesterTargets> {
+    const { data } = await apiClient.get('/admin/mcp-tester/targets', { params: refresh ? { refresh: true } : undefined })
     return data
   },
 
   /** §pass73.3.19 — list the suites runnable from this view (for the selector). */
   // §MCPTEST30 (V0541): `target` and `is_sandbox` are this console's own posture (absent from a backend before V0541)
-  async listFlows(): Promise<{ flows: { flow_name: string; label: string }[]; default: string; target?: string; is_sandbox?: boolean }> {
+  async listFlows(): Promise<{ flows: { flow_name: string; label: string; needs?: string; needs_sentence?: string }[]; default: string; target?: string; is_sandbox?: boolean }> {
     const { data } = await apiClient.get('/admin/mcp-tester/flows')
     return data
   },

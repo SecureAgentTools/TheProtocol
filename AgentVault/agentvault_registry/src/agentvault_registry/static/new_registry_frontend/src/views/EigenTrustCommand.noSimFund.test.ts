@@ -81,7 +81,7 @@ describe('the simulation console funds no agents in bulk', () => {
     const w = await agentsTab()
     const titles = w.findAllComponents({ name: 'ConfirmActionModal' }).map((m) => m.props('title'))
     expect(titles).not.toContain('// BULK FUND AGENTS')
-    expect(titles).toContain('// ISSUE AVT UNITS')
+    expect(titles).toContain('// ISSUE UNITS')
   })
 
   it('the simulation API no longer calls either route', async () => {

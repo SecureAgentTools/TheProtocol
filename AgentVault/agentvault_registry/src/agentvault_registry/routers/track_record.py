@@ -25,7 +25,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry.database import get_db
-from agentvault_registry.services import track_record
+from agentvault_registry.services import guild_receipt_v2, track_record
 from agentvault_registry.services.guild_reputation import credential_pubkey
 
 logger = logging.getLogger(__name__)
@@ -44,18 +44,6 @@ def _attested_by() -> dict:
         "registry": os.environ.get("REGISTRY_NAME") or None,
         "url": public_base_url_static(),
     }
-
-
-_EMPTY_SUMMARY = {
-    "jobs_verified": 0, "local_jobs": 0, "traveled_jobs": 0,
-    "avg_stars": None, "five_star": 0,
-    "on_time": {"met": 0, "of": 0},
-    "disputes": {"total": 0, "lost": 0},
-    "volume": [],
-    "cross_registry_jobs": 0, "distinct_hosts": 0,
-    "distinct_posters": 0, "repeat_poster_jobs": 0,
-    "first_verified_at": None, "last_verified_at": None,
-}
 
 
 @router.get(
@@ -109,6 +97,8 @@ async def get_threshold_attestation(
     from datetime import datetime, timezone
     summaries = await track_record.track_record_summaries(db, [did])
     s = summaries.get(did)
+    # V0677 77-R2: it reads the headline (services/track_record.py), so under TRACK_RECORD_SPLIT_MODE=on the threshold is met by work for others
+    # only; under off by every settled order, as before
     meets = bool(
         s
         and s["jobs_verified"] >= min_jobs
@@ -157,7 +147,7 @@ async def get_track_record(
         if not known:
             raise HTTPException(status.HTTP_404_NOT_FOUND,
                                 detail="Unknown agent DID (no agent row, no guild history)")
-        summary = dict(_EMPTY_SUMMARY)
+        summary = track_record.empty_summary()   # V0677 77-R2: the zero in the summary's own shape (its split under on)
     rows = await track_record.track_record_detail(db, did, limit=recent) if recent else []
 
     # §AGENTDISC #197 — liveness as a hireability signal, honestly bounded by what the
@@ -193,4 +183,6 @@ async def get_track_record(
         "credential_pubkey": credential_pubkey(),
         "attested_by": _attested_by(),
         "receipt_kind": track_record.RECEIPT_KIND,
+        # V0677 77-A5: every kind a receipt here may have (each row of `recent` names its own); `receipt_kind` stays the one it always named
+        "receipt_kinds": list(guild_receipt_v2.RECEIPT_KINDS),
     }, headers=_CACHE_HEADERS)

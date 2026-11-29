@@ -621,6 +621,17 @@ async def _ledger_unavailable_handler(request: Request, exc: LedgerUnavailableEr
 # This provides unified error responses across all TEG layer endpoints
 
 
+# V0677 77-K5: the gates this TEG runs, stated to its registry (core/gates.py). A reader: no database, no reading of the
+# ledger, only how each gate is set, so the registry's card and public configuration can say it.
+@app.get("/api/v1/gates",
+         tags=["health"],
+         summary="The gates this TEG runs (the ledger gate and the partner rule)",
+         response_model=Dict[str, Any])
+async def gates():
+    from .core.gates import gates_statement
+    return gates_statement()
+
+
 # Enhanced health check endpoint
 @app.get("/health", 
          tags=["health"], 

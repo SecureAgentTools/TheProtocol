@@ -122,6 +122,40 @@ async def test_the_protected_set_verdict_is_not_measured_and_says_so_never_a_pas
     assert ps["status"] == "not_measured" and "builds" in ps["reason"] and set(ps) == {"status", "reason"}, "no verdict field, no pass: nothing was measured"
 
 
+def _build(verdict):
+    """A build record of the line, as the pipeline records it (scripts/release/dist_build.py): its protected-set verdict in the checker's own shape."""
+    refusals = [] if verdict == "intact" else [{"area": "migrations", "path": "alembic/versions/0999_x.py", "kind": "added"}]
+    return {"name": "V0666_lyceum", "release": "V0666", "tag": "dist-v0666_lyceum", "base_commit": "a" * 40, "head": "b" * 40, "changes": [],
+            "protected": {"verdict": verdict, "refusals": refusals, "areas": ["migrations", "money"], "removed": [], "migrations": [], "scan": {"files": 6}},
+            "image_id": "sha256:" + "e" * 64, "state": "built" if verdict == "intact" else "refused"}
+
+
+async def record_build(w, verdict):
+    """Through the service the admin route calls (POST /api/v1/admin/distribution-releases/{name}/builds), on this world's database."""
+    from agentvault_registry.services import distribution_releases as R
+    async with w.maker() as db:
+        return await R.record_build(db, w.devs["admin"], "V0666_lyceum", _build(verdict))
+
+
+async def test_a_recorded_build_makes_the_report_read_that_builds_protected_set_verdict(world):
+    """V0675: the report reads the line's build record (the pipeline's protected-set check), never not_measured once a build is recorded."""
+    w = world
+    await a_line_with_history(w)
+    assert (await record_build(w, "intact"))["state"] == "built"
+    ps = (await report(w)).json()["report"]["protected_set"]
+    assert ps["status"] == "intact", ps
+    assert ps["details"] == _build("intact")["protected"], "the build's verdict carried whole, as recorded"
+
+
+async def test_the_newest_build_of_the_line_decides_the_reports_verdict(world):
+    w = world
+    await a_line_with_history(w)
+    for verdict in ("intact", "refused"):
+        await record_build(w, verdict)
+    ps = (await report(w)).json()["report"]["protected_set"]
+    assert ps["status"] == "refused" and ps["details"]["refusals"] == _build("refused")["protected"]["refusals"], ps
+
+
 async def test_the_content_text_is_not_in_the_report_its_hash_is(world):
     w = world
     ids = await a_line_with_history(w)

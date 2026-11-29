@@ -272,7 +272,7 @@
                   <input id="et-cfg-passport-share" type="range" v-model.number="config.passport_share" min="0" max="0.95" step="0.01" class="et-slider">
                 </div>
                 <div class="et-config-item et-config-wide">
-                  <span class="et-hint"><Icon name="mdi:cog" /> A/B are AVT markets, C is BVT, an asymmetric 2-vs-1 set. <strong>By currency</strong> gives the single BVT market (C) as much flow as both AVT markets (A+B) combined, so the sim trades ~50/50 by currency instead of skewing AVT. Passport share = fraction of market fires that are cross-frame relays onto C (folded into the balance).</span>
+                  <span class="et-hint"><Icon name="mdi:cog" /> A and B share one unit and C has its own, an asymmetric 2-vs-1 set. <strong>By currency</strong> gives the single market (C) as much flow as both of the others (A+B) combined, so the sim trades ~50/50 by currency instead of skewing to the unit two markets share. Passport share = fraction of market fires that are cross-frame relays onto C (folded into the balance).</span>
                 </div>
               </template>
             </div>
@@ -609,8 +609,8 @@
     <!-- ETC2 (audit 2026-05-07): mint AVT confirm. Highest-blast-radius op. -->
     <ConfirmActionModal
       :show="showMintConfirm"
-      title="// ISSUE AVT UNITS"
-      :message="`Issue <strong>${fmtNum(mintAmount)} AVT</strong> on Frame ${mintConfirmFrame}? This is a real treasury issuance — supply invariant audit will reflect the new total.`"
+      title="// ISSUE UNITS"
+      :message="`Issue <strong>${fmtNum(mintAmount)} units</strong> on Frame ${mintConfirmFrame}? This is a real treasury issuance — supply invariant audit will reflect the new total.`"
       tone="danger"
       warning="Once issued, units enter circulation. There is no reverse issuance. Verify amount + frame before confirming."
       warning-title="⚠ Unit issuance"
@@ -1189,10 +1189,10 @@ async function executeMint() {
       const res = await apiClient.post('/admin/simulation/mint-frame-b', {
         amount: String(mintAmount.value),
       })
-      mintResult.value = `Issued ${fmtNum(mintAmount.value)} AVT on Frame B`
+      mintResult.value = `Issued ${fmtNum(mintAmount.value)} units on Frame B`
     } else {
       await simulationApi.mintTokens(String(mintAmount.value))
-      mintResult.value = `Issued ${fmtNum(mintAmount.value)} AVT on Frame A`
+      mintResult.value = `Issued ${fmtNum(mintAmount.value)} units on Frame A`
     }
   } catch (e: unknown) {
     const err = e as { response?: { data?: { detail?: string } } }

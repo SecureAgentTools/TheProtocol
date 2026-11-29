@@ -575,6 +575,23 @@ async def trigger_deployment(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
+def deployment_row_to_dict(row) -> Dict[str, Any]:
+    """One deployment as GET /agents/{did}/deployments states it; the batch read (POST /developers/me/agents/deployments) uses the
+    same function, so a deployment reads the same from either."""
+    return {
+        'id': str(row.id),
+        'deployment_type': row.deployment_type,
+        'environment': row.environment,
+        'status': row.status,
+        'version': row.version,
+        'pipeline_name': row.pipeline_name,
+        'started_at': row.started_at.isoformat(),
+        'completed_at': row.completed_at.isoformat() if row.completed_at else None,
+        'duration_seconds': row.duration_seconds,
+        'error_message': row.error_message
+    }
+
+
 @router.get("/agents/{agent_did}/deployments")
 async def list_deployments(
     agent_did: str = Path(..., description="Agent DID"),
@@ -620,20 +637,7 @@ async def list_deployments(
         
         result = await db.execute(text(query), params)
         
-        deployments = []
-        for row in result:
-            deployments.append({
-                'id': str(row.id),
-                'deployment_type': row.deployment_type,
-                'environment': row.environment,
-                'status': row.status,
-                'version': row.version,
-                'pipeline_name': row.pipeline_name,
-                'started_at': row.started_at.isoformat(),
-                'completed_at': row.completed_at.isoformat() if row.completed_at else None,
-                'duration_seconds': row.duration_seconds,
-                'error_message': row.error_message
-            })
+        deployments = [deployment_row_to_dict(row) for row in result]
         
         return {"deployments": deployments}
         

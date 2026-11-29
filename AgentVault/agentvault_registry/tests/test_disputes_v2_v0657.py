@@ -425,29 +425,28 @@ def _record_filing(monkeypatch):
     return filed, log
 
 
-def test_the_deadline_sweep_claims_the_order_first_and_files_a_linked_system_record(monkeypatch):
+def test_the_deadline_sweep_no_longer_disputes_an_awarded_order_it_lapses_it_through_the_one_refund_path(monkeypatch):
+    """V0669 T1 (his answer 5, room seq 6092): the reaper's automatic dispute at the deadline plus the grace is replaced by a lapse LAPSE_DAYS after the work deadline
+    through return_order_bounty (the claim first, from 'awarded' only). The money and the race are on a real Postgres in tests/test_guild_spend_and_lapse_v0669_db.py."""
     from agentvault_registry.background_tasks import guild_order_reaper as reaper
     filed, log = _record_filing(monkeypatch)
-
-    def claim(sql, p):
-        log.append("claim")
-        return _Result(rowcount=1)
     db = _Db([("status='open'", _Result([])),
-              ("WHERE status='awarded' AND deadline", _Result([{"id": OID, "poster_did": POSTER, "worker_did": WORKER}])),
-              ("SET status='disputed'", claim),
-              ("COALESCE(MAX(seq)", _Result(scalar=4))])
+              ("WHERE status='awarded' AND dispute_id IS NULL AND deadline", _Result([{"id": OID}]))])
+    returned = []
+
+    async def fake_return(db_, oid, **kw):
+        returned.append((oid, kw))
+        return {"ok": True}
 
     async def zero(db):
         return 0
     monkeypatch.setattr(reaper, "AsyncSessionLocal", lambda: db)
     monkeypatch.setattr(reaper, "_sweep_stuck_money_states", zero)
     monkeypatch.setattr(reaper, "_sweep_abandoned_submitted", zero)
-    monkeypatch.setattr("agentvault_registry.routers.guild._emit", lambda *a, **k: None)
+    monkeypatch.setattr("agentvault_registry.routers.guild.return_order_bounty", fake_return)
     asyncio.run(reaper._sweep_once())
-    assert log[:2] == ["claim", "file"], log
-    assert filed[0] == {"guild_order_id": OID, "reason": "deadline_missed", "filed_by": "system"}, filed
-    events = [p for s, p in db.calls if "INSERT INTO guild_order_events" in s]
-    assert events and "deadline_missed" in str(events[0]), "the sweep writes the order's 'disputed' event"
+    assert [r[0] for r in returned] == [OID] and returned[0][1]["only_from"] == "awarded" and returned[0][1]["via"] == "reaper_lapse", returned
+    assert filed == [] and log == [], (filed, log)              # no dispute record is filed and no order is flagged disputed by the sweep
 
 
 @pytest.mark.parametrize("note,reason", [({"reason": "submitted_timeout", "days": 7}, "poster_silent"),

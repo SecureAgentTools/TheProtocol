@@ -54,6 +54,7 @@ def delivery_stmt():
         "(array_agg(last_error ORDER BY next_attempt_at DESC) "
         f" FILTER (WHERE {_WAITS} AND last_error IS NOT NULL))[1] AS last_error, "
         "count(*) FILTER (WHERE delivered_at IS NULL AND dropped_at IS NOT NULL) AS dropped, "
+        "count(*) FILTER (WHERE delivered_at IS NULL AND dropped_at IS NOT NULL AND dropped_by IS NULL AND drop_reason LIKE 'refused for good%') AS dead, "
         "max(delivered_at) AS last_delivered_at "
         "FROM chat_federation_outbox GROUP BY peer_base_url").bindparams(m=max_attempts())
 
@@ -109,6 +110,7 @@ def delivery_view(rows: List[Dict[str, Any]], peers: Dict[str, str], *, now: dt.
             "next_attempt_at": _iso(r.get("next_attempt_at")) if waiting else None,
             "last_error": (str(r["last_error"])[:500] if r.get("last_error") else None),
             "last_delivered_at": _iso(r.get("last_delivered_at")), "dropped": int(r.get("dropped") or 0),
+            "dead": int(r.get("dead") or 0),      # V0671 71-RM3: of those, the ones the worker set aside as refused for good
             "verdict": _verdict(waiting, given_up, age)})
     out.sort(key=lambda p: (_RANK[p["verdict"]], -(p["oldest_age_seconds"] or 0), p["name"] or p["peer_base_url"]))
     return out

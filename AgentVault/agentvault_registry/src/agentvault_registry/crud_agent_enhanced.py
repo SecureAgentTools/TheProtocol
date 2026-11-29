@@ -21,7 +21,7 @@ from typing import Optional, Dict, List
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import Agent
-from .event_emitter import EventEmitter
+from .event_emitter import EventEmitter, said as _emit_said
 from .config import settings
 
 logger = logging.getLogger(__name__)
@@ -126,7 +126,7 @@ async def _emit_agent_created(
             initial_reputation=100
         )
         if success:
-            logger.info(f"✅ Emitted AgentCreated for {agent_did}")
+            logger.info(f"✅ {_emit_said(success, 'AgentCreated')} for {agent_did}")
         else:
             logger.error(f"❌ Failed to emit AgentCreated for {agent_did}")
     except Exception as e:
@@ -169,7 +169,7 @@ async def _emit_agent_updated(agent_did: str, changes: dict):
             changes=safe_changes
         )
         if success:
-            logger.info(f"✅ Emitted AgentUpdated for {agent_did}")
+            logger.info(f"✅ {_emit_said(success, 'AgentUpdated')} for {agent_did}")
         else:
             logger.error(f"❌ Failed to emit AgentUpdated for {agent_did}")
     except Exception as e:
@@ -208,7 +208,7 @@ async def _emit_attestation(
             attestation_data=attestation_data
         )
         if success:
-            logger.info(f"✅ Emitted AttestationSubmitted for {agent_did}")
+            logger.info(f"✅ {_emit_said(success, 'AttestationSubmitted')} for {agent_did}")
         else:
             logger.error(f"❌ Failed to emit AttestationSubmitted for {agent_did}")
     except Exception as e:
@@ -250,7 +250,7 @@ async def _emit_reputation_changed(
             reason=reason
         )
         if success:
-            logger.info(f"✅ Emitted ReputationChanged for {agent_did}: {old_score} → {new_score}")
+            logger.info(f"✅ {_emit_said(success, 'ReputationChanged')} for {agent_did}: {old_score} → {new_score}")
         else:
             logger.error(f"❌ Failed to emit ReputationChanged for {agent_did}")
     except Exception as e:

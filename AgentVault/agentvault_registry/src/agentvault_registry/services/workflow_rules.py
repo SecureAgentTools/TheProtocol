@@ -125,8 +125,9 @@ def evaluate(rules: dict, facts: dict) -> list[dict]:
     """Every rule the bidder fails, as [{"rule", "message"}] (empty = passes). Nothing here raises for a missing fact:
     a fact the registry could not read is a refusal that SAYS it could not read it, never a quiet pass.
 
-    facts: bonded (True/False/None), reputation (float/None), proven_orders (int), price (float), org_id (str/None),
-    owner (the bidder's owner id), owners_by_step ({step key: owner id of that step's awarded worker, or None}).
+    facts: bonded (True/False/None), reputation (float/None), proven_orders (int), proven_for_others (True when that count is work
+    for others only), price (float), org_id (str/None), owner (the bidder's owner id), owners_by_step ({step key: owner id of that step's
+    awarded worker, or None}).
     """
     fails: list[dict] = []
 
@@ -148,7 +149,9 @@ def evaluate(rules: dict, facts: dict) -> list[dict]:
     if "min_proven_orders" in rules:
         n = int(facts.get("proven_orders") or 0)
         if n < rules["min_proven_orders"]:
-            fail("min_proven_orders", f"{n} settled orders, at least {rules['min_proven_orders']} needed")
+            # V0677 77-R3: under TRUST_FOLD_MODE=on the count is work for others only, and the sentence says so
+            what = "settled orders for others" if facts.get("proven_for_others") else "settled orders"
+            fail("min_proven_orders", f"{n} {what}, at least {rules['min_proven_orders']} needed")
     if "max_price" in rules:
         p = facts.get("price")
         if p is None or p > rules["max_price"]:
@@ -164,9 +167,15 @@ def evaluate(rules: dict, facts: dict) -> list[dict]:
             if owner is None:
                 fail("independent_of", "this registry cannot see who owns the bidder")
                 break
-            if other is not None and other == owner:
+            # V0677 77-R1: the one related-party rule decides (services/related_party.relate_developers); the same owner fails
+            if other is not None and _related_party().relate_developers(owner, other).answer == "same_developer":
                 fail("independent_of", f"the bidder has the same owner as the worker of step {key}")
     return fails
+
+
+def _related_party():
+    from . import related_party
+    return related_party
 
 
 def refusal_sentence(fails: list[dict]) -> str:

@@ -166,6 +166,8 @@
               </ol>
             </li>
           </ol>
+          <!-- V0677 77-B3: the protocol's backlog, read only (never a security-sensitive item); it shows nothing where the backlog is off -->
+          <RoadmapBacklog class="rm-backlog" />
         </div>
       </section>
 
@@ -277,6 +279,7 @@
 
 <script setup lang="ts">
 import { onMounted, onUnmounted } from 'vue'
+import RoadmapBacklog from '@/components/backlog/RoadmapBacklog.vue'
 import originalPdf from '@/assets/papers/quantum-classical-interface-2025.pdf?url'
 
 type Status = 'live' | 'built' | 'preparing' | 'designed' | 'planned' | 'idea'
@@ -816,4 +819,5 @@ onUnmounted(() => observer?.disconnect())
   .rm-rail, .rm-h2, .rm-intro { break-after: avoid; }
   .rm-control, .rm-key, .rm-stream, .rm-paper, .rm-surface, .rm-letter, .rm-line { break-inside: avoid; }
 }
+.rm-backlog { margin-top: 28px; }
 </style>

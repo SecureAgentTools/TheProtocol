@@ -127,11 +127,11 @@ async def org_authority(db: AsyncSession, org_id: str, actor: Dict[str, Any], ne
 
 
 async def audit(db: AsyncSession, who: OrgActor, action: str, org_id: str, *, target_type: Optional[str] = None,
-                target_id: Optional[str] = None, details: Optional[Dict[str, Any]] = None) -> None:
+                target_id: Optional[str] = None, details: Optional[Dict[str, Any]] = None, outcome: str = "success") -> None:
     """security_audit_logs as `org.<action>`, the actor named as itself (an agent by its DID). Best effort."""
     try:
         from .admin_audit import _log_action
-        await _log_action(db, prefix="org", action=action, actor_type=who.kind, actor_id=who.ref,
+        await _log_action(db, prefix="org", action=action, actor_type=who.kind, actor_id=who.ref, outcome=outcome,
                           target_type=target_type or "organization", target_id=target_id or str(org_id),
                           details={"organization_id": str(org_id), "level": who.level, **(details or {})})
     except Exception as e:  # noqa: BLE001

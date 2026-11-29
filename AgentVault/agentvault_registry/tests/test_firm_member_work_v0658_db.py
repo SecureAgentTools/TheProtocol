@@ -180,10 +180,13 @@ async def test_the_firms_strip_answers_both_counts_apart(maker):
     async with maker() as s:
         out = await r.discover_firms(limit=12, db=s)
     by = {f["org_id"]: f for f in out["firms"]}
-    assert by[a]["listed"] is True and by[a]["verified_jobs"] == 1, "the firm's own count: the one job AS the firm"
+    # V0671 71-F1: the firm's own count is the job settled here AS the firm AND the work delivered AS the firm for another registry (the signed credential
+    # naming it: A's; B's names a treasury B does not hold), the second named apart in remote_jobs
+    assert by[a]["listed"] is True and by[a]["verified_jobs"] == 2 and by[a]["remote_jobs"] == 1, "the firm's own count: the one job AS the firm, and the one for another registry"
     assert by[a]["commissioned"] == 1, "the firm's own treasury posted one: the firm's count, never its agents'"
     assert by[a]["member_work"] == {"jobs": 9, "commissioned": 4}
-    assert by[b]["verified_jobs"] == 1 and by[b]["member_work"] == {"jobs": 0, "commissioned": 0}, "listed, its agents have none"
+    assert by[b]["verified_jobs"] == 1 and by[b]["remote_jobs"] == 0 and by[b]["member_work"] == {"jobs": 0, "commissioned": 0}, \
+        "listed, its agents have none; the credential naming B pays a treasury B does not hold (B has none in this seed): it counts for no firm"
     assert by[c]["listed"] is False and "member_work" not in by[c], "an unlisted firm's members are not stated"
 
 
@@ -197,8 +200,31 @@ async def test_the_listed_organizations_answer_both_counts_apart(maker, monkeypa
         out = await r.list_listed_organizations(limit=200, offset=0, db=s)
     by = {o["id"]: o for o in out["organizations"]}
     assert set(by) == {a, b}, "only the listed organizations are named"
-    assert by[a]["settled_work"] == 1 and by[a]["member_work"] == {"jobs": 9, "commissioned": 4}
-    assert by[b]["settled_work"] == 1 and by[b]["member_work"] == {"jobs": 0, "commissioned": 0}
+    assert by[a]["settled_work"] == 2 and by[a]["settled_work_remote"] == 1 and by[a]["member_work"] == {"jobs": 9, "commissioned": 4}   # V0671 71-F1: one here, one for another registry
+    assert by[b]["settled_work"] == 1 and by[b]["settled_work_remote"] == 0 and by[b]["member_work"] == {"jobs": 0, "commissioned": 0}   # B holds no treasury: the credential naming it counts for no one
+
+
+async def test_the_listed_organizations_state_whether_their_books_are_open(maker, monkeypatch):
+    """V0674 74-X5 on the real statement: `open_books` is the same test the transparency feed itself applies (the boolean true, never the
+    string "true", and an absent key is closed). A: opted in. B: listed, the key absent. C (listed here): the STRING "true". None is
+    missing from the answer: a closed book is False, and only the organization's own setting opens it."""
+    from agentvault_registry.routers import organizations as r
+    monkeypatch.setattr("agentvault_registry.core.public_url.public_ui_origin", lambda: "https://eu.example")
+    monkeypatch.setattr("agentvault_registry.core.public_url.public_ui_url_static", lambda: "https://eu.example/ui")
+    a, b, c = await _seed(maker)
+    async with maker() as s:
+        for oid, settings in ((b, {"public_listing": True}), (c, {"public_listing": True, "public_transparency_opt_in": "true"})):
+            await s.execute(text("UPDATE organizations SET settings = CAST(:v AS JSON) WHERE id = :i"),
+                            {"v": json.dumps(settings), "i": oid})
+        await s.commit()
+    async with maker() as s:
+        out = await r.list_listed_organizations(limit=200, offset=0, db=s)
+    by = {o["id"]: o for o in out["organizations"]}
+    assert set(by) == {a, b, c}
+    assert by[a]["open_books"] is True
+    assert by[b]["open_books"] is False, "listed, the opt-in key absent: closed"
+    assert by[c]["open_books"] is False, 'the string "true" is not the boolean: closed, as the feed itself judges it'
+    assert all(isinstance(o["open_books"], bool) for o in by.values())
 
 
 async def test_the_track_record_carries_the_line_for_a_listed_organization_only(maker):

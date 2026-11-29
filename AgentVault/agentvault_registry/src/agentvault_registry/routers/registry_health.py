@@ -400,7 +400,9 @@ async def list_federated_registries(
     """
     stmt = select(PeerRegistry).where(PeerRegistry.status == "ACTIVE")
     result = await db.execute(stmt)
-    peers = result.scalars().all()
+    # V0672 72-OP3: a row that names this registry itself is never listed as its peer (the cycle deactivates it)
+    from ..services.peer_self_rows import is_self as _is_self_row
+    peers = [p for p in result.scalars().all() if not _is_self_row(p)]
 
     # Resolve the frame's policy ONCE. The thresholds are the same for every peer in this list, and
     # reading the row per peer would make a 5-peer page do 5 identical loads.

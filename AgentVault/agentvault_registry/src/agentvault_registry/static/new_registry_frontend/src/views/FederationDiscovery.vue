@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { resolvePeerAsset } from '@/services/peerAssets'
-import { registryImageSrc } from '@/services/registryImage'   // V0663: outside images from the registry
+import { registryLogo } from '@/services/peerAssets'
 /**
  * Federation Discovery — flagship browse + filter + drill view for registry peers
  * §pass62 (2026-05-21) — Commander's request to make this BETTER than Agent Discovery.
@@ -637,33 +636,16 @@ async function loadVenueMap() {
   } catch { venueMap.value = {} }
 }
 
-// §FESUITE: a peer's base_url here is its FEDERATION dial address (https://<host>:8443, the mTLS lane, whose
-// certificate no browser trusts); its icon and console live at its PUBLIC address, which the public registries list
-// states (public_url). Icons resolve against that; a peer whose public address is unknown shows the plain orb rather
-// than a request to the wrong door (measured 2026-10-01: ERR_CERT_AUTHORITY_INVALID on every peer icon).
-const publicUrlByName = ref<Record<string, string>>({})
-async function loadPublicUrls(): Promise<void> {
-  try {
-    const r = await apiClient.get('/federation/registries')
-    const rows: any[] = Array.isArray(r.data) ? r.data : (r.data?.items || [])
-    const map: Record<string, string> = {}
-    for (const row of rows) if (row?.registry_name && row?.public_url) map[row.registry_name] = row.public_url
-    publicUrlByName.value = map
-  } catch { /* icons fall back to the orb */ }
-}
+// T10 (Batch B P5 O2): a peer's logo is drawn BY NAME from this registry's route (services/peerAssets.registryLogo), which reads it over the federation channel. It
+// replaces the page's own resolution against the peer's PUBLIC address (a second read of /federation/registries for public_url, and a refused address for a peer on this
+// host: the four operators). This registry's own logo (peer_type 'local') stays on its own origin.
 function peerIcon(peer: FederatedPeer): string | undefined {
-  const icon = peer.visual?.icon_url
-  if (!icon) return undefined
-  if (/^https?:\/\//i.test(icon)) return registryImageSrc(icon) ?? undefined   // V0663: from this registry
-  if (peer.peer_type === 'local') return icon
-  const pub = publicUrlByName.value[peer.name]
-  return pub ? resolvePeerAsset(icon, pub) : undefined
+  return registryLogo(peer.name, peer.visual?.icon_url, undefined, peer.peer_type === 'local')
 }
 
 // §FESUITE (the leave sweep): a page left during its first read starts no poll when it lands
 const alive = useAlive()
 onMounted(async () => {
-  void loadPublicUrls()
   hydrateFromUrl()
   void loadVenueMap()
   await fetchTopology()

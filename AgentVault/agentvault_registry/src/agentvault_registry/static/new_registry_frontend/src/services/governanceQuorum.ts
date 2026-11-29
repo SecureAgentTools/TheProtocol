@@ -8,6 +8,8 @@
  * describe one frame's ordinary proposals today and nothing the tally actually does.
  */
 
+import { memberVoteFigure } from '@/services/membership/membership'
+
 /** Horizontal position (0..100) of the quorum line on the vote bar, or null when there is no line. */
 export function quorumMarkerLeft(quorumPercent: number | null | undefined): number | null {
   return quorumPercent == null ? null : Math.min(quorumPercent, 100)
@@ -21,6 +23,24 @@ export function quorumMarkerLeft(quorumPercent: number | null | undefined): numb
 export function proposalUnit(p: { tallyWeightMode?: string | null }, memberModeNow: boolean): 'member' | 'lock' {
   if (p.tallyWeightMode === 'member' || p.tallyWeightMode === 'lock') return p.tallyWeightMode
   return memberModeNow ? 'member' : 'lock'
+}
+
+/**
+ * V0669 T2 (order gwo_d9e0ead8; gwo_b81574c8): one vote, one unit. In member mode a vote is STORED in points (points_per_weight per unit of weight,
+ * 100 by default) while every other place names weights, so his vote on EU proposal 5 read 119 in one view and 1.19 in the other. This is the ONE function
+ * every place that shows a ballot's votes calls (the Senate's lists, the Code changes list and a change's own page): in the unit of the proposal
+ * (proposalUnit), member figures as points / points_per_weight with two decimals, lock figures as they are (in the format the caller gives, else plain).
+ * The stored numbers do not change.
+ */
+export function ballotFigure(
+  points: string | number | null | undefined,
+  p: { tallyWeightMode?: string | null },
+  ctx: { memberModeNow: boolean; pointsPerWeight: number | null | undefined; locale?: string; lockFormat?: (v: number) => string },
+): string {
+  if (proposalUnit(p, ctx.memberModeNow) === 'member') return memberVoteFigure(points, ctx.pointsPerWeight, ctx.locale)
+  const n = typeof points === 'number' ? points : parseFloat(String(points ?? ''))
+  const v = Number.isFinite(n) ? n : 0
+  return ctx.lockFormat ? ctx.lockFormat(v) : String(v)
 }
 
 /** The quorum a decided proposal was decided on, or null where its tally stored none (then the floor shows "as of now"). */

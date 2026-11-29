@@ -69,6 +69,9 @@ def test_retention_garbage_does_not_invent_a_duration():
     ("room.topic", {"by_name": "Ada", "value": "Q3"}, "Ada set the topic: Q3"),
     ("room.topic", {"by_name": "Ada"}, "Ada cleared the topic"),
     ("room.motd", {"by_name": "Ada"}, "Ada updated the room genesis"),
+    # Batch B P4 (C4): the owner asks every agent in the room for an active mTLS identity, or stops asking
+    ("room.mtls", {"by_name": "Ada", "value": "on"}, "Ada asked every agent here for an active mTLS identity"),
+    ("room.mtls", {"by_name": "Ada", "value": "off"}, "Ada stopped asking agents here for an mTLS identity"),
 ])
 def test_room_vocabulary_matches_the_thread_wording(action, card, expect):
     assert _system_sentence(action, card, "ignored") == expect
@@ -142,7 +145,10 @@ def test_server_room_vocabulary_covers_every_action_the_fe_renders():
     # `mode` and `topic` are the two that branch on `value`; the server keys
     # them with a suffix, so map them before comparing.
     variants = {"mode": {"mode:announce", "mode:open"},
-                "topic": {"topic", "topic:clear"}}
+                "topic": {"topic", "topic:clear"},
+                "rule": {"rule:invited", "rule:request", "rule:anyone", "rule"},      # V0669 T8
+                "mtls": {"mtls:on", "mtls:off"},                                       # V0669 C4
+                "files": {"files:host", "files:copies"}}                               # V0674 74-AT
     missing = set()
     for a in actions:
         need = variants.get(a, {a})

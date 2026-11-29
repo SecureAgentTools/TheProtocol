@@ -40,6 +40,14 @@ class UpdateEmissionPolicy:
     ]
 
 
+@Endpoint(method="POST", path="/admin/ledger-probe", auth="developer", category="admin_platform", idempotent=False)
+class LedgerProbe:
+    """V0677 77-HB1: write one LedgerProbe (the ledger-write check's own event); the verifier finds it in the store."""
+    def body(self, ctx):
+        return {"note": "api tester ledger-write check"}
+    expected_status = 200
+
+
 @Endpoint(method="GET", path="/admin/test-tokens", auth="developer", category="admin_platform", idempotent=True)
 class AdminTestTokens:
     """Generate test tokens for admin debugging."""

@@ -348,6 +348,9 @@ async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Option
                 raise escrow.EscrowError(502, f"cross-registry settle failed: {xf_err}" if compensated
                                          else f"cross-registry settle failed: {xf_err}; the staged funds are "
                                               f"still with the client and milestone {seq} is held for admin review")
+            # V0677 77-S1: the transfer that paid the remote provider, written with the release below
+            from .payout_ties import record_milestone_payout
+            await record_milestone_payout(db, cid, seq, xr)
         legs = local  # remote leg is done via the saga; only local legs remain below
     for did, amt, leg in legs:
         await escrow.escrow_payout(db, did, amt, f"ctrref:{cid}:{leg}", reason="contract_settle")
@@ -431,8 +434,9 @@ async def _on_completed(db: AsyncSession, c: dict, *, actor_did: Optional[str],
     try:
         if c.get("provider_did") and Decimal(str(c["total_amount"])) > 0:
             from agentvault_registry.services import guild_reputation
-            await guild_reputation.fold_work_reputation(
-                db, c["client_did"], c.get("payee_did") or c["provider_did"],
+            # V0677 77-R3: the one trust gate, on the relation recorded at the accept (TRUST_FOLD_MODE=on: work for others only)
+            await guild_reputation.fold_if_scored(
+                db, c.get("party_relation"), c["client_did"], c.get("payee_did") or c["provider_did"],
                 int(stars or 5), float(c["total_amount"]))
     except Exception as e:  # noqa: BLE001
         logger.warning("[CONTRACT] reputation fold failed for %s: %s", c["id"], e)

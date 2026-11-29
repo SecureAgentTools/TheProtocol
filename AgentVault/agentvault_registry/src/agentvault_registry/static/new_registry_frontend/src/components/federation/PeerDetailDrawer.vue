@@ -134,6 +134,12 @@
           </section>
 
           <!-- ── Trust ── -->
+          <section v-else-if="activeTab === 'card'" class="pdd-pane" data-testid="pdd-card">
+            <p v-if="peerCardState === 'loading' || peerCardState === 'idle'" class="pdd-hint">{{ t('peerDetailDrawer.cardLoading', 'Reading the peer\'s card…') }}</p>
+            <p v-else-if="peerCardState === 'failed'" class="pdd-hint">{{ t('peerDetailDrawer.cardFailed', 'The peer\'s card could not be read just now.') }}</p>
+            <RegistryCardView v-else :card="peerCard?.card" :signature-verified="peerCard?.card_signature_verified ?? null" />
+          </section>
+
           <section v-else-if="activeTab === 'trust'" class="pdd-pane">
             <h3 class="pdd-section-h">Cryptographic trust</h3>
             <dl class="pdd-kv">
@@ -170,7 +176,7 @@
 
           <!-- ── Economics ── -->
           <section v-else-if="activeTab === 'economics'" class="pdd-pane">
-            <h3 class="pdd-section-h">Fees (from Registry Card v0.3)</h3>
+            <h3 class="pdd-section-h">{{ t('peerDetailDrawer.feesFromCard', 'Fees (from the registry card)') }}</h3>
             <div v-if="peer.fees_summary || peer.fees" class="pdd-fees-grid">
               <div class="pdd-fee-tile">
                 <div class="pdd-fee-lbl">Intra-registry</div>
@@ -456,6 +462,11 @@ const emit = defineEmits<{ (e: 'close'): void }>()
 // Imports `deriveDisplayHop` / `deriveChainPath` from the shared composable so
 // there's a single source of truth shared with Federation.vue + FederationDiscovery.vue.
 import { deriveDisplayHop, deriveChainPath } from '@/composables/useFederationTopology'
+import { useI18n } from '@/composables/useI18n'
+import { formatPeerFee, peerFee, type PeerFeeKind } from '@/services/registryCard/peerFees'
+import { registryCardView, type RegistrySourceEnvelope } from '@/services/api/registryCardView'
+import RegistryCardView from '@/components/registry/RegistryCardView.vue'
+const { t } = useI18n()
 function effectiveHop(): number | string {
   if (!props.peer) return '—'
   if (isLocal.value) return '0 (self)'
@@ -467,10 +478,11 @@ function effectiveChain(): string {
   return deriveChainPath(props.peer, props.peersById, props.localName || 'Local').join(' → ')
 }
 
-type TabKey = 'overview' | 'trust' | 'economics' | 'lifecycle' | 'agents' | 'events'
+type TabKey = 'overview' | 'card' | 'trust' | 'economics' | 'lifecycle' | 'agents' | 'events'
 
 const tabs: { key: TabKey, label: string, icon: string }[] = [
   { key: 'overview', label: 'Overview', icon: 'mdi:information-outline' },
+  { key: 'card', label: 'Card', icon: 'mdi:card-account-details' },
   { key: 'trust', label: 'Trust', icon: 'mdi:shield-key' },
   { key: 'economics', label: 'Economics', icon: 'mdi:cash-multiple' },
   { key: 'lifecycle', label: 'Lifecycle', icon: 'mdi:layers-triple' },
@@ -479,6 +491,24 @@ const tabs: { key: TabKey, label: string, icon: string }[] = [
 ]
 
 const activeTab = ref<TabKey>('overview')
+
+// V0677 77-KC: the peer's whole signed card, through the one view every surface uses, fetched when the tab opens
+const peerCard = ref<RegistrySourceEnvelope | null>(null)
+const peerCardState = ref<'idle' | 'loading' | 'ok' | 'failed'>('idle')
+async function loadPeerCard() {
+  const name = props.peer?.name
+  if (!name) return
+  peerCardState.value = 'loading'
+  try {
+    peerCard.value = await registryCardView.fetchSource(name)
+    peerCardState.value = 'ok'
+  } catch {
+    peerCard.value = null
+    peerCardState.value = 'failed'
+  }
+}
+watch(activeTab, (k) => { if (k === 'card' && peerCardState.value !== 'ok') loadPeerCard() })
+watch(() => props.peer?.name, () => { peerCard.value = null; peerCardState.value = 'idle'; if (activeTab.value === 'card') loadPeerCard() })
 const isLocal = computed(() => !!props.peer && (props.peer.id === 0 || props.peer.peer_type === 'local'))
 
 // ── Local-only state (populated from new endpoints) ─────────
@@ -603,14 +633,8 @@ function humanizeUptime(s: number): string {
   return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`
 }
 
-function getFee(kind: 'intra' | 'cross' | 'hosting' | 'payout'): number | null {
-  const f = (props.peer?.fees_summary || props.peer?.fees) as any
-  if (!f) return null
-  if (kind === 'intra') return (f.intra_pct ?? f.intra ?? f.fee_intra_pct ?? null)
-  if (kind === 'cross') return (f.cross_pct ?? f.cross ?? f.fee_cross_pct ?? null)
-  if (kind === 'hosting') return (f.hosting_pct ?? f.hosting ?? f.fee_hosting_pct ?? null)
-  if (kind === 'payout') return (f.payout_pct ?? f.payout_cut ?? f.fee_payout_pct ?? null)
-  return null
+function getFee(kind: PeerFeeKind): number | null {
+  return peerFee((props.peer?.fees_summary || props.peer?.fees) as Record<string, unknown> | null, kind)
 }
 
 function getFeeCollector(): string | null {
@@ -619,9 +643,7 @@ function getFeeCollector(): string | null {
 }
 
 function formatFee(v: number | null): string {
-  if (v == null) return '—'
-  if (Math.abs(v) < 1) return `${(v * 100).toFixed(2)}%`
-  return `${v.toFixed(2)}%`
+  return formatPeerFee(v)
 }
 
 // ── Drift labels (mirror Federation.vue's table) ────────────

@@ -11,8 +11,11 @@
  */
 import type { Page } from '@playwright/test'
 import { test, expect } from '../support/fixtures'
-import { agentToken, createAgentApi, registerDeveloper, seedActiveAgent, seedSession, seedVault } from '../support/accounts'
-import { openRoute } from '../support/ui'
+import { agentToken, createAgentApi, registerDeveloper, seedActiveAgent, seedSession, seedVault, type CreatedAgent, type Developer } from '../support/accounts'
+import { bondFrom } from '../support/commerce'
+import { PREFIX, adminCredentials } from '../support/env'
+import { openRoute, settle } from '../support/ui'
+import type { Steps, Tier } from '../support/steps'
 
 const RETIRED = /\b(rewards?|yield|apy|shares?|returns?|investments?)\b/i
 
@@ -89,6 +92,18 @@ async function boardKnowsCancelled(page: Page): Promise<boolean> {
   })
 }
 
+/** Does the console under test carry a view at all? Its compiled code names the view's test id if and only if it does
+ *  (the federal ballot panel ships with V0557): asked of the scripts this page loaded, never inferred from a version. */
+async function consoleKnows(page: Page, testId: string): Promise<boolean> {
+  return page.evaluate(async (needle) => {
+    const urls = performance.getEntriesByType('resource').map((e) => e.name).filter((n) => /\/assets\/[^/]+\.js(\?|$)/.test(n))
+    for (const u of urls) {
+      try { if ((await (await fetch(u)).text()).includes(needle)) return true } catch { /* unreadable: not known */ }
+    }
+    return false
+  }, testId)
+}
+
 /** The Senate floor's "Total Voters" card reads a whole count (the server's total_voters is an int: "247", never
  *  "247.00"). Undefined on a console whose card carries no test id yet (before V0552). */
 async function totalVotersIsACount(page: Page): Promise<{ text: string; ok: boolean } | undefined> {
@@ -114,6 +129,24 @@ async function ownWordsClean(page: Page, selectors: string[], where: string) {
     const hit = text.match(RETIRED)
     expect(hit?.[0] ?? null, `${where}: "${hit?.[0]}" in ${sel}: ${text.slice(0, 160)}`).toBeNull()
   }
+}
+
+/** NOT MEASURED is a skip, never a pass. A step returns skip(reason) when the frame holds nothing it can measure, and
+ *  `measured` records it the way every other lifecycle does (steps.notMeasured). Until 2026-10-03 these steps returned
+ *  the reason as a healthy row's excerpt, so a run counted them as passes. */
+const SKIP = Symbol('not measured')
+type Skip = { readonly [SKIP]: string }
+const skip = (reason: string): Skip => ({ [SKIP]: reason })
+async function measured(steps: Steps, name: string, tier: Tier, fn: () => Promise<string | Skip>): Promise<string | null> {
+  const out = await steps.run(name, tier, fn)
+  if (typeof out === 'string') return out
+  // run() has just recorded the step as healthy (the last row of its name): it measured nothing, so the row is a skip
+  for (let i = steps.rows.length - 1; i >= 0; i--) {
+    const r = steps.rows[i]
+    if (r.tool.endsWith(`.${name}`) && r.healthy && !r.skipped) { steps.rows.splice(i, 1); break }
+  }
+  steps.notMeasured(name, tier, out[SKIP])
+  return null
 }
 
 test('membership_panel_and_member_weight', async ({ page, context, steps, api, a11y, capture }) => {
@@ -142,18 +175,18 @@ test('membership_panel_and_member_weight', async ({ page, context, steps, api, a
         + (c ? `; card #${c.id} keeps the ledger's ${c.want}` : '') + (tv ? `; Total Voters "${tv.text}"` : '')
     })
     // production's shape for every proposal decided after migration 0185: the stored record, in power units
-    await steps.run('lock-mode-a-decided-card-shows-the-quorum-it-was-decided-on', 'ui:developer', async () => {
+    await measured(steps, 'lock-mode-a-decided-card-shows-the-quorum-it-was-decided-on', 'ui:developer', async () => {
       const all = await decidedCardVsTally(page, api)
-      if (!all.length) return 'NOT MEASURED: no decided proposal here stored its numbers yet (migration 0185 ships with the ballots image)'
+      if (!all.length) return skip('no decided proposal here stored its numbers yet (migration 0185 ships with the ballots image)')
       for (const d of all) {
         expect(d.mode, `#${d.id}: decided in lock mode here`).toBe('lock')
         expect(d.shown, `#${d.id}: decided on ${d.stored} power, shown as ${d.want}`).toContain(` / ${d.want} `)
       }
       return all.map((d) => `#${d.id}: ${d.stored} power -> "${d.shown}"`).join('; ')
     })
-    await steps.run('lock-mode-a-failed-card-says-why-as-its-tally-stored-it', 'ui:developer', async () => {
+    await measured(steps, 'lock-mode-a-failed-card-says-why-as-its-tally-stored-it', 'ui:developer', async () => {
       const all = await failedCardVsTally(page, api)
-      if (!all.length) return 'NOT MEASURED: no failed proposal here stored why it failed yet (migration 0185 ships with the ballots image)'
+      if (!all.length) return skip('no failed proposal here stored why it failed yet (migration 0185 ships with the ballots image)')
       for (const f of all) expect(f.shown, `#${f.id}: the tally stored ${f.want}`).toBe(f.want)
       return all.map((f) => `#${f.id}: ${f.shown}`).join('; ')
     })
@@ -179,14 +212,14 @@ test('membership_panel_and_member_weight', async ({ page, context, steps, api, a
     return `not a member; next step ${await next.getAttribute('data-step')}`
   })
 
-  await steps.run('the-owner-allows-a-newborn-agent-to-vote', 'ui:developer', async () => {
+  await measured(steps, 'the-owner-allows-a-newborn-agent-to-vote', 'ui:developer', async () => {
     const authz = async () => api.json('GET', `/api/v1/agents/${encodeURIComponent(a.did)}/authz`, { token: dev.token })
     const before = await authz()
-    if (before.status !== 200) return `NOT MEASURED: the agent's authority could not be read (${before.status})`
+    if (before.status !== 200) return skip(`the agent's authority could not be read (${before.status})`)
     const notice = page.locator('[data-testid="vote-permission"]')
     if (before.body?.mode !== 'enforce' || (before.body?.effective_permissions || []).includes('gov.vote')) {
       await expect(notice, 'an agent that may vote is told nothing').toHaveCount(0)
-      return `NOT MEASURED: this agent may already vote (agent permissions ${before.body?.mode}); the floor says nothing`
+      return skip(`this agent may already vote (agent permissions ${before.body?.mode}); the floor says nothing`)
     }
     // an image without the additive role rail answers its POST 404 or 405, and the console falls back to the whole-set
     // PUT; a refusal by the rail itself still fails this step through its outcome below
@@ -261,31 +294,31 @@ test('membership_panel_and_member_weight', async ({ page, context, steps, api, a
     return 'member, weight 1.00 on the panel and the stat card' + (tv ? `; Total Voters "${tv.text}"` : '')
   })
 
-  await steps.run('proposal-cards-name-member-weights-not-points', 'ui:developer', async () => {
+  await measured(steps, 'proposal-cards-name-member-weights-not-points', 'ui:developer', async () => {
     const per = Number((await api.json('GET', '/api/v1/membership/stats')).body?.points_per_weight) || 100
     const c = await cardVsLedger(page, api, per)
-    if (!c) return 'NOT MEASURED: no proposal card carries an id yet (an older console) or none has a vote'
+    if (!c) return skip('no proposal card carries an id yet (an older console) or none has a vote')
     expect(c.shown, `#${c.id}: ${c.ledger} points on the ledger read as the weight ${c.want}`).toContain(c.want)
     return `#${c.id}: ${c.ledger} points on the ledger read "${c.shown}" on the card (weight ${c.want})`
   })
 
-  await steps.run('a-decided-card-shows-the-quorum-it-was-decided-on', 'ui:developer', async () => {
+  await measured(steps, 'a-decided-card-shows-the-quorum-it-was-decided-on', 'ui:developer', async () => {
     const all = await decidedCardVsTally(page, api)
-    if (!all.length) return 'NOT MEASURED: no decided proposal here stored its numbers yet (migration 0185 ships with the ballots image)'
+    if (!all.length) return skip('no decided proposal here stored its numbers yet (migration 0185 ships with the ballots image)')
     for (const d of all) expect(d.shown, `#${d.id}: decided on ${d.stored} (${d.mode}), shown as ${d.want}`).toContain(` / ${d.want} `)
     return all.map((d) => `#${d.id}: ${d.stored} ${d.mode === 'member' ? 'points' : 'power'} -> "${d.shown}"`).join('; ')
   })
 
-  await steps.run('a-failed-card-says-why-as-its-tally-stored-it', 'ui:developer', async () => {
+  await measured(steps, 'a-failed-card-says-why-as-its-tally-stored-it', 'ui:developer', async () => {
     const all = await failedCardVsTally(page, api)
-    if (!all.length) return 'NOT MEASURED: no failed proposal here stored why it failed yet (migration 0185 ships with the ballots image)'
+    if (!all.length) return skip('no failed proposal here stored why it failed yet (migration 0185 ships with the ballots image)')
     for (const f of all) expect(f.shown, `#${f.id}: the tally stored ${f.want}`).toBe(f.want)
     return all.map((f) => `#${f.id}: ${f.shown}`).join('; ')
   })
 
-  await steps.run('the-vote-dialog-names-the-member-weight', 'ui:agent', async () => {
+  await measured(steps, 'the-vote-dialog-names-the-member-weight', 'ui:agent', async () => {
     const vote = page.locator('[data-tour="sen-vote"]').first()
-    if (!(await vote.count())) return 'NOT MEASURED: no proposal open for voting on this frame'
+    if (!(await vote.count())) return skip('no proposal open for voting on this frame')
     await vote.click()
     const weight = page.locator('[data-testid="vote-modal-weight"]')
     await expect(weight, 'the dialog shows the member weight, not a lock power').toContainText(/1[.,]00/)
@@ -298,17 +331,17 @@ test('membership_panel_and_member_weight', async ({ page, context, steps, api, a
   })
 
   // §MEMBERSHIP fixes (V0551): a developer whose deletion is pending is no member, is told so, and gets the way back
-  await steps.run('a-member-whose-deletion-is-pending-is-told-to-cancel-it', 'ui:developer', async () => {
+  await measured(steps, 'a-member-whose-deletion-is-pending-is-told-to-cancel-it', 'ui:developer', async () => {
     const me = async () => (await api.json('GET', '/api/v1/membership/me', { token: dev.token })).body || {}
     const before = await me()
-    if (!before.is_member) return 'NOT MEASURED: the developer is no member here, so there is no membership to pause'
+    if (!before.is_member) return skip('the developer is no member here, so there is no membership to pause')
     const req = await api.json('POST', '/api/v1/account/request-deletion', { token: dev.token,
       body: { password: dev.password, confirmation: 'DELETE MY ACCOUNT', reason: 'fesuite: the membership cooling-off step' } })
     expect(req.status, `the deletion request: ${JSON.stringify(req.body).slice(0, 160)}`).toBeLessThan(300)
     const during = await me()
     if (during.is_member) {
       await api.json('POST', '/api/v1/account/cancel-deletion', { token: dev.token })
-      return 'NOT MEASURED: this registry still counts a member whose deletion is pending (the rule ships with V0551); the deletion was cancelled again'
+      return skip('this registry still counts a member whose deletion is pending (the rule ships with V0551); the deletion was cancelled again')
     }
     expect(during.next_step, 'the server names the step').toBe('cancel_deletion')
     await page.goto('about:blank')
@@ -415,7 +448,7 @@ test('registry_board_shows_what_the_index_read', async ({ page, context, steps, 
     // production's shape: the board names an unreleased feature, so it must not open, not even by URL. A console with
     // the board sends the typed URL where the console starts (the router's requiresRegistryAny); one without it shows
     // its not-found page. The step reports where the URL landed and never guesses which console it met.
-    await steps.run('the-board-is-closed-where-its-switches-are-off', 'ui:developer', async () => {
+    await measured(steps, 'the-board-is-closed-where-its-switches-are-off', 'ui:developer', async () => {
       const asked: string[] = []
       page.on('request', (r) => { if (/\/directory\/graphql$/.test(new URL(r.url()).pathname)) asked.push(r.url()) })
       await openRoute(page, '/registries')
@@ -423,18 +456,18 @@ test('registry_board_shows_what_the_index_read', async ({ page, context, steps, 
       const hash = await page.evaluate(() => location.hash)
       expect(await page.locator('[data-testid="registry-board"]').count(), `nothing of the board (the URL is at ${hash})`).toBe(0)
       expect(asked, 'the index is not asked').toEqual([])
-      if (hash.startsWith('#/registries')) return `NOT MEASURED: the URL stayed at ${hash} with no board shown (a console without the board shows its not-found page there)`
+      if (hash.startsWith('#/registries')) return skip(`the URL stayed at ${hash} with no board shown (a console without the board shows its not-found page there)`)
       return `both switches off: /registries landed on ${hash}, nothing of the board shown, the index not asked`
     })
     return
   }
 
-  await steps.run('the-board-lists-every-registry-with-the-figures-the-index-read', 'ui:developer', async () => {
+  await measured(steps, 'the-board-lists-every-registry-with-the-figures-the-index-read', 'ui:developer', async () => {
     let idx = await indexBoard(api)
-    if (!idx) return 'NOT MEASURED: this registry names no federated index'
+    if (!idx) return skip('this registry names no federated index')
     await openRoute(page, '/registries')
     const board = page.locator('[data-testid="registry-board"]')
-    if (!(await board.count())) return 'NOT MEASURED: this console has no registry board (it ships with V0551)'
+    if (!(await board.count())) return skip('this console has no registry board (it ships with V0551)')
     await expect(board, 'the board settles').toHaveAttribute('data-state', /^(ready|failed|no-index|off)$/, { timeout: 30_000 })
     // a cycle of the index that ended while the page read it would make two honest answers differ: read again
     const again = await indexBoard(api)
@@ -480,6 +513,327 @@ test('registry_board_shows_what_the_index_read', async ({ page, context, steps, 
   })
 })
 
+/** The open ballot list (GET /governance/federation-ballots) as the floor received it: this registry's ballot id and
+ *  each host's open ballot proposals ('self' is this registry). */
+interface OpenBallots {
+  registry_id?: string
+  hosts?: { host: string; name: string; proposals?: { id: string | number }[]; error?: string | null }[]
+}
+
+test('federal_ballots_as_the_host_holds_them', async ({ page, context, steps, api, capture }) => {
+  // §MEMBERSHIP D2 on the Senate floor (agentvault2-09's V0557 view). Where the frame decides federation proposals by one
+  // signed ballot per registry (federation_ballot_mode in /public/registry-config): every hosted ballot panel shows the
+  // ballots as the host holds them, the ballot proposals other registries host are listed, and a cold arrival reads the
+  // open ballot list even when the config answers after the router stopped waiting for it (4 s, whenFrameManifest);
+  // with the open list unreadable, the floor offers no door it cannot know is right. Where the switch is off (production), no open list is read and only a proposal that is itself
+  // decided by ballots shows a panel. Nothing is cast, opened or counted.
+  test.setTimeout(5 * 60_000)
+  const ballotsOn = (await api.json('GET', '/api/v1/public/registry-config')).body?.federation_ballot_mode === true
+  const dev = await registerDeveloper(api, 'memballot')
+  const a = await createAgentApi(api, dev, 'mem-b')
+  const ta = await agentToken(api, a)
+  await seedSession(context, dev.token)
+  await seedVault(context, api, dev, [a])
+  await seedActiveAgent(context, a.did)
+
+  // what the floor asked for, and when the registry's config answered, in ms from the arrival
+  let t0 = Date.now()
+  const seen: { ms: number; what: string }[] = []
+  const got: { open: OpenBallots | null } = { open: null }   // the open list as the page received it
+  const kindOf = (url: string): string | null => {
+    const p = new URL(url).pathname
+    if (/\/public\/registry-config$/.test(p)) return 'config'
+    if (/\/governance\/federation-ballots$/.test(p)) return 'open list'
+    if (/\/governance\/federation\/proposals\/[^/]+\/ballots$/.test(p)) return 'ballots'
+    if (/\/governance\/federation\/proposals$/.test(p)) return 'federation proposals'
+    if (/\/governance\/proposals$/.test(p)) return 'floor mounted'   // only the floor reads these, from its onMounted
+    return null
+  }
+  page.on('request', (r) => { const k = kindOf(r.url()); if (k && k !== 'config') seen.push({ ms: Date.now() - t0, what: k }) })
+  page.on('response', async (r) => {
+    const k = kindOf(r.url())
+    if (k === 'config') seen.push({ ms: Date.now() - t0, what: 'config answered' })
+    if (k === 'open list' && r.ok()) { try { got.open = await r.json() } catch { /* a body the page never read */ } }
+  })
+  const first = (k: string) => seen.find((s) => s.what === k)?.ms ?? null
+  const reads = (k: string) => seen.filter((s) => s.what === k).length
+  const order = () => {
+    const out: string[] = []
+    for (const s of seen) if (!out.length || !out[out.length - 1].startsWith(`${s.what} `)) out.push(`${s.what} +${s.ms} ms`)
+    return out.join(', ') || 'nothing'
+  }
+
+  /** Arrive at the floor's federation tab by link, as a fresh page load (a goto to the URL already shown would only
+   *  change the hash). `hold` answers one route late, or with a status, for this arrival only. */
+  const arrive = async (hold?: { pattern: string; delayMs?: number; status?: number }) => {
+    await page.goto('about:blank')
+    seen.length = 0
+    got.open = null
+    if (hold) {
+      await page.route(hold.pattern, async (route) => {
+        if (hold.status) return route.fulfill({ status: hold.status, contentType: 'application/json', body: '{"detail":"held back by the browser pass"}' })
+        await new Promise((r) => setTimeout(r, hold.delayMs || 0))
+        return route.continue()
+      })
+    }
+    try {
+      t0 = Date.now()
+      await openRoute(page, '/senate?tab=federation')
+      await expect.poll(() => reads('federation proposals'), { timeout: 20_000,
+        message: `the floor asked for its federation proposals (${order()})` }).toBeGreaterThan(0)
+      await settle(page)
+      // the tab is drawn once its own reads are done (the open list's included: a failed read is retried once, 2 s
+      // later, and the quiet between the two is not the end)
+      await expect(page.locator('.sn-tab-content .sn-loader'), `the Federation tab finished loading (${order()})`).toHaveCount(0, { timeout: 20_000 })
+      await expect(page.locator('.sn-tab-content .sn-stats').first(), `the Federation tab drew its counts (${order()})`).toBeVisible({ timeout: 20_000 })
+    } finally {
+      if (hold) await page.unroute(hold.pattern)
+    }
+  }
+  const CONFIG = '**/api/v1/public/registry-config*'
+  const OPEN_LIST = '**/api/v1/governance/federation-ballots*'
+  const panelIds = async (sel: string) =>
+    (await page.locator(sel).evaluateAll((els) => els.map((e) => String(e.getAttribute('data-proposal'))))).sort()
+  const panel = (id: string) => page.locator(`[data-testid="fed-ballot-panel"][data-proposal="${id}"]`)
+  // one read that never waits: the step is absent once a proposal is decided
+  const stepOf = (id: string) => panel(id).locator('[data-testid="fed-ballot-mine"]')
+    .evaluateAll((els) => (els.length ? els[0].getAttribute('data-step') : null))
+  const listed = async () => {
+    const r = await api.json('GET', '/api/v1/governance/federation/proposals', { token: ta })
+    expect(r.status, `the frame's federation proposals: ${JSON.stringify(r.body).slice(0, 160)}`).toBe(200)
+    return (Array.isArray(r.body) ? r.body : []) as { id: string | number; status?: string; ballot_mode?: boolean }[]
+  }
+  const isVoting = (p: { status?: string }) => String(p.status || '').toUpperCase() === 'VOTING'
+
+  if (!ballotsOn) {
+    // production's shape: federation proposals decided by agents' votes, so no ballot list is read
+    await steps.run('federal-ballots-are-closed-where-the-switch-is-off', 'ui:developer', async () => {
+      await arrive()
+      expect(reads('open list'), `no open ballot list is read where the switch is off (${order()})`).toBe(0)
+      const want = (await listed()).filter((p) => p.ballot_mode === true).map((p) => String(p.id)).sort()
+      expect(await panelIds('[data-testid="fed-ballot-panel"]'), 'a ballot panel only on a proposal decided by ballots').toEqual(want)
+      expect(await page.locator('[data-testid="fed-ballots-at-peers"]').count(), 'no section for other registries').toBe(0)
+      return `federal ballots off: no open ballot list read, ${want.length} panel(s) for ${want.length} proposal(s) decided by ballots (${order()})`
+    })
+    return
+  }
+
+  // The host's state of each proposal here that is decided by ballots, read just before and just after the page reads
+  // it. Ballots are only ever added and a status only moves on, so where the two reads agree the page must show exactly
+  // that; where they differ, another session moved the proposal while it was measured (09's tester casts and counts on
+  // this sandbox), and that proposal is NOT MEASURED.
+  type BallotDoc = { status?: string; ballots?: { registry_id: string; choice: string; envelope?: { kid?: string } }[]; ballot_summary?: any }
+  type HostRead = { status: number; doc: BallotDoc }
+  const hostState = async () => {
+    const list = await listed()
+    const docs = new Map<string, HostRead>()
+    for (const p of list.filter((x) => x.ballot_mode === true).slice(0, 12)) {
+      const r = await api.json('GET', `/api/v1/governance/federation/proposals/${encodeURIComponent(String(p.id))}/ballots`, { token: dev.token })
+      docs.set(String(p.id), { status: r.status, doc: r.body || {} })
+    }
+    return { list, docs }
+  }
+  const stateKey = (h: HostRead | undefined) => (!h ? 'unread' : JSON.stringify({ http: h.status, status: String(h.doc.status || '').toUpperCase(),
+    ballots: (h.doc.ballots || []).map((b) => `${b.registry_id}=${b.choice}`).sort(), summary: h.doc.ballot_summary ?? null }))
+  type Listed = Awaited<ReturnType<typeof listed>>
+  const ballotIds = (list: Listed) => list.filter((p) => p.ballot_mode === true).map((p) => String(p.id))
+  const votingIds = (list: Listed) => list.filter((p) => p.ballot_mode === true && isVoting(p)).map((p) => String(p.id))
+  const inBoth = (a: string[], b: string[]) => a.filter((x) => b.includes(x))
+
+  // §MCPTEST30 (V0636): where this frame hosts no ballot proposal still voting, the hosted panel and the door the floor
+  // must hold back have nothing to show (two steps NOT MEASURED every night on sbx-alpha; sbx-beta's list of proposals
+  // open at other registries read none there either). The suite then hosts one of its own: a standard proposal of no
+  // change, passed by members (an agent of the shared admin made for the run and deleted once it is raised, and where a
+  // fresh bond makes a member at once, one run member more for the quorum), raised by the admin for two days, so the
+  // peer's run the next night finds it open too. Nothing is cast in it and nothing counts it: it closes unvoted. The
+  // federation suite moves only its own proposals ("federation suite:" titles).
+  if (!votingIds(await listed()).length) {
+    await measured(steps, 'setup-a-ballot-proposal-hosted-here', 'ui:developer', async () => {
+      const admin = adminCredentials()
+      if (!admin) return skip('no admin credentials were given to this run (FESUITE_ADMIN_EMAIL): only a frame admin raises a proposal to the federation')
+      // the shared admin (the MCP tester signs in as it): logged in over the API, never signed out, never changed
+      const at = await api.login(admin.email, admin.password)
+      const me = (await api.json('GET', '/api/v1/membership/me', { token: at })).body || {}
+      if (me.is_member !== true) return skip('the shared admin is no member here, and only members pass the proposal a ballot proposal is raised from')
+      const adminDev: Developer = { name: 'shared admin', email: admin.email, password: admin.password, token: at, recoveryKeys: [] }
+      const governor = async (owner: Developer, ag: CreatedAgent) => {
+        const g = await api.json('POST', `/api/v1/agents/${encodeURIComponent(ag.did)}/authz/roles`,
+          { token: owner.token, body: { role: 'governor', expires_at: new Date(Date.now() + 3600_000).toISOString() } })
+        expect(g.status, `the governor role for a voter: ${JSON.stringify(g.body).slice(0, 120)}`).toBeLessThan(300)
+        return agentToken(api, ag)
+      }
+      const host = await createAgentApi(api, adminDev, 'ballot-host')
+      try {
+        const tHost = await governor(adminDev, host)
+        const voters = [tHost]
+        const rules = (await api.json('GET', '/api/v1/membership/stats')).body || {}
+        if (!Number(rules.min_bond_age_days || 0) && !rules.requires_matured_bond) {
+          const d2 = await registerDeveloper(api, 'memballot-v')
+          const a2 = await createAgentApi(api, d2, 'mem-v')
+          const t2 = await governor(d2, a2)
+          await expect.poll(async () => Number((await api.json('GET', '/api/v1/teg/balance', { token: t2 })).body?.balance || 0),
+            { timeout: 45_000, message: 'the run member holds the frame\'s grant' }).toBeGreaterThan(0)
+          await bondFrom(api, d2, a2.did, a2.did)
+          voters.push(t2)
+        }
+        const made = await api.json('POST', '/api/v1/governance/proposals', { token: tHost, body: {
+          title: `${PREFIX}: a ballot proposal the console suite hosts (it changes nothing)`,
+          description: 'Opened by the console lifecycle suite so the Senate floor has a hosted ballot proposal to show. '
+            + 'It changes nothing and nobody is asked to cast in it.',
+          duration_seconds: 10, proposal_type: 'standard' } })
+        expect(made.status, `the members' proposal: ${JSON.stringify(made.body).slice(0, 160)}`).toBeLessThan(300)
+        const pid = Number(made.body?.id ?? made.body?.proposal_id)
+        for (const t of voters) {
+          const v = await api.json('POST', `/api/v1/governance/proposals/${pid}/vote`,
+            { token: t, body: { vote_in_favor: true, reason: `${PREFIX}: for, so the suite's proposal can be raised` } })
+          expect(v.status, `a member's vote for #${pid}: ${JSON.stringify(v.body).slice(0, 160)}`).toBeLessThan(300)
+        }
+        await new Promise((r) => setTimeout(r, 12_000))   // the ten-second window closes
+        const tally = await api.json('POST', `/api/v1/governance/proposals/${pid}/tally`, { token: tHost })
+        expect(tally.status, `the tally of #${pid}: ${JSON.stringify(tally.body).slice(0, 160)}`).toBe(200)
+        if (String(tally.body?.status || '').toUpperCase() !== 'PASSED') {
+          return skip(`the suite's proposal #${pid} did not pass (${JSON.stringify(tally.body).slice(0, 160)}): nothing to raise`)
+        }
+        const up = await api.json('POST', '/api/v1/governance/federation/propose',
+          { token: at, body: { local_proposal_id: pid, duration_seconds: 172800 } })
+        expect(up.status, `the admin raises #${pid}: ${JSON.stringify(up.body).slice(0, 160)}`).toBe(201)
+        expect(up.body?.ballot_mode, 'raised as a proposal registries decide by ballot').toBe(true)
+        return `#${pid} passed by ${voters.length} member(s), raised as ${String(up.body?.id ?? up.body?.proposal_id).slice(0, 8)} for two days`
+      } finally {
+        const d = await api.json('DELETE', `/api/v1/developers/me/agents/${encodeURIComponent(host.did)}`, { token: at })
+        expect(d.status, `the admin's run agent is deleted: ${JSON.stringify(d.body).slice(0, 120)}`).toBeLessThan(300)
+      }
+    })
+  }
+
+  let viewHere = true
+  let before: Awaited<ReturnType<typeof hostState>> = { list: [], docs: new Map() }
+  await measured(steps, 'the-floor-reads-the-open-ballots-on-arrival', 'ui:developer', async () => {
+    before = await hostState()
+    await arrive()
+    viewHere = await consoleKnows(page, 'fed-ballot-panel')
+    if (!viewHere) {
+      // a "no" from the probe counts only once it says "yes" to a test id this floor has carried since V0552
+      expect(await consoleKnows(page, 'sen-total-voters'), 'the probe finds a test id the floor is known to carry').toBe(true)
+      return skip(`this console has no federal ballot view (it ships with V0557); the floor's reads: ${order()}`)
+    }
+    expect(reads('open list'), `the open ballot list was read (${order()})`).toBeGreaterThan(0)
+    expect(got.open, `the open ballot list answered (${order()})`).not.toBeNull()
+    return order()
+  })
+  if (!viewHere) return
+  const after = await hostState()
+  const open: OpenBallots = got.open || {}
+  const me = String(open.registry_id || '')
+
+  await measured(steps, 'each-hosted-ballot-panel-shows-the-ballots-the-host-holds', 'ui:developer', async () => {
+    const hosted = await panelIds('[data-testid="fed-ballot-panel"][data-hosted="1"]')
+    const steady = inBoth(ballotIds(before.list), ballotIds(after.list))
+    const ever = [...new Set([...ballotIds(before.list), ...ballotIds(after.list)])]
+    for (const id of steady) expect(hosted, `#${id} is decided by ballots here, so it has a panel`).toContain(id)
+    for (const id of hosted) expect(ever, `#${id} has a panel, so registries decide it by ballot`).toContain(id)
+    if (!hosted.length) return skip(`no proposal here is decided by ballots (${after.list.length} federation proposal(s) listed)`)
+    const lines: string[] = [], moved: string[] = [], unread: string[] = []
+    for (const id of hosted.slice(0, 6)) {
+      const h = after.docs.get(id)
+      if (!h) { unread.push(id.slice(0, 8)); continue }   // beyond the reads' cap
+      expect(h.status, `#${id}: the host's ballots: ${JSON.stringify(h.doc).slice(0, 160)}`).toBe(200)
+      if (stateKey(before.docs.get(id)) !== stateKey(h)) { moved.push(id.slice(0, 8)); continue }
+      const doc = h.doc
+      const held = Array.isArray(doc.ballots) ? doc.ballots : []
+      const want = Object.fromEntries(held.map((b) => [String(b.registry_id), String(b.choice)]))
+      const sum = panel(id).locator('[data-testid="fed-ballot-summary"]')
+      // the panel reads the ballots after it renders; its count is the host's once it has read them
+      await expect(sum, `#${id}: the panel counted the host's ballots`).toHaveAttribute('data-cast', String(held.length), { timeout: 15_000 })
+      const shown = Object.fromEntries(await panel(id).locator('[data-testid="fed-ballot"]').evaluateAll((els) =>
+        els.map((e) => [String(e.getAttribute('data-registry')), String(e.getAttribute('data-choice'))])))
+      expect(shown, `#${id}: every ballot as the host holds it`).toEqual(want)
+      const st = String(doc.status || '').toUpperCase()
+      expect(await sum.getAttribute('data-status'), `#${id}: the status`).toBe(st)
+      const bs = doc.ballot_summary || null
+      if (bs && typeof bs.eligible === 'number') expect(await sum.getAttribute('data-eligible'), `#${id}: the eligible registries`).toBe(String(bs.eligible))
+      if (st !== 'VOTING' && bs) {
+        // decided: each of the three conditions as the host counted it
+        for (const [cond, key] of [['two_thirds', 'two_thirds_met'], ['participation', 'participation_met'], ['multi_registry', 'multi_registry_met']] as const) {
+          const met = await panel(id).locator(`[data-testid="fed-ballot-cond"][data-cond="${cond}"]`)
+            .evaluateAll((els) => (els.length ? els[0].classList.contains('fbp-cond--met') : null))
+          expect(met, `#${id}: "${cond}" as the host counted it`).toBe(bs[key] === true)
+        }
+      }
+      for (const b of held) {
+        const kid = b.envelope?.kid
+        if (!kid) continue
+        const sig = await panel(id).locator(`[data-testid="fed-ballot"][data-registry="${b.registry_id}"] .fbp-sig`).innerText()
+        expect(sig, `#${id}: ${b.registry_id}'s ballot names the key that signed it`).toContain(kid)
+      }
+      const by = (await page.locator('.sn-proposal-card', { has: panel(id) }).locator('.sn-fed-origin strong').first().innerText()).trim()
+      expect(by !== '' && !/^(origin|unknown)$/i.test(by), `#${id}: "Elevated by" names a registry, not "${by}"`).toBe(true)
+      const step = await stepOf(id)
+      if (st !== 'VOTING') expect(step, `#${id}: no next step once decided`).toBeNull()
+      else {
+        expect(step, `#${id}: the open list named this registry (${me || 'no id'}), so its part is known`).not.toBe('unknown')
+        if (me && me in want) expect(step, `#${id}: this registry has cast here`).toBe('cast')
+      }
+      lines.push(`#${id.slice(0, 8)} ${st}: ${held.length} ballot(s) (${held.map((b) => `${b.registry_id.split('/').pop()} ${b.choice}`).join(', ') || 'none'}), elevated by ${by}${step ? `, step ${step}` : ''}`)
+    }
+    const notes = (moved.length ? `; NOT MEASURED, moved while measured: ${moved.join(', ')}` : '')
+      + (unread.length ? `; not read (beyond 12 proposals): ${unread.join(', ')}` : '')
+    if (!lines.length) return skip(`no hosted ballot proposal held still while it was measured${notes}`)
+    return lines.join('; ') + notes
+  })
+
+  await measured(steps, 'the-ballot-proposals-other-registries-host-are-listed', 'ui:developer', async () => {
+    const peers = (open.hosts || []).filter((h) => h.host !== 'self')
+    const want = peers.flatMap((h) => (h.proposals || []).map((p) => `${h.name}/${p.id}`)).sort()
+    const shown = (await page.locator('[data-testid="fed-peer-proposal"]').evaluateAll((els) =>
+      els.map((e) => `${e.getAttribute('data-host')}/${e.getAttribute('data-proposal')}`))).sort()
+    expect(shown, 'every ballot proposal open at another registry, as the open list names it').toEqual(want)
+    const unreadable = peers.filter((h) => !!h.error).map((h) => h.name)
+    expect(await page.locator('[data-testid="fed-peer-unreadable"]').count(),
+      `a line for each peer whose open ballots could not be read (${unreadable.join(', ') || 'none'})`).toBe(unreadable.length)
+    if (!want.length) {
+      return skip(`no ballot proposal is open at another registry (${peers.length} peer(s) read${unreadable.length ? `, ${unreadable.length} unreadable` : ''}); the floor lists none`)
+    }
+    return `${want.length} open at other registries: ${want.join(', ')}`
+  })
+
+  await measured(steps, 'with-the-config-late-the-floor-still-reads-the-open-ballots', 'ui:developer', async () => {
+    const pre = await listed()
+    // the router waits up to 4 s for the config before it routes (whenFrameManifest): only a config slower than that can
+    // reach the floor after it mounted
+    await arrive({ pattern: CONFIG, delayMs: 6_000 })
+    const post = await listed()
+    const mounted = first('floor mounted'), answered = first('config answered')
+    expect(answered, `the config answered (${order()})`).not.toBeNull()
+    if (mounted === null || mounted >= (answered as number)) {
+      return skip(`the floor mounted at ${mounted === null ? 'an unseen time' : `+${mounted} ms`}, after the config answered at +${answered} ms: a late config raced nothing (${order()})`)
+    }
+    expect(reads('open list'), `the open ballot list was read once the late config said ballot mode (${order()})`).toBeGreaterThan(0)
+    for (const id of inBoth(votingIds(pre), votingIds(post)).slice(0, 4)) {
+      expect(await stepOf(id), `#${id}: this registry's part is read, not guessed`).not.toBe('unknown')
+    }
+    return order()
+  })
+
+  await measured(steps, 'with-the-open-list-unreadable-the-floor-offers-no-door', 'ui:developer', async () => {
+    const pre = await listed()
+    if (!votingIds(pre).length) return skip('no ballot proposal here is open, so there is no next step to hold back')
+    // a 404 takes the floor's own path for an unreadable list (the read fails and the floor names no registry); a 5xx
+    // would take the same path after one retry, but no page may answer a 5xx and pass
+    capture.allow(/GET \/api\/v1\/governance\/federation-ballots$/, 404, 'the browser pass answers the open ballot list 404 on purpose')
+    await arrive({ pattern: OPEN_LIST, status: 404 })
+    expect(reads('open list'), `the floor asked for the open list, and got the 404 (${order()})`).toBeGreaterThan(0)
+    const voting = inBoth(votingIds(pre), votingIds(await listed()))
+    if (!voting.length) return skip(`the open ballot proposal(s) closed while measured (${votingIds(pre).join(', ')})`)
+    for (const id of voting.slice(0, 4)) {
+      expect(await stepOf(id), `#${id}: with the open list unread, this registry's part is unknown, not guessed`).toBe('unknown')
+      const doors = await panel(id).locator('[data-testid="fed-ballot-cast"], [data-testid="fed-ballot-open-vote"]').count()
+      expect(doors, `#${id}: no door to cast a ballot or open a members' vote`).toBe(0)
+    }
+    return `${voting.length} open ballot proposal(s) (${voting.map((x) => x.slice(0, 8)).join(', ')}): this registry's part unknown and no door while the open list answers 404`
+  })
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 393, height: 852 } })
 
@@ -513,10 +867,10 @@ test.describe('on a phone', () => {
       return `compact panel, ${Math.round(box?.width || 0)}px wide${(await notice.count()) ? '; the vote permission notice fits' : ''}`
     })
 
-    await steps.run('the-registry-board-fits-a-phone', 'ui:developer', async () => {
+    await measured(steps, 'the-registry-board-fits-a-phone', 'ui:developer', async () => {
       await openRoute(page, '/registries')
       const board = page.locator('[data-testid="registry-board"]')
-      if (!(await board.count())) return 'NOT MEASURED: this console has no registry board (it ships with V0551)'
+      if (!(await board.count())) return skip('this console has no registry board (it ships with V0551)')
       await expect(board).toHaveAttribute('data-state', /^(ready|failed|no-index|off)$/, { timeout: 30_000 })
       await noSidewaysScroll(page, 'the registry board on a phone')
       await ownWordsClean(page, ['[data-testid="registry-board"]'], 'the registry board on a phone')

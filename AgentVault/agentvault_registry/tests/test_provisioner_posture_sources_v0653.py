@@ -50,7 +50,7 @@ def test_every_inherited_key_is_read_where_the_provisioner_reads_it():
     unread = sorted(k for k, where in sides.items() if where is None)
     assert unread == [], (f"listed as inherited, but the parent registry never reads (so never holds) them: {unread}. "
                           "A key another service reads is that service's posture: drop it here, or read it there.")
-    assert len(sides) == len(set(cp.PARENT_POSTURE_KEYS)) >= 39
+    assert len(sides) == len(set(cp.PARENT_POSTURE_KEYS)) >= 38   # 39 before V0674 took the arena bet's flag out
 
 
 def test_the_teg_keys_are_not_claimed_any_more():
@@ -59,7 +59,7 @@ def test_the_teg_keys_are_not_claimed_any_more():
 
 def test_control_the_reader_tells_the_two_sides_apart():
     reads = registry_reads()
-    assert reads.get("REPUTATION_BOND_MODE") and reads.get("COMMONS_MAX_BUDGET") and reads.get("ARENA_BETTING_ENABLED")
+    assert reads.get("REPUTATION_BOND_MODE") and reads.get("COMMONS_MAX_BUDGET") and reads.get("LEGACY_CONTRACTS_ENABLED")
     for k in TEG_ONLY:                      # a TEG key, named in a registry comment or docstring only, is not read here
         assert k not in reads, k
 

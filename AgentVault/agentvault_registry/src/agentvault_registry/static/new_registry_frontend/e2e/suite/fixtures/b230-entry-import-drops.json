@@ -1,0 +1,182 @@
+{
+ "about": "V0672 72-T2: the cold loads of /pocket/home and /pocket/pay in fes-20261122T131607Z-b230 (recovery_sweep_member, sbx-beta, V0671): the suite's own interception dropped the entry's own preloaded imports (net::ERR_FAILED, not cancelled by the page, interception true) before any API call; index.js never ran. 'entryHtml' is the head tags of V0671's index.html (the console image 5c8624aa3b2f) that name the entry's own static imports.",
+ "entryHtml": "<link href=\"/static/fonts/fonts.css\" rel=\"stylesheet\">\n<script type=\"module\" crossorigin src=\"/assets/index-l6eJ7KeQ.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/rolldown-runtime-BCiCTKAo.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/vue-vendor-vLK7iCYT.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/useLogger-CHeAsZhu.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/utils-s4ztJLFq.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/preload-helper-TyrthhCr.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/i18n-gGL9I5h-.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/oxc-helpers-8aXuK8mq.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/_plugin-vue_export-helper-BDNMzG2s.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/ledgerRefusal-ueXcUvfS.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/ui-DmZxO1WK.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/credentialVault-H1lgMirY.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/sessionHub-BsvUs8co.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/appLocale-DXNcMLoB.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/backoffRetry-BSaMo4zM.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/auth-DhC_fDw-.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/useRegistryConfig-Cgj_oyWS.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/frameManifest-YJXg52Vx.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/useFrameManifest-cWXU-Ozj.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/membership-DHfDv3BV.js\">\n<link rel=\"modulepreload\" crossorigin href=\"/assets/usePocketLock-CAaru7Qm.js\">\n<link rel=\"stylesheet\" crossorigin href=\"/assets/index-BtdD_J60.css\">\n<script id=\"vite-plugin-pwa:register-sw\" src=\"/registerSW.js\">",
+ "transport": [
+  {
+   "method": "GET",
+   "path": "/assets/auth-DhC_fDw-.js",
+   "failure": "net::ERR_FAILED",
+   "route": "/pocket/home",
+   "phase": "cold of /pocket/home",
+   "chromium": "not cancelled by the page",
+   "interception": true,
+   "seq": 11903,
+   "at": 1795353955059
+  },
+  {
+   "method": "GET",
+   "path": "/assets/useRegistryConfig-Cgj_oyWS.js",
+   "failure": "net::ERR_FAILED",
+   "route": "/pocket/home",
+   "phase": "cold of /pocket/home",
+   "chromium": "not cancelled by the page",
+   "interception": true,
+   "seq": 11903,
+   "at": 1795353955059
+  },
+  {
+   "method": "GET",
+   "path": "/assets/frameManifest-YJXg52Vx.js",
+   "failure": "net::ERR_FAILED",
+   "route": "/pocket/home",
+   "phase": "cold of /pocket/home",
+   "chromium": "not cancelled by the page",
+   "interception": true,
+   "seq": 11903,
+   "at": 1795353955059
+  },
+  {
+   "method": "GET",
+   "path": "/assets/useFrameManifest-cWXU-Ozj.js",
+   "failure": "net::ERR_FAILED",
+   "route": "/pocket/home",
+   "phase": "cold of /pocket/home",
+   "chromium": "not cancelled by the page",
+   "interception": true,
+   "seq": 11903,
+   "at": 1795353955060
+  },
+  {
+   "method": "GET",
+   "path": "/assets/membership-DHfDv3BV.js",
+   "failure": "net::ERR_FAILED",
+   "route": "/pocket/home",
+   "phase": "cold of /pocket/home",
+   "chromium": "not cancelled by the page",
+   "interception": true,
+   "seq": 11903,
+   "at": 1795353955060
+  },
+  {
+   "method": "GET",
+   "path": "/assets/usePocketLock-CAaru7Qm.js",
+   "failure": "net::ERR_FAILED",
+   "route": "/pocket/home",
+   "phase": "cold of /pocket/home",
+   "chromium": "not cancelled by the page",
+   "interception": true,
+   "seq": 11903,
+   "at": 1795353955060
+  },
+  {
+   "method": "GET",
+   "path": "/registerSW.js",
+   "failure": "net::ERR_FAILED",
+   "route": "/pocket/home",
+   "phase": "cold of /pocket/home",
+   "chromium": "not cancelled by the page",
+   "interception": true,
+   "seq": 11903,
+   "at": 1795353955060
+  },
+  {
+   "method": "GET",
+   "path": "/assets/appLocale-DXNcMLoB.js",
+   "failure": "net::ERR_FAILED",
+   "route": "/pocket/pay",
+   "phase": "cold of /pocket/pay",
+   "chromium": "not cancelled by the page",
+   "interception": true,
+   "seq": 13983,
+   "at": 1795354076998
+  },
+  {
+   "method": "GET",
+   "path": "/assets/backoffRetry-BSaMo4zM.js",
+   "failure": "net::ERR_FAILED",
+   "route": "/pocket/pay",
+   "phase": "cold of /pocket/pay",
+   "chromium": "not cancelled by the page",
+   "interception": true,
+   "seq": 13983,
+   "at": 1795354076998
+  },
+  {
+   "method": "GET",
+   "path": "/assets/auth-DhC_fDw-.js",
+   "failure": "net::ERR_FAILED",
+   "route": "/pocket/pay",
+   "phase": "cold of /pocket/pay",
+   "chromium": "not cancelled by the page",
+   "interception": true,
+   "seq": 13983,
+   "at": 1795354076998
+  },
+  {
+   "method": "GET",
+   "path": "/assets/useRegistryConfig-Cgj_oyWS.js",
+   "failure": "net::ERR_FAILED",
+   "route": "/pocket/pay",
+   "phase": "cold of /pocket/pay",
+   "chromium": "not cancelled by the page",
+   "interception": true,
+   "seq": 13983,
+   "at": 1795354076998
+  },
+  {
+   "method": "GET",
+   "path": "/assets/frameManifest-YJXg52Vx.js",
+   "failure": "net::ERR_FAILED",
+   "route": "/pocket/pay",
+   "phase": "cold of /pocket/pay",
+   "chromium": "not cancelled by the page",
+   "interception": true,
+   "seq": 13983,
+   "at": 1795354076998
+  },
+  {
+   "method": "GET",
+   "path": "/assets/useFrameManifest-cWXU-Ozj.js",
+   "failure": "net::ERR_FAILED",
+   "route": "/pocket/pay",
+   "phase": "cold of /pocket/pay",
+   "chromium": "not cancelled by the page",
+   "interception": true,
+   "seq": 13983,
+   "at": 1795354076999
+  },
+  {
+   "method": "GET",
+   "path": "/assets/membership-DHfDv3BV.js",
+   "failure": "net::ERR_FAILED",
+   "route": "/pocket/pay",
+   "phase": "cold of /pocket/pay",
+   "chromium": "not cancelled by the page",
+   "interception": true,
+   "seq": 13983,
+   "at": 1795354076999
+  },
+  {
+   "method": "GET",
+   "path": "/assets/usePocketLock-CAaru7Qm.js",
+   "failure": "net::ERR_FAILED",
+   "route": "/pocket/pay",
+   "phase": "cold of /pocket/pay",
+   "chromium": "not cancelled by the page",
+   "interception": true,
+   "seq": 13983,
+   "at": 1795354076999
+  },
+  {
+   "method": "GET",
+   "path": "/registerSW.js",
+   "failure": "net::ERR_FAILED",
+   "route": "/pocket/pay",
+   "phase": "cold of /pocket/pay",
+   "chromium": "not cancelled by the page",
+   "interception": true,
+   "seq": 13983,
+   "at": 1795354076999
+  }
+ ]
+}

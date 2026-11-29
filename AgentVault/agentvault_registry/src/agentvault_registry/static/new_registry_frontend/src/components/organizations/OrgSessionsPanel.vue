@@ -35,6 +35,13 @@
         </ul>
       </section>
 
+      <!-- V0677 77-LA: "Add a session" (DESIGN_2026-11-25_CHAT_LINK.md, part 4), from the agents the presence lists -->
+      <section v-if="presence && presence.agents.length" class="osp-section">
+        <button v-if="!adding" type="button" class="osp-btn" data-testid="osp-add-session" @click="adding = true">
+          {{ t('orgSessions.addSession', 'Add a session') }}</button>
+        <AddSessionPanel v-else :org-id="orgId" :agents="presence.agents" />
+      </section>
+
       <section class="osp-section">
         <button v-if="roomId" type="button" class="osp-btn" data-testid="osp-room-open" @click="openRoom">
           {{ t('orgSessions.room.open', "Open the organization's room") }}</button>
@@ -61,6 +68,7 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import McpAuditLogPanel from '@/components/admin/McpAuditLogPanel.vue'
+import AddSessionPanel from '@/components/organizations/AddSessionPanel.vue'
 import { organizationService, type OrgPresence } from '@/services/api/organizationService'
 import { chatApi } from '@/services/api/chat'
 import { agoShort } from '@/services/cockpit/when'
@@ -85,6 +93,7 @@ const presenceFailed = ref(false)
 const roomId = ref<string | null>(null)
 const roomRead = ref(false)
 const roomFailed = ref(false)
+const adding = ref(false)
 let loadedFor = ''
 
 const actorNames = computed<Record<string, string>>(() => {
@@ -142,6 +151,7 @@ function maybeLoad() {
   if (!props.active || !props.orgId || loadedFor === props.orgId) return
   loadedFor = props.orgId
   presence.value = null
+  adding.value = false
   void loadPresence()
   void loadRoom()
 }

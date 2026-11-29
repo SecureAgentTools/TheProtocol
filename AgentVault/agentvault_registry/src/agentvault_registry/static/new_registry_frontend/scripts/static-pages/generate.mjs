@@ -5,10 +5,13 @@
 // (inside #app, where the app mounts over it). Each page passes the render test's gate here too (its minimum text, its two phrases, none of
 // its live data) or NOTHING is written: a release never ships a page that lost its text.
 //
-//   node scripts/static-pages/generate.mjs --dist dist --out <dir> [--only /route,/route]
+//   node scripts/static-pages/generate.mjs --dist dist --out <dir> [--legal-config <file>] [--only /route,/route]
 //     --dist   the console's build: its index.html gives the stylesheets and receives the landing page
 //     --out    where the static pages go (<out>/<path>/index.html, and <out>/static-pages.json, the manifest the sitemap reads)
 //     --only   render only these routes (a test); never with --dist pointing at a real build
+//     --legal-config  V0670 70-D4: the registry's own answer to GET /api/v1/legal/config (read before this step: the step has no
+//              network). The legal pages render the provider's details from it, as the live console does; a page that still shows
+//              the placeholder ("[provider details unavailable]") refuses the step, so a release never serves an imprint without them.
 // It runs in a network namespace with no interfaces where the host allows (unshare -n, as root); the stand-ins keep the network out besides.
 import { mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync, existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
@@ -16,7 +19,14 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) => (a.startsWith('--') ? [...acc, [a.slice(2), all[i + 1]]] : acc), []))
-if (!args.dist || !args.out) { console.error('usage: generate.mjs --dist <console build> --out <dir> [--only /a,/b]'); process.exit(2) }
+if (!args.dist || !args.out) { console.error('usage: generate.mjs --dist <console build> --out <dir> [--legal-config <file>] [--only /a,/b]'); process.exit(2) }
+let legalConfig = null
+if (args['legal-config']) {
+  try { legalConfig = JSON.parse(readFileSync(path.resolve(args['legal-config']), 'utf8')) } catch (e) {
+    console.error(`static pages: --legal-config ${args['legal-config']} cannot be read as JSON (${e.message}): nothing written`)
+    process.exit(2)
+  }
+}
 
 // `unshare -n true` proves the namespace can be made here (a container without the privilege has unshare and cannot use it)
 if (process.env.STATIC_PAGES_NETNS !== 'inside' && process.getuid?.() === 0 && spawnSync('unshare', ['-n', 'true']).status === 0) {
@@ -52,6 +62,8 @@ await withDom(async () => {
   const { load, close } = await loadApp()
   try {
     ;(await load('/src/staticPages/noNetwork.ts')).installNoNetwork(globalThis)
+    const legal = await load('/src/services/legal/config.ts')
+    if (legalConfig) legal.seedLegalConfig(legalConfig)     // V0670 70-D4: the provider's details, as the registry states them
     const { renderPage } = await load('/src/staticPages/render.ts')
     const { PAGES, liveLink, plainPath } = await load('/src/staticPages/pages.ts')
     const { pageDocument, injectLanding, pageText, pageGate } = await load('/src/staticPages/document.ts')
@@ -62,6 +74,10 @@ await withDom(async () => {
         const r = await renderPage(page.route, inst.params)
         const text = pageText(r.body)
         const why = pageGate(text, inst)
+        if (text.includes(legal.UNRESOLVED)) {
+          // V0670 70-D4: never a page that says the provider's details are unavailable while the registry states them
+          why.push(`shows "${legal.UNRESOLVED}": the provider's details did not reach it (pass --legal-config <file>, the registry's GET /api/v1/legal/config)`)
+        }
         if (why.length) failures.push(`${plainPath(page.route, inst.params)}: ${why.join('; ')}`)
         done.push({ path: plainPath(page.route, inst.params), live: liveLink(page.route, inst.params), title: r.title,
           description: r.description, body: r.body, chars: text.length })

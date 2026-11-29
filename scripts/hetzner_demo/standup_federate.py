@@ -200,6 +200,20 @@ def classify_preconditions(me: Dict[str, Any], peer: Dict[str, Any], *, peer_hea
 
 # ── facts about a frame, from its stack dir (by name; never printed) ─────────────────────────────
 
+def admin_creds_override(frame_name: str) -> Optional[Dict[str, str]]:
+    """The frame's CURRENT admin login from a 600 JSON file named by STANDUP_ADMIN_CREDS_FILE (`{"<frame name>": {"admin_email": ..., "admin_password": ...}}`), or None.
+    A frame whose admin password was rotated after its standup still carries the standup's FIRST_ADMIN_PASSWORD in its env file, which no longer logs in (a federate step
+    against it stops at 401). Unset = byte-inert; a file readable by others, or one that does not name the frame, is ignored."""
+    path = os.environ.get("STANDUP_ADMIN_CREDS_FILE", "").strip()
+    if not path or not os.path.exists(path) or (os.stat(path).st_mode & 0o077):
+        return None
+    try:
+        row = (json.load(open(path)) or {}).get(frame_name) or {}
+    except Exception:
+        return None
+    return {"admin_email": row["admin_email"], "admin_password": row["admin_password"]} if row.get("admin_email") and row.get("admin_password") else None
+
+
 def frame_facts(stack_dir: str) -> Dict[str, Any]:
     sd = stack_dir.rstrip("/")
     meta = json.load(open(os.path.join(sd, "hetzner-demo-run.json")))
@@ -211,6 +225,7 @@ def frame_facts(stack_dir: str) -> Dict[str, Any]:
     name = meta["name"]
     public_url = (meta.get("public_url") or env.get("PUBLIC_URL") or "").rstrip("/")
     host = urllib.parse.urlparse(public_url).hostname or f"{name}.{DOMAIN}"
+    _ov = admin_creds_override(name) or {}
     return {
         "name": name, "ts": meta.get("ts"), "stack_dir": sd,
         "frame_label": meta.get("frame_label") or name, "env_label": meta.get("env_label") or "sandbox",
@@ -222,7 +237,7 @@ def frame_facts(stack_dir: str) -> Dict[str, Any]:
         "fed_url": (meta.get("federation_public_url") or f"https://{host}:8443").rstrip("/"),
         # §F6 WP6.5/A4: the endpoint the frame ADVERTISES (its own env), not a compose-internal name no peer resolves
         "bundle_url": env.get("FRAME_LOCAL_BUNDLE_ENDPOINT_URL") or f"https://{name}-spire-server:8443/",
-        "admin_email": env.get("FIRST_ADMIN_EMAIL", ""), "admin_password": env.get("FIRST_ADMIN_PASSWORD", ""),
+        "admin_email": _ov.get("admin_email") or env.get("FIRST_ADMIN_EMAIL", ""), "admin_password": _ov.get("admin_password") or env.get("FIRST_ADMIN_PASSWORD", ""),
         "router_did": env.get("FT_REG_FX_ROUTER_DID", ""),
         "identity_net": env.get("FT_REG_IDENTITY_NETWORK") or env.get("IDENTITY_NETWORK") or "",
         "registry_port": (meta.get("ports") or {}).get("registry") or port("8000"),
@@ -516,6 +531,84 @@ def reload_proxies(f: Dict[str, Any]) -> Dict[str, int]:
     return out
 
 
+def pem_fingerprints(pem: str) -> set:
+    """V0676 76-SR: the sha256 of each certificate's DER in a PEM text (a root is named by its fingerprint, never counted)."""
+    import base64
+    import hashlib
+    out = set()
+    for block in re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", pem or "", re.S):
+        try:
+            out.add(hashlib.sha256(base64.b64decode("".join(block.split()))).hexdigest())
+        except (ValueError, TypeError):
+            continue
+    return out
+
+
+def own_roots(f: Dict[str, Any]) -> set:
+    """V0676 76-SR: the frame's OWN trust-bundle roots, read from its SPIRE server (empty when it cannot be read)."""
+    rc, o = sh(["docker", "exec", f"{f['name']}-spire-server", "/opt/spire/bin/spire-server", "bundle", "show", "-format", "pem"], timeout=30)
+    return pem_fingerprints(o) if rc == 0 else set()
+
+
+def proxy_fingerprints(f: Dict[str, Any]) -> Dict[str, set]:
+    """V0676 76-SR: per proxy of `f`, the fingerprints of the roots its client CA file (/certs/bundle.0.pem) holds now."""
+    out = {}
+    for p in PROXIES:
+        rc, o = sh(["docker", "exec", f"{f['name']}-{p}", "cat", "/certs/bundle.0.pem"], timeout=30)
+        out[f"{f['name']}-{p}"] = pem_fingerprints(o) if rc == 0 else set()
+    return out
+
+
+def missing_roots(held: Dict[str, set], want: Dict[str, set]) -> Dict[str, set]:
+    """V0676 76-SR: per proxy, the wanted roots its bundle does not hold yet (an empty dict: every proxy holds its peer's root)."""
+    return {k: set(w) - set(held.get(k) or set()) for k, w in want.items() if set(w) - set(held.get(k) or set())}
+
+
+def wait_for_peer_roots(read, want: Dict[str, set], bound: float = 420, step: float = 10, clock=time.time, sleep=time.sleep):
+    """V0676 76-SR (found by the rehearsal 73-R3b, 2026-11-25): wait until every proxy's bundle holds its PEER's own roots, by
+    fingerprint, up to `bound` seconds; (True, {}) when they do, else (False, {proxy: missing roots}). A count of roots cannot
+    tell: a peer that already holds another frame's roots, or an OLD root of the same trust domain (a frame torn down and stood
+    up again), passes a count while it still refuses the new frame (400 "The SSL certificate error")."""
+    deadline = clock() + bound
+    while True:
+        miss = missing_roots(read(), want)
+        if not miss:
+            return True, {}
+        if clock() > deadline:
+            return False, miss
+        sleep(step)
+
+
+def peer_list_rows(resp: Any) -> List[Dict[str, Any]]:
+    """V0676 76-AR: the rows of an admin peers list, whatever shape it answers in: a list, {"items": [...]} (GET
+    /api/v1/admin/federation/peers/all today) or {"peers": [...]}. The rehearsal 73-R3b's rollback read only "peers" and so
+    saw NO rows at all: it left a rolled-back frame's peer rows as they were."""
+    if isinstance(resp, list):
+        return [r for r in resp if isinstance(r, dict)]
+    if isinstance(resp, dict):
+        for k in ("items", "peers"):
+            if isinstance(resp.get(k), list):
+                return [r for r in resp[k] if isinstance(r, dict)]
+    return []
+
+
+def rows_naming_frame(rows: List[Dict[str, Any]], *, name: Any, trust_domain: str, url: str = "") -> List[Dict[str, Any]]:
+    """V0676 76-AR: a frame's peer rows among `rows`, found by its trust domain, by its address (the host of `url`, any port) or by
+    its name (one name or several), ACTIVE rows first. A frame stood up again can sit beside a retired row of the same trust domain at another address
+    and a row learned under another name ("Sandbox Regulator" and "sandbox-r"): a rollback must find every one."""
+    td = (trust_domain or "").strip().lower()
+    host = urllib.parse.urlsplit(url).hostname if url else ""
+    names = {str(n).strip().lower() for n in ((name,) if isinstance(name, str) or name is None else name) if n and str(n).strip()}
+    out = []
+    for r in rows:
+        rtd = str(r.get("trust_domain") or "").strip().lower()
+        rhost = (urllib.parse.urlsplit(str(r.get("base_url") or "")).hostname or "").lower()
+        rname = str(r.get("name") or "").strip().lower()
+        if (td and rtd == td) or (host and rhost == host.lower()) or (rname in names):
+            out.append(r)
+    return sorted(out, key=lambda r: str(r.get("status") or "") != "ACTIVE")
+
+
 # §MTLSHOPS T3 (2026-09-15): a TLS-only Redis (--port 0) keeps a unix socket inside its container for local tooling; the
 # socket takes the same ACL users.
 REDIS_SOCKET = "/run/redis/redis.sock"
@@ -716,22 +809,37 @@ def run(args, ctx, meta, ports: Dict[str, int], log_fn=None) -> Dict[str, Any]:
         for f in (me, peer):
             for suffix in RECREATE_ORDER:
                 compose_recreate(f, suffix); health_after_recreate(f, suffix)
-        # 5. two roots on the four proxies (each frame's federation + teg proxies), else clear the parked keys
-        want = 2
-        deadline = time.time() + 420; cleared = False
-        while True:
-            roots = {}; roots.update(proxy_roots(me)); roots.update(proxy_roots(peer))
-            if all(v >= want for v in roots.values()):
-                _log(f"federate: proxies at {want}+ roots: {roots}")
-                rel = {}; rel.update(reload_proxies(me)); rel.update(reload_proxies(peer))
-                _log(f"federate: proxies reloaded, so they serve both roots now rather than at their next scheduled "
-                     f"reload (rc per proxy): {rel}")
-                break
-            if time.time() > deadline:
+        # 5. each proxy holds its PEER's own roots, by fingerprint (V0676 76-SR), THEN the reload; else clear the parked keys
+        cleared = False
+        r_me, r_peer = own_roots(me), own_roots(peer)
+        if r_me and r_peer:
+            want_fp = {f"{me['name']}-{p}": r_peer for p in PROXIES}
+            want_fp.update({f"{peer['name']}-{p}": r_me for p in PROXIES})
+            ok_fp, miss = wait_for_peer_roots(lambda: {**proxy_fingerprints(me), **proxy_fingerprints(peer)}, want_fp, bound=420)
+            if ok_fp:
+                _log(f"federate: each proxy holds its peer's own roots ({len(r_me)} of {me['name']}, {len(r_peer)} of {peer['name']}, "
+                     f"by fingerprint): {proxy_roots(me) | proxy_roots(peer)}")
+            else:
                 n = clear_parked_pulls(me) + clear_parked_pulls(peer)
-                _log(f"federate: proxies still at {roots} after 420 s — cleared {n} parked pull key(s); continuing")
-                cleared = True; break
-            time.sleep(10)
+                _log(f"federate: after 420 s these proxies still lack their peer's root: "
+                     f"{ {k: sorted(x[:12] for x in v) for k, v in miss.items()} } — cleared {n} parked pull key(s); continuing")
+                cleared = True
+        else:   # a SPIRE server that cannot be read: the older count rule, said so
+            _log(f"federate: a frame's own roots could not be read from its SPIRE server ({me['name']}: {len(r_me)}, {peer['name']}: "
+                 f"{len(r_peer)}); falling back to counting two roots per proxy")
+            deadline = time.time() + 420
+            while True:
+                roots = {}; roots.update(proxy_roots(me)); roots.update(proxy_roots(peer))
+                if all(v >= 2 for v in roots.values()):
+                    _log(f"federate: proxies at 2+ roots: {roots}"); break
+                if time.time() > deadline:
+                    n = clear_parked_pulls(me) + clear_parked_pulls(peer)
+                    _log(f"federate: proxies still at {roots} after 420 s — cleared {n} parked pull key(s); continuing")
+                    cleared = True; break
+                time.sleep(10)
+        rel = {}; rel.update(reload_proxies(me)); rel.update(reload_proxies(peer))
+        _log(f"federate: proxies reloaded AFTER they hold the peer's root, so they serve it now rather than at their next "
+             f"scheduled reload (rc per proxy): {rel}")
         # 6. keepers on both, then the rates
         anchor = ""
         if peer.get("router_did", "").startswith("did:") and me.get("router_did", "").startswith("did:"):

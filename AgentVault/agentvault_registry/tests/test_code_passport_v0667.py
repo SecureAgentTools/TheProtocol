@@ -111,25 +111,35 @@ ROWS = [("ASIA", "frame", "ACTIVE", "asia.theprotocol.cloud", "licensed"),
         ("rogue", "frame", "ACTIVE", "rogue.example", "revoked")]
 
 
+ASIA_TD = {"name": "ASIA", "peer_type": "frame", "trust_domain": "asia.theprotocol.cloud"}
+
+
 def test_the_presenter_is_bound_to_the_cards_home():
-    assert cp.bind_presenter(ROWS, "spiffe://asia.theprotocol.cloud/service/registry", "ASIA", "enforce") == ("ASIA", None)
-    assert cp.bind_presenter(ROWS, "spiffe://ASIA.theprotocol.cloud/service/registry", "asia", "enforce") == ("ASIA", None)
+    assert cp.bind_home(ROWS, "spiffe://asia.theprotocol.cloud/service/registry", "ASIA", "enforce") == (ASIA_TD, None)
+    assert cp.bind_home(ROWS, "spiffe://ASIA.theprotocol.cloud/service/registry", "asia", "enforce") == (ASIA_TD, None)
+
+
+def test_a_card_naming_its_home_unlike_the_row_binds_the_presenters_frame_row():
+    """V0674 74-PB (73-F3's rule): the card's own name for its home is a label; the frame row of the presenter's trust domain is bound and
+    the card is then checked against that row's keys (a frame relaying another home's card fails there: test_code_lane_home_binding_v0674_db)."""
+    assert cp.bind_home(ROWS, "spiffe://asia.theprotocol.cloud/service/registry", "EU", "enforce") == (ASIA_TD, None)
 
 
 @pytest.mark.parametrize("spiffe,home,mode,code", [
     ("spiffe://nobody.example/service/registry", "ASIA", "enforce", "unknown_peer"),
     ("spiffe://old.theprotocol.cloud/service/registry", "old-asia", "enforce", "unknown_peer"),     # an INACTIVE row binds nothing
-    ("spiffe://asia.theprotocol.cloud/service/registry", "EU", "enforce", "home_mismatch"),           # a peer relaying another home's card
+    ("spiffe://asia.theprotocol.cloud/service/registry", "EU", "enforce", "home_mismatch"),           # strict: the named row or nothing
     ("spiffe://rogue.example/service/registry", "rogue", "enforce", "licence_refused"),
     ("not-a-spiffe-id", "ASIA", "enforce", "unknown_peer"),
 ])
-def test_a_presenter_that_is_not_the_cards_active_licensed_home_is_refused(spiffe, home, mode, code):
-    name, refusal = cp.bind_presenter(ROWS, spiffe, home, mode)
-    assert name is None and refusal[:2] == (403, code)
+def test_a_presenter_that_is_not_the_named_active_licensed_row_is_refused_where_no_fallback_applies(spiffe, home, mode, code):
+    bound, refusal = cp.bind_home(ROWS, spiffe, home, mode, frame_fallback=False)
+    assert bound is None and refusal[:2] == (403, code)
 
 
 def test_a_refused_licence_only_logs_while_the_licence_is_observed():
-    assert cp.bind_presenter(ROWS, "spiffe://rogue.example/service/registry", "rogue", "observe") == ("rogue", None)
+    bound, refusal = cp.bind_home(ROWS, "spiffe://rogue.example/service/registry", "rogue", "observe")
+    assert refusal is None and bound["name"] == "rogue"
 
 
 def test_a_contributors_key_is_the_negative_of_its_row_id():
@@ -138,8 +148,10 @@ def test_a_contributors_key_is_the_negative_of_its_row_id():
     assert cp.contributor_id_of(7) is None and cp.contributor_id_of(None) is None
 
 
-def test_only_propose_review_and_the_repository_account_are_relayed_and_a_vote_is_refused_with_a_sentence():
-    assert cp.ACTS == ("propose", "review", "repo_status", "repo_link")
+def test_the_relayed_acts_are_named_and_a_vote_is_refused_with_a_sentence():
+    # V0677 77-B1 added the backlog's three acts (services/backlog.passport_act); a paused contributor still reads (READ_ACTS)
+    assert cp.ACTS == ("propose", "review", "repo_status", "repo_link", "backlog_read", "backlog_propose", "backlog_hand")
+    assert cp.READ_ACTS == ("backlog_read",)
     status, code, sentence = cp.act_refusal("vote")
     assert (status, code) == (403, "votes_members_only") and "members" in sentence
     assert all(cp.act_refusal(a) is None for a in cp.ACTS)

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { appLocale } from '@/services/appLocale'
+import { auditLabel, auditSummary } from '@/services/orgAuditEvents'
 import { safeExternalUrl } from '@/utils/safeUrl'
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
@@ -12,6 +13,7 @@ import Icon from '@/components/Icon.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import type { Organization, Team, OrganizationMember } from '@/services/api/organizationService'
 import { organizationService } from '@/services/api/organizationService'
+import { saveProcurementLimit } from '@/services/organizations/procurementLimits'
 import { exchangeService } from '@/services/api/exchangeService'
 import { escapeHtml } from '@/utils/escapeHtml'
 import { leaveBody, organizationLeft, type LeftOrganization } from '@/services/orgMove'
@@ -29,6 +31,8 @@ import ConfirmActionModal from '@/components/common/ConfirmActionModal.vue'
 import OrgPolicySettings from '@/components/organizations/OrgPolicySettings.vue'
 import OrgPublicFace from '@/components/organizations/OrgPublicFace.vue'
 import OrgMarkWhy from '@/components/organizations/OrgMarkWhy.vue'
+import OrgBacklog from '@/components/backlog/OrgBacklog.vue'
+import { listBacklog, type BacklogPage } from '@/services/api/backlog'
 import OrgAgentRequests from '@/components/organizations/OrgAgentRequests.vue'
 import OrgOwnershipCard from '@/components/organizations/OrgOwnershipCard.vue'
 import OrgRoomCard from '@/components/organizations/OrgRoomCard.vue'
@@ -38,6 +42,8 @@ import OrgWorkOrders from '@/components/organizations/OrgWorkOrders.vue'
 import OrgBooks from '@/components/organizations/OrgBooks.vue'
 import OrgActivityRollup from '@/components/organizations/OrgActivityRollup.vue'
 import OrgSessionsPanel from '@/components/organizations/OrgSessionsPanel.vue'
+import OrgCompliancePanel from '@/components/organizations/OrgCompliancePanel.vue'   // V0673 73-P8
+import OrgRunsPanel from '@/components/organizations/OrgRunsPanel.vue'   // V0677 77-WF4
 import { useI18n } from '@/composables/useI18n'
 
 const { t, tp } = useI18n()
@@ -53,7 +59,7 @@ const uiStore = useUIStore()
 
 // ── UI State ──────────────────────────────────────────────────────────────────
 const selectedOrgId = ref('')
-const activeTab = ref<'teams' | 'activity' | 'sessions' | 'members' | 'agents' | 'room' | 'authority' | 'cicd' | 'treasury' | 'governance' | 'settings' | 'audit'>('teams')
+const activeTab = ref<'teams' | 'activity' | 'sessions' | 'members' | 'agents' | 'room' | 'authority' | 'cicd' | 'treasury' | 'governance' | 'runs' | 'backlog' | 'compliance' | 'settings' | 'audit'>('teams')
 const showCreateOrgModal = ref(false)
 const showEditOrgModal = ref(false)
 const showCreateTeamModal = ref(false)
@@ -127,6 +133,8 @@ const agentPct = computed(() => Math.min(100, Math.round((myAgents.value.length 
 
 // Org-assigned agents (fetched from API)
 const orgAgents = ref<any[]>([])
+/** the organization's agents by DID, for the orders list (the commissioner and a held payout are named, not shown as the tail of a DID) */
+const agentNameByDid = computed<Record<string, string>>(() => Object.fromEntries(orgAgents.value.filter((a: any) => a?.did && a?.name).map((a: any) => [a.did, a.name])))
 const orgAgentsLoading = ref(false)
 // §FESUITE (V0575): a failed read is not "No agents in this org", and the tab's count shows only for a list that was read
 const orgAgentsFailed = ref(false)
@@ -279,6 +287,13 @@ const tabs = computed(() => [
   { id: 'cicd',    label: 'CI/CD',   count: cicdSummary.value?.deployments?.total },
   { id: 'treasury',label: 'TREASURY',count: treasury.value?.listing_count },
   { id: 'governance',label: 'GOVERNANCE'                             },
+  // V0677 77-WF4 — the organization's runs (workflows through its door): shown where the registry serves them (ORG_WORKFLOWS_ENABLED)
+  ...((orgRegistryCfg.value as any)?.org_workflows_enabled === true ? [{ id: 'runs', label: 'RUNS' }] : []),
+  // V0677 77-B3: the organization's backlog, where its members find it (shown once its read answers)
+  ...(orgBacklog.value ? [{ id: 'backlog', label: 'BACKLOG', count: orgBacklog.value.total }] : []),
+  // V0673 73-P8 — what the organization's compliance packs do (any member, read only): shown only where the registry lets packs act or measure
+  ...((orgRegistryCfg.value as any)?.compliance_packs_mode && (orgRegistryCfg.value as any).compliance_packs_mode !== 'off'
+    ? [{ id: 'compliance', label: 'COMPLIANCE' }] : []),
   { id: 'settings',label: 'SETTINGS'                                 },
   // Track A6 — the org's own EventStore audit trail (owner/admin)
   ...(myRole.value === 'owner' || myRole.value === 'admin'
@@ -298,6 +313,16 @@ async function loadOrgTr() {
   catch { if (load.fresh()) orgTr.value = null }
 }
 watch(() => orgStore.currentOrganization?.id, () => loadOrgTr(), { immediate: true })
+// V0677 77-B3: the organization's backlog (its members alone; part B1's rail). The tab shows only when the read answers: off, or not a member, shows no tab.
+const orgBacklog = ref<BacklogPage | null>(null)
+watch(() => orgStore.currentOrganization?.id, async (id) => {
+  orgBacklog.value = null
+  if (!id) return
+  try {
+    const page = await listBacklog({ organization_id: String(id), limit: 50 })
+    if (orgStore.currentOrganization?.id === id) orgBacklog.value = page
+  } catch { orgBacklog.value = null }
+}, { immediate: true })
 
 // §pass49 F3 — Org-scoped CI/CD summary (uses O4 endpoint).
 const cicdSummary = ref<any>(null)
@@ -785,18 +810,7 @@ function approvalAmt(v: string): string {
   return Number.isFinite(n) ? n.toLocaleString(appLocale(), { maximumFractionDigits: 6 }) : v
 }
 
-function auditSummary(ev: { event_type: string; data: Record<string, any> }): string {
-  const d = ev.data || {}
-  const bits: string[] = []
-  if (d.email) bits.push(String(d.email))
-  if (d.developer_id != null) bits.push(`dev ${d.developer_id}`)
-  if (d.old_role && d.new_role) bits.push(`${d.old_role} → ${d.new_role}`)
-  else if (d.role) bits.push(String(d.role))
-  if (d.role_slice) bits.push(`slice ${d.role_slice} → ${d.agents} agents`)
-  if (d.revoked != null) bits.push(`${d.revoked} revoked`)
-  if (d.former_role) bits.push(`was ${d.former_role}`)
-  return bits.join(' · ')
-}
+// V0669 T6: the audit tab's words and one-line summary are services/orgAuditEvents (every door writes an event now)
 
 // Current user's role in this org
 const myRole = computed(() => orgStore.currentUserRole)
@@ -898,17 +912,10 @@ async function saveCap() {
   capSaving.value = true
   capError.value = ''
   try {
-    // The PUT replaces the whole map (top-level merge), so send the full merged map.
-    // An empty draft REMOVES the override — the member falls back to the default.
-    const overrides: Record<string, any> = { ...(orgSettings.value.procurement_limits || {}) }
-    const key = String(member.developer_id)
-    // the cap's field is type=number, so v-model hands back a number once typed in (§FESUITE 135, 2026-10-15: every
-    // save failed with "capDraft.value.trim is not a function" and nothing reached the registry)
-    const v = String(capDraft.value ?? '').trim()
-    if (v === '') delete overrides[key]
-    else overrides[key] = v
-    const res = await organizationService.updateOrgSettings(org.value.id, { procurement_limits: overrides } as any)
-    if (res?.settings) (org.value as any).settings = res.settings
+    // ONE entry, written by the server alone (V0670 70-C2): no other cap is touched, the Authority tab's included. An empty draft REMOVES the override: the member
+    // falls back to the default. The cap's field is type=number, so v-model hands back a number once typed in (§FESUITE 135, 2026-10-15): the helper makes it text.
+    const stored = await saveProcurementLimit(org.value.id, String(member.developer_id), capDraft.value)
+    ;(org.value as any).settings = stored
     editingCapMember.value = null
   } catch (e: any) {
     capError.value = e?.detail || e?.message || 'Failed to save procurement limit'
@@ -968,6 +975,19 @@ import('@/services/api/forge').then(async (m) => {
   try { forgeEnabled.value = !!(await m.getForgeStatus())?.enabled } catch { forgeEnabled.value = false }
 })
 
+// V0674 74-RC: #/organization?org=<id>&tab=<tab> (a room card's door: the compliance report's) opens that tab once the page offers it, declared here below every ref the tab list reads (the
+// compliance tab appears when the registry's configuration has been read); the same link followed again while the view is open is watched too
+const routeTab = () => String((router as any)?.currentRoute?.value?.query?.tab || '')
+const openedTab = ref('')
+function applyRouteTab(again = false) {
+  const tab = routeTab()
+  if (tab && (again || tab !== openedTab.value) && tabs.value.some((x: any) => x.id === tab)) {
+    activeTab.value = tab as any
+    openedTab.value = tab
+  }
+}
+watch([routeTab, () => tabs.value.map((x: any) => x.id).join(',')], () => applyRouteTab(), { immediate: true })
+
 onMounted(async () => {
   if (!authStore.user && authStore.token) {
     await authStore.initializeAuth()
@@ -1004,6 +1024,7 @@ watch(routeOrg, async (v) => {
   if (asked && asked !== selectedOrgId.value && orgStore.organizations.some((o: any) => o.id === asked)) {
     selectedOrgId.value = asked
     await handleOrgSwitch()
+    applyRouteTab(true)                 // V0674 74-RC: the link's tab, after the switch opened the organization on its first tab
   }
 })
 
@@ -1404,6 +1425,13 @@ async function executeDeleteOrg() {
                               @go="(tab: string) => { activeTab = tab as any }" />
           </div>
 
+          <div v-show="activeTab === 'runs'" class="tab-body">
+            <OrgRunsPanel :org-id="org.id" :active="activeTab === 'runs'" />
+          </div>
+          <div v-show="activeTab === 'compliance'" class="tab-body">
+            <OrgCompliancePanel :org-id="org.id" :active="activeTab === 'compliance'" />
+          </div>
+
           <!-- ══ TEAMS TAB ═══════════════════════════════════════════════ -->
           <div v-show="activeTab === 'teams'" class="tab-body">
             <div class="tab-header">
@@ -1768,6 +1796,8 @@ async function executeDeleteOrg() {
               :org-slug="org.slug || ''"
               :agents="orgAgents"
               :can-edit="myRole === 'owner' || myRole === 'admin'"
+              :settings="orgSettings"
+              @settings="(s: Record<string, any>) => { if (org) (org as any).settings = s }"
             />
 
             <!-- ══ B3 oversight: org agents' spend approvals (read-only) ═════ -->
@@ -1823,11 +1853,11 @@ async function executeDeleteOrg() {
             <div v-else-if="!auditEvents.length" class="empty-state">
               <div class="empty-icon">◈</div>
               <p class="empty-title">{{ t('organizationDashboardView.audit.emptyTitle', 'No lifecycle events yet') }}</p>
-              <p class="empty-body">{{ t('organizationDashboardView.audit.emptyBody', 'Invites, joins, removals, role changes and authority grants land here as they happen.') }}</p>
+              <p class="empty-body">{{ t('organizationDashboardView.audit.emptyBody', 'Invites, joins, removals, role changes, teams, work orders, agents, settings and treasury moves land here as they happen.') }}</p>
             </div>
             <div v-else class="audit-rows" data-tour="org-audit-rows">
               <div v-for="(ev, i) in auditEvents" :key="i" class="audit-row">
-                <span class="audit-type">{{ ev.event_type }}</span>
+                <span class="audit-type" :title="ev.event_type">{{ auditLabel(ev.event_type, t) }}</span>
                 <span class="audit-when">{{ ev.timestamp ? new Date(ev.timestamp).toLocaleString(appLocale()) : '—' }}</span>
                 <span class="audit-data">{{ auditSummary(ev) }}</span>
               </div>
@@ -1991,6 +2021,7 @@ async function executeDeleteOrg() {
               :org-id="org.id"
               :can-manage="canManageTreasury"
               :my-cap="myProcurementCapText"
+              :agent-names="agentNameByDid"
             />
 
             <!-- §CHATPOLISH — §ORGCLIENT's whole surface used to disappear when
@@ -2135,6 +2166,11 @@ async function executeDeleteOrg() {
           </div>
 
           <!-- ══ GOVERNANCE TAB (§P3.1 share-weighted proposals) ════════════ -->
+          <!-- ══ BACKLOG TAB (V0677 77-B3) ═══════════════════════════ -->
+          <div v-show="activeTab === 'backlog'" class="tab-body">
+            <OrgBacklog v-if="orgBacklog" :page="orgBacklog" />
+          </div>
+
           <div v-show="activeTab === 'governance'" class="tab-body">
             <div class="tab-header"><h2 class="tab-title">GOVERNANCE</h2></div>
             <template v-if="govSymbols.length">
@@ -2302,7 +2338,7 @@ async function executeDeleteOrg() {
               <!-- §ORGPOLICY — tighten-only organization policy over the registry -->
               <!-- V0658 (r): its listing switch follows a listing made by the notice above (its unsaved edits stay), and
                    a save re-reads the organization's face -->
-              <OrgPolicySettings :org-id="org.id" :can-edit="orgStore.canManageOrganization" :listed="!!org.listed"
+              <OrgPolicySettings :org-id="org.id" :can-edit="orgStore.canManageOrganization" :listed="!!org.listed" :active="activeTab === 'settings'"
                                  @saved="refreshOrgFace()" />
 
               <!-- E1a — ownership handshake (offer / accept / withdraw) -->

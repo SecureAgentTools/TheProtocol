@@ -88,7 +88,7 @@ def _contract_row(**kw):
 def _wire_receiver(monkeypatch, *, mode="enforce", row=None, already=None):
     audits = []
 
-    async def _resolve(db, v):
+    async def _resolve(db, v, **_kw):          # V0677 77-XP: the mirror's reads pass licence_ok
         v = (v or "").lower()
         return "asia" if ("asia" in v) else None
 
@@ -235,7 +235,7 @@ def test_the_homes_refusal_reaches_the_provider_unchanged(monkeypatch):
 # ── the door (the client's frame, where the offer would mint) ───────────────────────────────────────────────────
 
 def _door(monkeypatch, *, mode, carries):
-    async def _resolve(db, v):
+    async def _resolve(db, v, **_kw):          # V0677 77-XP: the mirror's reads pass licence_ok
         return "asia"
 
     async def _carries(db, peer):
@@ -296,7 +296,7 @@ def test_a_new_replica_tells_the_providers_owner(monkeypatch):
 # ── on the way: the signed digest is the counterparty's business only ───────────────────────────────────────────
 
 def _digest(monkeypatch, caller_svid):
-    async def _resolve(db, v):
+    async def _resolve(db, v, **_kw):          # V0677 77-XP: the mirror's reads pass licence_ok
         v = (v or "").lower()
         return "asia" if "asia" in v else ("evil" if "evil" in v else None)
 

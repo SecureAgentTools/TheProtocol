@@ -36,13 +36,16 @@ OUTSIDER = "did:theprotocol:b.example:0000aaaa@https://b.example"
 @pytest.fixture()
 def db(monkeypatch):
     d = sqlite_db(models.Developer, models.Conversation, models.ConversationParticipant, models.ChatRoomBan,
-                  models.ChatMessage, models.Agent)
+                  models.ChatMessage, models.Agent,
+                  models.Organization, models.OrganizationMember,   # V0670 70-C1: room_info reads the owner's organizations
+                  models.ChatRoomLogo,                              # V0670 70-C6: and the room's own logo
+                  models.ChatFederationOutbox)                      # V0671 71-RM3: and its operators read the deliveries refused for good
     for i in (1, 2, 3):
         d.sync.add(models.Developer(id=i, name=f"d{i}", email=f"d{i}@example.org", hashed_password="x"))
     d.sync.commit()
     posted = []
 
-    async def _post(db_, conv, actor, actor_row, action, target_name=None, value=None):
+    async def _post(db_, conv, actor, actor_row, action, target_name=None, value=None, **_kw):   # V0670 70-C7: target_key, outcome_for
         await db_.commit()
         posted.append((action, target_name, value))
         return type("M", (), {"seq": len(posted)})()

@@ -45,6 +45,8 @@ class ProposeIn(BaseModel):
     code_distribution: Optional[str] = Field(None, max_length=40)
     # V0666 D3: a line's change may name one room of the line's organization: its live card and state lines go there
     room_id: Optional[str] = Field(None, max_length=36)
+    # V0677 77-B2: a scheduled backlog item whose order this change takes (a branch with its commit; the proposer's agent its worker)
+    backlog_item: Optional[str] = Field(None, max_length=40)
 
 
 class LineVoteIn(BaseModel):
@@ -105,6 +107,8 @@ async def propose(body: ProposeIn, agent=Depends(get_current_agent), db=Depends(
     payload = body.model_dump()
     if payload.get("code_distribution") is None:
         payload.pop("code_distribution", None)        # the main line's body, as before
+    if payload.get("backlog_item") is None:
+        payload.pop("backlog_item", None)             # a change for no backlog item, as before
     out = await _run(flow.propose(actor, payload))
     return out if isinstance(out, JSONResponse) else JSONResponse(status_code=201, content=out)
 
@@ -116,6 +120,14 @@ async def authority(db=Depends(database.get_db)):
     if not code_authority.is_governing():
         await code_authority.warm_peer_link(db, code_authority.governing_name() or code_authority.DEFAULT_NAME)
     return code_authority.authority()
+
+
+@router.get("/api/v1/code-changes-open-paths", summary="The repositories open to code changes here, and the paths each opens (V0670)")
+async def open_paths_read():
+    """Public, as the other reads. The repositories this registry opens to code changes, each with the path prefixes a change
+    may touch: exactly what a proposal is checked against (CODE_CHANGE_OPEN_PATHS, else the console's source in the private
+    repository), and nothing more. A registry that opens none answers an empty map; the console says so and offers no form."""
+    return {"open_paths": {repo: list(prefixes) for repo, prefixes in sorted(code_changes.open_paths().items())}}
 
 
 @router.get("/api/v1/code-changes", summary="Code changes, newest first")

@@ -597,7 +597,7 @@ def test_the_three_tools_are_wired_in_every_place_and_listed_once():
     agent_side = {"theprotocol_requestChatApproval", "theprotocol_getChatApprovalStatus"}
     for n in agent_side | {"theprotocol_decideChatApproval"}:
         assert names.count(n) == 1 and n in server.TOOL_DISPATCH and n in server.AUTH_REQUIRED_TOOLS, n
-        assert n not in server_admin.ADMIN_TOOL_DISPATCH and tc.get_category(n) == "account"
+        assert n not in server_admin.ADMIN_TOOL_DISPATCH and tc.get_category(n) == "chat"   # V0669 T7
     assert agent_side <= server.TIER2_TOOLS and agent_side <= audit._TIER_2_TOOLS
     assert "theprotocol_decideChatApproval" in server.TIER3_TOOLS and "theprotocol_decideChatApproval" in audit._TIER_3_TOOLS
     by = {t["name"]: t for t in server.ALL_TOOL_SCHEMAS}

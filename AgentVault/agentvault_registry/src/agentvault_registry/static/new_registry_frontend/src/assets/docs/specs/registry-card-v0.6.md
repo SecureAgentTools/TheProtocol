@@ -1,6 +1,6 @@
 # TheProtocol registry card, version 0.6
 
-Version 0.6, 30 September 2026, revised 16 October 2026 and 8 November 2026 (the `quantum_workloads` block, section 4.15)
+Version 0.6, 30 September 2026, revised 16 October 2026, 8 November 2026 (the `quantum_workloads` block, section 4.15), 22 November 2026 (`operator.region`) and 28 November 2026 (section 11: the later shapes 0.7 and 0.8)
 
 This specification is licensed under the Creative Commons Attribution 4.0 International License (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/). Copyright 2025-2026 Raphael Zbigniew Jeziorny.
 
@@ -58,7 +58,7 @@ A card is a JSON object with these top-level keys. The reference implementation 
 |---|---|---|---|
 | `registry_card_version` | MUST | constant `"0.6"` | yes |
 | `identity` | MUST | derived, except `display_name` | seven leaves (section 4.1) |
-| `operator` | SHOULD | editable | `latitude`, `longitude` |
+| `operator` | SHOULD | editable | `latitude`, `longitude`, `region` (while declared) |
 | `description` | SHOULD | editable | yes |
 | `tags` | SHOULD | editable | no |
 | `visual` | SHOULD | editable | `sovereign_variant` |
@@ -127,6 +127,7 @@ The operator's persona. All fields are editable. `display_name` (string, 1 to 12
 | `twitter_handle` | string or null, pattern `^@?[A-Za-z0-9_]{1,15}$` | Social handle. |
 | `timezone` | string or null | Time zone name. |
 | `location_label` | string or null | Human-readable location. |
+| `region` | string or null | SIGNED while declared. Where the registry stores its data: a lowercase code of two letters with an optional subdivision, such as `de` or `de-by`. It is the registry's own word, and it is not the location label above (where the registry is shown) nor the legal seat of the provider. An organization's data residency rule reads it; a registry that declares none is outside every list that rule names. |
 | `operator_since` | timestamp or null | Since when the operator runs the registry. |
 | `operator_avatar_url` | string or null | Avatar. MUST be a same-origin path beginning `/static/`; a registry MUST NOT publish an external image link here. |
 | `contact_email` | string or null | Contact address. Opt-in: omitted unless the operator explicitly sets it. A role address is RECOMMENDED. |
@@ -515,6 +516,8 @@ A registry MUST declare in `signed_canonical` the list of paths it signs, and MU
 
 A card that carries a `quantum_workloads` block (section 4.15) appends `quantum_workloads` to this list, as a 29th path; a card without one declares the 28 above.
 
+A card that declares `operator.region` (section 4.2) appends `operator.region` after those, as one more leaf; a card that declares none signs exactly the paths it signed before.
+
 Every entry except `capabilities` and `quantum_workloads` is a single leaf; those two cover their whole block. Because the signed payload is an object keyed by path and is serialized with sorted keys (section 7.3), the order of the list does not change the bytes that are signed.
 
 ### 7.3 Signing
@@ -607,6 +610,50 @@ A version 0.6 conforming registry:
 10. Publishes `identity.did_namespace` equal to its trust domain whenever it issues DIDs with an issuer segment.
 11. Derives `federation.licence` from the certificates it holds and never from editable card data.
 12. Emits `quantum_workloads` only while it hosts quantum workloads, derives it from its own switches and never from editable card data, signs it as a whole block, and, while its `status` is `on`, never lets a grant that names a declared allocation pass that allocation's cap (section 4.15).
+
+## 11. Later shapes: 0.7 and 0.8
+
+A registry may serve more than one shape of its card. Each shape has its own schema, signature and entity tag. The registry serves version
+0.6 at `/.well-known/registry-card.json` by default; a reader names a later shape with `?version=0.7` or `?version=0.8`. The schema route
+answers the same parameter. A registry that does not serve the shape asked answers its default, so a reader accepts 0.6 from it.
+`capabilities.registry_card_versions_served` lists the shapes up to the card's own: 0.6 lists `["0.6"]`, 0.7 lists `["0.6", "0.7"]`, and
+0.8 lists all three.
+
+**0.7** adds `identity.environment`, a signed `posture` block, links and a status derived at serve time, the residency the operator declares,
+corrected counts, and an `auditor` block. It removes the legacy licence fields. Its schema is served at
+`/.well-known/registry-card-schema.json?version=0.7`.
+
+**0.8** is 0.7 with one addition: `compliance.regulators`.
+
+`compliance.regulatory_certificates` lists, whole, the regulatory certificates the registry holds: each one is the compact JWS its regulator
+signed. A reader verifies each certificate itself, with:
+
+- the key the regulator's frame licence certifies;
+- that licence's chain to the genesis, with a role claim that covers the certificate's jurisdiction and domain;
+- the regulator's signed withdrawal list at `/.well-known/regulatory-certificates.json`.
+
+A certificate names its regulator by trust domain only. So in 0.8 the registry also says, once per regulator, what it read about that
+regulator when it took the certificates:
+
+| Field | Type | Content |
+|---|---|---|
+| `trust_domain` | string | The regulator frame's trust domain, as its certificates name it. |
+| `regulator` | string | The regulator's name as this registry knows it (its peer name), else its trust domain. At most 120 characters. |
+| `demonstration` | boolean | `true` when the regulator's certificates are marked demonstration. A demonstration regulator's every certificate says so, and it authorizes nothing: a registry never takes it as cover for a regulated act outside a sandbox. |
+| `console_url` | string or null | The regulator's console address as this registry knows it, `https://` only. Its public Regulator page is `<console_url>/#/regulator`. `null` when the registry knows none. |
+
+Rules:
+
+1. `compliance.regulators` is present only beside `compliance.regulatory_certificates`, with one entry per regulator in the order of the
+   certificates, at most ten.
+2. It is inside the compliance block, so `compliance.digest` (section 5.4) covers it and the signature covers that digest. It is also in
+   the entity tag's basis together with the certificates: a regulator's new name, mark or address changes the 0.8 tag and leaves the 0.6
+   and 0.7 tags as they were.
+3. It names and proves nothing. A reader that wants proof verifies each certificate as above; a reader whose own registry does not know the
+   regulator still reads its name, its mark and where its page is.
+
+A release that knows 0.8 asks a peer for 0.8 on every pull. A peer on an older release answers its own default, 0.6, which the puller
+accepts as before: such a peer's card carries no `regulators`, and a reader shows what that card does carry.
 
 ## Appendix A. Abbreviated example
 

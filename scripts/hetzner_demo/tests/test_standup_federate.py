@@ -198,18 +198,14 @@ def test_a_failed_reload_is_reported_and_never_raised(monkeypatch):
 
 
 def test_the_step_reloads_both_frames_proxies_right_after_the_roots_check():
-    """Wired on the AST: in `run`, the branch that logs "proxies at ... roots" reloads the proxies of both frames."""
+    """Wired on the AST: in `run`, both frames' proxies are reloaded AFTER the wait for the peer's roots (V0676 76-SR: by
+    fingerprint; the rehearsal 73-R3b caught a reload that came before the new root was in the bundle)."""
     src = open(os.path.join(DRIVER_DIR, "standup_federate.py")).read()
     run = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == "run")
-    for node in ast.walk(run):
-        if isinstance(node, ast.If):
-            seg = ast.get_source_segment(src, node) or ""
-            if "proxies at {want}+ roots" in seg and "all(v >= want" in seg:
-                body = "".join(ast.get_source_segment(src, s) or "" for s in node.body)
-                assert "reload_proxies(me)" in body and "reload_proxies(peer)" in body
-                assert body.index("reload_proxies(me)") > body.index("proxies at {want}+ roots")
-                return
-    raise AssertionError("the roots check's success branch was not found in run()")
+    body = ast.get_source_segment(src, run) or ""
+    assert "wait_for_peer_roots(" in body and "reload_proxies(me)" in body and "reload_proxies(peer)" in body
+    assert body.index("reload_proxies(me)") > body.index("wait_for_peer_roots(")
+    assert body.index("reload_proxies(peer)") > body.index("wait_for_peer_roots(")
 
 
 def test_only_the_host_reach_grant_says_host_reach_granted():

@@ -107,7 +107,7 @@
                             :fallback-name="c.counterparty.name" size="md" />
           <!-- V0658 (t): a room's entry wears its organization's hosted logo, as the thread's header does -->
           <OrgRoomAvatar v-else-if="c.kind === 'org'" class="os-proto-icon" :org="c.org" />
-          <span v-else-if="c.kind === 'room'" class="os-proto-icon"><Icon name="mdi:account-group" /></span>
+          <OrgRoomAvatar v-else-if="c.kind === 'room'" class="os-proto-icon" :logo="c.logo || null" />
           <!-- §OURSTATE-7 D — a support thread has a desk, not a counterparty.
                Without its own branch it fell through to the nameless row. -->
           <span v-else-if="c.kind === 'support'" class="os-proto-icon"><Icon name="mdi:lifebuoy" /></span>
@@ -120,7 +120,8 @@
               <span v-if="c.kind === 'support'" class="os-announce">{{ t('ourstate.support.tag', 'support') }}</span>
               <span v-if="c.kind === 'org' && c.mode === 'announce'" class="os-announce">{{ t('ourstate.rooms.announce', 'announce') }}</span>
             </span>
-            <span class="os-row-preview">{{ ((c.kind === 'org' || c.kind === 'room') && c.topic) ? c.topic : (c.last_preview || '') }}</span>
+            <!-- V0669 T15 (C4): a room this agent cannot read says why in the preview's place (no preview, no unread come with it) -->
+            <span class="os-row-preview" :data-blocked="c.agent_mtls_blocked ? '1' : undefined">{{ c.agent_mtls_blocked || (((c.kind === 'org' || c.kind === 'room') && c.topic) ? c.topic : (c.last_preview || '')) }}</span>
           </span>
           <span class="os-row-meta">
             <span class="os-row-time">{{ timeAgo(c.last_message_at) }}</span>
@@ -132,7 +133,27 @@
             <Icon v-if="c.muted" name="mdi:bell-off" class="os-muted" />
           </span>
         </button>
-        <div v-if="lane === 'requests'" class="os-req-actions">
+        <!-- V0670 70-C7: a room under requests is either the reader's own request to join (it waits for the room's
+             moderators: the reader may withdraw it, never accept it) or a room the reader moderates where someone waits
+             (answered on the request's line in the room). An invitation keeps Accept and Decline below. -->
+        <div v-if="lane === 'requests' && c.kind === 'room' && c.my_state === 'pending' && !c.invitation"
+             class="os-req-actions" :data-testid="`os-join-waits-${c.id}`">
+          <p class="os-req-note">{{ t('ourstate.list.joinWaits', 'Your request to join waits for the room\'s moderators.') }}</p>
+          <div class="os-req-btns">
+            <button class="os-btn os-decline" :data-testid="`os-withdraw-${c.id}`" @click="decline(c)">
+              {{ t('ourstate.rooms.withdraw', 'Withdraw the request') }}</button>
+          </div>
+        </div>
+        <div v-else-if="lane === 'requests' && c.kind === 'room' && c.my_state === 'active'" class="os-req-actions"
+             :data-testid="`os-joins-waiting-${c.id}`">
+          <p class="os-req-note">{{ tp('ourstate.list.joinsWaiting', '{n} waiting to join: answer each in the room.',
+                                       { n: String(c.waiting_joins || 0) }) }}</p>
+          <div class="os-req-btns">
+            <button class="os-btn os-accept" :data-testid="`os-open-joins-${c.id}`" @click="openThread(c)">
+              {{ t('ourstate.list.openRoom', 'Open the room') }}</button>
+          </div>
+        </div>
+        <div v-else-if="lane === 'requests'" class="os-req-actions">
           <TrustLinesRow :did="c.counterparty?.ptype === 'agent' ? c.counterparty.agent_did : null" />
           <div class="os-req-btns">
             <button class="os-btn os-accept" :data-testid="`os-accept-${c.id}`" @click="accept(c)">{{ t('ourstate.list.accept', 'Accept') }}</button>
@@ -607,6 +628,7 @@ onMounted(async () => {
 .os-announce { font-size: .62rem; text-transform: uppercase; letter-spacing: .05em; border: 1px solid var(--warning-color, #f59e0b); color: var(--warning-color, #f59e0b); border-radius: 6px; padding: 0 5px; }
 .os-req-actions { padding: 4px 6px 12px 56px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid var(--border-color, rgba(128,128,128,.15)); }
 .os-req-btns { display: flex; gap: 8px; }
+.os-req-note { margin: 0; font-size: .85rem; opacity: .8; }   /* V0670 70-C7 */
 .os-btn { min-height: 44px; padding: 0 18px; border-radius: 10px; border: 1px solid var(--border-color, rgba(128,128,128,.3)); background: none; color: inherit; font-weight: 600; }
 .os-accept { background: var(--primary-color, #4fd8c4); color: #06211d; border-color: transparent; }
 /* §ORGPOCKET polish — four more with markup and no reachable rule. `.os-decline`

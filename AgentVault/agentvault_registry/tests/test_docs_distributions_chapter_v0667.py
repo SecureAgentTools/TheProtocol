@@ -21,7 +21,8 @@ _HERE = Path(__file__).resolve().parent
 SRC = _HERE.parent / "src" / "agentvault_registry"
 FE = SRC / "static" / "new_registry_frontend" / "src"
 CHAPTER = FE / "assets" / "docs" / "oracle" / "40_distributions.md"
-READER = FE / "views" / "OracleView.vue"
+READER = FE / "services" / "oracleChapters.ts"      # V0672 72-OR2: the chapter table (OracleView takes it from here)
+ORDER = FE / "assets" / "docs" / "oracle" / "_order.json"   # ... and its section and place are the declared order's
 ROUTERS = SRC / "routers"
 
 
@@ -38,7 +39,10 @@ def test_the_chapter_is_registered_in_the_reader_once():
     src = READER.read_text(encoding="utf-8")
     assert src.count("import ch40 from '@/assets/docs/oracle/40_distributions.md?raw'") == 1
     assert len(re.findall(r"\{ id: '40',", src)) == 1
-    assert re.search(r"\{ id: '40', section: 'Build', number: '40', title: '(?:[^'\\]|\\.)+', subtitle: '(?:[^'\\]|\\.)+', content: ch40,", src)
+    assert re.search(r"\{ id: '40', title: '(?:[^'\\]|\\.)+', subtitle: '(?:[^'\\]|\\.)+', content: ch40,", src)
+    import json
+    build = next(sec for sec in json.loads(ORDER.read_text(encoding="utf-8"))["sections"] if sec["name"] == "Build")
+    assert build["ids"].count("40") == 1
 
 
 def test_the_chapter_says_what_a_line_is_and_who_decides():
@@ -85,8 +89,15 @@ def test_every_api_path_the_chapter_names_is_a_route_of_the_registry():
     # route paths as the routers declare them
     declared: set[tuple[str, str]] = set()
     for f in ROUTERS.glob("*.py"):
-        for m in re.finditer(r"@router\.(get|post|put|patch|delete)\(\s*\"(/api/v1/[^\"]+)\"", f.read_text(encoding="utf-8")):
+        src = f.read_text(encoding="utf-8")
+        for m in re.finditer(r"@router\.(get|post|put|patch|delete)\(\s*\"(/api/v1/[^\"]+)\"", src):
             declared.add((m.group(1).upper(), m.group(2)))
+        # V0673 73-P6: a router that declares its paths under a prefix (routers/organizations.py: prefix="/api/v1/organizations")
+        pre = re.search(r"\brouter\s*=\s*APIRouter\(.*?\bprefix\s*=\s*\"(/api/v1/[^\"]*)\"", src, re.S)
+        if pre:
+            for m in re.finditer(r"@router\.(get|post|put|patch|delete)\(\s*\"(/[^\"]*)\"", src):
+                if not m.group(2).startswith("/api/v1/"):
+                    declared.add((m.group(1).upper(), pre.group(1) + m.group(2)))
     # a path param's name is the router's own; the chapter may name it differently, so compare by shape
     def shape(p: str) -> str:
         return re.sub(r"\{[^}]+\}", "{}", p)
@@ -109,8 +120,10 @@ def test_what_the_release_does_not_have_is_said_to_be_planned_in_its_own_section
     m = re.search(r"\n## What is planned and not built\n(.*)\Z", txt, re.S)
     assert m, "the chapter needs its 'What is planned and not built' section, last"
     tail = _flat(m.group(1))
-    for words in ("not in the V0667 release", "A pack enforced by the rails", "planned, not built"):
+    # V0674 74-RC: the report's card in the organization's room, the last planned item, shipped; the section says so and says nothing is planned
+    for words in ("Nothing in this chapter is planned and not built today", "the report's card in the organization's room, shipped with V0674"):
         assert words in tail, words
+    assert "planned, not built" not in tail
     # and nothing above the section describes them as done
     head = _flat(txt[: m.start()])
     for words in ("scoped release channel", "our pipeline would build", "Builds of a line"):
@@ -150,15 +163,35 @@ def test_chapter_40_names_eu_as_the_registry_that_governs_lines_and_points_to_th
 
 
 def test_the_chapter_says_exactly_what_a_pack_is_and_is_not_and_the_report_is_checked_offline():
-    """session-lead, room seq 5560: D7 built the packs as declarations (stored, voted, signed); enforcement by the rails is planned, not built."""
+    """session-lead, room seq 5560: D7 built the packs as declarations (stored, voted, signed). V0673 73-P2: approval_thresholds acts (a hold),
+    the other rules stay declarations, and the chapter says exactly that."""
     t = _flat(_text())
     for words in ("compliance_pack", "data_residency", "retention", "approval_thresholds", "reporting", "closed set",
                   "A pack records the organization's own policy values", "stored, voted on and kept in the line's signed record",
-                  "enforced by no rail in this release", "Nothing outside the content changes reads a pack",
                   "signed report", "offline", "not_measured", "a result nobody measured is never shown as a pass"):
         assert words in t, words
+    # V0673 73-P2 to 73-P6: every rule acts, and only where the frame switches packs on
+    for words in ("These rules act in this release", "COMPLIANCE_PACKS_MODE", "off by default", "`approval_thresholds` holds a payment",
+                  "before any money moves", "Idempotency-Key", "uses the approval up",
+                  "`retention.audit_log_days` shortens how long the organization's own audit records are kept", "It is a maximum",
+                  "keeps the frame's 12 months",                                                                            # V0673 73-P4
+                  "`retention.chat_message_days` shortens how long the rooms the organization owns keep their messages",   # V0673 73-P3
+                  "the shorter of its own timer and the pack's window", "A direct thread is never one of the organization's rooms",
+                  "keep the same window",
+                  "`data_residency` keeps the organization's data in its regions",                                          # V0673 73-P5
+                  "`operator.region`", "a registry that declares none counts as outside every list", "A refusal is 403",
+                  "`de` allows `de-by`", "a subdivision does not allow its country", "would refuse, refused",
+                  "Five rails ask it", "to invite, to admit or to accept a member", "a payment by one of its agents refuses a receiver",   # V0673 73-P5b
+                  "does not serve the room's files to the room's copy on such a registry",                                  # V0674 74-AT
+                  "serves the organization's agents to such a peer as unlisted", "never dropped and never in full", "not recalled",
+                  "the compliance poll's `residency` check finds it on its next cycle",                                    # V0679 79-CDP
+                  "counts as outside, because what cannot be verified is not assumed", "a payment to an agent of this registry is never asked",
+                  "`reporting` writes the organization a signed report on its interval", "names the one before it by its digest",   # V0673 73-P6
+                  "checks one offline with the registry's published keys", "a warning, never a refusal"):
+        assert words in t, words
     tail = _flat(re.search(r"\n## What is planned and not built\n(.*)\Z", _text(), re.S).group(1))
-    assert "planned, not built" in tail and "A pack enforced by the rails" in tail
+    assert "Nothing in this chapter is planned and not built today" in tail                 # V0674 74-RC: the report's card shipped
+    assert "each report also arrives there as one card from the compliance rail" in t and "it carries no figure from the report" in t
     # a pack is never described as enforced anywhere else
     assert not re.search(r"\b(?:enforces|is enforced by)\b[^.]*\bpack", t.split("## ")[0] if False else t)
 

@@ -241,7 +241,13 @@ async function loadMineDids(): Promise<void> {
 /* #PK25 — offline honesty: the cached shell may boot with no network; a page
    that looks normal while silently failing every fetch is a lie of omission. */
 const online = ref(typeof navigator === 'undefined' ? true : navigator.onLine)
-const onNet = () => { online.value = true }
+// V0672 72-PK1: when the network returns and the agents' read FAILED (it did not answer: agentFetchFailed), read it again, and the list that
+// lands is picked up by the watcher below. A real "you have no agents" answer is not a failure and is not read again.
+const onNet = () => {
+  online.value = true
+  const a = auth as any
+  if (a.isAuthenticated && !a.activeAgent?.did && a.agentFetchFailed) void a.fetchAvailableAgents?.({ force: true })
+}
 const offNet = () => { online.value = false }
 // §POCKETBRIDGE5 A' — the modal opens ONTO the lane (and row) the attention
 // row named; a bare open keeps the default tab.
@@ -354,6 +360,15 @@ onMounted(async () => {
       setTimeout(() => { if (!gt.isActive) gt.start('pocket') }, 700)
     }
   } catch { /* storage unavailable — skip auto-start */ }
+})
+// V0672 72-PK1 (V0671's console proof: "No acting agent" kept after a 502 burst): the shell asked for the acting agent ONCE, at mount. When the
+// agents' list is read inside a failure burst it is empty then, and the auth store's own retry fills it later with nothing here listening. When the
+// agents the member can act as change while no agent is acting, ask again (once per change; a refusal to choose, several agents and none saved, stays
+// a refusal: the list did not change again).
+watch(() => credAgents.value.map(a => a.did).join('|'), (now) => {
+  if (!now || !alive()) return
+  const a = auth as any
+  if (a.isAuthenticated && !a.activeAgent?.did) void restoreActing()
 })
 onUnmounted(() => {
   window.removeEventListener('online', onNet)

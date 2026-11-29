@@ -22,7 +22,12 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[3]
+if not (REPO / "AgentVault/agentvault_registry/src/agentvault_registry/services/frame_test_provisioner.py").exists():
+    # V0669 T5: a fresh worktree or clone has the submodule folder empty; the tests read the registry's source at import
+    pytest.skip("the registry source is not beside this tree", allow_module_level=True)
 sys.path.insert(0, str(REPO / "scripts" / "hetzner_demo"))
 sys.path.insert(0, str(REPO / "AgentVault" / "agentvault_registry" / "src"))
 

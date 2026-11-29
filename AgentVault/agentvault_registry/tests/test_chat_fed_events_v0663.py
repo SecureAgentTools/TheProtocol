@@ -32,6 +32,14 @@ ROOM = "room-1"
 NOW = datetime.datetime.now(datetime.timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def _now_is_the_tests(monkeypatch):
+    """The clock is read when a test runs, never when the file is collected: these lines are stamped NOW and then edited or taken back inside
+    the edit window, and the V0673 build's 43-minute suite can reach a test long after its file was collected (measured with NOW aged 45
+    minutes: the edits and take-backs were refused)."""
+    monkeypatch.setitem(globals(), "NOW", datetime.datetime.now(datetime.timezone.utc))
+
+
 def run(coro):
     return asyncio.run(coro)
 
@@ -60,6 +68,16 @@ def db(monkeypatch):
     monkeypatch.setattr(fed, "self_base_url", lambda: HOST)
     monkeypatch.setattr(fed, "wake_after_commit", lambda db_: None)
     d.host_seq = 0
+
+    # Batch B P2: a delivery and an action row now name their members; that read is PostgreSQL's `= ANY(...)`, which this
+    # database cannot run. Stand-ins here (the names themselves: tests/test_chat_room_names_doors_b2.py)
+    async def _stand_in_names(db_, keys):
+        return {k: f"name of {k}" for k in (keys or [])}
+
+    async def _stand_in_owners(db_, dids):
+        return {x: None for x in (dids or [])}
+    monkeypatch.setattr(cs, "display_names", _stand_in_names)
+    monkeypatch.setattr(cs, "agent_owner_map", _stand_in_owners)
     return d
 
 

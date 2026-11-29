@@ -47,7 +47,9 @@
           <span class="st-card-meta">{{ readState === 'read' ? tp('status.groupUp', '{up} of {total} up', { up: g.items.filter(c => c.status === 'up').length, total: g.items.length }) : '—' }}</span>
           <span class="st-card-axis" aria-hidden="true"><span>{{ tp('status.daysAgo', '{n} days ago', { n: windowDays }) }}</span><span>{{ t('status.today', 'today') }}</span></span>
         </div>
-        <div v-for="c in g.items" :key="c.key" class="st-row" :data-testid="`status-comp-${c.key}`" :data-status="c.status">
+        <!-- V0679 79-ST: a registry's components sit under it (a sub-row each); the registry itself appears once -->
+        <div v-for="c in g.items" :key="c.key" class="st-row" :class="{ 'st-row--sub': c.sub }" :data-testid="`status-comp-${c.key}`"
+             :data-status="c.status" :data-registry="c.registry || undefined" :data-sub="c.sub ? '1' : undefined">
           <span class="st-dot" :class="`st-dot--${c.status}`" aria-hidden="true"></span>
           <!-- §SLUGCONVERGE — four operators run in a container named after their pre-June identity. The name is
                the IDENTITY. The container used to render as a second span, but `.st-row` is a FIVE-column grid
@@ -62,9 +64,13 @@
                      :data-testid="`status-label-${c.key}`"
                      :target="c.public_url ? '_blank' : undefined" :rel="c.public_url ? 'noopener noreferrer' : undefined">{{ c.name }}</component>
           <span class="st-lat">{{ c.latency_ms != null ? tp('status.latency', '{ms} ms', { ms: c.latency_ms }) : '—' }}</span>
-          <div class="st-bar" :data-job="c.job || ''" :title="c.job ? '' : t('status.noHistory', 'No history: nothing scrapes this component yet.')">
-            <span v-for="d in c.days" :key="d.date" class="st-cell" :class="cellClass(d.up)"
-                  :title="`${d.date} · ${d.up == null ? t('status.legend.nodata', 'no data') : pct(d.up)}`"></span>
+          <div class="st-bar" :data-job="c.job || ''" :title="c.job && c.days_known ? '' : t('status.noHistory', 'No history: nothing scrapes this component yet.')">
+            <!-- V0679 79-ST: no measured day at all is said, not drawn as ninety grey cells (EU OPA has a job that nothing scrapes) -->
+            <span v-if="!c.days_known" class="st-bar-none" :data-testid="`status-nohistory-${c.key}`">{{ t('status.noHistory', 'No history: nothing scrapes this component yet.') }}</span>
+            <template v-else>
+              <span v-for="d in c.days" :key="d.date" class="st-cell" :class="cellClass(d.up)"
+                    :title="`${d.date} · ${d.up == null ? t('status.legend.nodata', 'no data') : pct(d.up)}`"></span>
+            </template>
           </div>
           <span class="st-avail" :title="tp('status.daysKnown', '{n} days measured', { n: c.days_known })">{{ pctOrDash(c.availability) }}</span>
         </div>
@@ -136,7 +142,8 @@ import { useRegistryConfig } from '@/composables/useRegistryConfig'
 
 type Day = { date: string; up: number | null }
 type Component = { key: string; name: string; group: string; status: 'up' | 'down' | 'unknown'; latency_ms: number | null;
-  public_url: string | null; job: string | null; infra_label?: string | null; availability: number | null; days_known: number; days: Day[] }
+  public_url: string | null; job: string | null; infra_label?: string | null; registry?: string | null; availability: number | null; days_known: number; days: Day[] }
+type Row = Component & { sub: boolean }
 type Update = { at: string; status: string; text: string }
 type Incident = { id: string; title: string; impact: string; status: string; components: string[]; started_at: string; resolved_at: string | null; updates: Update[] }
 type Dip = { date: string; component_key: string; name: string; up: number }
@@ -162,9 +169,25 @@ const fleetAvailability = computed<number | null>(() => {
   return known.length ? known.reduce((a, c) => a + (c.availability as number), 0) / known.length : null
 })
 function pctOrDash(x: number | null | undefined): string { return x == null ? '—' : pct(x) }
+/** V0679 79-ST: each registry once, its registry row first (the job that ends in -registry, else its first row), its other components
+ *  under it as sub-rows, in the order the registries first appear. A row with no registry is its own. */
+function nestByRegistry(items: Component[]): Row[] {
+  const order: string[] = []
+  const by: Record<string, Component[]> = {}
+  for (const c of items) {
+    const r = String(c.registry || c.name).toLowerCase()
+    if (!by[r]) { by[r] = []; order.push(r) }
+    by[r].push(c)
+  }
+  return order.flatMap((r) => {
+    const list = by[r]
+    const head = list.find((c) => /-registry$/.test(c.job || '')) ?? list[0]
+    return [{ ...head, sub: false }, ...list.filter((c) => c !== head).map((c) => ({ ...c, sub: true }))]
+  })
+}
 const groups = computed(() => [
-  { key: 'core', title: t('status.groups.core', 'This registry'), items: components.value.filter(c => c.group === 'core') },
-  { key: 'operator', title: t('status.groups.operator', 'Federation'), items: components.value.filter(c => c.group !== 'core') },
+  { key: 'core', title: t('status.groups.core', 'This registry'), items: nestByRegistry(components.value.filter(c => c.group === 'core')) },
+  { key: 'operator', title: t('status.groups.operator', 'Federation'), items: nestByRegistry(components.value.filter(c => c.group !== 'core')) },
 ])
 const overallLabel = computed(() => ({
   operational: t('status.overall.operational', 'All systems operational'),
@@ -281,6 +304,8 @@ onUnmounted(() => {
 .st-card-meta { font-family: 'IBM Plex Mono', monospace; font-size: .62rem; color: rgba(255,255,255,.45); letter-spacing: .06em; }
 .st-card-hint { flex-basis: 100%; font-size: .72rem; color: rgba(255,255,255,.45); margin-top: .2rem; }
 .st-card-axis { margin-left: auto; display: flex; gap: 1rem; font-family: 'IBM Plex Mono', monospace; font-size: .56rem; letter-spacing: .1em; text-transform: uppercase; color: rgba(255,255,255,.3); }
+.st-row--sub .st-name { padding-left: 14px; opacity: .85; }
+.st-bar-none { font-size: .66rem; color: var(--nc-text-muted, #94a3b8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; align-self: center; }
 .st-row { display: grid; grid-template-columns: 10px minmax(130px, 210px) 64px 1fr 72px; gap: .7rem; align-items: center; padding: .48rem .55rem; border-radius: 8px; }
 .st-row:hover { background: rgba(var(--nc-primary-rgb),.04); }
 .st-row + .st-row { border-top: 1px solid rgba(255,255,255,.04); }

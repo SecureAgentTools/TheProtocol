@@ -26,6 +26,15 @@ export interface WorkflowStepView {
   output_hash?: string | null
   receipt?: string | null
   needs_attention: boolean
+  // V0677 77-WF1 to WF3: an organization's run's step (services/workflows.py _org_view)
+  attempt?: number
+  skipped?: { at: string | null; by: string | null } | null
+  no_pass?: { resolution: string | null; why: string } | null
+  parked?: { sentence: string; at: string | null; kept_order_id?: string; deposit?: string } | null
+  depends_on?: string[]
+  waits_on?: string[]
+  acts?: Array<'post_again' | 'skip'>
+  test?: { agreement: Record<string, any>; agreed: boolean | null; state: string | null; note: string | null } | null
 }
 
 export interface ChainLink { step: string; output_hash: string; prev: string; receipt: string }
@@ -49,6 +58,17 @@ export interface WorkflowView {
   chain_problem?: string | null
   posted_order_id?: string | null
   template?: WorkflowTemplateRef | null
+  // V0677 77-WF1/WF2: an organization's run
+  organization?: { id: string; commissioner_did: string | null; started_at: string | null; room_id: string | null; card_message_id?: string | null } | null
+  posted_order_ids?: string[]
+  parked_steps?: { step: string; sentence: string }[]
+}
+
+/** V0677 77-WF4: one of an organization's runs, as GET /workflows?organization_id= lists it. */
+export interface OrgRunItem {
+  id: string; title: string; status: string; total_budget: string; currency: string; created_at: string | null; started_at: string | null
+  commissioner_did: string | null; room_id: string | null
+  steps: { steps: number; posted: number; done: number; skipped: number; parked: number }
 }
 
 export interface WorkflowListItem { id: string; title: string; status: string; total_budget: string; currency: string; created_at: string; template?: WorkflowTemplateRef | null }
@@ -79,6 +99,19 @@ export const workflowsApi = {
   },
   async mine(limit = 50): Promise<{ workflows: WorkflowListItem[] }> {
     const { data } = await apiClient.get('/workflows', { params: { limit } })
+    return data
+  },
+  /** V0677 77-WF4: an organization's runs, for its agents that may commission for it; the answer names the organization it listed. */
+  async orgRuns(orgId: string, limit = 50): Promise<{ workflows: OrgRunItem[]; organization_id?: string | null }> {
+    const { data } = await apiClient.get('/workflows', { params: { organization_id: orgId, limit } })
+    return data
+  },
+  async postAgain(id: string, stepKey: string): Promise<WorkflowView> {
+    const { data } = await apiClient.post(`/workflows/${encodeURIComponent(id)}/steps/${encodeURIComponent(stepKey)}/post-again`)
+    return data
+  },
+  async skip(id: string, stepKey: string): Promise<WorkflowView> {
+    const { data } = await apiClient.post(`/workflows/${encodeURIComponent(id)}/steps/${encodeURIComponent(stepKey)}/skip`)
     return data
   },
   async get(id: string): Promise<WorkflowView> {

@@ -16,10 +16,14 @@ it and would be counted as a pass. A green that cannot go red.
 The old shapes must keep working: the tier is not rebuilt yet, so both lanes still
 answer the old text today. This file pins BOTH.
 """
+import importlib.util
 import json
 import sys
 
-sys.path.insert(0, "/app/src")
+# Only where no agentvault_registry is importable at all (a container holding its source at /app/src and nothing else), and at the END of the
+# path: put first, it shadowed the tree under test for every later test in the same process (the V0679 trial cut's order test red).
+if importlib.util.find_spec("agentvault_registry") is None:
+    sys.path.append("/app/src")
 from agentvault_registry.api_tests.categories.flow_mcp_lifecycle.test_flow_mcp_lifecycle import (  # noqa: E402
     _wrapped_http_status,
 )

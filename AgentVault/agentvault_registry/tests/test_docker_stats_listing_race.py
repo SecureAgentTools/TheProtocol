@@ -15,6 +15,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
@@ -25,6 +27,12 @@ from agentvault_registry.services import host_observe as ho  # noqa: E402
 
 class NotFound(Exception):
     """Stands in for docker.errors.NotFound: the product catches Exception, never the class by name."""
+
+
+@pytest.fixture(autouse=True)
+def _no_real_wait(monkeypatch):
+    """V0674: the collector waits once between its two readings; these tests are about listing, not time."""
+    monkeypatch.setattr(ah, "_sleep", lambda s: None)
 
 
 def _stats_doc():
@@ -57,7 +65,7 @@ class _Entry:
         self.attrs["Name"], self.name = "/" + self._name, self._name
         return self
 
-    def stats(self, stream=False):
+    def stats(self, stream=False, one_shot=False):
         self.stats_calls += 1
         if self._gone:
             raise NotFound(f"404 Client Error: Not Found (\"No such container: {self.id}\")")
@@ -91,7 +99,7 @@ def test_a_container_outside_the_filter_costs_no_call(monkeypatch):
     other = _Entry("eu-registry", "dddddddddddd4444")
     _fake_docker(monkeypatch, [kept, other])
     ah._collect_docker_stats_sync()
-    assert kept.stats_calls == 1 and other.stats_calls == 0
+    assert kept.stats_calls == 2 and other.stats_calls == 0   # V0674: two one-shot readings, one wait for the host
     assert other.inspect_calls == 0, "a container the route does not report was inspected anyway"
 
 
@@ -107,7 +115,7 @@ def test_a_failed_stats_read_still_skips_only_that_container(monkeypatch):
     """Control (green before and after): a container whose stats() fails is skipped, the rest reported.
     Full-shaped entries that every list() form returns, so the old listing cannot fail here."""
     good = types.SimpleNamespace(name="agentvault-ok", short_id="111111111111", status="running",
-                                 stats=lambda stream=False: _stats_doc())
+                                 stats=lambda stream=False, one_shot=False: _stats_doc())
 
     def _boom(stream=False):
         raise RuntimeError("daemon said no")

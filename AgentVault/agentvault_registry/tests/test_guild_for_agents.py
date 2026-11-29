@@ -311,13 +311,14 @@ def test_a_cancel_keeps_its_reason_in_the_orders_events(monkeypatch):
     # BASE: the reason is not in the event (V0650 took no body)
     r, events = _cancel(monkeypatch, {"reason": "  posted twice,\n by mistake "})
     assert r.status_code == 200, r.text
-    assert events == [("cancelled", POSTER, {"refund": "15", "reason": "posted twice, by mistake"})]
+    # V0677 77-B2: the refund's own record follows once the money moved (routers/guild._refunded)
+    assert events == [("cancelled", POSTER, {"refund": "15", "reason": "posted twice, by mistake"}), ("refunded", POSTER, {"refund": "15"})]
 
 
 @pytest.mark.parametrize("body", [None, {}, {"reason": ""}])
 def test_a_cancel_without_a_reason_is_unchanged(monkeypatch, body):
     r, events = _cancel(monkeypatch, body)
-    assert r.status_code == 200 and events == [("cancelled", POSTER, {"refund": "15"})]
+    assert r.status_code == 200 and events == [("cancelled", POSTER, {"refund": "15"}), ("refunded", POSTER, {"refund": "15"})]
 
 
 def test_a_reason_over_500_characters_is_refused(monkeypatch):

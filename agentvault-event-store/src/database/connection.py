@@ -19,8 +19,11 @@ _sql_echo = os.getenv("SQL_ECHO", "false").lower() in ("true", "1", "yes")
 # connections concurrently. Old 30-max ceiling was hitting QueuePool TimeoutError
 # under restart pressure. New 60-max gives headroom; env-overridable so prod
 # can tune further without a rebuild.
-_pool_size = int(os.getenv("DB_POOL_SIZE", "40"))
-_max_overflow = int(os.getenv("DB_MAX_OVERFLOW", "20"))
+# 2026-11-20 (T16, Batch B P6-7): the defaults are 10 + 5, measured. Each event store runs 2 uvicorn workers; at 40 + 20 a worker the pools held 74-81
+# idle connections against max_connections 100 and PostgresProdConnectionsHigh (80 %) fired on the steady state, while at most about 6 were in use at
+# once (sessionlogs2026/MEASURE_2026-11-20_ES_ALERTS.md). tests/test_pool_defaults_under_max_connections.py keeps (pool + overflow) x workers under 80 %.
+_pool_size = int(os.getenv("DB_POOL_SIZE", "10"))
+_max_overflow = int(os.getenv("DB_MAX_OVERFLOW", "5"))
 _pool_timeout = int(os.getenv("DB_POOL_TIMEOUT", "60"))
 _pool_recycle = int(os.getenv("DB_POOL_RECYCLE", "1800"))
 

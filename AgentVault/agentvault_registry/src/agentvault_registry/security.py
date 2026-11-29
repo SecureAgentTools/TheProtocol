@@ -1233,6 +1233,9 @@ def require_admin_flag(flag_name: str):
         "admin_enforcement",
         "admin_federation",
         "admin_platform",
+        # V0675 75-RO: a regulator frame's officials' narrow flag. Asked only through require_admin_flag_any on the regulator routes; it is
+        # not in ADMIN_FLAGS, so no "any admin flag" read counts it
+        "admin_regulator",
     }
     if flag_name not in valid_flags:
         raise ValueError(f"Unknown admin flag: {flag_name}. Valid: {sorted(valid_flags)}")
@@ -1328,6 +1331,23 @@ def require_admin_flag(flag_name: str):
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Admin flag required: {flag_name}",
         )
+
+    return _check
+
+
+def require_admin_flag_any(*flag_names: str):
+    """V0675 75-RO: require_admin_flag for ANY of `flag_names` (legacy is_admin passes, as everywhere). The flag that decides is the first one
+    the account holds (the first named when it holds none), so every rule of require_admin_flag applies unchanged (an API key's scopes, the
+    second factor, the password change, the OPA mirror, which sees that flag) and a refusal names that flag.
+    Used where a narrow flag opens a few routes beside the broad one that always opened them: the regulator routes take admin_regulator or
+    admin_platform."""
+    if not flag_names:
+        raise ValueError("require_admin_flag_any needs at least one flag")
+    checks = {f: require_admin_flag(f) for f in flag_names}
+
+    async def _check(current_developer: models.Developer = Depends(get_current_developer)) -> models.Developer:
+        deciding = next((f for f in flag_names if bool(getattr(current_developer, f, False))), flag_names[0])
+        return await checks[deciding](current_developer=current_developer)
 
     return _check
 
@@ -1455,6 +1475,7 @@ async def enforce_agent_spend(
     counterparty_did: Optional[str] = None,
     same_registry: Optional[bool] = None,
     request: Optional[Request] = None,
+    pack_kind: str = "payment",
 ) -> None:
     """IRONKEY L2 — call PRE-escrow in a money endpoint body to apply the spend policy.
 
@@ -1464,6 +1485,13 @@ async def enforce_agent_spend(
     rolling-24h daily cap via the velocity_snapshot materialization (which only covers
     completed hours — the current hour lags by up to ~1h, R-2 known limitation).
     """
+    # V0673 73-P2: the organization's compliance pack holds a payment (pack_kind "contract": a contract's total) at or above its enforced
+    # approval threshold until a consumed approval for exactly this act (services/pack_rules.hold_payment). Its own switch
+    # (COMPLIANCE_PACKS_MODE), so it runs before the IRONKEY mode's off; deny-only, pre-escrow, every write on its own session.
+    # V0673 73-P5b: the same call asks the organization's data_residency about the receiver's registry (`same_registry` True says the payment stays here).
+    from agentvault_registry.services import pack_rules
+    await pack_rules.hold_payment(db, payer_did=agent_did, amount=amount, currency=currency, counterparty=counterparty_did, kind=pack_kind,
+                                 same_registry=same_registry)
     from agentvault_registry.agent_authz import agent_rbac_mode, check_spend_policy
     mode = agent_rbac_mode()
     if mode == "off":
@@ -1827,6 +1855,20 @@ async def get_current_agent(
     FastAPI dependency to get the current agent based on a verified JWT token.
     Raises HTTPException(401) if the agent doesn't exist or is not active.
     """
+    agent = await admit_agent(db, agent_info)
+
+    # Update last active timestamp
+    await agent_crud.update_agent_last_active(db, agent.id)
+
+    logger.debug(f"Successfully identified current agent: DID={agent.did}, ID={agent.id}")
+    return agent
+
+
+async def admit_agent(db: AsyncSession, agent_info: dict) -> models.Agent:
+    """V0677 77-HB2: every check get_current_agent makes on a verified agent token, without the presence stamp.
+
+    The heartbeat that carries several agents' tokens (routers/agents.py) asks this per token and stamps the admitted
+    agents in one write. Raises the same HTTPException get_current_agent raises."""
     from agentvault_registry.opa_shadow import shadow_check
 
     agent_did = agent_info["did"]
@@ -1872,11 +1914,6 @@ async def get_current_agent(
     if _owner_why:
         logger.info(f"Agent token for {agent_did} refused: {_owner_why}")
         raise agent_token_refusal_exception(agent_info, _owner_why)
-
-    # Update last active timestamp
-    await agent_crud.update_agent_last_active(db, agent.id)
-
-    logger.debug(f"Successfully identified current agent: DID={agent.did}, ID={agent.id}")
     return agent
 # --- END ADDED ---
 

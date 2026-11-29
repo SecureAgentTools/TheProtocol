@@ -80,6 +80,61 @@
           </li>
         </ul>
       </div>
+      <!-- V0670 70-C6: a cross-frame room's own facts and its seated members (by name, the remote ones with their home
+           registry), on the host and on a copy -->
+      <div v-else-if="s.key === 'room' && open.room" :id="`${uid}-room`" class="csp-body" data-testid="csp-room-body">
+        <ReadFailedNotice v-if="roomFailed" dense :retry="loadRoom" data-testid="csp-room-failed"
+                          :text="t('ourstate.side.roomFailed', 'This room could not be read just now.')" />
+        <p v-else-if="!roomInfo" class="csp-muted" data-testid="csp-room-reading">{{ t('common.loading', 'Loading…') }}</p>
+        <template v-else>
+          <ul class="csp-facts" data-testid="csp-room-facts">
+            <li data-testid="csp-room-rule">{{ ruleWords(roomInfo.join_rule) }}</li>
+            <li v-if="roomInfo.agent_mtls_required" data-testid="csp-room-mtls">{{ t('ourstate.rooms.mtlsBadge', 'agents need mTLS') }}</li>
+            <li v-if="roomInfo.org" data-testid="csp-room-org">{{ tp('ourstate.side.roomOrg', 'belongs to {org}', { org: roomInfo.org.name }) }}</li>
+            <li v-if="!roomInfo.hosted_here && hostOf(roomInfo.host_registry)" data-testid="csp-room-host">
+              {{ tp('ourstate.rooms.hostedAt', 'hosted at {host}', { host: hostOf(roomInfo.host_registry) }) }}</li>
+          </ul>
+          <!-- V0672 72-W2: every member wears the face it wears everywhere else (OurStateIdentity: its avatar or logo, its flare ring, its
+               earned marks; a member homed elsewhere by its mirrored card or the identity its home states, else its initial), a member homed on
+               another registry says which one and links to itself there, an agent of the room's organization shows its status (live or away),
+               and every member, here or elsewhere, person or agent, has Message, Mention and Profile -->
+          <ul class="csp-list" data-testid="csp-room-members">
+            <li v-for="m in roomMembers" :key="m.key" class="csp-agent csp-member" :data-testid="`csp-member-${m.key}`"
+                :data-kind="memberKind(m)" :data-homed="memberHome(m, manifest) ? 'elsewhere' : 'here'">
+              <OurStateIdentity class="csp-member-face" :ptype="memberKind(m)" :pid="memberPid(m)" :fallback-name="m.name || ''"
+                                :stated-identity="m.identity || null" size="sm" :data-testid="`csp-member-face-${m.key}`" />
+              <span class="csp-who">
+                <span class="csp-name" :title="m.key">{{ m.name || m.key }}
+                  <span v-if="m.role === 'owner'" class="csp-wake-chip">{{ t('ourstate.rooms.owner', 'owner') }}</span>
+                  <span v-else-if="m.role === 'moderator'" class="csp-wake-chip">{{ t('ourstate.rooms.moderator', 'moderator') }}</span>
+                </span>
+                <a v-if="memberHome(m, manifest) && memberProfile(m, manifest)" class="csp-home" :href="memberProfile(m, manifest)?.external ? safeExternalUrl(memberProfile(m, manifest)?.href) : memberProfile(m, manifest)?.href"
+                   target="_blank" rel="noopener noreferrer" :data-testid="`csp-member-home-${m.key}`"
+                   :title="tp('ourstate.side.memberHomeTitle', 'Open it on {registry} ({host})', { registry: memberHome(m, manifest)?.name || '', host: memberHome(m, manifest)?.host || '' })">
+                  {{ tp('ourstate.side.memberHomedOn', 'homed on {registry}', { registry: memberHome(m, manifest)?.name || '' }) }}</a>
+                <span v-else-if="memberHome(m, manifest)" class="csp-home" :data-testid="`csp-member-home-${m.key}`">
+                  {{ tp('ourstate.side.memberHomedOn', 'homed on {registry}', { registry: memberHome(m, manifest)?.name || '' }) }}</span>
+                <span v-if="memberStatus(m)" class="csp-status" :data-live="memberStatus(m)?.live ? '1' : '0'" :data-testid="`csp-member-status-${m.key}`">
+                  {{ memberStatus(m)?.live ? memberStatus(m)?.text : t('ourstate.side.away', 'away') }}</span>
+                <span class="csp-acts">
+                  <button v-if="m.key !== viewerKey" type="button" class="csp-act" :data-testid="`csp-member-dm-${m.key}`"
+                          :aria-label="tp('ourstate.side.messageAria', 'Message {who} directly', { who: m.name || m.key })"
+                          @click="emit('message', memberDm(m))">{{ t('ourstate.side.message', 'Message') }}</button>
+                  <button v-if="m.key !== viewerKey" type="button" class="csp-act" :data-testid="`csp-member-mention-${m.key}`"
+                          :aria-label="tp('ourstate.side.mentionAria', 'Mention {who} in this room', { who: m.name || m.key })"
+                          @click="emit('mention', memberMention(m, roomMembers))">{{ t('ourstate.side.mention', 'Mention') }}</button>
+                  <a v-if="memberProfile(m, manifest)" class="csp-act" :href="memberProfile(m, manifest)?.external ? safeExternalUrl(memberProfile(m, manifest)?.href) : memberProfile(m, manifest)?.href"
+                     :target="memberProfile(m, manifest)?.external ? '_blank' : undefined"
+                     :rel="memberProfile(m, manifest)?.external ? 'noopener noreferrer' : undefined"
+                     :data-testid="`csp-member-profile-${m.key}`"
+                     :aria-label="tp('ourstate.side.profileAria', 'Profile of {who}', { who: m.name || m.key })">
+                    {{ t('ourstate.side.profile', 'Profile') }}</a>
+                </span>
+              </span>
+            </li>
+          </ul>
+        </template>
+      </div>
     </section>
   </aside>
 </template>
@@ -94,9 +149,16 @@ import { organizationService, type OrgPresence } from '@/services/api/organizati
 import { agoShort } from '@/services/cockpit/when'
 import { appLocale } from '@/services/appLocale'
 import { useI18n } from '@/composables/useI18n'
+import { memberCountText } from '@/services/memberCount'
 import { saveSidePanelOpen, sidePanelOpen, type SideSection } from '@/services/chat/sidePanel'
 import { mentionLabel, ringOf, type Ring } from '@/services/chat/presenceRing'
+import OurStateIdentity from '@/components/ourstate/OurStateIdentity.vue'
+import { memberDm, memberHome, memberKind, memberMention, memberPid, memberProfile, memberStatus, type DmTarget,
+  type RoomMember } from '@/services/chat/roomMembers'
+import { safeExternalUrl } from '@/utils/safeUrl'   // V0672 72-W2 fix-up: a profile on another registry is an address that registry wrote
+import { useFrameManifest } from '@/composables/useFrameManifest'
 import { cardIconSrc } from '@/services/agentAvatar'   // V0662 item 14: card icons from the registry
+import { chatApi } from '@/services/api/chat'
 
 const props = withDefaults(defineProps<{
   orgId: string
@@ -115,11 +177,17 @@ const props = withDefaults(defineProps<{
   boardFirstLine?: string
   /** V0663 (order 418): how many mentions of the viewer wait unread in this room (the Mentions section's count) */
   mentionsCount?: number
-}>(), { approvalsCount: null, focusApprovals: false, wakeModes: null, canSetWake: false, wakeBusy: null, boardFirstLine: '', mentionsCount: 0 })
+  /** V0670 70-C6: a cross-frame room's conversation id (its facts and members are read from GET /chat/rooms/{id}), the
+   *  token that reads it, and whether it keeps approvals (an organization owns it) */
+  roomId?: string
+  token?: string
+  showApprovals?: boolean
+}>(), { approvalsCount: null, focusApprovals: false, wakeModes: null, canSetWake: false, wakeBusy: null, boardFirstLine: '', mentionsCount: 0,
+  roomId: '', token: '', showApprovals: true })
 const emit = defineEmits<{
   (e: 'set-wake', key: string, mode: WakeMode): void
-  /** V0655 (ay): open a direct message to this agent over the room */
-  (e: 'message', agent: { did: string; name: string | null }): void
+  /** V0655 (ay): open a direct message to this agent over the room; V0672 72-W2: or to a room's member, here or elsewhere */
+  (e: 'message', target: DmTarget): void
   /** V0655 (ay): put "@<label>" into the room's composer */
   (e: 'mention', label: string): void
 }>()
@@ -137,13 +205,47 @@ function toggle(s: SideSection) {
   open[s] = !open[s]
   saveSidePanelOpen(props.viewerKey, { ...open })
   if (s === 'present' && open.present) void loadPresence()
+  if (s === 'room' && open.room) void loadRoom()
 }
+
+/* V0670 70-C6: a cross-frame room's facts and members, read from the room as its members see it */
+type SideRoomMember = RoomMember
+const { manifest } = useFrameManifest()      // V0672 72-W2: a member's home registry by name, and its console
+interface SideRoom {
+  join_rule: string; hosted_here: boolean; host_registry: string | null; agent_mtls_required?: boolean
+  org?: { id: string; name: string } | null; member_count?: number; members?: SideRoomMember[]
+}
+const roomInfo = ref<SideRoom | null>(null)
+const roomFailed = ref(false)
+async function loadRoom() {
+  const id = props.roomId
+  if (!id) return
+  try {
+    const info = await chatApi.roomInfo(props.token, id)
+    if (id !== props.roomId) return
+    roomInfo.value = info
+    roomFailed.value = false
+  } catch {
+    if (id === props.roomId) roomFailed.value = true
+  }
+}
+watch(() => props.roomId, () => { roomInfo.value = null; roomFailed.value = false; if (props.roomId && open.room) void loadRoom() })
+/* the seated members (a pending request is the operators' business, in the room's panel), the owner first, then by name */
+const roomMembers = computed(() => (roomInfo.value?.members || [])
+  .filter((m) => m.state === 'active')
+  .sort((a, b) => (a.role === 'owner' ? 0 : 1) - (b.role === 'owner' ? 0 : 1) || String(a.name || a.key).localeCompare(String(b.name || b.key))))
+function ruleWords(r: string) {
+  return r === 'anyone' ? t('ourstate.rooms.ruleAnyone', 'anyone with the address joins')
+    : r === 'request' ? t('ourstate.rooms.ruleRequest', 'joining asks the operators')
+      : t('ourstate.rooms.ruleInvited', 'by invitation')
+}
+function hostOf(url: string | null | undefined): string { try { return new URL(String(url || '')).host } catch { return '' } }
 
 const presence = ref<OrgPresence | null>(null)
 const presenceFailed = ref(false)
 async function loadPresence() {
   const org = props.orgId
-  if (!org) return
+  if (!org || props.roomId) return          // a cross-frame room shows its own members (V0670 70-C6)
   try {
     const p = await organizationService.getOrgPresence(org)
     if (org !== props.orgId) return
@@ -188,15 +290,20 @@ function absolute(iso: string): string {
 /* the board and the live cards are drawn only when the thread hands them in ((ac) and (aa) fill them); read at each
    render, so a slot handed in later is seen */
 function sections() {
-  const out: Array<{ key: SideSection; label: string; count: string }> = [
-    { key: 'approvals', label: t('ourstate.side.approvals', 'Approvals'),
-      count: props.approvalsCount ? String(props.approvalsCount) : '' },
-  ]
+  const out: Array<{ key: SideSection; label: string; count: string }> = []
+  if (props.showApprovals) out.push({ key: 'approvals', label: t('ourstate.side.approvals', 'Approvals'),
+    count: props.approvalsCount ? String(props.approvalsCount) : '' })
   if (slots.board) out.push({ key: 'board', label: t('ourstate.side.board', 'Status board'), count: '' })
   if (slots.live) out.push({ key: 'live', label: t('ourstate.side.live', 'Live cards'), count: '' })
   if (slots.agentstatus) out.push({ key: 'agentstatus', label: t('ourstate.thread.agentStatusTitle', 'Agent status'), count: '' })
   if (slots.mentions) out.push({ key: 'mentions', label: t('ourstate.mentions.title', 'Mentions of you'),
     count: props.mentionsCount ? String(props.mentionsCount) : '' })
+  if (props.roomId) {
+    // V0670 70-C6: a cross-frame room: its facts and its members, never an organization's presence
+    out.push({ key: 'room', label: t('ourstate.side.room', 'This room'),
+      count: roomInfo.value ? memberCountText(roomMembers.value.length, t, tp, 'ourstate.side.memberCount') : '' })
+    return out
+  }
   out.push({ key: 'present', label: t('ourstate.side.present', 'Present'),
     count: presence.value ? tp('ourstate.side.liveOf', '{n} of {total} live', { n: liveCount.value, total: presence.value.agents.length }) : '' })
   return out
@@ -204,11 +311,14 @@ function sections() {
 
 /* presence moves: read again when the window comes back to it, and every two minutes while it shows */
 let timer: ReturnType<typeof setInterval> | null = null
-const onFocus = () => { if (open.present) void loadPresence() }
+const onFocus = () => { if (props.roomId) { if (open.room) void loadRoom() } else if (open.present) void loadPresence() }
 onMounted(() => {
-  if (open.present) void loadPresence()
+  if (props.roomId) { if (open.room) void loadRoom() } else if (open.present) void loadPresence()
   window.addEventListener('focus', onFocus)
-  timer = setInterval(() => { if (open.present && document.visibilityState === 'visible') void loadPresence() }, 120000)
+  timer = setInterval(() => {
+    if (document.visibilityState !== 'visible') return
+    if (props.roomId) { if (open.room) void loadRoom() } else if (open.present) void loadPresence()
+  }, 120000)
 })
 onBeforeUnmount(() => { window.removeEventListener('focus', onFocus); if (timer) clearInterval(timer) })
 </script>
@@ -217,6 +327,14 @@ onBeforeUnmount(() => { window.removeEventListener('focus', onFocus); if (timer)
 .csp { flex: 0 0 300px; width: 300px; min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column;
   padding: 6px 14px 16px; border-left: 1px solid var(--nc-border-subtle, rgba(128, 128, 128, .18)); }
 .csp-sec { display: flex; flex-direction: column; border-bottom: 1px solid var(--nc-border-subtle, rgba(128, 128, 128, .14)); }
+.csp-facts { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 3px; font-size: .78rem; opacity: .85; }
+/* V0672 72-W2: a room's member row is a presence row (.csp-agent): its face, its name, where it is homed, its doors */
+.csp-member { font-size: .84rem; }
+.csp-member-face { flex: none; }
+.csp-home { font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: .66rem; opacity: .7; color: inherit; text-decoration: none;
+  overflow-wrap: anywhere; }
+a.csp-home:hover, a.csp-home:focus-visible { opacity: 1; text-decoration: underline; }
+.csp-member .csp-status[data-live='1'] { color: var(--nc-primary, #00d2d2); }
 .csp-sec:last-child { border-bottom: 0; }
 .csp-h { margin: 0; font: inherit; }
 .csp-head { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0 2px; border: 0; background: none;

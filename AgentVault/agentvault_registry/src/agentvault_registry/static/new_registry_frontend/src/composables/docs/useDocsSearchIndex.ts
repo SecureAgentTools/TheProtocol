@@ -9,6 +9,7 @@
 import MiniSearch, { type SearchResult as MiniSearchResult } from 'minisearch'
 import { slugify } from './useDocsMarkdown'
 import { applySwitchBlocks, type KnownSwitches } from './switchBlocks'
+import { archmapWords } from './archmap'
 
 export interface SearchableChapter {
   id: string
@@ -42,6 +43,9 @@ interface IndexEntry {
 
 function stripMarkdown(text: string): string {
   return text
+    // a figure's words are on the page (its legend, its capabilities, its walkthrough), so search finds them;
+    // every other fence is code and drops out
+    .replace(/```archmap[^\n]*\n([\s\S]*?)```/g, (_m, body: string) => ` ${archmapWords(body)} `)
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')

@@ -123,9 +123,23 @@ export function watchRequests(page: Page, method: string, path: RegExp, body?: R
 
 /** The visible text of the page's main area, whitespace folded (for "does the page say so" and "is it blank"). */
 export async function mainText(page: Page): Promise<string> {
-  // the layout's own region first (views nest <main> elements of their own inside it)
-  const main = page.locator('#main-content, main, [role="main"]').first()
-  const text = (await main.count()) ? await main.innerText() : await page.locator('body').innerText()
+  // the layout's own region first (views nest <main> elements of their own inside it), read in ONE step inside the
+  // page: count() then innerText() raced a re-render, because innerText WAITS for its element and a <main> swapped
+  // between the two calls timed the read out (the class agentvault2-0f found, 2026-10-02). A navigation that destroys the
+  // context mid-read is waited out and read again, which the old waiting read did silently.
+  let text = ''
+  for (let attempt = 0; ; attempt++) {
+    try {
+      text = await page.evaluate(() => {
+        const el = document.querySelector('#main-content, main, [role="main"]') as HTMLElement | null
+        return (el || document.body).innerText || ''
+      })
+      break
+    } catch (e) {
+      if (attempt >= 4 || !/context was destroyed|navigat/i.test(String(e))) throw e
+      await page.waitForLoadState('domcontentloaded').catch(() => {})
+    }
+  }
   return text.replace(/\s+/g, ' ').trim()
 }
 
@@ -156,4 +170,54 @@ export async function reachable(page: Page, control: ReturnType<Page['locator']>
     const hit = document.elementFromPoint(x, y)
     return !!hit && (hit === el || (el as Element).contains(hit))
   }, handle)
+}
+
+/**
+ * What a finger lands on at the control's centre when it is not the control: the covering element by its tag, its first
+ * classes and the nearest test id and role around it, never its text (a toast can carry an account's name). Null when
+ * the control itself is under the finger or is not drawn.
+ */
+export async function coverOf(page: Page, control: ReturnType<Page['locator']>): Promise<string | null> {
+  const handle = await control.first().elementHandle({ timeout: 2_000 }).catch(() => null)
+  if (!handle) return null
+  return page.evaluate((el) => {
+    const r = (el as Element).getBoundingClientRect()
+    if (r.width <= 0 || r.height <= 0) return null
+    const x = r.left + r.width / 2
+    const y = r.top + r.height / 2
+    if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return 'off screen'
+    const hit = document.elementFromPoint(x, y)
+    if (!hit) return 'nothing'
+    if (hit === el || (el as Element).contains(hit)) return null
+    const cls = typeof hit.className === 'string' ? hit.className.trim().split(/\s+/).filter(Boolean).slice(0, 2) : []
+    const tid = hit.closest('[data-testid]')?.getAttribute('data-testid')
+    const role = hit.closest('[role]')?.getAttribute('role')
+    return [hit.tagName.toLowerCase() + cls.map((c) => '.' + c).join(''), tid ? `in [data-testid=${tid}]` : '', role ? `in [role=${role}]` : '']
+      .filter(Boolean).join(' ')
+  }, handle)
+}
+
+/**
+ * The first of the controls a finger can reach, waited for. Something in passing can lie over a control for a moment (a
+ * toast for its five seconds, a dim still fading in); only a cover that stays for the whole wait is a control nothing
+ * reaches. Earlier controls win a tie. Returns the index, or -1 once the wait is out.
+ */
+export async function untilReachable(page: Page, controls: ReturnType<Page['locator']>[], timeoutMs = 10_000): Promise<number> {
+  const t0 = Date.now()
+  for (;;) {
+    for (let i = 0; i < controls.length; i++) {
+      if (!await controls[i].first().isVisible().catch(() => false)) continue
+      if (await reachable(page, controls[i]).catch(() => false)) return i
+    }
+    if (Date.now() - t0 >= timeoutMs) return -1
+    await page.waitForTimeout(200)
+  }
+}
+
+/** The control comes free for a finger within the wait (untilReachable); a failure says what covers it. */
+export async function expectReachable(page: Page, control: ReturnType<Page['locator']>, what: string, timeoutMs = 5_000): Promise<void> {
+  if (await untilReachable(page, [control], timeoutMs) === 0) return
+  const shown = await control.first().isVisible().catch(() => false)
+  const cover = shown ? await coverOf(page, control) : null
+  throw new Error(`${what}: ${!shown ? 'it is not shown' : cover ? `under ${cover}` : 'no finger lands on it'} after ${timeoutMs / 1000} s`)
 }

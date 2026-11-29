@@ -154,7 +154,7 @@ describe('Guild board', () => {
       { id: '2', title: 'Big', bounty: 120, currency: 'SBXA', bid_count: 0, deadline: iso(3 * HOUR) },
       { id: '3', title: 'Late', bounty: 40, currency: 'SBXA', bid_count: 2, deadline: iso(-HOUR) },
     ] }
-    const w = mount(PaneGuildBoard, opts); await flushPromises()
+    const w = mount(PaneGuildBoard); await flushPromises()          // V0669 T14: the title IS a RecordLink now (the order's page), so it is not stubbed here
     expect(h.calls[0].params).toMatchObject({ status_filter: 'open' })
     const rows = w.findAll('[data-testid="gb-row"]')
     expect(rows.map(r => r.find('.gb-title').text())).toEqual(['Big', 'Late', 'Small'])

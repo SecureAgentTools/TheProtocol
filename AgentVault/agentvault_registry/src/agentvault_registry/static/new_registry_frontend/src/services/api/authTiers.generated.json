@@ -2,9 +2,9 @@
  "version": 2,
  "source": "agentvault_registry/core/auth_tiers.py (the FastAPI dependency tree, registration order)",
  "counts": {
-  "a": 187,
-  "e": 116,
-  "d": 8
+  "a": 210,
+  "e": 126,
+  "d": 9
  },
  "routes": [
   [
@@ -48,6 +48,21 @@
    "a"
   ],
   [
+   "GET",
+   "/api/v1/agent/audit-openings",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/agent/audit-openings/{opening_id}",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/regulator/certificates",
+   "a"
+  ],
+  [
    "POST",
    "/api/v1/content-changes",
    "a"
@@ -80,6 +95,16 @@
   [
    "PUT",
    "/api/v1/organizations/{org_id}/settings",
+   "e"
+  ],
+  [
+   "PUT",
+   "/api/v1/organizations/{org_id}/settings/procurement-limits/{key}",
+   "e"
+  ],
+  [
+   "DELETE",
+   "/api/v1/organizations/{org_id}/settings/procurement-limits/{key}",
    "e"
   ],
   [
@@ -175,6 +200,11 @@
   [
    "DELETE",
    "/api/v1/organizations/{org_id}/agent-requests/{request_id}",
+   "e"
+  ],
+  [
+   "GET",
+   "/api/v1/organizations/{org_id}/compliance-pack",
    "e"
   ],
   [
@@ -364,6 +394,11 @@
   ],
   [
    "POST",
+   "/api/v1/speech/transcribe",
+   "e"
+  ],
+  [
+   "POST",
    "/api/v1/agents/bundles/{bundle_id}/fork",
    "a"
   ],
@@ -475,6 +510,11 @@
   [
    "POST",
    "/api/v1/agents/{agent_did}/versions/{version_id}/activate",
+   "d"
+  ],
+  [
+   "GET",
+   "/api/v1/{agent_did}/relay/status",
    "d"
   ],
   [
@@ -858,6 +898,21 @@
    "a"
   ],
   [
+   "POST",
+   "/api/v1/acceptance",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/acceptance/verdicts",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/from-template",
+   "a"
+  ],
+  [
    "GET",
    "/api/v1/federation/registries",
    "e"
@@ -1129,6 +1184,56 @@
   ],
   [
    "POST",
+   "/api/v1/org-orders/{org_id}",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/award",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/room",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/verify",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/cancel",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/dispute-payout",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/held-payout",
+   "a"
+  ],
+  [
+   "GET",
+   "/api/v1/org-orders/{org_id}/{oid}",
+   "a"
+  ],
+  [
+   "GET",
+   "/api/v1/org-orders/{org_id}",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/permits",
+   "a"
+  ],
+  [
+   "POST",
    "/api/v1/workflows",
    "a"
   ],
@@ -1159,8 +1264,23 @@
   ],
   [
    "POST",
+   "/api/v1/workflows/{wid}/steps/{step_key}/post-again",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/workflows/{wid}/steps/{step_key}/skip",
+   "a"
+  ],
+  [
+   "POST",
    "/api/v1/workflows/{wid}/cancel",
    "a"
+  ],
+  [
+   "GET",
+   "/api/v1/chat/inbox",
+   "e"
   ],
   [
    "POST",
@@ -1349,6 +1469,11 @@
   ],
   [
    "POST",
+   "/api/v1/chat/org-rooms/{org_id}/hand",
+   "a"
+  ],
+  [
+   "POST",
    "/api/v1/chat/rooms",
    "e"
   ],
@@ -1370,6 +1495,11 @@
   [
    "POST",
    "/api/v1/chat/rooms/{conversation_id}/act",
+   "e"
+  ],
+  [
+   "PUT",
+   "/api/v1/chat/rooms/{conversation_id}/logo",
    "e"
   ],
   [
@@ -1410,6 +1540,26 @@
   [
    "PUT",
    "/api/v1/chat/conversations/{conversation_id}/wake",
+   "e"
+  ],
+  [
+   "GET",
+   "/api/v1/chat/conversations/{conversation_id}/roles",
+   "e"
+  ],
+  [
+   "PUT",
+   "/api/v1/chat/conversations/{conversation_id}/roles/{role}",
+   "e"
+  ],
+  [
+   "DELETE",
+   "/api/v1/chat/conversations/{conversation_id}/roles/{role}",
+   "e"
+  ],
+  [
+   "PUT",
+   "/api/v1/chat/conversations/{conversation_id}/secrets-rule",
    "e"
   ],
   [
@@ -1560,6 +1710,26 @@
   [
    "POST",
    "/api/v1/chat/approvals/{approval_id}/consume",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/chat/approvals/{approval_id}/steps/{step}/fail",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/chat/approvals/{approval_id}/steps/{step}/amend",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/chat/approvals/{approval_id}/amendments/{amendment_id}/withdraw",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/chat/session-invites/redeem",
    "a"
   ]
  ]

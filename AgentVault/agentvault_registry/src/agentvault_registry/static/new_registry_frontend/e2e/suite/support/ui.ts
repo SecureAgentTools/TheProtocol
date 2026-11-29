@@ -2,29 +2,103 @@
  * How the suite moves through the console (§FESUITE). Every wait here ends on the OUTCOME the product reports, and
  * every one can end in a failure: a wait that can only end in a pass is a mask.
  */
-import { expect, type Locator, type Page } from '@playwright/test'
+import { expect, type Locator, type Page, type Request } from '@playwright/test'
 import { consoleUrl } from './env'
 import { passReconsent } from './accounts'
 
 /** The in-app route the page is on now ('/my-agents', no query). */
+/** Every read-failed notice on a page. ReadFailedNotice names itself data-testid="read-failed", which a page that passes its
+ *  own data-testid replaces (Vue attribute fallthrough), and (V0576 on) data-read-failed, which no page passes: the list
+ *  counts both, so a named notice is counted on V0576 and an older console still answers to its old name. */
+export const READ_FAILED = '[data-testid="read-failed"]:visible, [data-read-failed]:visible'
+
 export async function currentRoute(page: Page): Promise<string> {
   return page.evaluate(() => (location.hash.replace(/^#/, '') || '/').split('?')[0])
 }
 
 /**
  * Open an in-app route and wait until the console has routed (the hash names a route and the app mounted), then pass
- * the legal re-consent modal if it covers the page. Returns the route the console actually landed on: a guard may
- * redirect, and the caller decides whether that is the product working or the product refusing.
+ * the legal re-consent modal if it covers the page. Returns the route the ADDRESS names once the console has routed: a
+ * guard may redirect, and the caller decides whether that is the product working or the product refusing. A guard that
+ * REFUSES a first load (next(false): the role guard's answer to a member on an admin page) leaves the address on the
+ * refused route while the router stays at / and nothing draws, so a refusal is read with routerPath(), never from what
+ * this returns (lifecycle 138's member step, 2026-10-26).
  */
 export async function openRoute(page: Page, route: string): Promise<string> {
-  await page.goto(consoleUrl(route), { waitUntil: 'domcontentloaded' })
+  const url = consoleUrl(route)
+  // going to the URL the page already shows only touches the hash (a same-document navigation): nothing reloads and
+  // nothing re-reads, so a lifecycle that changed something through the API and re-opened the route read the page's
+  // first answer (agentvault2-0f's 48-membership, run fes-20261002T165457Z-2db6). The same URL reloads instead.
+  if (page.url() === url) await page.reload({ waitUntil: 'domcontentloaded' })
+  else await page.goto(url, { waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => {
     const app = document.querySelector('#app')
     return !!app && app.children.length > 0 && location.hash.length > 1
   })
+  // A same-document hash change returns before the router has navigated: the URL already names the new route while
+  // the old view is still on screen (the new view's chunk loading, a redirect not yet applied), and settle cannot see a
+  // request that started before it listened. 51-public-wording read /operator-docs' sidebar as /operator/request-frame's
+  // text (fes-20261002T221441Z-9cc0) where, under more load, the same route had redirected to /frame-commander. The router
+  // has arrived when its confirmed route and the URL name the same route; bounded, never fatal (an image whose router
+  // cannot be reached reads as before).
+  await page.waitForFunction(() => {
+    const r = (document.querySelector('#app') as any)?.__vue_app__?.config?.globalProperties?.$router
+    if (!r) return true
+    const said = decodeURIComponent(location.hash.replace(/^#/, '') || '/')
+    return decodeURIComponent(String(r.currentRoute?.value?.fullPath || '')) === said
+  }, undefined, { timeout: 20_000 }).catch(() => { /* bounded: the caller still reads where the console landed */ })
   await settle(page)
   await passReconsent(page)
   return currentRoute(page)
+}
+
+/**
+ * The reads each page has in flight, counted from its first request: trackRequests runs in the page fixture, before
+ * anything navigates. settle listens only from the moment it is called, so a read a view starts on mount, before settle
+ * listens, is invisible to it: Pocket Earn's peer poll (GET /api/v1/guild/network-board, up to its 5 s peer timeout) was
+ * still running when the route sweep's axe check ran, and the check measured the skeleton. The line the poll renders
+ * (.pe-peers, 3.35:1) was measured in one run of eleven, the one where the poll beat the check (V0615's proof,
+ * 2026-10-14). Only what renders content counts (xhr, fetch, script, stylesheet, document); a stream that never ends
+ * (EventSource, WebSocket, or a fetch answered text/event-stream, the MCP tester's event stream) and an image are not the
+ * page's reads: a stream leaves the count when its headers arrive.
+ */
+const READ_TYPES = new Set(['xhr', 'fetch', 'script', 'stylesheet', 'document'])
+const readsOf = new WeakMap<Page, Map<Request, number>>()
+
+export function trackRequests(page: Page): void {
+  if (readsOf.has(page)) return
+  const m = new Map<Request, number>()
+  readsOf.set(page, m)
+  page.on('request', (r: Request) => { if (READ_TYPES.has(r.resourceType())) m.set(r, Date.now()) })
+  const done = (r: Request) => { m.delete(r) }
+  page.on('requestfinished', done)
+  page.on('requestfailed', done)
+  page.on('response', (r) => { if (/text\/event-stream/i.test(r.headers()['content-type'] || '')) m.delete(r.request()) })
+}
+
+/**
+ * When the page has a read in flight (one started before the wait counts), wait until it has had none for `quietMs`, at
+ * most `capMs`; a page with nothing in flight returns at once.
+ * A read already running for 20 s when the wait begins is a long-lived connection, not the page's content, and is not
+ * waited on. Returns the reads still in flight at the cap, as "METHOD /path (age)", empty when the page's reads landed;
+ * an untracked page returns at once with nothing (the caller measures the page as before). The caller says what was
+ * pending instead of reading a half-loaded page as the page.
+ */
+export async function readsLanded(page: Page, quietMs = 500, capMs = 15_000): Promise<string[]> {
+  const m = readsOf.get(page)
+  if (!m) return []
+  const t0 = Date.now()
+  const old = new Set([...m.entries()].filter(([, at]) => t0 - at > 20_000).map(([r]) => r))
+  const live = () => [...m.keys()].filter((r) => !old.has(r))
+  if (!live().length) return []
+  let busySince = Date.now()
+  while (Date.now() - t0 < capMs) {
+    if (live().length) busySince = Date.now()
+    else if (Date.now() - busySince >= quietMs) return []
+    await page.waitForTimeout(100)
+  }
+  const path = (u: string) => { try { return new URL(u).pathname } catch { return u.slice(0, 80) } }
+  return live().map((r) => `${r.method()} ${path(r.url())} (${Math.round((Date.now() - (m.get(r) || t0)) / 1000)} s)`)
 }
 
 /** The console has stopped fetching for a moment (no axios call in flight for 500 ms) or 10 s passed. */
@@ -94,7 +168,9 @@ export async function recordToasts(page: Page): Promise<void> {
     const w = window as any
     if (w.__fesuiteToasts) return
     w.__fesuiteToasts = []
-    const rec = (el: Element) => w.__fesuiteToasts.push({ t: Date.now(), text: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200) })
+    // the element is kept, and its text is read when a lifecycle asks (toastsSince): a toast whose words render a tick
+    // after the node is inserted read "" for good at insertion (2026-10-11, drills 3 and 4: the client's "Ledger busy")
+    const rec = (el: Element) => w.__fesuiteToasts.push({ t: Date.now(), el, text: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200) })
     new MutationObserver((ms) => {
       for (const m of ms) for (const n of Array.from(m.addedNodes)) {
         if (!(n instanceof Element)) continue
@@ -117,15 +193,27 @@ export async function routerPath(page: Page): Promise<string> {
 }
 
 /** Wait (bounded) for the router to arrive at `path`, and return where it is: a slow session restore is waited out
- *  instead of read mid-way, and an arrival that never comes is still reported by the caller. */
-export async function routerArrives(page: Page, path: string, timeoutMs = 15_000): Promise<string> {
+ *  instead of read mid-way, and an arrival that never comes is still reported by the caller. `alsoAt`: other routes
+ *  that count as arrived (where a route that replaces itself lands, /pocket/pay -> /pocket/home). */
+export async function routerArrives(page: Page, path: string, timeoutMs = 15_000, alsoAt: string[] = []): Promise<string> {
   const until = Date.now() + timeoutMs
   let at = await routerPath(page)
-  while (at !== path && Date.now() < until) {
+  while (at !== path && !alsoAt.includes(at) && Date.now() < until) {
     await page.waitForTimeout(150)
     at = await routerPath(page)
   }
   return at
+}
+
+/**
+ * A same-document hash navigation bounded by the router's arrival, with no settle and no reload: a sweep that times what
+ * a page does in its first moments must not wait for it to finish. Returns where the router is. A route in `alsoAt`
+ * that the router already shows before the hash moves never counts (that is where the person came from).
+ */
+export async function hashTo(page: Page, path: string, timeoutMs = 15_000, alsoAt: string[] = []): Promise<string> {
+  const from = alsoAt.length ? await routerPath(page) : ''
+  await page.evaluate((h) => { location.hash = h }, `#${path}`)
+  return routerArrives(page, path, timeoutMs, alsoAt.filter((p) => p && p !== from))
 }
 
 /** The page's own clock (toast times are the page's), for toastsSince. */
@@ -135,7 +223,8 @@ export async function pageNow(page: Page): Promise<number> {
 
 /** The toasts shown since `since` (page time), as text. */
 export async function toastsSince(page: Page, since: number): Promise<string[]> {
-  return page.evaluate((t) => ((window as any).__fesuiteToasts || []).filter((x: any) => x.t >= t).map((x: any) => x.text), since)
+  return page.evaluate((t) => ((window as any).__fesuiteToasts || []).filter((x: any) => x.t >= t)
+    .map((x: any) => String((x.el && x.el.textContent) || x.text || '').replace(/\s+/g, ' ').trim().slice(0, 200)), since)
     .catch(() => [] as string[])
 }
 

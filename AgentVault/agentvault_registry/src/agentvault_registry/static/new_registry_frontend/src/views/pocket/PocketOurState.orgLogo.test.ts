@@ -62,6 +62,15 @@ const ROWS = [
   room('c-old', undefined),
   { id: 'c-dm', kind: 'dm', title: null, last_preview: 'hi', last_message_at: new Date().toISOString(), unread: 0,
     muted: false, counterparty: { ptype: 'developer', developer_id: 9, name: 'Kestrel' }, org: null },
+  // V0670 70-C6: cross-frame rooms wear the logo the registry answers (their own, else their organization's; a copy its host's)
+  { id: 'c-room-logo', kind: 'room', title: 'Work room', mode: 'open', topic: null, last_preview: 'x', last_message_at: new Date().toISOString(),
+    unread: 0, muted: false, counterparty: null, logo: '/api/v1/chat/rooms/c-room-logo/logo?v=abcdef012345' },
+  { id: 'c-room-copy', kind: 'room', title: 'Their room', mode: 'open', topic: null, last_preview: 'x', last_message_at: new Date().toISOString(),
+    unread: 0, muted: false, counterparty: null, logo: 'https://eu.example/api/v1/chat/rooms/r9/logo?v=1' },
+  { id: 'c-room-far', kind: 'room', title: 'Tracked', mode: 'open', topic: null, last_preview: 'x', last_message_at: new Date().toISOString(),
+    unread: 0, muted: false, counterparty: null, logo: 'https://tracker.example/pixel.png' },
+  { id: 'c-room-none', kind: 'room', title: 'Plain', mode: 'open', topic: null, last_preview: 'x', last_message_at: new Date().toISOString(),
+    unread: 0, muted: false, counterparty: null, logo: null },
 ]
 
 function answer() {
@@ -156,6 +165,19 @@ describe('an organization\'s room in the chat list wears its organization\'s log
     expect(off.exists()).toBe(true)
     expect(off.find('img').exists(), 'an organization without a room').toBe(true)
     expect(off.find('img').attributes('src')).toBe(logoOf(6))
+    w.unmount()
+  })
+
+  it("RED before: a cross-frame room's entry wears the logo the registry answers: its own, or a copy's from its host", async () => {
+    const w = mount(PocketOurState, opts)
+    await flushPromises()
+    expect(w.find('[data-testid="os-row-c-room-logo"] img').attributes('src')).toBe('/api/v1/chat/rooms/c-room-logo/logo?v=abcdef012345')
+    expect(w.find('[data-testid="os-row-c-room-copy"] img').attributes('src')).toBe('https://eu.example/api/v1/chat/rooms/r9/logo?v=1')
+    for (const cid of ['c-room-far', 'c-room-none']) {                    // another host's image never; none: the room icon
+      const row = w.find(`[data-testid="os-row-${cid}"]`)
+      expect(row.find('img').exists()).toBe(false)
+      expect(row.find(GROUP).exists()).toBe(true)
+    }
     w.unmount()
   })
 

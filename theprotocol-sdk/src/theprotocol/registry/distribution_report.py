@@ -13,7 +13,10 @@ own: ``json.dumps(doc, sort_keys=True, separators=(",", ":"))`` (non-ASCII escap
 
   digest    the report's digest is not the envelope's: one byte of the report changed (or it was added to or cut)
   signature the signature does not verify with the key the kid names (a re-made digest over an altered report lands here)
-  no_key    the JWKS holds no key of that kid
+  no_key    the JWKS holds no key of that kid (nor the archive, when one is given)
+  revoked   the archive publishes the key as revoked: it verifies nothing (V0678 78-JA)
+  outside_window the report's own signed generated_at lies outside the archived key's window: retired keys sign nothing
+  no_signed_time the report carries no generated_at with a zone to place it in its archived key's window
   kind      the kind is not one of the two, or the report does not say the same kind as the envelope
   counts    the report's own counts disagree with the changes it lists (signed, but the registry's own statement contradicts itself)
   signed_fields the document names another list of signed fields than the four this verifier checks
@@ -21,17 +24,25 @@ own: ``json.dumps(doc, sort_keys=True, separators=(",", ":"))`` (non-ASCII escap
 
 The list of signed fields is THIS module's, never the document's: a document that names any other list (only the digest, say) is refused (signed_fields).
 
-Command line:  python -m theprotocol.registry.distribution_report <document.json> <jwks.json>   exits 0 and prints VALID, or 1 and prints NOT VALID and why.
-Requires ``cryptography`` (pip install 'theprotocol-sdk[anp]').
+A record signed long ago names a key that may have left the JWKS (a retired key stays there 7 days). Give the registry's
+ARCHIVE (/.well-known/registry-jwks-archive.json) as ``archive`` and it is read ONLY when the JWKS lacks the kid: a key it
+publishes as ``retired`` verifies the record only when the report's own signed ``generated_at`` lies inside the key's
+window (``window.from`` .. ``window.until``, both ends included); a key published as ``revoked`` verifies nothing. The same
+rule as the registry's (agentvault_registry.services.registry_key_archive.key_from_archive).
+
+Command line:  python -m theprotocol.registry.distribution_report <document.json> <jwks.json> [<archive.json>]   exits 0 and prints VALID, or 1 and prints NOT VALID and why.
+Requires ``cryptography`` (pip install 'theprotocol-sdk[verify]').
 """
 from __future__ import annotations
 
 import base64
+import datetime as _dt
 import hashlib
 import json
 import sys
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
+from ._needs import MISSING, cryptography_missing
 
 REPORT_KIND = "distribution.release.report"
 RECORD_KIND = "distribution.change.record"
@@ -62,13 +73,44 @@ def _no(reason: str) -> VerifyResult:
     return VerifyResult(False, reason)
 
 
-def verify_distribution_envelope(envelope: Any, jwks: Any) -> VerifyResult:
+def _parse_time(value: Any) -> Optional[_dt.datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        t = _dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo is not None else None
+
+
+def key_from_archive(kid: str, archive: Any, signed_at: Any):
+    """The archived public JWK that may verify a record of this kid signed at ``signed_at``, or (None, reason): revoked
+    verifies nothing; a retired key only for a record whose own signed time lies inside its window, both ends included."""
+    keys = archive.get("keys") if isinstance(archive, dict) else None
+    entry = next((k for k in keys if isinstance(k, dict) and k.get("kid") == kid), None) if isinstance(keys, list) else None
+    if entry is None:
+        return None, "no_key"
+    if entry.get("state") == "revoked":
+        return None, "revoked"
+    window = entry.get("window") if isinstance(entry.get("window"), dict) else {}
+    start, until = _parse_time(window.get("from")), _parse_time(window.get("until"))
+    if entry.get("state") != "retired" or start is None or until is None:
+        return None, "malformed"
+    t = _parse_time(signed_at)
+    if t is None:
+        return None, "no_signed_time"
+    if not (start <= t <= until):
+        return None, "outside_window"
+    return entry, "in_window"
+
+
+def verify_distribution_envelope(envelope: Any, jwks: Any, archive: Any = None) -> VerifyResult:
     """Verify a signed release report or change record against the registry's published keys. Never raises on malformed input; ImportError only when ``cryptography`` is missing."""
     try:
         from cryptography.exceptions import InvalidSignature
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     except ImportError as e:  # pragma: no cover - env-dependent
-        raise ImportError("verify_distribution_envelope requires the 'cryptography' package (pip install 'theprotocol-sdk[anp]')") from e
+        raise ImportError("verify_distribution_envelope requires the 'cryptography' package (pip install 'theprotocol-sdk[verify]')") from e
     if not isinstance(envelope, dict) or not isinstance(jwks, dict):
         return _no("malformed")
     report, digest, sig = envelope.get("report"), envelope.get("digest"), envelope.get("signature")
@@ -83,6 +125,10 @@ def verify_distribution_envelope(envelope: Any, jwks: Any) -> VerifyResult:
         return _no("digest")
     keys = jwks.get("keys")
     jwk = next((k for k in keys if isinstance(k, dict) and k.get("kid") == sig["kid"]), None) if isinstance(keys, list) else None
+    if jwk is None and archive is not None:             # V0678 78-JA: a retired key, from the registry's archive
+        jwk, why = key_from_archive(sig["kid"], archive, report.get("generated_at"))
+        if jwk is None:
+            return _no(why)
     if jwk is None:
         return _no("no_key")
     try:
@@ -102,21 +148,28 @@ def verify_distribution_envelope(envelope: Any, jwks: Any) -> VerifyResult:
     return VerifyResult(True, None, kind, subject, changes)
 
 
-def verify_files(document_path: str, jwks_path: str) -> VerifyResult:
+def verify_files(document_path: str, jwks_path: str, archive_path: Optional[str] = None) -> VerifyResult:
     with open(document_path, "r", encoding="utf-8") as f:
         envelope = json.load(f)
     with open(jwks_path, "r", encoding="utf-8") as f:
         jwks = json.load(f)
-    return verify_distribution_envelope(envelope, jwks)
+    archive = None
+    if archive_path:
+        with open(archive_path, "r", encoding="utf-8") as f:
+            archive = json.load(f)
+    return verify_distribution_envelope(envelope, jwks, archive)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    if len(args) != 2:
-        print("usage: python -m theprotocol.registry.distribution_report <document.json> <jwks.json>")
+    if len(args) not in (2, 3):
+        print("usage: python -m theprotocol.registry.distribution_report <document.json> <jwks.json> [<archive.json>]")
+        return 2
+    if cryptography_missing():
+        print(MISSING)
         return 2
     try:
-        r = verify_files(args[0], args[1])
+        r = verify_files(args[0], args[1], args[2] if len(args) == 3 else None)
     except (OSError, ValueError) as e:
         print(f"NOT VALID: {e}")
         return 1

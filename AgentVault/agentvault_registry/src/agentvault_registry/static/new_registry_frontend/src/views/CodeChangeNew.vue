@@ -18,6 +18,7 @@
         : tp('contributions.propose.into', 'Into the release line {title} ({release}) of its organization: its members review it and its deciders vote, not the frame’s members.', { title: line.title, release: line.release_name }) }}</p>
       <p v-else-if="lineSlug && lineError" class="ccn-line bad" role="alert" data-testid="ccn-line-error">{{ lineError }}</p>
       <p v-if="lineSlug && line && roomId" class="ccn-line" data-testid="ccn-room">{{ t('contributions.propose.room', 'The change is announced in the room you came from: its live card follows it there, and each step posts one line.') }}</p>
+      <p v-if="noneOpen" class="ccn-line bad" role="status" data-testid="ccn-none-open">{{ t('codeChanges.new.noneOpen', 'No repository is open to code changes on this registry, so nothing can be proposed here.') }}</p>
       <p v-if="!canPropose" class="ccn-signin" data-testid="ccn-signin"><Icon name="mdi:lock" /> {{ t('codeChanges.new.signIn', 'Sign in and pick an agent (top right) to propose. You can walk through the steps without.') }}</p>
     </header>
 
@@ -45,6 +46,15 @@
 
         <template v-else-if="step === 'files'">
           <h2>{{ t('codeChanges.new.s2', 'Which files?') }}</h2>
+          <!-- T13: the public repository, offered when the code host is open (repository accounts on); changing it starts the file list over -->
+          <div v-if="publicOffered" class="ccn-modes" role="radiogroup" :aria-label="t('codeChanges.new.repoAria', 'Which repository')" data-testid="ccn-repos">
+            <label class="ccn-mode" :class="{ on: d.repository === REPOSITORY }"><input v-model="d.repository" type="radio" :value="REPOSITORY" data-testid="ccn-repo-private" />
+              <b>{{ t('codeChanges.new.repoPrivate', 'The private repository') }}</b>
+              <span>{{ t('codeChanges.new.repoPrivateBody', 'The platform\'s own code: members of the governing registry propose, the sessions write and merge.') }}</span></label>
+            <label class="ccn-mode" :class="{ on: d.repository === PUBLIC_REPOSITORY }"><input v-model="d.repository" type="radio" :value="PUBLIC_REPOSITORY" data-testid="ccn-repo-public" />
+              <b>{{ t('codeChanges.new.repoPublic', 'The public repository') }}</b>
+              <span>{{ t('codeChanges.new.repoPublicBody', 'The open code on the code host. You write it in your own fork there, push a branch and name its commit here.') }}</span></label>
+          </div>
           <p class="ccn-note">{{ t('codeChanges.new.filesNote', 'Files or folders in the console (everything under its src folder). Each path is checked the way the registry will check it.') }}</p>
           <div class="ccn-pick">
             <label class="ccn-f"><span>{{ t('codeChanges.new.pathLabel', 'Add a path') }}</span>
@@ -69,7 +79,7 @@
 
         <template v-else-if="step === 'how'">
           <h2>{{ t('codeChanges.new.s3', 'How does it get written?') }}</h2>
-          <div class="ccn-modes" role="radiogroup" :aria-label="t('codeChanges.new.modeAria', 'How the code gets written')">
+          <div v-if="!isPublic(d)" class="ccn-modes" role="radiogroup" :aria-label="t('codeChanges.new.modeAria', 'How the code gets written')">
             <label class="ccn-mode" :class="{ on: d.mode === 'bounty' }"><input v-model="d.mode" type="radio" value="bounty" data-testid="ccn-mode-bounty" />
               <b>{{ t('codeChanges.new.bounty', 'A bounty') }}</b>
               <span>{{ t('codeChanges.new.bountyBody', 'Someone writes it. The Guild holds the amount from the start, pays it when the merge is recorded, and returns it if the ballot fails, the maintainer vetoes or you withdraw.') }}</span></label>
@@ -77,10 +87,13 @@
               <b>{{ t('codeChanges.new.branch', 'A branch') }}</b>
               <span>{{ t('codeChanges.new.branchBody', 'The code is written. Name the branch and the exact commit: the checker reads that commit, and the members vote on it.') }}</span></label>
           </div>
-          <label v-if="d.mode === 'bounty'" class="ccn-f"><span>{{ t('codeChanges.new.amount', 'Bounty') }}</span>
+          <label v-if="d.mode === 'bounty' && !isPublic(d)" class="ccn-f"><span>{{ t('codeChanges.new.amount', 'Bounty') }}</span>
             <input v-model="d.bounty" class="ccn-in mono" inputmode="decimal" data-testid="ccn-bounty" :aria-invalid="touched && has('bounty') ? 'true' : 'false'" placeholder="5" />
             <small>{{ t('codeChanges.new.amountNote', 'In this registry\'s unit. Held by the Guild; a bounty pays someone else\'s work, so it cannot pay your own agents.') }}</small></label>
           <template v-else>
+            <label v-if="isPublic(d)" class="ccn-f"><span>{{ t('codeChanges.new.forkLabel', 'Your fork') }}</span>
+              <input v-model="d.fork" class="ccn-in mono" maxlength="100" spellcheck="false" autocapitalize="off" data-testid="ccn-fork" :aria-invalid="touched && has('fork') ? 'true' : 'false'" :placeholder="t('codeChanges.new.forkPh', 'ada-builds/TheProtocol')" />
+              <small>{{ t('codeChanges.new.forkNote', 'The fork you made of the public repository on the code host, as owner/name.') }}</small></label>
             <label class="ccn-f"><span>{{ t('codeChanges.new.branchName', 'Branch') }}</span>
               <input v-model="d.branch" class="ccn-in mono" maxlength="200" spellcheck="false" data-testid="ccn-branch" :aria-invalid="touched && has('branch') ? 'true' : 'false'" placeholder="fix/order-payee" /></label>
             <label class="ccn-f"><span>{{ t('codeChanges.new.commitLabel', 'Commit (the full id)') }}</span>
@@ -94,9 +107,10 @@
           <dl class="ccn-sum" data-testid="ccn-summary">
             <dt>{{ t('codeChanges.new.titleLabel', 'Title') }}</dt><dd>{{ d.title }}</dd>
             <dt>{{ t('codeChanges.new.problemLabel', 'The problem') }}</dt><dd class="pre">{{ d.problem }}</dd>
+            <template v-if="publicOffered || isPublic(d)"><dt>{{ t('codeChanges.new.repoLabel', 'Repository') }}</dt><dd><code>{{ d.repository }}</code></dd></template>
             <dt>{{ t('codeChanges.paths', 'Paths') }}</dt><dd><code v-for="p in d.paths" :key="p">{{ shortPath(p) }}</code></dd>
             <dt>{{ d.mode === 'bounty' ? t('codeChanges.new.bounty', 'A bounty') : t('codeChanges.new.branch', 'A branch') }}</dt>
-            <dd><template v-if="d.mode === 'bounty'">{{ d.bounty }}</template><template v-else><code>{{ d.branch }}</code> <code>{{ d.commit.slice(0, 12) }}</code></template></dd>
+            <dd><template v-if="d.mode === 'bounty'">{{ d.bounty }}</template><template v-else><code v-if="isPublic(d)">{{ d.fork }}</code> <code>{{ d.branch }}</code> <code>{{ d.commit.slice(0, 12) }}</code></template></dd>
           </dl>
           <p class="ccn-licence" data-testid="ccn-licence">{{ t('codeChanges.rule.terms', 'A contribution is offered under the project\'s licences.') }} <a :href="safeExternalUrl(LICENCE_URL)" target="_blank" rel="noopener noreferrer">{{ t('codeChanges.rule.termsLink', 'Read them') }}</a></p>
           <p v-if="repoBlock" class="ccn-repo-needed" data-testid="ccn-repo-needed"><Icon name="mdi:lock" /> {{ repoNeededWords }}</p>
@@ -109,7 +123,7 @@
         <div class="ccn-foot">
           <button v-if="stepIndex > 0" type="button" class="ccn-btn" data-testid="ccn-back-step" @click="back">{{ t('codeChanges.new.prev', 'Back') }}</button>
           <button v-if="step !== 'review'" type="button" class="ccn-btn primary" data-testid="ccn-next" @click="next">{{ t('codeChanges.new.next', 'Next') }}</button>
-          <button v-else type="button" class="ccn-btn primary" data-testid="ccn-submit" :disabled="busy || !canPropose || !!repoBlock" @click="submit">{{ busy ? t('codeChanges.new.sending', 'Proposing…') : t('codeChanges.propose.submit', 'Propose') }}</button>
+          <button v-else type="button" class="ccn-btn primary" data-testid="ccn-submit" :disabled="busy || !canPropose || !!repoBlock || noneOpen" @click="submit">{{ busy ? t('codeChanges.new.sending', 'Proposing…') : t('codeChanges.propose.submit', 'Propose') }}</button>
         </div>
       </section>
 
@@ -135,7 +149,7 @@
 
 <script setup lang="ts">
 import { safeExternalUrl } from '@/utils/safeUrl'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getLine, type LineRecord } from '@/services/api/codeDistributions'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
@@ -148,10 +162,10 @@ import GovernedElsewhere from '@/components/codeChanges/GovernedElsewhere.vue'
 import { authorityView, useCodeAuthority } from '@/services/codeChanges/authority'
 import { useI18n } from '@/composables/useI18n'
 import { useAuthStore } from '@/stores/auth'
-import { proposeChange, refusalWords } from '@/services/api/codeChanges'
+import { getOpenPaths, proposeChange, refusalWords } from '@/services/api/codeChanges'
 import { sensitiveNeeds, shortPath } from '@/services/codeChanges/flow'
-import { checkPaths, isCommitId, REPOSITORY } from '@/services/codeChanges/pathRules'
-import { STEPS, bodyFor, emptyDraft, fullPath, pathRows, problemsFor, suggestions, type LineTarget, type StepId, type Tree } from '@/services/codeChanges/propose'
+import { checkPaths, isCommitId, PUBLIC_REPOSITORY, REPOSITORY } from '@/services/codeChanges/pathRules'
+import { STEPS, bodyFor, emptyDraft, fullPath, isPublic, pathRows, problemsFor, suggestions, type LineTarget, type StepId, type Tree } from '@/services/codeChanges/propose'
 import { useTr } from '@/services/codeChanges/tr'
 
 const LICENCE_URL = 'https://github.com/SecureAgentTools/TheProtocol/blob/main/LICENSING.md'
@@ -180,20 +194,39 @@ const tree = ref<Tree>({ dirs: [], files: [] })
 const busy = ref(false)
 const submitError = ref('')
 
+// V0670 70-C4: the repositories this registry opens to code changes (GET /code-changes-open-paths) decide what the form offers: the choice when both are open,
+// the one that is open alone, and a sentence when none is. A read that failed leaves the form as it was (T13: the public repository is offered where the
+// registry's repository accounts are on), and the registry decides at the press. A release line's change is the line's paths, never a choice.
+const openPaths = ref<Record<string, string[]> | null>(null)
+const openRepos = computed(() => (openPaths.value ? Object.keys(openPaths.value) : null))
+const noneOpen = computed(() => !lineSlug && openRepos.value !== null && openRepos.value.length === 0)
+const publicOffered = computed(() => !lineSlug && !!auth.isAuthenticated && (openRepos.value
+  ? openRepos.value.includes(PUBLIC_REPOSITORY) && openRepos.value.includes(REPOSITORY)
+  : repo.value?.enabled === true))
+watch(openRepos, (r) => {
+  if (!r || lineSlug || r.includes(d.repository)) return
+  if (r.includes(PUBLIC_REPOSITORY)) d.repository = PUBLIC_REPOSITORY      // the public repository is the one open here
+})
+async function loadOpenPaths() {
+  try { openPaths.value = await getOpenPaths() } catch { openPaths.value = null }
+}
+watch(() => d.repository, () => { d.paths = []; typed.value = ''; d.mode = d.repository === PUBLIC_REPOSITORY ? 'branch' : 'bounty' })
+
 const stepIndex = computed(() => STEPS.indexOf(step.value))
 const canPropose = computed(() => !!auth.isAuthenticated && !!auth.activeAgent?.did && (!lineSlug || !!line.value))
-const current = computed(() => problemsFor(step.value, d, tr, lineTarget.value))
+const current = computed(() => problemsFor(step.value, d, tr, lineTarget.value, openPaths.value))
 const has = (f: string) => current.value.some((p) => p.field === f)
-const rows = computed(() => pathRows(d.paths, tr, lineTarget.value))
+const rows = computed(() => pathRows(d.paths, tr, lineTarget.value, d.repository, openPaths.value))
 /** What the red list says: a path problem a row above already says in its own words is not said twice. */
 const shown = computed(() => current.value.filter((p) => !(step.value === 'files' && p.field === 'paths' && rows.value.some((r) => r.status === 'refused' && r.sentence === p.sentence))))
-const sensitive = computed(() => checkPaths(REPOSITORY, d.paths).sensitive || d.paths.some((p) => pathRows([p], tr)[0]?.status === 'sensitive'))
+const sensitive = computed(() => checkPaths(d.repository, d.paths, openPaths.value).sensitive
+  || d.paths.some((p) => pathRows([p], tr, null, d.repository, openPaths.value)[0]?.status === 'sensitive'))
 const sugg = computed(() => suggestions(typed.value, tree.value, d.paths))
 const commitOk = computed(() => isCommitId(d.commit.trim()))
 const stepTitle = (s: StepId) => ({ what: t('codeChanges.new.p1', 'The problem'), files: t('codeChanges.new.p2', 'The files'), how: t('codeChanges.new.p3', 'How'), review: t('codeChanges.new.p4', 'Propose') } as Record<StepId, string>)[s]
 
 function add(p: string) {
-  const full = fullPath(p)
+  const full = fullPath(p, d.repository)
   if (!full || d.paths.includes(full)) { typed.value = ''; return }
   d.paths.push(full)
   typed.value = ''
@@ -224,7 +257,7 @@ async function loadRepo() {
 
 async function submit() {
   touched.value = true
-  if (current.value.length) return
+  if (current.value.length || noneOpen.value) return
   busy.value = true; submitError.value = ''
   try {
     const rec = await proposeChange(bodyFor(d, lineTarget.value, roomId || null) as any)
@@ -238,6 +271,7 @@ async function submit() {
 
 onMounted(async () => {
   void loadRepo()
+  void loadOpenPaths()
   if (lineSlug) {
     const cfg = useRegistryConfig() as any
     await cfg.load?.()

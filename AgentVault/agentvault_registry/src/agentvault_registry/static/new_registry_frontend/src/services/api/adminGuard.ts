@@ -10,6 +10,7 @@
 // with a path parameter is a member's call here too. A call the rule does not know is never judged.
 import ruleFile from './adminRoutes.generated.json'
 import type { AdminAction } from '@/composables/usePermissions'
+import { hasAdminFlag } from '@/services/adminFlagRule'
 
 type RuleRow = [string, string, string[]]
 interface RuleFile { routes: RuleRow[] }
@@ -42,13 +43,12 @@ export function adminFlagsFor(method: string | undefined, url: string, rule: Com
   return null
 }
 
-/** Legacy is_admin holds every flag (security.require_admin_flag); otherwise every named flag must be held. */
+/** Legacy is_admin holds every flag (security.require_admin_flag); otherwise every named flag must be held, each by the one rule
+ *  (services/adminFlagRule: V0675 75-RO's 'regulator' is held through admin_regulator or admin_platform). */
 export function mayCall(user: unknown, flags: readonly AdminAction[]): boolean {
   if (!flags.length) return true
-  const u = user as Record<string, unknown> | null | undefined
-  if (!u) return false
-  if (u.is_admin === true) return true
-  return flags.every((f) => Boolean(u[`admin_${f}`]))
+  if (!user) return false
+  return flags.every((f) => hasAdminFlag(user, f))
 }
 
 let refused = 0

@@ -112,7 +112,7 @@ import { hasAdminFlag, type AdminAction } from '@/composables/usePermissions'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
 import { useCockpitLayouts, useDashboardLayout } from '@/composables/useCockpitLayouts'
 import { useDeskArrange } from '@/composables/useDeskArrange'
-import { PANES, type PaneContext } from '@/components/cockpit/paneRegistry'
+import { PANES, paneServed, type PaneContext } from '@/components/cockpit/paneRegistry'
 import { useAgentDoor } from '@/services/cockpit/agentDoor'
 import DeskBoard from '@/components/cockpit/DeskBoard.vue'
 import DeskAttention from '@/components/cockpit/DeskAttention.vue'
@@ -138,10 +138,9 @@ const followGone = computed(() => !!dash.follow.value && deskRead.value && !foll
 /* §COCKPITDESK — the ONE privacy switch (module-level, shared with the desk and the bridge): the dashboard shows the same
  * figures, so it carries the same switch beside them instead of sending a person to the desk to hide them. */
 const { hidden: moneyHidden, toggle: toggleMoney } = usePrivacy()
-/* The dashboard offers only panes that will actually render here; the desk offers every
- * pane and renders the unservable ones as an honest shell. Same registry, two honest
- * answers to two different questions. */
-const arrange = useDeskArrange(() => followed.value || dash.layout.value, { offer: id => PANES[id].available(ctx.value) })
+/* V0672 72-OP1: the dashboard and the desk ask ONE question, `paneServed` (every need the pane declares met, and its own rule holds):
+ * a pane this deployment cannot serve is drawn nowhere and offered nowhere. */
+const arrange = useDeskArrange(() => followed.value || dash.layout.value, { offer: id => paneServed(id, ctx.value) })
 
 /* The desk's saved preferences, worn read-only: the dashboard has no toggles for them. */
 const density = ref<'cozy' | 'compact'>('cozy')

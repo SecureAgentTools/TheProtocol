@@ -50,7 +50,7 @@ test('agora_rest_and_cancel_an_order', async ({ page, context, steps, api, a11y,
       'the solvency card is a flagged feature (EXCHANGE_SOLVENCY_CARD_ENABLED, default off): 404 is "no card on this venue"')
     // A person arrives on the desk from inside the console. (A cold load straight onto a page that needs an acting
     // agent can race the console's own agent restore and abort the first navigation: reported, not driven here.)
-    await openRoute(page, '/contracts')
+    await openRoute(page, '/guild/contracts')
     await waitActing(page, T.did)
     await openRoute(page, `/agora?sym=${sym}`)
     await expect(page.locator('.ag-card-head').filter({ hasText: `TRADE $${sym}` })).toBeVisible({ timeout: 30_000 })
@@ -104,7 +104,9 @@ test('agora_rest_and_cancel_an_order', async ({ page, context, steps, api, a11y,
     await expect(page.locator(`[data-testid="ag-cancel-${orderId}"]`), 'it leaves MY OPEN ORDERS').toHaveCount(0)
     const o = (await myOrders()).find((x) => String(x.id) === orderId)
     const filled = o ? Number(o.qty) - Number(o.remaining) : 0
-    await expect.poll(async () => before - (await agentBalance(api, T.token)), { timeout: 30_000, message: 'the escrow residue comes back' })
+    // the refund rides the settlement worker, within a couple of its cycles (88 waits 120 s on the same rail; 30 s was red
+    // three times with the residue still on its way: 10-09, 10-10, 10-11)
+    await expect.poll(async () => before - (await agentBalance(api, T.token)), { timeout: 120_000, message: 'the escrow residue comes back' })
       .toBeCloseTo(filled * Number(price), 6)
     return filled ? `cancelled after ${filled} filled; the residue came back` : 'cancelled; the whole escrow came back'
   })

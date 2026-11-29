@@ -81,6 +81,10 @@ def fake_exec(monkeypatch):
         f = _Fake(answers)
         monkeypatch.setattr(H, "_exec_once", f)
         monkeypatch.setattr(H, "record_probe", lambda: None)
+        # V0679 79-TH: these test the docker exec road (a frame that holds a socket); an HTTP call now takes the HTTP road
+        from agentvault_registry.api_tests import http_road
+        monkeypatch.setattr(http_road, "run", lambda *a, **k: None)
+        monkeypatch.setattr(http_road, "docker_socket_present", lambda: True)
         H.KEPT_RECOVERIES.update(recovered=0, still_lost=0)
         return f
     return install

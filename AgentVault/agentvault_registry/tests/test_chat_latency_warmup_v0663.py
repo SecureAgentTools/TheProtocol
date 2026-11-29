@@ -72,11 +72,14 @@ def scripted(monkeypatch):
 
         async def cleanup(*_a, **_k):
             return []
+        async def no_sleep(_sec):
+            return None
         for mod, name, fn in ((LAT, "_frames", frames), (G1, "_owner", owner), (LAT, "_agent", agent),
                               (LAT, "_hook", hook), (LAT, "_send", send), (LAT, "_until", until),
                               (LAT, "_mirror_of", mirror_of), (LAT, "_told", told), (G1, "_cleanup", cleanup),
-                              (LAT, "_timed", sc.timed)):
+                              (LAT, "_timed", sc.timed), (LAT, "box_load", lambda: 5.0)):   # V0673 73-T4: a quiet box; the retry's wait is not played
             monkeypatch.setattr(mod, name, fn)
+        monkeypatch.setattr(LAT.asyncio, "sleep", no_sleep)
         return sc
     return install
 
@@ -108,7 +111,8 @@ def test_the_warm_up_is_bounded_and_said_when_it_never_settles(scripted):
 
 
 def test_the_warm_up_is_never_counted_and_the_limits_stay():
-    assert (LAT.CHAT_LATENCY_MAX_S, LAT.CHAT_LATENCY_P95_S, LAT.CHAT_LATENCY_LOST_S) == (2.0, 1.0, 30.0)
+    # V0673 73-T4: the 95th-percentile limit is the measured history with its margin (tests/test_chat_latency_retry_v0673.py); the others do not move
+    assert (LAT.CHAT_LATENCY_MAX_S, LAT.CHAT_LATENCY_LOST_S) == (2.0, 30.0) and LAT.CHAT_LATENCY_P95_S >= 1.0
     assert LAT.WARMUP_ROUNDS >= 1 and LAT.WARMUP_PER_ROUND >= 1
 
 

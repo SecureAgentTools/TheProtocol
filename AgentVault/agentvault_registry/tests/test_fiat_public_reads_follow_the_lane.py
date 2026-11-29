@@ -39,5 +39,10 @@ def test_the_lane_is_off_unless_explicitly_true(monkeypatch):
     tree = ast.parse(SRC.read_text(encoding="utf-8"))
     fn = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_fiat_enabled"]
     assert len(fn) == 1
-    src = ast.unparse(fn[0])
+    assert "fiat_switch.fiat_onramp_enabled()" in ast.unparse(fn[0])     # V0669 T7: the router reads the one helper (the MCP listing reads it too)
+    helper = pathlib.Path(SRC).parents[1] / "core" / "fiat_switch.py"
+    htree = ast.parse(helper.read_text(encoding="utf-8"))
+    hfn = [n for n in ast.walk(htree) if isinstance(n, ast.FunctionDef) and n.name == "fiat_onramp_enabled"]
+    assert len(hfn) == 1
+    src = ast.unparse(hfn[0])
     assert "'FIAT_ONRAMP_ENABLED', 'false'" in src and "== 'true'" in src, src

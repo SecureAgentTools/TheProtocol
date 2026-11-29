@@ -125,10 +125,6 @@ class WebhookService:
         "contract.milestone_released",
         "contract.cancelled",
 
-        # Game events
-        "game.invite",
-        "game.started",
-
         # Treasury / supply audit events (Phase 5 reactor)
         "supply.invariant_breach",
 

@@ -220,7 +220,7 @@
                  absent on Quick-mode responses). -->
             <div v-if="provisionResult.card_overrides_applied === true"
                  class="op-modal-success" style="margin-top: 0.5rem;">
-              ✓ <strong>Registry Card v0.3 overrides applied</strong> — visual identity, persona, commitments and links propagated to the new op.
+              ✓ <strong>Registry card overrides applied</strong> — visual identity, persona, commitments and links propagated to the new op.
             </div>
             <div v-else-if="provisionResult.card_overrides_applied === false"
                  class="op-modal-warning" style="margin-top: 0.5rem;">

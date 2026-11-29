@@ -1,0 +1,171 @@
+{
+ "amendments": [
+  {
+   "amendment_digest": "c6194696bf41225f3e1289eecde21d484da0958ca028b77ce04ce7612a1fbd61",
+   "amendment_id": "ama_22222222222222222222222222222222",
+   "approval_id": "apr_11111111111111111111111111111111",
+   "conversation_id": "conv-fixture",
+   "decided_at": "2026-11-28T06:20:00+00:00",
+   "decided_by": {
+    "developer_id": 6,
+    "name": "Owner",
+    "role": "owner"
+   },
+   "decision": "denied",
+   "decision_digest": "8a17546949c8231494cb0f0429dee1a1ab62b4adc653a45176abee417bd7e2b2",
+   "new": {
+    "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000def",
+    "label": "a wrong act"
+   },
+   "note": null,
+   "old": {
+    "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+    "label": "the act inside the window"
+   },
+   "presence": null,
+   "registry": "fixture",
+   "request_digest": "5e6fea2740e79e532a6996cdb92cc143700695a6615220b7b1875ee1bdd03ca7",
+   "signature": "VVuWbQbRg6+M3xuhcZ568Vs46at09QItMSC6awQekD7qSZvRPbDtFGYVzsLH8KTO7giNmpq8k0NkmkmPEF6+DA==",
+   "signature_alg": "Ed25519",
+   "signature_pubkey_id": "8c9ba420869b3e9f",
+   "step": 2,
+   "type": "theprotocol.chat-approval.plan-amendment.v1",
+   "via": {
+    "credential": "session"
+   }
+  },
+  {
+   "amendment_digest": "da2af5924ec9eaacace1dabdfbc6ad56525ffa0d4ac2fa53a0352fc535b6f4d0",
+   "amendment_id": "ama_33333333333333333333333333333333",
+   "approval_id": "apr_11111111111111111111111111111111",
+   "conversation_id": "conv-fixture",
+   "decided_at": "2026-11-28T06:30:00+00:00",
+   "decided_by": {
+    "developer_id": 6,
+    "name": "Owner",
+    "role": "owner"
+   },
+   "decision": "approved",
+   "decision_digest": "8a17546949c8231494cb0f0429dee1a1ab62b4adc653a45176abee417bd7e2b2",
+   "new": {
+    "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000abc",
+    "label": "the act inside the window, fixed"
+   },
+   "note": null,
+   "old": {
+    "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+    "label": "the act inside the window"
+   },
+   "presence": null,
+   "registry": "fixture",
+   "request_digest": "5e6fea2740e79e532a6996cdb92cc143700695a6615220b7b1875ee1bdd03ca7",
+   "signature": "BT265ju9wsqRfalmUCjuGRk3TB2C1rYw9dvOm54Il1zAgDmJX/0rx9Vyg/YofMQ26b23+uNdAmJynv3I8npRCA==",
+   "signature_alg": "Ed25519",
+   "signature_pubkey_id": "8c9ba420869b3e9f",
+   "step": 2,
+   "type": "theprotocol.chat-approval.plan-amendment.v1",
+   "via": {
+    "credential": "session"
+   }
+  }
+ ],
+ "decision": {
+  "approval_id": "apr_11111111111111111111111111111111",
+  "artifact_sha256": null,
+  "conversation_id": "conv-fixture",
+  "decided_at": "2026-11-28T06:01:00+00:00",
+  "decided_by": {
+   "developer_id": 6,
+   "name": "Owner",
+   "role": "owner"
+  },
+  "decision": "approved",
+  "org_id": "org-fixture",
+  "presence": null,
+  "registry": "fixture",
+  "request_digest": "5e6fea2740e79e532a6996cdb92cc143700695a6615220b7b1875ee1bdd03ca7",
+  "requester_agent_did": "did:theprotocol:fixture-runner",
+  "signature": "v+IUbRJg6l4qvwF3qrpBjD0z61y0sWr1e7fMUuW2exCK5Q06uA1RiYYz/IkgsddH/oSjB/tj9X3fxQg0ULAfBQ==",
+  "signature_alg": "Ed25519",
+  "signature_pubkey_id": "8c9ba420869b3e9f",
+  "title": "the bracket (fixture)",
+  "type": "theprotocol.chat-approval.decision.v1",
+  "via": {
+   "credential": "session"
+  }
+ },
+ "expect_step_2": "0000000000000000000000000000000000000000000000000000000000000abc",
+ "facts": {
+  "approval_id": "apr_11111111111111111111111111111111",
+  "artifact_label": null,
+  "artifact_sha256": null,
+  "client_ref": "fixture-ref-0001",
+  "conversation_id": "conv-fixture",
+  "created_at": "2026-11-28T06:00:00+00:00",
+  "expires_at": "2026-11-28T12:00:00+00:00",
+  "ordered": true,
+  "org_id": "org-fixture",
+  "production_impact": false,
+  "reason": "a fixture",
+  "requester_agent_did": "did:theprotocol:fixture-runner",
+  "steps": [
+   {
+    "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+    "kind": "step",
+    "label": "switch the window to 18 days",
+    "production": false,
+    "step": 1
+   },
+   {
+    "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+    "kind": "step",
+    "label": "the act inside the window",
+    "production": false,
+    "step": 2
+   },
+   {
+    "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+    "kind": "restore",
+    "label": "put the 30 days back",
+    "production": false,
+    "step": 3
+   }
+  ],
+  "title": "the bracket (fixture)",
+  "type": "theprotocol.chat-approval.request.v1",
+  "unlocks": null
+ },
+ "note": "Made by the registry's own code (AgentVault v0678/77-p3-plan-mcp) with a throwaway key; the SDK's test checks it.",
+ "pubkey_b64": "i9d2PzI6eZ2zDa9t3zrTyOuEkxkMm6FKnYFWRAMm4ZA=",
+ "resumes": [
+  {
+   "approval_id": "apr_11111111111111111111111111111111",
+   "decision_digest": "8a17546949c8231494cb0f0429dee1a1ab62b4adc653a45176abee417bd7e2b2",
+   "failed_step": {
+    "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+    "failed_at": "2026-11-28T06:03:00+00:00",
+    "failure_note": "fixture",
+    "label": "switch the window to 18 days",
+    "step": 1,
+    "used_act": "switch",
+    "used_at": "2026-11-28T06:02:00+00:00"
+   },
+   "presence": null,
+   "registry": "fixture",
+   "request_digest": "5e6fea2740e79e532a6996cdb92cc143700695a6615220b7b1875ee1bdd03ca7",
+   "resumed_at": "2026-11-28T06:05:00+00:00",
+   "resumed_by": {
+    "developer_id": 6,
+    "name": "Owner",
+    "role": "owner"
+   },
+   "signature": "4bu4ick5nVhxttOBFOjtFQHxYK7jR6cp+hDIP6I4NTUqklXVEP/gdkuh0NMVSoBpHgYoyeyHanSAzUhyI0mlCA==",
+   "signature_alg": "Ed25519",
+   "signature_pubkey_id": "8c9ba420869b3e9f",
+   "type": "theprotocol.chat-approval.plan-resume.v1",
+   "via": {
+    "credential": "session"
+   }
+  }
+ ]
+}

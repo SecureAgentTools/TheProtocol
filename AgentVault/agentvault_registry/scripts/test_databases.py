@@ -60,6 +60,7 @@ KNOWN: Dict[str, str] = {
     "CODE_PASSPORT_TEST_DB": "code_passport",
     "CODE_PASSPORT_HOME_TEST_DB": "code_passport_home",
     "DISTRIBUTION_RELEASES_TEST_DB": "distribution_releases",   # V0667 D6 part 3, the scoped release channel
+    "REGISTRY_LOGOS_TEST_DB": "registry_logos",                  # Batch B P5 O1, the registry logo routes
 }
 
 _VAR = re.compile(r"\b([A-Z][A-Z0-9_]*_TEST(?:_PEER)?_DB)\b")
@@ -107,16 +108,20 @@ def up(sets: int, name: str, outdir: pathlib.Path, docker: Docker = _docker, sle
     net = f"{name}-net"
     docker(["docker", "network", "create", "--label", f"{LABEL}=1", net])
     r = docker(["docker", "run", "-d", "--name", name, "--label", f"{LABEL}=1", "--network", net, "-e", f"POSTGRES_PASSWORD={password}", IMAGE,
-                "-c", "max_connections=400", "-c", "fsync=off", "-c", "synchronous_commit=off"])
+                "-c", "max_connections=400", "-c", "fsync=off", "-c", "synchronous_commit=off",
+                # V0677 77-F5: pytest-xdist runs several workers' schema drops and creates at once, each locking a few thousand objects
+                # in one transaction; the default lock table (64 x 400 entries) ran out ("out of shared memory", 19 errors with 8 workers)
+                "-c", "max_locks_per_transaction=512"])
     if getattr(r, "returncode", 0) != 0:
         raise RuntimeError(f"could not start {IMAGE} as {name}: {(getattr(r, 'stderr', '') or '')[:200]}")
     for _ in range(attempts):
-        if docker(["docker", "exec", name, "pg_isready", "-U", USER]).returncode == 0:
+        if docker(["docker", "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", USER]).returncode == 0:
             break
         sleep(1)
     else:
         raise RuntimeError(f"the Postgres in {name} did not answer in {attempts} tries")
-    sleep(1)                                   # pg_isready answers during the image's own init restart: let it settle
+    # V0675: TCP, because only the real server listens there; the image's init server (socket only) answered a socket check and restarted under
+    # it, which a second of sleep only narrowed (tests/test_pg_readiness_tcp_v0675.py)
     stmts: List[str] = []
     for i in range(sets):
         for v in KNOWN:

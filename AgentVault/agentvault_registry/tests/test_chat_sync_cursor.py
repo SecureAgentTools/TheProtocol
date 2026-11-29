@@ -150,7 +150,8 @@ async def test_the_statement_orders_by_time_then_id_and_carries_the_keyset_and_t
     cursor = cs.encode_sync_cursor(now - datetime.timedelta(seconds=30), "m-0",
                                    [("m-1", now - datetime.timedelta(seconds=1))])
     await cs.sync_since(db, _actor(), None, cursor=cursor)
-    sql = db.sql[0]
+    # the feed's statement is the one that reads the messages (Batch B P4 asks first which seats it reads through)
+    sql = next(q for q in db.sql if "FROM chat_messages m" in q)
     assert "ORDER BY m.created_at ASC, m.id ASC" in sql
     assert "(m.created_at > :ts OR (m.created_at = :ts AND m.id > :tid))" in sql and "m.id NOT IN" in sql
 

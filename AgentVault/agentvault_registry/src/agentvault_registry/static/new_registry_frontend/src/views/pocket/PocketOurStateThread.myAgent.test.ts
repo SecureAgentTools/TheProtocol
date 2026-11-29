@@ -120,6 +120,9 @@ const SAMPLES: Record<string, { data: Record<string, unknown>; refs?: Record<str
   'content.change.live': { data: { change_id: 'ct_000000000000000000000004', kind: 'console_text', title: 'A tagline', state: 'balloting', applied: false,
     line: { slug: 'lyceum', release_name: 'V0666_lyceum', organization_name: 'Lyceum Labs' }, checker: { state: 'ok', rules: ['schema'] },
     ballot: { votes: 0, deciders: 0 } }, refs: { content_change_id: 'ct_000000000000000000000004' } },
+  // V0674 74-RC: an organization's compliance report, a door to it in its room
+  'compliance.report': { data: { report_id: 7, organization: 'org-x', pack: 'supervisor', label: 'Weekly supervisor report', number: 1,
+    period_start: '2026-11-15T00:00:00+00:00', period_end: '2026-11-22T00:00:00+00:00' }, refs: { org_id: 'org-x', report_id: 7 } },
 }
 const at = '2026-11-07T10:45:00Z'
 const cardLine = (seq: number, type: string, over: Record<string, unknown> = {}) => ({

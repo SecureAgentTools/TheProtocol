@@ -8,7 +8,7 @@ press. The texts go live only on his V0667 card, which quotes the new paragraphs
   - ONE pair of dates, in step in both places: published, and effective 30 days later (the V0667 cut sets the publication day)
   - the paragraphs: Terms 5.12 (a) to (g), Privacy 3.8, 4.9, a retention line in 4.8 and a sentence in 5.1, the licence's § 6, the
     change log's entry; the German set carries the same subsections (its own spec refuses any structural drift)
-RED: the set is 2.5 and none of the paragraphs exists.
+RED: the set is 2.5 and none of the paragraphs exists. (V0674: the current-state pins moved to test_legal_set_27_v0674.py.)
 """
 from __future__ import annotations
 
@@ -44,28 +44,16 @@ def _sub(page: str, title: str) -> str:
     return m.group(1)
 
 
-def test_the_versions_are_the_set_26_in_both_places():
-    from agentvault_registry.config import settings
-    assert lv.DOCUMENTS_VERSION == "2.6" and _const(EN, "LEGAL_DOCUMENTS_VERSION") == "2.6"
-    assert lv.TOS_VERSION == settings.TOS_VERSION == "2.5"
-    assert re.search(r"version: '2\.5'", _page(EN, "terms")) and re.search(r"version: '2\.5'", _page(DE, "terms"))
-    for page in ("privacy", "license"):
-        assert re.search(r"version: '2\.4'", _page(EN, page)), page
-    assert re.search(r"version: '2\.4'", _page(DE, "privacy"))
-    assert lv.OPERATOR_TERMS_SET_VERSION == "2.4"                   # the Operator Terms did not change: no operator is asked again
-
-
-def test_one_pair_of_dates_thirty_days_apart_and_in_step():
-    pub, eff = dt.date.fromisoformat(lv.PUBLISHED), dt.date.fromisoformat(lv.EFFECTIVE)
+def test_the_set_26_facts_that_still_hold_after_the_set_27():
+    """V0674 moved the set to 2.7 (tests/test_legal_set_27_v0674.py pins the current versions and dates). What set 2.6 fixed stays true of its own pages and its change-log entry:
+    its pair of dates is kept under its own names, and the page it changed that 2.7 did not (the Software License Notice 2.4) keeps set 2.6's publication day."""
+    pub, eff = dt.date(2026, 11, 17), dt.date(2026, 12, 17)
     assert eff - pub == dt.timedelta(days=30)
     label = lambda d: f"{d.day} {d.strftime('%B')} {d.year}"          # noqa: E731
-    assert lv.EFFECTIVE_LABEL == label(eff)
-    assert _const(EN, "LEGAL_PUBLISHED") == label(pub) and _const(EN, "EFFECTIVE_26") == label(eff)
-    assert re.search(r"export const LEGAL_EFFECTIVE = EFFECTIVE_26\b", EN)
-    assert re.search(r"effectiveDate: EFFECTIVE_26\b", _page(EN, "terms"))
+    assert _const(EN, "PUBLISHED_26") == label(pub) and _const(EN, "EFFECTIVE_26") == label(eff)
     assert _const(DE, "EFFECTIVE_26_DE") == f"{eff.day}. {MONTHS_DE[eff.month - 1]} {eff.year}"
     assert _const(DE, "PUBLISHED_26_DE") == f"{pub.day}. {MONTHS_DE[pub.month - 1]} {pub.year}"
-    assert re.search(r"effectiveDate: EFFECTIVE_26_DE\b", _page(DE, "terms"))
+    # the License Notice was 2.4 on PUBLISHED_26 in set 2.6; set 2.7 moved its wording and its version (tests/test_legal_set_27_v0674.py), so only its content is pinned here
 
 
 def test_terms_512_says_what_the_draft_says():
@@ -90,7 +78,7 @@ def test_the_licence_names_the_code_host_and_the_change_log_lists_the_set():
     changes = _page(EN, "changes")
     # the title names its dates through the one pair (a template literal), never a copy of them
     m = re.search(r"number: '2\.6',\s*title: `([^`]+)`(.*?)\n      \},", changes, re.S)
-    assert m and "Terms of Service 2.5" in m.group(1) and "${LEGAL_PUBLISHED}" in m.group(1) and "${EFFECTIVE_26}" in m.group(1)
+    assert m and "Terms of Service 2.5" in m.group(1) and "${PUBLISHED_26}" in m.group(1) and "${EFFECTIVE_26}" in m.group(1)
     for ref in ("§ 5.12", "§ 3.8", "§ 4.9"):
         assert ref in m.group(2), ref
 

@@ -3,6 +3,8 @@
  * grant-only authority (contract.template.publish), never a birth role and never delegatable: a fresh agent opens the
  * Templates tab, finds what the frame offers, tries to author one and is refused in words that name the authority.
  * Nothing is created (read back). One refusal says one thing: the form's sentence, not a second generic alarm.
+ * And a contract's amount on the page's strip reads as a number (V0642): a draft agreement-only contract reads "0" in
+ * the frame's unit, never the server's Decimal string "0E-10"; the draft moves nothing and is withdrawn after.
  */
 import { test, expect } from '../support/fixtures'
 import { seedSession } from '../support/accounts'
@@ -24,7 +26,7 @@ test('contract_templates_are_a_granted_authority', async ({ page, context, steps
   await seedVault(context, author, A.did)
 
   await steps.run('the-templates-tab', 'ui:agent', async () => {
-    await openRoute(page, '/contracts')
+    await openRoute(page, '/guild/contracts')
     await waitActing(page, A.did)
     await page.locator('[data-tour="contracts-tab-templates"]').click()
     const listed = (await api.json('GET', '/api/v1/contracts/templates?limit=5', { token: A.token })).body?.items || []
@@ -54,6 +56,31 @@ test('contract_templates_are_a_granted_authority', async ({ page, context, steps
     await expect(page.locator('[data-testid="toast"][data-kind="error"]').filter({ hasText: /access denied/i }),
       'no second, generic alarm for a refusal the form explains').toHaveCount(0)
     return 'one message'
+  })
+
+  await steps.run('a-contract-amount-reads-as-a-number', 'ui:agent', async () => {
+    // agentvault2-69's EU gallery (V0638): the page's strip printed a v2 contract's total_amount as the server sends it,
+    // str(Decimal), so an agreement-only contract read "0E-10 ECU" and a 2-unit one "2.0000000000". V0642 reads it as a
+    // number (fix/contract-amounts). A draft with no total moves nothing and offers nothing; it is withdrawn after.
+    const title = `Amounts ${slug}`
+    const made = await api.json('POST', '/api/v1/contracts/v2', { token: A.token, body: { title, draft: true } })
+    expect(made.status, `a draft v2 contract (${JSON.stringify(made.body).slice(0, 160)})`).toBe(200)
+    const cid = String(made.body?.id || '')
+    expect(cid, 'the draft has an id').toMatch(/^ctr_/)
+    try {
+      // V0677 77-W4: the draft is a row on the work desk's Contracts tab, its amount in the row's amount cell
+      await openRoute(page, '/guild/contracts')
+      await waitActing(page, A.did)
+      const row = page.locator(`[data-testid="wd-row-contract:${cid}"]`)   // the desk keys a contract's row contract:<id> (services/work_items)
+      await expect(row, 'the draft is a row on the Contracts tab').toHaveCount(1, { timeout: 30_000 })
+      const amt = (await row.locator('td.num').innerText()).trim()
+      expect(amt, 'an agreement-only total reads 0 in the frame\'s unit, never the server\'s Decimal string')
+        .toMatch(/^0 [A-Z]{2,8}$/)
+      return `the strip reads "${amt}"`
+    } finally {
+      const w = await api.json('POST', `/api/v1/contracts/v2/${encodeURIComponent(cid)}/cancel`, { token: A.token })
+      if (w.status !== 200) console.warn(`[26] the draft ${cid} was not withdrawn: HTTP ${w.status}`)
+    }
   })
   steps.assertChecks()
 })

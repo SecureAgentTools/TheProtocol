@@ -55,10 +55,49 @@ export function neverObserved(m: AgentMetrics | null | undefined): boolean {
   return (m.total_requests || 0) === 0 && !m.last_active
 }
 
+/** V0674 74-AM: the registry answers up to this many agents in one batch read (routers/developers.py MAX_AGENT_BATCH). */
+export const MAX_AGENT_BATCH = 50
+
+export interface MetricsBatch { metrics: Record<string, AgentMetrics>; skipped: string[] }
+export interface DeploymentsBatch { deployments: Record<string, DeploymentRow[]>; skipped: string[] }
+
+function chunksOf<T>(xs: T[], n: number): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n))
+  return out
+}
+
 export const agentOpsApi = {
   metrics: (agentIdOrDid: string, timeRange: '1h' | '24h' | '7d' | '30d' | 'all' = '24h') =>
     apiClient.get<AgentMetrics>(`/agent-metrics/${encodeURIComponent(agentIdOrDid)}`,
       { params: { time_range: timeRange } }).then(r => r.data),
+
+  /**
+   * V0674 74-AM (his phone was banned by CrowdSec for 55 reads of /agent-metrics/<did> in one burst): the metrics of SEVERAL of your
+   * agents in ONE request (POST /developers/me/agents/metrics), each exactly the answer of the single read. More than
+   * MAX_AGENT_BATCH agents is one request per 50, in turn, never a request per agent. A DID the registry does not answer for (not
+   * yours, or gone) is in `skipped`; a failed request rejects, and the caller says "unread", never zeros.
+   */
+  metricsBatch: async (dids: string[], timeRange: '1h' | '24h' | '7d' | '30d' | 'all' = '24h'): Promise<MetricsBatch> => {
+    const out: MetricsBatch = { metrics: {}, skipped: [] }
+    for (const part of chunksOf(Array.from(new Set(dids)), MAX_AGENT_BATCH)) {
+      const { data } = await apiClient.post<MetricsBatch>('/developers/me/agents/metrics', { agent_dids: part, time_range: timeRange })
+      Object.assign(out.metrics, data?.metrics || {})
+      out.skipped.push(...(data?.skipped || []))
+    }
+    return out
+  },
+
+  /** The newest deployments of several of your agents in ONE request (POST /developers/me/agents/deployments), newest first per agent. */
+  deploymentsBatch: async (dids: string[], limit = 5): Promise<DeploymentsBatch> => {
+    const out: DeploymentsBatch = { deployments: {}, skipped: [] }
+    for (const part of chunksOf(Array.from(new Set(dids)), MAX_AGENT_BATCH)) {
+      const { data } = await apiClient.post<DeploymentsBatch>('/developers/me/agents/deployments', { agent_dids: part, limit })
+      Object.assign(out.deployments, data?.deployments || {})
+      out.skipped.push(...(data?.skipped || []))
+    }
+    return out
+  },
 
   /** Newest deployments first. An empty list means "this registry has no CI/CD record",
    *  which the pane says in those words rather than inventing a state. */

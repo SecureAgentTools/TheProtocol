@@ -71,6 +71,10 @@ def caveats_subset_ok(child: dict, parent: dict) -> tuple[bool, str | None]:
     The PHONE FABRIC caveats are axes like the others (D6-522); the uses bound, a column of
     the token rather than a caveat, is ``uses_subset_ok``.
     """
+    # V0677 77-H1: a permit's door block (services/org_door_permits.py) is written only by the organization's door, from its grant;
+    # a child permit never carries one, whatever its parent (a door permit is issued no_redelegate, and is not attenuated)
+    if child.get("org_door") is not None:
+        return False, "org_door_is_issued_by_the_organizations_door"
     cp = set(child.get("permissions") or [])
     pp = set(parent.get("permissions") or [])
     if not cp.issubset(pp):
@@ -178,17 +182,40 @@ async def resolve_capability(
     """
     th = hash_token(token_plain)
     row = (await db.execute(text(
-        "SELECT id, issuer_agent_did, holder_agent_did, status, caveats, "
-        "budget_total, budget_spent, currency, max_uses, uses, expires_at, depth "
-        "FROM agent_capability_tokens WHERE token_hash = :h"
+        f"SELECT {_CAP_COLUMNS} FROM agent_capability_tokens WHERE token_hash = :h"
     ), {"h": th})).first()
+    return await _capability_answer(db, row, holder_did, presented=True)
+
+
+_CAP_COLUMNS = ("id, issuer_agent_did, holder_agent_did, status, caveats, "
+                "budget_total, budget_spent, currency, max_uses, uses, expires_at, depth")
+
+
+async def resolve_capability_id(
+    db: AsyncSession, token_id: int, holder_did: str
+) -> tuple[Optional[dict], Optional[str]]:
+    """resolve_capability's answer for a token this registry already holds BY ID (78-CF: an organization's run started under a
+    permit reads that permit again at each of its posts; the run keeps the id, never the token). The same checks, read now. Nobody
+    presented the token, so a refusal here is no misuse signal and trips nothing."""
+    row = (await db.execute(text(
+        f"SELECT {_CAP_COLUMNS} FROM agent_capability_tokens WHERE id = :i"
+    ), {"i": int(token_id)})).first()
+    return await _capability_answer(db, row, holder_did, presented=False)
+
+
+async def _capability_answer(
+    db: AsyncSession, row, holder_did: str, *, presented: bool
+) -> tuple[Optional[dict], Optional[str]]:
+    """The one rule both reads answer with. `presented`: a caller presented the token (a misuse is noted), or the server re-reads one
+    it holds by id (nothing is noted)."""
     if not row:
         return None, "unknown_token"
     if row.holder_agent_did and row.holder_agent_did != holder_did:
-        await note_capability_misuse(db, row.id, "holder_mismatch", actor_did=holder_did)
+        if presented:
+            await note_capability_misuse(db, row.id, "holder_mismatch", actor_did=holder_did)
         return None, "holder_mismatch"
     if row.status not in ("issued", "active"):
-        if row.status == "revoked":
+        if row.status == "revoked" and presented:
             # repeated reuse of a revoked token is a misuse signal — a trip here revokes
             # any still-active CHILDREN of the abused token (the parent is already dead).
             await note_capability_misuse(db, row.id, "revoked_reuse", actor_did=holder_did)

@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
 
-const h = vi.hoisted(() => ({ mine: [] as any[], inFlight: 0, maxInFlight: 0, metricsCalls: 0, fit: null as any }))
+const h = vi.hoisted(() => ({ mine: [] as any[], inFlight: 0, maxInFlight: 0, metricsCalls: 0, passes: 0, fit: null as any, gate: null as null | Promise<void>, open: () => {} }))
 const slow = async <T>(v: T): Promise<T> => {
   h.inFlight++; h.maxInFlight = Math.max(h.maxInFlight, h.inFlight)
   await new Promise((r) => setTimeout(r, 2))
@@ -25,6 +25,16 @@ vi.mock('@/services/api/agentOps', async (importOriginal) => ({
   agentOpsApi: {
     metrics: vi.fn(async () => { h.metricsCalls++; return slow({ total_requests: 0, success_rate: 0, last_active: null }) }),
     deployments: vi.fn(async () => []),
+    // V0674 74-AM: a pass reads its page in ONE batch; metricsCalls still counts the agents read, passes are counted apart
+    metricsBatch: vi.fn(async (dids: string[]) => {
+      h.metricsCalls += dids.length; h.passes++
+      // the FIRST pass is held open by the test until the tile's size steps have landed (a gate, not a delay: no timing to lose under load)
+      h.inFlight++; h.maxInFlight = Math.max(h.maxInFlight, h.inFlight)
+      if (h.gate) { const g = h.gate; h.gate = null; await g } else await new Promise((r) => setTimeout(r, 2))
+      h.inFlight--
+      return { metrics: Object.fromEntries(dids.map((d) => [d, { total_requests: 0, success_rate: 0, last_active: null }])), skipped: [] }
+    }),
+    deploymentsBatch: vi.fn(async (dids: string[]) => ({ deployments: Object.fromEntries(dids.map((d) => [d, []])), skipped: [] })),
   },
 }))
 vi.mock('@/services/api/agents', () => ({ agentApi: { getMyAgents: vi.fn(async () => h.mine) } }))
@@ -44,19 +54,22 @@ describe('the agents pane while its tile settles', () => {
   beforeEach(() => {
     localStorage.clear()
     h.mine = Array.from({ length: 30 }, (_, i) => ({ did: `did:theprotocol:owned-${i}`, name: `Owned ${i}`, status: 'active' }))
-    h.inFlight = 0; h.maxInFlight = 0; h.metricsCalls = 0
+    h.inFlight = 0; h.maxInFlight = 0; h.metricsCalls = 0; h.passes = 0; h.gate = null
     if (h.fit) h.fit.value = 8
   })
 
   it('one pass at a time, and a settle in four steps costs at most one more pass', async () => {
+    h.gate = new Promise<void>((r) => { h.open = r })
     const w = mount(PaneAgentOps, { global: { stubs: { AgentLink: true } } })
     try {
       await new Promise((r) => setTimeout(r, 1)); await flushPromises()
       for (const n of [12, 16, 24]) { h.fit.value = n; await flushPromises() }   // the tile settles while the first pass runs
+      h.open()                                                                    // ... and only then does the first pass end
       await settle()
       expect(h.maxInFlight, 'never two metrics reads at once').toBe(1)
       // the first pass (8 rows) and one more over the settled page (24 rows); before: 8 + 12 + 16 + 24, overlapping
       expect(h.metricsCalls).toBeLessThanOrEqual(8 + 24)
+      expect(h.passes, 'two passes, and each pass is ONE metrics request (V0674 74-AM)').toBe(2)
       expect(w.findAll('[data-testid="rat-row"]').length).toBe(24)
     } finally { w.unmount() }
   })

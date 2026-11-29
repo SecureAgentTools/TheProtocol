@@ -78,6 +78,76 @@ BALANCE_MOVING_EVENT_TYPES = frozenset({
 # Decimals (and a couple other common types) round-trip cleanly. Targeted
 # fixes at the emit-site level are still in place; this is belt-and-braces.
 
+STORED, DEFERRED, REFUSED, FAILED = "stored", "deferred", "refused", "failed"
+OUTCOMES = (STORED, DEFERRED, REFUSED, FAILED)
+
+
+class EmitResult(int):
+    """V0679 79-EM: what one emit did, as `emit` (and `emit_event`) answer it.
+
+      stored    the store has the event (201, 202, or 409: the same key was already there)
+      deferred  the store could not take it now; it waits in the durable outbox (es_emit_outbox) for the drainer
+      refused   the emission policy refused it before any write; `rule` names the rule (emit_from_<source>=false: the row says no;
+                deny-no-policy: no row while EVENT_EMISSION_POLICY_MODE is enforce; deny-unknown-source)
+      failed    nothing was stored and nothing was queued
+
+    It is an int, 1 for stored, deferred and refused and 0 for failed, so a caller that tests the answer (`if ok`, `not ok`,
+    `ok == True`) behaves exactly as when the answer was a bool. Only an identity test (`ok is True`) differs: no caller in the
+    registry makes one (79-EM's census; services/slash_order.py's `is False` became `not ok`). str() is the bool's word as before
+    ("True" / "False"), so a log line that printed the answer prints what it did; repr() and `outcome` name the case."""
+
+    outcome: str
+    rule: Optional[str]
+
+    def __new__(cls, outcome: str, rule: Optional[str] = None) -> "EmitResult":
+        if outcome not in OUTCOMES:
+            raise ValueError(f"an emit's outcome is one of {', '.join(OUTCOMES)}, not {outcome!r}")
+        obj = super().__new__(cls, 0 if outcome == FAILED else 1)
+        obj.outcome = outcome
+        obj.rule = rule if outcome == REFUSED else None
+        return obj
+
+    @property
+    def stored(self) -> bool:
+        return self.outcome == STORED
+
+    @property
+    def deferred(self) -> bool:
+        return self.outcome == DEFERRED
+
+    @property
+    def refused(self) -> bool:
+        return self.outcome == REFUSED
+
+    @property
+    def failed(self) -> bool:
+        return self.outcome == FAILED
+
+    def __str__(self) -> str:
+        return str(bool(self))
+
+    def __repr__(self) -> str:
+        return f"EmitResult({self.outcome!r}" + (f", rule={self.rule!r})" if self.rule else ")")
+
+
+def is_refused(result: Any) -> bool:
+    """Whether an emit's answer is a policy refusal (an answer from a double or an older emitter, a plain bool, is never one)."""
+    return isinstance(result, EmitResult) and result.outcome == REFUSED
+
+
+def said(result: Any, what: str) -> str:
+    """The words for one emit's outcome in a log line: "Emitted <what>" only for what the store has; a refusal and a deferral are
+    said as what they are. A plain truthy answer (a double, an older emitter) reads as before."""
+    if isinstance(result, EmitResult):
+        if result.outcome == REFUSED:
+            return f"{what} refused by the emission policy ({result.rule or 'its rule'}), not stored"
+        if result.outcome == DEFERRED:
+            return f"{what} deferred to the outbox, not stored yet"
+        if result.outcome == FAILED:
+            return f"{what} failed, not stored"
+    return f"Emitted {what}" if result else f"{what} failed, not stored"
+
+
 def _emit_safe_default(obj: Any) -> Any:
     if isinstance(obj, Decimal):
         return str(obj)
@@ -252,7 +322,7 @@ class EventEmitter:
         max_retries: int = 3,
         defer: bool = True,
         outcome: Optional[Dict] = None,
-    ) -> bool:
+    ) -> "EmitResult":
         """
         Emit an event to the Event Store.
 
@@ -276,7 +346,7 @@ class EventEmitter:
             max_retries: Maximum number of retry attempts (default: 3)
             
         Returns:
-            bool: True if successful (including idempotent duplicate), False otherwise
+            EmitResult (V0679 79-EM): stored, deferred or refused (truthy, == True) or failed (falsy, == False); see EmitResult
         """
         # Refresh SPIRE SVID if rotated (cheap stat() check)
         await self._refresh_ssl_if_needed()
@@ -301,9 +371,11 @@ class EventEmitter:
                 f"[EmissionPolicy] BLOCKED: {event_type} from {self.source_service} "
                 f"(policy: emit_from_{self.source_service}=false)"
             )
+            rule = _refusal_rule(event_type, self.source_service)
             if outcome is not None:   # D6-818: a caller that reports what it stored can tell a block from a write
-                outcome.update({"blocked_by_policy": True, "retryable": False, "status": None, "error": None})
-            return True  # Return True so callers don't treat as failure
+                outcome.update({"blocked_by_policy": True, "retryable": False, "status": None, "error": None, "rule": rule})
+            # V0679 79-EM: truthy, so a caller that only tests the answer does not treat a refusal as a failure; it names the refusal
+            return EmitResult(REFUSED, rule)
 
         # TITANIUM VAULT D1: Generate idempotency key if not provided
         # §pass52 Phase A: count which form the caller passed so we can drive
@@ -354,7 +426,7 @@ class EventEmitter:
                 f"Failed to serialize event payload: {ser_exc} — "
                 f"event_type={event_type} aggregate_id={aggregate_id} key={idem_key}"
             )
-            return False
+            return EmitResult(FAILED)
         post_headers = dict(headers)
         post_headers.setdefault("Content-Type", "application/json")
         last_error = None
@@ -375,7 +447,7 @@ class EventEmitter:
                         )
                         # Broadcast to WebSocket clients for live event ledger
                         await self._broadcast_to_ws(event_payload, result)
-                        return True
+                        return EmitResult(STORED)
                     elif response.status == 202:
                         # Accepted for async processing via HTTP→Kafka bridge
                         # (EVENTSTORE_HTTP_VIA_KAFKA=true on destination ES).
@@ -409,14 +481,14 @@ class EventEmitter:
                         # once the store has it, AND everything the registry never emits
                         # (teg-balance-outbox is the majority on frame-c). One writer, so our
                         # own events are not double-counted while everyone else's are single.
-                        return True
+                        return EmitResult(STORED)
                     elif response.status == 409:
                         # TITANIUM VAULT D1: Idempotent duplicate — this is SUCCESS
                         logger.info(
                             f"Idempotent duplicate accepted: {event_type} for "
                             f"{aggregate_id} (key={idem_key})"
                         )
-                        return True
+                        return EmitResult(STORED)
                     else:
                         error_text = await response.text()
                         last_error = f"{response.status} - {error_text}"
@@ -454,14 +526,14 @@ class EventEmitter:
                         _es_outbox_deferred_total.labels(event_type=str(event_type)).inc()
                 except Exception:  # noqa: BLE001
                     pass
-                return True
+                return EmitResult(DEFERRED)
         # All retries exhausted
         logger.error(
             f"Failed to emit event after {max_retries} attempts: "
             f"{event_type} for {aggregate_id} (key={idem_key}). "
             f"Last error: {last_error}"
         )
-        return False
+        return EmitResult(FAILED)
     
     def _ws_message(self, event_payload: dict, result: dict) -> dict:
         """The one shape both the live broadcast and the recent-events ring use."""
@@ -893,7 +965,7 @@ class EventEmitter:
         aggregate_id: str,
         event_type: str,
         event_data: Dict
-    ) -> bool:
+    ) -> "EmitResult":
         """
         Emit a generic event (compatibility method).
         
@@ -903,7 +975,7 @@ class EventEmitter:
             event_data: Event data payload
             
         Returns:
-            bool: True if successful, False otherwise
+            EmitResult: emit's own answer (V0679 79-EM: stored, deferred, refused or failed)
         """
         return await self.emit(
             event_type=event_type,
@@ -1151,6 +1223,20 @@ def _get_emission_policy(event_type: str, source_service: str) -> bool:
             decision="allow" if allowed else "deny-policy",
         ).inc()
     return allowed
+
+
+def _refusal_rule(event_type: str, source_service: str) -> str:
+    """V0679 79-EM: the rule that refused `event_type` from `source_service`, read from the cache `_get_emission_policy` decided on.
+    Pure: it counts and logs nothing (the gate did). `emission policy` when the cache names no refusing rule (a gate replaced in a test)."""
+    policy = _emission_policy_cache.get(event_type)
+    if policy is not None:
+        if source_service not in ("teg", "registry"):
+            return "deny-unknown-source"
+        if not policy.get(f"emit_from_{source_service}"):
+            return f"emit_from_{source_service}=false"
+    elif _emission_policy_cache and emission_policy_mode() == "enforce":
+        return "deny-no-policy"
+    return "emission policy"
 
 
 def get_emission_policies_snapshot() -> Dict[str, dict]:

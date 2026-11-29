@@ -13,6 +13,19 @@ export async function getAuthority(): Promise<CodeAuthority> {
   return data
 }
 
+/**
+ * V0670 70-C4 (order gwo_cc1d97a0): the repositories this registry opens to code changes, each with the path prefixes a change may touch (exactly what a
+ * proposal is checked against; an empty map when none is open). Public, as the other reads.
+ */
+export async function getOpenPaths(): Promise<Record<string, string[]>> {
+  const { data } = await apiClient.get('/code-changes-open-paths')
+  const m = data?.open_paths
+  if (!m || typeof m !== 'object' || Array.isArray(m)) throw new Error('the registry did not say which repositories are open')
+  const out: Record<string, string[]> = {}
+  for (const [repo, prefixes] of Object.entries(m)) if (Array.isArray(prefixes)) out[repo] = prefixes.map(String)
+  return out
+}
+
 export async function listChanges(): Promise<ChangeRecord[]> {
   const { data } = await apiClient.get('/code-changes')
   return Array.isArray(data?.code_changes) ? data.code_changes : []

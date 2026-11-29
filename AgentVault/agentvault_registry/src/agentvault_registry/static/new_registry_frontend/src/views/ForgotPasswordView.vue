@@ -7,7 +7,12 @@ import { authApi } from '@/services/api/auth'
 import { useI18n } from '@/composables/useI18n'
 import AuthShell from '@/components/auth/AuthShell.vue'
 
-const { t } = useI18n()
+const { t, tp } = useI18n()
+// V0677 77-TR1: the email-sent sentence names the address in bold; the whole sentence is one key, split at this mark
+const EMAIL_MARK = '\u2063email\u2063'
+const sentParts = computed(() =>
+  tp('forgotPasswordView.emailSent.body', 'If {email} is registered and verified, a reset link has been sent. Check your inbox: the link expires in 1 hour.', { email: EMAIL_MARK })
+    .split(new RegExp(`(${EMAIL_MARK})`)).filter(Boolean))
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
@@ -175,9 +180,9 @@ async function handleEmailResetSubmit() {
     // failure tells nothing about the account; it only means nothing was sent, which is what the person needs to know.
     const status = err?.response?.status
     const detail = err?.response?.data?.detail
-    if (status === 429) emailResetError.value = 'Too many reset requests from here. Wait a minute, then try again.'
-    else if (!status || status >= 500) emailResetError.value = 'The reset link could not be sent: the registry did not answer. Try again in a moment.'
-    else emailResetError.value = typeof detail === 'string' && detail ? detail : 'The reset link could not be sent. Check the address and try again.'
+    if (status === 429) emailResetError.value = t('forgotPasswordView.emailReset.tooMany', 'Too many reset requests from here. Wait a minute, then try again.')
+    else if (!status || status >= 500) emailResetError.value = t('forgotPasswordView.emailReset.noAnswer', 'The reset link could not be sent: the registry did not answer. Try again in a moment.')
+    else emailResetError.value = typeof detail === 'string' && detail ? detail : t('forgotPasswordView.emailReset.notSent', 'The reset link could not be sent. Check the address and try again.')
   } finally {
     emailResetSubmitting.value = false
   }
@@ -359,13 +364,13 @@ async function handleEmailResetSubmit() {
         <div class="nc-auth-header">
           <h2 class="nc-auth-title">{{ t('forgotPasswordView.resetViaEmail') }}</h2>
           <p class="nc-auth-description">
-            Enter your registered email address. If an account exists, we'll send a reset link valid for 1 hour.
+            {{ t('forgotPasswordView.emailReset.lede', 'Enter your registered email address. If an account exists, we\'ll send a reset link valid for 1 hour.') }}
           </p>
         </div>
 
         <form @submit.prevent="handleEmailResetSubmit" class="nc-auth-form">
           <div class="nc-form-group">
-            <label class="nc-form-label">EMAIL ADDRESS</label>
+            <label class="nc-form-label">{{ t('forgotPasswordView.emailReset.emailLabel', 'EMAIL ADDRESS') }}</label>
             <div class="nc-input-wrapper">
               <NeuralIcon name="mail" :size="18" class="nc-input-icon" />
               <input
@@ -387,18 +392,18 @@ async function handleEmailResetSubmit() {
           >
             <span v-if="!emailResetSubmitting" class="nc-btn-content">
               <NeuralIcon name="mail" :size="18" />
-              <span>SEND RESET LINK</span>
+              <span>{{ t('forgotPasswordView.emailReset.send', 'SEND RESET LINK') }}</span>
             </span>
             <span v-else class="nc-btn-content">
               <NeuralIcon name="loading" :size="18" class="nc-icon-spin" />
-              <span>SENDING...</span>
+              <span>{{ t('forgotPasswordView.emailReset.sending', 'SENDING...') }}</span>
             </span>
           </button>
         </form>
 
         <div class="nc-auth-footer">
           <p class="nc-auth-footer-text">
-            <button class="nc-link-btn" @click="step = 'recovery-key'">Use recovery key instead</button>
+            <button class="nc-link-btn" @click="step = 'recovery-key'">{{ t('forgotPasswordView.emailReset.useRecoveryKey', 'Use recovery key instead') }}</button>
           </p>
         </div>
       </template>
@@ -410,15 +415,15 @@ async function handleEmailResetSubmit() {
             <NeuralIcon name="mail" :size="48" color="primary" />
           </div>
           <h2 class="nc-auth-title">{{ t('forgotPasswordView.dispatched') }}</h2>
-          <p class="nc-auth-description">
-            If <strong>{{ emailResetAddress }}</strong> is registered and verified, a reset link has been sent. Check your inbox — the link expires in 1 hour.
+          <p class="nc-auth-description" data-testid="fp-email-sent">
+            <template v-for="(part, i) in sentParts" :key="i"><strong v-if="part === EMAIL_MARK">{{ emailResetAddress }}</strong><template v-else>{{ part }}</template></template>
           </p>
         </div>
         <div class="nc-auth-form">
           <button @click="goToLogin" class="nc-btn nc-btn-primary nc-btn-full">
             <span class="nc-btn-content">
               <NeuralIcon name="login" :size="18" />
-              <span>RETURN TO LOGIN</span>
+              <span>{{ t('forgotPasswordView.emailSent.returnToLogin', 'RETURN TO LOGIN') }}</span>
             </span>
           </button>
         </div>

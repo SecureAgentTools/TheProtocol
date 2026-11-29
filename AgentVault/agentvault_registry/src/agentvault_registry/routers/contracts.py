@@ -385,11 +385,32 @@ async def _do_accept(db: AsyncSession, c: dict, *, provider_did: str,
     if getattr(res, "rowcount", 0) == 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail=f"Contract not found or not in PROPOSED status")
+    # V0677 77-R1: the related-party answer and its basis on the contract, in the accept's own commit (refuses nothing)
+    from agentvault_registry.services import related_party as _rp
+    await _rp.record_on_contract(db, cid)
     await cs.audit(db, cid, await cs.next_seq(db, cid), "agreed", provider_did,
                    {"via": via or "local"})
     await db.commit()
     total = Decimal(str(c["total_amount"]))
     if total > 0:
+        # V0669 T1b: the escrow draws on the CLIENT at the provider's accept, so the client's IRONKEY spend policy
+        # applies, after the claim and right before the escrow (nothing commits between them), as at every money door.
+        # No request: the presented capability token is the PROVIDER's, and its caveats bound the provider's own
+        # spending, never the client's. A refusal unwinds the claim as an escrow failure does, and says why.
+        try:
+            await enforce_agent_spend(db, c["client_did"], total, currency=c.get("currency"),
+                                      counterparty_did=provider_did, same_registry=via is None,
+                                      pack_kind="contract")   # V0673 73-P2: the pack's contract_amount binds the total
+        except HTTPException as e:
+            await db.rollback()
+            await db.execute(text(
+                "UPDATE contracts SET status='offered', provider_did=NULL, agreed_at=NULL, "
+                "counterparty_home_registry=NULL, updated_at=now() "
+                "WHERE id=:c AND status='agreed' AND escrow_ref IS NULL"), {"c": cid})
+            await cs.audit(db, cid, await cs.next_seq(db, cid), "spend_refused", provider_did,
+                           {"client": c["client_did"], "detail": str(e.detail)[:300]})
+            await db.commit()
+            raise
         try:
             await escrow_rail.escrow_deposit(c["client_did"], total, f"ctrref:{cid}:hold",
                                              reason="contract_escrow")
@@ -467,6 +488,9 @@ async def _do_submit(db: AsyncSession, c: dict, pr_url: str, *, actor: str,
     await _patch_terms(db, cid, {"pr_url": pr_url})
     await cs.audit(db, cid, await cs.next_seq(db, cid), "milestone_submitted", actor,
                    {"seq": 1, "via": via or "local"})
+    # V0677 77-A2: a test the registry recomputes gets its verdict with the delivery, a new pr_url its own (off: nothing)
+    from agentvault_registry.services import acceptance_recompute as _recompute
+    await _recompute.on_delivery(db, "contract_milestone", cid, 1)
     await db.commit()
     out = await cs.load_contract(db, cid)
     cs.emit("ContractMilestoneSubmitted", cid, {"seq": 1, "by": actor})
@@ -514,8 +538,9 @@ async def approve_contract_completion(
     if m1["status"] == "submitted":
         # V0660 (b): a milestone with an acceptance test releases on its passing verdict, by this route too (on
         # refuses, shadow reports; under off nothing is read). Before the claim, so a refusal leaves it submitted.
-        from agentvault_registry.services import quantum_acceptance as _qacc
-        await _qacc.settlement_gate(db, "contract_milestone", c["id"], 1)
+        # V0677 77-A1: the one gate (quantum's test behind it, as before; then the agreed test, under GUILD_ACCEPTANCE_MODE)
+        from agentvault_registry.services import acceptance as _acceptance
+        await _acceptance.settlement_gate(db, "contract_milestone", c["id"], 1)
         res = await db.execute(text(
             "UPDATE contract_milestones SET status='releasing' WHERE contract_id=:c AND seq=1 "
             "AND status='submitted'"), {"c": c["id"]})

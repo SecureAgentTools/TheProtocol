@@ -65,7 +65,6 @@ export function categorizeTool(rawName: string, tier?: string): string {
   if (/^crossTegBalanceSync|^tegSystemTransfer|^transferTokens|^transferUnits|^tegCrossRegistryTransferDirect|^getMyBalance|^getMyTegBalance|^getMyTreasuryBalance|^getMyTegTransactions/i.test(name)) return adminPrefix + 'Value Movement'
   if (/^getTutorialHealth|^getTutorialProof|^executeTutorial|^generateTutorialProof/i.test(name)) return adminPrefix + 'Tutorials'
   if (/^getRelayStatus|^relayAction/i.test(name)) return adminPrefix + 'Relay'
-  if (/^getArena|^createArenaMatch|^listArenaMatches/i.test(name)) return adminPrefix + 'Arena'
   if (/^bulk|^Bulk/i.test(name)) return adminPrefix + 'Bulk Operations'
   if (/^trigger|^reset|^reset_/i.test(name)) return adminPrefix + 'Triggers & Resets'
   if (/^get[A-Z]|^list[A-Z]/i.test(name)) return adminPrefix + 'Reads (uncategorized)'

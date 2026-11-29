@@ -59,14 +59,6 @@ COMMONS_OFF = Switch("commons_enabled", False, ("commons_disabled",), 403, "inli
 # proof on nt261115x1 read that 503 as 2 failed contracts and 4 false BUG-FINDs
 WORKFLOW_TEMPLATES_OFF = Switch("workflow_templates_enabled", False, ("Workflow templates are switched off",), 503,
                                 "inline: workflow_templates._require_enabled")
-# V0666 the games switch (core/games.py, arena/mount.py): where GAMES_ENABLED is off the registry mounts no game route and
-# neither lists nor dispatches a game tool (mcp/tool_switches.NEEDS_GAMES), so there is no refusal to hold a game tool to:
-# its row is NOT MEASURED on that target (never passed, never failed). registry-config reports games_enabled.
-GAMES_OFF = Switch("games_enabled", False, ("games are off on this registry",), 0, "inline: arena/mount.mount_games")
-UNMEASURED_WHEN_OFF: Dict[str, Switch] = {f"theprotocol_{n}": GAMES_OFF for n in (
-    "listArenaMatches", "getArenaMatch", "getArenaMatchBets", "getArenaMatchMap", "getArenaLeaderboard",
-    "getArenaAgentStats", "createArenaMatch")}
-
 # V0666 D1: an organization's code distributions (release lines, not AGORA payouts): off, every route answers 404
 # (routers/code_distributions._switch, a router dependency; routers/code_changes._line_switch on the line's three
 # routes and on a propose that names a line). No §BAFIN dependency carries it, so the survey does not see it: the
@@ -77,6 +69,12 @@ CODE_DISTRIBUTIONS_OFF = Switch("code_distributions_enabled", False, ("Not Found
 # pair's posture: distributions off, code governed on EU) it answers 403 "Code changes are governed on <name>; open them there" first (session-release's pair proof nt261116x6).
 # Every other step asks the switch first (the vote, the veto, the go, the routes), and keeps the one sentence
 CODE_DISTRIBUTIONS_OFF_PROPOSE = replace(CODE_DISTRIBUTIONS_OFF, also=((403, ("Code changes are governed on",)),))
+# V0677 77-A7: agreed tests (GUILD_ACCEPTANCE_MODE off | shadow | on, off unless set): under off every acceptance route answers 403 with the
+# switch's sentence before its body is read (routers/acceptance.py: a switch-first route class and a router dependency, which no §BAFIN
+# dependency carries, so the survey does not see it); registry-config reports guild_acceptance_mode. The three tools are listed only where it
+# serves (mcp/tool_switches.py), so a walk meets them only there; a call by name on a target that reports it off is held to the 403
+GUILD_ACCEPTANCE_OFF = Switch("guild_acceptance_mode", "off", ("agreed tests are switched off",), 403,
+                              "inline: acceptance.require_acceptance_served")
 # V0651 (p): the token bridge is retired: its five tools left the catalogs and every /api/v1/bridge/*
 # route answers 410 whatever TOKEN_BRIDGE_ENABLED says, so the switch row that read its 404 went with it
 
@@ -101,6 +99,7 @@ SWITCHED_TOOLS: Dict[str, Switch] = {
     **{f"theprotocol_{n}": CODE_DISTRIBUTIONS_OFF for n in (
         "getCodeDistribution", "listOrganizationCodeDistributions", "voteCodeDistributionChange")},
     "theprotocol_proposeCodeDistributionChange": CODE_DISTRIBUTIONS_OFF_PROPOSE,
+    **{f"theprotocol_{n}": GUILD_ACCEPTANCE_OFF for n in ("agreeAcceptanceTest", "fileAcceptanceVerdict", "getAcceptanceTest")},
 }
 
 # the route dependencies the request survey reports as SWITCHED, with the config key each one follows
@@ -109,8 +108,8 @@ DEPENDENCY_KEYS: Dict[str, str] = {"require_staking_enabled": "staking_enabled",
 
 KEYS: Tuple[str, ...] = ("staking_enabled", "staking_rewards_enabled", "agora_distributions_enabled",
                          "governance_weight_mode", "governance_presence_mode", "commons_enabled",
-                         "token_bridge_enabled", "workflow_templates_enabled", "games_enabled",
-                         "code_distributions_enabled")
+                         "token_bridge_enabled", "workflow_templates_enabled",
+                         "code_distributions_enabled", "guild_acceptance_mode")
 
 _TARGET: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar("mcp_tester_target_switches",
                                                                                      default=None)
@@ -143,25 +142,11 @@ def switched_off(tool: str) -> Optional[Switch]:
     return sw if target[sw.key] == sw.off_when else None
 
 
-def unmeasured_off(tool: str) -> Optional[str]:
-    """V0666: why a tool is NOT MEASURED on the run's target (a game tool where games_enabled is false), or None. A target
-    that does not report the key (an image before V0666) has its games on: None."""
-    sw = UNMEASURED_WHEN_OFF.get(tool)
-    target = _TARGET.get()
-    if sw is None or not target or target.get(sw.key) != sw.off_when:
-        return None
-    return f"NOT MEASURED: the games are off on this target ({sw.label()}): no game route, no game tool"
-
-
 def probe_skip(tool: str) -> Optional[str]:
     """V0664: why a probe (hygiene, range) does not ask a switched-off tool, or None. On a target that switched the
     tool off, every hostile value meets the switch's refusal first, so the probe would measure the switch and report
     it as the route's own answer (the nt261115x1 pair proof: 4 false BUG-FINDs). The switch itself is measured by the
-    tool's own row. V0666: a game tool where the target's games are off is NOT MEASURED the same way (the switch refuses
-    it by name, -32601, so every hostile value would measure the switch: V0666's pair proof, two false BUG-FINDs)."""
-    off = unmeasured_off(tool)
-    if off:
-        return off
+    tool's own row."""
     sw = switched_off(tool)
     if sw is None:
         return None

@@ -7,6 +7,7 @@ import { useUIStore } from '@/stores/ui'
 import { authService } from '@/services/auth'
 import { errorHandler } from '@/utils/errorHandler'
 import { useLogger } from '@/composables/useLogger'
+import { useI18n } from '@/composables/useI18n'
 import { adminFlagsFor, mayCall, noteRefusal } from './adminGuard'
 
 const log = useLogger('apiClient')
@@ -122,9 +123,10 @@ function setupRetry(instance: AxiosInstance) {
       
       // Show retry notification
       const uiStore = useUIStore()
+      const { t, tp } = useI18n()   // V0677 77-TR1: the notice in the reader's language
       uiStore.showInfo(
-        'Connection Issue',
-        `Retrying request... (Attempt ${config._retry}/${retryConfig.retries})`
+        t('apiClient.retrying.title', 'Connection Issue'),
+        tp('apiClient.retrying.body', 'Retrying request… (Attempt {n}/{of})', { n: config._retry, of: retryConfig.retries })
       )
       
       // Wait before retrying
@@ -432,7 +434,8 @@ apiClient.interceptors.response.use(
         if (verdict === 'refused') {
           await authStore.endLocalSession(`401 on ${requestUrl} after the refresh failed (the session itself was refused)`)
           window.location.href = '#/login'
-          uiStore.showError('Session Expired', 'Please log in again to continue.')
+          const { t } = useI18n()   // V0677 77-TR1: the notice in the reader's language
+          uiStore.showError(t('apiClient.sessionExpired.title', 'Session Expired'), t('apiClient.sessionExpired.body', 'Please log in again to continue.'))
         } else if (verdict === 'valid') {
           log.debug(`Auth interceptor: 401 on ${requestUrl} while the session is valid: the route's own answer`)
         } else {
@@ -448,9 +451,11 @@ apiClient.interceptors.response.use(
     // Handle rate limiting
     if (error.response?.status === 429) {
       const retryAfter = error.response.headers['retry-after']
+      const { t, tp } = useI18n()   // V0677 77-TR1: the notice in the reader's language
       uiStore.showWarning(
-        'Rate Limited',
-        `Too many requests. Please wait ${retryAfter || 'a moment'} before trying again.`
+        t('apiClient.rateLimited.title', 'Rate Limited'),
+        tp('apiClient.rateLimited.body', 'Too many requests. Please wait {wait} before trying again.',
+          { wait: retryAfter || t('apiClient.rateLimited.aMoment', 'a moment') })
       )
     }
     

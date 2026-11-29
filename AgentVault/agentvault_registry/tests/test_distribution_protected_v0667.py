@@ -29,14 +29,14 @@ ONE_PER_AREA = {
     "identity": f"{R}/security.py",
 }
 OPEN_PATH = f"{R}/static/new_registry_frontend/src/views/Contributions.vue"
-OPTIONAL_MODULE = f"{R}/arena/mount.py"
+OPTIONAL_MODULE = f"{R}/routers/forge.py"
 
 
 def base_tree():
     t = {p: h(p.encode()) for p in ONE_PER_AREA.values()}
     t[OPEN_PATH] = h(b"<template>base</template>")
-    t[OPTIONAL_MODULE] = h(b"def mount_games(app): ...")
-    t[f"{R}/arena/robowars.py"] = h(b"robowars")
+    t[OPTIONAL_MODULE] = h(b"router = APIRouter()")
+    t[f"{R}/services/forge_royalty.py"] = h(b"royalty")
     t["agentvault_teg_layer_mvp/src/teg_core_service/api/v1/endpoints_token.py"] = h(b"teg")
     return t
 
@@ -90,11 +90,11 @@ def test_a_removed_optional_module_is_listed_and_does_not_refuse():
     base = base_tree()
     dist = dict(base)
     del dist[OPTIONAL_MODULE]
-    del dist[f"{R}/arena/robowars.py"]
-    v = dp.verdict(base, dist, switches_base={"GAMES_ENABLED": "true"}, switches_dist={"GAMES_ENABLED": "false"})
+    del dist[f"{R}/services/forge_royalty.py"]
+    v = dp.verdict(base, dist, switches_base={"FORGE_ENABLED": "true"}, switches_dist={"FORGE_ENABLED": "false"})
     assert v["verdict"] == "intact"
-    assert v["removed"]["modules"] == ["agentvault_registry.arena.mount", "agentvault_registry.arena.robowars"]
-    assert v["removed"]["switches"] == [{"name": "GAMES_ENABLED", "base": "true", "distribution": "false"}]
+    assert v["removed"]["modules"] == ["agentvault_registry.routers.forge", "agentvault_registry.services.forge_royalty"]
+    assert v["removed"]["switches"] == [{"name": "FORGE_ENABLED", "base": "true", "distribution": "false"}]
 
 
 def test_the_teg_source_is_money():

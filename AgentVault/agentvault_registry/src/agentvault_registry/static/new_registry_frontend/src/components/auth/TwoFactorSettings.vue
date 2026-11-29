@@ -6,10 +6,10 @@
   <div class="tfa">
     <div class="tfa-head">
       <p class="st-card-help tfa-lead">
-        A code from an authenticator app is asked at sign-in, in addition to your password.
+        {{ t('twoFactorSettings.lead', 'A code from an authenticator app is asked at sign-in, in addition to your password.') }}
       </p>
       <span v-if="twoFactorStore.statusRead === 'ok'" class="tfa-status" :class="twoFactorStore.isEnabled ? 'tfa-status--on' : 'tfa-status--off'" data-testid="tfa-status">
-        {{ twoFactorStore.isEnabled ? 'Enabled' : 'Disabled' }}
+        {{ twoFactorStore.isEnabled ? t('twoFactorSettings.enabled', 'Enabled') : t('twoFactorSettings.disabled', 'Disabled') }}
       </span>
     </div>
 
@@ -21,25 +21,25 @@
     <ReadFailedNotice v-else-if="twoFactorStore.statusRead === 'failed'" dense :retry="twoFactorStore.checkStatus" />
     <div v-else-if="!twoFactorStore.isEnabled">
       <button class="nc-btn nc-btn-primary" @click="showSetupModal = true">
-        Enable Two-Factor Authentication
+        {{ t('twoFactorSettings.enable', 'Enable Two-Factor Authentication') }}
       </button>
     </div>
 
     <div v-else>
       <p class="st-card-help">
-        Your account is protected with two-factor authentication<template v-if="twoFactorStore.verifiedAt">, enabled since
-        {{ formatDate(twoFactorStore.verifiedAt) }}</template>.
+        {{ twoFactorStore.verifiedAt
+          ? tp('twoFactorSettings.protectedSince', 'Your account is protected with two-factor authentication, enabled since {date}.', { date: formatDate(twoFactorStore.verifiedAt) })
+          : t('twoFactorSettings.protected', 'Your account is protected with two-factor authentication.') }}
       </p>
       <p class="st-card-help">
-        Keep your backup codes somewhere safe: each one signs you in once if you lose the phone with your authenticator app
-        (Google Authenticator, Authy, Microsoft Authenticator and others work).
+        {{ t('twoFactorSettings.backupHint', 'Keep your backup codes somewhere safe: each one signs you in once if you lose the phone with your authenticator app (Google Authenticator, Authy, Microsoft Authenticator and others work).') }}
       </p>
       <div class="tfa-actions">
         <button class="nc-btn nc-btn-secondary" @click="showBackupCodesModal = true">
-          Regenerate Backup Codes
+          {{ t('twoFactorSettings.regenerate', 'Regenerate Backup Codes') }}
         </button>
         <button class="nc-btn nc-btn-danger" @click="showDisableModal = true">
-          Disable 2FA
+          {{ t('twoFactorSettings.disable', 'Disable 2FA') }}
         </button>
       </div>
     </div>
@@ -76,7 +76,7 @@ import TwoFactorDisableModal from './TwoFactorDisableModal.vue'
 
 // Store
 const twoFactorStore = useTwoFactorStore()
-const { t } = useI18n()
+const { t, tp } = useI18n()
 
 // State
 const showSetupModal = ref(false)

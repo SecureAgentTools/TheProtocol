@@ -98,7 +98,7 @@ def test_a_group_that_reuses_an_old_txid_gets_its_own_key():
         async with eng.connect() as c:
             rows = (await c.execute(SELECT_GROUPS_SQL, {"glim": 200})).fetchall()
         groups = {}
-        for (_id, agent, txid, _dl, _dk, _et, first_id, reuses) in rows:
+        for (_id, agent, txid, _dl, _dk, _et, first_id, reuses, *_entry_ref) in rows:   # V0677 77-S1: entry_ref is last
             groups.setdefault(txid, (first_id, bool(reuses), []))[2].append(agent)
         assert set(groups) == {1001, 2000}, groups
         first, reuses, agents = groups[1001]

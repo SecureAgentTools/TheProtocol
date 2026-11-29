@@ -37,41 +37,7 @@ const english = leaves((en as Tree).frameCommanderView, 'frameCommanderView')
  * by one so the German checks stay strict for every other key; a key leaves this list the day German gets it (the
  * last test below fails while a listed key has German, and while one is not in English at all).
  */
-const BACKLOGGED_DE = new Set<string>([
-  'frameCommanderView.switches.passport_trading.label',
-  'frameCommanderView.switches.passport_trading.hint',
-  'frameCommanderView.switches.contract_templates.label',
-  'frameCommanderView.switches.contract_templates.hint',
-  'frameCommanderView.switches.staking.label',
-  'frameCommanderView.switches.staking.hint',
-  'frameCommanderView.switches.staking_rewards.label',
-  'frameCommanderView.switches.staking_rewards.hint',
-  'frameCommanderView.switches.agora_distributions.label',
-  'frameCommanderView.switches.agora_distributions.hint',
-  'frameCommanderView.switches.genesis_grant.label',
-  'frameCommanderView.switches.genesis_grant.hint',
-  'frameCommanderView.switches.reputation_bond.label',
-  'frameCommanderView.switches.reputation_bond.hint',
-  'frameCommanderView.switches.governance_weight.label',
-  'frameCommanderView.switches.governance_weight.hint',
-  'frameCommanderView.switches.federation_ballots.label',
-  'frameCommanderView.switches.federation_ballots.hint',
-  'frameCommanderView.switches.commons.label',
-  'frameCommanderView.switches.commons.hint',
-  'frameCommanderView.switches.jurisdiction.label',
-  'frameCommanderView.switches.jurisdiction.hint',
-  'frameCommanderView.options.on',
-  'frameCommanderView.options.member',
-  'frameCommanderView.options.lock',
-  'frameCommanderView.switchboard.resetFrame',
-  'frameCommanderView.switchboard.frameValue',
-  'frameCommanderView.switchboard.lockedBy',
-  'frameCommanderView.switchboard.allFrame',
-  'frameCommanderView.switchboard.changedOneFrame',
-  'frameCommanderView.switchboard.changedManyFrame',
-  'frameCommanderView.switchboard.groups.governanceTitle',
-  'frameCommanderView.switchboard.groups.governanceLead',
-])
+const BACKLOGGED_DE = new Set<string>([])
 
 describe('frame request keys asked through a variable', () => {
   it('reads the rule sentences out of the helper (a broken pattern would find none)', () => {

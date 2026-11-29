@@ -70,7 +70,8 @@ def _token(auth: MCPAuthContext) -> Optional[Dict[str, Any]]:
 async def request_chat_approval(auth: MCPAuthContext, conversation_id: str, title: str, client_ref: str,
                                 reason: str = "", unlocks: str = "", expires_in_seconds: int = 3600,
                                 artifact_sha256: str = "", artifact_label: str = "",
-                                production_impact: bool = False, options: Optional[List[str]] = None) -> Dict[str, Any]:
+                                production_impact: bool = False, options: Optional[List[str]] = None,
+                                steps: Optional[List[Dict[str, Any]]] = None, ordered: bool = True) -> Dict[str, Any]:
     """Ask the organization's owner (or a named approver) to approve something, in the org's room. The request shows
     pinned above the room's history with Approve and Deny; the decision arrives as an approval.decided card, on
     /chat/sync, and through getChatApprovalStatus. A repeat client_ref returns the original request (agent JWT)."""
@@ -90,6 +91,14 @@ async def request_chat_approval(auth: MCPAuthContext, conversation_id: str, titl
         if not isinstance(options, (list, tuple)):
             return {"error": "options must be a list of 2 to 5 short labels"}
         body["options"] = [str(o) for o in options]
+    if steps:     # V0678 77-P3: a plan: 2 to 12 steps, each the act it opens; the registry checks them (CHAT_APPROVAL_PLANS)
+        if not isinstance(steps, (list, tuple)):
+            return {"error": "steps must be a list of 2 to 12 objects, each with a label and an artifact_sha256"}
+        # each object as the route takes it; anything else goes as it is and the registry refuses it by name (its rule, not a copy)
+        body["steps"] = [{"label": str(x.get("label") or ""), "artifact_sha256": str(x.get("artifact_sha256") or ""),
+                          "production": bool(x.get("production", False)), "kind": str(x.get("kind") or "step")}
+                         if isinstance(x, dict) else x for x in steps]
+        body["ordered"] = bool(ordered)
     r, err = await _call("POST", f"/api/v1/chat/conversations/{seg(conversation_id)}/approvals",
                          token=auth.raw_token, body=body)
     return err or _answer(r, "requestChatApproval")
@@ -113,7 +122,7 @@ async def get_chat_approval_status(auth: MCPAuthContext, approval_id: str, wait_
 
 
 async def consume_chat_approval(auth: MCPAuthContext, approval_id: str, act_label: str, act_sha256: str,
-                                production: bool = True) -> Dict[str, Any]:
+                                production: bool = True, step: Optional[int] = None) -> Dict[str, Any]:
     """V0651 (o): open one act with an approval you asked for: the registry checks it is approved by the org's owner
     or a named approver who still holds that right, unexpired, asked with production_impact (for a production act),
     names this act's sha256, and never used, then records the use once; a second use is refused naming the act it
@@ -123,9 +132,16 @@ async def consume_chat_approval(auth: MCPAuthContext, approval_id: str, act_labe
         return miss
     if not approval_id or not act_label or not act_sha256:
         return {"error": "approval_id, act_label and act_sha256 are required"}
-    r, err = await _call("POST", f"/api/v1/chat/approvals/{seg(approval_id)}/consume", token=auth.raw_token,
-                         body={"act_label": str(act_label), "act_sha256": str(act_sha256),
-                               "production": bool(production)})
+    body: Dict[str, Any] = {"act_label": str(act_label), "act_sha256": str(act_sha256), "production": bool(production)}
+    if step is not None:   # V0678 77-P3: a plan's step (1 to 12); the registry refuses a step of a single-act approval
+        try:
+            n = int(step)
+        except (TypeError, ValueError):
+            return {"error": "step must be a whole number from 1 to 12"}
+        if not 1 <= n <= 12:
+            return {"error": "step must be a whole number from 1 to 12"}
+        body["step"] = n
+    r, err = await _call("POST", f"/api/v1/chat/approvals/{seg(approval_id)}/consume", token=auth.raw_token, body=body)
     return err or _answer(r, "consumeChatApproval")
 
 
@@ -154,9 +170,10 @@ async def decide_chat_approval(auth: MCPAuthContext, conversation_id: str, decis
         listing = _answer(r, "decideChatApproval")
         if "error" in listing:
             return listing
-        # an approval is never decided as a choice, nor a choice approved (V0652 (ab)): "approve all" leaves choices
+        # an approval is never decided as a choice, nor a choice approved (V0652 (ab)): "approve all" leaves choices;
+        # V0678 77-P3: and plans, each approved by itself after its steps are read (the registry refuses one in a batch)
         ids = [i["id"] for i in listing.get("items") or [] if i.get("status") == "pending"
-               and not (decision == "approve" and i.get("options"))]
+               and not (decision == "approve" and (i.get("options") or i.get("plan")))]
         if not ids:
             return {"decision": decision, "decided": [], "skipped": {}, "note": "nothing is pending in this room"}
     body: Dict[str, Any] = {"decision": decision, "approval_ids": ids[:50], "surface": "mcp"}
@@ -213,6 +230,22 @@ CHAT_APPROVAL_AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
                         "minItems": 2, "maxItems": 5,
                         "description": "Optional: a choice instead of yes or no: 2 to 5 short labels; the decider "
                                        "taps one, or declines them all (V0652)"},
+            "steps": {"type": "array", "minItems": 2, "maxItems": 12,
+                      "items": {"type": "object", "properties": {
+                          "label": {"type": "string", "minLength": 1, "maxLength": 200,
+                                    "description": "What the step's act is, as the room reads it"},
+                          "artifact_sha256": {"type": "string", "minLength": 64, "maxLength": 71,
+                                              "description": "The sha256 of the act this step opens"},
+                          "production": {"type": "boolean", "default": False,
+                                         "description": "The act touches production (where the registry allows it)"},
+                          "kind": {"type": "string", "enum": ["step", "restore"], "default": "step",
+                                   "description": "restore: the act that closes the bracket, usable once the plan "
+                                                  "cannot go on and until an hour after its expiry"}},
+                          "required": ["label", "artifact_sha256"]},
+                      "description": "Optional: a PLAN (V0678): 2 to 12 steps decided once, each opening one act "
+                                     "once (consume with step). Leave artifact_sha256 and options out; at most 12 hours"},
+            "ordered": {"type": "boolean", "default": True,
+                        "description": "With steps: each step waits for the ones before it (false: any order)"},
             "agent_jwt": _AGENT_JWT,
         }, "required": ["conversation_id", "title", "client_ref"]},
     },
@@ -247,6 +280,9 @@ CHAT_APPROVAL_AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
                                           "approval's artifact_sha256"},
             "production": {"type": "boolean", "description": "A production act: the approval must have been asked "
                                                             "with production_impact (default true)", "default": True},
+            "step": {"type": "integer", "minimum": 1, "maximum": 12,
+                     "description": "A plan's step (V0678): the step this act is; required for a plan, refused for a "
+                                    "single-act approval. A second use of a step is refused, naming its act"},
             "agent_jwt": _AGENT_JWT,
         }, "required": ["approval_id", "act_label", "act_sha256"]},
     },

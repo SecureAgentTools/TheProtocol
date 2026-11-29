@@ -22,6 +22,9 @@ export interface RegistrySourceEnvelope {
   card: any // full v0.4 registry card JSON
 }
 
+/** The newest registry card shape this console reads (V0679 79-JS: 0.8, compliance.regulators). */
+export const CARD_VERSION_READ = '0.8'
+
 class RegistryCardViewService {
   /** Fetch a source registry's card. Omit/empty peerName → THIS registry's
    *  own signed card; otherwise the named federated peer's cached signed card. */
@@ -29,6 +32,10 @@ class RegistryCardViewService {
     const params: Record<string, string> = {}
     if (peerName && peerName.trim() && peerName.trim().toLowerCase() !== 'local') {
       params.peer = peerName.trim()
+    } else {
+      // V0679 79-JS: this registry's own card in the shape that carries compliance.regulators; a registry that does not serve it
+      // answers its default, and a peer's card is the copy this registry pulled (the version is not asked for a peer)
+      params.version = CARD_VERSION_READ
     }
     const r = await apiClient.get('/public/registry-card', { params })
     return r.data as RegistrySourceEnvelope

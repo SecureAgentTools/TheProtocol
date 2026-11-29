@@ -672,7 +672,7 @@
             <!-- §AGENTDISC #188 — Proven-work band (grid card): registry-attested guild
                  history; opens the receipts drawer with in-browser verification. -->
             <div
-              v-if="agent.track_record && agent.track_record.jobs > 0"
+              v-if="agent.track_record && (agent.track_record.jobs > 0 || hasOtherWork(agentSplit(agent.track_record)))"
               class="disc-tr-band mb-2"
               :data-testid="`disc-tr-band-${agent.agent_did || agent.did}`"
               :title="t('discoveryView.tr.bandHint', 'Registry-attested guild work history. Click for verifiable receipts.')"
@@ -691,6 +691,9 @@
                 {{ fmtCount(agent.track_record.disputes) }} {{ t('discoveryView.tr.disputed', 'disputed') }}
               </span>
               <span class="disc-tr-more">{{ t('discoveryView.tr.receipts', 'receipts') }} &#9656;</span>
+              <!-- V0677 77-R6: the counts above are the work for others; in-house and not-stated work beside them, never hidden -->
+              <WorkSplit v-if="hasOtherWork(agentSplit(agent.track_record))" :split="agentSplit(agent.track_record)!" mode="line"
+                         :data-testid="`disc-tr-split-${agent.agent_did || agent.did}`" />
             </div>
 
             <!-- Bottom row: trust + date -->
@@ -808,7 +811,7 @@
                      Every figure opens the receipts drawer where each engagement is
                      verifiable in-browser (digest binding + Ed25519 credential). -->
                 <div
-                  v-if="agent.track_record && agent.track_record.jobs > 0"
+                  v-if="agent.track_record && (agent.track_record.jobs > 0 || hasOtherWork(agentSplit(agent.track_record)))"
                   class="disc-tr-band mt-2"
                   :data-testid="`disc-tr-band-${agent.agent_did || agent.did}`"
                   :title="t('discoveryView.tr.bandHint', 'Registry-attested guild work history. Click for verifiable receipts.')"
@@ -830,6 +833,8 @@
                     {{ fmtCount(agent.track_record.disputes) }} {{ t('discoveryView.tr.disputed', 'disputed') }}
                   </span>
                   <span class="disc-tr-more">{{ t('discoveryView.tr.receipts', 'receipts') }} &#9656;</span>
+                  <WorkSplit v-if="hasOtherWork(agentSplit(agent.track_record))" :split="agentSplit(agent.track_record)!" mode="line"
+                             :data-testid="`disc-tr-split-list-${agent.agent_did || agent.did}`" />
                 </div>
               </div>
 
@@ -925,6 +930,8 @@ import { emptyQuantumFilters, quantumQuery } from '@/services/quantum/quantumCar
 import EmptyReason from '@/components/common/EmptyReason.vue'
 import { discoveryEmptyReason } from '@/services/emptyReasons'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
+import { registryDisplayName } from '@/services/registryName'
+import { unmeasuredChip } from '@/services/registryTrustChip'
 import { directoryService } from '@/services/api/directory'
 import TrackRecordPanel from '@/components/common/TrackRecordPanel.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
@@ -940,6 +947,8 @@ import { useI18n } from '@/composables/useI18n'
 import { useCurrency } from '@/composables/useCurrency'
 import { useFrames } from '@/composables/useFrames'
 import { fxService } from '@/services/api/fx'
+import WorkSplit from '@/components/common/WorkSplit.vue'
+import { agentSplit, hasOtherWork } from '@/services/trackRecord/workSplit'
 
 const { t, tp } = useI18n()
 // FX multi-currency: an agent's price is in ITS home-frame currency (may be
@@ -1565,7 +1574,7 @@ const localAgentCount = computed(() => {
   return networkStats.value?.localAgents ?? 0
 })
 // §DISCPANEL — the info popovers on the two bars (the chip number had no explanation on the page).
-const { directoryUrl, directoryDiscoveryEnabled } = useRegistryConfig()
+const { directoryUrl, directoryDiscoveryEnabled, config: registryConfig } = useRegistryConfig()
 const showStripInfo = ref(false)
 /** The peers this frame syncs DIRECTLY, so the index bar can mark which of its sources are also mirrored. */
 const syncedPeerNames = computed(() => federationPeers.value.filter(p => p.status === 'ACTIVE').map(p => p.name))
@@ -1628,6 +1637,9 @@ function registryTrustOf(agent: any): { show: boolean; state: string; short: str
                        "This frame's assessment of {r} is not published to anonymous callers. Sign in to see it.",
                        { r: name }) }
   }
+  // V0675: "unmeasured" is THIS registry's own measure of its dealings with the home, never of the agent: it names whose measure it is, and gives way where the
+  // agent carries a verified record from its home (services/registryTrustChip)
+  if (tr.state === 'unmeasured') return unmeasuredChip(agent, tr, agent.originRegistry || agent.origin_registry_name || name, localRegistryName.value, { t, tp })
   const pct = (typeof tr.discount === 'number') ? Math.round(tr.discount * 100) + '%' : null
   const shortByState: Record<string, string> = {
     ok: pct ? `${pct}` : t('discoveryView.trust.ok', 'trusted'),
@@ -1681,7 +1693,8 @@ const lastSyncAgo = computed(() => {
 // every registry's Discovery view — a legacy artifact). Sourced from the same
 // federation-topology local node the filter options use. [Commander 2026-06-07]
 const localRegistryName = computed(() =>
-  (fedTopology.localRegistry.value as any)?.name || 'This registry'
+  // V0675: the card's display name (a cloud operator's container label, cloud-op-shenzhen, is never what a person reads)
+  registryDisplayName(registryConfig.value) || (fedTopology.localRegistry.value as any)?.name || 'This registry'
 )
 
 // ── Init ────────────────────────────────────────────────────────────

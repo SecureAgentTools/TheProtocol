@@ -129,6 +129,9 @@ export const authApi = {
           admin_enforcement: Boolean(data.admin_enforcement),
           admin_federation:  Boolean(data.admin_federation),
           admin_platform:    Boolean(data.admin_platform),
+          // V0675 75-OF: a regulator frame's officials hold only this narrow flag; this mapper is a whitelist, so a flag it does not name never reaches the console's user
+          // and the route guard turns the official away (src/services/authVerify.adminFlags.test.ts reads the profile's own list of flags and fails on the next one left out)
+          admin_regulator:   Boolean(data.admin_regulator),
           // §EXCISION-10 — the SAME class of bug the comment above describes: this
           // mapper is a WHITELIST, so any field it does not name is silently dropped.
           // `must_change_password` came back from /developers/me and vanished here,

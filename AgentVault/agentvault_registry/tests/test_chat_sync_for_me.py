@@ -263,7 +263,7 @@ def test_sync_chat_is_a_wired_tier_2_tool():
     name = "theprotocol_syncChat"
     assert server.TOOL_DISPATCH[name].__name__ == "chat_sync"
     assert name in server.TIER2_TOOLS and name in server.AUTH_REQUIRED_TOOLS and name in audit._TIER_2_TOOLS
-    assert get_category(name) == "account"
+    assert get_category(name) == "chat"   # V0669 T7: OurChat has its own bucket
     schema = next(t for t in server.ALL_TOOL_SCHEMAS if t["name"] == name)
     assert schema["inputSchema"]["properties"]["wait_seconds"]["maximum"] == 25
     assert MCP_CONTRACTS[name].expect_keys == ["messages", "next_cursor", "plain_cursor", "for"]

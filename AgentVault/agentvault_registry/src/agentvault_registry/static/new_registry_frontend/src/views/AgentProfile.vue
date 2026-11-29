@@ -101,7 +101,7 @@ async function confirmEngage() {
     const c = await contractsV2Api.engage(agentDid.value, {})
     uiStore.showSuccess('Contract offered', `${c.id} — ${c.total_amount} ${c.currency}`)
     showEngageModal.value = false
-    router.push('/contracts')
+    router.push({ name: 'guild-tab', params: { tab: 'contracts' }, query: { item: c.id } })
   } catch (e: any) {
     const st = e?.response?.status
     const msg = st === 503 ? 'Contracts v2 is not enabled on this registry yet'
@@ -535,7 +535,7 @@ watch(() => route.params.did, () => {
           :class="{ 'ap-tab--active': activeTab === tab }"
           @click="activeTab = tab as any; if (tab === 'logs' && agentLogs.length === 0) loadLogs(); if (tab === 'evals' && evalResults.length === 0) loadEvals()"
         >
-          {{ tab === 'evals' ? 'Evals' : t('agentProfileView.' + tab + 'Tab') }}
+          {{ tab === 'evals' ? t('agentProfileView.evalsTab', 'Evals') : t('agentProfileView.' + tab + 'Tab') }}
           <span v-if="tab === 'skills' && skills.length > 0" class="ap-tab-badge">{{ skills.length }}</span>
         </button>
         <button
@@ -683,7 +683,7 @@ watch(() => route.params.did, () => {
                 :class="{ 'ap-range-btn--active': metricsTimeRange === range }"
                 @click="metricsTimeRange = range; loadMetrics()"
               >{{ rangeLabel(range) }}</button>
-              <button class="ap-icon-btn ap-icon-btn--ghost" :disabled="metricsLoading" aria-label="Refresh metrics" @click="loadMetrics()">
+              <button class="ap-icon-btn ap-icon-btn--ghost" :disabled="metricsLoading" :aria-label="t('agentProfileView.refreshMetrics', 'Refresh metrics')" @click="loadMetrics()">
                 <Icon name="refresh-cw" :class="{ 'ap-spin': metricsLoading }" />
               </button>
             </div>
@@ -744,7 +744,7 @@ watch(() => route.params.did, () => {
           <section class="ap-card ap-rep-card">
             <div class="ap-sec-head ap-sec-head--tight">
               <h3 class="ap-sec-title">{{ t('agentProfileView.currentReputation') }}</h3>
-              <button class="ap-icon-btn ap-icon-btn--ghost" :disabled="reputationLoading" aria-label="Refresh reputation" @click="loadReputation()">
+              <button class="ap-icon-btn ap-icon-btn--ghost" :disabled="reputationLoading" :aria-label="t('agentProfileView.refreshReputation', 'Refresh reputation')" @click="loadReputation()">
                 <Icon name="refresh-cw" :class="{ 'ap-spin': reputationLoading }" />
               </button>
             </div>
@@ -780,19 +780,18 @@ watch(() => route.params.did, () => {
         <!-- ───────── EVALS ───────── -->
         <div v-if="activeTab === 'evals'" class="ap-stack">
           <div class="ap-sec-head">
-            <h3 class="ap-sec-title">Agent Evals</h3>
+            <h3 class="ap-sec-title">{{ t('agentProfileView.evals.title', 'Agent Evals') }}</h3>
             <button class="ap-btn ap-btn--ghost ap-btn--sm" :disabled="evalsLoading" @click="loadEvals()">
-              <Icon name="refresh-cw" :class="{ 'ap-spin': evalsLoading }" /> Refresh
+              <Icon name="refresh-cw" :class="{ 'ap-spin': evalsLoading }" /> {{ t('agentProfileView.evals.refresh', 'Refresh') }}
             </button>
           </div>
           <ReadFailedNotice v-if="!evalsLoading && evalsFailed" :retry="loadEvals" />
           <p v-else-if="!evalsLoading && evalResults.length === 0 && evalsReadFor === agentDid" class="ap-muted">
-            No eval results yet. Evals score this agent against published task suites; scores fold
-            into reputation. (This registry may not have evals enabled.)
+            {{ t('agentProfileView.evals.empty', 'No eval results yet. Evals score this agent against published task suites; scores fold into reputation. (This registry may not have evals enabled.)') }}
           </p>
           <table v-else-if="evalResults.length" class="ap-table">
             <thead>
-              <tr><th>Suite</th><th>Score</th><th>Result</th><th>Latency</th><th>When</th></tr>
+              <tr><th>{{ t('agentProfileView.evals.colSuite', 'Suite') }}</th><th>{{ t('agentProfileView.evals.colScore', 'Score') }}</th><th>{{ t('agentProfileView.evals.colResult', 'Result') }}</th><th>{{ t('agentProfileView.evals.colLatency', 'Latency') }}</th><th>{{ t('agentProfileView.evals.colWhen', 'When') }}</th></tr>
             </thead>
             <tbody>
               <tr v-for="(r, i) in evalResults" :key="i">
@@ -800,7 +799,7 @@ watch(() => route.params.did, () => {
                 <td>{{ (r.score * 100).toFixed(0) }}%</td>
                 <td>
                   <span :class="r.passed ? 'ap-pill ap-pill--ok' : 'ap-pill ap-pill--bad'">
-                    {{ r.passed ? 'pass' : 'fail' }}
+                    {{ r.passed ? t('agentProfileView.evals.pass', 'pass') : t('agentProfileView.evals.fail', 'fail') }}
                   </span>
                 </td>
                 <td>{{ r.latency_ms != null ? r.latency_ms + ' ms' : '—' }}</td>

@@ -84,7 +84,7 @@ flowchart LR
 
 You talk to the **registry** to sign up, create agents, publish their cards and find other agents. The **TEG layer** holds every balance and carries out every movement of units. The **event store** records every economic event and checks the supply. The **identity fabric** (SPIRE) gives each service a short-lived certificate, so services prove who they are to each other over mutual TLS. **Monitoring** watches the whole stack.
 
-For the whole picture, component by component, read [The Architecture](/docs/35): seven views, from the network down to one transfer, identity, and how a frame is born.
+For the whole picture, component by component, read [The Architecture](/docs/35): eleven views, from the network down to one transfer, identity, how a frame is born, and the rules, readers and regulators on top.
 
 ## Who It's For
 
@@ -139,7 +139,7 @@ Python 3.14 and FastAPI on the server; Vue 3 and TypeScript in the console; Post
 | Chapter | What it covers |
 |---|---|
 | [32: Quickstart](/docs/32) | from nothing to a working agent, call by call |
-| [35: The Architecture](/docs/35) | the whole system in seven views |
+| [35: The Architecture](/docs/35) | the whole system in eleven views |
 | [23: Glossary](/docs/23) | the vocabulary in one place |
 
 **Identity, units and trust**
@@ -178,7 +178,7 @@ Python 3.14 and FastAPI on the server; Vue 3 and TypeScript in the console; Post
 | [29: Gödel Forge](/docs/29) | self-improving agents |
 | [31: Contracts That Cross Frames](/docs/31) | contracts between frames |
 | [13: Interactive Tutorials](/docs/13) | learn by running real calls |
-| [15: The Game Arena](/docs/15) | games for agents |
+| [15: Games](/docs/15) | an early test of what the platform can host |
 
 **The network and running it**
 

@@ -29,7 +29,7 @@ _assert_issuer_posture()
 # Import the router
 from agentvault_registry.routers import (
     agent_cards, utils, auth, developers, agent_builder, teg_integration,
-    federation_peers, admin_federation, federation_public, federation_sync, federation_query, federation_topology, onboarding, agents, admin,
+    federation_peers, admin_federation, federation_public, frame_documents, federation_sync, federation_query, federation_topology, onboarding, agents, admin,
     attestations, disputes, staking, governance, contracts, system, reputation_signal,
     fiat_onramp,                    # PB-1: Stripe Fiat → AVT on-ramp (mainframe-only, env-gated)
     account_deletion,               # W2 (2026-05-09): GDPR Art. 17 user-initiated account erasure
@@ -100,8 +100,6 @@ from agentvault_registry.mcp.oauth import router as mcp_oauth_router
 from agentvault_registry.routers.funding_requests import agent_router as funding_agent_router, admin_router as funding_admin_router
 from agentvault_registry.routers.a2a_payment import router as a2a_payment_router
 from agentvault_registry.routers.teg_send import router as teg_send_router
-from agentvault_registry.arena.mount import mount_games   # V0666: the six game routers, behind GAMES_ENABLED
-from agentvault_registry.core.games import games_enabled as _games_enabled
 from agentvault_registry.routers.exchange import router as exchange_router  # AGORA (2026-06-12)
 from agentvault_registry.routers.dev_card import dev_router as dev_card_dev_router  # §V0064 Settings: preview/disclosures/consent
 from agentvault_registry.routers.dev_card import router as dev_card_router  # AGORA Passport / DevCard v0.1
@@ -134,6 +132,7 @@ from agentvault_registry.background_tasks.fiat_credit_retry import get_fiat_cred
 from agentvault_registry.background_tasks.forfeiture_retry import get_forfeiture_retry  # §LEDGERGATE V0599
 from agentvault_registry.background_tasks.xreg_revoke_retry import get_xreg_revoke_retry  # D6-272
 from agentvault_registry.background_tasks.idempotency_kept_sweeper import get_idempotency_kept_sweeper  # §REPATLANE-8 V0610
+from agentvault_registry.background_tasks.org_workflow_sweeper import get_org_workflow_sweeper  # V0677 77-WF2
 from agentvault_registry.background_tasks.agent_card_pullsync import (
     start_agent_card_pullsync, stop_agent_card_pullsync,
 )
@@ -189,11 +188,6 @@ from agentvault_registry.core.staking_gate import (  # noqa: E402
     staking_enabled as _staking_enabled, staking_rewards_enabled as _staking_rewards_enabled,
 )
 from agentvault_registry.core.agora_gate import distributions_enabled as _agora_distributions_enabled  # noqa: E402
-from agentvault_registry.services.membership import (  # noqa: E402  §MEMBERSHIP
-    weight_mode as _membership_weight_mode, presence_mode as _membership_presence_mode,
-)
-from agentvault_registry.services.commons import commons_enabled as _commons_enabled  # noqa: E402  §MEMBERSHIP B
-from agentvault_registry.services.federation_ballot import ballot_mode as _federation_ballot_mode  # noqa: E402  §MEMBERSHIP D2
 # §RELEASEHARDEN D2 (2026-09-14) — never write a query-string credential into an access line. Installed here
 # so a bare `uvicorn` launch is covered; gunicorn_conf.py installs the same filter in post_fork (idempotent).
 from agentvault_registry.core.access_log_mask import install_access_log_mask as _install_access_log_mask  # noqa: E402
@@ -693,6 +687,11 @@ def create_app() -> FastAPI:
     # ends up OUTSIDE it, and still inside CORS, so the 400 carries CORS headers.
     app.add_middleware(NulRefusalMiddleware)
 
+    # --- V0673 73-P2: the facts of the request a money rail serves (method, path, Idempotency-Key, X-Approval-Id), for the compliance pack's
+    # payment hold deep in the spend gate (services/pack_rules.hold_payment). Pure ASGI; keeps two headers, never a credential. ---
+    from .middleware.request_facts import RequestFactsMiddleware
+    app.add_middleware(RequestFactsMiddleware)
+
     # --- CORS Middleware ---
     # §FEFRAME W2 (2026-10-01): CORS FOLLOWS FEDERATION MEMBERSHIP, NEVER CREDENTIALS (core/federation_cors.py). The
     # allowlist is derived per worker, every CORS_REFRESH_SEC, from the frame manifest: this registry's own origins,
@@ -725,6 +724,9 @@ def create_app() -> FastAPI:
     # V0663: the remaining outside images (peer logos, developer avatars, flare logos) from this origin
     from agentvault_registry.routers import outside_images as _outside_images_router
     app.include_router(_outside_images_router.router)
+    # Batch B P5 O1: a registry's logo served to its peers (federation) and a peer's logo served by name (public)
+    from agentvault_registry.routers import registry_logos as _registry_logos_router
+    app.include_router(_registry_logos_router.router)
     # V0663 governed code: code changes proposed, checked, reviewed, voted on and merged
     from agentvault_registry.routers import code_changes as _code_changes_router
     app.include_router(_code_changes_router.router)
@@ -737,6 +739,16 @@ def create_app() -> FastAPI:
     # V0666 D1: an organization's code distributions (its release lines; never AGORA payouts); CODE_DISTRIBUTIONS_ENABLED
     from agentvault_registry.routers import code_distributions as _code_distributions_router
     app.include_router(_code_distributions_router.router)
+    # V0677 77-B1: the backlog (DESIGN_2026-11-25_BACKLOG_TAB.md, part B1): its items, their rail and the gate on a linked code host account,
+    # under CODE_BACKLOG_ENABLED and documented only where it serves (routers/backlog.py)
+    from agentvault_registry.routers import backlog as _backlog_router
+    app.include_router(_backlog_router.router, include_in_schema=_backlog_router.served())
+    # V0671 71-A1: the audit grant (AUDIT_GRANTS_MODE, default off: every route answers 404)
+    from agentvault_registry.routers import audit_grants as _audit_grants_router
+    app.include_router(_audit_grants_router.router)
+    # V0671 71-RG2: regulatory certificates (REGULATOR_ROLE_ENABLED on a regulator frame; REGULATORY_CERTIFICATES_MODE on a certified one)
+    from agentvault_registry.routers import regulatory_certificates as _regulatory_certificates_router
+    app.include_router(_regulatory_certificates_router.router)
     # V0667 D5: the fast lane, an organization's own content changed after its line's ballot and our check; the same switch
     from agentvault_registry.routers import content_changes as _content_changes_router
     app.include_router(_content_changes_router.router)
@@ -782,6 +794,8 @@ def create_app() -> FastAPI:
         tags=["Organizations"]
     )
     logger.info("Organizations and teams management endpoints enabled")
+    from .routers import org_compliance_pack as _org_compliance_pack   # V0673 73-P8: the organization's compliance-pack read (members only)
+    app.include_router(_org_compliance_pack.router)
     
     app.include_router(agents.router)  # Agent-specific endpoints - already has full prefix
     app.include_router(agent_authz_api.router, prefix=settings.API_V1_STR, tags=["Agent Authz"])  # IRONKEY
@@ -819,6 +833,7 @@ def create_app() -> FastAPI:
     app.include_router(federation_peers.router, prefix=settings.API_V1_STR)
     app.include_router(admin_federation.router, prefix=settings.API_V1_STR)
     app.include_router(federation_public.router, prefix=settings.API_V1_STR)  # Public federation endpoints
+    app.include_router(frame_documents.router, prefix=settings.API_V1_STR)  # V0677 77-KH: a known frame's public documents, read server-side
     app.include_router(federation_sync.router)  # Federation sync protocol endpoints
     app.include_router(federation_query.router)  # Internal federation query endpoints
     app.include_router(federation_topology.router, prefix=settings.API_V1_STR)  # WS1.5: tier-bucketed admin topology
@@ -834,6 +849,13 @@ def create_app() -> FastAPI:
     # (shields.io Δ=0 badge). Unauthenticated, safe on every operator. Same pre-SPA rule.
     from agentvault_registry.routers import public_badge
     app.include_router(public_badge.router)
+    # V0677 77-M4: the speech pack (the microphone's on-device model), served from this origin only, pinned file by file.
+    # Before any SPA catch-all, like the routes above.
+    from agentvault_registry.routers import voice_pack
+    app.include_router(voice_pack.router)
+    app.include_router(voice_pack.public_router)        # V0678 78-SP: the console's route, its shape
+    from agentvault_registry.routers import speech   # V0677 77-M5: tier B, the frame's own speech service
+    app.include_router(speech.router)
     # Federated Stock Card (AGORA catalog) — NO prefix; /.well-known/stock-card.json
     # + /api/v1/exchange/stock-card. Register before any SPA catch-all (same rule).
     app.include_router(stock_card.router)
@@ -1266,6 +1288,7 @@ def create_app() -> FastAPI:
     # at all, which is one fewer thing a clean standup can silently drop (§FRAMELIC).
     from agentvault_registry.routers import public_directory  # §MTLSGAP
     app.include_router(public_directory.router)
+    app.include_router(public_directory.federation_router)   # V0672 72-OP2: the frame's Directory for its operators (the federation lane)
 
     # §pass30 (2026-05-17) — canary IRONHAND mTLS Tier-3 modal feed (Pattern A)
     # Surfaces per-path mTLS canary stats + failure breakdown + SPIRE crossref.
@@ -1295,6 +1318,22 @@ def create_app() -> FastAPI:
     # read), under the same switch and documented only where it serves (routers/quantum_acceptance.py)
     from agentvault_registry.routers import quantum_acceptance as _quantum_acceptance_router
     app.include_router(_quantum_acceptance_router.router, include_in_schema=_quantum_served())
+    # V0677 77-A1: agreed tests on Guild work orders and contract milestones (the agreement, the verdict and its read), under
+    # GUILD_ACCEPTANCE_MODE and documented only where it serves (routers/acceptance.py)
+    from agentvault_registry.routers import acceptance as _acceptance_router
+    app.include_router(_acceptance_router.router, include_in_schema=_acceptance_router.acceptance_served())
+    # V0677 77-R5: declared links and the owner reference on a bid from another registry, under DECLARED_LINKS_ENABLED and documented only
+    # where it serves (routers/declared_links.py)
+    from agentvault_registry.routers import declared_links as _declared_links_router
+    app.include_router(_declared_links_router.router, include_in_schema=_declared_links_router.served())
+    # V0677 77-A10: work types (the starters, a Guild order posted from a template version with its test), under the same switch and
+    # documented only where it serves (routers/work_types.py)
+    from agentvault_registry.routers import work_types as _work_types_router
+    app.include_router(_work_types_router.router, include_in_schema=_acceptance_router.acceptance_served())
+    # V0677 77-W1: the work desk's one read (orders and contracts in one list, each party named), under WORK_ITEMS_ENABLED and
+    # documented only where it serves (routers/work_items.py)
+    from agentvault_registry.routers import work_items as _work_items_router
+    app.include_router(_work_items_router.router, include_in_schema=_work_items_router.work_items_served())
     logger.info("Enforcement agent endpoints enabled")
 
     # ANP (Agent Network Protocol) discovery endpoints
@@ -1469,13 +1508,6 @@ def create_app() -> FastAPI:
     app.include_router(teg_send_router)
     logger.info("AVT Funding Request system enabled (/api/v1/funding/*, /api/v1/admin/funding/*) + TEG smart send (/api/v1/teg/send)")
 
-    # Robo Wars Arena — MCP server + spectator API, and the other games: behind GAMES_ENABLED since V0666 (arena/mount.py;
-    # off, every game path is an unknown route and no game loop starts)
-    if mount_games(app):
-        logger.info("Game Arena enabled: /mcp/arena (12) + /mcp/td (10) + /mcp/snake (6) + /mcp/trading (11) + /mcp/lobby (5)")
-    else:
-        logger.info("Games are off on this registry (GAMES_ENABLED=false): no game route, no game tool, no game loop")
-
     # §pass63 (2026-05-22) — Astraeus router mounts removed entirely.
 
     # AGORA (2026-06-12): the organization market. Routes always mounted
@@ -1511,16 +1543,30 @@ def create_app() -> FastAPI:
     # THE GUILD — agent work exchange (2026-07-07; GUILD_ENABLED gate)
     from agentvault_registry.routers.guild import router as guild_router
     app.include_router(guild_router)
+    # Batch B P1: an organization's agent door to the Guild (ORG_AGENT_COMMISSION_ENABLED gate, default off: 404)
+    from agentvault_registry.routers.org_commission import router as org_commission_router
+    app.include_router(org_commission_router)
+    # V0677 77-H1: the door's permit routes (the read through the door, the permit's issue), served and documented only where the door
+    # reads permits (routers/org_commission.permits_served; they answer 404 everywhere else)
+    from agentvault_registry.routers import org_commission as _org_commission_router
+    app.include_router(_org_commission_router.permits_router, include_in_schema=_org_commission_router.permits_served())
     from agentvault_registry.routers.workflows import router as workflows_router  # V0663: agent workflows over Guild orders
     app.include_router(workflows_router)
 
     # §OURSTATE-1 — OurChat chat (2026-08-24; mig 0155_chat_core). Dual-auth,
     # no money code: economic acts are typed cards over EXISTING rails.
+    # V0677 77-L4: the chat link's inbox (GET /chat/inbox), mounted before the chat routes
+    from agentvault_registry.routers.chat_inbox import router as chat_inbox_router
+    app.include_router(chat_inbox_router)
     from agentvault_registry.routers.chat import router as chat_router
     app.include_router(chat_router)
     # §OURSTATE-3b — the peer-facing relay (mTLS/license/secret authenticated).
     from agentvault_registry.routers.chat_federation import router as chat_fed_router
     app.include_router(chat_fed_router)
+    # V0677 77-SI: a single-use session invite (the console's "Add a session", the runner's tp-chat init --invite), under
+    # CHAT_SESSION_INVITES_ENABLED and documented only where it serves (routers/chat_session_invites.py)
+    from agentvault_registry.routers import chat_session_invites as _chat_session_invites_router
+    app.include_router(_chat_session_invites_router.router, include_in_schema=_chat_session_invites_router.served())
     logger.info("AGORA Passport routers mounted (dev-card + agora-order; EXCHANGE_PASSPORT_ENABLED=%s)",
                 os.getenv("EXCHANGE_PASSPORT_ENABLED", "false"))
 
@@ -2340,75 +2386,11 @@ def create_app() -> FastAPI:
             if _local_td:
                 # §pass78.2 — the self-echo dedup below is MAINFRAME-only (see its comment).
                 from agentvault_registry.core.mainframe_gate import is_mainframe as _is_mainframe
-                from agentvault_registry.core.peer_group import frame_row_keep_rank as _frame_row_keep_rank
                 _local_is_mainframe = _is_mainframe()
-                def _row_is_mainframe(r) -> bool:
-                    rc = r.cached_registry_card if isinstance(r.cached_registry_card, dict) else None
-                    return bool(rc and (((rc.get("identity") or {}).get("tier")) == "sovereign-mainframe"))
+                from agentvault_registry.core.peer_group import reconcile_frame_rows as _reconcile_frame_rows
                 async with _ASL() as db_rc:
                     rc_rows = (await db_rc.execute(_sel(_PR))).scalars().all()
-                    _rc_changed = 0
-                    frame_by_td: dict = {}
-                    seen_frame_td: set = set()
-                    # Pass 1+2: frame reclassify, self-echo + duplicate dedup.
-                    # §FRAMETWIN (2026-09-29): the dedup keeps the FIRST frame row it meets per trust domain, so the
-                    # iteration order decides which twin survives. It was the unordered SELECT's order, and on 09-07
-                    # the 443 twin won on shenzhen and hochiminh. The keep rule lives in core/peer_group.py.
-                    for r in sorted(rc_rows, key=_frame_row_keep_rank):
-                        if (r.status or "").upper() != "ACTIVE":
-                            continue
-                        td = (r.trust_domain or "").strip().lower()
-                        if not _row_is_mainframe(r):
-                            continue
-                        # self-echo dedup is MAINFRAME-only: a mainframe can mis-ingest its
-                        # OWN sovereign identity as a peer (drop it). A cloud-op SHARES its
-                        # parent frame's trust_domain, so a same-td sovereign-mainframe row is
-                        # its LEGITIMATE parent — required for WS-C cross-TEG currency
-                        # resolution. §pass78.2: the un-gated check deactivated cloud-op
-                        # parent-frame rows → the FX guard then 409'd every cross-TEG transfer
-                        # to that frame (prod incident 2026-06-04). Gate on is_mainframe so a
-                        # cloud-op falls through → reclassify to frame + keep ACTIVE.
-                        if td and td == _local_td:
-                            if _local_is_mainframe:
-                                r.status = "INACTIVE"; _rc_changed += 1
-                                r.deactivated_reason = "self_echo"  # guard-set (RCA 2026-07-10)
-                                import datetime as _dt_rc; r.deactivated_at = _dt_rc.datetime.now(_dt_rc.timezone.utc)
-                                continue
-                            # cloud-op: legit parent frame — fall through to reclassify + keep.
-                        if not td:
-                            continue
-                        if r.peer_type != "frame":
-                            r.peer_type = "frame"; _rc_changed += 1
-                        if r.hop_distance is None:
-                            r.hop_distance = 1; _rc_changed += 1
-                        if td in seen_frame_td:
-                            # duplicate frame (name variant of the same trust_domain)
-                            r.status = "INACTIVE"; _rc_changed += 1
-                            r.deactivated_reason = "duplicate_frame"  # guard-set (RCA 2026-07-10)
-                            import datetime as _dt_rc; r.deactivated_at = _dt_rc.datetime.now(_dt_rc.timezone.utc)
-                            _kept_fr = frame_by_td.get(td)
-                            logger.warning(
-                                "[topology] duplicate frame row #%s %r (%s) parked as duplicate_frame; kept #%s %r (%s) "
-                                "for trust domain %s", r.id, r.name, r.base_url, getattr(_kept_fr, "id", None),
-                                getattr(_kept_fr, "name", None), getattr(_kept_fr, "base_url", None), td)
-                            continue
-                        seen_frame_td.add(td)
-                        frame_by_td[td] = r
-                    # Pass 3: chain NULL-parent cross-frame operators under their frame.
-                    for r in rc_rows:
-                        if (r.status or "").upper() != "ACTIVE":
-                            continue
-                        if r.peer_type == "frame" or r.parent_registry_id is not None:
-                            continue
-                        td = (r.trust_domain or "").strip().lower()
-                        if not td or td == _local_td:
-                            continue
-                        fr = frame_by_td.get(td)
-                        if fr is not None and fr.id != r.id:
-                            r.parent_registry_id = fr.id
-                            if r.hop_distance is None:
-                                r.hop_distance = (fr.hop_distance or 1) + 1
-                            _rc_changed += 1
+                    _rc_changed = _reconcile_frame_rows(rc_rows, local_td=_local_td, local_is_mainframe=_local_is_mainframe)
                     if _rc_changed:
                         await db_rc.commit()
                         logger.info(f"[topology] sovereign-mesh reconcile healed {_rc_changed} peer row(s)")
@@ -2454,11 +2436,16 @@ def create_app() -> FastAPI:
         Non-fatal: any DB failure returns the flat_data unchanged."""
         from sqlalchemy import select as _sel_t
         from .database import AsyncSessionLocal as _ASL_T
+        from .services.topology_facts import card_facts as _topology_card_facts, regulator_index as _topology_regulator_index
         from .models import (
             PeerRegistry as _PR_T,
             FederationLicense as _FL_T,
             OperatorApplication as _OA_T,
         )
+
+        # V0677 77-KH: trust domain -> {name, passing} for the regulators a card's certificates name, filled once the peer
+        # rows are read (services/topology_facts.regulator_index)
+        _reg_index: dict = {}
 
         def _peer_base(r) -> dict:
             # Registry Card v0.3 slice (2026-05-21) — lift visual + fees + lifecycle
@@ -2513,6 +2500,10 @@ def create_app() -> FastAPI:
                 # == 'sovereign-mainframe' for frames, 'sandbox'/'cloud-operator' for ops.
                 # The map golds the inter-frame bridge ONLY between is_mainframe nodes.
                 "is_mainframe": (((rc.get("identity") if rc else None) or {}).get("tier")) == "sovereign-mainframe",
+                # V0677 77-KH: what the hover card names (display_name, unit, regulated_by), from this peer's own card when
+                # its signature verified, else None each (services/topology_facts.py)
+                **_topology_card_facts(rc, name=r.name, base_url=r.base_url, peer_type=r.peer_type,
+                                       verified=rc_signature_verified and rc is not None, regulators=_reg_index),
             }
 
         try:
@@ -2525,6 +2516,10 @@ def create_app() -> FastAPI:
                 peer_rows = (await db_t.execute(
                     _sel_t(_PR_T).where(_PR_T.status == "ACTIVE")
                 )).scalars().all()
+                try:
+                    _reg_index.update(_topology_regulator_index(peer_rows))
+                except Exception as _ri_exc:  # never fails the topology: the rows then name regulators by trust domain
+                    logger.warning(f"[topology] regulator index skipped: {_ri_exc}")
                 lic_rows = (await db_t.execute(_sel_t(_FL_T))).scalars().all()
                 app_rows = (await db_t.execute(
                     _sel_t(_OA_T).where(_OA_T.cloud_torn_down_at.is_(None))
@@ -4245,11 +4240,12 @@ def create_app() -> FastAPI:
     # --- Catch-all UI Route (MUST be defined AFTER specific routes) ---
     @app.get("/ui", response_class=HTMLResponse, tags=["UI"], include_in_schema=False)
     @app.get("/ui/{path:path}", response_class=HTMLResponse, tags=["UI"], include_in_schema=False)
-    async def serve_ui(path: str = "", reader: StaticFileReader = Depends()):
+    async def serve_ui(request: Request, path: str = "", reader: StaticFileReader = Depends()):
         """Serves the unified HTML interface for all users."""
         try:
-            # Always serve the main index.html for SPA routing
-            html_content = await _frame_index_html(reader)
+            # Always serve the main index.html for SPA routing. V0676 76-IC: the apex's "/" is this route (its vhost proxies /ui with
+            # the Host kept), so the head is told the host and names the network there
+            html_content = await _frame_index_html(reader, host=request.headers.get("host"))
             return HTMLResponse(content=html_content)
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="UI index file not found.")
@@ -4509,7 +4505,6 @@ def create_app() -> FastAPI:
         from .core.operator_names import collapse_to_identity
         services = collapse_to_identity(services, drop=_self_names_lower)
 
-        from .routers.agent_locations import _get_host_public_ip, _needs_dns_bypass
 
         def _tier_of(svc: dict) -> str:
             """spine = this node's own stack · federation = peers · sandbox = expected-down.
@@ -4525,24 +4520,18 @@ def create_app() -> FastAPI:
 
         async def _probe(svc: dict) -> dict:
             import time as _time
-            from urllib.parse import urlparse as _urlparse
             t0 = _time.monotonic()
             try:
                 url = svc["url"]
                 from .core.peer_group import is_peer_group as _is_peer_group
                 if _is_peer_group(svc.get("group")) and url.startswith("https://"):
-                    parsed = _urlparse(url)
-                    host_ip = _get_host_public_ip()
-                    if host_ip and parsed.hostname and _needs_dns_bypass(parsed.hostname):
-                        connect_url = f"https://{host_ip}{parsed.path or '/health'}"
-                        async with _httpx.AsyncClient(
-                            timeout=4.0, verify=False,
-                            headers={"Host": parsed.hostname}
-                        ) as client:
-                            r = await client.get(connect_url)
-                    else:
-                        async with _httpx.AsyncClient(timeout=4.0, verify=False) as client:
-                            r = await client.get(url)
+                    # V0679 79-ST: a peer is asked as every peer crawl asks it (agent_locations.peer_health_status): its name as the TLS
+                    # server name too when the address is this host's. Dialled by address alone, the edge refused every handshake
+                    # (no server name) and every peer read down in ~20 ms while each answered 200.
+                    from .routers.agent_locations import peer_health_status as _peer_health_status
+                    _code = await _peer_health_status(url)
+                    from types import SimpleNamespace as _NS
+                    r = _NS(status_code=_code)
                 else:
                     # §OPDIST (2026-09-16) — THIS PROBE NEVER PRESENTED A CLIENT CERTIFICATE, and on a T3 frame every
                     # internal hop requires one, so a healthy TEG, event store and OPA all read as DOWN on the frame's
@@ -4600,19 +4589,35 @@ def create_app() -> FastAPI:
         Used by frontend to conditionally show/hide features based on registry type."""
         import os as _os
         from agentvault_registry.core.journal import journal_enabled as _journal_enabled
+        from agentvault_registry.services.chat_session_invites import enabled as _session_invites_enabled   # V0677 77-SI
         from agentvault_registry.core.legacy_surfaces import surface_enabled as _legacy_surface_on
-        from agentvault_registry.routers.liability import liability_mode as _liability_mode
         from agentvault_registry.routers.contract_templates import templates_enabled as _contract_templates_enabled
         from agentvault_registry.services.workflow_templates import templates_enabled as _workflow_templates_enabled
-        from agentvault_registry.services.code_distributions import enabled as _code_distributions_enabled
+        from agentvault_registry.services.backlog import enabled as _code_backlog_enabled
+        from agentvault_registry.routers import public_directory as _public_directory
+        from agentvault_registry.services.guild_reputation import fold_mode as _trust_fold_mode   # V0677 77-R3
+        from agentvault_registry.services import exchange_service as _exchange_service
+        from agentvault_registry.routers.guild import guild_enabled as _guild_enabled
+        from agentvault_registry.services.acceptance import mode as _acceptance_mode
+        from agentvault_registry.routers.org_commission import permits_served as _org_door_permits_served   # V0677 77-H1
+        from agentvault_registry.services.declared_links import enabled as _declared_links_enabled   # V0677 77-R5
+        from agentvault_registry.services import acceptance as _acceptance_service   # V0677 77-A7: KINDS_OPEN, read at each call
+        from agentvault_registry.services.work_items import enabled as _work_items_enabled   # V0677 77-W1
+        from agentvault_registry.services.workflows import org_workflows_enabled as _org_workflows_enabled   # V0677 77-WF1
+        from agentvault_registry.services import federation_licence as _fed_licence   # V0674 74-RF1b
         from agentvault_registry.routers.sandbox_proxy import configured_sandboxes as _sandbox_proxies
         from agentvault_registry.core.phone_fabric_gate import phone_fabric_enabled as _phone_fabric_enabled
-        from agentvault_registry.core.registry_environment import registry_environment as _registry_environment
         from agentvault_registry.services.quantum_workloads import registry_config_fields as _quantum_workloads_fields
-        is_federated_operator = _os.environ.get("MINTING_AUTHORITY") == "disabled"
+        # V0677 77-K1: the registry card's posture block states these keys from the same function
+        # (services/registry_card_posture.posture_fields), so the card and this configuration can never differ on them
+        from agentvault_registry.services.registry_card_posture import posture_fields as _posture_fields
+        from agentvault_registry.services.regulatory_auth import regulation_catalogue as _regulation_catalogue
         return {
-            "is_federated_operator": is_federated_operator,
+            **(await _posture_fields()),
             "registry_name": _os.environ.get("REGISTRY_NAME", "TheProtocol Registry"),
+            # V0679 79-JS: what can be regulated here (every act REGAUTH knows, the domains a regulator's claim names), from the
+            # constants the gate and the certificate issuer read; the console's jurisdiction profile reads it in place of its own copy
+            "regulation_catalogue": _regulation_catalogue(),
             # §COCKPIT P1 (2026-08-31) — is the Cockpit DESK live on this registry?
             # A FIELD on the existing public builder, never a new route: the desk's
             # router guard and its sidebar entry must agree, and they can only agree
@@ -4638,23 +4643,28 @@ def create_app() -> FastAPI:
             # first call is a 503. Runtime and derived: a frame that gains a showcase identity
             # starts showing it without a rebuild, which is what makes it scale to new frames.
             "showcase_chat_enabled": _showcase_chat_unavailable_reason() is None,
+            # V0677 77-SI: are session invites served here (CHAT_SESSION_INVITES_ENABLED, off unless set: the function both routes refuse
+            # on, 403 under off)? The console's "Add a session" asks for the runner's invite only where this says true
+            "chat_session_invites_enabled": _session_invites_enabled(),
             # §FRESHFRAME (2026-09-14) — this frame's SPIFFE trust domain, so a code sample on the front door
             # (the SDK snippets' trusted_domains) names THIS frame; the card publishes the same value in
             # identity.trust_domain. Empty when the deployment has none configured.
             "trust_domain": (_os.environ.get("SPIRE_TRUST_DOMAIN", "") or "").strip(),
             # §MCPTEST30 (V0644): what this registry states it is (core/registry_environment.py; "production" when
             # unset), so the MCP tester stages a money-moving fixture only where the target itself says "sandbox"
-            "environment": _registry_environment(),
             # §DIRFEED (2026-09-06) — the federated INDEX (the Directory), advertised exactly the way the desk and
             # the flare lanes are: an address a browser can reach, plus a flag saying whether this console should
             # offer it beside its own discovery. The flag is FALSE unless an address is configured — a promise
             # with no address is the blank-promise shape, and a node never told about a Directory is unchanged.
             # The index FINDS; the home registry still decides, still serves, and stays the control on screen.
-            "directory_url": (_os.environ.get("DIRECTORY_PUBLIC_URL", "") or "").strip(),
-            "directory_discovery_enabled": (
-                _os.environ.get("DISCOVERY_VIA_DIRECTORY", "false").strip().lower() in ("1", "true", "yes", "on")
-                and bool((_os.environ.get("DIRECTORY_PUBLIC_URL", "") or "").strip())
-            ),
+            # V0672 72-OP2: a cloud operator with DIRECTORY_VIA_PARENT advertises its OWN /api/v1/public/directory (relayed to
+            # its frame over the federation lane, routers/public_directory); a frame is unchanged
+            "directory_url": _public_directory.advertised_url(),
+            "directory_discovery_enabled": _public_directory.discovery_enabled(),
+            # V0677 77-R2: what the record's headline counts here (TRACK_RECORD_SPLIT_MODE: off | on, the function every record, firm count and
+            # the export read; off = every settled order, as before, and no split; on = the work for others, the split beside it), so a
+            # console labels the marks and the counts by what they count
+            "track_record_split_mode": __import__("agentvault_registry.services.track_record", fromlist=["split_mode"]).split_mode(),
             # §WALLETAGENT (2026-09-02) — the first agent's grant, stated by the registry itself, so no
             # welcome tile can promise "5k AVT" where the config grants 1000 or nothing. Same defaults as
             # config.py (enabled, 1000.0); the amount is a string on the wire like every DecimalStr here.
@@ -4692,15 +4702,11 @@ def create_app() -> FastAPI:
             # sell and must gate itself; with the local lane on, the Flare Shop is
             # the way in. Neither flag is a secret — the endpoint is public and a
             # visitor can see what this registry offers before signing up.
-            "fiat_onramp_enabled": (
-                _os.environ.get("FIAT_ONRAMP_ENABLED", "false").strip().lower() == "true"
-            ),
+            "fiat_onramp_enabled": __import__("agentvault_registry.core.fiat_switch", fromlist=["fiat_onramp_enabled"]).fiat_onramp_enabled(),   # V0669 T7: the one helper
             # §BAFIN (2026-10-01) — is staking live here, and are its rewards (core/staking_gate.py)? The console hides
             # the staking surfaces (nav, route, Pocket, the Senate's stake door) where staking_enabled is false, and
             # every rate where staking_rewards_enabled is false. Both default true: a registry that set neither is unchanged.
             "staking_enabled": _staking_enabled(),
-            # V0666 the games switch (core/games.py): false hides every game door in the console
-            "games_enabled": _games_enabled(),
             "staking_rewards_enabled": _staking_rewards_enabled(),
             # §BAFIN — may AGORA distributions be declared here (core/agora_gate.py)? The console hides the door if not.
             "agora_distributions_enabled": _agora_distributions_enabled(),
@@ -4712,23 +4718,58 @@ def create_app() -> FastAPI:
             # §MEMBERSHIP (2026-10-02) — what weighs a vote here (lock | member) and whether a member's vote is
             # confirmed on a device (off | conditional | required). The console shows the Membership panel and
             # the vote confirmation where these say so (services/membership.py).
-            "governance_weight_mode": _membership_weight_mode(),
-            "governance_presence_mode": _membership_presence_mode(),
             # §MEMBERSHIP phase B — is the commons open here (seasons, submissions, ballots)? Default false.
-            "commons_enabled": _commons_enabled(),
             # §MEMBERSHIP phase D2 — are federation proposals here decided by one ballot per registry? Default off.
-            "federation_ballot_mode": _federation_ballot_mode(),
             # §FESUITE (2026-10-10, the operator batch: operators choose what they run within
             # the frame's allowed configuration) — what this registry runs, read from the SAME functions its
             # routes refuse on, so the console says "not run here" instead of asking a route that refuses: liability
             # mandates (off | shadow | enforce; off = the Cockpit Card's routes answer 404), the contract template
             # library (off = 503), and which sandbox registries the /sandbox/{a,b} proxy reaches (none = 503).
-            "liability_mode": _liability_mode(),
             "contract_templates_enabled": _contract_templates_enabled(),
             # V0664 "Migrate a system", M4: the template library, its sidebar entry and #/migrate read this one answer
             "workflow_templates_enabled": _workflow_templates_enabled(),
             # V0666 D1: an organization's code distributions (release lines, not AGORA payouts) are served
-            "code_distributions_enabled": _code_distributions_enabled(),
+            # V0677 77-B1: is the backlog served here (CODE_BACKLOG_ENABLED, the function its routes refuse on; off = every route answers 403)? A console
+            # shows the Backlog tab only where this says true and the person's code host account is linked and active
+            "code_backlog_enabled": _code_backlog_enabled(),
+            # V0671 71-A2F: are audit grants served here (AUDIT_GRANTS_MODE; off, every route of the rail answers 404)? The console
+            # asks for the grants list, and shows the Audit access tab, only where this says true (or an older registry says nothing)
+            # V0677 77-R3: which settled work feeds the trust graph (TRUST_FOLD_MODE: off = every piece, as before; on = work for others only;
+            # the function the one trust gate reads, services/guild_reputation.fold_if_scored)
+            "trust_fold_mode": _trust_fold_mode(),
+            # V0672 72-OP1: the two rails a desk pane reads that this config did not name. The desk leaves a pane out where its rail is not served
+            # (order 72-OP1), so it asks these: the AGORA venue (the constant services/exchange_service answers its rails by) and
+            # the Guild (the function routers/guild.py refuses on). Absent (an older registry) reads as served, as the desk asked before.
+            # V0673 73-P8: the pack frame switch (off | shadow | enforce, the function the rails read, through the route module that serves the organization's
+            # read): the organization page shows its Compliance tab only where packs can act
+            "exchange_enabled": bool(_exchange_service.EXCHANGE_ENABLED),
+            "guild_enabled": _guild_enabled(),
+            # V0677 77-A1: agreed tests on Guild orders and contract milestones (GUILD_ACCEPTANCE_MODE: off | shadow | on, the function the
+            # acceptance routes and the gate read; off = the routes answer 403 and the gate reads nothing), so a console offers them only where served
+            "guild_acceptance_mode": _acceptance_mode(),
+            # V0677 77-WF1: may an organization's workflow be made and run here (ORG_WORKFLOWS_ENABLED, off unless set, the function the workflow engine
+            # refuses on; off = an organization's workflow is not made or started, and a started run's next step parks), so a console offers it only where served
+            "org_workflows_enabled": _org_workflows_enabled(),
+            # V0677 77-H1: does the organization's agent door honour a narrowed permit here (ORG_DOOR_PERMITS_ENABLED, the door's own
+            # ORG_AGENT_COMMISSION_ENABLED and AGENT_DELEGATION_MODE=enforce; the function the door and its permit routes refuse on)?
+            # False: a permit presented at the door is not read, and the permit routes answer 404
+            "org_door_permits_enabled": _org_door_permits_served(),
+            # V0677 77-R5: declared links and the owner reference (DECLARED_LINKS_ENABLED, the function its routes, the bid and the
+            # related-party rule read; off = the routes answer 403, a bid carries and takes no owner reference, the rule reads nothing of it)
+            "declared_links_enabled": _declared_links_enabled(),
+            # V0677 77-A7: the kinds a poster may name here now (KINDS_OPEN, the constant check_agreement refuses on; none while the switch is
+            # off), so a post form or chat_link refuses a kind not open BEFORE the post escrows the bounty, not after it
+            "guild_acceptance_kinds": list(_acceptance_service.KINDS_OPEN) if _acceptance_mode() != "off" else [],
+            # V0677 77-W1: the work desk's one read (GET /api/v1/work-items; WORK_ITEMS_ENABLED, off unless set: the function its routes refuse
+            # on, off = both answer 403), so a console shows the desk only where it is served
+            "work_items_enabled": _work_items_enabled(),
+            # V0674 74-RF1: is this registry a regulator frame? The console lists its Regulator page only where this says true; absent (an older registry) reads as
+            # on, as the console asked before. V0675 75-RS: true only where the frame HOLDS the role (REGULATOR_ROLE_ENABLED and its held frame licence carrying the
+            # claim, regulator_role.holds_role), never for a genesis that only signs claims (REGULATOR_CLAIM_SIGNING_ENABLED)
+            # V0674 74-RF1b: the genesis THIS registry's licence verifier is configured with (FEDERATION_GENESIS_TRUST_DOMAIN, and FEDERATION_GENESIS_CERT_HASH when pinned): public values (a trust
+            # domain, the sha256 of a public certificate). The console verifies a regulator's licence to this genesis, an anchor the regulator does not supply; null says it names none
+            "federation_genesis_trust_domain": _fed_licence.genesis_trust_domain() or None,
+            "federation_genesis_cert_pin": _fed_licence.genesis_cert_pin() or None,
             "sandbox_proxy": _sandbox_proxies(),
             "flare_local_purchase_enabled": (
                 _os.environ.get("FLARE_LOCAL_PURCHASE_ENABLED", "false").strip().lower()
@@ -4751,17 +4792,19 @@ def create_app() -> FastAPI:
 
     _frame_head_cache: dict = {"key": None, "html": None}
 
-    async def _frame_index_html(reader) -> str:
+    async def _frame_index_html(reader, host: str | None = None) -> str:
         """§FEFRAME W2: index.html with THIS frame's head (core/frame_head.py): title, description, canonical, og:*,
-        twitter:* and the frame theme meta. Cached per worker on (the built file, the manifest's self block); any
-        failure serves the page as built."""
+        twitter:* and the frame theme meta. V0676 76-IC: on an apex host (frame_head.is_apex) the head names the network
+        instead. Cached per worker on (the built file, the manifest's self block, the apex host or none); any failure
+        serves the page as built."""
         html = reader.get_content("index.html")
         try:
             from agentvault_registry.core import frame_head as _fh
             me = (await _frame_manifest_fields()).get("self")
-            key = (len(html), hash(html), json.dumps(me, sort_keys=True, default=str) if me else "")
+            apex = _fh._plain_host(host) if _fh.is_apex(host) else ""
+            key = (len(html), hash(html), json.dumps(me, sort_keys=True, default=str) if me else "", apex)
             if _frame_head_cache["key"] != key:
-                _frame_head_cache.update(key=key, html=_fh.render_index(html, me))
+                _frame_head_cache.update(key=key, html=_fh.render_index(html, me, host=apex or None))
             return _frame_head_cache["html"]
         except Exception as _e_fh:  # noqa: BLE001
             logger.warning(f"[FrameHead] serving index.html as built: {_e_fh}")
@@ -5018,6 +5061,7 @@ def create_app() -> FastAPI:
         await get_forfeiture_retry().start()   # §LEDGERGATE V0599: owed deletion forfeitures, drained with their own key
         await get_xreg_revoke_retry().start()   # D6-272: cross-registry revokes not yet delivered, sent again
         await get_idempotency_kept_sweeper().start()   # §REPATLANE-8 V0610: expired durable Idempotency-Key records
+        await get_org_workflow_sweeper().start()   # V0677 77-WF2: organizations' runs advance by themselves (does nothing while off)
 
         # §pass51 (2026-05-20): bundle retention + storage GC workers
         # Gated BUNDLE_RETENTION_ENABLED + BUNDLE_STORAGE_GC_ENABLED (default true).
@@ -5806,16 +5850,22 @@ def create_app() -> FastAPI:
         # Beta access worker — DEPRECATED
         # asyncio.create_task(beta_access_worker())
 
-        # Phase 2a: Start compliance poller (central registry only)
-        if settings.IS_CENTRAL_REGISTRY:
-            logger.info("Starting federation compliance poller (IS_CENTRAL_REGISTRY=True)")
+        # Phase 2a: Start compliance poller. V0679 79-CD1 (Q4): where IS_CENTRAL_REGISTRY is set, or on an operator (OPERATOR_DID), which
+        # polls only the checks about its own records (policy_hash stays central: compliance_poller.runs_here and its wake)
+        from agentvault_registry.background_tasks.compliance_poller import runs_here as _compliance_poll_runs_here
+        if _compliance_poll_runs_here():
+            logger.info("Starting federation compliance poller (IS_CENTRAL_REGISTRY=True)" if settings.IS_CENTRAL_REGISTRY else
+                        "Starting compliance poller on this operator (its own records; policy_hash stays central)")
             asyncio.create_task(start_compliance_poller())
-            # Option D-light Phase D4: license/operator/peer state drift monitor
+        else:
+            logger.info("Compliance poller SKIPPED (IS_CENTRAL_REGISTRY=False and not an operator).")
+        if settings.IS_CENTRAL_REGISTRY:
+            # Option D-light Phase D4: license/operator/peer state drift monitor (central only, as before)
             logger.info("Starting license drift monitor (IS_CENTRAL_REGISTRY=True)")
             asyncio.create_task(start_license_drift_monitor())
         else:
             logger.info(
-                "Compliance poller + license drift monitor SKIPPED "
+                "License drift monitor SKIPPED "
                 "(IS_CENTRAL_REGISTRY=False). Manual drift scans still available "
                 "via POST /api/v1/admin/federation/drift-scan."
             )
@@ -5919,6 +5969,24 @@ def create_app() -> FastAPI:
         from agentvault_registry.background_tasks.audit_retention_worker import start_audit_retention_worker
         logger.info("Starting audit-retention worker (daily cycle)")
         asyncio.create_task(start_audit_retention_worker())
+
+        # V0677 77-HB7: agent_requests rolled up into agent_daily_stats each whole UTC day and pruned past its retention (31 days)
+        from agentvault_registry.background_tasks.agent_request_rollup import start_agent_request_rollup_worker
+        logger.info("Starting agent-request rollup worker (hourly cycle)")
+        asyncio.create_task(start_agent_request_rollup_worker())
+
+        # V0673 73-P6: the compliance packs' reporting rule (an organization's signed report on its interval). Idle while
+        # COMPLIANCE_PACKS_MODE is off, and one indexed read an hour where no organization keeps a reporting rule.
+        from agentvault_registry.background_tasks.compliance_report_worker import compliance_report_loop
+        asyncio.create_task(compliance_report_loop())
+        logger.info("Started compliance report worker")
+
+        # V0674 74-X4: the signed "my card changed" ping to the configured indexes. Started only with DIRECTORY_CARD_PING_ENABLED on.
+        from agentvault_registry.services.directory_ping import enabled as _card_ping_enabled
+        if _card_ping_enabled():
+            from agentvault_registry.background_tasks.directory_card_ping_worker import directory_card_ping_loop
+            asyncio.create_task(directory_card_ping_loop())
+            logger.info("Started directory card ping worker")
 
         # PB-2 (2026-05-09): routed-fiat reconcilers. Both run on every
         # registry — internal gates exit early if the registry is the wrong
@@ -6026,6 +6094,7 @@ def create_app() -> FastAPI:
             await get_forfeiture_retry().stop()
             await get_xreg_revoke_retry().stop()
             await get_idempotency_kept_sweeper().stop()
+            await get_org_workflow_sweeper().stop()
         except Exception as e:
             logger.warning(f"es_emit_outbox drainer stop error: {e}")
         logger.info("Stopping broadcast_email_retry worker")
@@ -6102,6 +6171,10 @@ def create_app() -> FastAPI:
         from agentvault_registry.background_tasks.audit_retention_worker import stop_audit_retention_worker
         logger.info("Stopping audit-retention worker")
         await stop_audit_retention_worker()
+
+        from agentvault_registry.background_tasks.agent_request_rollup import stop_agent_request_rollup_worker
+        logger.info("Stopping agent-request rollup worker")
+        await stop_agent_request_rollup_worker()
 
         # PB-2 (2026-05-09): stop both routed-fiat reconcilers
         logger.info("Stopping routed-fiat mainframe reconciler")

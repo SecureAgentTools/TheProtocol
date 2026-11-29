@@ -232,7 +232,8 @@ defineExpose({ load })
   color: rgba(148, 163, 184, 0.8);
   padding: 1px 6px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.1);
 }
-.osg-step-text { margin: 3px 0 0; font-size: 0.75rem; line-height: 1.5; color: rgba(148, 163, 184, 0.6); max-width: 640px; }
+/* V0678: 0.85 reads 5.1:1 or more on the page's backgrounds (0.6 read 3.36:1, under the 4.5:1 the console proof's a11y check asks) */
+.osg-step-text { margin: 3px 0 0; font-size: 0.75rem; line-height: 1.5; color: rgba(148, 163, 184, 0.85); max-width: 640px; }
 .osg-step-action { flex-shrink: 0; }
 .osg-btn {
   display: inline-flex; align-items: center; gap: 6px;

@@ -259,6 +259,8 @@ def test_the_label_reaches_both_allowlists_the_registry_process_reads(monkeypatc
 
 def test_the_mainframe_check_is_the_gates_own_rule():
     gate = HERE.parents[2] / "AgentVault" / "agentvault_registry" / "src" / "agentvault_registry" / "core" / "mainframe_gate.py"
+    if not gate.exists():
+        pytest.skip("the registry source is not beside this tree")      # V0669 T5
     builtin = next(node.value for node in ast.walk(ast.parse(gate.read_text()))
                    if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "builtin" for t in node.targets))
     assert tuple(ast.literal_eval(builtin)) == drv.MAINFRAME_BUILTIN_NAMES

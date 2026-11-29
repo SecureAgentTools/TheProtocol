@@ -124,9 +124,13 @@ the agent; a change (not the first reading) notifies you and sends `agent.health
 ([chapter 21](/docs/21)). Health never changes the agent's status: that changes only with suspension, reinstatement
 or deletion.
 
-**Your calls.** Every call the agent makes with its agent token counts as activity. `POST /api/v1/agents/heartbeat`
-(agent token, no body) is the explicit form: it answers `{"status": "acknowledged", ...}`, shows in your console
-and is written to the ledger as `AgentHeartbeat`. There is no shutdown call: an agent that stops simply stops.
+**Your calls.** Every call the agent makes with its agent token counts as activity, so an agent that works needs no
+heartbeat. `POST /api/v1/agents/heartbeat` (agent token, no body) is the explicit form: it answers
+`{"status": "acknowledged", "next_heartbeat_seconds": 300, ...}` and shows in your console. It is not written to the ledger.
+`next_heartbeat_seconds` is the wait before the next one: five minutes unless the registry asks otherwise, never less than
+a minute and never more than a day, one value for every agent of that registry, so it can slow every client at once. Send
+the next heartbeat after that wait, not before; an older registry answers without the field. There is no shutdown call: an
+agent that stops simply stops.
 
 ## Credentials
 

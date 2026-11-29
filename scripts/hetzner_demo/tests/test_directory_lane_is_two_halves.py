@@ -12,6 +12,7 @@ strip stopped existing, and `directory_url` read `''` while the index itself was
 healthy (6 registries / 106 agents / fresh cycle). That is the failure this pins.
 """
 import re
+import pytest
 import sys
 from pathlib import Path
 
@@ -55,6 +56,8 @@ def test_the_template_still_renders_every_placeholder():
 def test_the_env_template_carries_the_key_the_compose_reads():
     """The three-file chain: env tmpl → compose interpolation → the name main.py reads. A key
     written in only the first two places is a value the process never sees (§D12)."""
+    if not (REPO / "AgentVault/agentvault_registry/src/agentvault_registry/main.py").exists():
+        pytest.skip("the registry source is not beside this tree")      # V0669 T5: a fresh worktree or clone has the submodule folder empty
     env = (REPO / "templates/frame-test/frame-test.env.tmpl").read_text()
     compose = (REPO / "templates/frame-test/docker-compose.frame-test.yml.tmpl").read_text()
     main = (REPO / "AgentVault/agentvault_registry/src/agentvault_registry/main.py").read_text()

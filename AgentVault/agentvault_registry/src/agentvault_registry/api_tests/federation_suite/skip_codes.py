@@ -49,19 +49,11 @@ _PATTERNS: List[Tuple[str, "re.Pattern[str]", str]] = [
         "(the standing sandbox finishes its cycles), so the row is NOT MEASURED here, never a pass",
     ),
     (
-        # V0666 the games switch: where either frame's registry-config says games_enabled false, the arena rows ask no game
-        # tool (the switch refuses it by name). Before switched_off, whose pattern would also match
-        "games_off",
-        re.compile(r"^(precondition unmet: )?games_off: ", re.I),
-        "the games are off on the target (GAMES_ENABLED=false, its registry-config says so, production's posture since "
-        "V0666): no game tool answers there, so the arena row is NOT MEASURED, never a pass",
-    ),
-    (
         # §MCPTEST30 (V0550): the target switched the row's subject off and says so in its registry-config
         "switched_off",
         re.compile(r"^switched_off: ", re.I),
         "the target switched the row's subject off (its registry-config says so: staking, rewards, AGORA "
-        "distributions, the games): nothing can be produced there to measure, so the row is NOT MEASURED, never a pass",
+        "distributions): nothing can be produced there to measure, so the row is NOT MEASURED, never a pass",
     ),
     (
         # §MCPTEST30 (V0550): governance weighs membership on the target and the suite's developer is not a member
@@ -320,6 +312,13 @@ _PATTERNS: List[Tuple[str, "re.Pattern[str]", str]] = [
         'the order escrow test needs a TRADING listing; a fresh venue lists none',
     ),
     (
+        # V0673 73-T4 (V0672's proof finding 3): the cross-frame chat latency guardrail's figure was taken beside a heavy job (a browser proof, a build)
+        "box_busy",
+        re.compile(r"^(precondition unmet: )?box_busy: ", re.I),
+        "the box's load was high while a timing test measured, so its figure measures the box, not the product: the row is NOT MEASURED, never a pass and never a "
+        "failure (a lost message is still a failure; only the latency legs are read this way)",
+    ),
+    (
         "fixture_absent",
         re.compile(r"fixture .* (absent|missing)|no such (agent|developer|container)", re.I),
         "a named fixture this test reads does not exist on the tier",
@@ -347,8 +346,6 @@ BASELINE_SKIPS: Dict[str, int] = {
     # events_tokens_staked_is_evented (staking off); the governance event row and the two policy-cycle rows (not a
     # member, or one member's vote short of the quorum; the two policy rows share one cycle, so they skip together)
     "switched_off": 1,
-    # V0666: the three arena_subsystem rows, on a pair or a frame with production's games-off posture
-    "games_off": 3,
     "not_a_member": 3,
     "member_quorum_unreachable": 2,
     "canary_unprovisioned": 8,
@@ -379,6 +376,7 @@ BASELINE_SKIPS: Dict[str, int] = {
     "fixture_absent": 0,
     # §MCPTEST30 (tester batch 2 item 4): ONE test can produce it on a standing frame (the settlement's approve leg)
     "pair_only": 1,
+    "box_busy": 1,                # V0673 73-T4: the one cross-frame chat latency row, when the box was busy while it timed
     # This code and `operator_fx_disabled` TRADE: a cross-currency test skips as
     # "no FX booth" when it gets that far and as "cannot seed the sender" when the
     # seeding is attempted first, so which one fires depends on ordering. Measured

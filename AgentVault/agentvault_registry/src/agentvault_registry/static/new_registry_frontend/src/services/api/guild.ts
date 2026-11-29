@@ -32,6 +32,9 @@ export interface GuildOrder {
   settled_at?: string | null
   /** V0658 (q): on the owner reads, which parties are the reader's */
   my_parties?: MyParty[]
+  /** V0677 77-A1: the order's copy of its agreed test (its kind; agreed, passed, failed, no_control or not_measured), null for none */
+  acceptance_kind?: string | null
+  acceptance_state?: string | null
 }
 
 export interface GuildBid {
@@ -54,7 +57,7 @@ export interface GuildEvent {
 }
 
 export const guildApi = {
-  async board(status = 'open', limit = 50): Promise<{ orders: GuildOrder[]; total: number }> {
+  async board(status = 'open', limit = 50): Promise<{ orders: GuildOrder[]; total: number; names?: Record<string, string | null> }> {
     const { data } = await apiClient.get('/guild/orders', { params: { status_filter: status, limit } })
     return data
   },
@@ -62,7 +65,7 @@ export const guildApi = {
     const { data } = await apiClient.get(`/guild/orders/${encodeURIComponent(id)}`)
     return data
   },
-  async adminOrders(): Promise<{ orders: GuildOrder[]; total: number; escrow_held: string; enabled: boolean; fee_bps: number }> {
+  async adminOrders(): Promise<{ orders: GuildOrder[]; total: number; escrow_held: string; enabled: boolean; fee_bps: number; names?: Record<string, string | null> }> {
     const { data } = await apiClient.get('/admin/guild/orders')
     return data
   },

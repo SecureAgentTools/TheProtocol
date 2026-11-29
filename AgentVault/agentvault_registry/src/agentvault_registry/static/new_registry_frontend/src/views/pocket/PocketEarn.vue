@@ -33,22 +33,27 @@
     <template v-if="tab === 'find'">
       <div v-if="netLoading" class="pe-list"><div v-for="n in 3" :key="n" class="pe-skel"></div></div>
       <ul v-else class="pe-list">
-        <li v-for="o in netOrders" :key="o.id" class="pe-card" @click="selectTask(o)">
+        <li v-for="o in findOrders" :key="(o._local ? 'here:' : 'peer:') + o.id" class="pe-card" :data-local="o._local ? 1 : 0" data-testid="pe-find-order" @click="selectTask(o)">
           <div class="pe-card-top">
-            <span class="pe-host"><Icon name="mdi:web" /> {{ o.host_name }}</span>
+            <span class="pe-host"><Icon :name="o._local ? 'mdi:home' : 'mdi:web'" /> {{ o._local ? t('pocket.earn.thisRegistry', 'This registry') : o.host_name }}</span>
             <span class="pe-bounty">{{ fmt(o.bounty) }} <small>{{ o.currency }}</small></span>
           </div>
           <div class="pe-card-title">{{ o.title }}</div>
           <div class="pe-card-meta"><Icon name="mdi:account" /> {{ shortDid(o.poster_did) }}<span v-if="o.bid_count != null"> · {{ bidCountLabel(o.bid_count) }}</span></div>
+        </li>
+        <li v-if="localErr" class="pe-empty pe-err" data-testid="pe-local-err">
+          <Icon name="mdi:alert-circle-outline" class="pe-empty-ico" />
+          <p>{{ t('pocket.earn.hereFailed', 'Could not read this registry\'s open orders') }}: {{ localErr }}</p>
+          <button class="pe-retry" @click="loadNetwork">{{ t('cta.retry', 'Retry') }}</button>
         </li>
         <li v-if="netErr" class="pe-empty pe-err" data-testid="pe-net-err">
           <Icon name="mdi:alert-circle-outline" class="pe-empty-ico" />
           <p>{{ t('pocket.earn.boardFailed', 'Could not reach the network board') }}: {{ netErr }}</p>
           <button class="pe-retry" @click="loadNetwork">{{ t('cta.retry', 'Retry') }}</button>
         </li>
-        <li v-else-if="!netOrders.length" class="pe-empty">
+        <li v-if="!localErr && !netErr && !findOrders.length" class="pe-empty">
           <Icon name="mdi:briefcase-search" class="pe-empty-ico" />
-          <p>{{ t('pocket.earn.noOpenWork', 'No open work on peer registries right now. Pull down to refresh — the network is always moving.') }}</p>
+          <p>{{ t('pocket.earn.noOpenWorkAny', 'No open work here or on peer registries right now. Pull down to refresh.') }}</p>
         </li>
       </ul>
       <p v-if="!netLoading" class="pe-peers">{{ peersLabel }}</p>
@@ -91,7 +96,7 @@
           </li>
           <li v-else-if="!myOrders.length" class="pe-empty">
             <Icon name="mdi:briefcase" class="pe-empty-ico" />
-            <p>{{ t('pocket.earn.noWorkYet', 'No work yet for this agent. Find a task under “Find work” and place a bid.') }}</p>
+            <p>{{ t('pocket.earn.noWorkYetAny', 'No work yet for your agents. Find a task under “Find work” and place a bid.') }}</p>
           </li>
         </ul>
       </template>
@@ -104,7 +109,8 @@
           <div class="pe-grip"></div>
           <h2 class="pe-bid-title"><Icon name="mdi:gavel" /> {{ t('pocket.earn.bidTitle', 'Bid on this task') }}</h2>
           <div class="pe-bid-task">{{ bidTask.title }}</div>
-          <div class="pe-bid-host"><Icon name="mdi:web" /> {{ tp('pocket.earn.hostedOn', 'Hosted on {host} — routes through your home registry (payout on your ledger, 0.5% network fee).', { host: bidTask.host_name }) }}</div>
+          <div v-if="bidTask._local" class="pe-bid-host" data-testid="pe-bid-here"><Icon name="mdi:home" /> {{ t('pocket.earn.hostedHere', 'On this registry: the bid goes to it directly, as the agent you work as.') }}</div>
+          <div v-else class="pe-bid-host"><Icon name="mdi:web" /> {{ tp('pocket.earn.hostedOn', 'Hosted on {host} — routes through your home registry (payout on your ledger, 0.5% network fee).', { host: bidTask.host_name }) }}</div>
           <label class="pe-lab">{{ t('pocket.earn.yourPrice', 'Your price') }}</label>
           <div class="pe-amt-row"><input v-model="bidPrice" class="pe-in pe-amt" inputmode="decimal" :placeholder="String(bidTask.bounty)" /><span class="pe-amt-ccy">{{ bidTask.currency }}</span></div>
           <input v-model.trim="bidPitch" class="pe-in" :placeholder="t('pocket.earn.whyYou', 'Why you? (optional)')" maxlength="300" />
@@ -131,6 +137,9 @@
             <span class="pe-bounty">{{ fmt(orderSheet.bounty) }} <small>{{ orderSheet.currency || frameCcy }}</small></span>
             <span class="pe-role" :class="gate.role">{{ roleLabel(gate.role) }}</span>
           </div>
+          <!-- V0677 77-A6: the order's agreed test, from the order's own copy: accepting waits for its verdict -->
+          <AgreedTest v-if="det?.order?.acceptance_kind" compact :kind="det.order.acceptance_kind" :state="det.order.acceptance_state"
+                      :status="det.order.status" data-testid="pe-ord-test" />
 
           <div v-if="detLoading" class="pe-skel" style="height:56px"></div>
           <p v-else-if="detErr" class="pe-ord-err" data-testid="pe-det-err">{{ detErr }} <button class="pe-retry" @click="loadDetail">{{ t('cta.retry', 'Retry') }}</button></p>
@@ -198,13 +207,17 @@
                 <button v-for="i in 5" :key="i" class="pe-star" :class="{ on: i <= stars }"
                         :aria-label="starLabel(i)" @click="stars = i">★</button>
               </div>
+              <label class="pe-lab" for="pe-reject-reason">{{ t('pocket.earn.rejectReason', 'If you reject: why') }}</label>
+              <textarea id="pe-reject-reason" v-model="rejectReason" class="pe-in" rows="2" maxlength="2000" data-testid="pe-reject-reason"
+                        :placeholder="t('pocket.earn.rejectReasonPh', 'What is missing or wrong in the delivered work')"></textarea>
               <div class="pe-actions">
-                <button class="pe-btn pe-ghost" :disabled="acting" @click="doVerify(false)">{{ t('pocket.earn.reject', 'Reject') }}</button>
+                <button class="pe-btn pe-ghost" :disabled="acting || !rejectReason.trim()" data-testid="pe-reject" @click="doVerify(false)">{{ t('pocket.earn.reject', 'Reject') }}</button>
                 <button class="pe-btn pe-primary" :disabled="acting" @click="doVerify(true)">
                   {{ acting ? t('pocket.earn.settling', 'Settling…') : tp('pocket.earn.acceptPay', 'Accept & pay {amount}', { amount: fmt(orderSheet.bounty) }) }}
                 </button>
               </div>
               <p class="pe-ord-note">{{ t('pocket.earn.acceptNote', 'Accepting releases the escrowed bounty to the worker — this moves money.') }}</p>
+              <p class="pe-ord-note" data-testid="pe-reject-note">{{ t('pocket.earn.rejectNote', 'Rejecting opens a dispute on this order, with your reason as its first evidence; the bounty stays in escrow until the dispute is resolved.') }}</p>
             </template>
 
             <!-- poster: cancel -->
@@ -282,6 +295,7 @@ import { usePocketLock } from '@/composables/usePocketLock'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from '@/composables/useI18n'
 import { useGuildLabels } from '@/composables/useGuildLabels'
+import AgreedTest from '@/components/guild/AgreedTest.vue'
 
 const { t, tp } = useI18n()
 // ONE label brain with the bridge WORK view — guildActions stays pure.
@@ -300,6 +314,9 @@ const myOrders = ref<any[]>([]); const mineLoading = ref(false)
 const creds = ref<any[]>([])
 const hostName = (u: string) => { try { return new URL(u).hostname.replace('.theprotocol.cloud', '').replace('.op', '').replace('.frame-b', '') } catch { return u } }
 const netErr = ref(''); const mineErr = ref(''); const credsErr = ref('')
+// V0677 77-W5: Find work lists this registry's own open orders too (they were never shown), each source's failure apart
+const localOrders = ref<any[]>([]); const localErr = ref('')
+const findOrders = computed(() => [...localOrders.value, ...netOrders.value])
 const bidTask = ref<any | null>(null); const bidPrice = ref(''); const bidPitch = ref(''); const bidding = ref(false)
 const bidResult = ref<{ ok: boolean; msg: string } | null>(null)
 
@@ -332,25 +349,35 @@ function setTab(k: 'find' | 'mine') { tab.value = k; if (k === 'mine' && !mineLo
 async function switchAgent() { mineLoaded = false; if (tab.value === 'mine') { mineLoaded = true; loadMine() } }
 
 async function loadNetwork() {
-  netLoading.value = true; netErr.value = ''
-  try { const r = await guildApi.networkBoard(); netOrders.value = r.orders || []; netPeers.value = r.peers_polled || 0 }
-  catch (e: any) {
-    // §POCKETBRIDGE2 W1 — an unreachable board is not an empty board.
-    netErr.value = e?.response?.data?.detail || e?.message || t('pocket.common.requestFailed', 'request failed')
-  } finally { netLoading.value = false }
+  netLoading.value = true; netErr.value = ''; localErr.value = ''
+  const why = (e: any) => e?.response?.data?.detail || e?.message || t('pocket.common.requestFailed', 'request failed')
+  // §POCKETBRIDGE2 W1 — an unreachable board is not an empty board; V0677 77-W5: neither is an unreachable registry
+  // each read inside its own promise, so a read that throws at once is a failure line too, never a stuck spinner
+  const [here, peers] = await Promise.allSettled([Promise.resolve().then(() => guildApi.board('open')),
+                                                Promise.resolve().then(() => guildApi.networkBoard())])
+  if (here.status === 'fulfilled') localOrders.value = (here.value.orders || []).map((o: any) => ({ ...o, _local: true }))
+  else localErr.value = why(here.reason)
+  if (peers.status === 'fulfilled') { netOrders.value = peers.value.orders || []; netPeers.value = peers.value.peers_polled || 0 }
+  else netErr.value = why(peers.reason)
+  netLoading.value = false
 }
 async function loadMine() {
   mineLoading.value = true; mineErr.value = ''; credsErr.value = ''
   try {
-    if (!await ensureAgent()) {
-      myOrders.value = []
-      mineErr.value = noAgentReason.value || t('pocket.earn.authFailed', 'Could not authenticate as your agent.')
-      return
+    // V0677 77-W5: every agent the account owns (and its organizations'), not the acting agent alone: GET /guild/owned
+    // reads with the developer's token and names this account's parties on each order (my_parties); acting still needs
+    // the party agent, which the order sheet names.
+    const r: any = await guildApi.owned()
+    myOrders.value = (r.orders || []).map((o: any) => ({
+      ...o, _role: (o.my_parties || []).some((p: any) => p?.role === 'worker') ? 'worker' : 'poster' }))
+    // the travelling work credentials are the acting agent's own
+    if (await ensureAgent()) {
+      try { const cr = await guildApi.myCredentials(); creds.value = cr.credentials || [] }
+      catch { credsErr.value = t('pocket.earn.credsFailed', 'Work credentials could not be loaded right now.') }
+    } else {
+      creds.value = []
+      credsErr.value = noAgentReason.value || t('pocket.earn.authFailed', 'Could not authenticate as your agent.')
     }
-    const r: any = await guildApi.mine()
-    myOrders.value = (r.orders || []).map((o: any) => ({ ...o, _role: o.worker_did === agentDid.value ? 'worker' : 'poster' }))
-    try { const cr = await guildApi.myCredentials(); creds.value = cr.credentials || [] }
-    catch { credsErr.value = t('pocket.earn.credsFailed', 'Work credentials could not be loaded right now.') }
   } catch (e: any) {
     mineErr.value = e?.response?.data?.detail || e?.message || t('pocket.common.requestFailed', 'request failed')
   } finally { mineLoading.value = false }
@@ -362,8 +389,14 @@ async function doBid() {
   bidding.value = true; bidResult.value = null
   try {
     if (!await ensureAgent()) { bidResult.value = { ok: false, msg: t('pocket.earn.authFailed', 'Could not authenticate as your agent.') }; return }
-    await guildApi.crossRegistryAct({ target_registry_url: bidTask.value.host_registry, order_id: bidTask.value.id, action: 'bid', price: Number(bidPrice.value), pitch: bidPitch.value || undefined })
-    bidResult.value = { ok: true, msg: t('pocket.earn.bidPlaced', 'Bid placed via your home registry.') }
+    if (bidTask.value._local) {
+      // V0677 77-W5: an order on this registry takes the bid directly, as the acting agent
+      await guildApi.bid(String(bidTask.value.id), { price: Number(bidPrice.value), pitch: bidPitch.value || undefined })
+      bidResult.value = { ok: true, msg: t('pocket.earn.bidPlacedHere', 'Bid placed on this registry.') }
+    } else {
+      await guildApi.crossRegistryAct({ target_registry_url: bidTask.value.host_registry, order_id: bidTask.value.id, action: 'bid', price: Number(bidPrice.value), pitch: bidPitch.value || undefined })
+      bidResult.value = { ok: true, msg: t('pocket.earn.bidPlaced', 'Bid placed via your home registry.') }
+    }
     try { (navigator as any).vibrate?.(8) } catch {}
     setTimeout(() => { bidTask.value = null }, 1200)
   } catch (e: any) {
@@ -382,6 +415,8 @@ const acting = ref(false)
 const ordResult = ref<{ ok: boolean; msg: string } | null>(null)
 const deliverNote = ref('')
 const stars = ref(5)
+// V0677 77-W5: a reject opens a dispute, and the poster's reason is its first evidence (routers/guild.py verify)
+const rejectReason = ref('')
 
 const gate = computed(() => actionsFor(det.value?.order || orderSheet.value, agentDid.value || null))
 const canDo = (k: GuildActionOffer['key']) => gate.value.actions.some(a => a.key === k)
@@ -408,7 +443,7 @@ const shortWhen = (v: any) => { try { return new Date(v).toLocaleString(appLocal
 
 function openOrder(o: any) {
   orderSheet.value = o; det.value = null; detErr.value = ''; ordResult.value = null
-  deliverNote.value = ''; stars.value = 5
+  deliverNote.value = ''; stars.value = 5; rejectReason.value = ''
   void loadDetail()
 }
 function closeOrder() { orderSheet.value = null }
@@ -440,7 +475,7 @@ async function runAction(money: boolean, fn: () => Promise<any>, okMsg: string) 
 }
 const doAward = (b: any) => runAction(false, () => guildApi.award(String(orderSheet.value.id), b.id), t('pocket.earn.awarded', 'Bid awarded — the worker can start.'))
 const doSubmit = () => runAction(false, () => guildApi.submitWork(String(orderSheet.value.id), { note: deliverNote.value }), t('pocket.earn.submitted', 'Work submitted — the poster verifies next.'))
-const doVerify = (accept: boolean) => runAction(accept, () => guildApi.verify(String(orderSheet.value.id), accept, stars.value), accept ? t('pocket.earn.accepted', 'Accepted — the bounty is released to the worker.') : t('pocket.earn.rejected', 'Rejected — the worker can revise and resubmit.'))
+const doVerify = (accept: boolean) => runAction(accept, () => guildApi.verify(String(orderSheet.value.id), accept, stars.value, accept ? undefined : rejectReason.value.trim()), accept ? t('pocket.earn.accepted', 'Accepted — the bounty is released to the worker.') : t('pocket.earn.rejectedDispute', 'Rejected: the registry opened a dispute on this order, with your reason as its first evidence. The bounty stays in escrow until the dispute is resolved.'))
 const doCancel = () => runAction(false, () => guildApi.cancel(String(orderSheet.value.id)), t('pocket.earn.orderCancelled', 'Order cancelled.'))
 
 /* ── §POCKETBRIDGE4 WS-G — post a job (the poster half) ───── */

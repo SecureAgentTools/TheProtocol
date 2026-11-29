@@ -30,6 +30,7 @@ peer registry's federation identity, never an administrator's).
 """
 from __future__ import annotations
 
+import logging
 import secrets
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -38,7 +39,13 @@ from agentvault_registry.api_tests.contracts.earned_fixtures import (
     Throwaways, effect, effect_name, effect_unmeasured, lc, refusal_step, said, step,
 )
 
+logger = logging.getLogger(__name__)
+
 ADMIN = "admin"
+# V0679 79-TH2: the admin peer list's route and its own page ceiling (limit le=1000); the read pages until it holds the list's total
+PEER_LIST = "/api/v1/admin/federation/peers/all"
+PEER_PAGE = 1000
+PEER_MAX_PAGES = 50
 DEV_TOOLS = ("theprotocol_createFederationPeer", "theprotocol_updateFederationPeer", "theprotocol_getFederationPeerByID",
              "theprotocol_getFederationRegistryHealthProfile", "theprotocol_updatePeerSlashConfig",
              "theprotocol_deleteFederationPeerSelf", "theprotocol_createFrameInvitation")
@@ -82,22 +89,73 @@ def _peer_rows(v: Any) -> List[Dict[str, Any]]:
     return []
 
 
+async def _all_peers(bag: Any, parse: Any) -> Tuple[List[Dict[str, Any]], str]:
+    """Every peer the admin list holds, and a sentence when the read is short of the list's own total ("" when it is whole).
+
+    V0679 79-TH2: getAllFederationPeersAdmin sends no skip or limit, so it answers the route's first page of 100; with 108 peers on
+    sbx-alpha the newest fixture read as None and a correct reject read red. The read goes to the route itself through
+    adminRequest, page by page, until it holds the total the route counts. The route pages with no ORDER BY, so a read across pages
+    is checked against that total and says so when it fell short, never reading a peer it missed as a missing peer."""
+    by_id: Dict[str, Dict[str, Any]] = {}
+    total: Optional[int] = None
+    skip = 0
+    for _ in range(PEER_MAX_PAGES):
+        ok, ans, code = await _admin_read(bag, parse, "theprotocol_adminRequest",
+                                          {"method": "GET", "endpoint": PEER_LIST, "params": {"skip": skip, "limit": PEER_PAGE}})
+        resp = ans.get("response") if isinstance(ans, dict) else None
+        st = ans.get("status_code") if isinstance(ans, dict) else None
+        if not ok or not isinstance(resp, dict) or str(st) != "200":
+            if skip == 0:
+                return await _first_page(bag, parse, f"adminRequest read the list with HTTP {st or code}")
+            return list(by_id.values()), f"the admin peer list could not be read past offset {skip} (HTTP {st or code})"
+        page = _peer_rows(resp)
+        t = (resp.get("pagination") or {}).get("total_items")
+        if isinstance(t, int):
+            total = t
+        for r in page:
+            by_id[str(r.get("id"))] = r
+        skip += len(page)
+        if not page or (total is not None and skip >= total):
+            break
+    rows = list(by_id.values())
+    if total is not None and len(rows) < total:
+        return rows, f"the admin peer list read {len(rows)} of the {total} peers it holds (the route pages with no order)"
+    return rows, ""
+
+
+async def _first_page(bag: Any, parse: Any, why: str) -> Tuple[List[Dict[str, Any]], str]:
+    """getAllFederationPeersAdmin's one page, when the route itself could not be read: whole only if it holds every peer."""
+    ok, ans, code = await _admin_read(bag, parse, "theprotocol_getAllFederationPeersAdmin", {})
+    rows = _peer_rows(ans)
+    total = ((ans.get("pagination") or {}).get("total_items") if isinstance(ans, dict) else None)
+    if not ok:
+        return [], f"{why}, and getAllFederationPeersAdmin with HTTP {code}"
+    if isinstance(total, int) and len(rows) < total:
+        return rows, f"{why}; getAllFederationPeersAdmin read its first page, {len(rows)} of the {total} peers"
+    return rows, ""
+
+
+async def _peer_status(bag: Any, parse: Any, pid: int) -> Tuple[Optional[str], str]:
+    """(the status the admin peer list reads for peer `pid`, "") or (None, why it was not read): the list holds every state."""
+    rows, why = await _all_peers(bag, parse)
+    for r in rows:
+        if str(r.get("id")) == str(pid):
+            return str(r.get("status") or ""), ""
+    return None, why or f"peer {pid} is not among the {len(rows)} peers the admin list holds"
+
+
 async def _admin_status(bag: Any, parse: Any, pid: int) -> Optional[str]:
     """The status the admin peer list reads for peer `pid` (it lists every state; the public read only ACTIVE)."""
-    ok, ans, _c = await _admin_read(bag, parse, "theprotocol_getAllFederationPeersAdmin", {})
-    for r in _peer_rows(ans):
-        if str(r.get("id")) == str(pid):
-            return str(r.get("status") or "")
-    return None
+    return (await _peer_status(bag, parse, pid))[0]
 
 
 async def _shows(bag: Any, parse: Any, outcomes: Dict[str, dict], tool: str, pid: int, want: str) -> None:
     if not _passed(outcomes, effect_name(tool)):
         return
-    st = await _admin_status(bag, parse, pid)
+    st, why = await _peer_status(bag, parse, pid)
     if st != want:
         _bug(outcomes, effect_name(tool), f"{tool.replace('theprotocol_', '')}: the admin peer list reads peer {pid} as "
-                                          f"{st!r} afterwards, not {want!r}")
+                                          f"{st!r} afterwards, not {want!r}" + (f" ({why})" if why else ""))
 
 
 def _fixture(tag: str) -> Dict[str, Any]:
@@ -225,11 +283,11 @@ async def _probe_real_peer(bag: Any, parse: Any, outcomes: Dict[str, dict]) -> N
     """probeTopologyPeer GETs a peer's health endpoints and writes nothing, so it probes a real active peer of the
     frame: a fixture on the reserved host answers {"ok": false} (unreachable), which measures nothing."""
     tool = "theprotocol_probeTopologyPeer"
-    ok, ans, code = await _admin_read(bag, parse, "theprotocol_getAllFederationPeersAdmin", {})
-    real = [r for r in _peer_rows(ans) if str(r.get("status") or "").upper() == "ACTIVE" and isinstance(r.get("id"), int)
+    rows, why = await _all_peers(bag, parse)
+    real = [r for r in rows if str(r.get("status") or "").upper() == "ACTIVE" and isinstance(r.get("id"), int)
             and not str(r.get("base_url") or "").rstrip("/").endswith(".theprotocol.test")]
     if not real:
-        effect_unmeasured(outcomes, tool, f"this frame has no active peer of its own to probe (HTTP {code})")
+        effect_unmeasured(outcomes, tool, "this frame has no active peer of its own to probe" + (f" ({why})" if why else ""))
         return
     frames = [r for r in real if r.get("peer_type") == "frame"] or real
     await effect(bag, parse, tool, {"peer_id": str(frames[0]["id"])}, outcomes,
@@ -249,10 +307,25 @@ async def _peer_b(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], own
     if not isinstance(pid, int):
         effect_unmeasured(outcomes, tool, f"no second fixture peer could be registered (HTTP {code})")
         return
-    await effect(bag, parse, tool, {"peer_id": str(pid)}, outcomes, check=_status_is("REJECTED"))
-    await _shows(bag, parse, outcomes, tool, pid, "REJECTED")
-    await refusal_step(bag.rpc_admin, parse, tool, ADMIN, {"peer_id": str(pid)}, bag.developer_jwt, outcomes,
-                       "a peer already rejected", codes=(400,), text="Cannot reject")
+    try:
+        await effect(bag, parse, tool, {"peer_id": str(pid)}, outcomes, check=_status_is("REJECTED"))
+        await _shows(bag, parse, outcomes, tool, pid, "REJECTED")
+        await refusal_step(bag.rpc_admin, parse, tool, ADMIN, {"peer_id": str(pid)}, bag.developer_jwt, outcomes,
+                           "a peer already rejected", codes=(400,), text="Cannot reject")
+    finally:
+        await _retire(rpc, pid, jwt)
+
+
+async def _retire(rpc: Any, pid: int, jwt: str) -> None:
+    """V0679 79-TH2: the fixture's owner retires it, whatever state the steps left (REJECTED is no state an administrator can
+    deactivate from): the owner's own rail sets INACTIVE and deletes nothing. Before, every sweep left its rejected fixture
+    REJECTED for good (sbx-alpha held 108 peers on 2026-11-28, two more each sweep)."""
+    try:
+        ok, _body, code = await rpc("theprotocol_deleteFederationPeerSelf", {"peer_id": str(pid)}, jwt=jwt, timeout=30)
+    except Exception as e:                                             # noqa: BLE001 - a retire that fails is said, never raised
+        ok, code = False, type(e).__name__
+    if not ok:
+        logger.warning("[MCP-Earn] fixture peer %s was not retired by its owner (HTTP %s): it stays in its last state", pid, code)
 
 
 def _find(obj: Any, key: str) -> Optional[Any]:

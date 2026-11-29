@@ -211,7 +211,7 @@ Logistic decay curve: the rate is highest at a low locked share (the share of un
 
 | Output                  | Format                         | Consumer                        |
 |-------------------------|--------------------------------|---------------------------------|
-| Rate per lock tier      | Percentage (float); no tiers while payouts on locked units are switched off | Public API, frontend |
+| Rate per lock tier      | Percentage (a decimal number); no tiers while payouts on locked units are switched off | Public API, frontend |
 | Payout amount           | Units per position; none while switched off | Payout distributor |
 | RewardsDistributed      | EventStore event               | Audit trail (skip_in_projection)|
 

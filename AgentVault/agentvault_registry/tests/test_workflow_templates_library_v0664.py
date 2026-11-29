@@ -58,6 +58,7 @@ class FakeStore:
         self.clock = T0
         self.bond_mode, self.bonded, self.bond_asks = "off", set(), []   # the reputation bond gate, site template_publish
         self.enf_mode, self.enforced, self.enf_asks = "off", set(), []    # the suspension gate (enforcement_propagation)
+        self.spend_caps, self.spend_asks = {}, []                          # the buyer's spend policy (V0669 T1b)
 
     # reads
     async def template(self, tid):
@@ -179,6 +180,13 @@ class FakeStore:
 
     async def add_use(self, row):
         self.uses.append(dict(row))
+
+    async def spend_check(self, did, amount, currency, payee):
+        """As DbStore's: security.enforce_agent_spend for the buyer, its refusal as the library's (a per-transaction cap here)."""
+        self.spend_asks.append((did, Decimal(str(amount)), payee, len(self.purchases)))
+        cap = self.spend_caps.get(did)
+        if cap is not None and Decimal(str(amount)) > cap:
+            raise wt.LibraryRefusal(403, "spend_policy", f"Agent spend policy violation: denied_max_per_tx: nothing moved")
 
     async def enforcement_gate(self, did):
         """As DbStore's: services/enforcement_propagation.gate at site template_publish, its refusal as the library's."""
@@ -361,6 +369,32 @@ def test_a_declined_purchase_is_402_and_moves_nothing():
     s.decline = True
     refused(lib(s).purchase(agent(BUYER), tid), 402, "payment_declined")
     assert s.legs == [] and not s.purchases
+
+
+def test_a_buyer_over_its_spend_cap_is_refused_before_anything_is_recorded_or_moved():
+    """V0669 T1b: the buyer's spend policy is a first-attempt gate, asked before the purchase's record exists."""
+    s = FakeStore()
+    tid = make(s, pricing="purchase", price="10")
+    s.spend_caps[BUYER] = Decimal("5")
+    refused(lib(s).purchase(agent(BUYER), tid), 403, "spend_policy")
+    assert s.legs == [] and not s.purchases
+    assert s.spend_asks == [(BUYER, Decimal("10"), OWNER, 0)], "asked once, for the price, the author named, no record yet"
+    s.spend_caps[BUYER] = Decimal("10")                            # within the cap: the same purchase goes through
+    assert run(lib(s).purchase(agent(BUYER), tid))["ok"] is True and [l[0] for l in s.legs] == ["deposit", "payout"]
+
+
+def test_a_recorded_purchase_finishes_as_recorded_without_asking_the_spend_policy_again():
+    """V0669 T1b: a purchase whose deposit was left unconfirmed is finished under the same deposit key. Asking the policy
+    again could refuse a purchase whose units already moved (a one-time approval used by the first attempt, a day's sum
+    that now counts the first deposit), and a refusal there would leave them in escrow."""
+    s = FakeStore()
+    tid = make(s, pricing="purchase", price="10")
+    s.lose_deposit_answer_once = True
+    refused(lib(s).purchase(agent(BUYER), tid), 502, "deposit_unconfirmed")    # the deposit took, its answer was lost
+    s.spend_caps[BUYER] = Decimal("5")                                         # the policy would refuse it now
+    assert run(lib(s).purchase(agent(BUYER), tid))["ok"] is True
+    took, paid = s.taken_and_paid(f"wtpl:{tid}:")
+    assert took == paid == Decimal("10") and len(s.spend_asks) == 1, "one check, at the first attempt"
 
 
 def test_a_retry_after_a_price_change_pays_what_the_first_attempt_recorded():

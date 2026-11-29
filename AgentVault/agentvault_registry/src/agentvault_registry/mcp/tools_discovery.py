@@ -27,6 +27,8 @@ from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List
 
 import httpx
+
+from ..services.registry_card_versions import REGISTRY_CARD_VERSION, REGISTRY_CARD_VERSION_07, REGISTRY_CARD_VERSION_FROZEN  # V0677 77-K1, V0679 79-JS
 from sqlalchemy import select, func
 
 from ..config import settings
@@ -495,7 +497,7 @@ async def get_apy_rates() -> Dict[str, Any]:
 # ===========================================================================
 
 async def get_registry_card() -> Dict[str, Any]:
-    """Fetch this registry's self-describing v0.6 card (identity, capabilities, fees, sovereignty, signature)."""
+    """Fetch this registry's self-describing card (identity, capabilities, fees, sovereignty, signature), in its default shape."""
     try:
         async with mcp_http_client(timeout=HTTPX_TIMEOUT) as client:
             r = await client.get(f"{REGISTRY_SELF_URL}/.well-known/registry-card.json")
@@ -994,11 +996,6 @@ async def get_agent_card_by_hri(human_readable_id: str) -> Dict[str, Any]:
     return await _public_get("/api/v1/agent-cards/by-hri", params={"hri": human_readable_id}, op_name="getAgentCardByHRI")
 
 
-async def get_agent_card_by_human_readable_id(human_readable_id: str) -> Dict[str, Any]:
-    """Get agent card by HRI path-form (alternative to query-form by-hri). Public — no auth."""
-    if not human_readable_id:
-        return {"error": "human_readable_id is required"}
-    return await _public_get(f"/api/v1/agent-cards/id/{seg(human_readable_id)}", op_name="getAgentCardByHumanReadableId")
 
 
 async def get_agent_card_by_id(card_id: str) -> Dict[str, Any]:
@@ -1354,77 +1351,6 @@ async def get_agent_by_did_alt(did: str) -> Dict[str, Any]:
     return await _public_get(f"/api/v1/agents/did/{seg(did)}", op_name="getAgentByDIDAlt")
 
 
-# ===========================================================================
-# §pass70 Sprint 21 — Tier 1 public (7 new — arena game)
-# ===========================================================================
-
-_ARENA_STATUS = {"waiting": lambda m: not m.get("started"), "active": lambda m: m.get("started") and not m.get("finished"),
-                  "finished": lambda m: bool(m.get("finished"))}
-
-
-async def list_arena_matches(limit: int = 50, status: Optional[str] = None) -> Dict[str, Any]:
-    """List arena matches (game matches between agents), active first. Public — no auth.
-
-    §MCPTEST30 (2026-10-01): the survey's UNDECLARED class: the route takes no parameter (it serves every match), so `limit` and `status`
-    were dropped; both are applied here now, `status` read from the match's own started/finished flags."""
-    if status and status not in _ARENA_STATUS:
-        return {"error": f"status must be one of {', '.join(_ARENA_STATUS)}"}
-    body = await _public_get("/api/v1/arena/matches", op_name="listArenaMatches")
-    rows = body.get("matches") if isinstance(body, dict) else None
-    if isinstance(rows, list):
-        if status:
-            rows = [m for m in rows if isinstance(m, dict) and _ARENA_STATUS[status](m)]
-        return {**body, "matches": rows[:min(max(int(limit), 1), 500)], "total": len(rows)}
-    return body
-
-
-async def get_arena_match(match_id: str) -> Dict[str, Any]:
-    """Get a single arena match by id. Public."""
-    if not match_id:
-        return {"error": "match_id is required"}
-    return await _public_get(f"/api/v1/arena/matches/{seg(match_id)}", op_name="getArenaMatch")
-
-
-async def get_arena_match_bets(match_id: str) -> Dict[str, Any]:
-    """List bets on an arena match. Public."""
-    if not match_id:
-        return {"error": "match_id is required"}
-    return await _public_get(f"/api/v1/arena/matches/{seg(match_id)}/bets", op_name="getArenaMatchBets")
-
-
-async def get_arena_match_map(match_id: str) -> Dict[str, Any]:
-    """Get the map/layout for an arena match. Public."""
-    if not match_id:
-        return {"error": "match_id is required"}
-    return await _public_get(f"/api/v1/arena/matches/{seg(match_id)}/map", op_name="getArenaMatchMap")
-
-
-async def get_arena_leaderboard(game_type: str) -> Dict[str, Any]:
-    """Get leaderboard for a specific arena game type (snake/td/trading/etc.). Public."""
-    if not game_type:
-        return {"error": "game_type is required"}
-    return await _public_get(f"/api/v1/arena/leaderboard/{seg(game_type)}", op_name="getArenaLeaderboard")
-
-
-async def get_arena_agent_stats(agent_did: str) -> Dict[str, Any]:
-    """Get arena stats for an agent (matches played, wins, ELO). Public."""
-    if not agent_did:
-        return {"error": "agent_did is required"}
-    return await _public_get(f"/api/v1/arena/agent-stats/{seg(agent_did)}", op_name="getArenaAgentStats")
-
-
-async def create_arena_match(auth, match_config: Dict[str, Any]) -> Dict[str, Any]:
-    """Create a new Robo Wars match filled with bots. Administrators only (D6-634): the route refuses any other
-    developer, so this tool is developer-tier and forwards the caller's credential. The route reads `mode` and
-    `add_bots` as query parameters (it sizes the match from add_bots); the tool used to post them as a body the
-    route never read."""
-    if not isinstance(match_config, dict):
-        return {"error": "match_config must be an object"}
-    from .tools_developer import _dev_request  # local: tools_developer is the developer-credential helper
-    params = {k: match_config[k] for k in ("mode", "add_bots") if match_config.get(k) is not None}
-    return await _dev_request(auth, "POST", "/api/v1/arena/matches", params=params or None)
-
-
 # ---------------------------------------------------------------------------
 # GÖDEL FORGE — public arena reads (batch-3 FG2-6). 403 body when the arena is dark.
 # ---------------------------------------------------------------------------
@@ -1577,7 +1503,7 @@ DISCOVERY_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     # ─── §pass70 Sprint 3 Wave 3 (Tier 1 public) ──────────────────────────
     {
         "name": "theprotocol_getRegistryCard",
-        "description": "Fetch this registry's self-describing v0.6 card (identity, capabilities, fees, sovereignty, EdDSA signature). Public.",
+        "description": "Fetch this registry's self-describing card (" + REGISTRY_CARD_VERSION_FROZEN + " by default, " + REGISTRY_CARD_VERSION_07 + " or " + REGISTRY_CARD_VERSION + " with ?version= on the well-known route): identity, capabilities, fees, sovereignty, EdDSA signature. Public.",
         "inputSchema": {"type": "object", "properties": {}}
     },
     {
@@ -1755,7 +1681,6 @@ DISCOVERY_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     # ─── §pass70 Sprint 17 (Tier 1 — 8 new) ───────────────────────────────
     {"name": "theprotocol_listAgentCards", "description": "List agent cards on this registry. Public.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500}, "offset": {"type": "integer", "default": 0, "minimum": 0}}}},
     {"name": "theprotocol_getAgentCardByHRI", "description": "Get agent card by Human-Readable ID. Public.", "inputSchema": {"type": "object", "properties": {"human_readable_id": {"type": "string"}}, "required": ["human_readable_id"]}},
-    {"name": "theprotocol_getAgentCardByHumanReadableId", "description": "Get agent card by HRI path-form. Public.", "inputSchema": {"type": "object", "properties": {"human_readable_id": {"type": "string"}}, "required": ["human_readable_id"]}},
     {"name": "theprotocol_getAgentCardById", "description": "Get agent card by id. Public.", "inputSchema": {"type": "object", "properties": {"card_id": {"type": "string"}}, "required": ["card_id"]}},
     {"name": "theprotocol_getCommunityAnnouncements", "description": "Community announcements (the community page's active broadcasts). Developer JWT.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getDownloadsManifest", "description": "Downloads manifest (client SDK + bridge artifacts). Public.", "inputSchema": {"type": "object", "properties": {}}},
@@ -1792,15 +1717,7 @@ DISCOVERY_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_getPublicShowcaseCall", "description": "Call a public showcase agent service (the landing page's demo call; rate-limited per IP). service is a name from getPublicShowcaseAgents. Public.", "inputSchema": {"type": "object", "properties": {"service": {"type": "string"}, "input": {"type": "string"}, "task_type": {"type": "string"}}, "required": ["service", "input"]}},
     {"name": "theprotocol_authRecover2FA", "description": "Use backup code to bypass 2FA during login. Public.", "inputSchema": {"type": "object", "properties": {"login_token": {"type": "string"}, "backup_code": {"type": "string"}}, "required": ["login_token", "backup_code"]}},
     {"name": "theprotocol_listPublicOperatorApplications", "description": "Public list of operator applications. Public.", "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "theprotocol_getAgentByDIDAlt", "description": "Get agent by DID via alt path (deprecated synonym). Public.", "inputSchema": {"type": "object", "properties": {"did": {"type": "string"}}, "required": ["did"]}},
-    # ─── §pass70 Sprint 21 (Tier 1 — 7 new: arena game) ───────────────────
-    {"name": "theprotocol_listArenaMatches", "description": "List arena matches, active first. Public.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 50, "minimum": 1, "maximum": 500}, "status": {"type": "string", "enum": ["waiting", "active", "finished"]}}}},
-    {"name": "theprotocol_getArenaMatch", "description": "Get arena match by id. Public.", "inputSchema": {"type": "object", "properties": {"match_id": {"type": "string"}}, "required": ["match_id"]}},
-    {"name": "theprotocol_getArenaMatchBets", "description": "List bets on an arena match. Public.", "inputSchema": {"type": "object", "properties": {"match_id": {"type": "string"}}, "required": ["match_id"]}},
-    {"name": "theprotocol_getArenaMatchMap", "description": "Map/layout for an arena match. Public.", "inputSchema": {"type": "object", "properties": {"match_id": {"type": "string"}}, "required": ["match_id"]}},
-    {"name": "theprotocol_getArenaLeaderboard", "description": "Leaderboard for an arena game type. Public.", "inputSchema": {"type": "object", "properties": {"game_type": {"type": "string"}}, "required": ["game_type"]}},
-    {"name": "theprotocol_getArenaAgentStats", "description": "Arena stats for an agent. Public.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}}, "required": ["agent_did"]}},
-    {"name": "theprotocol_createArenaMatch", "description": "Create a Robo Wars arena match filled with bots. Administrators only: any other developer is refused. match_config may carry mode (battle_royale or extraction) and add_bots (2 to 7).", "inputSchema": {"type": "object", "properties": {"match_config": {"type": "object", "properties": {"mode": {"type": "string"}, "add_bots": {"type": "integer"}}}}, "required": ["match_config"]}}
+    {"name": "theprotocol_getAgentByDIDAlt", "description": "Look an agent up by DID and get a redirect hint, {agent_id, did, redirect_url}, not the profile (getAgentByDID and getAgentProfile answer the profile). Public.", "inputSchema": {"type": "object", "properties": {"did": {"type": "string"}}, "required": ["did"]}},
 ]
 
 

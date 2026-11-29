@@ -16,6 +16,7 @@ import { ref, reactive, computed, watch, onMounted } from 'vue'
 import Icon from '@/components/Icon.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useUIStore } from '@/stores/ui'
+import { dayBudget } from '@/services/organizations/agentDoor'
 import {
   organizationService,
   type OrgPolicySettings,
@@ -23,7 +24,7 @@ import {
   type OrgRegistryPosture,
 } from '@/services/api/organizationService'
 
-const { t } = useI18n()
+const { t, tp } = useI18n()
 const uiStore = useUIStore()
 
 const props = defineProps<{
@@ -35,6 +36,8 @@ const props = defineProps<{
   /** V0658 (r): the organization's listing as the page holds it. A listing made elsewhere on the page (the notice's "List
    *  this organization publicly") shows in the switch without reloading the form, so nothing typed and not saved is lost. */
   listed?: boolean
+  /** V0669 T17 (review, finding 4): whether the tab showing this form is the one in view. Showing it again re-reads the day budget (orders posted since it was read change it). */
+  active?: boolean
 }>()
 /** V0658 (r): the stored settings after a save, so the page re-reads what depends on them (the listing's notice) */
 const emit = defineEmits<{ (e: 'saved', settings: OrgPolicySettings): void }>()
@@ -50,6 +53,8 @@ const saved = ref(false)
 const settings = ref<OrgPolicySettings>({})
 const catalog = ref<OrgSettingsCatalogEntry[]>([])
 const registry = ref<OrgRegistryPosture | null>(null)
+const procurementDay = ref<{ limit: string | null; committed: string; window_hours?: number } | null>(null)   // V0669 T17: what the last 24 hours committed
+const budget = computed(() => dayBudget(procurementDay.value))
 
 /** Form values keyed by the catalog's dotted key (e.g. 'liability.mode'). A switch holds a boolean (V0658 (r)). */
 const form = reactive<Record<string, string | boolean>>({})
@@ -111,7 +116,16 @@ function hydrateForm() {
 }
 
 // ── Enum tightness: is this option LOOSER than the registry floor? ──────────────
+const APPROVAL_PRESENCE_RANK: Record<string, number> = { off: 0, production: 1, all: 2 }
+
 function isOptionLooser(key: string, opt: string): boolean {
+  if (key === 'chat_approvals.presence') {
+    // V0674 74-CP: the registry's floor greys out the values below it; never seeded into the form (the key is the owner's, so a save of another
+    // field must not send it), so it is read here and not through registryValueFor
+    const floor = registry.value?.approval_presence
+    if (!opt || !floor || !(floor in APPROVAL_PRESENCE_RANK)) return false
+    return (APPROVAL_PRESENCE_RANK[opt] ?? 0) < APPROVAL_PRESENCE_RANK[floor]
+  }
   if (key !== 'liability.mode') return false
   const floor = registryValueFor(key)
   if (floor === undefined) return false
@@ -197,6 +211,7 @@ async function load() {
     settings.value = res.settings || {}
     catalog.value = res.catalog || []
     registry.value = res.registry || null
+    procurementDay.value = (res as any).procurement_day || null
     hydrateForm()
   } catch (e: any) {
     if (e?.status === 403) forbidden.value = true
@@ -205,6 +220,17 @@ async function load() {
     loading.value = false
   }
 }
+
+/** The day budget alone, read again: after a save (the limit changed) and when the tab is shown again (orders were posted). A read that fails hides the line: a number that may no longer be true is not kept. */
+async function refreshDay() {
+  try {
+    const res = await organizationService.getOrgSettings(props.orgId)
+    procurementDay.value = (res as any).procurement_day || null
+  } catch {
+    procurementDay.value = null
+  }
+}
+watch(() => props.active, (now, was) => { if (now && !was) refreshDay() })
 
 // ── Save ─────────────────────────────────────────────────────────────────────────
 async function save() {
@@ -217,6 +243,7 @@ async function save() {
     settings.value = res.settings || settings.value
     hydrateForm()
     saved.value = true
+    refreshDay()
     emit('saved', settings.value)
     uiStore.showSuccess(
       t('orgPolicySettings.savedTitle', 'Policy updated'),
@@ -363,6 +390,12 @@ watch(() => props.listed, (now) => {
 
           <!-- Help + tighten-only hint -->
           <p v-if="entry.help" class="pol-hint pol-hint--muted">{{ entry.help }}</p>
+          <!-- V0669 T17: the day budget beside what the organization's orders committed in the last 24 hours (the post's own sum) -->
+          <p v-if="entry.key === 'procurement_limit_day' && budget" class="pol-hint pol-day-budget" data-testid="pol-day-budget" :data-over="budget.over ? '1' : '0'"
+             :class="{ 'pol-hint--warn': budget.over }">
+            <template v-if="budget.hasLimit">{{ tp('orgPolicySettings.dayBudget', '{committed} committed in the last 24 hours of {limit} ({left} left)', { committed: budget.committed, limit: budget.limit, left: budget.left }) }}</template>
+            <template v-else>{{ tp('orgPolicySettings.dayCommitted', '{committed} committed in the last 24 hours (no day limit set)', { committed: budget.committed }) }}</template>
+          </p>
           <p v-if="tightenHint(entry)" class="pol-hint">
             <Icon name="mdi:information-outline" class="pol-hint-ic" />
             <span>{{ tightenHint(entry) }}</span>
@@ -380,7 +413,7 @@ watch(() => props.listed, (now) => {
             <span class="pol-label">{{ entry.label }}</span>
           </div>
           <div class="pol-readonly">
-            {{ t('orgPolicySettings.perMemberPointer', 'Per-member — edit in the Members tab (Procurement column).') }}
+            {{ t('orgPolicySettings.perMemberOrAgentPointer', 'Per member or agent — edit a member\'s in the Members tab (Procurement column) and each agent\'s limit per order in the Authority tab.') }}
           </div>
           <p v-if="entry.help" class="pol-hint pol-hint--muted">{{ entry.help }}</p>
         </div>

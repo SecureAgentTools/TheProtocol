@@ -348,8 +348,9 @@ def prometheus_jobs(slug: str, env_label: str, operators: List[str], prom_path: 
     `join(container, net, aliases)` does the network join when given (sidecars.ensure_on_network: with the aliases the
     registry's code defaults resolve, §FRAMEKIT P3.1); the bare `docker network connect` otherwise."""
     p = Path(prom_path); s = p.read_text()
-    jobs = [(f"{slug}-registry", f"{slug}-registry:8000", "registry", slug), (f"{slug}-teg", f"{slug}-teg:8080", "teg", slug),
-            (f"{slug}-event-store", f"{slug}-event-store:8200", "event-store", slug)]
+    # V0674 74-TH: the frame's own registry only (a template-born frame's TEG and store listen on unix sockets behind mTLS sidecars: a
+    # plain target there can never answer and fires FrameComponentDown for a healthy frame); see sidecars.file_sd_targets
+    jobs = [(f"{slug}-registry", f"{slug}-registry:8000", "registry", slug)]
     for op in operators:
         jobs += [(f"{op}-registry", f"cloud-op-{op}-registry:8000", "registry", op), (f"{op}-teg", f"cloud-op-{op}-teg:8080", "teg", op)]
     add = ""
@@ -1436,8 +1437,15 @@ def assert_card_addresses(registry_url: str, log=print) -> None:
     404/410 is the only "not there". A 405 (GET on a JSON-RPC route) and a 402 (an unpaid A2A
     call) both mean the address EXISTS and answered, which is the question a published endpoint
     has to survive.
+
+    V0677 (session-release, 2026-11-25; session-lead work room seq 2111): only the frame's OWN cards are its claims. `discover` lists the cards a
+    federated frame mirrors from its peers too (is_local false): on the rebuilt Sandbox Regulator 98 of 100, most of them sandbox test fixtures at
+    .invalid hosts, and this gate refused to call it live while every federation check read true. A mirrored card's address is its home's claim,
+    read there. A registry too old to say is_local is read as before. A reserved test name (RFC 2606 / 6761, and the .agents.local fixtures) is
+    never an address anyone serves: named, never counted as dead.
     """
     import urllib.error as _ue, urllib.parse as _up, urllib.request as _ur
+    _RESERVED = (".invalid", ".test", ".example", ".localhost", ".agents.local")
 
     def _answers(url):
         for m in ("HEAD", "GET"):
@@ -1462,8 +1470,11 @@ def assert_card_addresses(registry_url: str, log=print) -> None:
         # An empty population proves nothing about the addresses; say so instead of passing.
         log("[cards] NOT MEASURED — nothing is listed on this frame yet")
         return
-    dead, checked = [], 0
+    dead, checked, mirrored, reserved = [], 0, 0, []
     for it in items:
+        if it.get("is_local") is False:      # a peer's card mirrored here: its home answers for it
+            mirrored += 1
+            continue
         try:
             with _ur.urlopen(f"{base}/api/v1/agent-cards/"
                              f"{_up.quote(str(it.get('id')), safe='')}", timeout=20) as r:
@@ -1475,6 +1486,10 @@ def assert_card_addresses(registry_url: str, log=print) -> None:
         urls = [u for u in urls if u and str(u).startswith("https://")]
         if not urls:
             continue
+        host = (_up.urlsplit(urls[0]).hostname or "").lower()
+        if host.endswith(_RESERVED) or host in ("localhost", "example.com", "example.net", "example.org"):
+            reserved.append(str(it.get("name")))
+            continue
         checked += 1
         good, why = _answers(urls[0])
         if not good:
@@ -1485,7 +1500,13 @@ def assert_card_addresses(registry_url: str, log=print) -> None:
             f"do not answer:\n  " + "\n  ".join(dead[:12]) +
             "\nA card is a published claim. Serve the address (runbook §16.2), read it from the "
             "agent's own card (§16.3), or do not publish one.")
-    log(f"[cards] {checked} published addresses, all answering")
+    extra = (f" ({mirrored} mirrored peers' cards left to their homes" if mirrored else " (") + \
+            (f"{'; ' if mirrored else ''}{len(reserved)} at reserved test hosts: {', '.join(reserved[:6])}" if reserved else "") + ")"
+    extra = "" if extra == " ()" else extra
+    if not checked:
+        log(f"[cards] NOT MEASURED — this frame publishes no card of its own with an address{extra}")
+        return
+    log(f"[cards] {checked} published address{'' if checked == 1 else 'es'}, all answering{extra}")
 
 
 def assert_mtls_everywhere(name: str, log=print) -> None:

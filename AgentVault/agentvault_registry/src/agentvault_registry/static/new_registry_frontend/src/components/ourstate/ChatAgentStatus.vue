@@ -12,9 +12,11 @@
       <li v-for="r in rows" :key="r.key" class="csb-row" :data-testid="`ost-agent-${r.key}`">
         <span class="csb-name">{{ r.name }}</span>
         <span class="csb-state" :data-state="r.state">{{ stateWord(r.state) }}</span>
+        <span class="csb-heard" :data-heard="r.listening" :data-testid="`ost-heard-${r.key}`">{{ heardWord(r.listening) }}</span>
         <span v-if="r.wake_mode" class="csb-meta">{{ tp('ourstate.thread.agentStatusMode', 'wake mode: {mode}', { mode: r.wake_mode }) }}</span>
         <span v-if="r.wakes_24h !== null" class="csb-meta" :data-testid="`ost-agent-wakes-${r.key}`">{{ tp('ourstate.thread.agentStatusWakes', '{n} wakes in 24 h', { n: r.wakes_24h }) }}</span>
         <span class="csb-meta">{{ lastWake(r) }}</span>
+        <span v-if="r.wake_rules" class="csb-meta" :data-testid="`ost-rules-${r.key}`">{{ rulesWords(r.wake_rules) }}</span>
         <span v-if="ago(r.age_s)" class="csb-meta csb-age">{{ tp('ourstate.thread.agentStatusAge', 'reported {when} ago', { when: ago(r.age_s) }) }}</span>
       </li>
     </ul>
@@ -26,7 +28,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { chatApi } from '@/services/api/chat'
-import { agoWord, cleanSessions, secondsSince, type SessionRow } from '@/services/chat/agentStatus'
+import { agoWord, cleanSessions, secondsSince, type Listening, type SeatWakeRules, type SessionRow } from '@/services/chat/agentStatus'
 
 const props = defineProps<{ token: string; conversationId: string }>()
 const { t, tp } = useI18n()
@@ -54,6 +56,19 @@ function stateWord(s: string): string {
     : s === 'unreachable' ? t('ourstate.thread.agentStatusStateUnreachable', 'unreachable') : t('ourstate.thread.agentStatusStateUnknown', 'unknown')
 }
 const ago = (s: number | null) => agoWord(s)
+/** V0677 77-LA: heard, not heard or unknown, in words; never a cause. */
+function heardWord(l: Listening): string {
+  return l === 'heard' ? t('ourstate.thread.agentStatusHeard', 'heard') : l === 'not_heard' ? t('ourstate.thread.agentStatusNotHeard', 'not heard')
+    : t('ourstate.thread.agentStatusHeardUnknown', 'heard: unknown')
+}
+/** V0677 77-LA: the seat's wake rules, only the ones it carries. */
+function rulesWords(r: SeatWakeRules): string {
+  const parts: string[] = []
+  if (r.gather_seconds !== null) parts.push(tp('ourstate.thread.agentStatusGather', 'gathers {when}', { when: agoWord(r.gather_seconds) || `${r.gather_seconds} s` }))
+  if (r.budget_per_hour !== null) parts.push(tp('ourstate.thread.agentStatusBudget', 'at most {n} wakes an hour', { n: r.budget_per_hour }))
+  if (r.quiet_hours) parts.push(tp('ourstate.thread.agentStatusQuiet', 'quiet {hours}', { hours: r.quiet_hours }))
+  return parts.join(' · ')
+}
 function lastWake(r: SessionRow): string {
   const w = agoWord(secondsSince(r.last_wake_at, Date.now()))
   return w ? tp('ourstate.thread.agentStatusLastWake', 'last wake {when} ago', { when: w }) : t('ourstate.thread.agentStatusNever', 'no wake yet')
@@ -72,5 +87,7 @@ watch(() => props.conversationId, () => { rows.value = []; shown.value = false; 
 .csb-state[data-state="active"] { border-color: var(--nc-primary, #00d2d2); color: var(--nc-primary, #00d2d2); }
 .csb-state[data-state="unreachable"], .csb-state[data-state="unknown"] { color: #a9b3c1; border-style: dashed; }
 .csb-meta { color: #a9b3c1; font-size: .72rem; }
+.csb-heard { padding: 0 8px; border-radius: 999px; border: 1px dashed var(--nc-border, rgba(255,255,255,.3)); font-size: .68rem; color: #a9b3c1; }
+.csb-heard[data-heard="heard"] { border-style: solid; border-color: var(--nc-primary, #00d2d2); color: var(--nc-primary, #00d2d2); }
 .csb-muted { margin: 4px 0 0; color: #8b96a5; font-size: .72rem; }
 </style>

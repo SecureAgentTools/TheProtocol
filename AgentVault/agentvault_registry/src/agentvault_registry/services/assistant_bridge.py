@@ -2,7 +2,8 @@
 the in-chat assistant, routers/chat.py's /conversations/{id}/assist).
 
 The bridge is a host-side wrapper around `claude -p` (scripts/commander_ai_bridge.py) riding the Commander's own Claude
-subscription: PERSONAL use, so every caller here is admin-only by construction (security.admin_credential), flag-gated
+subscription: PERSONAL use, so every caller here is admin-only by construction (security.admin_credential) and, since
+V0678 (77-AI), answers ONE account, its owner's (COMMANDER_AI_BRIDGE_OWNER_ID, owner_refusal), flag-gated
 (COMMANDER_AI_BRIDGE_ENABLED, on EU alone for his proof of concept) and rate-limited per developer. V0654 (ap), order
 gwo_03a846cb91b37628c3c6710a: an in-chat reply runs with NO tools (`tools="none"`: its prompt carries the room's lines, and a
 read tool would let a line in the room steer it into his other threads; session-lead's review, the sessions' room seq
@@ -45,6 +46,41 @@ def flag_on() -> bool:
 
 def bridge_url() -> str:
     return (os.getenv("COMMANDER_AI_BRIDGE_URL", "") or "").strip().rstrip("/")
+
+
+# V0678 77-AI: the bridge rides ONE person's own Claude subscription, so it answers ONE account, not every administrator (an
+# administrator's login can be held by others, as a frame admin's is). COMMANDER_AI_BRIDGE_OWNER_ID names that account's developer
+# id on this registry (it differs per frame). Switched on with no owner named, the bridge answers nobody: the safe direction.
+OWNER_ENV = "COMMANDER_AI_BRIDGE_OWNER_ID"
+
+
+def owner_id() -> Optional[int]:
+    """The one developer the bridge answers on this registry, or None when none is named (or the value is not a positive id)."""
+    raw = (os.getenv(OWNER_ENV, "") or "").strip()
+    try:
+        v = int(raw)
+    except ValueError:
+        if raw:
+            logger.warning("[ASSISTANT] %s=%r is not a developer id: the bridge answers nobody", OWNER_ENV, raw)
+        return None
+    return v if v > 0 else None
+
+
+def is_owner(developer: Any) -> bool:
+    o = owner_id()
+    return o is not None and int(getattr(developer, "id", 0) or 0) == o
+
+
+def owner_refusal(developer: Any) -> Optional[tuple]:
+    """Why this developer may not ask the bridge, as (status, sentence), or None when it is the owner. Asked AFTER the admin
+    check (the owner's account is an administrator's, and an administrator's scoped key is still refused there). The sentence
+    never names whose account the bridge answers."""
+    if owner_id() is None:
+        return 503, (f"The personal assistant is switched on but names no owner ({OWNER_ENV}), so it answers nobody on this "
+                     "registry.")
+    if not is_owner(developer):
+        return 403, "The personal assistant answers only its owner's account, not every administrator."
+    return None
 
 
 def _headers() -> Dict[str, str]:

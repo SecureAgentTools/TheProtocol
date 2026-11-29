@@ -1,12 +1,15 @@
 /**
  * An agent's life through the console (§FESUITE; the MCP tester's createAgent + agent_self_delete, through the page):
  * an empty fleet that says so, the quick-create sheet (credentials shown once, the genesis grant, the bond door), the
- * agent on My Agents, its own page, and its decommission. Every screen claim is read back from the API.
+ * agent on My Agents, its own page, and its decommission. Every screen claim is read back from the API: the sheet names
+ * Staking among what it unlocked only where this registry's config says staking is on, and its credentials note sends a
+ * lost secret to Reset credentials, never to Rotate signing key (which rotates the DID signing key; V0587, 390a123e).
  */
 import { test, expect } from '../support/fixtures'
 import { ledger, registerDeveloper, seedSession } from '../support/accounts'
 import { uniqueName } from '../support/env'
 import { currentRoute, openRoute, settle, toast } from '../support/ui'
+import { publicConfig } from '../support/pages'
 
 test('agent_create_view_decommission', async ({ page, context, steps, api, a11y }) => {
   const dev = await registerDeveloper(api, 'agentdev')
@@ -58,6 +61,23 @@ test('agent_create_view_decommission', async ({ page, context, steps, api, a11y 
     // 'unread' while the balance read is in flight; it must settle to some or zero, never stay unread.
     await expect(sub).not.toHaveAttribute('data-held', 'unread', { timeout: 30_000 })
     return `held: ${await sub.getAttribute('data-held')}`
+  })
+
+  await steps.run('sheet-names-what-this-registry-unlocks', 'ui:developer', async () => {
+    // the registry's own answer, read in the page (the sheet reads the same config through useRegistryConfig)
+    const cfg = await publicConfig(page)
+    expect('staking_enabled' in cfg, 'the registry config was read').toBe(true)
+    const stakingOn = cfg.staking_enabled === true
+    const sub = ((await page.locator('[data-testid="qa-success-sub"]').textContent()) || '').replace(/\s+/g, ' ')
+    expect(sub, 'the sheet says what just unlocked').toMatch(/just unlocked|yours to use now/)
+    // V0643 names the page Locks (agentvault2-69's W1 wording; quickAgent.unlocked): either word, by the switch
+    if (stakingOn) expect(sub, 'staking is on here: the sheet names its page').toMatch(/Stak|Lock/)
+    else expect(sub, 'staking is off on this registry: the sheet must not name its page').not.toMatch(/Stak|Lock/)
+    // the note sits in the closed credentials block: read as text, never opened (the block shows the secret)
+    const note = ((await page.locator('[data-testid="qa-creds-note"]').textContent()) || '').replace(/\s+/g, ' ')
+    expect(note, 'a lost secret goes to Reset credentials').toContain('Reset credentials')
+    expect(note, 'Rotate signing key rotates the DID signing key, never the client secret').not.toContain('Rotate signing key')
+    return `staking_enabled ${stakingOn}: "${sub.trim().slice(-90)}"; the note names Reset credentials`
   })
 
   await steps.run('close-sheet-agent-on-fleet', 'ui:developer', async () => {

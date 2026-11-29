@@ -37,6 +37,12 @@ export function cleanError(e: unknown): string {
   return clip(head)
 }
 
+/** What a step returns when it ran and found that it measured nothing (the reason becomes the row's skip reason):
+ *  the row is NOT MEASURED, never a pass. */
+export class NotMeasuredHere {
+  constructor(readonly reason: string) {}
+}
+
 export class Steps {
   readonly rows: StepRow[] = []
 
@@ -45,12 +51,20 @@ export class Steps {
   /**
    * Run one step. `fn` returns what the step observed (a status, a count, a sentence): it becomes the row's excerpt.
    * A thrown error marks the row unhealthy and stops the lifecycle, like a failed MCP step stops its runner.
+   * A NotMeasuredHere it returns makes the row NOT MEASURED with its reason.
    */
   async run<T>(name: string, tier: Tier, fn: () => Promise<T>): Promise<T> {
     const t0 = Date.now()
     const tool = `ui:${this.lifecycle}.${name}`
     try {
       const out = await test.step(name, fn)
+      if (out instanceof NotMeasuredHere) {
+        this.rows.push({
+          tool, tier, healthy: false, skipped: true, status: 'skip', elapsed: (Date.now() - t0) / 1000,
+          error: null, skip_reason: clip(out.reason), response_excerpt: null, kind: null,
+        })
+        return out
+      }
       this.rows.push({
         tool, tier, healthy: true, skipped: false, status: 'ok', elapsed: (Date.now() - t0) / 1000,
         error: null, skip_reason: null,

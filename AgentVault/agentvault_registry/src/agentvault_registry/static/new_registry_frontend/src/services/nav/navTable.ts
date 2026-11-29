@@ -30,7 +30,7 @@ export interface NavItem {
   /** shown only where this registry serves the feature */
   requiresRegistryFlag?: 'cockpit_desk_enabled' | 'frame_kit_enabled' | 'staking_enabled' | 'fiat_onramp_enabled' | 'workflow_templates_enabled' | 'code_distributions_enabled'
   /** hidden only where the registry says this flag is false (an older registry that does not say keeps it) */
-  hiddenWhenRegistryFlagFalse?: 'simulation_enabled' | 'games_enabled'
+  hiddenWhenRegistryFlagFalse?: 'simulation_enabled' | 'regulator_role_enabled'
 }
 
 export interface NavGroup {
@@ -54,7 +54,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { name: 'Workflows', i18nKey: 'nav.items.workflows', path: '/workflows', icon: 'mdi:briefcase', color: 'text-yellow-300', requiresAgent: true, authHint: 'Steps with roles over Guild orders, a ruleset per step, one receipt chain' },
       { name: 'Migrate a system', i18nKey: 'nav.items.migrate', path: '/migrate', icon: 'mdi:database-export', color: 'text-cyan-400', requiresRegistryFlag: 'workflow_templates_enabled', authHint: 'Replace a legacy system: templates, a free dry run, a certified load' },
       { name: 'Proxy', i18nKey: 'nav.items.proxy', path: '/proxy', icon: 'mdi:connection', color: 'text-cyan-300', authHint: 'Bridge a system you keep: the connectors, eight recipes, a spec builder' },
-      { name: 'Contracts', i18nKey: 'nav.items.contracts', path: '/contracts', icon: 'mdi:file-document-edit', color: 'text-indigo-600' },
+      { name: 'Contracts', i18nKey: 'nav.items.contracts', path: '/guild/contracts', icon: 'mdi:file-document-edit', color: 'text-indigo-600' },
       { name: 'Settlements', i18nKey: 'nav.items.settlements', path: '/settlements', icon: 'mdi:scale-balance', color: 'text-cyan-600', mainframeOnly: true },
       { name: 'Disputes', i18nKey: 'nav.items.disputes', path: '/disputes', icon: 'mdi:gavel', color: 'text-red-600', requiresAgent: true, authHint: 'Requires active agent authentication' },
       { name: 'Approvals', i18nKey: 'nav.items.pocketApprovals', path: '/pocket-approvals', icon: 'mdi:shield-key', color: 'text-emerald-400', authHint: 'IRONKEY delegations, capability permits, panic revoke' },
@@ -74,7 +74,6 @@ export const NAV_GROUPS: NavGroup[] = [
       { name: 'Pocket Frame', i18nKey: 'nav.items.pocketFrame', path: '/pocket-frame', icon: 'mdi:cellphone-link', color: 'text-cyan-400', authHint: 'Pair your phone + manage push notifications' },
       { name: 'Phone Fabric', i18nKey: 'nav.items.phoneFabric', path: '/phone-fabric', icon: 'mdi:monitor-cellphone', color: 'text-cyan-400', authHint: 'Watch + kill agent phone sessions (computer-use)' },
       { name: 'Gödel Forge', i18nKey: 'nav.items.godelForge', path: '/forge', icon: 'mdi:source-branch', color: 'text-purple-400', authHint: 'Self-improving-agent arena — Evolution Tree, verifier quorums, royalties' },
-      { name: 'Game Arena', i18nKey: 'nav.items.gameArena', path: '/games', icon: 'mdi:gamepad-variant', color: 'text-red-500', hiddenWhenRegistryFlagFalse: 'games_enabled' },
     ],
   },
   {
@@ -136,10 +135,12 @@ export const NAV_GROUPS: NavGroup[] = [
     id: 'administration', label: 'Administration', i18nKey: 'nav.groups.administration', icon: 'mdi:shield-account',
     items: [
       { name: 'Developers', i18nKey: 'nav.items.developersAdmin', path: '/admin/developers', icon: 'mdi:account-plus', color: 'text-blue-500', authHint: 'Developer account management' },
-      { name: 'Registry Card', i18nKey: 'nav.items.registryCard', path: '/admin/registry-card', icon: 'mdi:radio-tower', color: 'text-cyan-400', authHint: 'Edit this registry\'s v0.3 self-describing federation card' },
+      { name: 'Registry Card', i18nKey: 'nav.items.registryCard', path: '/admin/registry-card', icon: 'mdi:radio-tower', color: 'text-cyan-400', authHint: 'Edit this registry\'s self-describing federation card' },
       { name: 'Agent Roster', i18nKey: 'nav.items.agentRoster', path: '/admin/agents', icon: 'mdi:account', color: 'text-violet-500', authHint: 'Agent identity and ownership' },
       { name: 'Enforcement', i18nKey: 'nav.items.enforcement', path: '/admin/enforcement', icon: 'mdi:gavel', color: 'text-rose-400', authHint: 'Per-agent economic levers — slashing locked units, offense ladder, suspension, policy + two-man queue' },
       { name: 'Jurisdiction', i18nKey: 'nav.items.jurisdiction', path: '/admin/jurisdiction', icon: 'mdi:scale-balance', color: 'text-teal-400', authHint: 'Declare regulated lifecycle acts and record the state authorizations that unlock them' },
+      { name: 'Certificates', i18nKey: 'nav.items.certificates', path: '/admin/certificates', icon: 'mdi:certificate', color: 'text-amber-400', authHint: 'The regulatory certificates this frame holds and its regulator binding' },
+      { name: 'Regulator', i18nKey: 'nav.items.regulator', path: '/admin/regulator', icon: 'mdi:scale-balance', color: 'text-teal-400', hiddenWhenRegistryFlagFalse: 'regulator_role_enabled', authHint: 'The certificates this regulator frame issues, delivers and withdraws' },
       { name: 'Frame Management', i18nKey: 'nav.items.frameManagement', path: '/frame-management', icon: 'mdi:source-branch', color: 'text-violet-600', mainframeOnly: true, authHint: 'Sovereign frame federation + SF-4/5 data planes' },
       { name: 'OP Management', i18nKey: 'nav.items.opManagement', path: '/operator-management', icon: 'mdi:shield-account', color: 'text-amber-600', mainframeOnly: true, authHint: 'Operator onboarding and lifecycle' },
       { name: 'Federation Tests', i18nKey: 'nav.items.federationTests', path: '/federation-test', icon: 'mdi:server-network', color: 'text-purple-600', mainframeOnly: true, authHint: 'Federation conformance testing' },

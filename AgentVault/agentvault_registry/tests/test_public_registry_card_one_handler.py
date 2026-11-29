@@ -27,4 +27,5 @@ def test_one_route_serves_the_path(app):
 
 def test_the_documentation_describes_the_handler_that_answers(app):
     op = app.openapi()["paths"][PATH]["get"]
-    assert [p["name"] for p in op.get("parameters", [])] == ["peer"]
+    # V0677 77-K1: the self card can be asked for in the newest shape (?version=0.7), as on the well-known route
+    assert [p["name"] for p in op.get("parameters", [])] == ["peer", "version"]

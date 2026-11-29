@@ -163,7 +163,7 @@ async def test_each_write_of_the_store_refuses_with_the_sentence_before_it_touch
 # A regulator's rules as policy within the allowed set: data residency (regions), retention (days), approval thresholds (amounts), reporting (an interval and a label).
 # Proposed, checked and voted like any content change; applied to the organization's own space (organizations.settings.compliance_packs[name]).
 
-PACK = {"rules": {"data_residency": {"regions": ["de", "fr"]}, "retention": {"audit_log_days": 2555, "chat_message_days": 365},
+PACK = {"rules": {"data_residency": {"regions": ["de", "fr"]}, "retention": {"audit_log_days": 300, "chat_message_days": 365},   # V0673 73-P1: within the 365-day cap
                   "approval_thresholds": {"payment_amount": 5000, "contract_amount": 25000}, "reporting": {"interval_days": 90, "label": "Quarterly report to the supervisor"}}}
 
 
@@ -173,7 +173,8 @@ def test_the_compliance_pack_is_the_sixth_kind():
 
 def test_a_pack_inside_the_allowed_set_passes_and_its_verdict_carries_the_rules_it_will_apply():
     v = check("compliance_pack", "eu-retention", PACK)
-    assert v["ok"] is True and v["after"] == PACK["rules"] and "allowed_set" in v["rules"]
+    # V0673 73-P1: each rule is stored with the mode it was voted with, shadow when the pack names none
+    assert v["ok"] is True and v["after"] == {r: {**b, "mode": "shadow"} for r, b in PACK["rules"].items()} and "allowed_set" in v["rules"]
     assert check("compliance_pack", "eu-retention", {"rules": {"retention": {"audit_log_days": 90}}})["ok"]
 
 
@@ -203,9 +204,45 @@ def test_a_pack_has_a_name_and_only_a_rules_field():
 
 
 def test_nothing_outside_the_fast_lane_reads_the_compliance_packs_so_no_rail_enforces_one():
-    """The pack is a declaration (stored, voted, carried in the signed report) and the console says so in one sentence. That sentence is true only while nothing else reads
-    organizations.settings.compliance_packs: a rail that starts to must change this test and the sentence together."""
+    """The pack is a declaration (stored, voted, carried in the signed report) and the console says so in one sentence. That sentence is true only while no rail reads
+    organizations.settings.compliance_packs: a rail that starts to must change this test and the sentence together.
+
+    V0673 73-P1: the modules that name the packs are the checker, the content-change rail and the ONE reader the rails will call (services/pack_rules); and the rails
+    that call that reader are listed here by name, so each order that makes a rule act (P2 onward) adds its rail to RAILS and changes chapter 40's sentence. P1 adds
+    the reader and no rail; P2 the spend gate and the treasury's draw check (approval_thresholds)."""
+    import ast
     import pathlib
     src = pathlib.Path(cc.__file__).resolve().parents[1]
-    readers = sorted(str(p.relative_to(src)) for p in src.rglob("*.py") if "static" not in p.parts and "compliance_packs" in p.read_text(encoding="utf-8"))
-    assert readers == ["services/compliance_packs.py", "services/content_changes.py"], readers
+    files = [p for p in src.rglob("*.py") if "static" not in p.parts]
+    readers = sorted(str(p.relative_to(src)) for p in files if "compliance_packs" in p.read_text(encoding="utf-8"))
+    # V0673 73-P8: main.py names the public registry-config's `compliance_packs_mode` field (the frame's switch, read through the route module): it reads no pack
+    # V0673 73-P7: verifier/facts.py reads the stored packs for the independent verifier's two coherence rules. It imports nothing of the registry, enforces nothing
+    # and only alerts, so it is a reader and no rail (it is not in RAILS below: it calls no pack_rules)
+    # V0677 77-K1: the `compliance_packs_mode` field moved from main.py to services/registry_card_posture.py, the one function registry-config and the registry
+    # card's posture block read; it names the frame's switch and reads no pack
+    assert readers == ["services/compliance_packs.py", "services/content_changes.py", "services/pack_rules.py", "services/registry_card_posture.py",
+                       "verifier/facts.py"], readers
+
+    def calls_the_reader(p):
+        for node in ast.walk(ast.parse(p.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom) and ((node.module or "").split(".")[-1] == "pack_rules" or any(a.name == "pack_rules" for a in node.names)):
+                return True
+            if isinstance(node, ast.Import) and any(a.name.split(".")[-1] == "pack_rules" for a in node.names):
+                return True
+        return False
+    RAILS = ["background_tasks/audit_retention_worker.py",        # V0673 73-P4: retention.audit_log_days, the organization's own audit rows
+             "background_tasks/chat_retention_sweeper.py",        # V0673 73-P3: retention.chat_message_days, the sweep of the organization's rooms
+             "routers/federation_sync.py",                        # V0673 73-P5b: data_residency at the card export (the organization's cards to a peer outside its regions)
+             "routers/guild.py",                                  # V0673 73-P5: data_residency at a Guild award (the poster organization's pack);
+                                                                  # V0677 77-A11: agreed_tests at the same award
+             "routers/org_compliance_pack.py",                    # V0673 73-P8: the organization's compliance-pack READ (members see the rules, the
+                                                                  # counts and the holds; it acts on nothing, so no rule is enforced by it)
+             "security.py", "services/chat_federation.py",        # ... and the delivery that states the window to the rooms' copies
+             "services/chat_room_files.py",                       # V0674 74-AT: data_residency (and the room's enforced window) at a copy's file fetch
+             "services/chat_rooms.py",                            # V0673 73-P5: data_residency at a room's invite and join
+             "services/compliance_check_residency.py",            # V0679 79-CDP: data_residency against the peers' regions on the compliance poll;
+                                                                  # enforcing touches the organization's own cards (74-RT's act), never the peer
+             "services/content_changes.py",                       # V0674 74-RT: the pack write asks whether residency tightened, and touches the organization's cards
+             "services/org_treasury.py",                          # V0673 73-P2: the spend gate (payments, contracts) and the treasury's draws
+             "services/pack_report.py"]                           # V0673 73-P6: reporting, the signed report on its interval
+    assert sorted(str(p.relative_to(src)) for p in files if p.name != "pack_rules.py" and calls_the_reader(p)) == RAILS

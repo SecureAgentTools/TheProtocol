@@ -4,6 +4,11 @@
  * a bid is a provider act, gated by the bond) bids; the poster awards the bid; the provider delivers; the poster rates
  * and accepts, and the payee is paid the bounty less the Guild fee the order was quoted. The page refuses amounts that
  * are not amounts before anything leaves it. Every state is read back from the API; the money from the TEG.
+ *
+ * V0678 (the console proof's group A): from 1,100 px /guild is the work desk (77-W2a), and each door is followed to its place. The poster
+ * posts through the desk's Post a task, which opens the board's own form (?post=1 keeps the board for that visit, so the poster's later
+ * steps meet the board as before). The provider, coming to /guild fresh, finds the task on the desk's Board tab, chooses it with the
+ * keyboard and bids on the order's own page (Open the order); after the award it finds the task on My work and hands in there.
  */
 import { test, expect } from '../support/fixtures'
 import { agentBalance, seedSession } from '../support/accounts'
@@ -81,20 +86,21 @@ test('guild_post_bid_award_deliver_pay', async ({ page, context, steps, api, a11
   await steps.run('provider-bids', 'ui:agent', async () => {
     await openRoute(prov, '/guild')
     await waitActing(prov, U.did)
-    await expect(prov.getByRole('button', { name: /all \(admin\)/i }), 'a member is not offered the admin view').toHaveCount(0)
-    const door = prov.locator(`[data-testid="gld-open-${oid}"]`)
-    await expect(door, 'the task is on the open board').toBeVisible({ timeout: 30_000 })
+    await expect(prov.locator('[data-testid="wd-tab-all"]'), 'a member is not offered the admin view').toHaveCount(0)
+    const door = prov.locator(`[data-testid="wd-row-order:${oid}"]`)
+    await expect(door, "the task is on the desk's Board tab").toBeVisible({ timeout: 30_000 })
     await door.focus()
     await prov.keyboard.press('Enter')
-    const price = prov.getByRole('spinbutton', { name: /your price/i })
-    await expect(price, 'the keyboard opened the task').toBeVisible()
+    await expect(prov.locator('[data-testid="wd-pane"] h2'), 'the keyboard chose the task').toHaveText(title, { timeout: 30_000 })
+    await prov.locator('[data-testid="wd-pane-order"]').click()
+    const price = prov.locator('[data-testid="gop-bid-price"]')
+    await expect(price, "the pane's door opens the order's own page, and its bid").toBeVisible({ timeout: 30_000 })
     await price.fill(String(BOUNTY + 1))
-    await expect(prov.locator('[data-testid="gld-bid-warn"]'), 'a price above the bounty is refused on the page').toBeVisible()
+    await expect(prov.locator('[data-testid="gop-bid-problem"]'), 'a price above the bounty is refused on the page').toBeVisible()
     await price.fill('4')
-    await prov.getByRole('textbox', { name: /why you/i }).fill('Done this a hundred times.')
     await stillFrame(prov)
     await a11y(prov, 'guild-detail-bid')
-    await prov.locator('.gld-act-bid').getByRole('button', { name: /^bid$/i }).click()
+    await prov.locator('[data-testid="gop-bid"]').click()
     await toast(prov, 'success', /bid placed/i)
     await expect.poll(async () => ((await readOrder())?.bids || []).filter((b: any) => b.bidder_did === U.did).length,
       { timeout: 30_000, message: 'the bid is on the order' }).toBe(1)
@@ -113,13 +119,16 @@ test('guild_post_bid_award_deliver_pay', async ({ page, context, steps, api, a11
   })
 
   await steps.run('provider-delivers', 'ui:agent', async () => {
-    await prov.getByRole('button', { name: /^in progress$/i }).click()
-    await prov.locator(`[data-testid="gld-open-${oid}"]`).click()
-    const deliverable = prov.getByRole('textbox', { name: /deliverable/i })
+    await openRoute(prov, '/guild/my-work')
+    const row = prov.locator(`[data-testid="wd-row-order:${oid}"]`)
+    await expect(row, 'the awarded task is on My work').toBeVisible({ timeout: 30_000 })
+    await row.click()
+    await prov.locator('[data-testid="wd-pane-order"]').click()
+    const deliverable = prov.locator('[data-testid="gop-submit-text"]')
     await expect(deliverable, 'the awarded worker is asked to deliver').toBeVisible({ timeout: 30_000 })
     await deliverable.fill('The note says: ship it, measure it, keep it.')
-    await prov.locator('.gld-act-bid').getByRole('button', { name: /^submit$/i }).click()
-    await toast(prov, 'success', /submitted/i)
+    await prov.locator('[data-testid="gop-submit"]').click()
+    await toast(prov, 'success', /handed in/i)
     await expect.poll(status, { timeout: 30_000 }).toBe('submitted')
     return 'work submitted'
   })
