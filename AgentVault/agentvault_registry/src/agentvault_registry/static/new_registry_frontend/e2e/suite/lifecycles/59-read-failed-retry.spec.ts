@@ -47,7 +47,7 @@ const PAGES: Record<Audience, PageEntry[]> = {
   member: ['/agora', { path: '/attestations', label: '/attestations (its list)', failOnly: ATTESTATIONS_CALL }, '/bundles', '/cockpit', '/disputes', '/flare-manager', '/organization', '/pocket-frame',
     '/senate', '/support', '/webhooks'],
   admin: ['/admin/chatdesk', '/admin/fiat-ops', '/admin/forensics', '/admin/fx', '/admin/mcp-tester',
-    // V0577 (09): the AGORA command header, the jurisdiction sections, the two-man queue, the moderation queue, CI/CD
+    // V0577 (09): the AGORA command header, the jurisdiction sections, the pending enforcement queue, the moderation queue, CI/CD
     '/admin/agora', '/admin/jurisdiction', '/admin/enforcement', '/admin/marketplace', '/admin/cicd'],
 }
 const QUIET: Record<Audience, string> = { visitor: '/contact', member: '/api-keys', admin: '/api-keys' }

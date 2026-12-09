@@ -68,9 +68,9 @@ export const missionControlTour: GuidedTour = {
     },
     {
       id: 'vitals', title: 'The network, honestly counted', anchor: 'mc-vitals', placement: 'left',
-      body: 'Registries up, supply, agents, events, latency — across all three sovereign frames.\n\n' +
-        'The sandbox tier is **off by design**, so it is excluded from the health score instead of ' +
-        'being counted as five things down.',
+      body: 'Registries up, supply, agents, events, latency — across every registry this network watches.\n\n' +
+        'The sandbox tier is **off by design**, so its probes are excluded from the health score (the line ' +
+        'under the tiles says how many) instead of being counted as things down.',
     },
     {
       id: 'quick', title: 'Act without leaving', anchor: 'mc-quick-actions', placement: 'left',

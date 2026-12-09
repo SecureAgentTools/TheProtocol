@@ -66,6 +66,18 @@ def _D(v, default="0") -> Decimal:
         return Decimal(default)
 
 
+def env_inputs() -> Dict[str, bool]:
+    """The keeper's three env inputs as its worker reads them; the fourth input is the console toggle (the config row,
+    read every cycle). V0682 82-S4 (F9): one place for the worker's gate and for the admin status that names them. The
+    passport is the venue's own reading (no passport venue, no gateway to keep solvent); the TEG is where top-ups move."""
+    from ..services.exchange_passport import passport_enabled
+    return {
+        "GATEWAY_KEEPER_ENABLED": _truthy(os.getenv("GATEWAY_KEEPER_ENABLED", "false")),
+        "EXCHANGE_PASSPORT_ENABLED": passport_enabled(),
+        "TEG_API_BASE_URL": bool((os.getenv("TEG_API_BASE_URL", "") or "").strip()),
+    }
+
+
 class GatewayFloatKeeper(BackgroundWorker):
     worker_id = "gateway_float_keeper"
     leader_key = "gateway_float_keeper:leader"
@@ -79,13 +91,12 @@ class GatewayFloatKeeper(BackgroundWorker):
 
     # ── gating ───────────────────────────────────────────────────────────────
     def _should_run(self) -> bool:
-        if not _truthy(os.getenv("GATEWAY_KEEPER_ENABLED", "false")):
-            return False
-        if not _truthy(os.getenv("EXCHANGE_PASSPORT_ENABLED", "false")):
-            return False  # no passport venue → no gateway to keep solvent
-        if not (os.getenv("TEG_API_BASE_URL", "") or "").strip():
-            return False
-        return True
+        return all(env_inputs().values())
+
+    @property
+    def gate_label(self) -> str:
+        """The env inputs that are off, which the base records as the roster row's gate when the keeper does not start."""
+        return " + ".join(k for k, v in env_inputs().items() if not v)
 
     async def _load_config(self, db):
         from .. import models
@@ -312,12 +323,21 @@ async def start_gateway_float_keeper() -> None:
     if _singleton is not None:
         return
     _singleton = GatewayFloatKeeper()
-    if not _singleton._should_run():
-        logger.info("[gateway_float_keeper] disabled via env gate "
-                    "(GATEWAY_KEEPER_ENABLED / EXCHANGE_PASSPORT_ENABLED / TEG_API_BASE_URL)")
-        return
+    # V0682 82-S4 (F9): start() even when an input is off. The base declares the worker before its gate, so a keeper
+    # that does not run is a roster row reading disabled, its gate naming the inputs that are off; returning before
+    # start() left no row at all, and nothing could tell "off" from "never declared".
+    off = _singleton.gate_label
     await _singleton.start()
+    if off:
+        logger.info(f"[gateway_float_keeper] not started: {off} off (it needs GATEWAY_KEEPER_ENABLED, "
+                    "EXCHANGE_PASSPORT_ENABLED reading exactly true, TEG_API_BASE_URL, and its console toggle)")
+        return
     logger.info("[gateway_float_keeper] STARTED (passport gateway solvency keeper, move-only top-up)")
+
+
+def started() -> bool:
+    """Whether this process started the keeper's worker (each process starts it; the leader lease decides who cycles)."""
+    return bool(_singleton is not None and _singleton.running)
 
 
 async def stop_gateway_float_keeper() -> None:

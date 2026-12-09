@@ -60,8 +60,12 @@ class FakeContext:
         self.logger = logging.getLogger(f"theprotocol.proxy.test.{proxy_name}")
         self.state = _MemoryState()
         self.calls: List[Dict[str, Any]] = []
+        self.refusals: List[Dict[str, Any]] = []     # what a source said it refused (Source.refused)
         self._answers = answers
         self._secrets = dict(secrets or {})
+
+    def refused(self, why: str, **detail: Any) -> None:
+        self.refusals.append({"why": why, **detail})
 
     def secret(self, ref: str) -> str:
         if ref not in self._secrets:

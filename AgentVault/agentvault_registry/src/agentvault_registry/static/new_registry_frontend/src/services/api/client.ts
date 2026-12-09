@@ -9,6 +9,7 @@ import { errorHandler } from '@/utils/errorHandler'
 import { useLogger } from '@/composables/useLogger'
 import { useI18n } from '@/composables/useI18n'
 import { adminFlagsFor, mayCall, noteRefusal } from './adminGuard'
+import { hashPagePath, isSessionFreePage } from '@/services/sessionFreePages'
 
 const log = useLogger('apiClient')
 
@@ -89,7 +90,7 @@ export function isFormDataBody(data: unknown): data is FormData {
 
 /** The console's page as the hash router shows it (path only, no query). */
 export function currentPagePath(): string {
-  try { return (window.location.hash || '').replace(/^#/, '').split('?')[0] || '/' } catch { return '' }
+  return hashPagePath()
 }
 
 /** §FESUITE (2026-10-09; agentvault2-b2 named it 2026-10-05): a READ whose page is gone does not speak on the next
@@ -199,7 +200,9 @@ apiClient.interceptors.request.use(
     // §FEFRAME W3: a token the CALLER named is not second-guessed (it was overwritten with the active agent's or the
     // developer's, whichever the tier guessed); W1's rule still holds: it never travels to another registry
     const callerToken = explicitAuthorization(requestConfig)
-    if (!agentTier) {
+    // V0683 83-DX: a request asked on a session-free page goes out with no credential and asks nothing first
+    const sessionFree = isSessionFreePage(tagged.askedOnPage)
+    if (!agentTier && !sessionFree) {
       const url = requestConfig.url || ''
       const devToken = authStore.token
       if (devToken && isJwtExpired(devToken) && !url.includes('/auth/refresh') && !url.includes('/auth/login')
@@ -217,7 +220,10 @@ apiClient.interceptors.request.use(
     let token: string | null = null
     let sent: SentTier = 'public'
     
-    if (agentTier) {
+    if (sessionFree) {
+      // public, whatever the tier: no token is attached and none a default carried goes (its refusal ends nothing)
+      requestConfig.headers.delete?.('Authorization')
+    } else if (agentTier) {
       // §FEFRAME W3: a token about to lapse is re-minted on its own road first (an owner token lives 30 minutes)
       try { await authStore.ensureFreshAgentToken?.() } catch { /* the request goes out; a 401 says the rest */ }
       // Use agent token for agent-specific endpoints
@@ -416,7 +422,9 @@ apiClient.interceptors.response.use(
       //   - the refresh cannot be asked (network, 5xx)                                      -> nothing ends
       // A 401 on an agent token, a foreign registry, a public read or a token the caller named ends nothing. A session
       // that never existed cannot expire (§DISCPUBLIC). The end itself stays LOCAL (§FEFRAME W1).
-      const askSession = !!requestConfig && asksAboutSession({
+      // V0683 83-DX: a session-free page asks nothing about the session (it needs none; the router guard settles the
+      // session on the way out of it)
+      const askSession = !!requestConfig && !isSessionFreePage() && asksAboutSession({
         sent, hasSession, isLogin: isLoginEndpoint, isRefresh: isRefreshEndpoint, onLoginPage: isOnLoginPage,
         skip: requestConfig._skipLogoutOn401 === true,
       })
@@ -433,6 +441,9 @@ apiClient.interceptors.response.use(
         }
         if (verdict === 'refused') {
           await authStore.endLocalSession(`401 on ${requestUrl} after the refresh failed (the session itself was refused)`)
+          // V0683 83-DX: a tab that moved to a session-free page while the session was asked stays there; any other
+          // page goes to sign-in
+          if (isSessionFreePage()) return Promise.reject(error)
           window.location.href = '#/login'
           const { t } = useI18n()   // V0677 77-TR1: the notice in the reader's language
           uiStore.showError(t('apiClient.sessionExpired.title', 'Session Expired'), t('apiClient.sessionExpired.body', 'Please log in again to continue.'))
@@ -448,8 +459,9 @@ apiClient.interceptors.response.use(
       }
     }
     
-    // Handle rate limiting
-    if (error.response?.status === 429) {
+    // Handle rate limiting. V0683 83-DY: a request that says its 429 in its own words asks for no notice here
+    // (`quietRateLimit`, the device removal's link page)
+    if (error.response?.status === 429 && !(error.config as { quietRateLimit?: boolean } | undefined)?.quietRateLimit) {
       const retryAfter = error.response.headers['retry-after']
       const { t, tp } = useI18n()   // V0677 77-TR1: the notice in the reader's language
       uiStore.showWarning(
@@ -534,5 +546,7 @@ declare module 'axios' {
   interface AxiosRequestConfig {
     /** §FESUITE: statuses this request expects as an answer, not an error; the client shows no global toast for them. */
     expectedStatuses?: number[]
+    /** V0683 83-DY: the caller says a 429 in its own words; the client shows no rate-limit notice for this request. */
+    quietRateLimit?: boolean
   }
 }

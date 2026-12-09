@@ -20,7 +20,7 @@
         <OrgMark v-if="counterpartyOrg" :mark="counterpartyOrg" :local="counterparty.ptype === 'agent'"
                  class="ost-org-mark" data-testid="ost-counterparty-org" />
       </template>
-      <span v-else-if="room" class="ost-who ost-room-head" data-testid="ost-room-head">
+      <span v-else-if="room" class="ost-who ost-room-head" data-testid="ost-room-head" data-tour="ourchat-room">
         <span class="ost-room-title">
           <!-- V0657 (b), item 5: the room's organization by its logo (hosted by this registry) and its live name;
                the members' own organization page is a click away -->
@@ -50,6 +50,7 @@
         {{ t('ourstate.thread.search', 'Search') }}</button>
       <!-- V0652 (ak): the settings button says what it is, on every surface (he could not find the bare dots) -->
       <button ref="menuBtn" type="button" class="ost-menu-btn ost-settings-btn" :class="{ open: menuOpen }" data-testid="ost-menu"
+              :data-tour="room ? 'ourchat-room-settings' : undefined"
               :aria-label="t('ourstate.settings.button', 'Settings and actions for this conversation')"
               :title="t('ourstate.settings.button', 'Settings and actions for this conversation')"
               aria-haspopup="menu" :aria-expanded="menuOpen ? 'true' : 'false'"
@@ -287,6 +288,7 @@
                @message="openMemberThread" @mention="insertMention" />
     <!-- V0670 70-C1 (design B0b): an organization's room, or a room whose owner named the organization that owns it -->
     <OurChatApprovals v-if="hasOrgRails(kind, room)" ref="approvalsPanel" compact :narrow="narrowPane(paneWidth)"
+                      :in-pocket="inPocket"
                       :conversation-id="convId" :token="token" :focus-id="focusApprovalId"
                       @count="approvalsCount = $event" @late="onApprovalsLate" />
     <!-- V0652 (ac): the room's status board, pinned beside the approvals (in the side panel when it shows) -->
@@ -413,6 +415,11 @@
                 :title="timeTitle(m.created_at, appLocale())" :data-testid="`ost-time-${m.seq}`"
                 @click="toggleFullTime(m.id)">{{ fullTimeId === m.id ? timeTitle(m.created_at, appLocale())
                   : timeLabel(m.created_at, Date.now(), appLocale()) }}</time>
+          <!-- V0682 82-DP: a line of your own this registry has not delivered to every registry the thread is copied to yet -->
+          <span v-if="waitingOn(m) && onMySide(m) && !m.deleted && m.kind !== 'system'" class="ost-waiting" role="status"
+                :data-testid="`ost-waiting-${m.seq}`"
+                :title="tp('ourstate.delivery.waitingTitle', 'Stored here, not delivered to {names} yet', { names: waitingOn(m)!.join(', ') })">
+            {{ tp('ourstate.delivery.waiting', 'not yet at {names}', { names: waitingOn(m)!.join(', ') }) }}</span>
           <!-- V0662: an edited line says so; pressing it reads the earlier texts (kept for the record) -->
           <button v-if="m.edited_at && !m.deleted && m.kind !== 'system'" type="button" class="ost-edited" :data-testid="`ost-edited-${m.seq}`"
                   :title="t('ourstate.thread.editedTitle', 'Edited. Press to see the earlier text.')"
@@ -609,16 +616,32 @@
           </button>
         </div>
         <!-- V0662: files pasted or dropped wait here until Send; the cross takes one back -->
-        <div v-if="staged.length" class="ost-staged" data-testid="ost-staged">
-          <span v-for="f in staged" :key="f.id" class="ost-chip" :data-testid="`ost-staged-${f.id}`" :data-kind="f.kind">
+        <div v-if="staged.length || refused.length" class="ost-staged" data-testid="ost-staged">
+          <span v-for="f in staged" :key="f.id" class="ost-chip" :data-testid="`ost-staged-${f.id}`" :data-kind="f.kind" :data-state="f.state || null">
             <img v-if="f.kind === 'image' && thumbOf(f)" class="ost-chip-thumb" :src="thumbOf(f)" alt="" data-testid="ost-chip-thumb" />
             <Icon v-else name="mdi:file-document" />
             <span class="ost-chip-name" :title="f.name">{{ f.name }}</span>
-            <span class="ost-chip-size">{{ humanSize(f.bytes) }}</span>
+            <span v-if="f.state === 'uploading'" class="ost-chip-state" data-testid="ost-chip-uploading" role="status">{{ t('ourstate.thread.uploading', 'uploading…') }}</span>
+            <span v-else-if="f.state === 'failed'" class="ost-chip-state ost-chip-failed" data-testid="ost-chip-failed" :title="f.why">{{ f.why }}</span>
+            <span v-else class="ost-chip-size">{{ humanSize(f.bytes) }}</span>
             <button type="button" class="ost-chip-x" :data-testid="`ost-unstage-${f.id}`"
                     :aria-label="tp('ourstate.thread.unstage', 'Remove {name}', { name: f.name })"
                     @click="unstage(f.id)"><Icon name="mdi:close" /></button>
           </span>
+          <!-- V0683 83-FC: a refused file stays where it was refused: its name, why, and a cross -->
+          <span v-for="r in refused" :key="r.id" class="ost-refused" :data-testid="`ost-refused-${r.id}`">
+            <Icon name="mdi:alert-circle-outline" />
+            <span class="ost-chip-name" :title="r.name">{{ r.name }}</span>
+            <span class="ost-refused-why" :title="r.why">{{ r.why }}</span>
+            <button type="button" class="ost-chip-x" :data-testid="`ost-refused-x-${r.id}`"
+                    :aria-label="tp('ourstate.thread.refusedDismiss', 'Dismiss {name}', { name: r.name })"
+                    @click="dismissRefused(r.id)"><Icon name="mdi:close" /></button>
+          </span>
+        </div>
+        <div v-if="askRefused && refused.length" class="ost-refused-ask" data-testid="ost-refused-ask" role="group" aria-live="polite">
+          <span class="ost-refused-q" data-testid="ost-refused-q">{{ refusedAskText }}</span>
+          <button type="button" class="ost-hint-send" data-testid="ost-refused-send" @click="sendWithoutRefused">{{ staged.length ? t('ourstate.thread.refusedSendRest', 'Send the rest') : t('ourstate.thread.refusedSendText', 'Send the text only') }}</button>
+          <button type="button" ref="keepEditingBtn" class="ost-hint-send" data-testid="ost-refused-keep" @click="keepEditing">{{ t('ourstate.thread.refusedKeep', 'Keep editing') }}</button>
         </div>
         <!-- V0662: the handle (drag it, or use the arrow keys; Enter or Escape gives the size back), the tools, the full-height editor -->
         <div class="ost-grip" data-testid="ost-grip-row">
@@ -1007,7 +1030,7 @@
     <!-- §OURSTATE-2 members sheet: who has opened the room, live org roles,
          and the operator ops the brain OFFERS (server re-gates live). -->
     <div v-if="membersOpen" class="ost-sheet-veil" @click.self="membersOpen = false">
-      <div class="ost-sheet" role="dialog" :aria-label="t('ourstate.rooms.members', 'Members')" data-testid="ost-members">
+      <div class="ost-sheet" role="dialog" :aria-label="t('ourstate.rooms.members', 'Members')" data-testid="ost-members" data-tour="ourchat-members">
         <h3>{{ t('ourstate.settings.membersTitle', 'Who has opened this room') }}</h3>
         <p class="ost-audit-note">{{ t('ourstate.rooms.membersNote', 'Members who have opened the room. Roles are the org roster, live.') }}
           <router-link to="/organization" class="ost-roster-door" data-testid="ost-roster" @click="membersOpen = false">{{ t('ourstate.settings.roster', "The organization's whole roster") }} ›</router-link></p>
@@ -1019,7 +1042,7 @@
             <!-- V0662: a seat in this room only, held with no membership in the organization -->
             <span v-if="mb.guest" class="ost-role ost-guest-chip" :data-testid="`ost-guest-${mb.developer_id || mb.agent_did}`">{{ t('ourstate.thread.guestChip', 'guest') }}</span>
             <!-- V0677 77-H3: a hand, under its parent: the parent, and its permit's scope and end -->
-            <span v-if="mb.hand" class="ost-role ost-hand-chip" :data-testid="`ost-hand-${mb.agent_did}`">{{ handChip(mb.hand, tp) }}</span>
+            <span v-if="mb.hand" class="ost-role ost-hand-chip" :data-testid="`ost-hand-${mb.agent_did}`" data-tour="ourchat-hand">{{ handChip(mb.hand, tp) }}</span>
             <span v-if="mb.hand" class="ost-hand-scope" :data-testid="`ost-hand-scope-${mb.agent_did}`">{{ handScope(mb.hand, t, tp, fmtDateTime) }}</span>
           </span>
           <span class="ost-member-ops">
@@ -1335,6 +1358,7 @@ import { useActingContext } from '@/composables/useActingContext'
 import { useChatStream } from '@/composables/useChatStream'
 import { useThreadCatchUp } from '@/composables/useThreadCatchUp'
 import { mergeBySeq, firstUnreadIndex } from '@/services/chat/catchUp'
+import { applyDeliveryWaiting, createDeliveryWatch, waitingCount, waitingOn } from '@/services/chat/deliveryWaiting'
 import { ANCHOR_MS, keepAnchored, type Anchor } from '@/services/chat/unreadAnchor'
 import { useRelayHold } from '@/composables/useRelayHold'
 import { useFocusTrap } from '@/composables/useFocusTrap'
@@ -1482,6 +1506,7 @@ const counterpartyDid = computed(() =>
 // later thread's device cache, and the later thread marked read up to the earlier one's last message.
 async function load() {
   const id = convId.value
+  deliveryWatch.stop()   // V0682 82-DP: the page this reads says what still waits
   endAnchor()   // V0654: a reload (a switch, the socket back) starts from its own scroll
   // §OURSTATE-5d — the cache is a HEAD START, never the truth: paint what this
   // device already holds (only ever present when the sealed vault could
@@ -1511,6 +1536,7 @@ async function load() {
     pageBound.value = Number(r.page_bound || 40)
     hosting.value = r.hosting || null
     retentionHours.value = r.retention_hours ?? null
+    deliveryWatch.read(ownWaiting())
     // Best-effort and never blocking: the thread paints from the stored cards
     // first, then upgrades any receipt still mid-flight.
     void refreshSettlements()
@@ -1827,6 +1853,7 @@ async function catchUpThread() {
   if (merged.gap) { await load(); return }
   if (!merged.added) {
     if (merged.updated) messages.value = merged.messages as any     // V0652 (aa): a card moved while away
+    deliveryWatch.read(ownWaiting())
     return
   }
   const atEnd = nearBottom()
@@ -1839,6 +1866,7 @@ async function catchUpThread() {
     }
   }
   messages.value = merged.messages
+  deliveryWatch.read(ownWaiting())
   lastSeq.value = Math.max(lastSeq.value, Number(r.last_seq || 0))
   // V0652 (y): any approval card in what came back, not only the newest message (a decided card under later messages)
   if (r.messages.some((m: any) => touchesApprovals(m))) void approvalsPanel.value?.refresh()
@@ -1904,6 +1932,7 @@ function ingest(m: any) {
   // place holds and the pill counts it. The reader's own line always takes them down.
   const arrival = noteArrival(newBelow.value, { seq: Number(m.seq), wasNearBottom: wasNear, mine: isMine(m) })
   newBelow.value = arrival.below
+  if (copiedFromHere.value && onMySide(m)) deliveryWatch.sent()   // V0682 82-DP: read again whether it has reached them
   if (arrival.place === 'scroll' && !anchor?.active()) void nextTick().then(scrollBottom)   // V0654: below a held NEW line it waits
 }
 
@@ -2255,7 +2284,7 @@ const composerCtx = computed(() => ({
 }))
 const completionsList = computed(() => completions(input.value, composerCtx.value))
 const sendDisabled = computed(() => sending.value || serviceBusy.value || serviceInflight.value ||
-  (!input.value.trim() && !staged.value.length) || myState.value === 'left')
+  (!input.value.trim() && !staged.value.length && !refused.value.length) || myState.value === 'left')
 
 /* ── §OURSTATE-7 B — /help as a grouped, colour-coded sheet ──
    It was `SLASH_COMMANDS.map(c => c.usage).join(' · ')` dropped into the
@@ -2848,6 +2877,21 @@ const relayHold = useRelayHold({
   },
 })
 const pendingLines = relayHold.lines
+/* V0682 82-DP: a line of your own still on its way to another registry. The page marks the reader's lines this registry
+   has not delivered to every registry the thread is copied to (`delivery_waiting`); after a line of your own in such a
+   thread, and while one waits, the thread reads the marks again (services/chat/deliveryWaiting.ts). */
+const copiedFromHere = computed(() => hosting.value?.here === true && Array.isArray(hosting.value?.copies) && hosting.value.copies.length > 0)
+function ownWaiting(): number { return waitingCount((messages.value as any[]).filter((m) => onMySide(m))) }
+async function readDeliveryMarks(): Promise<number> {
+  const id = convId.value
+  if (!id || !token.value) return 0
+  const r = await chatApi.getMessages(token.value, id, undefined, 40, joinConfirmed.value)
+  if (id !== convId.value || !Array.isArray(r?.messages)) return 0
+  const a = applyDeliveryWaiting(messages.value as any[], r.messages)
+  if (a.changed) messages.value = a.messages as any
+  return ownWaiting()
+}
+const deliveryWatch = createDeliveryWatch({ check: readDeliveryMarks })
 const relayFrame = computed(() => String(hosting.value?.registry || '') || t('pocket.send.thisRegistry', 'this registry'))
 const retentionHours = ref<number | null>(null)
 
@@ -3794,10 +3838,18 @@ function onFormatKey(e: KeyboardEvent) {
    pasted by accident must not post itself to a room. attachments.ts says what may be staged (the registry's own rules:
    five MB, its types, SVG refused). Only a plain room or direct thread takes files; a service call, a support reply and an
    assistant ask do not, so a paste there stays a paste. A staged file belongs to the room it was staged in. */
-interface Staged { id: string; file: File; name: string; bytes: number; kind: FileKind }
+interface Staged { id: string; file: File; name: string; bytes: number; kind: FileKind; state?: 'uploading' | 'failed'; why?: string }
 const staged = ref<Staged[]>([])
 const dropping = ref(false)
-watch(convId, () => { for (const id of [...thumbs.keys()]) dropThumb(id); staged.value = []; dropping.value = false })
+/* V0683 83-FC: a file the rules refuse (size, type, count, empty) stays on the screen as a chip of its own, with the reason and a
+   cross. It is never uploaded; typing and Send do not clear it. Send with one in place asks once whether to send without it. */
+interface Refused { id: string; name: string; why: string }
+const refused = ref<Refused[]>([])
+const askRefused = ref(false)
+watch(convId, () => {
+  for (const id of [...thumbs.keys()]) dropThumb(id)
+  staged.value = []; refused.value = []; askRefused.value = false; dropping.value = false
+})
 
 function refusalText(reason: Refusal, name: string): string {
   switch (reason) {
@@ -3807,13 +3859,29 @@ function refusalText(reason: Refusal, name: string): string {
     default: return tp('ourstate.thread.attachType', '{name}: images, PDF, text, Markdown, JSON and CSV only.', { name })
   }
 }
+/** The reason a file was not attached, in words that read after its name ("<name> was not attached: <reason>"). */
+function refusedWhy(reason: Refusal): string {
+  switch (reason) {
+    case 'empty': return t('ourstate.thread.refusedEmpty', 'it is empty')
+    case 'too_big': return tp('ourstate.thread.refusedTooBig', 'it is over {max}', { max: humanSize(MAX_FILE_BYTES) })
+    case 'too_many': return tp('ourstate.thread.refusedTooMany', '{n} files at most go in one message', { n: MAX_STAGED })
+    default: return t('ourstate.thread.refusedType', 'only images, PDF, text, Markdown, JSON and CSV are taken')
+  }
+}
+function refusedSentence(r: Refused): string {
+  return tp('ourstate.thread.refusedWas', '{name} was not attached: {why}.', { name: r.name, why: r.why })
+}
 function stageFiles(files: File[]) {
   const notes: string[] = []
-  for (const f of files) {
+  for (const [i, f] of files.entries()) {
     const v = classify({ name: f.name, type: f.type, size: f.size }, staged.value.length)
     const name = f.name || 'file'
     if (!v.ok) {
       notes.push(refusalText(v.reason, name))
+      // the count rule stops the loop at the first file that does not fit; the chip stands for it and for every one after it
+      const more = v.reason === 'too_many' ? files.length - i - 1 : 0
+      refused.value.push({ id: uuid(), why: refusedWhy(v.reason),
+        name: more > 0 ? tp('ourstate.thread.refusedAndMore', '{name} and {n} more', { name, n: more }) : name })
       if (v.reason === 'too_many') break
       continue
     }
@@ -3864,15 +3932,47 @@ function onDrop(e: DragEvent) {
   stageFiles(files)
 }
 
+function dismissRefused(id: string) {
+  refused.value = refused.value.filter((x) => x.id !== id)
+  if (!refused.value.length) askRefused.value = false
+}
+/** The question beside the box when Send meets a refused file: what was not attached, why, and whether to go on without it. */
+const refusedAskText = computed(() => {
+  const many = refused.value.length > 1
+  const rest = staged.value.length > 0
+  const q = rest
+    ? (many ? t('ourstate.thread.refusedAskRestMany', 'Send the rest without them?') : t('ourstate.thread.refusedAskRest', 'Send the rest without it?'))
+    : (many ? t('ourstate.thread.refusedAskMany', 'Send the text without them?') : t('ourstate.thread.refusedAsk', 'Send the text without it?'))
+  return `${refused.value.map(refusedSentence).join(' ')} ${q}`
+})
+const keepEditingBtn = ref<HTMLButtonElement | null>(null)
+function openRefusedAsk() {
+  askRefused.value = true
+  // the safe answer takes the focus, so an Enter that follows does not send
+  nextTick(() => keepEditingBtn.value?.focus())
+}
+function keepEditing() { askRefused.value = false; nextTick(() => inputEl.value?.focus()) }
+async function sendWithoutRefused() {
+  refused.value = []; askRefused.value = false
+  await send()
+}
+
 /** The staged files go out one by one (upload, then its card), then the text. A file that is in the room leaves the
  *  staging, so a retry after a failure never sends it twice; the ones not yet sent, and the text, stay where they are. */
 async function sendWithFiles(raw: string) {
   sending.value = true
   let failed = false
   const plan = planSend(uuid().replace(/-/g, '').slice(0, 8), [...staged.value], replyTo.value?.id || null)
+  let current = ''
+  const mark = (id: string, state?: 'uploading' | 'failed', why?: string) => {
+    const f = staged.value.find((x) => x.id === id)
+    if (f) { f.state = state; f.why = why }
+  }
   try {
     // a snapshot, so the loop ends whatever the staging does; each file leaves it by id once its card is in the room
     for (const [i, next] of [...staged.value].entries()) {
+      current = next.id
+      mark(next.id, 'uploading')                          // V0683 83-FC: the chip says it is going up
       const up = await chatApi.uploadAttachment(speakingToken.value, convId.value, next.file)
       // V0664: the cards carry the reply and the batch of the text that follows, so they belong to it for every reader
       const cr = await chatApi.postMessage(speakingToken.value, convId.value,
@@ -3886,6 +3986,8 @@ async function sendWithFiles(raw: string) {
     hint.value = !e?.status
       ? t('ourstate.thread.attachOffline', 'Offline — a file needs the connection. The files stay here.')
       : (e?.detail || String(e))
+    // the file that did not go keeps its chip, and the chip keeps the reason
+    if (current) mark(current, 'failed', !e?.status ? t('ourstate.thread.attachOfflineShort', 'offline') : String(e?.detail || e))
   } finally { sending.value = false }
   if (failed || !raw) return
   if (documentMode.value) await sendAsDocument(raw)
@@ -3928,10 +4030,23 @@ async function sendAsDocument(raw: string) {
 
 async function send() {
   hint.value = ''; hintSendAsText.value = false
+  // V0683 83-FD: ONE rule for the button and every key that sends. The Send button is disabled by sendDisabled while a send or a
+  // service call is going, with nothing to send, or in a room the person left; Enter calls this directly, so it asks the same
+  // question here instead of a second copy of the condition: a second Enter while the first send is still going sends nothing.
+  if (sendDisabled.value) return
   const raw = input.value.trim()
-  if (!raw && !staged.value.length) return
+  if (!raw && !staged.value.length) {
+    // V0683 83-FC: nothing to send but a refused file: say why nothing went (the chip stays)
+    if (refused.value.length && plainRoom.value) {
+      hint.value = tp('ourstate.thread.refusedNothing', 'Nothing was sent. {why}', { why: refused.value.map(refusedSentence).join(' ') })
+    }
+    return
+  }
+  const plainSend = plainRoom.value && (!raw || parseComposer(raw, composerCtx.value).kind === 'text')
+  // V0683 83-FC: a refused file is still on the screen: the text does not go out without a word about it
+  if (refused.value.length && plainSend) return openRefusedAsk()
   // staged files go with plain text, or alone; a slash command is a command and leaves them staged
-  if (staged.value.length && plainRoom.value && (!raw || parseComposer(raw, composerCtx.value).kind === 'text')) {
+  if (staged.value.length && plainSend) {
     return sendWithFiles(raw)
   }
   if (!raw) return
@@ -4441,6 +4556,7 @@ onUnmounted(() => {
   window.visualViewport?.removeEventListener('resize', syncKeyboard)
   window.visualViewport?.removeEventListener('scroll', syncKeyboard)
   relayHold.dispose()
+  deliveryWatch.stop()
   window.removeEventListener('keydown', onKey)
   window.removeEventListener('online', outboxReplay)
   roomHoldCancel()
@@ -4688,6 +4804,8 @@ watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belon
   flex-basis: 100%; margin: 0 6px; font-size: .68rem; font-style: italic; color: #8b96a5;
 }
 .ost-msg.mine .ost-by-key { text-align: right; }
+/* V0682 82-DP: a line of your own not yet at every registry the thread is copied to (the time's size, the warning tone) */
+.ost-waiting { margin: 0 6px; font-size: .68rem; color: var(--warning-color, #f59e0b); }
 /* V0654 (ap): the assistant's amber: its line's mark, the chip while it is on, the switch */
 .ost-by-assistant { color: var(--warning-color, #f59e0b); font-style: normal; }
 .ost-by-assistant-mark { width: 12px; height: 12px; margin-right: 4px; vertical-align: -2px; }
@@ -4822,6 +4940,14 @@ watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belon
 .ost-chip-size { opacity: .6; font-variant-numeric: tabular-nums; }
 .ost-chip-x { width: 22px; height: 22px; border: none; background: none; color: inherit; opacity: .65; border-radius: 50%; display: grid; place-items: center; cursor: pointer; }
 .ost-chip-x:hover { opacity: 1; background: var(--hover-bg, rgba(128,128,128,.2)); }
+.ost-chip-state { opacity: .75; font-size: .74rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12em; }
+.ost-chip-failed { color: var(--danger-color, #e5484d); opacity: 1; }
+.ost-chip[data-state="uploading"] { border-style: dashed; }
+.ost-chip[data-state="failed"] { border-color: var(--danger-color, #e5484d); }
+.ost-refused { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 3px 4px 3px 8px; border-radius: 999px; border: 1px solid var(--danger-color, #e5484d); font-size: .78rem; }
+.ost-refused-why { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 16em; color: var(--danger-color, #e5484d); }
+.ost-refused-ask { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; font-size: .78rem; padding: 4px 2px 6px; }
+.ost-refused-q { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }
 .ost-input-wrap.dropping .ost-input { outline: 2px dashed var(--primary-color, #4fd8c4); outline-offset: 2px; }
 .ost-grip { display: flex; align-items: center; gap: 6px; padding: 0 2px 3px; }
 .ost-grip-bar { flex: 1; height: 16px; display: grid; place-items: center; cursor: ns-resize; touch-action: none; border-radius: 6px; }
@@ -4845,6 +4971,9 @@ watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belon
 .ost-count.over { opacity: 1; color: var(--warning-color, #e5b567); }
 .ost-sheet-veil { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: flex-end; justify-content: center; z-index: 60; }
 .ost-sheet { width: 100%; max-width: 480px; max-height: 82vh; overflow-y: auto; background: var(--surface-1, #16181d); border-radius: 16px 16px 0 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; }
+/* V0681 80-F5: a sheet is a column capped at 82vh that scrolls; its children keep their height and the sheet scrolls, never shrinking a child
+   below its content (the members panel's rows collapsed to their 48 px floor and spilled into each other) */
+.ost-sheet > * { flex-shrink: 0; }
 /* §FINDFIX — ALL 15 thread sheets ride this one pair: on desktop they become
    centered dialogs above the shell chrome (sidebar z-index 10000); the phone
    bottom sheet below the breakpoint is byte-identical. */
@@ -4924,15 +5053,16 @@ textarea.ost-sheet-input { resize: vertical; }
 /* V0670 70-C7: a request's Accept and Decline, on its line, at full strength beside the dimmed sentence */
 .ost-join-answer { display: inline-flex; gap: 6px; margin-left: 6px; opacity: 1; }
 .ost-sys-row:has(.ost-join-answer) { opacity: 1; }
-.ost-member-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; border-bottom: 1px solid var(--border-color, rgba(128,128,128,.12)); }
+/* V0681 80-F5: a member's row stacks: the name and its chips on a line of their own, then the actions (at 1440 the buttons ran over the names) */
+.ost-member-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; min-height: 48px; padding: 6px 0; border-bottom: 1px solid var(--border-color, rgba(128,128,128,.12)); }
 /* V0677 77-H3: a hand, indented under its parent, with its permit's scope on its own line */
 .ost-member-row--hand { padding-left: 18px; }
 .ost-hand-chip { opacity: .85; }
 .ost-hand-scope { display: block; width: 100%; font-size: 12px; opacity: .7; }
-.ost-member-name { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ost-member-name { flex: 1 1 100%; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 .ost-role { font-size: .62rem; text-transform: uppercase; letter-spacing: .05em; border: 1px solid var(--border-color, rgba(128,128,128,.35)); border-radius: 6px; padding: 0 5px; opacity: .75; }
 .ost-mutedico { opacity: .5; width: 14px; height: 14px; }
-.ost-member-ops { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.ost-member-ops { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-start; }
 .ost-chipbtn { min-height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border-color, rgba(128,128,128,.3)); background: none; color: inherit; font-size: .74rem; font-weight: 600; cursor: pointer; }
 .ost-chipbtn.danger { border-color: var(--warning-color, #f59e0b); color: var(--warning-color, #f59e0b); }
 .ost-hold { position: relative; overflow: hidden; }

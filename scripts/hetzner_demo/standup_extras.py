@@ -342,17 +342,51 @@ def fresh_network_upsert(entry: Dict[str, Any], compose_path: str = PROD_COMPOSE
     return [f["slug"] for f in frames]
 
 
-def prometheus_jobs(slug: str, env_label: str, operators: List[str], prom_path: str = PROM_YML, join=None) -> int:
+# V0682 82-S4: an operator's stack lives under the stack root the provisioner writes to (cloud_provisioner's FRAME_STACK_ROOT,
+# /opt/theprotocol/stack unless a frame-up under --stack-root names another), as cloud-op-<op>/docker-compose.operator.yml.
+OPERATOR_STACK_ROOT = "/opt/theprotocol/stack"
+
+
+def operator_teg_binds_socket(compose: str) -> bool:
+    """True when an operator compose's teg-layer binds a unix socket (`GUNICORN_BIND: unix:...`, the operator bundle since
+    V0682). Read in the teg-layer block alone; a commented line never counts (the registry's
+    core/operator_compose.teg_binds_socket reads the same rule)."""
+    m = re.search(r"^  teg-layer:[ \t]*$", compose, re.M)
+    if not m:
+        return False
+    nxt = re.compile(r"^  [A-Za-z0-9_.-]+:[ \t]*$|^[A-Za-z]", re.M).search(compose, m.end())
+    block = compose[m.start():nxt.start() if nxt else len(compose)]
+    return bool(re.search(r"^[ \t]+GUNICORN_BIND:[ \t]*[\"']?unix:", block, re.M))
+
+
+def operator_teg_target(op: str, stack_root: Optional[str] = None) -> str:
+    """The address the host's Prometheus scrapes operator `op`'s TEG on, from the operator's own compose under `stack_root`
+    (OPERATOR_STACK_ROOT when None). A TEG that binds a unix socket has no TCP listener; its nginx-teg serves the TEG's
+    /metrics on its plain health listener (8080). An older stack (a TCP TEG), or one whose compose cannot be read, keeps the
+    TEG's own address, as before."""
+    try:
+        with open(os.path.join(stack_root or OPERATOR_STACK_ROOT, f"cloud-op-{op}", "docker-compose.operator.yml"),
+                  encoding="utf-8") as fh:
+            compose = fh.read()
+    except OSError:
+        compose = ""
+    return f"cloud-op-{op}-nginx-teg:8080" if operator_teg_binds_socket(compose) else f"cloud-op-{op}-teg:8080"
+
+
+def prometheus_jobs(slug: str, env_label: str, operators: List[str], prom_path: str = PROM_YML, join=None,
+                    stack_root: Optional[str] = None) -> int:
     """Scrape jobs for the frame's registry / TEG / EventStore and each operator's registry / TEG, by container name (the
     Prometheus container joins the frame's network), idempotent by job_name; then a lifecycle reload.
     `join(container, net, aliases)` does the network join when given (sidecars.ensure_on_network: with the aliases the
-    registry's code defaults resolve, §FRAMEKIT P3.1); the bare `docker network connect` otherwise."""
+    registry's code defaults resolve, §FRAMEKIT P3.1); the bare `docker network connect` otherwise.
+    An operator's TEG job targets where that TEG answers (operator_teg_target, read from the operator's compose under
+    `stack_root`, OPERATOR_STACK_ROOT when None)."""
     p = Path(prom_path); s = p.read_text()
     # V0674 74-TH: the frame's own registry only (a template-born frame's TEG and store listen on unix sockets behind mTLS sidecars: a
     # plain target there can never answer and fires FrameComponentDown for a healthy frame); see sidecars.file_sd_targets
     jobs = [(f"{slug}-registry", f"{slug}-registry:8000", "registry", slug)]
     for op in operators:
-        jobs += [(f"{op}-registry", f"cloud-op-{op}-registry:8000", "registry", op), (f"{op}-teg", f"cloud-op-{op}-teg:8080", "teg", op)]
+        jobs += [(f"{op}-registry", f"cloud-op-{op}-registry:8000", "registry", op), (f"{op}-teg", operator_teg_target(op, stack_root), "teg", op)]
     add = ""
     for job, target, comp, frame in jobs:
         if f"job_name: '{job}'" in s:
@@ -426,7 +460,7 @@ def auditor_slot(slug: str, name: str, currency: str, es_container: str, es_db_c
                  teg_db_container: str = "", reg_db_container: str = "", frames_file: str = "",
                  admin_url: str = "http://127.0.0.1:8045", auditor_container: str = "auditor-agent",
                  auditor_service: str = "auditor-agent", public_url: str = "", public_only: bool = False,
-                 public_read: bool = False) -> None:
+                 public_read: bool = False, registry_url: str = "") -> None:
     """The independent auditor audits the frame: one entry in AUDITOR_EXTRA_FRAMES_JSON (.env, 600, DSN + key read from the
     EventStore containers' env — never printed), the frame network joined in the compose, the auditor recreated.
 
@@ -494,6 +528,10 @@ def auditor_slot(slug: str, name: str, currency: str, es_container: str, es_db_c
     elif public_read:
         entry.pop("key", None)
         entry.update({"url": public_url.rstrip("/"), "public_read": True})
+    # V0680 80-AU: the frame's registry address, where the auditor reads its signed card and files it by what it states
+    # (production or sandbox); `mode` above is shown by the auditor and no longer decides the tier
+    if registry_url:
+        entry["registry_url"] = registry_url.rstrip("/")
     # §FRAMEKIT P3.1 (2026-09-12): the list lives in a FILE the auditor re-reads on POST /admin/reload-frames (no
     # recreate: a recreate re-audits every tier at once). The env carrier is written only when the running auditor
     # predates the route (404) — then the recreate is the only way the entry reaches it.
@@ -866,6 +904,52 @@ def developer_id_by_email(registry_base: str, admin_headers: Dict[str, str], ema
     return None
 
 
+def _private_json(path: Path) -> Optional[Dict[str, Any]]:
+    """A secret file's JSON when it exists and nobody but its owner can read it, else None (a file readable by others is not trusted)."""
+    try:
+        if not path.exists() or (path.stat().st_mode & 0o077):
+            return None
+        d = json.loads(path.read_text())
+        return d if isinstance(d, dict) else None
+    except Exception:  # noqa: BLE001 - an unreadable file is no login
+        return None
+
+
+def frame_admin_login(frame_name: str, env: Dict[str, str], secrets_dir: Optional[str] = None) -> Dict[str, str]:
+    """V0680 80-KC: a frame admin's CURRENT login, {admin_email, admin_password, source}. Never printed.
+
+    A frame whose admin password was rotated after its standup keeps the standup's FIRST_ADMIN_PASSWORD in its env file, and a driver that
+    logs in with it gets 401 (EU's and sbx-alpha's, 2026-11-29). So the login comes from the frame admins' secret files first, in this order:
+      1. STANDUP_ADMIN_CREDS_FILE, {"<frame>": {admin_email, admin_password}} (73-R1's override);
+      2. .eu_asia_frame_admins.secret.json, frames[<frame>] (EU's and ASIA's, kept current by their rotations);
+      3. .sbx_<alpha|beta>_creds.secret.json for sbx-alpha and sbx-beta (kept current by theirs);
+      4. .<frame>_frame_admin.secret.json, the copy write_frame_admin_secret leaves at standup;
+      5. the env file's FIRST_ADMIN_EMAIL / FIRST_ADMIN_PASSWORD: a frame just stood up, before any rotation.
+    A file readable by anyone but its owner is skipped. The secrets dir is read at call time (secrets_dir, else SECRETS_DIR), never bound at
+    import."""
+    base = Path(secrets_dir or SECRETS_DIR)
+    name = (frame_name or "").strip()
+    cands: List[Tuple[str, Optional[Dict[str, Any]]]] = []
+    ov = os.environ.get("STANDUP_ADMIN_CREDS_FILE", "").strip()
+    if ov:
+        cands.append(("STANDUP_ADMIN_CREDS_FILE", ((_private_json(Path(ov)) or {}).get(name) or None)))
+    cands.append((f".eu_asia_frame_admins.secret.json[{name}]",
+                  (((_private_json(base / ".eu_asia_frame_admins.secret.json") or {}).get("frames") or {}).get(name) or None)))
+    if name in ("sbx-alpha", "sbx-beta"):
+        f = f".sbx_{name.split('-', 1)[1]}_creds.secret.json"
+        cands.append((f, _private_json(base / f)))
+    f = f".{name.lower()}_frame_admin.secret.json"
+    cands.append((f, _private_json(base / f)))
+    for source, row in cands:
+        if isinstance(row, dict):
+            email = row.get("admin_email") or row.get("email")
+            password = row.get("admin_password") or row.get("password")
+            if email and password:
+                return {"admin_email": str(email), "admin_password": str(password), "source": source}
+    return {"admin_email": env.get("FIRST_ADMIN_EMAIL", ""), "admin_password": env.get("FIRST_ADMIN_PASSWORD", ""),
+            "source": "env:FIRST_ADMIN_PASSWORD"}
+
+
 def write_frame_admin_secret(frame_name: str, admin_email: str, admin_password: str,
                              registry_port: Any = None, domain: Optional[str] = None,
                              stack_dir: Optional[str] = None) -> str:
@@ -1137,7 +1221,10 @@ REGULATED_ACTIONS = ("exchange.ipo", "exchange.listing", "fiat.lane", "registry.
 # would be a different claim, so the two must not drift
 _DEFAULT_SCOPE = {"exchange.listing": "per_subject", "exchange.ipo": "per_subject",
                   "fiat.lane": "registry", "registry.operation": "registry"}
-_REF_SLUG = {"exchange.ipo": "IPO", "exchange.listing": "EXCH",
+# V0680 80-RC: the launch act's reference id says LAUNCH (the act is named exchange.launch from V0680, and a reference id is shown on the
+# card as typed). The act key above stays exchange.ipo: a V0680 registry reads it as exchange.launch and stores it so, and a V0679
+# registry refuses exchange.launch, so the key moves with the release that a standup runs, never ahead of it.
+_REF_SLUG = {"exchange.ipo": "LAUNCH", "exchange.listing": "EXCH",
              "fiat.lane": "FIAT", "registry.operation": "REG"}
 
 

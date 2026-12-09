@@ -8,8 +8,9 @@ The tester runs inside the registry it tests, so this is run there:
 
 It is the console route's own flow (TestFlowMcpLifecycle: its setup, the lifecycle phase narrowed to the areas by MCP_LIFECYCLE_AREAS, the contract sweep after it,
 the same verdict values) and prints, per area, the rows healthy, failed and not measured, then the flow's verdict line (api_tests/contracts/lifecycle_areas.py).
-Exit 0 when the run finished with no failed row in the named areas and no failed count in the flow's verdict; 1 when a row of the areas failed; 2 when the run
-did not finish or the areas are wrong. Never prints a credential."""
+Exit 0 when the run finished with no failed row in the named areas and no failed count in the flow's verdict; 1 when a row failed, in the named areas or
+outside them: the flow's setup and its contract sweep run whole, so a failed row there fails a whole run and fails a scoped run too, and the run says how many
+failed rows lie outside the named areas (V0682 82-SR's follow-up); 2 when the run did not finish or the areas are wrong. Never prints a credential."""
 from __future__ import annotations
 
 import argparse
@@ -86,8 +87,23 @@ def main(argv: Optional[List[str]] = None) -> int:
     print()
     print(A.render_report(result, ids, target=os.environ.get("API_TEST_TARGET_URL", "http://localhost:8000")))
     by_area = A.rows_by_area(result, ids)
-    failed = sum(1 for rows in by_area.values() for r in rows if r[0] == A.FAILED)
-    return 1 if failed else 0
+    in_areas = sum(1 for rows in by_area.values() for r in rows if r[0] == A.FAILED)
+    counted = _verdict_failed(result)
+    if counted > in_areas:
+        print(f"the verdict counts failed={counted} and the areas' rows {in_areas} failed: at least {counted - in_areas} failed row(s) are outside the named "
+              "areas (the flow's setup and contract sweep run whole, as in a whole run), and they fail this run as they fail a whole run")
+    return 1 if (in_areas or counted) else 0
+
+
+def _verdict_failed(result: Dict[str, Any]) -> int:
+    """The failed count of the flow's verdict (its flow values, the number the verdict line prints); 0 when it states none as a number."""
+    value = (result.get("flow_values") or {}).get("failed")
+    if isinstance(value, bool):
+        return 0
+    try:
+        return max(int(value), 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 if __name__ == "__main__":

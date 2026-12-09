@@ -124,15 +124,19 @@ async def _rest(bag: Any, parse: Any, method: str, endpoint: str, body: Optional
     return st, (got.get("response") if "response" in got else got)
 
 
-async def _served(bag: Any, path: str) -> Optional[bytes]:
-    """The bytes the target serves at `path`, read inside its own container; None when they could not be read."""
+async def _served(bag: Any, path: str) -> Tuple[Optional[bytes], Optional[str]]:
+    """(the bytes the target serves at `path`, read inside its own container, or None; why no read was made, or None
+    when one was). V0682 82-SM: a read the transport could not make (no status came back: on a registry with no Docker
+    socket, a target other than itself) is not a file that serves nothing, and the icon row says it was not measured."""
     st, b64 = await bag.http_b64_in_target(path)
+    if not st:
+        return None, ((b64 or "").strip() or "no status came back")
     if st != "200":
-        return None
+        return None, None
     try:
-        return base64.b64decode((b64 or "").strip(), validate=True)
+        return base64.b64decode((b64 or "").strip(), validate=True), None
     except (binascii.Error, ValueError):
-        return None
+        return None, None
 
 
 async def lifecycle_last_registry_icon(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
@@ -155,13 +159,21 @@ async def lifecycle_last_registry_icon(rpc: Any, parse: Any, bag: Any, outcomes:
     held: Optional[Tuple[bytes, str]] = None
     if held_url:
         path = _path_of(held_url)
-        raw0 = await _served(bag, path) if path else None
+        raw0, unread0 = await _served(bag, path) if path else (None, None)
         fmt0 = ("image/png" if raw0 and raw0.startswith(PNG_SIGNATURE)
                 else "image/jpeg" if raw0 and raw0[:3] == b"\xff\xd8\xff" else None)
         if not (raw0 and fmt0):
-            return effect_unmeasured(outcomes, ICON, f"the icon the card holds ({held_url}) could not be read whole, so "
-                                                     f"the run could not put it back and uploads nothing")
+            return effect_unmeasured(outcomes, ICON, f"the icon the card holds ({held_url}) could not be read whole"
+                                                     + (f" ({unread0})" if unread0 else "") + ", so the run could not put "
+                                                     f"it back and uploads nothing")
         held = (raw0, fmt0)
+    else:
+        # V0682 82-SM: with no icon to read first, the run reads the target's health before it uploads, so it never
+        # uploads an icon it could not read back
+        _h, unread_h = await _served(bag, "/health")
+        if unread_h:
+            return effect_unmeasured(outcomes, ICON, f"no file's bytes could be read from the target ({unread_h}), so "
+                                                     f"the run could not read its icon back, and uploads nothing")
     tag = f"{int(time.time())}-{secrets.token_hex(3)}"
     png = run_png(tag)
     want = icon_etag(png)
@@ -186,7 +198,11 @@ async def lifecycle_last_registry_icon(rpc: Any, parse: Any, bag: Any, outcomes:
         elif not path1:
             why = f"the admin card names no icon afterwards (icon_url={v1.get('icon_url')!r})"
         else:
-            got = await _served(bag, path1)
+            got, unread1 = await _served(bag, path1)
+            if unread1:
+                return effect_unmeasured(outcomes, ICON, f"the run's icon was uploaded, and the bytes at the admin "
+                                                         f"card's icon_url ({v1.get('icon_url')!r}) could not be read "
+                                                         f"back ({unread1})")
             if got != png:
                 why = (f"the admin card's icon_url ({v1.get('icon_url')!r}) serves "
                        + ("nothing readable" if got is None else f"{len(got)} other bytes") + ", not the run's icon")
@@ -215,8 +231,13 @@ async def lifecycle_last_registry_icon(rpc: Any, parse: Any, bag: Any, outcomes:
                                                                 "content_type": fmt0})
             ok_c2, card2, _c2 = await _admin(bag, parse, CARD, {})
             path2 = _path_of(_visual(card2).get("icon_url") or "") if ok_c2 else None
-            now = await _served(bag, path2) if path2 else None
-            if not (okr and now == raw0):
+            now, unread2 = await _served(bag, path2) if path2 else (None, None)
+            if okr and unread2:
+                if not (outcomes.get(name) or {}).get("skip_reason"):
+                    effect_unmeasured(outcomes, ICON, f"the icon the card held was put back (HTTP {coder}), and the "
+                                                      f"bytes at the card's icon_url {path2!r} could not be read back "
+                                                      f"({unread2})")
+            elif not (okr and now == raw0):
                 lc()._bugfind(outcomes, name, "admin_effect",
                               f"uploadRegistryCardIcon: the icon the card held before did not come back (the put-back "
                               f"answered HTTP {coder}; the card's icon_url {path2!r} serves "

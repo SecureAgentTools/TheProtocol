@@ -202,8 +202,12 @@ async def list_my_devices(
                -- fingerprint button for a credential the server would refuse.
                (d.webauthn_credential_id IS NOT NULL AND d.key_revoked_at IS NULL) AS webauthn_enrolled,
                d.webauthn_credential_id, d.key_revoked_at,
+               -- V0683 83-PC: when the key was enrolled and last signed, and the device's form (phone or desk)
+               d.webauthn_enrolled_at, (d.prefs ->> 'form') AS form, (d.prefs ->> 'last_signed_at') AS last_signed_at,
                -- §POCKETPAIR: the device was registered with a paired API key; removing it revokes that key.
                (d.prefs ->> 'paired_api_key_id') IS NOT NULL AS paired_key,
+               -- V0683 83-DW: a removal of this device that waits (services.device_removal)
+               (d.prefs -> 'removal') AS removal,
                COALESCE(k.is_active, FALSE) AS paired_key_active
         FROM device_push_registrations d
         LEFT JOIN developer_api_keys k
@@ -211,7 +215,14 @@ async def list_my_devices(
               AND CAST(k.id AS TEXT) = (d.prefs ->> 'paired_api_key_id')
         WHERE d.developer_id = :dev ORDER BY d.id
     """), {"dev": current.id})).mappings().all()
-    return {"devices": [dict(r) for r in rows], "total": len(rows)}
+    from agentvault_registry.services import device_removal as dr
+    devices = []
+    for r in rows:
+        d = dict(r)
+        waiting = dr.as_removal(d.pop("removal", None))
+        d["removal"] = dr.public(waiting) if waiting else None   # who asked it stays in the audit trail
+        devices.append(d)
+    return {"devices": devices, "total": len(rows)}
 
 
 @router.delete("/{device_id}", summary="Remove one of my push devices")
@@ -224,7 +235,8 @@ async def unregister_device(
     # D6-850: a device row holding a live signing credential goes, like revoke-key, signed in and with the account's
     # second factor (428 step_up_required names the challenge; send this again with challenge_id or totp_code in the
     # BODY, never the query string, which lands in the access log). Any other row goes at once, as before: the first
-    # DELETE leaves only a row with a live credential behind.
+    # DELETE leaves only a row with a live credential behind. V0683 83-DW: such a row goes at once only when an enrolled
+    # device confirmed it; confirmed by a code (or asked with no factor to give), its removal waits 24 hours (202).
     totp_code = getattr(proof, "totp_code", None)
     challenge_id = getattr(proof, "challenge_id", None)
     from agentvault_registry.services import device_enrollment as de
@@ -242,11 +254,19 @@ async def unregister_device(
             await db.rollback()
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Device not found (or not yours)")
         de.refuse_api_key("A device holding a signing key is removed")
-        ok, step_up = await de.removal_step_up(db, current, held, totp_code=totp_code, challenge_id=challenge_id)
+        ok, step_up, how = await de.removal_step_up(db, current, held, totp_code=totp_code, challenge_id=challenge_id)
+        from fastapi.responses import JSONResponse
         if not ok:
             await db.commit()   # the challenge must outlive this refusal: the phone looks it up
-            from fastapi.responses import JSONResponse
             return JSONResponse(status_code=428, content=step_up)
+        if how != "device":
+            from agentvault_registry.services import device_removal as dr
+            removal = await dr.schedule(db, current.id, [device_id], kind="delete", via=how, actor_id=current.id)
+            await db.commit()
+            if removal["devices"]:
+                dr.announce_waiting(current.id, removal, [held.label])
+            return JSONResponse(status_code=202, content={"ok": True, "id": device_id, "scheduled": True,
+                                                          "removal": dr.public(removal)})
         row = (await db.execute(text(
             "DELETE FROM device_push_registrations WHERE id = :i AND developer_id = :dev RETURNING id, prefs"
         ), {"i": device_id, "dev": current.id})).first()

@@ -28,6 +28,14 @@ from tests.test_org_commission import OID, _Resp, _split_payout, _stage_verify, 
 XFER = "5d0c7a2e-9b1f-4e3a-8c6d-2f4b1a0e9c7d"
 
 
+@pytest.fixture(autouse=True)
+def _no_funds_holds(monkeypatch):
+    # V0683 83-FF: a payout asks the funds holds in every mode; the stand-in session holds no hold table, and no hold
+    # binds anyone here (the holds' own tests: test_funds_hold_*_db.py)
+    from tests._doubles import no_funds_holds
+    no_funds_holds(monkeypatch)
+
+
 def _ties():
     from agentvault_registry.services import payout_ties
     return payout_ties
@@ -180,7 +188,9 @@ def test_a_remote_milestone_release_records_the_transfer(monkeypatch):
         async def __aexit__(self, *a):
             return False
 
-        async def post(self, url, json=None, headers=None):
+        async def post(self, url, json=None, headers=None, content=None):
+            if json is None and content is not None:   # V0680 79-RB: a settlement sends its exact bytes (content=), with its marker
+                import json as _j; json = _j.loads(content)
             return types.SimpleNamespace(status_code=200, text="", json=lambda: {"status": "completed", "transfer_id": XFER})
     import httpx
     from agentvault_registry.services import deal_thread_events as dte

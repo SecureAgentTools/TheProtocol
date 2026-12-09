@@ -35,9 +35,11 @@ rail, and is Δ-irrelevant.
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import os
 import re
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 from agentvault_registry.api_tests.federation_suite.decorator import federation_test
@@ -334,8 +336,40 @@ def _sourceless(root: str) -> Optional[str]:
             f"gates are NOT MEASURED on it; they run from a source tree (CI does)")
 
 
+# V0680 80-FS: the census reads and parses the whole registry tree (about 14 s on the box at a one-minute load of 21). Called
+# straight from an async test it held the suite runner's event loop for all of that, once per census test, so every test the
+# runner had in flight beside it stopped too: on the nightly pair of 2026-11-30 the cross-frame chat latency guardrail's poller
+# and sends froze from 00:52:47 to 00:53:16 and it reported 14 to 29 s "latencies" the product never had (each relay hop took
+# about 0.1 s in both registries' logs). The tree does not change inside a process, so the scan runs once per root and its
+# rows are shared (as copies); an async test awaits census_async(), which runs that one scan in a thread.
+_CENSUS_LOCK = threading.Lock()
+_CENSUS_CACHE: Dict[str, Tuple[str, Any]] = {}
+
+
 def _census() -> List[Dict[str, Any]]:
-    """Every emit site in the installed registry package.
+    """Every emit site in the installed registry package (one scan per root and process; see _census_scan)."""
+    root = _registry_root()
+    with _CENSUS_LOCK:            # a second caller waits for the first scan instead of starting its own
+        hit = _CENSUS_CACHE.get(root)
+        if hit is None:
+            try:
+                hit = ("rows", _census_scan(root))
+            except PreconditionUnmet as e:
+                hit = ("unmet", str(e))
+            _CENSUS_CACHE[root] = hit
+    kind, value = hit
+    if kind == "unmet":
+        raise PreconditionUnmet(value)
+    return [dict(r) for r in value]
+
+
+async def census_async() -> List[Dict[str, Any]]:
+    """_census() off the event loop: an async test never parses the tree on the loop the other tests run on."""
+    return await asyncio.to_thread(_census)
+
+
+def _census_scan(root: str) -> List[Dict[str, Any]]:
+    """Every emit site under `root`.
 
     Catches BOTH shapes: `event_type="X"` as a keyword, and `X` as the first
     positional argument of anything whose name contains "emit". The keyword-only
@@ -345,7 +379,6 @@ def _census() -> List[Dict[str, Any]]:
     every gate built on it skips with the true reason instead of passing on an
     empty census or failing as if the code had lost its emitters.
     """
-    root = _registry_root()
     why = _sourceless(root)
     if why:
         raise PreconditionUnmet(why)
@@ -416,7 +449,7 @@ async def test_emission_sites_name_an_aggregate(rig: FederationTestRig) -> Asser
     # tier, so the U1 vacuity verdict must not fire on it. The tag is a claim
     # a reader can check, and U1 is what made the distinction visible: before
     # it, a source-reading gate and a tier probe were indistinguishable rows.
-    rows = _census()
+    rows = await census_async()
     if not rows:
         raise PreconditionUnmet("no emit sites found — the census is looking in the wrong tree")
     direct = [r for r in rows
@@ -469,7 +502,7 @@ async def test_value_emissions_do_not_swallow_failure(rig: FederationTestRig) ->
     # tier, so the U1 vacuity verdict must not fire on it. The tag is a claim
     # a reader can check, and U1 is what made the distinction visible: before
     # it, a source-reading gate and a tier probe were indistinguishable rows.
-    rows = _census()
+    rows = await census_async()
     if not rows:
         raise PreconditionUnmet("no emit sites found — the census is looking in the wrong tree")
     swallowed = [r for r in rows if r["swallowed"]]
@@ -512,7 +545,7 @@ async def test_emission_idempotency_ratchet(rig: FederationTestRig) -> Assertion
     value-touching subset separately because those are the ones worth fixing
     first.
     """
-    rows = _census()
+    rows = await census_async()
     if not rows:
         raise PreconditionUnmet("no emit sites found — the census is looking in the wrong tree")
     # §EVTYPES4: `key_state` is the resolved answer (the raw `idempotency_key`
@@ -678,7 +711,7 @@ async def test_census_is_reading_real_code(rig: FederationTestRig) -> AssertionR
     # tier, so the U1 vacuity verdict must not fire on it. The tag is a claim
     # a reader can check, and U1 is what made the distinction visible: before
     # it, a source-reading gate and a tier probe were indistinguishable rows.
-    rows = _census()
+    rows = await census_async()
     events = {r["event"] for r in rows}
     # Types that must exist in any registry build; if these are missing the
     # census is pointed at the wrong tree or the parse is failing silently.

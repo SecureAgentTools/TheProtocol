@@ -28,13 +28,16 @@ V0669_AREAS = {
 }
 # lifecycles of other V0670 orders that are placed before they merge (an area may name a lifecycle the registry does not hold yet)
 V0670_PLACED = {"earned_contract_template_purchase": "4", "earned_guild_org_door": "6", "earned_code_distributions": "1"}
+# V0682 82-SL: the lifecycles that measure the workflow and acceptance tools join the area whose sources they are (area 4 proves
+# {routers,services}/workflow*.py and {routers,services}/acceptance*.py), so a scoped run of a change there runs them
+V0682_PLACED = {"earn_agent_workflows": "4", "earn_acceptance_tests": "4"}
 
 
 def test_v0669s_six_areas_are_kept_exactly_and_v0670s_lifecycles_only_added():
     for aid, names in V0669_AREAS.items():
         have = list(A.BY_ID[aid].lifecycles)
         assert have[:len(names)] == names, aid
-        assert set(have[len(names):]) <= {n for n, a in V0670_PLACED.items() if a == aid}, (aid, have)
+        assert set(have[len(names):]) <= {n for n, a in {**V0670_PLACED, **V0682_PLACED}.items() if a == aid}, (aid, have)
 
 
 def test_every_lifecycle_of_the_registry_is_in_exactly_one_area():
@@ -195,7 +198,7 @@ def test_the_command_lists_dry_runs_and_refuses_a_wrong_area_without_running_any
     assert ran == []
 
 
-def test_the_command_runs_the_flow_with_the_areas_prints_the_report_and_exits_by_the_areas_rows(capsys, monkeypatch, tmp_path):
+def test_the_command_runs_the_flow_with_the_areas_prints_the_report_and_exits_on_a_failed_row(capsys, monkeypatch, tmp_path):
     from agentvault_registry.api_tests import run_areas as R
     seen = {}
 
@@ -208,7 +211,46 @@ def test_the_command_runs_the_flow_with_the_areas_prints_the_report_and_exits_by
     text = capsys.readouterr().out
     assert seen["areas"] == "6,5" and code == 1, "area 6 holds a failed row"
     assert "Area 6: Organizations: 2 healthy, 1 failed, 1 not measured" in text and text.strip().splitlines()[-1].startswith("Done. passed=4")
+    assert "outside the named areas" not in text, "every failed row the verdict counts is a row of the areas"
     assert out_file.exists()
-    # the same flow, only the healthy area asked: exit 0
+
+
+# V0682 82-SR follow-up (session-lead, work room seq 5118): the exit follows the verdict. A failed row fails the run wherever it sits: the flow's setup and its
+# contract sweep run whole, so a whole run fails on such a row, and a scoped run must too. The run says how many failed rows lie outside the named areas.
+OUTSIDE = ("the verdict counts failed=1 and the areas' rows 0 failed: at least 1 failed row(s) are outside the named areas (the flow's setup and contract "
+           "sweep run whole, as in a whole run), and they fail this run as they fail a whole run")
+
+
+def _clean(result):
+    rows = [r for r in result["results"] if r.get("healthy") or (r.get("responseData") or {}).get("skip_reason")]
+    return {**result, "results": rows, "flow_values": {**result["flow_values"], "failed": 0}}
+
+
+def test_a_failed_row_outside_the_named_areas_fails_the_scoped_run_as_it_fails_a_whole_run(capsys, monkeypatch):
+    from agentvault_registry.api_tests import run_areas as R
+    got = {"result": RESULT}
+
+    async def flow(areas_text):
+        return got["result"]
+    monkeypatch.setattr(R, "_run_flow", flow)
+    code = R.main(["--areas", "5"])                         # area 5's one row is healthy; area 6's failed row is in the verdict
+    text = capsys.readouterr().out
+    assert "Area 5: Rooms and chat: 1 healthy, 0 failed, 0 not measured" in text
+    assert code == 1, "the verdict counts a failed row outside area 5"
+    assert text.strip().splitlines()[-1] == OUTSIDE
+    got["result"] = _clean(RESULT)                         # the same run with no failed row anywhere: green
     code = R.main(["--areas", "5"])
-    assert code == 0 and "Area 5: Rooms and chat: 1 healthy" in capsys.readouterr().out
+    text = capsys.readouterr().out
+    assert code == 0 and "outside the named areas" not in text and text.strip().splitlines()[-1].startswith("Done. passed=4 skipped=1 failed=0")
+
+
+def test_CONTROL_a_verdict_that_counts_no_failed_value_leaves_the_exit_to_the_areas_rows(capsys, monkeypatch):
+    """A result whose flow values carry no failed count (none is read as a number) exits on the areas' rows alone, and says nothing more."""
+    from agentvault_registry.api_tests import run_areas as R
+    fv = {k: v for k, v in RESULT["flow_values"].items() if k != "failed"}
+
+    async def flow(areas_text):
+        return {**RESULT, "flow_values": fv}
+    monkeypatch.setattr(R, "_run_flow", flow)
+    assert R.main(["--areas", "5"]) == 0 and "outside the named areas" not in capsys.readouterr().out
+    assert R.main(["--areas", "6"]) == 1

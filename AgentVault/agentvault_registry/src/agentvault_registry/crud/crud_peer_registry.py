@@ -154,6 +154,12 @@ async def get_peer_registry_by_id(db: AsyncSession, peer_id: int) -> Optional[mo
     return result.scalar_one_or_none()
 
 
+def page(stmt, skip: int, limit: int):
+    """A page of peer registries: ordered by the primary key before OFFSET and LIMIT, so the pages of one list are a partition (no row twice,
+    none missed). V0680 80-PL: every peer list paged with no ORDER BY, which leaves the order to the database on each page."""
+    return stmt.order_by(models.PeerRegistry.id).offset(skip).limit(limit)
+
+
 async def get_peer_registries_by_status(
     db: AsyncSession,
     status: str,
@@ -171,9 +177,7 @@ async def get_peer_registries_by_status(
     Returns:
         List of PeerRegistry instances
     """
-    stmt = select(models.PeerRegistry).filter(
-        models.PeerRegistry.status == status
-    ).offset(skip).limit(limit)
+    stmt = page(select(models.PeerRegistry).filter(models.PeerRegistry.status == status), skip, limit)
     result = await db.execute(stmt)
     return result.scalars().all()
 
@@ -191,10 +195,10 @@ async def list_active_peer_registries_all(
     registry cards are cosmetic identity docs — pulling a chain-discovered peer's
     self-described card has no echo / BFS-edge / cross-publishing risk.
     """
-    stmt = select(models.PeerRegistry).filter(
+    stmt = page(select(models.PeerRegistry).filter(
         models.PeerRegistry.status == "ACTIVE",
         models.PeerRegistry.peer_type.in_(("frame", "direct_peer", "cloud_operator", "discovered")),
-    ).offset(skip).limit(limit)
+    ), skip, limit)
     result = await db.execute(stmt)
     return result.scalars().all()
 
@@ -222,7 +226,7 @@ async def list_active_peer_registries(
       - peer_type='cloud_operator' WITH parent != null → not published
         (chain child of another peer)
     """
-    stmt = select(models.PeerRegistry).filter(*_published_peer_conditions()).offset(skip).limit(limit)
+    stmt = page(select(models.PeerRegistry).filter(*_published_peer_conditions()), skip, limit)
     result = await db.execute(stmt)
     return result.scalars().all()
 
@@ -417,9 +421,7 @@ async def get_peer_registries_by_owner(
     Returns:
         List of PeerRegistry instances owned by the developer
     """
-    stmt = select(models.PeerRegistry).filter(
-        models.PeerRegistry.owner_developer_id == owner_id
-    ).offset(skip).limit(limit)
+    stmt = page(select(models.PeerRegistry).filter(models.PeerRegistry.owner_developer_id == owner_id), skip, limit)
     result = await db.execute(stmt)
     return result.scalars().all()
 

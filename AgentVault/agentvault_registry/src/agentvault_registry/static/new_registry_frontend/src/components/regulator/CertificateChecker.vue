@@ -13,7 +13,7 @@
       {{ t('regulator.check.private', 'Checked in this browser, against the key this regulator publishes. What you paste is never sent anywhere.') }}
     </p>
     <label class="rgc-label" for="rg-paste">{{ t('regulator.check.pasteLabel', 'Paste a certificate') }}</label>
-    <textarea id="rg-paste" v-model="pasted" class="rgc-paste" rows="5" spellcheck="false" autocomplete="off" data-testid="rg-paste"
+    <textarea id="rg-paste" v-model="pasted" class="rgc-paste" rows="5" spellcheck="false" autocomplete="off" data-testid="rg-paste" data-tour="regulator-paste"
               :placeholder="t('regulator.check.pastePh', 'eyJhbGciOiJFZERTQSIs…  (the certificate, or the JSON the regulator gave you)')" />
     <div class="rgc-actions">
       <button type="button" class="rgc-btn rgc-btn--go" :disabled="busy || !pasted.trim()" data-testid="rg-run" @click="run">

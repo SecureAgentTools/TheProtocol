@@ -57,7 +57,9 @@ class AgreeIn(BaseModel):
     rail: Rail = Field(..., description="guild_work_order or contract_milestone.")
     ref: str = Field(..., min_length=4, max_length=64, description="The order id (gwo_...) or the contract id (ctr_...).")
     seq: Optional[int] = Field(None, ge=1, le=100, description="The milestone's number, for a contract milestone.")
-    agreement: Dict[str, Any] = Field(..., description="theprotocol.acceptance/1: kind (schema, hash_match, ci, attested), params, checker "
+    agreement: Dict[str, Any] = Field(..., description="theprotocol.acceptance/1: kind (schema, hash_match, ci, attested; tolerance where "
+                                                       "the registry serves compute workloads), "
+                                                       "params, checker "
                                                        "({kind: agent, did} for attested), verdict_within_hours (1-720, 72 by default).")
 
 
@@ -68,6 +70,14 @@ class VerdictIn(BaseModel):
     verdict: Dict[str, Any] = Field(..., description="theprotocol.acceptance-verdict/1, signed by the agreed checker.")
     evidence: Optional[Dict[str, Any]] = Field(None, description="A ci verdict's evidence (theprotocol.acceptance-ci-evidence/1), filed "
                                                                "beside it: checked against its evidence_digest, never recorded.")
+
+
+class OpeningIn(BaseModel):
+    rail: Rail
+    ref: str = Field(..., min_length=4, max_length=64)
+    seq: Optional[int] = Field(None, ge=1, le=100)
+    opening: Dict[str, Any] = Field(..., description="numeric-tolerance/v1.0's opening: {checked: [{index, reference}], salt}, whose "
+                                                     "digest the agreement named.")
 
 
 def _refused(e: acc.AcceptanceRefusal) -> HTTPException:
@@ -104,6 +114,22 @@ async def verdict(body: VerdictIn, agent: models.Agent = Depends(get_current_age
     try:
         out = await acc.file_verdict(db, rail=body.rail, ref=body.ref, seq=body.seq, verdict=body.verdict, actor_did=agent.did,
                                      evidence=body.evidence)
+    except acc.AcceptanceRefusal as e:
+        await db.rollback()
+        raise _refused(e)
+    await db.commit()
+    return out
+
+
+@router.post("/openings", summary="Show a numeric tolerance test's opening on the delivery standing; the registry records its verdict")
+async def opening(body: OpeningIn, agent: models.Agent = Depends(get_current_agent), db: AsyncSession = Depends(get_db)):
+    """The party who pays shows the opening once a delivery stands: which outputs are checked, their references and the salt. The
+    registry checks it against the digest the agreement named, compares in exact arithmetic and records its own verdict. One opening
+    checks one delivery; a later delivery is not checked against it. A registry that serves no compute workloads refuses it."""
+    _rail_enabled(body.rail)
+    from agentvault_registry.services import acceptance_tolerance as tol
+    try:
+        out = await tol.show(db, rail=body.rail, ref=body.ref, seq=body.seq, actor_did=agent.did, opening=body.opening)
     except acc.AcceptanceRefusal as e:
         await db.rollback()
         raise _refused(e)

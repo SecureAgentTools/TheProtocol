@@ -16,10 +16,8 @@ export const enforcementTour: GuidedTour = {
     {
       id: 'intro', title: 'The levers you hope never to pull', placement: 'center',
       body: 'An agent misbehaves. You need to be able to respond, and you need the response to ' +
-        'be **proportionate, recorded and reversible where it should be**.\n\nUntil recently ' +
-        'every one of these actions existed only as an API call, which meant the people most ' +
-        'likely to need them in a hurry were the least equipped to use them. This console is ' +
-        'that gap closed.',
+        'be **proportionate, recorded and reversible where it should be**.\n\nEvery one of these actions is here, ' +
+        'in the console, for the people most likely to need them in a hurry.',
     },
     {
       id: 'agent', title: 'Pick your subject', anchor: 'enf-agent', placement: 'bottom',
@@ -45,11 +43,12 @@ export const enforcementTour: GuidedTour = {
         'who happened to be on shift.',
     },
     {
-      id: 'pending', title: 'Two-man rule', anchor: 'enf-pending', placement: 'top',
-      body: 'Some actions land in a **pending queue** rather than executing immediately, and ' +
-        'need a second admin to approve them.\n\nRead that carefully: **approving here EXECUTES ' +
-        'the action.** It is not a rubber stamp on something that already happened. Reject is ' +
-        'equally final.',
+      id: 'pending', title: 'One admin decides, after the ruling', anchor: 'enf-pending', placement: 'top',
+      body: 'Some actions land in a **pending queue** rather than executing immediately: a dispute ' +
+        'ruling puts them here when the policy asks for review at their level. **One admin** decides ' +
+        'each of them.\n\nRead that carefully: **approving here EXECUTES the action.** It is not a ' +
+        'rubber stamp on something that already happened. Reject is equally final. A level whose ' +
+        'review is off executes on the ruling itself.',
     },
     {
       id: 'policy', title: 'The policy itself', anchor: 'enf-policy', placement: 'top',
@@ -59,7 +58,7 @@ export const enforcementTour: GuidedTour = {
         'treated, which makes it the highest-leverage and least-dramatic control on the page.',
     },
     {
-      id: 'reasons', title: 'Every mutator wants a reason', placement: 'center',
+      id: 'reasons', title: 'Slash, pause, suspend and reinstate want a reason', placement: 'center',
       body: 'Slash, pause payouts, suspend, reinstate: each one goes through a single ' +
         'confirmation dialog that **requires a written reason** before it will proceed.\n\nThat ' +
         'reason lands in the audit trail. Six months from now, when somebody asks why this ' +

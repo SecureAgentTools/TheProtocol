@@ -263,7 +263,7 @@ async def lock_tokens(
     4. Create transaction record
     """
     # Verify Registry service token
-    if not verify_registry_service_token(service_token, http_request):
+    if not verify_registry_service_token(service_token, http_request, own_frame_only=True):
         raise HTTPException(
             status_code=HTTP_403_FORBIDDEN,
             detail="Invalid service token"
@@ -392,7 +392,7 @@ async def unlock_tokens(
     4. Create transaction record
     """
     # Verify Registry service token
-    if not verify_registry_service_token(service_token, http_request):
+    if not verify_registry_service_token(service_token, http_request, own_frame_only=True):
         raise HTTPException(
             status_code=HTTP_403_FORBIDDEN,
             detail="Invalid service token"
@@ -475,25 +475,29 @@ async def unlock_tokens(
         )
 
 
-def verify_registry_service_token(token: str, request=None) -> bool:
+def verify_registry_service_token(token: str, request=None, own_frame_only: bool = False) -> bool:
     """Verify an internal registry caller.
 
     §2026-06-17 Phase 4 — mTLS SVID (presented via the nginx-teg sidecar) is PRIMARY; the
     legacy shared key is a fallback honored ONLY while TEG_MTLS_REQUIRED is false (shadow).
     Under enforce, only an accepted internal SVID passes — the shared key is rejected, so the
     key can be retired from the environment. Pass the FastAPI Request to enable the mTLS path.
+
+    V0682 82-S1: `own_frame_only` (lock and unlock) admits only this TEG's own identities
+    (core.internal_auth.own_frame_caller_ok): a peer frame's or another operator's is refused.
     """
     if request is not None:
         try:
             from ...core.internal_auth import (
-                extract_spiffe_from_request, is_internal_service_identity, teg_mtls_required,
+                extract_spiffe_from_request, is_internal_service_identity, own_frame_caller_ok, teg_mtls_required,
             )
             spiffe = extract_spiffe_from_request(request)
             if spiffe and is_internal_service_identity(spiffe):  # §MONEY-R51: the ONE rule
-                return True
+                return (not own_frame_only) or own_frame_caller_ok(spiffe, route=request.url.path)
             if teg_mtls_required():
                 return False
         except Exception:
-            pass
+            if own_frame_only:
+                return False        # a check that could not run is no admission to a route that moves units
     from ...core.internal_auth import admin_key_ok  # §MONEY-M3a R26
     return admin_key_ok(token)

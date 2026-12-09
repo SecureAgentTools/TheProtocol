@@ -52,9 +52,18 @@ export interface ApiCallDefinition {
   bodyDynamic?: DynamicBodyField[]        // Fields that reference captured values
   authType: AuthType
   authTokenRef?: string                   // Captured value key for auth token: "$developerToken"
-  targetBase?: string                     // Direct API call base URL (e.g. '/sandbox-b')
+  targetBase?: string                     // Direct API call base URL (e.g. SANDBOX_B_BASE, the registry's own sandbox proxy)
                                           // When set, bypasses proxy and calls targetBase/api/v1/... directly
   formEncoded?: boolean                   // If true, send body as application/x-www-form-urlencoded
+  readOnly?: boolean                      // V0681 80-LC: shown, never run: it changes the sandbox for everyone
+  readOnlyWhy?: string                    //   what the page says instead of running it
+  waitSeconds?: number                    // V0681 80-LC: runs this long after its required step (a proposal's voting period)
+  sessionRole?: 'worker'                  // V0682 82-TW: a session step that opens the person's second account (the Guild's worker)
+  retryWhile?: {                          // V0682 82-TW: asks again while the answer is one of these codes (a peer's card
+    statusCodes: number[]                 //   that has not arrived yet), every everySeconds, for at most upToSeconds; only a read
+    everySeconds: number
+    upToSeconds: number
+  }
 }
 
 export type AuthType = 'developer' | 'agent' | 'bootstrap' | 'admin' | 'none'
@@ -100,6 +109,7 @@ export interface StepResult {
   capturedValues?: Record<string, any>    // Values captured from this step
   error?: string
   executedAt?: string                     // ISO timestamp
+  waiting?: { asked: number; seconds: number; upToSeconds: number }   // V0682 82-TW: the asks so far of a step that waits
 }
 
 export interface SavedTrackProgress {

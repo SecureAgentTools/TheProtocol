@@ -85,6 +85,14 @@ export function skeleton(from: Kind, to: Kind): BuilderState {
   }
 }
 
+/** V0681 80-F1: a draft nobody has written in yet: the skeleton of its own two kinds, unchanged (the sample and the rows' running
+ *  ids aside). The builder's checks wait for one instead of listing red rules the person has not had the chance to meet; a draft
+ *  restored from this device, or changed in any field, is read as before. */
+export function isUntouched(s: BuilderState): boolean {
+  const plain = (x: BuilderState) => JSON.stringify({ ...x, sample: null, mapping: { ...x.mapping, fields: x.mapping.fields.map(({ id: _id, ...f }) => f) } })
+  return plain(s) === plain(skeleton(s.from.kind, s.to.kind))
+}
+
 // ── fields -> value nodes ─────────────────────────────────────────────────────────────────────────────────────────────
 
 const num = (s: string): number | string => (/^-?\d+(\.\d+)?$/.test(s.trim()) ? Number(s) : s)

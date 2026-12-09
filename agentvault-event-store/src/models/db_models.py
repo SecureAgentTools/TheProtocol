@@ -39,6 +39,11 @@ class EventModel(Base):
         Index("idx_event_type", "event_type"),
         Index("idx_timestamp", "timestamp"),
         Index("idx_aggregate_timestamp", "aggregate_id", "timestamp"),
+        # V0683 83-TR: the money walk's lookups (routers/forensics.py POST /edges): who was paid, and the events of one
+        # cross-frame transfer, swap or route. Partial: only the events carrying the field. create_all builds them on a
+        # NEW store; an existing store builds them CONCURRENTLY by hand (migrations/004_forensic_edges_indexes.sql).
+        *(Index(f"idx_events_data_{f}", text(f"(data ->> '{f}')"), postgresql_where=text(f"(data ->> '{f}') IS NOT NULL"))
+          for f in ("to", "transfer_id", "swap_id", "route_id")),
     )
 
 

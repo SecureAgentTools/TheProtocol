@@ -72,11 +72,13 @@ export async function presentationHash(lines: PresentedLine[], locale: string): 
   }
 }
 
-/** The version of THIS renderer. Bumped when the set or order of lines changes —
+/** The version of THIS renderer. Bumped when the set or order of lines changes, or the words of a line in any bundle
+ *  (each line's label is hashed) —
  *  a hash mismatch across a render_version boundary is expected, not a finding.
  *  /2 (§MEMBERSHIP, 2026-10-02): a member's binding vote or commons ballot is shown with what it decides (the
- *  proposal and the choice, or the season and the points), and the verb falls back to the facts' `action`. */
-export const RENDER_VERSION = 'cockpit-decision/2'
+ *  proposal and the choice, or the season and the points), and the verb falls back to the facts' `action`.
+ *  /3 (V0683 83-DZ): a money decision shows the hand acting for the agent, when one acts. */
+export const RENDER_VERSION = 'cockpit-decision/3'
 
 type T = (key: string, fallback: string) => string
 
@@ -148,6 +150,8 @@ export function buildPresentation(facts: Record<string, any>, t: T): PresentedLi
        facts.counterparty_home_registry ? String(facts.counterparty_home_registry) : null)
   push('action_ref', t('cockpit.shown.reference', 'Reference'), facts.action_ref ? String(facts.action_ref) : null)
   push('agent', t('cockpit.shown.agent', 'Acting agent'), facts.agent_did ? String(facts.agent_did) : null)
+  // V0683 83-DZ: the hand acting for the agent is one of the facts confirmed (the liability gate's own question)
+  push('hand', t('cockpit.shown.hand', 'Through its hand'), facts.acting_hand_did ? String(facts.acting_hand_did) : null)
   push('mandate', t('cockpit.shown.mandate', 'Under mandate'), facts.mandate_id ? String(facts.mandate_id) : null)
   return lines
 }

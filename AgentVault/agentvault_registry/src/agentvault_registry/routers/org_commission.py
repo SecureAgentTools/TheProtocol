@@ -648,10 +648,10 @@ async def end_held_payout(
         xf_ok, xf_err = False, ""
         try:
             async with httpx.AsyncClient(timeout=30.0) as xc:
-                xr = await xc.post("http://localhost:8000/api/v1/teg/cross-registry-transfer",
-                                   json={"receiver_did": payee, "amount": str(amount)},
-                                   headers={"Authorization": request.headers.get("Authorization", ""),
-                                            "Content-Type": "application/json", "Idempotency-Key": key})
+                from agentvault_registry.services import regulated_transfers as _rt   # V0680 79-RB: a settlement of the award's commitment
+                _raw, _marked = _rt.settlement_request({"receiver_did": payee, "amount": str(amount)}, key)
+                xr = await xc.post("http://localhost:8000/api/v1/teg/cross-registry-transfer", content=_raw,
+                                   headers={"Authorization": request.headers.get("Authorization", ""), **_marked})
                 xf_ok, xf_err = _guild._xf_answer(xr)
         except Exception as e:  # noqa: BLE001
             xf_err = str(e)

@@ -5,6 +5,7 @@
  * dimmed backdrop with a lit "spotlight" cutout + a floating coachmark. Educational &
  * safe: it guides + explains; navigation is via Back/Next/Skip (the store handles routing).
  */
+import { tourMarkdown } from '@/services/tourText'
 import { computed, ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { useGuidedTourStore, findAnchor } from './tourStore'
@@ -18,6 +19,7 @@ import { useI18n } from '@/composables/useI18n'
 import { walletSentence } from '@/services/walletAgent'
 import { useCurrency } from '@/composables/useCurrency'
 import { withUnit } from './tourUnit'
+import { actingAgentName, ctaLabel } from './tourCta'
 
 const tour = useGuidedTourStore()
 /* §WALLETAGENT (2026-09-02) — the needs-agent coachmark is where every agent-gated tour pauses,
@@ -30,6 +32,8 @@ const { localCurrency } = useCurrency()
 const walletLines = computed(() => walletSentence(t))
 const hasNoAgents = computed(() => ((auth as any).availableAgents?.length ?? 0) === 0)
 function createWalletFromTour() { uiStore.openQuickAgentModal() }
+// V0681 80-F1: the wallet step's button names the agent the person already acts as (its press continues, as onCta does)
+const stepCtaLabel = computed(() => ctaLabel(tour.currentStep?.cta, actingAgentName((auth as any).activeAgent, (auth as any).agentToken), tp))
 function pickAgent() { (auth as any).showAgentSelector = true }
 watch(() => uiStore.agentCreatedTick, () => {
   if (tour.needsAgent) { void tour.retryStep(); return }
@@ -46,10 +50,17 @@ watch(() => route.query.tour, (t) => {
 const dismissed = ref<string[]>((() => { try { return JSON.parse(localStorage.getItem('gt_dismissed') || '[]') } catch { return [] } })())
 const suggestedId = computed(() => {
   const p = route.path
+  // V0680 80-TC: governed code. The Backlog needs a sign-in (its member tour); the other pages are public (the visitor's tour)
+  if (p === '/code-changes/backlog') return 'code-changes-backlog'
+  if (p === '/code-changes' || p.startsWith('/code-changes/')) return 'code-changes'
   if (p.startsWith('/agora') || p.startsWith('/stocks') || p.startsWith('/exchange')) return 'agora'
   if (p.startsWith('/organization')) return 'organizations'
   if (p.startsWith('/ci-cd') || /\/agent\/.+\/ci-cd/.test(p)) return 'cicd'
   if (p.startsWith('/mission-control') || p.startsWith('/my-agents')) return 'first-steps'
+  // V0680 80-TN: the two tours a visitor takes on public pages (the router closes /migrate where the template library is
+  // off; /migrate/report is open everywhere, so it suggests nothing)
+  if ((p === '/migrate' || p.startsWith('/migrate/')) && !p.startsWith('/migrate/report')) return 'migrate'
+  if (p === '/proxy' || p.startsWith('/proxy/')) return 'proxy'
   return ''
 })
 const suggested = computed(() => (suggestedId.value && !dismissed.value.includes(suggestedId.value)) ? getTour(suggestedId.value) : null)
@@ -216,15 +227,8 @@ const arrowStyle = computed(() => {
   return a.x != null ? { left: `${a.x}px` } : { top: `${a.y}px` }
 })
 
-// Minimal, safe markdown: escape, then **bold**, `code`, [text](url), paragraph breaks.
-function md(s: string): string {
-  const esc = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  return esc
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-    .split(/\n\n+/).map((p) => `<p>${p.replace(/\n/g, '<br>')}</p>`).join('')
-}
+// The coach's text: one renderer (services/tourText, V0681 80-F5), which renders *emphasis* as well as **bold**.
+const md = tourMarkdown
 
 function onCta() {
   const c = tour.currentStep?.cta
@@ -296,7 +300,7 @@ function onCta() {
           <button class="gt-skip" @click="tour.end()" aria-label="End tour">Skip tour</button>
           <div class="gt-actions-main">
             <button v-if="!tour.isFirst" class="gt-btn gt-btn--ghost" @click="tour.back()">Back</button>
-            <button v-if="tour.currentStep.cta" class="gt-btn gt-btn--cta" :style="{ borderColor: accent, color: accent }" @click="onCta">{{ tour.currentStep.cta.label }}</button>
+            <button v-if="tour.currentStep.cta" class="gt-btn gt-btn--cta" :style="{ borderColor: accent, color: accent }" @click="onCta">{{ stepCtaLabel }}</button>
             <button class="gt-btn gt-btn--primary" :style="{ background: accent }" @click="tour.next()">{{ tour.isLast ? 'Finish ✓' : 'Next →' }}</button>
           </div>
         </div>

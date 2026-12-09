@@ -4,7 +4,7 @@
     <header class="adx-hero">
       <div>
         <div class="adx-eyebrow"><Icon name="mdi:scale-balance" /> AGORA · MARKET COMMAND</div>
-        <h1>AGORA Administration</h1>
+        <h1 data-tour="agora-admin-hero">AGORA Administration</h1>
         <p class="adx-sub">Listings lifecycle, conservation invariants, compliance registry and the market kill switch, every money leg escrow-settled, Δ=0 by construction.</p>
       </div>
       <div class="adx-hero-r">

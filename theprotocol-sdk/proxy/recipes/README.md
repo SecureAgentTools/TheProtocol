@@ -1,6 +1,6 @@
 # TheProtocol Proxy recipes
 
-Eight of the blueprints' bridges, each a ready `proxy.yaml`, a fake of the legacy system for trying it, and a README:
+Nine of the blueprints' bridges, each a ready `proxy.yaml`, a fake of the legacy system for trying it, and a README:
 
 | recipe | the legacy system | source | on TheProtocol | out to the legacy side |
 |---|---|---|---|---|
@@ -12,5 +12,6 @@ Eight of the blueprints' bridges, each a ready `proxy.yaml`, a fake of the legac
 | [lyceum](lyceum/) | student records | file drop (CSV) | attestation | |
 | [keystone](keystone/) | site sensor logger | SFTP | milestone evidence | |
 | [trunk](trunk/) | mediation | SQL poll | payment under a mandate | the finance journal |
+| [foundry_line](foundry_line/) | transport vehicles (VDA 5050 3.0.1) | VDA 5050, TheProtocol's events | milestone evidence | the route, segment by segment as escrow covers it; a park request |
 
 The other blueprints follow on the same core. The connectors and what the core guarantees: `../README.md`.

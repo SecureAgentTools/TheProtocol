@@ -49,6 +49,9 @@ export interface LegalConfig {
   effective_label?: string
   published: string
   documents?: Record<string, string>
+  /** V0683 83-GR: the day each accepted document (terms, operators) takes effect, apart from the set's; a registry older than V0683 does not send it */
+  documents_effective?: Record<string, string>
+  documents_effective_label?: Record<string, string>
   /** AGPL-3.0 § 13: where this deployment's source is (SOURCE_CODE_URL); null when the frame names none. */
   source_code_url?: string | null
 }

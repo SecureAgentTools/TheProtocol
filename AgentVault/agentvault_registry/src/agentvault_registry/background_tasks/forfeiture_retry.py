@@ -108,6 +108,15 @@ class ForfeitureRetry(BackgroundWorker):
                 .order_by(M.created_at).limit(self.batch).with_for_update(skip_locked=True)
             )).scalars().all()
             for row in rows:
+                # V0682 82-FH (F21): a held account's forfeiture waits for the hold's end without spending an attempt
+                from agentvault_registry.services import funds_hold
+                w = await funds_hold.deletion_wait(db, [row.agent_did], site="forfeiture_retry")
+                if w is not None and w.enforced:
+                    row.next_attempt_at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
+                        seconds=_BACKOFF_SEC[-1])
+                    row.last_error = ("waits: " + w.message)[:500]
+                    retried += 1
+                    continue
                 outcome = await _drain(row)
                 for k, v in next_state(row.attempts, outcome, self.max_attempts,
                                        datetime.datetime.now(datetime.timezone.utc)).items():

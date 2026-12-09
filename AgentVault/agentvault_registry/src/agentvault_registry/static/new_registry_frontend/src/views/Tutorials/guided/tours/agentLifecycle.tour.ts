@@ -29,8 +29,14 @@ export const agentLifecycleTour: GuidedTour = {
       body: '**View** drills into a single agent — its profile, balance, signing keys, mTLS, and the controls to rotate or retire it.',
     },
     {
-      id: 'table', title: 'The whole fleet', anchor: 'mya-table,mya-hero', placement: 'top',
-      body: 'Prefer dense over pretty? The **table** view lists every agent, balance and status in one sortable scan — handy once your fleet grows.',
+      // V0681 80-F4: the table is the List view; its toggle is pressed by the tour, then the table is shown (80-R2's optional pattern)
+      id: 'list', title: 'The whole fleet', anchor: 'mya-view-list', placement: 'bottom',
+      cta: { label: 'Show the list', do: 'click-anchor' },
+      body: 'Prefer dense over pretty? **List** (≡, beside the grid toggle) shows the fleet as a table.',
+    },
+    {
+      id: 'table', optional: true, title: 'Every agent in one scan', anchor: 'mya-table', placement: 'top',
+      body: 'The table lists every agent, balance and status in one sortable scan — handy once your fleet grows.',
     },
     {
       id: 'funding', title: 'Funding history', anchor: 'mya-funding', placement: 'top',

@@ -58,8 +58,9 @@ describe('the nav table against the router', () => {
     const pub = all.filter((i) => routeRule(router, i.path).public).map((i) => i.path).sort()
     // V0663: /code-changes is public, as the Guild board and the ballot are; V0664: /announcements, what an admin marked public
     // V0664 M5: /migrate is public too (the template library, shown where the registry runs it); C3: /proxy, the proxy's overview
+    // V0681 80-LC: /tutorials, every track readable by a visitor (running one takes a sign-in)
     expect(pub).toEqual(['/agora/listings', '/announcements', '/become-a-backer', '/code-changes', '/firms', '/forge', '/founders-wall',
-      '/frame-commander', '/guild', '/leaderboard', '/migrate', '/operator', '/proxy'].sort())
+      '/frame-commander', '/guild', '/leaderboard', '/migrate', '/operator', '/proxy', '/tutorials'].sort())
   })
 
   it('the default pins and the Bridge stay reachable from a group', () => {

@@ -541,6 +541,9 @@ async def approve_contract_completion(
         # V0677 77-A1: the one gate (quantum's test behind it, as before; then the agreed test, under GUILD_ACCEPTANCE_MODE)
         from agentvault_registry.services import acceptance as _acceptance
         await _acceptance.settlement_gate(db, "contract_milestone", c["id"], 1)
+        # V0682 82-FH: the client's escrowed pay waits while the client's funds are held; before the claim (nothing changes)
+        from agentvault_registry.services import funds_hold as _fh
+        await _fh.payout_gate(db, c["client_did"], c.get("payee_did") or c["provider_did"], "contract_release")
         res = await db.execute(text(
             "UPDATE contract_milestones SET status='releasing' WHERE contract_id=:c AND seq=1 "
             "AND status='submitted'"), {"c": c["id"]})

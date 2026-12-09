@@ -39,13 +39,17 @@ import os
 import random
 import re
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
+from agentvault_registry.api_tests import http_road
 from agentvault_registry.api_tests.base import APITestBase
+from agentvault_registry.api_tests.fixture_tags import MCP_LIFECYCLE as _FIXTURE_TAGS   # V0681 80-FT
 from agentvault_registry.api_tests.multiframe_helpers import (
     SANDBOX_TARGET, get_target,
     exec_in_container, _split_http_body_code, _HTTP_MARKER,
@@ -2140,10 +2144,37 @@ _ORPHAN_TRACKED_TABLES = (
 )
 
 
-async def _snapshot_row_counts(db_container_name: str, db_name: Optional[str] = None) -> Dict[str, int]:
-    """Capture row counts for tracked tables. Returns {table: count}. -1 = error."""
+def _orphan_db_container(registry_container: str) -> Tuple[Optional[str], str]:
+    """V0682 82-SM: (the database container the orphan sweep counts in, or None; why there is none). It is derived from
+    the old sandbox's names (agentvault_registry_test -> agentvault_registry_db_test); a registry named otherwise (every
+    frame since) has none the sweep knows, and its counts are not taken (they were taken in the registry container, which
+    runs no database, and every table read -1)."""
+    db = (registry_container or "").replace("registry_test", "registry_db_test")
+    if not registry_container or db == registry_container:
+        return None, (f"the database container of {registry_container or 'the target'} is not known here (the sweep "
+                      f"derives it from the retired sandbox's names)")
+    return db, ""
+
+
+def _orphan_summary(baseline: Dict[str, int], final: Dict[str, int], why: str) -> Dict[str, Any]:
+    """V0682 82-SM: the orphan sweep's fields. A table a snapshot could not count (-1, or no snapshot) is not a table
+    without orphans: when any count is missing the sweep says it was not measured, with the reason, and claims no
+    count (it said orphans_by_table {} and orphan_table_count 0)."""
+    unread = sorted(t for t in _ORPHAN_TRACKED_TABLES if baseline.get(t, -1) == -1 or final.get(t, -1) == -1)
+    if unread:
+        return {"orphans_by_table": None, "orphan_table_count": None,
+                "orphan_sweep_not_measured": (why or "a row count could not be read") + f" ({len(unread)} of "
+                                             f"{len(_ORPHAN_TRACKED_TABLES)} tables not counted)"}
+    deltas = _diff_row_counts(baseline, final)
+    return {"orphans_by_table": deltas, "orphan_table_count": sum(1 for v in deltas.values() if v > 0),
+            "orphan_sweep_not_measured": None}
+
+
+async def _snapshot_row_counts(db_container_name: str, db_name: Optional[str] = None) -> Tuple[Dict[str, int], str]:
+    """Capture row counts for tracked tables: ({table: count}, why a count is missing). -1 = not counted.
+    V0682 82-SM: the reason is kept, and the refusal of a read that could not be made is never parsed as counts."""
     if not db_container_name:
-        return {}
+        return {}, "no database container to count in"
     # Build a single multi-SELECT to minimize round-trips
     union_sql = " UNION ALL ".join(
         f"SELECT '{t}' AS tbl, COUNT(*) AS n FROM {t}"
@@ -2158,8 +2189,10 @@ async def _snapshot_row_counts(db_container_name: str, db_name: Optional[str] = 
     )
     snapshot: Dict[str, int] = {}
     if rc != 0:
-        logger.warning(f"orphan snapshot failed rc={rc} out={(out or '')[:200]}")
-        return {t: -1 for t in _ORPHAN_TRACKED_TABLES}
+        logger.warning(f"orphan snapshot failed rc={rc}")
+        why = ((out or "").strip()[:300] if rc == http_road.NOT_RUN_RC
+               else f"psql in {db_container_name} exited {rc}")
+        return {t: -1 for t in _ORPHAN_TRACKED_TABLES}, why
     for line in (out or "").splitlines():
         line = line.strip()
         if not line or "|" not in line:
@@ -2170,7 +2203,7 @@ async def _snapshot_row_counts(db_container_name: str, db_name: Optional[str] = 
     # Fill any missing tables with -1
     for t in _ORPHAN_TRACKED_TABLES:
         snapshot.setdefault(t, -1)
-    return snapshot
+    return snapshot, ("" if all(v != -1 for v in snapshot.values()) else "psql's answer named no count for some tables")
 
 
 def _diff_row_counts(before: Dict[str, int], after: Dict[str, int]) -> Dict[str, int]:
@@ -2332,9 +2365,20 @@ async def _http_get_b64_in_target(container: str, path: str, *, timeout: int = 2
     """§MCPTEST30 (V0650): one GET to the target from inside its own container, the body base64-encoded there: a file's
     bytes (the registry card's icon, earned_ad_pair_last), which the text transport above would mangle. Returns
     (http_code, base64 body); the code is '' when no status came back, which is the transport, not the product. The path
-    is plain URL characters only (it is placed in a shell command)."""
+    is plain URL characters only (it is placed in a shell command).
+
+    V0682 82-SM: two curls joined by `;` are no HTTP road call (the road runs one curl pipeline), so on a registry with no
+    Docker socket this read was never made, and its caller took the refusal for an answer. There, the registry the tester
+    runs in is read in this process (a GET to its own loopback, no shell, redirects not followed, as curl without -L);
+    any other target is not read: the code is '' and the second element says why."""
     if not re.fullmatch(r"/[A-Za-z0-9._~/%+-]*", path or ""):
         return "", ""
+    if not http_road.docker_socket_present():
+        here, how = _this_registry(container)
+        if not here:
+            return "", (f"not read: the bytes at {path} are read inside {container}, which needs docker exec, and this "
+                        f"registry holds no Docker socket; it reads only its own ({how})")
+        return await asyncio.to_thread(_local_get_b64, path, timeout)
     url = f"http://localhost:8000{path}"
     cmd = (f"curl -sS --max-time {int(timeout)} '{url}' | base64 -w0; "
            f"curl -sS -o /dev/null --max-time {int(timeout)} -w '\\n{_HTTP_MARKER}%{{http_code}}--' '{url}'")
@@ -2344,6 +2388,24 @@ async def _http_get_b64_in_target(container: str, path: str, *, timeout: int = 2
         return "", f"exec raised {type(e).__name__}"
     text, code = _split_http_body_code(out or "")
     return (code if rc == 0 else ""), text.strip()
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_a, **_k):     # the answer is the 3xx itself, as curl without -L gives it
+        return None
+
+
+def _local_get_b64(path: str, timeout: int) -> Tuple[str, str]:
+    """V0682 82-SM: (http code, base64 body) of a GET to the registry the tester runs in, in this process; ('', why) when
+    no answer came."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    try:
+        with opener.open(http_road.LOCAL + path, timeout=timeout) as r:
+            return str(r.status), base64.b64encode(r.read()).decode()
+    except urllib.error.HTTPError as e:
+        return str(e.code), base64.b64encode(e.read() or b"").decode()
+    except Exception as e:                                             # noqa: BLE001
+        return "", f"the GET to this registry at {path} got no answer ({type(e).__name__})"
 
 
 def _sql_literal(v: Any) -> str:
@@ -2430,12 +2492,76 @@ async def _dev_login(container: str, email: str, password: str) -> Tuple[str, Di
     return code, (parsed if isinstance(parsed, dict) else {"_raw": str(parsed)[:200]})
 
 
+async def _fund_agent(container: str, admin_jwt: str, agent_did: str, amount: str, reason: str) -> Tuple[bool, str]:
+    """V0683 83-SM: fund `agent_did` from the treasury (POST /teg/treasury/fund-agent, the canonical rail) and say what came
+    back: (funded, why). Funded is the HTTP STATUS being 2xx. These calls were `curl -sS ... > /dev/null 2>&1` and the
+    caller read curl's EXIT CODE, which is 0 for any HTTP answer (a 403, a 422, a 500): "5000 AVT" was recorded for an
+    agent the treasury had refused. The body travels base64-encoded (_http_in_target), so no reason text is a quoting
+    hazard."""
+    body = json.dumps({"target_agent_did": agent_did, "amount": amount, "reason": reason}).encode()
+    code, text = await _http_in_target(container, "POST", "/api/v1/teg/treasury/fund-agent", body=body,
+                                       bearer=admin_jwt, timeout=15)
+    if code.startswith("2"):
+        return True, f"HTTP {code}"
+    if not code:
+        return False, f"no status came back: {(text or '')[:160]}"
+    return False, f"HTTP {code}: {(text or '')[:160]}"
+
+
+async def _force_verify_developer(container: str, admin_jwt: str, developer_id: int, reason: str) -> Tuple[bool, str]:
+    """V0683 83-SM: mark a developer's email verified through the admin rail (POST /admin/developers/{id}/force-email-verify);
+    (verified, why). The reason text was typed inside a single-quoted `-d '{...}'`: "the Guild's counterparty developer"
+    carried an apostrophe, the shell read the quote as closed, and the whole command was a syntax error that nobody read
+    (its output went to /dev/null). The body travels base64-encoded, whatever the text."""
+    body = json.dumps({"reason": reason}).encode()
+    code, text = await _http_in_target(container, "POST",
+                                       f"/api/v1/admin/developers/{int(developer_id)}/force-email-verify", body=body,
+                                       bearer=admin_jwt, timeout=15)
+    if code.startswith("2"):
+        return True, f"HTTP {code}"
+    if not code:
+        return False, f"no status came back: {(text or '')[:160]}"
+    return False, f"HTTP {code}: {(text or '')[:160]}"
+
+
 def _jwt_sub(token: str) -> str:
     try:
         p = token.split(".")[1]
         return str(json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4))).get("sub") or "")
     except Exception:                                                  # noqa: BLE001
         return ""
+
+
+# V0682 82-SM: a frame's environment is read in this process, and only on the registry the tester runs in. Those reads
+# were shell commands in the container (`P=$(printenv VAR); curl ...`, `printenv VAR || true`); the HTTP road runs a curl
+# to the registry and nothing else (http_road.registry_http_script: no substitution, no second command), and no frame holds
+# a Docker socket, so on such a frame they were never run: the two seeded logins were never sent (first skipped run
+# 2026-11-30 03:06Z) and every posture mode read as unset. Another registry's environment is not readable from here.
+def _this_registry(container: str) -> Tuple[bool, str]:
+    """(True, how) when `container` is the registry the tester runs in, by the HTTP road's own answer: only there is this
+    process's environment the container's."""
+    base, how = http_road.registry_base(container)
+    return base == http_road.LOCAL, how
+
+
+async def _seeded_login(container: str, email: str, var: str) -> Tuple[str, str, str]:
+    """(http code, access token, why there is none) for a seeded fixture whose password the frame's env holds in `var`.
+
+    The password is read in this process where `container` is this registry, and the login is posted over the HTTP road
+    (_dev_login, a plain curl). Elsewhere no login is made, and the answer says why. Never logs the password or a token."""
+    here, how = _this_registry(container)
+    if not here:
+        return "", "", (f"{var} is read only on the registry the tester runs in, and {container} is not it ({how}), so "
+                        f"{email} is not logged in")
+    password = os.environ.get(var) or ""
+    if not password:
+        return "", "", f"{var} is not set on this registry, so {email} holds a password nobody is told"
+    code, tok = await _dev_login(container, email, password)
+    token = str(tok.get("access_token") or "") if code.startswith("2") else ""
+    if not token:
+        detail = tok.get("detail") or tok.get("_raw") or ""
+        return code, "", f"POST /auth/login answered HTTP {code or 'nothing'} for {email}: {str(detail)[:160]}"
+    return code, token, ""
 
 
 async def _mint_throwaway_developer(container: str, role: str,
@@ -2583,31 +2709,14 @@ async def _bootstrap_fixtures(target, dev_jwt: str) -> Optional[McpFixtureBag]:
     # §pass73 task B: use the dedicated non-admin fixture (non_admin_dev@test.sandbox)
     # seeded by test_seed.py:NON_ADMIN_DEV. The older developer@test.sandbox row
     # may be in an anonymized "!deleted!" state in some sandbox histories; the
-    # new fixture is reset on every seed run to the password in SANDBOX_NON_ADMIN_PASSWORD (see below).
-    rc, out = await asyncio.to_thread(
-        exec_in_container, target.a_registry_container, [
-            "sh", "-c",
-            # §ADMINMATRIX-3, then §MCPSWEEP 2026-09-27: ENV ONLY. `test_seed.py` gives this account the password
-            # in SANDBOX_NON_ADMIN_PASSWORD, and since §TESTBED (2026-09-19) a RANDOM one nobody is told when the
-            # variable is unset; the literal this used to fall back to therefore answered 401 on the tester frame
-            # (measured), a credential literal that had rotted exactly as predicted here. Unset means no fixture.
-            "P=$(printenv SANDBOX_NON_ADMIN_PASSWORD); "
-            "[ -n \"$P\" ] || exit 3; "
-            "curl -sS -X POST "
-            "-H 'Content-Type: application/x-www-form-urlencoded' "
-            "--data-urlencode 'username=non_admin_dev@test.sandbox' "
-            "--data-urlencode \"password=$P\" "
-            f"-w '\\n{_HTTP_MARKER}%{{http_code}}--' "
-            "http://localhost:8000/api/v1/auth/login",
-        ], 15,
-    )
-    body, code = _split_http_body_code(out)
-    developer_jwt_nonadmin = ""
-    if rc == 0 and code.startswith("2"):
-        try:
-            developer_jwt_nonadmin = json.loads(body).get("access_token", "")
-        except Exception:
-            pass
+    # new fixture takes the password in SANDBOX_NON_ADMIN_PASSWORD when that is set and the stored hash does not verify it, and keeps
+    # its stored password otherwise (V0683 83-SN; it was reset on every seed run, to a random one when the variable was unset) (see below).
+    # §ADMINMATRIX-3, then §MCPSWEEP 2026-09-27: ENV ONLY. `test_seed.py` gives this account the password in
+    # SANDBOX_NON_ADMIN_PASSWORD, and since §TESTBED (2026-09-19) a RANDOM one nobody is told when the variable is unset;
+    # the literal this used to fall back to therefore answered 401 on the tester frame (measured), a credential literal
+    # that had rotted exactly as predicted here. Unset means no fixture. V0682 82-SM: read in this process (_seeded_login).
+    _, developer_jwt_nonadmin, nonadmin_why = await _seeded_login(
+        target.a_registry_container, "non_admin_dev@test.sandbox", "SANDBOX_NON_ADMIN_PASSWORD")
 
     # §ADMINMATRIX-3 2026-09-07 — A SECOND NON-ADMIN PRINCIPAL, SO THE TWO
     # MATRICES STOP COMPETING. The rate limiter buckets by PRINCIPAL
@@ -2624,30 +2733,14 @@ async def _bootstrap_fixtures(target, dev_jwt: str) -> Optional[McpFixtureBag]:
     # SANDBOX_DEVELOPER_PASSWORD rather than a literal — unlike the mint above,
     # which carries one and will break silently the day that seed rotates.
     # Measured on this tier before wiring: login 200.
-    developer_jwt_nonadmin2 = ""
-    rc2, out2 = await asyncio.to_thread(
-        exec_in_container, target.a_registry_container, [
-            "sh", "-c",
-            "P=$(printenv SANDBOX_DEVELOPER_PASSWORD); [ -n \"$P\" ] || exit 3; "
-            "curl -sS -X POST "
-            "-H 'Content-Type: application/x-www-form-urlencoded' "
-            "--data-urlencode 'username=developer@test.sandbox' "
-            "--data-urlencode \"password=$P\" "
-            f"-w '\\n{_HTTP_MARKER}%{{http_code}}--' "
-            "http://localhost:8000/api/v1/auth/login",
-        ], 15,
-    )
-    body2, code2 = _split_http_body_code(out2)
-    if rc2 == 0 and code2.startswith("2"):
-        try:
-            developer_jwt_nonadmin2 = json.loads(body2).get("access_token", "")
-        except Exception:
-            pass
+    # V0682 82-SM: read in this process (_seeded_login).
+    _, developer_jwt_nonadmin2, nonadmin2_why = await _seeded_login(
+        target.a_registry_container, "developer@test.sandbox", "SANDBOX_DEVELOPER_PASSWORD")
     if not developer_jwt_nonadmin2:
         logger.info(
-            "second non-admin developer JWT unavailable (rc=%s code=%s) — the admin "
+            "second non-admin developer JWT unavailable (%s) — the admin "
             "matrix will share the public matrix's bucket, which costs coverage, "
-            "not correctness", rc2, code2)
+            "not correctness", nonadmin2_why)
     # §MCPTEST30 (2026-09-30) — when the seeded non-admin fixture is unusable, the sweep makes its OWN non-admin for the
     # run instead of probing that slot with an empty bearer (which every nightly since §TESTBED did).
     nonadmin_source = "seeded non_admin_dev@test.sandbox" if developer_jwt_nonadmin else ""
@@ -2658,14 +2751,12 @@ async def _bootstrap_fixtures(target, dev_jwt: str) -> Optional[McpFixtureBag]:
             developer_jwt_nonadmin = _p["access_token"]
             nonadmin_principal = _p
             nonadmin_source = f"throwaway {_p['email']} (registered for this run; the seeded fixture is unusable)"
-            logger.info("non-admin fixture unusable (rc=%s code=%s); using this run's throwaway %s", rc, code,
+            logger.info("non-admin fixture unusable (%s); using this run's throwaway %s", nonadmin_why,
                         email_for_log(_p["email"]))
         else:
             logger.warning(
-                f"non-admin developer JWT mint failed: rc={rc} code={code} answer: {_ls.refusal(body)} "
-                "(rc=3: SANDBOX_NON_ADMIN_PASSWORD is not set on the target, so non_admin_dev@test.sandbox holds a "
-                f"password nobody is told), and no throwaway could be made either ({_p.get('why')}). F.1 admin-tier "
-                "rejection probe will degrade to an empty bearer."
+                f"non-admin developer JWT mint failed ({nonadmin_why}), and no throwaway could be made either "
+                f"({_p.get('why')}). F.1 admin-tier rejection probe will degrade to an empty bearer."
             )
     self_subject = await _mint_throwaway_developer(target.a_registry_container, "self")
     if not self_subject.get("access_token"):
@@ -2768,23 +2859,53 @@ def _setup_failure_text(rpc_body: Any) -> str:
 # docker inspect is the answer". So ask the node, print the answer, and carry it
 # in flow_values where a later reader will find it beside the numbers.
 #
-# ⚠ THE VARIABLES ARE NAMED, ONE printenv EACH. Never a prefix grep over a
+# ⚠ THE VARIABLES ARE NAMED, ONE READ EACH. Never a prefix grep over a
 # container's environment — that is how a §FABRICVERIFY probe printed an
 # operator's admin password into a transcript.
 _POSTURE_VARS = ("AGENT_RBAC_MODE", "AGENT_DELEGATION_MODE", "LIABILITY_MODE")
+# what a registry states of them, as /public/registry-config states it (registry_card_posture.POSTURE_KEYS): the liability
+# mode, as its reader acts on it; neither IRONKEY mode is stated
+_POSTURE_STATED = {"LIABILITY_MODE": "liability_mode"}
 
 
-async def _read_posture(container: str) -> Dict[str, str]:
-    """{var: value} for the posture flags, '' when unset. Never raises."""
-    out: Dict[str, str] = {}
-    for var in _POSTURE_VARS:
+async def _read_posture(container: str) -> Tuple[Dict[str, Optional[str]], Dict[str, str]]:
+    """({var: value, '' when unset, None when not measured}, {var: why it was not measured}). Never raises.
+
+    V0682 82-SM: on the registry the tester runs in, each named variable is read in this process (_this_registry); on
+    another registry, what that registry states in its public configuration, else not measured with the reason. A mode
+    that was not read is never "unset"."""
+    here, how = _this_registry(container)
+    if here:
+        return {var: (os.environ.get(var) or "").strip() for var in _POSTURE_VARS}, {}
+    elsewhere = f"{container} is not the registry the tester runs in ({how})"
+    stated: Dict[str, Any] = {}
+    try:
+        code, text = await _http_in_target(container, "GET", "/api/v1/public/registry-config")
+    except Exception as e:                                   # noqa: BLE001
+        code, text = "", f"{type(e).__name__}"
+    if code == "200":
         try:
-            rc, val = await asyncio.to_thread(
-                exec_in_container, container, ["sh", "-c", "printenv %s || true" % var], 15)
-            out[var] = (val or "").strip() if rc == 0 else ""
-        except Exception:                                    # noqa: BLE001
-            out[var] = ""
-    return out
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        stated = parsed if isinstance(parsed, dict) else {}
+        config_why = "" if stated else "its public configuration answered 200 with no object"
+    else:
+        config_why = f"its public configuration answered HTTP {code or 'nothing'}"
+    posture: Dict[str, Optional[str]] = {}
+    unread: Dict[str, str] = {}
+    for var in _POSTURE_VARS:
+        key = _POSTURE_STATED.get(var)
+        value = stated.get(key) if key else None
+        if isinstance(value, str) and value.strip():
+            posture[var] = value.strip().lower()
+            continue
+        posture[var] = None
+        if key is None:
+            unread[var] = f"{elsewhere}, and a registry's public configuration does not state {var}"
+        else:
+            unread[var] = f"{elsewhere}, and {config_why or f'its public configuration does not state {key}'}"
+    return posture, unread
 
 
 async def _read_target_switches(container: str) -> Dict[str, Any]:
@@ -2814,6 +2935,8 @@ def _posture_complaints(posture: Dict[str, str]) -> List[str]:
     authority rides an `att_` capability token keeps only its (correctly empty)
     role set and is DENIED. Doctrine states the rule; nothing measured it.
     """
+    if posture.get("AGENT_RBAC_MODE") is None or posture.get("AGENT_DELEGATION_MODE") is None:
+        return []          # V0682 82-SM: a mode that was not read is neither off nor a disagreement (posture_not_measured)
     rbac = (posture.get("AGENT_RBAC_MODE") or "").lower()
     deleg = (posture.get("AGENT_DELEGATION_MODE") or "").lower()
     out: List[str] = []
@@ -3024,17 +3147,9 @@ async def _phase3_setup_entities(target, bag: McpFixtureBag,
     # ── 0. Fund sentinel agent (needed for stake/payment/proposal) ─────────
     # reset-sandbox onboards the sentinel but doesn't fund it; admin treasury
     # fund-agent does. Direct HTTP since there's no MCP wrapper for this.
-    rc, _ = await asyncio.to_thread(
-        exec_in_container, target.a_registry_container, [
-            "sh", "-c",
-            f"curl -sS -X POST -H 'Authorization: Bearer {bag.developer_jwt}' "
-            f"-H 'Content-Type: application/json' "
-            f"-d '{{\"target_agent_did\":\"{bag.sentinel_did}\",\"amount\":\"5000\","
-            f"\"reason\":\"phase-3 mcp-tester bootstrap fund\"}}' "
-            "http://localhost:8000/api/v1/teg/treasury/fund-agent > /dev/null 2>&1",
-        ], 15,
-    )
-    summary["sentinel_funded"] = "5000 AVT" if rc == 0 else "FAILED"
+    _sf_ok, _sf_why = await _fund_agent(target.a_registry_container, bag.developer_jwt, bag.sentinel_did, "5000",
+                                        "phase-3 mcp-tester bootstrap fund")
+    summary["sentinel_funded"] = "5000 AVT" if _sf_ok else f"FAILED ({_sf_why})"   # V0683 83-SM: the status, not curl's exit code
 
     # ── 0.6 Sample agent card fixture (pass73.3.19) ────────────────────────
     # Expose a real card_id + human_readable_id so getAgentCardById /
@@ -3594,16 +3709,10 @@ async def _phase3_setup_entities(target, bag: McpFixtureBag,
             # changes every run because phase-3 creates it fresh. It is created
             # UNFUNDED, so it must be funded before it can bond from its own balance
             # — the same two steps the sentinel gets above.
-            _fund_rc, _ = await asyncio.to_thread(
-                exec_in_container, target.a_registry_container, [
-                    "sh", "-c",
-                    f"curl -sS -X POST -H 'Authorization: Bearer {bag.developer_jwt}' "
-                    f"-H 'Content-Type: application/json' "
-                    f"-d '{{\"target_agent_did\":\"{_sdid}\",\"amount\":\"5000\","
-                    f"\"reason\":\"phase-3 mcp-tester second-agent bond fund\"}}' "
-                    "http://localhost:8000/api/v1/teg/treasury/fund-agent > /dev/null 2>&1",
-                ], 15,
-            )
+            _fund_ok, _fund_why = await _fund_agent(target.a_registry_container, bag.developer_jwt, _sdid, "5000",
+                                                    "phase-3 mcp-tester second-agent bond fund")
+            if not _fund_ok:   # V0683 83-SM: the treasury's answer, not curl's exit code
+                summary["second_agent_funded"] = f"FAILED ({_fund_why})"
             _sec_bond = await _required_bond_amount(
                 getattr(target, "a_registry_container", "") or "")
             if _sec_bond is None:
@@ -3615,8 +3724,8 @@ async def _phase3_setup_entities(target, bag: McpFixtureBag,
                     {"agent_jwt": _sjwt, "amount": float(_sec_bond)},
                     bag.developer_jwt,
                 )
-                logger.info("phase-3 second-agent bond: fund_rc=%s policy=%s bond_id=%r",
-                            _fund_rc, _sec_bond,
+                logger.info("phase-3 second-agent bond: fund=%s policy=%s bond_id=%r",
+                            _fund_why, _sec_bond,
                             (_br or {}).get("bond_id") if isinstance(_br, dict) else None)
         else:
             summary["second_agent_did"] = "FAILED(token)"
@@ -3637,16 +3746,11 @@ async def _phase3_setup_entities(target, bag: McpFixtureBag,
     if _gw_tok:
         bag._guild_worker_account = {"email": _gw.get("email"), "password": _gw.get("password"), "token": _gw_tok}
         if _gw.get("developer_id"):
-            await asyncio.to_thread(
-                exec_in_container, target.a_registry_container, [
-                    "sh", "-c",
-                    f"curl -sS -X POST -H 'Authorization: Bearer {bag.developer_jwt}' "
-                    f"-H 'Content-Type: application/json' "
-                    f"-d '{{\"reason\":\"phase-3 mcp-tester: the Guild's counterparty developer\"}}' "
-                    f"http://localhost:8000/api/v1/admin/developers/{int(_gw['developer_id'])}/force-email-verify "
-                    "> /dev/null 2>&1",
-                ], 15,
-            )
+            _fv_ok, _fv_why = await _force_verify_developer(
+                target.a_registry_container, bag.developer_jwt, _gw["developer_id"],
+                "phase-3 mcp-tester: the Guild's counterparty developer")
+            if not _fv_ok:   # V0683 83-SM: said, where it used to be a syntax error nobody read
+                summary["guild_worker_verified"] = f"FAILED ({_fv_why})"
         r = await _call("theprotocol_createAgent",
                         {"name": "phase3-guild-worker",
                          "description": "phase-3 mcp-tester: the Guild's counterparty, another developer's agent"},
@@ -3660,21 +3764,15 @@ async def _phase3_setup_entities(target, bag: McpFixtureBag,
             bag.flow_values["guild_worker_jwt"] = _gwjwt
             bag.flow_values["guild_worker_did"] = _gwid
             summary["guild_worker_did"] = _gwid
-            _fund_rc, _ = await asyncio.to_thread(
-                exec_in_container, target.a_registry_container, [
-                    "sh", "-c",
-                    f"curl -sS -X POST -H 'Authorization: Bearer {bag.developer_jwt}' "
-                    f"-H 'Content-Type: application/json' "
-                    f"-d '{{\"target_agent_did\":\"{_gwid}\",\"amount\":\"5000\","
-                    f"\"reason\":\"phase-3 mcp-tester guild-worker bond fund\"}}' "
-                    "http://localhost:8000/api/v1/teg/treasury/fund-agent > /dev/null 2>&1",
-                ], 15,
-            )
+            _gfund_ok, _gfund_why = await _fund_agent(target.a_registry_container, bag.developer_jwt, _gwid, "5000",
+                                                      "phase-3 mcp-tester guild-worker bond fund")
+            if not _gfund_ok:   # V0683 83-SM: the treasury's answer, not curl's exit code
+                summary["guild_worker_funded"] = f"FAILED ({_gfund_why})"
             _gw_bond = await _required_bond_amount(getattr(target, "a_registry_container", "") or "")
             if _gw_bond is not None:
                 _br = await _call("theprotocol_depositReputationBond",
                                   {"agent_jwt": _gwjwt, "amount": float(_gw_bond)}, _gw_tok)
-                logger.info("phase-3 guild-worker bond: fund_rc=%s policy=%s bond_id=%r", _fund_rc, _gw_bond,
+                logger.info("phase-3 guild-worker bond: fund=%s policy=%s bond_id=%r", _gfund_why, _gw_bond,
                             (_br or {}).get("bond_id") if isinstance(_br, dict) else None)
         else:
             summary["guild_worker_did"] = "FAILED(agent)"
@@ -3688,6 +3786,8 @@ async def _phase3_setup_entities(target, bag: McpFixtureBag,
     r = await _call(
         "theprotocol_guildPostOrder",
         {"title": "phase3-mcp-tester order", "bounty": "1",
+         # V0681 80-F2: the test-fixture marker (routers/guild.FIXTURE_TAG_PREFIX) keeps this order off the public board
+         "required_skills": _FIXTURE_TAGS,
          "agent_jwt": bag.sentinel_jwt},
         bag.developer_jwt,
     )
@@ -3703,6 +3803,7 @@ async def _phase3_setup_entities(target, bag: McpFixtureBag,
     r = await _call(
         "theprotocol_guildPostOrder",
         {"title": "phase3-mcp-tester cancel-target", "bounty": "1",
+         "required_skills": _FIXTURE_TAGS,          # V0681 80-FT: off the public board, as the first order
          "agent_jwt": bag.sentinel_jwt},
         bag.developer_jwt,
     )
@@ -3815,6 +3916,7 @@ async def _phase3_setup_entities(target, bag: McpFixtureBag,
         try:
             _o = await _call("theprotocol_guildPostOrder",
                              {"title": f"phase3 {_name} fixture", "bounty": "1",
+                              "required_skills": _FIXTURE_TAGS,       # V0681 80-FT: off the public board
                               "agent_jwt": bag.sentinel_jwt}, bag.developer_jwt)
             _oid = (_o or {}).get("order_id") if isinstance(_o, dict) else None
             if not _oid or not _worker_jwt:
@@ -5201,13 +5303,15 @@ class TestFlowMcpLifecycle(APITestBase):
         # Sandbox DB container derives from the registry name by pattern:
         #   agentvault_registry_test    → agentvault_registry_db_test
         #   agentvault_registry_test_b  → agentvault_registry_db_test_b
-        _db_container_a = target.a_registry_container.replace("registry_test", "registry_db_test")
-        try:
-            orphan_baseline = await _snapshot_row_counts(_db_container_a)
-            logger.info(f"orphan baseline captured: {len(orphan_baseline)} tables")
-        except Exception as e:
-            logger.warning(f"orphan baseline failed (non-fatal): {e!r}")
-            orphan_baseline = {}
+        _db_container_a, _orphan_why = _orphan_db_container(target.a_registry_container)
+        orphan_baseline: Dict[str, int] = {}
+        if _db_container_a:
+            try:
+                orphan_baseline, _orphan_why = await _snapshot_row_counts(_db_container_a)
+                logger.info(f"orphan baseline captured: {len(orphan_baseline)} tables")
+            except Exception as e:
+                logger.warning(f"orphan baseline failed (non-fatal): {e!r}")
+                orphan_baseline, _orphan_why = {}, f"the first count raised {type(e).__name__}"
 
         # ── Phase F.3 — wrapper↔route: does each tool's request pass its route? ─────────
         # §MCPTEST30 (V0547): the build's request survey, run sealed in a child process on this image (no connection,
@@ -5229,9 +5333,11 @@ class TestFlowMcpLifecycle(APITestBase):
         if bag is None:
             return self._summarize(results, False, "fixture bootstrap failed")
 
-        _central_posture = await _read_posture(target.a_registry_container)
+        _central_posture, _central_posture_unread = await _read_posture(target.a_registry_container)
         _central_posture_notes = _posture_complaints(_central_posture)
         logger.info("central posture: %s" % _central_posture)
+        for _v, _why in _central_posture_unread.items():
+            logger.warning("central posture: %s NOT MEASURED: %s" % (_v, _why))
         _central_switches = await _read_target_switches(target.a_registry_container)
         bag.flow_values.update(_central_switches)
         logger.info("central switches: %s; switched off here: %s"
@@ -6680,13 +6786,16 @@ class TestFlowMcpLifecycle(APITestBase):
 
         # ── §pass73.2 task G — orphan sweep FINAL ─────────────────────────
         # Diff against baseline; report rows that accumulated during the sweep.
-        try:
-            orphan_final = await _snapshot_row_counts(_db_container_a)
-            orphan_deltas = _diff_row_counts(orphan_baseline, orphan_final)
-            logger.info(f"orphan deltas: {orphan_deltas}")
-        except Exception as e:
-            logger.warning(f"orphan final-snapshot failed (non-fatal): {e!r}")
-            orphan_deltas = {}
+        orphan_final: Dict[str, int] = {}
+        if _db_container_a and not _orphan_why:
+            try:
+                orphan_final, _orphan_why = await _snapshot_row_counts(_db_container_a)
+            except Exception as e:
+                logger.warning(f"orphan final-snapshot failed (non-fatal): {e!r}")
+                orphan_final, _orphan_why = {}, f"the second count raised {type(e).__name__}"
+        _orphans = _orphan_summary(orphan_baseline, orphan_final, _orphan_why)
+        orphan_deltas = _orphans["orphans_by_table"] or {}
+        logger.info(f"orphan deltas: {orphan_deltas}")
 
         self.flow_values = {
             "tool_count": total,
@@ -6711,6 +6820,7 @@ class TestFlowMcpLifecycle(APITestBase):
             # nothing to be compared WITH, which was the whole point of adding it.
             "posture": _central_posture,
             "posture_complaints": _central_posture_notes,
+            "posture_not_measured": _central_posture_unread,
             # §EVTYPES7 — which mechanism decided each row (they sum to the sweep's
             # public-tool count). `contract` is the only one where THIS tool's own
             # expect_keys / expect_error_message_contains were checked.
@@ -6775,8 +6885,8 @@ class TestFlowMcpLifecycle(APITestBase):
             # (organizations, developer_api_keys, support_tickets etc.) should
             # ideally have delta=0 — non-zero indicates a lifecycle that creates
             # but doesn't delete.
-            "orphans_by_table": orphan_deltas,
-            "orphan_table_count": sum(1 for v in orphan_deltas.values() if v > 0),
+            # V0682 82-SM: None for both, and the reason, when a count could not be taken (_orphan_summary)
+            **_orphans,
             # §MCPTEST30 (V0638): what a throwaway agent held and the run could not return to the treasury, said
             "throwaway_balances_not_returned": list(getattr(bag, "throwaway_balances", None) or []),
         }
@@ -7011,18 +7121,11 @@ class TestFlowMcpLifecycle(APITestBase):
                     except Exception:
                         _aid = ""
                     if _did:
-                        _fund_body = (
-                            '{"target_agent_did":"' + _did + '","amount":"5000",'
-                            '"reason":"mcp-tester phase-2 cloud-op ' + _tag + ' bootstrap"}'
-                        )
-                        await asyncio.to_thread(
-                            exec_in_container, op.registry_container, [
-                                "sh", "-c",
-                                "curl -sS -X POST -H 'Authorization: Bearer " + dev_jwt + "' "
-                                "-H 'Content-Type: application/json' "
-                                "-d '" + _fund_body + "' "
-                                "http://localhost:8000/api/v1/teg/treasury/fund-agent > /dev/null 2>&1",
-                            ], 20)
+                        _ofund_ok, _ofund_why = await _fund_agent(
+                            op.registry_container, dev_jwt, _did, "5000",
+                            "mcp-tester phase-2 cloud-op " + _tag + " bootstrap")
+                        if not _ofund_ok:   # V0683 83-SM: the result was never read; a refused fund is said
+                            logger.warning("cloud-op %s %s fund-agent was not taken: %s", op.label, _tag, _ofund_why)
                 if _jwt and _did and _tag == "sentinel":
                     # §MCPTEST30 (V0639): the governance rules on an operator, not its posture. Under the operator's
                     # enforce posture the run's agent holds its birth roles (AGENT_RBAC_DEFAULT_ROLES, no gov.*), so
@@ -7514,12 +7617,15 @@ class TestFlowMcpLifecycle(APITestBase):
         # §EVTYPES5 — say which posture this run measured, before it measures it. §MCPTEST30 (V0637): read before the
         # earned lifecycles and handed to them (bag.target_posture): a refusal that is the agent permission check's is
         # not measured where the operator does not enforce it (the sandbox operators set neither mode, 2026-10-24)
-        _posture = await _read_posture(op.registry_container)
+        _posture, _posture_unread = await _read_posture(op.registry_container)
         _posture_notes = _posture_complaints(_posture)
         logger.info("cloud-op %s posture: %s" % (op.label, _posture))
         for _c in _posture_notes:
             logger.warning("cloud-op %s posture: %s" % (op.label, _c))
+        for _v, _why in _posture_unread.items():
+            logger.warning("cloud-op %s posture: %s NOT MEASURED: %s" % (op.label, _v, _why))
         bag.target_posture = dict(_posture)  # type: ignore[attr-defined]
+        bag.target_posture_unread = dict(_posture_unread)  # type: ignore[attr-defined]
         lifecycle_outcomes: Dict[str, Dict[str, Any]] = {}
         # §MCPTEST30 (V0641): the AGORA fixture chain's own measured rows decide their tools, as a lifecycle's do
         lifecycle_outcomes.update(_cloudop_setup_rows)
@@ -8549,6 +8655,7 @@ class TestFlowMcpLifecycle(APITestBase):
             # IRONKEY is off or the two flags disagree (PART 14's pairing rule).
             "posture": _posture,
             "posture_complaints": _posture_notes,
+            "posture_not_measured": _posture_unread,
             "skip_axes_disabled": [
                 # §EVTYPES8: F1_auth_matrix is no longer here — the cloud-op sweep
                 # runs it (see the block above the result formatting).

@@ -23,7 +23,7 @@ export const RAILS: Rail[] = [
   { id: 'S14', name: 'Immutable ledger', refusal: 'Append-only, replayable, forensically searchable. History cannot be edited.' },
   { id: 'S15', name: 'Exactly-once money', refusal: 'Money moves once across retries, crashes and duplicate submits.' },
   { id: 'S16', name: 'Pre-escrow deny', refusal: 'Gates sit in front of value, so a refusal needs no unwind.' },
-  { id: 'S17', name: 'Two-man rule', refusal: 'Enforcement queues for a second approver, and the approval is the execution.' },
+  { id: 'S17', name: 'Held for review', refusal: 'An enforcement action the policy holds for review does not run on the ruling. One admin decides it afterwards, and the approval is the execution.' },
   { id: 'S18', name: 'Canary transactions', refusal: 'Synthetic transactions on live paths prove the rails instead of asserting them.' },
   { id: 'S19', name: 'Prove without showing', refusal: 'An agent proves a policy held without revealing the underlying data. The registry verifies the proof, never the secrets. Live on the network’s frames for the published circuits.' },
 ]

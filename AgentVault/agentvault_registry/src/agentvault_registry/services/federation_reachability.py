@@ -56,6 +56,12 @@ STATE_PENDING = "PENDING"          # registered inside the grace window — not 
 # and counted against "corridors reachable" (EU showed 3/5 with two rows that were never corridors).
 # It is NOT a finding and NOT a corridor; it is listed so nobody thinks it was silenced.
 STATE_NOT_DIALLED = "NOT_DIALLED"
+# V0680 80-NS: why a row is NOT_DIALLED, one reason per predicate of federation_sync (the worker skips the same rows).
+#   frames_operator  a federated frame's own operator, reached through that frame's export (§DRIFTSKIP);
+#   unfederated      a discovered row of a trust domain this registry holds no federation with: known from the card
+#                    fan-out only, nothing here dials it (80-PD's is_peer_unfederated).
+NOT_DIALLED_FRAMES_OPERATOR = "frames_operator"
+NOT_DIALLED_UNFEDERATED = "unfederated"
 
 SEVERITY = {
     STATE_OK: "ok",
@@ -125,11 +131,14 @@ def classify(
     now: Optional[datetime.datetime] = None,
     *,
     not_dialled: bool = False,
+    not_dialled_why: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Classify one peer's corridor. Pure — no I/O, no writes.
 
     `not_dialled` is decided by the CALLER because the answer needs the whole peer list (which
     trust domains belong to an ACTIVE frame), and this function is deliberately pure.
+    `not_dialled_why` names which of federation_sync's predicates said so (NOT_DIALLED_*); unset
+    reads as a frame's own operator, the one reason there was before V0680 80-NS.
     """
     now = now or datetime.datetime.now(datetime.timezone.utc)
     last_sync = _aware(getattr(peer, "last_synced_at", None))
@@ -164,7 +173,16 @@ def classify(
     # to tell an operator what to do, blank in exactly the cases they are for. Three states, said
     # out loud, rather than one em dash standing for all of them.
     if d["diagnosis"] is None:
-        if state == STATE_NOT_DIALLED:
+        if state == STATE_NOT_DIALLED and not_dialled_why == NOT_DIALLED_UNFEDERATED:
+            td = getattr(peer, "trust_domain", None) or "its trust domain"
+            d = {
+                "diagnosis": "not dialled by design",
+                "remedy": (f"No action. This registry holds no federation with {td}: it knows this "
+                           "registry only from a federated peer's card fan-out, nothing here dials it, "
+                           "and a dial would be refused (neither side trusts the other's root). It is "
+                           "not a corridor that never answered."),
+            }
+        elif state == STATE_NOT_DIALLED:
             d = {
                 "diagnosis": "not dialled by design",
                 "remedy": ("No action. This is a federated frame's own operator: its cards reach "
@@ -208,6 +226,8 @@ def classify(
         "last_sync_error": (error[:300] if error else None),
         "diagnosis": d["diagnosis"],
         "remedy": d["remedy"],
+        # V0680 80-NS: which predicate said "not dialled" (None for every other state)
+        "not_dialled_why": ((not_dialled_why or NOT_DIALLED_FRAMES_OPERATOR) if state == STATE_NOT_DIALLED else None),
     }
 
 
@@ -222,17 +242,28 @@ async def build_report(db: AsyncSession, *, include_ok: bool = False) -> Dict[st
 
     # §DRIFTSKIP — ONE PREDICATE, EVERY CALLER. The syncer's skip is decided here so this report
     # and the drift monitor and federation_sync all answer the same question about the same row.
+    # V0680 80-NS: and federation_sync's second skip, a discovered row of a trust domain this registry holds no
+    # federation with (known from the fan-out only). On 2026-11-29 the four production operators' rows for the Rosa
+    # regulator frame ended their grace and FederationPeerNeverSynced (critical) fired on all four: no corridor failed.
+    # The federated set is read from the ACTIVE rows, as the worker reads it.
     try:
-        from ..background_tasks.federation_sync import is_peer_frames_operator
-        _skip = {getattr(p, "id", None) for p in rows if is_peer_frames_operator(p, rows)}
+        from ..background_tasks.federation_sync import is_peer_frames_operator, is_peer_unfederated
+        _active_rows = [p for p in rows if (getattr(p, "status", "") or "").upper() == "ACTIVE"]
+        _skip: Dict[Any, str] = {}
+        for p in rows:
+            if is_peer_frames_operator(p, rows):
+                _skip[getattr(p, "id", None)] = NOT_DIALLED_FRAMES_OPERATOR
+            elif is_peer_unfederated(p, _active_rows):
+                _skip[getattr(p, "id", None)] = NOT_DIALLED_UNFEDERATED
     except Exception as e:  # noqa: BLE001
         # LOUD, and it degrades to the old behaviour rather than mislabelling anything: with no
         # skip set every peer is classified as before. "I could not ask" is not "the answer is no".
         logger.warning("[reachability] could not evaluate the not-dialled predicate (%s) — "
                        "corridors fall back to pre-2026-09-09 classification", e)
-        _skip = set()
+        _skip = {}
 
-    classified = [classify(p, now, not_dialled=getattr(p, "id", None) in _skip) for p in rows]
+    classified = [classify(p, now, not_dialled=getattr(p, "id", None) in _skip, not_dialled_why=_skip.get(getattr(p, "id", None)))
+                  for p in rows]
     active = [c for c in classified if (c["status"] or "").upper() == "ACTIVE"]
 
     counts: Dict[str, int] = {}
@@ -279,8 +310,9 @@ async def build_report(db: AsyncSession, *, include_ok: bool = False) -> Dict[st
                        f"{STALE_HOURS}h. NEVER_SYNCED means it has not answered once since "
                        "registration — the state that hid the frame-c gap for seven weeks. "
                        "NOT_DIALLED peers are excluded from the ratio: they are a federated "
-                       "frame's own operators, reached through that frame's export, and were "
-                       "never corridors of ours to begin with. PENDING peers (registered less "
+                       "frame's own operators, reached through that frame's export, or registries "
+                       "of a trust domain this registry holds no federation with, known from the "
+                       "card fan-out only; neither was ever a corridor of ours. PENDING peers (registered less "
                        f"than {NEVER_GRACE_HOURS:g}h ago, not answered yet) are excluded too "
                        "until their grace ends."),
     }

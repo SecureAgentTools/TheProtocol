@@ -945,7 +945,9 @@ def step_fixtures(a, parent, frames, sets):
              ("API_TEST_TGT_B_REGISTRY", f"{b}-registry"), ("API_TEST_TGT_B_TEG", f"{b}-teg"), ("API_TEST_TGT_B_ES", f"{b}-event-store"),
              ("API_TEST_TGT_B_ES_DB", f"{b}-es-db"), ("API_TEST_TGT_B_INTERNAL_URL", f"http://{b}-registry:8000"),
              ("API_TEST_TGT_B_EXTERNAL_HOST", f"http://{b}-registry:8000"), ("API_TEST_REG_DB_CONTAINER_B", f"{b}-db"),
-             ("SANDBOX_B_INTERNAL_URL", f"http://{b}-registry:8000"),
+             # V0681 80-SH: the carrier the compose maps onto the registry; the raw SANDBOX_B_INTERNAL_URL was shadowed, so a new
+             # pair's Registry B lane kept the template's value (80-AT found sbx-alpha's reaching itself)
+             ("FT_REG_SANDBOX_B_INTERNAL_URL", f"http://{b}-registry:8000"),
              # B's store listens only behind its mTLS gateway (nothing on :8200 in a kit frame); A's registry reads it with
              # its own SVID, which B's gateway verifies against the federated bundle, and probes the handshake there too
              ("API_TEST_EVENT_STORE_B_URL", f"https://{b}-nginx-event-store:8443"),
@@ -1020,6 +1022,49 @@ def step_settle(a, parent, sets, progress):
         time.sleep(30)
 
 
+SECOND_DEVELOPER = "developer@test.sandbox"
+
+
+def ensure_second_developer(fr, fx, progress):
+    """The tester's second non-admin principal (developer@test.sandbox), made here when the frame has none that the set's
+    password opens. V0683 83-SM. The registry's seed makes it at a frame's first boot, but a frame whose admin was there first
+    never got it (sbx-beta had none), and one whose env password moved kept the old one (sbx-alpha's login failed from
+    2026-11-30): the tester then ran without that principal and said so nowhere. Registered, then verified by the frame's
+    own admin, as the operator's developer is (step_operator). An account that exists under another password cannot be
+    made here: that is a failure, with the way out in its sentence (a registry that carries V0683's seed heals it at boot)."""
+    pw = fx.get("SANDBOX_DEVELOPER_PASSWORD", "")
+    if not pw:
+        raise StepFailed(f"{fr.name}: the set's secrets hold no SANDBOX_DEVELOPER_PASSWORD, so the tester's second developer "
+                         f"({SECOND_DEVELOPER}) cannot be checked")
+
+    def login():
+        st, body = http("POST", fr.base + "/api/v1/auth/login", {"username": SECOND_DEVELOPER, "password": pw}, form=True)
+        return st, body, st == 200 and isinstance(body, dict) and bool(body.get("access_token"))
+
+    st, body, ok = login()
+    if ok:
+        progress.note(f"{fr.name}: the tester's second developer logs in")
+        return
+    A = fr.token()
+    st_reg, reg = http("POST", fr.base + "/api/v1/auth/register", {"name": "Test Developer", "email": SECOND_DEVELOPER, "password": pw,
+                                                                   "tos_accepted": True}, timeout=120)
+    if st_reg not in (200, 201) and "already" not in detail(reg).lower():
+        raise StepFailed(f"{fr.name}: registering the tester's second developer answered HTTP {st_reg} ({detail(reg)})")
+    st_lst, lst = http("GET", fr.base + f"/api/v1/admin/developers?search={urllib.parse.quote(SECOND_DEVELOPER)}&limit=5", headers=A)
+    items = (lst.get("items") or lst.get("developers") or []) if isinstance(lst, dict) else (lst if isinstance(lst, list) else [])
+    dev = next((d for d in items if isinstance(d, dict) and d.get("email") == SECOND_DEVELOPER), None)
+    if not dev:
+        raise StepFailed(f"{fr.name}: the tester's second developer is not listed after registering (HTTP {st_lst})")
+    http("POST", fr.base + f"/api/v1/admin/developers/{dev['id']}/force-email-verify", {}, headers=A)
+    st, body, ok = login()
+    if not ok:
+        raise StepFailed(f"{fr.name}: the tester's second developer ({SECOND_DEVELOPER}, developer {dev['id']}) exists and cannot "
+                         f"log in with the set's password (HTTP {st}, {detail(body)}): its stored password is an older one; a "
+                         f"registry whose seed heals it (V0683) sets it at its next boot, and until then the suite runs without "
+                         f"that principal")
+    progress.note(f"{fr.name}: the tester's second developer was made and verified by the frame's admin")
+
+
 def step_ready(frames, fixtures_path, progress):
     fx = read_json(fixtures_path) or {}
     for key, fr in frames.items():
@@ -1029,6 +1074,7 @@ def step_ready(frames, fixtures_path, progress):
             raise StepFailed(f"{fr.name}: the tester's seeded admin cannot log in (HTTP {st}, {detail(body)}): the suite would "
                              f"refuse to start")
         progress.note(f"{fr.name}: the tester's seeded admin logs in")
+        ensure_second_developer(fr, fx, progress)
 
 
 # ── the commands ────────────────────────────────────────────────────────────────────────────────────────────────────

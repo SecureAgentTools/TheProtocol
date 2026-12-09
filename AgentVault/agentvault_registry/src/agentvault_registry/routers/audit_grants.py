@@ -144,6 +144,7 @@ class RemoteReadIn(BaseModel):
     grant_id: str = Field(..., max_length=40)
     read: str = Field(..., max_length=64)
     agent_did: Optional[str] = Field(None, max_length=255, description="the agent that carries your card (else your first active one)")
+    params: Optional[Dict[str, str]] = Field(None, description="the read's question, for a read that takes one (its keys and bounds: the read's own)")
 
 
 def _passport_answer(out):
@@ -154,7 +155,8 @@ def _passport_answer(out):
 @router.post("/api/v1/audit-passport/read", summary="Read an audit grant you hold on another registry, through this registry (your home)")
 async def remote_read(body: RemoteReadIn, developer=Depends(get_current_developer), db=Depends(database.get_db)):
     from agentvault_registry.services import audit_passport
-    return _passport_answer(await audit_passport.relay_read(db, developer, body.registry, body.grant_id, body.read, body.agent_did))
+    return _passport_answer(await audit_passport.relay_read(db, developer, body.registry, body.grant_id, body.read, body.agent_did,
+                                                            body.params))
 
 
 @router.post("/api/v1/federation/audit-read", summary="A peer registry relays its developer's read under an audit grant, with their signed card")

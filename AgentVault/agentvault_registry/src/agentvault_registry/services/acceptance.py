@@ -8,7 +8,8 @@ THE AGREEMENT, `theprotocol.acceptance/1`, named by the poster (or a contract's 
 changed after; the first one recorded counts:
   {type, kind, params, checker, on_pass, verdict_within_hours, binding}
   - kind: schema | hash_match (the registry recomputes them, part A2) | ci (the host checker signs, part A3) | attested (an attestor agent
-    signs, part A4). Each kind has ONE kind of checker (CHECKER_OF_KIND): a poster never names a key of its own.
+    signs, part A4) | tolerance (the registry checks it with the opening the poster shows after the delivery,
+    services/acceptance_tolerance.py). Each kind has ONE kind of checker (CHECKER_OF_KIND): a poster never names a key of its own.
   - checker: {kind: registry} | {kind: host_checker} | {kind: agent, did}. An attestor holds the attestor role an admin of this registry
     granted it, when it is agreed and again when it signs (part A4, attestor_problem), and is UNRELATED (services/related_party.py) to the
     poster and outside the poster's organizations when it is agreed, and to every party of the work and outside every organization of the
@@ -50,17 +51,39 @@ AGREEMENT_TYPE = "theprotocol.acceptance/1"
 VERDICT_TYPE = "theprotocol.acceptance-verdict/1"
 VERDICT_PREFIX = b"theprotocol.acceptance-verdict/1\n"
 RAILS = ("guild_work_order", "contract_milestone")
-KINDS = ("schema", "hash_match", "ci", "attested")
+KINDS = ("schema", "hash_match", "ci", "attested", "tolerance", "witnessed")
 # the kinds an agreement may name today: a kind opens when its checker ships (schema and hash_match with A2's recompute, ci with A3's host
 # record); until then naming one would wait for a verdict nothing can give (session-lead's ruling on the review, work room seq 2008)
 # schema and hash_match opened with 77-A2 (the registry recomputes them, services/acceptance_recompute.py); ci with 77-A3
 # (the host checker signs its verdict on the delivered commit, services/acceptance_ci.py)
 KINDS_OPEN = ("schema", "hash_match", "attested", "ci")
-CHECKER_OF_KIND = {"schema": "registry", "hash_match": "registry", "ci": "host_checker", "attested": "agent"}
+# V0683 83-PH: tolerance (services/acceptance_tolerance.py: the registry checks it with the poster's opening) opens only where the
+# registry serves compute workloads (COMPUTE_WORKLOADS_MODE shadow or on; off unless set): kinds_open() is what a poster may name now
+# V0683 83-PB: witnessed (services/acceptance_witness.py: k of n bonded witnesses sign verdicts) opens only where the registry serves
+# physical profiles (PHYSICAL_PROFILES_MODE shadow or on; off unless set)
+SWITCHED_KINDS = ("tolerance", "witnessed")
+SWITCH_OF_KIND = {"tolerance": "COMPUTE_WORKLOADS_MODE", "witnessed": "PHYSICAL_PROFILES_MODE"}
+CHECKER_OF_KIND = {"schema": "registry", "hash_match": "registry", "ci": "host_checker", "attested": "agent",
+                   "tolerance": "registry", "witnessed": "witnesses"}
 OUTCOMES = ("passed", "failed", "could_not_check")
 # V0677 77-A3b: a ci verdict may also read no_control (its tests pass under the control too), never a pass; no other kind files it
 CI_OUTCOMES = OUTCOMES + ("no_control",)
 AGREED_EVENT, VERDICT_EVENT, NOT_MEASURED_EVENT = "test_agreed", "test_verdict", "test_not_measured"
+
+
+def switch_of(kind: str) -> str:
+    """The frame mode a switched kind follows (off, shadow or on)."""
+    if kind == "witnessed":
+        from ..core.physical_mode import physical_profiles_mode
+        return physical_profiles_mode()
+    from ..core.compute_mode import compute_workloads_mode
+    return compute_workloads_mode()
+
+
+def kinds_open() -> Tuple[str, ...]:
+    """The kinds a poster may name here now: KINDS_OPEN, tolerance where the registry serves compute workloads, and witnessed
+    where it serves physical profiles."""
+    return tuple(dict.fromkeys(KINDS_OPEN + tuple(k for k in SWITCHED_KINDS if switch_of(k) != "off")))
 MODES = ("off", "shadow", "on")
 DEFAULT_VERDICT_HOURS, MAX_VERDICT_HOURS = 72, 720
 MAX_AGREEMENT_BYTES, MAX_VERDICT_BYTES = 32_000, 16_000
@@ -240,9 +263,14 @@ def check_agreement(doc: Any) -> List[str]:
         kind = None
     if kind not in KINDS:
         out.append(f"kind: one of {', '.join(KINDS)}")
-    elif kind not in KINDS_OPEN:
-        out.append(f"kind: {kind} is not open yet (its checker ships with {'A2' if kind in ('schema', 'hash_match') else 'A3'}); "
-                   f"open today: {', '.join(KINDS_OPEN)}")
+    elif kind not in kinds_open():
+        if kind in SWITCHED_KINDS:
+            what = "physical profiles" if kind == "witnessed" else "compute workloads"
+            out.append(f"kind: {kind} is not open on this registry (it opens where the registry serves {what}, "
+                       f"{SWITCH_OF_KIND[kind]} shadow or on); open here: {', '.join(kinds_open())}")
+        else:
+            out.append(f"kind: {kind} is not open yet (its checker ships with {'A2' if kind in ('schema', 'hash_match') else 'A3'}); "
+                       f"open today: {', '.join(kinds_open())}")
     if not isinstance(doc.get("params", {}), dict):
         out.append("params: an object")
     elif isinstance(kind, str) and CHECKER_OF_KIND.get(kind) == "registry":   # V0677 77-A2: the params of the kinds the registry checks
@@ -251,6 +279,9 @@ def check_agreement(doc: Any) -> List[str]:
     if kind == "ci" and kind in KINDS_OPEN:   # 77-A3: its repository, base, named checks and declared paths
         from . import acceptance_ci
         out.extend(acceptance_ci.params_problems(doc.get("params")))
+    if kind == "witnessed":   # V0683 83-PB: k and the n witnesses
+        from . import acceptance_witness as aw
+        out.extend(aw.params_problems(doc.get("params")))
     checker = doc.get("checker") or ({"kind": CHECKER_OF_KIND[kind]} if kind in CHECKER_OF_KIND and kind != "attested" else None)
     if kind in CHECKER_OF_KIND:
         want = CHECKER_OF_KIND[kind]
@@ -410,6 +441,9 @@ async def agree(db, *, rail: str, ref: str, seq: Optional[int], actor_did: str, 
             raise AcceptanceRefusal(409, "checker_related", "the attestor is the poster's own, or related to it (one developer or one "
                                                             "organization: its treasury, its agents, its owner's): a checker has no stake "
                                                             "in the answer")
+    if rec["checker"]["kind"] == "witnesses":   # V0683 83-PB: each witness may witness, and none two are related
+        from . import acceptance_witness as aw
+        await aw.check_named(db, rail, row, rec["params"])
     if rec["checker"]["kind"] == "host_checker":
         from . import code_change_checker as ccc
         if ccc.public_key() is None:
@@ -495,12 +529,25 @@ async def file_verdict(db, *, rail: str, ref: str, seq: Optional[int], verdict: 
         raise AcceptanceRefusal(409, "other_delivery", "the verdict is for another delivery than the one standing; a new delivery needs its own verdict")
     if not isinstance(verdict.get("evidence_digest"), str) or not str(verdict.get("evidence_digest")).startswith("sha256:"):
         raise AcceptanceRefusal(422, "invalid", "evidence_digest: sha256:<hex> of what the checker examined")
-    if verdict_for(verdicts, current) is not None:
-        raise AcceptanceRefusal(409, "already_decided", "this delivery already has its verdict (one per delivery)")
     checker = agreement["agreement"]["checker"]
-    if verdict.get("checker") != checker:
+    if checker["kind"] == "witnesses":   # V0683 83-PB: one verdict per witness and delivery, each signed by its witness
+        from . import acceptance_witness as aw
+        why = aw.verdict_checker_problem(agreement["agreement"], verdict.get("checker"))
+        if why:
+            raise AcceptanceRefusal(409, "not_the_checker", why)
+        wdid = verdict["checker"]["did"]
+        if wdid in aw.verdicts_on(verdicts, current):
+            raise AcceptanceRefusal(409, "already_decided", "this witness already signed its verdict on this delivery (one per "
+                                                            "witness and delivery)")
+        wwhy = await aw.witness_problem(db, wdid, rail, row, signing=True)
+        if wwhy:
+            raise AcceptanceRefusal(409, wwhy[0], wwhy[1])
+        keys = await qr_keys(db, wdid)
+    elif verdict_for(verdicts, current) is not None:
+        raise AcceptanceRefusal(409, "already_decided", "this delivery already has its verdict (one per delivery)")
+    elif verdict.get("checker") != checker:
         raise AcceptanceRefusal(409, "not_the_checker", "the verdict names another checker than the agreed one")
-    if checker["kind"] == "agent":
+    elif checker["kind"] == "agent":
         keys = await qr_keys(db, checker["did"])
         why = await attestor_problem(db, checker["did"], naming=False)
         if why:
@@ -523,6 +570,12 @@ async def file_verdict(db, *, rail: str, ref: str, seq: Optional[int], verdict: 
             raise AcceptanceRefusal(409, "ci_evidence", why)
     vd = qr.digest_of(verdict)
     await _record(db, rail, ref, seq, VERDICT_EVENT, actor_did, {"verdict": verdict, "verdict_digest": vd})
+    if checker["kind"] == "witnesses":   # V0683 83-PB: the copy follows the tally, once k passes stand or can no longer stand
+        t = await aw.tally(db, rail, row, agreement["agreement"], verdicts + [{"verdict": verdict}], current, reread=False)
+        if t["outcome"]:
+            await _copy_state(db, rail, ref, state=t["outcome"])
+        return {"verdict_digest": vd, "outcome": verdict["outcome"], "witnesses": {k: t[k] for k in
+                ("k", "n", "passed", "not_passed", "waiting", "outcome")}}
     await _copy_state(db, rail, ref, state=copied_state(verdict["outcome"]))
     return {"verdict_digest": vd, "outcome": verdict["outcome"]}
 
@@ -591,11 +644,21 @@ async def settlement_gate(db, rail: str, ref: str, seq: Optional[int] = None) ->
         _count(rail, m, rc.NOT_CANONICAL)
         rc.not_canonical(m, where, no_form)
         return
-    v = verdict_for(verdicts, current)
+    kind = agreement["agreement"]["kind"]
+    if kind == "witnessed":   # V0683 83-PB: k of n witnesses, each counted only while it may still witness
+        from . import acceptance_witness as aw
+        v = aw.as_verdict(await aw.tally(db, rail, row, agreement["agreement"], verdicts, current))
+    else:
+        v = verdict_for(verdicts, current)
     registry_checks = agreement["agreement"]["checker"]["kind"] == "registry"
     if v is None and registry_checks and current is not None:   # the registry recomputes its own kinds, once per delivery
         v = await rc.verdict_now(db, rail, ref, seq)
-    kind = agreement["agreement"]["kind"]
+    if kind in SWITCHED_KINDS and m == "on":
+        # V0683 83-PH: a tolerance test gates a payout only where the registry serves compute workloads in earnest
+        # (COMPUTE_WORKLOADS_MODE on), and (83-PB) a witnessed test only where it serves physical profiles in earnest
+        # (PHYSICAL_PROFILES_MODE on): under shadow, off or any other value, the gate logs what on would refuse
+        if switch_of(kind) != "on":
+            m = "shadow"
     if v is not None and v.get("outcome") == "passed":
         _count(rail, m, "passed")
         return
@@ -612,7 +675,11 @@ async def settlement_gate(db, rail: str, ref: str, seq: Optional[int] = None) ->
         await _not_measured(db, rail, ref, seq, "no verdict by its time", current)
         return
     if v is None:
-        asks = ("the registry checks it when it is stored, and again here: try again" if registry_checks
+        asks = ("the poster shows the test's opening (POST /api/v1/acceptance/openings), and the registry checks it"
+                if kind == "tolerance" else
+                f"{agreement['agreement']['params'].get('k')} of the named witnesses sign passed (POST /api/v1/acceptance/verdicts)"
+                if kind == "witnessed" else
+                "the registry checks it when it is stored, and again here: try again" if registry_checks
                 else "the checker files one (POST /api/v1/acceptance/verdicts)")
         code, sentence = "acceptance_verdict_required", (
             f"this work settles on its agreed test ({kind}), and no verdict is recorded for the delivery standing; {asks}"
@@ -650,8 +717,13 @@ async def dispute_note(db, rail: str, ref: str, seq: Optional[int] = None) -> Op
             agreement, verdicts = await recorded(db, rail, ref, seq)
             if agreement is None:
                 return None
-            current, no_form = rc.digest_or_problem(rail, await work_row(db, rail, ref, seq))
-        v = verdict_for(verdicts, current) if current is not None else None
+            wrow = await work_row(db, rail, ref, seq)
+            current, no_form = rc.digest_or_problem(rail, wrow)
+        if agreement["agreement"]["kind"] == "witnessed" and current is not None:   # V0683 83-PB
+            from . import acceptance_witness as aw
+            v = aw.as_verdict(await aw.tally(db, rail, wrow, agreement["agreement"], verdicts, current))
+        else:
+            v = verdict_for(verdicts, current) if current is not None else None
         if v is None and current is not None and agreement["agreement"]["checker"]["kind"] == "registry":
             v = await rc.verdict_now(db, rail, ref, seq)
     except Exception:  # noqa: BLE001
@@ -668,8 +740,10 @@ async def dispute_note(db, rail: str, ref: str, seq: Optional[int] = None) -> Op
 # An order whose agreed test still waits for its verdict inside its time is not abandoned: the abandoned-submitted sweep leaves it alone
 # (background_tasks/guild_order_reaper.py), unless the switch is off (then nothing here counts, as before). Only the CURRENT delivery's
 # verdict ends the wait: one recorded at or after the order's latest submission (file_verdict takes a verdict only for the delivery standing).
+# V0683 83-PB: a witness's verdict does not end it (k of them decide), so a witnessed order waits until its time.
 REAPER_WAITING_SQL = (
     "EXISTS (SELECT 1 FROM guild_order_events a WHERE a.order_id = guild_work_orders.id AND a.event_type = 'test_agreed' "
     "AND guild_work_orders.submitted_at + make_interval(hours => CAST(a.payload->'agreement'->>'verdict_within_hours' AS INTEGER)) > now() "
     "AND NOT EXISTS (SELECT 1 FROM guild_order_events v WHERE v.order_id = a.order_id AND v.event_type IN ('test_verdict', 'test_not_measured') "
+    "AND COALESCE(v.payload->'verdict'->'checker'->>'kind', '') <> 'witness' "
     "AND v.created_at >= guild_work_orders.submitted_at))")

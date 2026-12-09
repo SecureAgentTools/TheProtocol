@@ -14,6 +14,12 @@ a flow AND a target, and a target is offered, and accepted server-side, only whe
 
 The candidates (`candidate_entries`): the target this console is configured with (API_TEST_TARGET_URL), this registry, any further addresses
 its operator names (MCP_TESTER_TARGETS, comma separated), and its federation peers. Each is read at the address it is dialed at.
+V0680 80-MT: a console that is not its own target (EU's, beside Sandbox Alpha) has production's peers, so a suite that needs a sandbox pair
+found none. When the configured target is a proven sandbox frame, its OWN federation registries (its public registry-config `peers`, the
+manifest the console reads for itself) are read too (`target_peer_entries`), each through the same sandbox gate; one that is not
+proven sandbox is never kept, whatever the target lists. They count for a pair's fit ONLY: `offered()` leaves them out of what the console
+offers and of what a run may name, so the console offers exactly what it offered before (a sandbox registry the target federates with may
+hold data a run must never write to, and widening what the tester can target is a separate decision).
 Never raises into a request: an unreachable or unreadable registry is listed with the reason and offered nothing.
 """
 from __future__ import annotations
@@ -48,7 +54,7 @@ class Target:
     url: str                                # the address this console dials (and read the card at)
     trust_domain: Optional[str]
     kind: str                               # frame | operator | unknown
-    source: str = "peer"                    # configured | self | extra | peer
+    source: str = "peer"                    # configured | self | extra | peer | target-peer (V0680 80-MT: a pair's fit only, never offered)
     parent: Optional[str] = None
     sandbox: bool = False
     sandbox_why: str = ""
@@ -228,14 +234,46 @@ def candidate_entries(configured: str, self_entry: Optional[Dict[str, Any]], pee
     return uniq
 
 
-async def discover(entries: List[Dict[str, Any]], client) -> List[Target]:
-    """Classify each candidate: its card and its public config read at the address it is dialed at; the test geneses' roots read from the
-    candidates' own cards (each verified as a self-signed genesis of the named trust domain). One registry read twice is kept once."""
+TARGET_PEER = "target-peer"
+
+
+def offered(targets: Iterable[Target]) -> List[Target]:
+    """V0680 80-MT: what the console offers and a run may name: every target but the ones read from the configured target's federation,
+    which count only toward a sandbox pair's fit (`fits(..., everyone)`)."""
+    return [t for t in targets if t.source != TARGET_PEER]
+
+
+def target_peer_entries(config: Optional[Dict[str, Any]], have_urls: Iterable[str]) -> List[Dict[str, Any]]:
+    """V0680 80-MT: the configured target's own federation registries, from its public registry-config `peers` (the manifest shape the
+    console reads for itself), each at its public address; an address already a candidate is not added twice."""
+    have = {str(u).rstrip("/") for u in have_urls}
+    out: List[Dict[str, Any]] = []
+    for p in (config or {}).get("peers") or []:
+        if not isinstance(p, dict):
+            continue
+        url = str(p.get("public_url") or "").rstrip("/")
+        if url and url not in have:
+            have.add(url)
+            out.append({"url": url, "source": TARGET_PEER, "role": p.get("role"), "parent": p.get("parent")})
+    return out
+
+
+async def _fetch(entries: List[Dict[str, Any]], client) -> List[Tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[Dict[str, Any]], str]]:
     fetched: List[Tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[Dict[str, Any]], str]] = []
     for e in entries:
         card, why = await _get_json(client, f"{e['url']}/.well-known/registry-card.json")
         config = (await _get_json(client, f"{e['url']}/api/v1/public/registry-config"))[0] if card is not None else None
         fetched.append((e, card, config, why))
+    return fetched
+
+
+async def discover(entries: List[Dict[str, Any]], client, from_target: bool = False) -> List[Target]:
+    """Classify each candidate: its card and its public config read at the address it is dialed at; the test geneses' roots read from the
+    candidates' own cards (each verified as a self-signed genesis of the named trust domain). One registry read twice is kept once.
+    `from_target` (V0680 80-MT; the console is not its own target): when the configured target is a proven sandbox frame, the registries
+    its own federation lists are read and classified the same way, and only those proven sandbox are kept (for the pair's fit only:
+    see `offered`)."""
+    fetched = await _fetch(entries, client)
     roots: Dict[str, str] = {}
     for gtd in test_genesis_domains():
         cards = [card for _e, card, _c, _w in fetched]
@@ -255,4 +293,13 @@ async def discover(entries: List[Dict[str, Any]], client) -> List[Target]:
         if t.key in keys:
             continue
         keys.add(t.key); targets.append(t)
+    if from_target:
+        conf = next(((e, config) for e, _card, config, _w in fetched if e.get("source") == "configured"), None)
+        conf_t = next((t for t in targets if t.source == "configured"), None)
+        if conf and conf_t is not None and conf_t.reachable and conf_t.sandbox and conf_t.kind == "frame":
+            more = target_peer_entries(conf[1], [e["url"] for e in entries])
+            for e, card, config, why in await _fetch(more, client):
+                t = classify(e, card, config, roots, why)
+                if t.reachable and t.sandbox and t.key not in keys:      # never a production registry, whatever the target lists
+                    keys.add(t.key); targets.append(t)
     return with_operators(targets)

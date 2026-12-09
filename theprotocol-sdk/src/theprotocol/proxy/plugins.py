@@ -203,6 +203,14 @@ class Source(_Plugin):
         read the past again (a webhook receiver) keeps this default, which says so."""
         raise PluginError(f"the source {self.name!r} cannot read again from a point")
 
+    def refused(self, why: str, **detail: Any) -> None:
+        """Say the source refused what it was handed (a body not signed with its secret, one it cannot read, a message on
+        a topic no filter names). The core writes it to the evidence when the spec records `source_refused`; a context
+        that does not take it (an older core) is left alone."""
+        hook = getattr(self.ctx, "refused", None)
+        if callable(hook):
+            hook(why, **detail)
+
 
 class Action(_Plugin):
     kind: ClassVar[str] = "action"
@@ -238,6 +246,10 @@ BUILTINS: Dict[str, Dict[str, str]] = {
                "logtail": "theprotocol.proxy.sources.logtail:LogTailSource",
                # V0659 (k): a broker's messages; paho-mqtt comes with the proxy-mqtt extra, imported at start()
                "mqtt": "theprotocol.proxy.sources.mqtt:MqttSource",
+               # V0683 83-PH: one vehicle's VDA 5050 3.0.1 state and connection (the MQTT source, read into the proxy's words)
+               "vda5050": "theprotocol.proxy.sources.vda5050:Vda5050Source",
+               # V0683 83-PB: paid A2A work for the machine, refused while it cannot take it (the proxy-inbound extra)
+               "a2a": "theprotocol.proxy.sources.a2a:A2ASource",
                # V0659 (l): the SFTP poll (paramiko and defusedxml, the proxy-sftp extra, imported only when it runs)
                "sftp": "theprotocol.proxy.sources.sftp:SftpSource",
                # V0659 (m): a table or view, polled by a cursor column. Its drivers are optional extras, imported
@@ -264,7 +276,10 @@ BUILTINS: Dict[str, Dict[str, str]] = {
              "sql_upsert": "theprotocol.proxy.sinks.sql_upsert:SqlUpsertSink",
              "rest": "theprotocol.proxy.sinks.rest:RestSink",
              "file_out": "theprotocol.proxy.sinks.file_out:FileOutSink",
-             "quantum_submit": "theprotocol.proxy.quantum.plugins:QuantumSubmitSink"},
+             "quantum_submit": "theprotocol.proxy.quantum.plugins:QuantumSubmitSink",
+             # V0683 83-PH: a broker's topics, a durable record lane and a control lane that never queues (paho-mqtt
+             # and jsonschema, the proxy-mqtt extra, used once it starts)
+             "mqtt": "theprotocol.proxy.sinks.mqtt:MqttSink"},
 }
 
 

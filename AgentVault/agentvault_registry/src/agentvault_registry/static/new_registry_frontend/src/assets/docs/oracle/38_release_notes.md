@@ -50,7 +50,7 @@
 
 - **Release lines.** An organization can run its own line of the code on top of our release: its members propose changes, its deciders vote, what passes is recorded as the organization's own, and every change still goes through our checker and our veto. A change merged in a line can be proposed upstream, with its history. Only EU governs code, and every other registry shows what EU decided. A line is on for EU and ASIA. ([Release lines](/docs/40))
 - **A content change is live in its organization's room**: a card in the room and one line for each change of state.
-- **Compliance packs** are an organization's own declaration, with a signed report for each release that anyone can check offline; no rail enforces a pack in this release, and the page says so.
+- **Compliance packs** are an organization's own declaration, with a signed report for each release that anyone can check offline; no rail enforces a pack in this release, and the page says so. From V0673 the rails act on a pack where the frame switches packs on. ([Compliance packs](/docs/40))
 - **The code is readable** at code.theprotocol.cloud, a read-only public mirror: no sign-up, and nothing there can be changed. The documentation's public pages and the sitemap were rebuilt from the app's own views.
 
 **For operators**

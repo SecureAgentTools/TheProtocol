@@ -56,6 +56,12 @@ CREATE TABLE IF NOT EXISTS organizations (
 );
 CREATE INDEX IF NOT EXISTS organizations_source ON organizations(source);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+-- V0674 74-X4: the ping log, ONE writer (the /ping route, directory/ping.handle): every ping and what became of it (scheduled,
+-- dropped by the minute's limit, refused), never its content beyond the registry and the epoch it named
+CREATE TABLE IF NOT EXISTS pings (id INTEGER PRIMARY KEY AUTOINCREMENT, registry TEXT NOT NULL, card_etag TEXT, outcome TEXT NOT NULL,
+  detail TEXT, at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS pings_registry_at ON pings(registry, outcome, at);
+CREATE INDEX IF NOT EXISTS pings_at ON pings(at);
 """
 
 # columns added after the first trial DB was written — an index that cannot migrate is an index you delete,
@@ -72,6 +78,8 @@ _ADDED = {
     # V0657 (b): the organization mark the agent's home states on its card (orgs_reader.org_mark_from_card)
     # V0660 (a): the index of the quantum workload extension its card states (quantum_reader.facets_from_card)
     "agents": {"org_json": "TEXT", "quantum_json": "TEXT"},
+    # V0674 74-X5: what a registry states of a listed organization's record by its agents and its open books; NULL = not stated
+    "organizations": {"member_jobs": "INTEGER", "member_commissioned": "INTEGER", "open_books": "INTEGER", "feed": "TEXT"},
 }
 
 
@@ -120,6 +128,27 @@ class Store:
                 yield c
         finally:
             c.close()
+
+    # ── the ping log (V0674 74-X4; one writer, directory/ping.handle) ─────────────────────────────────────────────────
+
+    PING_LOG_DAYS = 7
+
+    def log_ping(self, registry: str, card_etag: Optional[str], outcome: str, detail: Optional[str] = None, at: Optional[float] = None) -> None:
+        """One row per ping and what became of it; rows older than PING_LOG_DAYS go with the next write (the log is a week deep)."""
+        at = time.time() if at is None else at
+        with self.lock, self._conn() as c:
+            c.execute("INSERT INTO pings (registry, card_etag, outcome, detail, at) VALUES (?, ?, ?, ?, ?)",
+                      (registry, card_etag, outcome, (detail or None) and str(detail)[:300], at))
+            c.execute("DELETE FROM pings WHERE at < ?", (at - self.PING_LOG_DAYS * 86400,))
+
+    def last_ping_at(self, registry: str, outcome: str = "scheduled") -> Optional[float]:
+        with self._conn() as c:
+            row = c.execute("SELECT max(at) AS at FROM pings WHERE lower(registry)=lower(?) AND outcome=?", (registry, outcome)).fetchone()
+            return row["at"] if row and row["at"] is not None else None
+
+    def list_pings(self, limit: int = 200) -> List[Dict[str, Any]]:
+        with self._conn() as c:
+            return [dict(r) for r in c.execute("SELECT registry, card_etag, outcome, detail, at FROM pings ORDER BY id LIMIT ?", (limit,))]
 
     # ── writes (ingest) ──────────────────────────────────────────────────────
     def upsert_registry(self, **r: Any) -> None:
@@ -170,7 +199,8 @@ class Store:
 
     def upsert_organization(self, **o: Any) -> None:
         cols = ["id", "org_id", "source", "slug", "name", "description", "website", "logo", "page", "member_count",
-                "agent_count", "settled_work", "reachable", "fetched_at"]
+                "agent_count", "settled_work", "member_jobs", "member_commissioned", "open_books", "feed",
+                "reachable", "fetched_at"]
         vals = [o.get(k) for k in cols]
         with self.lock, self._conn() as c:
             c.execute(f"INSERT INTO organizations ({','.join(cols)}) VALUES ({','.join('?' * len(cols))}) "

@@ -187,10 +187,11 @@ def _fn_src(fn):
     return ast.unparse(ast.parse(textwrap.dedent(inspect.getsource(fn))))
 
 
-def test_the_treasury_funding_helper_raises_the_refusal_before_its_balance_check():
+def test_the_treasury_funding_helper_raises_the_refusal_before_its_error_answer():
+    # V0682 82-SM: the error path reads no balance after the TEG's answer any more; the ledger's refusal still goes first
     from agentvault_registry.routers import teg_integration as ti
     src = _fn_src(ti._fund_agent_from_treasury_internal)
-    assert src.index("_refusal = ledger_refusal(response)") < src.index("Verifying actual balance")
+    assert src.index("_refusal = ledger_refusal(response)") < src.index("Treasury transfer failed: {error_detail}")
 
 
 def test_the_template_payment_raises_the_refusal_before_its_402():

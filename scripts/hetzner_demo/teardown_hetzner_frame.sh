@@ -22,6 +22,12 @@ TS=$(python3 -c "import json;print(json.load(open('$META'))['ts'])" 2>/dev/null 
 TRUST_DOMAIN=$(python3 -c "import json;print(json.load(open('$META'))['trust_domain'])" 2>/dev/null || echo "__no_trust_domain__")
 IDENTITY_NET=$(grep -E "^(FT_REG_IDENTITY_NETWORK|IDENTITY_NETWORK)=" "$STACK_DIR/.env.frame-test" 2>/dev/null | head -1 | cut -d= -f2)
 echo "[teardown] frame=$NAME ts=$TS dir=$STACK_DIR"
+# 82-CA (2026-12-04): step 2 runs the provisioner at the AgentVault commit this tree pins (pinned_agentvault.py), never
+# the working tree beside it (on this host V0509's from 2026-10-01). Read the pin BEFORE anything is removed: a pin no
+# repository here holds stops the teardown here, not halfway.
+HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+ROOT="${FRAME_REPO_ROOT:-$(cd "$HERE/../.." && pwd)}"
+python3 -I "$HERE/pinned_agentvault.py" "$ROOT" || { echo "[teardown] the provisioner's AgentVault code cannot be read: nothing removed"; exit 2; }
 
 # 0) §ONESHOT P2.2 (2026-09-12) — the frame's slot in every SIDECAR FIRST, before its operators and containers go
 #     (the auditor's compose names the frame's network as external: removing it after the network is
@@ -109,18 +115,16 @@ done
 # venv python: host docker-py 5.0.3 is incompatible with requests>=2.32.
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="$DIR/.venv/bin/python"; [ -x "$PY" ] || PY=python3
-# §BATCH5 (2026-09-05): frame_test_provisioner imports `agentvault_registry.core…` — loading it by file path needs the
-# source tree on sys.path or the teardown dies AFTER its guard and BEFORE removing anything (measured on the JUICE frame:
-# 15 containers + 8 volumes left behind, exit 0 reported by the wrapper). The standup wrapper had the same need.
-export PYTHONPATH="/opt/theprotocol/stack/Agentvault2/AgentVault/agentvault_registry/src${PYTHONPATH:+:$PYTHONPATH}"
-"$PY" - "$NAME" "$TS" "$STACK_DIR" <<'PY'
+# §BATCH5 (2026-09-05): frame_test_provisioner imports `agentvault_registry.core…`, so it needs its package context or
+# the teardown dies AFTER its guard and BEFORE removing anything (measured on the JUICE frame: 15 containers + 8 volumes
+# left behind, exit 0 reported by the wrapper). 82-CA: pinned_agentvault.load gives it that context from the pinned tree.
+"$PY" - "$NAME" "$TS" "$STACK_DIR" "$HERE" "$ROOT" <<'PY'
 import importlib.util, sys, os
-name, ts, stack = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-os.environ.setdefault("FRAME_TEST_TEMPLATE_DIR",
-    "/opt/theprotocol/stack/Agentvault2/templates/frame-test")
-p = "/opt/theprotocol/stack/Agentvault2/AgentVault/agentvault_registry/src/agentvault_registry/services/frame_test_provisioner.py"
-spec = importlib.util.spec_from_file_location("ftp", p)
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+name, ts, stack, here, root = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+os.environ.setdefault("FRAME_TEST_TEMPLATE_DIR", os.path.join(root, "templates", "frame-test"))
+spec = importlib.util.spec_from_file_location("pinned_agentvault", os.path.join(here, "pinned_agentvault.py"))
+pa = importlib.util.module_from_spec(spec); spec.loader.exec_module(pa)
+m = pa.load(pa.code_source(root))
 ctx = m.FrameTestContext(ts=ts, registry_name=name)
 ctx.stack_dir_host = stack; ctx.stack_dir_container = stack
 r = m.teardown_frame_test(ctx)

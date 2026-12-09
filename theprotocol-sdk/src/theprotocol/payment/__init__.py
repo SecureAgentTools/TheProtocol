@@ -29,5 +29,6 @@ from .verifier import PaymentVerifier
 from .client import PaymentClient
 from .authenticator import A2AAuthenticator
 from .mtls_client import MtlsAgentClient
+from .seen_tokens import SqliteSeenTokens
 
-__all__ = ["PaymentVerifier", "PaymentClient", "A2AAuthenticator", "MtlsAgentClient"]
+__all__ = ["PaymentVerifier", "PaymentClient", "A2AAuthenticator", "MtlsAgentClient", "SqliteSeenTokens"]

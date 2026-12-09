@@ -156,6 +156,12 @@ async def derive_route(
         if _td and "frame-" not in _td and "agentvault" not in _td:
             _td = ""  # not a trust domain (resolver returned a registry id/url) — look it up
         if not _td and dec.target_registry:
+            # V0681 80-PP: the registry's ACTIVE peer row, whether the name is the row's or the one its card bears; the older
+            # exact-name read stays the fallback
+            from agentvault_registry.services.peer_identity import peer_for_name
+            _peer = await peer_for_name(db, dec.target_registry)
+            _td = (_peer.trust_domain or "") if _peer is not None else ""
+        if not _td and dec.target_registry:
             _td = (await db.execute(sa_text(
                 "SELECT trust_domain FROM peer_registries WHERE name = :n AND trust_domain IS NOT NULL LIMIT 1"
             ), {"n": dec.target_registry})).scalar() or ""

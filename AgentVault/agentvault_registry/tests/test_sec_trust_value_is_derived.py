@@ -39,7 +39,7 @@ from agentvault_registry.routers import federation_disputes as fd
 from agentvault_registry.routers import frame_invitations as fi
 from agentvault_registry.services import frame_data_plane_sync as dps
 from agentvault_registry.services.bayesian_trust import BayesianTrustService
-from tests._doubles import StrictEmitter  # noqa: E402
+from tests._doubles import StrictEmitter, no_funds_holds  # noqa: E402
 
 NOW = datetime.now(timezone.utc)
 EU = "eu.theprotocol.cloud"
@@ -94,6 +94,9 @@ class _Db:
 
     async def execute(self, stmt, *a, **k):
         sql = " ".join(str(stmt).split())
+        if sql.startswith("SELECT status FROM ") and sql.endswith(" FOR UPDATE"):   # a decision re-reads its row's status
+            row = next((r for t, r in self.rows.items() if f"FROM {t} " in sql), None)
+            return types.SimpleNamespace(scalar=lambda: getattr(row, "status", None))
         for table, row in self.rows.items():
             if f"FROM {table}" in sql:
                 return _Res(one=row)
@@ -251,6 +254,7 @@ def test_red_rejecting_a_peers_slash_request_records_nothing_about_the_peer(trus
 
 
 def test_red_an_approval_that_slashed_nothing_records_nothing_about_the_peer(trust_recorder, monkeypatch):
+    no_funds_holds(monkeypatch)        # the stand-in session holds no hold table: no hold binds the defendant here
     em = StrictEmitter()
     monkeypatch.setattr(fd, "get_event_emitter", lambda: em)
     r = _client(fd.router, _dispute_db()).post("/api/v1/federation/disputes/settlements/set-sec20/approve", json={})

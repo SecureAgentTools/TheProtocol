@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Security
-from sqlalchemy import select, func
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models
@@ -1147,6 +1147,14 @@ async def _is_local_agent(db: AsyncSession, did: str) -> bool:
     )).scalar_one_or_none())
 
 
+def _canary_hub_bearer(source_agent) -> str:
+    """The token the canary hub fires a canary with, AS its source agent. L3: `act` records the delegating authority (the
+    canary system, not the agent's own will). V0682 82-S2 (D34): minted through agent_token_claims, so it carries the
+    agent's credential version like every agent token, and a reset of the agent's credential ends it too."""
+    return security.create_access_token(
+        data=security.agent_token_claims(source_agent, act={"sub": "service:canary-hub", "reason": "canary"}))
+
+
 async def _proxy_remote_probe(db: AsyncSession, body: dict) -> dict:
     """Cockpit pattern: fire the probe on the SOURCE's HOME registry. Resolve the source
     DID's home from its federated card (``origin_registry_name`` == peer name) → that
@@ -1166,12 +1174,10 @@ async def _proxy_remote_probe(db: AsyncSession, body: dict) -> dict:
         origin = (card.get("federation_metadata") or {}).get("origin_registry_name") or ""
     if not origin:
         raise HTTPException(status_code=404, detail="source home registry unknown (no federated card)")
-    # Match a peer_registries row by name (ACTIVE preferred). origin e.g. 'op-tokyo'/'Frame-B'.
-    peers = (await db.execute(
-        select(models.PeerRegistry).where(func.lower(models.PeerRegistry.name) == origin.lower())
-    )).scalars().all()
-    peer = next((p for p in peers if (p.status or "").upper() == "ACTIVE"),
-                (peers[0] if peers else None))
+    # The origin is the name the source's home publishes (its card's registry name); V0681 80-PP: found by the peer it stands for,
+    # an ACTIVE row only (before, a name with no ACTIVE row fell back to the first row, inactive included).
+    from agentvault_registry.services.peer_identity import peer_for_name
+    peer = await peer_for_name(db, origin)
     if peer is None or not peer.base_url:
         raise HTTPException(status_code=502,
                             detail=f"no reachable peer registry for source home '{origin}'")
@@ -1450,12 +1456,7 @@ async def _fire_probe_core(db: AsyncSession, body: dict) -> dict:
                     if fired_via == "backend":
                         fired_via = "probe JWT (home-registry vouched)"
                 else:
-                    ajwt = security.create_access_token(data={
-                        "sub": source_agent.did, "type": "agent", "agent_id": str(source_agent.id),
-                        # L3 — the canary hub mints AS the source agent; act records the
-                        # delegating authority (the canary system, not the agent's own will).
-                        "act": {"sub": "service:canary-hub", "reason": "canary"},
-                    })
+                    ajwt = _canary_hub_bearer(source_agent)
                     fired_via = "hub-minted JWT (registry-a)"
                 hdr = {"Authorization": f"Bearer {ajwt}", "Idempotency-Key": idem}
                 r = await c.post(f"http://localhost:8000{endpoint_path}", json=fire_body, headers=hdr)

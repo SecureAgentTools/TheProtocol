@@ -56,7 +56,7 @@ IMAGE_KEYS = (("registry", "registry"), ("teg", "teg-layer"), ("event_store", "e
 # what the runner needs from the export root, by the names its Config defaults use
 EXPORT_FILES = ("tools/frame-runner/frame_runner.py", "tools/frame-runner/frame_dns.py",
                 "tools/frame-runner/theprotocol-frame-runner.service", "scripts/hetzner_demo/standup_driver.py",
-                "scripts/hetzner_demo/teardown_hetzner_frame.sh",
+                "scripts/hetzner_demo/teardown_hetzner_frame.sh", "scripts/hetzner_demo/pinned_agentvault.py",
                 "templates/frame-test/docker-compose.frame-test.yml.tmpl")
 MANAGED_KEYS = ("_written_by", "_instance", "images", "posture", "wire_prod", "socket_group", "allowed_uids", "edge",
                 "domain", "max_load", "min_mem_gib", "min_free_gb", "sandboxes", "socket_group_created")

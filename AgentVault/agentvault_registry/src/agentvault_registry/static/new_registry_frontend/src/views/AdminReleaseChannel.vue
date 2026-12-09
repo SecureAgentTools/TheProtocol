@@ -7,10 +7,13 @@ import Icon from '@/components/Icon.vue'
 import { useI18n } from '@/composables/useI18n'
 import { distributionNote, distributionRows, releaseChannelApi, releaseChannelState } from '@/services/api/releaseChannel'
 import type { DistributionChannel } from '@/services/api/releaseChannel'
+import { releaseNoteParts } from '@/services/releaseNote'
 
 const { t, tp } = useI18n()
 // the status the banner above every admin page shows too: each read and check here replaces it for both
 const status = releaseChannelState
+// V0681 80-F5: the kit's note in parts (services/releaseNote)
+const noteParts = computed(() => releaseNoteParts(status.value?.latest?.notes || ''))
 const loading = ref(false)
 const checking = ref(false)
 const saving = ref(false)
@@ -87,7 +90,7 @@ onMounted(() => { void load(); void loadDistributions() })
   <div class="rc-page" data-testid="admin-release-channel">
     <header class="rc-head">
       <div>
-        <h1 class="rc-title"><Icon name="mdi:package" /> {{ t('adminRelease.title', 'Release channel') }}</h1>
+        <h1 data-tour="rc-hero" class="rc-title"><Icon name="mdi:package" /> {{ t('adminRelease.title', 'Release channel') }}</h1>
         <p class="rc-sub">{{ t('adminRelease.subtitle', 'Stable releases and hotfixes on the signed channel. You schedule the rollout; the registry changes nothing by itself.') }}</p>
       </div>
       <button class="rc-btn" :disabled="checking || !status?.enabled" data-testid="rc-check" @click="checkNow">
@@ -128,7 +131,18 @@ onMounted(() => { void load(); void loadDistributions() })
       <div class="rc-label">{{ t('adminRelease.latest', 'Newest release') }}</div>
       <div class="rc-value">{{ status.latest.version }} <span class="rc-chip" :data-kind="status.latest.kind">{{ kindLabel(status.latest.kind) }}</span></div>
       <div class="rc-muted">{{ t('adminRelease.released', 'released') }} {{ fmt(status.latest.released_at) }}<span v-if="status.latest.registry_software_version"> · {{ status.latest.registry_software_version }}</span></div>
-      <p v-if="status.latest.notes" class="rc-notes">{{ status.latest.notes }}</p>
+      <!-- V0681 80-F5: the note's lead and its list of what is new; the whole note, build names included, behind "Read the full note" -->
+      <div v-if="status.latest.notes" class="rc-notes" data-testid="rc-note">
+        <p class="rc-note-lead">{{ noteParts.lead }}</p>
+        <template v-if="noteParts.items.length">
+          <p class="rc-note-heading">{{ noteParts.heading }}</p>
+          <ul class="rc-note-list"><li v-for="(it, i) in noteParts.items" :key="i">{{ it }}</li></ul>
+        </template>
+        <details class="rc-note-full" data-testid="rc-note-full">
+          <summary>{{ t('adminRelease.fullNote', 'Read the full note') }}</summary>
+          <p class="rc-note-text">{{ status.latest.notes }}</p>
+        </details>
+      </div>
       <dl class="rc-facts">
         <template v-if="status.latest.kit_url"><dt>{{ t('adminRelease.kit', 'Kit') }}</dt><dd><a :href="safeExternalUrl(status.latest.kit_url)" rel="noopener noreferrer">{{ status.latest.kit_url }}</a><span v-if="status.latest.kit_sha256" class="rc-muted"> sha256 {{ status.latest.kit_sha256 }}</span></dd></template>
         <template v-if="status.latest.images_prefix"><dt>{{ t('adminRelease.images', 'Images') }}</dt><dd>{{ status.latest.images_prefix }}/*:{{ status.latest.images_tag }}</dd></template>
@@ -197,7 +211,12 @@ onMounted(() => { void load(); void loadDistributions() })
 .rc-ok { color: #34d399; }
 .rc-chip { font-size: 0.72rem; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; margin-left: 6px; vertical-align: middle; }
 .rc-chip[data-kind="security"], .rc-chip[data-kind="hotfix"] { color: #f87171; }
-.rc-notes { white-space: pre-wrap; margin: 10px 0; }
+.rc-notes { margin: 10px 0; display: grid; gap: 6px; }
+.rc-note-lead, .rc-note-heading { margin: 0; }
+.rc-note-heading { font-weight: 600; }
+.rc-note-list { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
+.rc-note-full summary { cursor: pointer; }
+.rc-note-text { white-space: pre-wrap; margin: 6px 0 0; }
 .rc-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0 0; font-size: 0.88rem; }
 .rc-facts dt { opacity: 0.7; } .rc-facts dd { margin: 0; word-break: break-all; }
 .rc-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; align-items: end; margin-top: 10px; }

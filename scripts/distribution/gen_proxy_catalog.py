@@ -10,7 +10,7 @@ The proxy and migration consoles (C3, C4) build their forms from what the SDK ac
     AgentVault       agentvault_registry/src/agentvault_registry/static/new_registry_frontend/src/data/proxy/
                          catalog.generated.json           the catalog, plus "generated_by"
                          mapping_vectors.generated.json   the vectors, plus "generated_by"
-                         recipes.generated.json           the eight recipes (C3, gwo_4110e12c): each README's title and five
+                         recipes.generated.json           every recipe (C3, gwo_4110e12c): each README's title and five
                                                           sections, its "Try it locally" commands, its row of the recipes
                                                           table, and proxy.yaml as its file text
 
@@ -70,7 +70,7 @@ def problems_in(doc: Dict[str, Any]) -> List[str]:
 # A recipe README's five sections, in order: each opens with its bold lead-in (the recipes' one shape)
 SECTIONS = (("legacy", "The legacy side."), ("on_theprotocol", "On TheProtocol."), ("needs", "What it needs."),
             ("try_it", "Try it locally."), ("check", "Check it."))
-_TITLE = re.compile(r"^# ([A-Z][A-Z0-9]*): (.+)$")
+_TITLE = re.compile(r"^# ([A-Z][A-Z0-9_]*): (.+)$")
 _FENCE = re.compile(r"^```[^\n]*\n(.*?)^```", re.S | re.M)
 TABLE_KEYS = ("legacy_system", "source", "on_theprotocol", "out")
 
@@ -112,7 +112,7 @@ def recipes_table() -> Dict[str, Dict[str, str]]:
     rows: Dict[str, Dict[str, str]] = {}
     for line in (RECIPES / "README.md").read_text(encoding="utf-8").splitlines():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        m = re.match(r"^\[([a-z0-9-]+)\]\(", cells[0]) if cells else None
+        m = re.match(r"^\[([a-z0-9_-]+)\]\(", cells[0]) if cells else None
         if m and len(cells) == 5:
             rows[m.group(1)] = dict(zip(TABLE_KEYS, cells[1:]))
     return rows

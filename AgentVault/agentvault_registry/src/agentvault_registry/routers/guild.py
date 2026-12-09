@@ -31,6 +31,7 @@ from agentvault_registry.database import get_db
 from agentvault_registry.security import admin_credential, get_current_agent, get_current_developer, get_current_developer_optional
 from agentvault_registry.security import get_current_actor_for_read_optional  # V0651 (s): an agent reader
 from agentvault_registry.services import guild_escrow, guild_reputation
+from agentvault_registry.services import funds_hold  # V0682 82-FH: a payout of a held account's set-aside value waits
 from agentvault_registry.services import payout_outcome as _po  # §DOCSFIX D6-776: the stage-failure reading
 from agentvault_registry.services import payout_ties as _ties  # V0677 77-S1: the transfer that paid a remote worker
 from agentvault_registry.services.ledger_unavailable import refusal_from_error  # §LEDGERGATE (V0598)
@@ -298,10 +299,17 @@ async def _caller_peer_name(db: AsyncSession, peer_spiffe_id: Optional[str]) -> 
 
 async def _caller_is(db: AsyncSession, peer_spiffe_id: Optional[str], registry_url: Optional[str]) -> bool:
     """§TWOAGENT (2026-09-23): is the federation CALLER the registry the request speaks for? A registry vouches for its
-    own agents and its own orders only; a name in the body is a claim, the SVID is the caller."""
+    own agents and its own orders only; a name in the body is a claim, the SVID is the caller.
+
+    V0680 80-PT: the two names are compared as peers (services/peer_identity.same_peer). The caller's SVID resolves among frame rows,
+    the home's address among all rows, so a frame's row and the fan-out's card-named twin of it answered the two halves and the check
+    refused the frame's own agents (Sandbox Gallery, 2026-11-29: Alpha's bid)."""
     from agentvault_registry.services.contract_xframe import resolve_peer_name
+    from agentvault_registry.services.peer_identity import same_peer
     caller = await _caller_peer_name(db, peer_spiffe_id)
-    return caller is not None and bool(registry_url) and caller == await resolve_peer_name(db, registry_url)
+    if caller is None or not registry_url:
+        return False
+    return await same_peer(db, caller, await resolve_peer_name(db, registry_url))
 
 
 def _ship_guild_notice(order: dict, kind: str, extra: dict) -> None:
@@ -568,8 +576,24 @@ async def list_orders(status_filter: str = "open", limit: int = 50, db: AsyncSes
     return {"orders": [dict(r) for r in rows], "total": len(rows), "names": names}
 
 
+# V0681 80-F2: THE TEST-FIXTURE MARKER. A test suite tags the orders it posts with `fixture:<suite>` in required_skills (the list that carries
+# §FIRMHIRE's `for-org:` tag, so the marker shows on the order to anyone who reads it); the board leaves such an order out (the console's list,
+# the federation board other registries read, the MCP list), while the order still opens by its id for the suite that posted it.
+FIXTURE_TAG_PREFIX = "fixture:"
+
+
+def no_fixture_tag_sql(alias: str) -> str:
+    """The board's test-fixture rule as one SQL predicate: true when the order row `alias` carries no tag starting with the marker in its
+    required_skills (a value that is not an array carries no tags). The statement binds :fx to FIXTURE_TAG_PREFIX. The Guild board
+    (_board_rows) and the desk's board (services/work_items.statement, scope=board, V0682 82-BF) both ask it."""
+    if not alias.isidentifier():
+        raise ValueError(f"not a table alias: {alias!r}")
+    return (f"NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof({alias}.required_skills) = 'array' "
+            f"THEN {alias}.required_skills ELSE '[]'::jsonb END) AS tag(t) WHERE left(tag.t, length(:fx)) = :fx)")
+
+
 async def _board_rows(status_filter: str, limit: int, db: AsyncSession):
-    """The board's rows of one status (the console's list and the federation peers' board read the same rows)."""
+    """The board's rows of one status (the console's list and the federation peers' board read the same rows), without test fixtures."""
     _require_enabled()
     limit = max(1, min(200, limit))
     # §ORGCLIENT — when the POSTER is an organization's treasury, name the firm
@@ -581,8 +605,10 @@ async def _board_rows(status_filter: str, limit: int, db: AsyncSession):
                po.id AS poster_org_id, po.name AS poster_org_name
         FROM guild_work_orders o
         LEFT JOIN organizations po ON po.treasury_agent_did = o.poster_did
-        WHERE o.status = :st ORDER BY o.created_at DESC LIMIT :lim
-    """), {"st": status_filter, "lim": limit})).mappings().all()
+        WHERE o.status = :st
+          AND """ + no_fixture_tag_sql("o") + """
+        ORDER BY o.created_at DESC LIMIT :lim
+    """), {"st": status_filter, "lim": limit, "fx": FIXTURE_TAG_PREFIX})).mappings().all()
     return rows
 
 
@@ -970,6 +996,12 @@ async def _award(oid: str, body: AwardIn, agent: models.Agent, db: AsyncSession,
                                             actor=actor_did or agent.did, detail={"order": oid, "bid": bid["id"]})
         if _refused:
             raise HTTPException(_refused[0], detail=_refused[1])
+        # V0680 79-RB: the award COMMITS the payout to a payee on another registry: the cross_transfer feature and the transfer.cross_registry
+        # act (fx too when its frame settles in another unit) are checked here, before anything is written; the payout's settlement is not
+        # checked again (services/regulated_transfers)
+        from agentvault_registry.services import regulated_transfers as _rt
+        await _rt.check_commitment(db, sender_did=o["poster_did"], payee_did=(bid["payee_did_hint"] or bid["bidder_did"]),
+                                   amount=o["bounty"], actor=actor_did or agent.did)
     # V0677 77-A11: the poster organization's agreed_tests rule, read at the award: its order at or above the rule's amount carries an agreed test (deny-only)
     from agentvault_registry.services import pack_rules as _pk
     await _pk.agreed_tests_gate(db, order=o, rail="guild award", actor=actor_did or agent.did)
@@ -1254,6 +1286,19 @@ async def _run_bounty_eval(suite_id: int, candidate_did: str):
         return None
 
 
+async def _keep_passing_score(db: AsyncSession, oid: str, actor_did: str, score: float) -> None:
+    """V0683 83-FE: a passing score whose payout waits (the poster's funds are held) is kept on the order, once, so the
+    auto-settle runs again when the hold ends (services/funds_hold.redrive_waiting); the order stays submitted."""
+    res = await db.execute(text(
+        "UPDATE guild_work_orders SET deliverable = COALESCE(deliverable,'{}'::jsonb) "
+        "|| jsonb_build_object('eval_bounty_score', CAST(:s AS numeric), 'eval_bounty_passed', true) "
+        "WHERE id=:o AND status='submitted' AND COALESCE(deliverable ->> 'eval_bounty_passed', '') <> 'true'"),
+        {"s": score, "o": oid})
+    if getattr(res, "rowcount", 0):
+        await _audit(db, oid, await _next_seq(db, oid), "eval_bounty_scored", actor_did, {"score": score, "passed": True})
+    await db.commit()
+
+
 async def _auto_settle_eval_bounty(db: AsyncSession, o: dict, oid: str, *, actor_did: str, score: float) -> dict:
     """Objective auto-settle (poster pre-authorized via the spec header). Mirrors verify's LOCAL
     settle exactly: fee → royalty-carved payout → status flip (guarded) → stake release →
@@ -1264,6 +1309,12 @@ async def _auto_settle_eval_bounty(db: AsyncSession, o: dict, oid: str, *, actor
     fee = (bounty * Decimal(_order_fee_bps(o)) / Decimal(10000)).quantize(Decimal("0.0000000001"))
     payout = bounty - fee
     payee = o.get("payee_did") or o["worker_did"]
+    # V0682 82-FH: the poster's bounty waits while the poster's funds are held (the order stays submitted). V0683 83-FE:
+    # the passing score is kept, and the auto-settle runs again once the hold ends
+    _wait = await funds_hold.payout_wait(db, o["poster_did"], payee, "guild_auto_settle")
+    if _wait is not None and _wait.enforced:
+        await _keep_passing_score(db, oid, actor_did, score)
+        return {"status": "submitted", "note": _wait.message, "funds_hold": _wait.detail()}
     # Status guard first (race with a concurrent poster verify): only WE settle from 'submitted'.
     res = await db.execute(text(
         "UPDATE guild_work_orders SET status='settled', fee_charged=:f, settled_at=now() "
@@ -1314,6 +1365,12 @@ async def _auto_settle_eval_bounty_xreg(db: AsyncSession, o: dict, oid: str, *, 
     payout = bounty - fee
     payee = o.get("payee_did") or o["worker_did"]
     home = (o.get("worker_home_registry") or "").rstrip("/")
+    # V0682 82-FH: as the local auto-settle, the poster's bounty waits while the poster's funds are held (V0683 83-FE: the
+    # passing score kept for the run after the hold)
+    _wait = await funds_hold.payout_wait(db, o["poster_did"], payee, "guild_auto_settle")
+    if _wait is not None and _wait.enforced:
+        await _keep_passing_score(db, oid, actor_did, score)
+        return {"status": "submitted", "note": _wait.message, "funds_hold": _wait.detail()}
     # Status guard first (race with a concurrent poster verify): only WE settle from 'submitted'.
     res = await db.execute(text(
         "UPDATE guild_work_orders SET status='settled', fee_charged=:f, settled_at=now() "
@@ -1378,6 +1435,8 @@ async def settle_submitted_order(db: AsyncSession, oid: str, *, actor: str, via:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             detail="a cross-registry worker is paid through the poster's verify (its payout stages "
                                    "through the poster's own transfer)")
+    # V0682 82-FH: before the claim, so a payout that waits for a review changes nothing (423 funds_hold_waits)
+    await funds_hold.payout_gate(db, o["poster_did"], o.get("payee_did") or o["worker_did"], "guild_settle")
     # V0663 fixes (F7, gwo_3b9568ce2782ea55437bcdbc; session-watch, room seq 3575): as verify, CLAIM submitted→settling
     # FIRST, its settling event in the SAME commit, BEFORE any money: a racing poster verify or a second settle sees
     # 'settling' → 409 and moves nothing; a stop after the claim leaves an order the reaper dates by that event and
@@ -1520,6 +1579,8 @@ async def _verify(oid: str, body: VerifyIn, request: Request, agent: models.Agen
     # test (GUILD_ACCEPTANCE_MODE: on refuses, shadow reports, off reads nothing). services/acceptance.settlement_gate.
     from agentvault_registry.services import acceptance as _acceptance
     await _acceptance.settlement_gate(db, "guild_work_order", oid)
+    # V0682 82-FH: a bounty the poster set aside waits while the poster's funds are held; before the claim (nothing changes)
+    await funds_hold.payout_gate(db, o["poster_did"], o.get("payee_did") or o["worker_did"], "guild_verify")
     # SETTLE: the PAYEE gets bounty - fee. Payee = the org treasury (firm) if set, else the worker.
     # A member delivered the work (worker_did); the firm gets paid (payee_did). Fee retained in treasury. Δ=0.
     # CLAIM submitted→settling FIRST (guarded+committed): only ONE actor settles, so a concurrent or
@@ -1553,11 +1614,11 @@ async def _verify(oid: str, body: VerifyIn, request: Request, agent: models.Agen
         xf_ok = False; xf_err = ""; xr = None; xf_exc = None
         try:
             async with httpx.AsyncClient(timeout=30.0) as xc:
+                from agentvault_registry.services import regulated_transfers as _rt   # V0680 79-RB: a settlement of the award's commitment
+                _raw, _marked = _rt.settlement_request({"receiver_did": payee, "amount": str(payout)}, f"guild-{oid}-xfsettle")
                 xr = await xc.post(
                     "http://localhost:8000/api/v1/teg/cross-registry-transfer",
-                    json={"receiver_did": payee, "amount": str(payout)},
-                    headers={"Authorization": auth_header, "Content-Type": "application/json",
-                             "Idempotency-Key": f"guild-{oid}-xfsettle"},
+                    content=_raw, headers={"Authorization": auth_header, **_marked},
                 )
                 xf_ok, xf_err = _xf_answer(xr)
         except Exception as e:  # noqa: BLE001
@@ -1693,6 +1754,8 @@ async def _dispute_payout(oid: str, request: Request, agent: models.Agent, db: A
     stage_did = stage_agent.did if stage_agent is not None else o["poster_did"]
     if o["status"] != "resolved":
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Order is {o['status']}, not resolved")
+    if Decimal(str(o.get("resolved_worker_amt") or 0)) > 0:   # V0682 82-FH: the worker's share waits while the poster is held
+        await funds_hold.payout_gate(db, o["poster_did"], o.get("payee_did") or o["worker_did"], "guild_dispute_payout")
     # CLAIM resolved→resolving FIRST (2026-07-23): a concurrent/retried dispute-payout can't double-pay.
     claimed = await db.execute(text(
         "UPDATE guild_work_orders SET status='resolving' WHERE id=:o AND status='resolved'"), {"o": oid})
@@ -1711,11 +1774,11 @@ async def _dispute_payout(oid: str, request: Request, agent: models.Agent, db: A
         xf_ok = False; xf_err = ""; xr = None; xf_exc = None
         try:
             async with httpx.AsyncClient(timeout=30.0) as xc:
+                from agentvault_registry.services import regulated_transfers as _rt   # V0680 79-RB: a settlement of the award's commitment
+                _raw, _marked = _rt.settlement_request({"receiver_did": payee, "amount": str(worker_amt)}, f"guild-{oid}-xfdispute")
                 xr = await xc.post(
                     "http://localhost:8000/api/v1/teg/cross-registry-transfer",
-                    json={"receiver_did": payee, "amount": str(worker_amt)},
-                    headers={"Authorization": auth_header, "Content-Type": "application/json",
-                             "Idempotency-Key": f"guild-{oid}-xfdispute"},
+                    content=_raw, headers={"Authorization": auth_header, **_marked},
                 )
                 xf_ok, xf_err = _xf_answer(xr)
         except Exception as e:  # noqa: BLE001
@@ -1929,6 +1992,15 @@ async def split_disputed_order(db: AsyncSession, o: dict, worker_share: Decimal,
     share = Decimal(str(worker_share))
     if o["status"] != "disputed":
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Order is {o['status']}, not disputed")
+    # V0682 82-FH: before the claim. The worker's share of the poster's bounty waits while the poster's funds are held; a
+    # worker's stake slashed to the poster waits while the worker's are (value each set aside, paid to the other).
+    # V0683 83-FF: in every mode (a hold placed in enforce binds whatever this registry's switch says now)
+    if share > 0:
+        await funds_hold.payout_gate(db, o["poster_did"], o.get("payee_did") or o["worker_did"], "guild_split")
+    if share < Decimal(1) and o.get("worker_did") and (await db.execute(text(
+            "SELECT 1 FROM guild_bids WHERE order_id=:o AND bidder_did=:d AND stake_status='held' AND stake_amount > 0 "
+            "AND COALESCE(stake_escrow_ref, '') NOT LIKE 'remote:%'"), {"o": oid, "d": o["worker_did"]})).first():
+        await funds_hold.payout_gate(db, o["worker_did"], o["poster_did"], "guild_split_stake")
     # CLAIM disputed→resolving FIRST (guarded+committed): a concurrent/retried resolve can't double-split
     # the frozen escrow (2026-07-23). A genuine xreg park failure resets it to 'disputed' for retry.
     claimed = await db.execute(text(

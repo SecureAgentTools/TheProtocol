@@ -98,102 +98,23 @@ async def log_dispute(
         )
 
 
+# V0682 82-S1: retired. The resolution lowered the defendant's balance by `penalty_amount`, credited nobody and booked no
+# ledger kind, so the supply check would have read the destroyed units as a transfer (delta 0, units gone). The registry
+# has refused to forward it since V0545 (routers/teg_integration.py, resolve_dispute_proxy), which left only this TEG's
+# own admin identity able to call it. It answers 410 before any session opens: a dispute's status moves through
+# POST /admin/disputes/{id}/update_status (no value), and a penalty is the registry's slash, which books its own kind.
+RESOLVE_RETIRED = ("Retired: a TEG dispute resolution moved units without a ledger kind. A dispute's status moves through "
+                   "POST /api/v1/disputes/admin/disputes/{id}/update_status; a penalty is the registry's slash.")
+
+
 @router.post(
     "/{dispute_id}/resolve",
-    summary="Resolve a dispute",
-    description="Resolve a dispute with a specific resolution and optional penalty (admin only)."
+    responses={410: {"description": "Retired"}},       # the refusal sets the 410: a route default would also cover a return
+    summary="Retired: resolve a dispute",
+    description="Retired (410). A dispute's status moves through the admin update_status route; a penalty is the registry's slash."
 )
-async def resolve_dispute(
-    dispute_id: str,
-    resolution: str,
-    resolution_details: Optional[str] = None,
-    penalty_amount: Optional[str] = None,
-    is_admin: bool = Security(verify_admin_token),
-    db: Session = Depends(get_db)
-):
-    """Resolve a dispute (admin/moderator only)."""
-    from ...database.models import TEGDisputeLog, TEGTransaction, TransactionStatus, AgentTEGProfile
-    from decimal import Decimal
-    import uuid
-    
-    if not is_admin:
-        raise HTTPException(
-            status_code=HTTP_403_FORBIDDEN,
-            detail="Admin authentication required"
-        )
-    
-    dispute = db.query(TEGDisputeLog).filter(
-        TEGDisputeLog.dispute_log_id == dispute_id
-    ).first()
-    
-    if not dispute:
-        raise HTTPException(status_code=404, detail="Dispute not found")
-    
-    resolved_statuses = [
-        DisputeStatus.RESOLVED_FAVOR_INITIATOR,
-        DisputeStatus.RESOLVED_FAVOR_RESPONDENT,
-        DisputeStatus.RESOLVED_NO_ACTION,
-        DisputeStatus.REJECTED
-    ]
-    
-    if dispute.status in resolved_statuses:
-        raise HTTPException(status_code=400, detail="Dispute is already resolved")
-    
-    resolution_map = {
-        "RESOLVED_FAVOR_INITIATOR": DisputeStatus.RESOLVED_FAVOR_INITIATOR,
-        "RESOLVED_FAVOR_RESPONDENT": DisputeStatus.RESOLVED_FAVOR_RESPONDENT,
-        "RESOLVED_NO_ACTION": DisputeStatus.RESOLVED_NO_ACTION,
-        "REJECTED": DisputeStatus.REJECTED
-    }
-    
-    new_status = resolution_map.get(resolution.upper())
-    if not new_status:
-        raise HTTPException(status_code=400, detail=f"Invalid resolution: {resolution}")
-    
-    dispute.status = new_status
-    dispute.resolution_notes = resolution_details
-    dispute.updated_at = datetime.now(timezone.utc)
-    
-    penalty_tx_id = None
-    if penalty_amount and Decimal(penalty_amount) > 0:
-        defendant = db.query(AgentTEGProfile).filter(
-            AgentTEGProfile.agent_id == dispute.defendant_agent_did
-        ).first()
-        
-        if defendant:
-            penalty = Decimal(penalty_amount)
-            if defendant.token_balance >= penalty:
-                defendant.token_balance -= penalty
-                # Keep audited_balance in sync (penalty is legitimate)
-                defendant.audited_balance = defendant.token_balance
-                penalty_tx_id = str(uuid.uuid4())
-                transaction = TEGTransaction(
-                    transaction_id=penalty_tx_id,
-                    sender_agent_id=dispute.defendant_agent_did,
-                    receiver_agent_id="SYSTEM_PENALTIES",
-                    amount=penalty,
-                    fee_amount=Decimal("0"),
-                    status=TransactionStatus.COMPLETED,
-                    transaction_type="penalty",
-                    attached_message=f"Dispute resolution penalty for {dispute_id}",
-                    timestamp=datetime.now(timezone.utc)
-                )
-                db.add(transaction)
-            else:
-                raise HTTPException(status_code=400, detail="Defendant has insufficient balance for penalty")
-    
-    db.commit()
-    db.refresh(dispute)
-    
-    return {
-        "dispute_id": dispute_id,
-        "status": dispute.status.value,
-        "resolution": resolution,
-        "resolution_details": resolution_details,
-        "penalty_applied": penalty_amount is not None and Decimal(penalty_amount) > 0,
-        "penalty_transaction_id": penalty_tx_id,
-        "resolved_at": dispute.updated_at.isoformat()
-    }
+async def resolve_dispute(dispute_id: str, is_admin: bool = Security(verify_admin_token)):
+    raise HTTPException(status_code=410, detail=RESOLVE_RETIRED)
 
 
 # D6-825 (V0658): a claimant withdraws its own OPEN dispute. There was no way to close a

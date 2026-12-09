@@ -868,6 +868,9 @@ class Library:
             raise LibraryRefusal(502, "deposit_unconfirmed", f"the ledger did not confirm the deposit ({e}): the purchase "
                                                              f"is recorded at {price} and a retry finishes it, the "
                                                              f"deposit moving once") from None
+        # V0682 82-FH (D4b): what the buyer set aside is paid out only while no hold on the buyer's funds stands
+        # (services/funds_hold); a hold leaves the purchase recorded with its deposit, and a retry after it finishes it
+        await self.s.payout_gate(buyer, row["author_did"])
         await self.s.payout(row["author_did"], price - share, f"wtpl:{tid}:{buyer}:out")
         if share > 0:
             await self.s.payout(row["parent_did"], share, f"wtpl:{tid}:{buyer}:up")
@@ -1200,6 +1203,15 @@ class DbStore:
     async def payout(self, did: str, amount: Decimal, ref: str) -> None:
         from . import escrow
         await escrow.escrow_payout(self.db, did, amount, ref, reason="contract_settle")
+
+    async def payout_gate(self, payer: str, payee: str) -> None:
+        """services/funds_hold.payout_wait for the buyer's deposit paid out (D4b): a hold placed in enforce on the buyer's
+        funds makes the payout wait whatever the switch says now, one placed in trial is counted; returned as the library's
+        refusal (423)."""
+        from . import funds_hold
+        w = await funds_hold.payout_wait(self.db, payer, payee, "template_purchase")
+        if w is not None and w.enforced:
+            raise LibraryRefusal(423, "funds_hold_waits", w.message)
 
     _PURCHASE_INSERT = ("INSERT INTO workflow_template_purchases (template_id, buyer_did, price, share, currency, "
                         "author_did, parent_did, status, created_at, done_at) VALUES (:template_id, :buyer_did, :price, "

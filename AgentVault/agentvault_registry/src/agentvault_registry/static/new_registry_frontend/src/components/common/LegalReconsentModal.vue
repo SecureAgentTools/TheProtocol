@@ -32,7 +32,6 @@ onMounted(() => { dismissed.value = readDismissed() })
 watch(() => auth.user?.tos_current_version, () => { dismissed.value = readDismissed() })
 
 const version = computed(() => auth.user?.tos_current_version || legal.value?.tos_version || '')
-const effective = computed(() => legal.value?.effective_label || legal.value?.effective || '')
 // V0414: the registry names the documents to accept; a profile from an older registry names none, so the Terms alone
 // are asked when it says `tos_reconsent_required` (the behaviour every console had before).
 const KNOWN: Record<string, { slug: string; label: string; fallback: string }> = {
@@ -43,6 +42,14 @@ const documents = computed<string[]>(() => {
   const named = (auth.user?.reconsent_documents || []).filter((d) => d in KNOWN)
   if (named.length) return named
   return auth.user?.tos_reconsent_required ? ['terms'] : []
+})
+// V0683 83-GR: the day the document asked takes effect (the Terms' when they are asked), never the set's: a set that changes neither of them,
+// such as one that changes only the Privacy Policy, keeps their dates. A registry older than this names no document's day and its set's day was theirs.
+const effective = computed(() => {
+  const own = legal.value?.documents_effective_label || {}
+  const doc = documents.value.includes('terms') ? 'terms' : documents.value[0]
+  const day = doc ? own[doc] : ''
+  return (typeof day === 'string' && day) || legal.value?.effective_label || legal.value?.effective || ''
 })
 function versionOf(doc: string): string {
   if (doc === 'terms') return version.value

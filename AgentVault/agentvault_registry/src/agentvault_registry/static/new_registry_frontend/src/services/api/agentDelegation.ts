@@ -194,6 +194,15 @@ class AgentDelegationApi {
     return data
   }
 
+  /** V0683 83-PH: the owner freezes their own agent (its own money and new authority stop; lifting it takes presence).
+   * 409 `owner_freeze_off` where this registry does not offer it, `suspended_by_registry` or `agent_revoked` where the
+   * registry already stopped the agent: the caller says which, so no general error notice shows. */
+  async ownerFreeze(did: string, reason: string): Promise<any> {
+    const { data } = await apiClient.post(`/agents/${encodeURIComponent(did)}/owner-freeze`, { confirm: true, reason },
+                                          { expectedStatuses: [409] })
+    return data
+  }
+
   /** Admin fleet delegation/capability census. */
   async report(): Promise<DelegationReport> {
     const { data } = await apiClient.get('/admin/agents/delegation/report')

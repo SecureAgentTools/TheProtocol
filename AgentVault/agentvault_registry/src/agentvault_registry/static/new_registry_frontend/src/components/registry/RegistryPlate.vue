@@ -2,10 +2,13 @@
   <!-- V0677 77-KP: the plate. Drawn only from what verified in this browser (services/registryCard/plate.ts); a demonstration
        says so; never the word "official": a certificate is the authority's statement, not this console's. -->
   <div v-if="plates.length || frame" class="rpl" :class="{ 'rpl--compact': compact }" data-testid="registry-plate">
-    <div v-for="(p, i) in plates" :key="i" class="rpl-plate" data-testid="rpl-regulated" :data-demo="p.demonstration ? '1' : '0'">
+    <!-- V0680 80-MP: one line per regulator (regulatorLines), not one per certificate -->
+    <div v-for="(p, i) in lines" :key="i" class="rpl-plate" data-testid="rpl-regulated" :data-demo="p.demonstration ? '1' : '0'"
+         :data-certificates="p.certificates"
+         :title="p.certificates > 1 ? tp('registryPlate.certificates', '{n} certificates from this regulator', { n: p.certificates }) : undefined">
       <span class="rpl-label">{{ t('registryPlate.regulatedBy', 'Regulated by') }}</span>
       <span class="rpl-who">{{ p.authority }}</span>
-      <span v-if="p.jurisdiction || p.domain" class="rpl-scope">{{ [p.jurisdiction, p.domain].filter(Boolean).join(' · ') }}</span>
+      <span v-if="p.scopes.length" class="rpl-scope">{{ p.scopes.join(', ') }}</span>
       <span v-if="p.expiresAt && !compact" class="rpl-until">{{ tp('registryPlate.until', 'until {date}', { date: day(p.expiresAt) }) }}</span>
       <span v-if="p.demonstration" class="rpl-demo" data-testid="rpl-demo">{{ t('registryPlate.demonstration', 'DEMONSTRATION') }}</span>
     </div>
@@ -21,9 +24,11 @@
 <script setup lang="ts">
 import { useI18n } from '@/composables/useI18n'
 import { appLocale } from '@/services/appLocale'
-import type { RegulatedPlate, RegulatorFramePlate } from '@/services/registryCard/plate'
+import { computed } from 'vue'
+import { regulatorLines, type RegulatedPlate, type RegulatorFramePlate } from '@/services/registryCard/plate'
 
-withDefaults(defineProps<{ plates: RegulatedPlate[], frame?: RegulatorFramePlate | null, compact?: boolean }>(), { frame: null, compact: false })
+const props = withDefaults(defineProps<{ plates: RegulatedPlate[], frame?: RegulatorFramePlate | null, compact?: boolean }>(), { frame: null, compact: false })
+const lines = computed(() => regulatorLines(props.plates))
 const { t, tp } = useI18n()
 function day(iso: string): string {
   try { return new Date(iso).toLocaleDateString(appLocale()) } catch { return iso.slice(0, 10) }

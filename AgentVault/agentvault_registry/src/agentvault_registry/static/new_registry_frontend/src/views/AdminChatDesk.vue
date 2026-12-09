@@ -249,7 +249,7 @@ watch(() => route?.query?.ticket, () => openFromLink())
 
     <div v-else class="acd-grid">
       <!-- ══ LEFT: the queue (participant lane) ══ -->
-      <aside class="acd-queue st-card" data-testid="acd-queue">
+      <aside class="acd-queue st-card" data-testid="acd-queue" data-tour="acd-hero">
         <div class="acd-lane-head">
           <span class="acd-lane-title">Chat Desk</span>
           <span class="acd-lane-sub">Participant lane — tickets filed with the desk</span>

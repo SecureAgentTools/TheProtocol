@@ -13,7 +13,7 @@
       <p class="rp-privacy" data-testid="rp-privacy"><Icon name="mdi:lock" /> {{ t('migrate.rep.privacy', 'Nothing leaves your browser: the files are read here and no request is made. A report holds counts, names and hashes, never a record\'s value.') }}</p>
     </header>
 
-    <section class="rp-drop" data-testid="rp-drop" :class="{ over }" @dragover.prevent="over = true" @dragleave="over = false" @drop.prevent="onDrop">
+    <section class="rp-drop" data-testid="rp-drop" data-tour="migrate-report" :class="{ over }" @dragover.prevent="over = true" @dragleave="over = false" @drop.prevent="onDrop">
       <Icon name="mdi:upload" class="rp-drop-ico" />
       <p>{{ t('migrate.rep.dropHere', 'Drop report or certificate files here') }}</p>
       <label class="rp-btn primary">

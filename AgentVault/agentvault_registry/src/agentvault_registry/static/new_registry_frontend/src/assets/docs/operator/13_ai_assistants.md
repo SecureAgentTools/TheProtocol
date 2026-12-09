@@ -93,12 +93,15 @@ curl -sO <your-registry-url>/api/v1/downloads/mcp-stdio-bridge.js
 }
 ```
 
-Always set `THEPROTOCOL_API_URL`: the bridge's default is `https://api.theprotocol.cloud`. The public bridge offers a
-fixed set of tools of its own (16 in the bridge V0618 serves: discovery, balances, transfers, locks, votes and
-proposals, agent creation, disputes) and sends each call to `/mcp/rpc` with your key, or with an agent JWT you pass as
-the call's `agent_jwt`. Set
-`THEPROTOCOL_MCP_PATH` to another surface, for example `/mcp/admin/rpc` with an administrator's key, and it loads that
-surface's whole tool list instead. The admin bridge, `mcp-stdio-bridge-admin.js`, carries five tools of its own
+Always set `THEPROTOCOL_API_URL`: the bridge's default is `https://api.theprotocol.cloud`. The public bridge lists the
+tools your registry's `/mcp/tools` answers for your key (a fixed set of 17 public tools of its own only when the
+registry does not answer: discovery, balances, transfers, locks, votes and proposals, agent creation, disputes) and
+sends each call to `/mcp/rpc` with your key, or with an agent JWT you pass as the call's `agent_jwt`. Set
+`THEPROTOCOL_MCP_PATH` to another surface, for example `/mcp/admin/rpc` with an administrator's key, and it lists that
+surface's tools instead. Four more settings are off unless set: `THEPROTOCOL_API_KEY_FILE` (the key from a file, read
+again after a `401`), `THEPROTOCOL_AGENT_CREDENTIAL_FILE` with `THEPROTOCOL_AGENT_TOOLSETS` (an agent's own
+short-lived token for the agent-tier tools of those groups) and `THEPROTOCOL_LIST_QUERY` (another listing, such as
+`mode=learned`). The admin bridge, `mcp-stdio-bridge-admin.js`, carries five tools of its own
 (`adminGetDeveloperToken`, `adminRequest`, `adminQueryEventStore`, `adminPromQuery`, `adminGrafanaQuery`) and always
 calls `/mcp/admin/rpc`. Neither bridge passes on resources or prompts. The bridge **code** is public on purpose: it
 contains no secrets, and its authority comes entirely from the key you configure.
@@ -115,6 +118,14 @@ with limited context can ask the server for less, on `/mcp`, `/mcp/rpc`, `/mcp/s
 - `?mode=gateway` (or the header `X-MCP-Mode: gateway`) lists a compact core (agent token, discovery, network stats,
   the registry card, balance, transfers, your agents) plus `listToolsets`, `searchTools`, `describeTools`,
   `invokeTool`, `enableToolset` and `disableToolset`: the assistant finds and calls everything else on demand.
+- `?mode=learned` (or `X-MCP-Mode: learned`) lists the gateway listing plus the groups the caller's account loaded with
+  `enableToolset` or used through `invokeTool` before (a call with an agent's token counts for the agent's owner), so an
+  assistant starts with what it worked with; a group unused for 60 days drops out. Your registry keeps one row per
+  account and group in `mcp_learned_toolsets` (the first and last use and a count; never a tool name, an argument or an
+  answer). `MCP_LEARNED_TOOLSETS=off` stops the recording and the reading: the mode then lists the gateway listing and
+  the session's own selection, and asks nothing of the credential. `/mcp/tools?mode=learned` reports how the groups were found (`learned_status`: `read`,
+  `anonymous`, `off` or `failed`). A call's answer waits at most a second for its recording, and while 256 recordings
+  are running in one process a new one is skipped and counted in `mcp_learned_toolsets_skipped_total`.
 - `?toolsets=wallet,discovery` (or `X-MCP-Toolsets`) lists only the named buckets, plus the core. The public buckets
   are one per family (`chat`, `guild`, `organizations`, `contracts`, `wallet`, `governance`, `code-governance`,
   `agents`, `account-security` and the others `listToolsets` reports), and the curated presets `pocket`,

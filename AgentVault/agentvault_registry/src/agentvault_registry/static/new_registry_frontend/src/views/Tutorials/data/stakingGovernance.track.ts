@@ -4,16 +4,17 @@ import { SANDBOX_TUTORIAL_LOGIN } from './sandboxLogin'
 /**
  * Track 3: Locks & Governance — Economic participation and democratic decisions
  *
- * 13 steps:
- * SETUP (1-5): Authenticate → Bootstrap → Create Agent → Agent Token → Fund (15,000 AVT)
+ * 15 steps:
+ * SETUP (1-5): Authenticate → Bootstrap → Create Agent → Agent Token → Fund (15,000 units)
  * LOCKS (6-9): Lock Tiers → Lock → Balance → Positions
- * GOVERNANCE (10-13): Create Proposal → Vote → Tally → Voting Power
+ * GOVERNANCE (10-15): Bond (membership) → Governor role → Create Proposal → Vote → Tally → Voting Power
+ *                     (V0680 80-AT: the bond and the role before the proposal, or it answers 403)
  *
  * Self-contained — creates one agent, funds heavily, locks, then governs.
  * Prerequisites: ['agent-lifecycle'] (UI soft gate only)
  *
- * CRITICAL: Step 12 (Tally) requires a ~30 second wait after Step 10 (Create Proposal).
- * The proposal is created with duration_seconds: 30 — the voting period must end before tallying.
+ * CRITICAL: the Tally step requires a ~10 second wait after the Create Proposal step.
+ * The proposal is created with duration_seconds: 10 — the voting period must end before tallying.
  *
  * Endpoint verification sources:
  * - auth_secure.py: /auth/login, /auth/agent/token (both form-encoded)
@@ -134,7 +135,7 @@ This agent will lock units for voting power, then use that power to create and v
             provider: {
               name: 'Tutorial Developer',
               organization: 'TheProtocol',
-              contact: 'tutorial-admin@theprotocol.cloud'
+              contact: 'tutorial@example.com'
             },
             capabilities: {
               a2aVersion: '1.0',
@@ -378,19 +379,67 @@ An agent can hold several positions with different lock periods. Our agent has o
     },
 
     // ═══════════════════════════════════════════════════════
-    // GOVERNANCE — Steps 10-13: Propose, vote, tally
+    // GOVERNANCE — Steps 10-15: Propose, vote, tally
     // ═══════════════════════════════════════════════════════
 
-    // ─── Step 10: Create Proposal ───
+    {
+      id: 'member-bond',
+      stepNumber: 10,
+      title: 'Become a Member',
+      subtitle: 'Deposit the agent\'s reputation bond',
+      explanation: `A registry decides who governs it. One that votes by **membership** (\`GOVERNANCE_WEIGHT_MODE=member\`, as the sandbox and the production frames do) lets only its **members** propose and vote, one vote each, whatever they have locked: a member is a developer with an agent holding the reputation bond here.
+
+\`POST /agents/reputation-bond/deposit\` moves the bond from the agent's own balance into the registry's escrow; with no \`amount\` the registry takes exactly the bond it requires. From then on the agent's developer is a member.`,
+      apiCall: {
+        method: 'POST',
+        path: '/agents/reputation-bond/deposit',
+        description: 'Deposit the reputation bond this registry requires',
+        body: {},
+        authType: 'agent',
+        authTokenRef: '$agentToken'
+      },
+      validation: {
+        successStatusCodes: [200, 201]
+      },
+      requiresStepId: 'view-positions',
+      notes: 'Without a bonded agent the proposal answers 403 "not_a_member: Only members of this registry can do this."'
+    },
+
+    {
+      id: 'grant-governor',
+      stepNumber: 11,
+      title: 'Allow the Agent to Govern',
+      subtitle: 'Grant it the governor role',
+      explanation: `An agent proposes only with the **gov.propose** permission, and a new agent is born without it: its birth roles let it trade and pay, not govern. Its owner grants one role with \`POST /agents/{did}/authz/roles\`, leaving every other grant as it is.
+
+The **governor** role carries **gov.propose** and **gov.vote**. The answer lists the agent's roles and its effective permissions, read again after the grant.`,
+      apiCall: {
+        method: 'POST',
+        path: '/agents/$agentDid/authz/roles',
+        description: 'Grant the agent the governor role (owner)',
+        pathParams: { did: '$agentDid' },
+        body: { role: 'governor' },
+        authType: 'developer',
+        authTokenRef: '$sandboxDevToken'
+      },
+      validation: {
+        successStatusCodes: [200],
+        requiredResponseKeys: ['roles', 'effective_permissions']
+      },
+      requiresStepId: 'member-bond',
+      notes: 'Without this step the proposal answers 403 "Agent lacks required permission: gov.propose".'
+    },
+
+    // ─── Step 12: Create Proposal ───
     {
       id: 'create-proposal',
-      stepNumber: 10,
+      stepNumber: 12,
       title: 'Create Governance Proposal',
       subtitle: 'Submit a proposal to the Agent Senate',
-      explanation: `Now we use the voting power from our lock to participate in **governance**. The Agent Senate is TheProtocol's democratic decision-making body.
+      explanation: `Now the agent takes part in **governance**. The Agent Senate is TheProtocol's democratic decision-making body.
 
 The \`/governance/proposals\` endpoint creates a new proposal. Requirements:
-- The agent **must have locked units** (enforced by the backend)
+- The agent must be allowed to govern: the **governor** role, and on a registry that votes by membership a bonded agent (the two steps before this one); where a registry counts votes by locks, locked units too
 - \`title\` — short summary (max 200 chars)
 - \`description\` — detailed proposal text
 - \`duration_seconds\` — how long the voting period lasts
@@ -398,7 +447,7 @@ The \`/governance/proposals\` endpoint creates a new proposal. Requirements:
 
 We set \`duration_seconds: 10\` (10 seconds) for this tutorial so you don't have to wait long before tallying. In production, proposals typically last days or weeks.
 
-**Important:** After voting, wait ~10 seconds (the voting window closes) before Step 12 (Tally).`,
+**Important:** After voting, wait ~10 seconds (the voting window closes) before the Tally step.`,
       apiCall: {
         method: 'POST',
         path: '/governance/proposals',
@@ -423,14 +472,14 @@ We set \`duration_seconds: 10\` (10 seconds) for this tutorial so you don't have
         successStatusCodes: [200, 201],
         requiredResponseKeys: ['id']
       },
-      requiresStepId: 'view-positions',
-      notes: '⏱ **Timer starts now!** The 30-second voting period has begun. Proceed to Step 11 (Vote) immediately, then wait for the period to end before Step 12 (Tally).'
+      requiresStepId: 'grant-governor',
+      notes: '⏱ **Timer starts now!** The 10-second voting period has begun. Proceed to the Vote step immediately, then wait for the period to end before the Tally step.'
     },
 
-    // ─── Step 11: Cast Vote ───
+    // ─── Step 13: Cast Vote ───
     {
       id: 'cast-vote',
-      stepNumber: 11,
+      stepNumber: 13,
       title: 'Cast Vote',
       subtitle: 'Vote in favor of the proposal',
       explanation: `Cast a vote on the proposal we just created. In this tutorial, the proposer and voter are the same agent — this is allowed by the governance system.
@@ -439,7 +488,7 @@ The \`/governance/proposals/{proposal_id}/vote\` endpoint requires:
 - \`vote_in_favor\` — \`true\` (yes) or \`false\` (no)
 - \`reason\` — optional explanation (max 1000 chars)
 
-Voting power is the agent's **lock weight**: more locked units (and longer lock periods) mean more influence, and a square root damps the weight of large positions.
+Where a registry counts votes by locks, voting power is the agent's **lock weight**: more locked units (and longer lock periods) mean more influence, and a square root damps the weight of large positions. A registry that votes by membership counts one vote per member.
 
 In production, different agents would independently evaluate proposals and vote based on their own analysis.`,
       apiCall: {
@@ -461,39 +510,40 @@ In production, different agents would independently evaluate proposals and vote 
       notes: 'Vote recorded! Your voting power was calculated from your locked balance. Now wait ~10 seconds for the voting period to end before tallying.'
     },
 
-    // ─── Step 12: Tally Votes ───
+    // ─── Step 14: Tally Votes ───
     {
       id: 'tally-votes',
-      stepNumber: 12,
+      stepNumber: 14,
       title: 'Tally Votes',
       subtitle: 'Close voting and compute the result',
       explanation: `After the voting period ends, the proposal creator can **tally the votes** to determine the outcome.
 
 The \`/governance/proposals/{proposal_id}/tally\` endpoint:
 - Can only be called by the **proposal creator**
-- Can only be called after the **voting period has ended** (30 seconds in our case)
+- Can only be called after the **voting period has ended** (10 seconds in our case)
 - Computes the final result: total votes for/against, weighted by voting power
 
-⏱ **If this step fails with a timing error**, wait a few more seconds and try again — the 30-second voting period from Step 10 must have fully elapsed.`,
+⏱ **If this step fails with a timing error**, wait a few more seconds and try again — the 10-second voting period from the Create Proposal step must have fully elapsed.`,
       apiCall: {
         method: 'POST',
         path: '/governance/proposals/$proposalId/tally',
         description: 'Tally the votes on the fee reduction proposal',
         pathParams: { proposal_id: '$proposalId' },
         authType: 'agent',
+        waitSeconds: 12,
         authTokenRef: '$agentToken'
       },
       validation: {
         successStatusCodes: [200, 201]
       },
       requiresStepId: 'cast-vote',
-      notes: '⏱ **Wait at least 30 seconds after Step 10** before executing this step. If you get a "voting period has not ended" error, wait and retry. The proposal result shows total votes, weighted power, and whether the proposal passed.'
+      notes: '⏱ **Wait at least 10 seconds after the Create Proposal step** before executing this step. If you get a "voting period has not ended" error, wait and retry. The proposal result shows total votes, weighted power, and whether the proposal passed.'
     },
 
-    // ─── Step 13: Check Voting Power ───
+    // ─── Step 15: Check Voting Power ───
     {
       id: 'check-voting-power',
-      stepNumber: 13,
+      stepNumber: 15,
       title: 'Check Voting Power',
       subtitle: 'View your governance influence from locks',
       explanation: `The final step — inspect your **governance voting power** in detail.

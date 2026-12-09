@@ -62,6 +62,10 @@ check("authorizations: one per regulated action",
 check("authorizations: reference ids carry the frame",
       all(a["reference_id"].startswith("DEMO-2026/EU-") for a in auths),
       str([a["reference_id"] for a in auths]))
+check("authorizations: no reference id says IPO (V0680 80-RC: the launch act's says LAUNCH)",
+      not any("IPO" in a["reference_id"].upper().split("-") for a in auths)
+      and any(a["reference_id"].endswith("-LAUNCH-0001") for a in auths),
+      str([a["reference_id"] for a in auths]))
 check("authorizations: every record carries validity and evidence",
       all(a.get("valid_from") and a.get("valid_until") and a.get("evidence_hash", "").startswith("sha256:")
           for a in auths))

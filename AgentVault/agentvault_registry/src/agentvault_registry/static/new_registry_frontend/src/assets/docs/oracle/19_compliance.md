@@ -116,7 +116,7 @@ So the operator declares, inside the profile (`requires_authorization`), which l
 | Act | What it covers |
 |---|---|
 | `exchange.listing` | approving a listing |
-| `exchange.ipo` | opening a launch allocation (checked with the listing's approval when the listing carries one) |
+| `exchange.launch` | opening a launch allocation (checked with the listing's approval when the listing carries one). Its id before V0680 was `exchange.ipo`, which a card, a profile, a record or a certificate made before then may still say: it means this act |
 | `fiat.lane` | creating a money checkout (the money lane is switched off on the production frames) |
 | `registry.operation` | the deployment's own operating licence |
 

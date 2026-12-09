@@ -13,6 +13,7 @@ import { useLogger } from '@/composables/useLogger'
 import { usePermissions, type AdminAction } from '@/composables/usePermissions'
 import { useMainframe } from '@/composables/useMainframe'
 import { isStaleChunkError, recoverFromStaleChunk, staleChunkRecovered } from '@/services/staleChunk'
+import { forcedPasswordChange, restoreSessionBefore } from '@/services/sessionFreePages'
 
 const log = useLogger('router')
 
@@ -285,6 +286,13 @@ const routes: RouteRecordRaw[] = [
     path: '/reset-password',
     name: 'reset-password',
     component: () => import('@/views/ResetPasswordView.vue'),
+    meta: { requiresAuth: false }
+  },
+  // V0683 83-DW: a waiting device removal's notice mail links here; it cancels that removal with no session
+  {
+    path: '/device-removal/cancel',
+    name: 'device-removal-cancel',
+    component: () => import('@/views/DeviceRemovalCancel.vue'),
     meta: { requiresAuth: false }
   },
   // POCKET mode (2026-07-07) — the consumer shell: bottom-tab phone-style UI.
@@ -1159,6 +1167,14 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: true, requiresRole: 'admin', requiresAdminFlag: 'treasury', title: 'Emission Policy', viewAmbientTone: 'admin' }
       },
       {
+        // V0682 82-ST: the switch tree, what each switch reads on this registry and whether what it turns on works
+        // (GET /admin/switches, admin_platform, read-only).
+        path: 'admin/switches',
+        name: 'admin-switches',
+        component: () => import('@/views/AdminSwitches.vue'),
+        meta: { requiresAuth: true, requiresRole: 'admin', requiresAdminFlag: 'platform', title: 'Switches', viewAmbientTone: 'admin' }
+      },
+      {
         // §pass49 F1 (2026-05-19): Admin CI/CD Fleet view
         path: 'admin/cicd',
         name: 'admin-cicd',
@@ -1378,21 +1394,14 @@ const routes: RouteRecordRaw[] = [
         path: 'tutorials',
         name: 'tutorials',
         component: () => import('@/views/Tutorials/TutorialHub.vue'),
-        meta: {
-          requiresAuth: true,
-          requiresDeveloper: true,
-          title: 'API Tutorials'
-        }
+        // V0681 80-LC: a visitor reads every track; running a step takes a sign-in (the runner says so)
+        meta: { requiresAuth: false, allowAnonymous: true, title: 'API Tutorials' }
       },
       {
         path: 'tutorials/:trackId',
         name: 'tutorial-runner',
         component: () => import('@/views/Tutorials/TutorialRunner.vue'),
-        meta: {
-          requiresAuth: true,
-          requiresDeveloper: true,
-          title: 'Tutorial'
-        },
+        meta: { requiresAuth: false, allowAnonymous: true, title: 'Tutorial' },
         props: true
       },
       {
@@ -1621,13 +1630,9 @@ router.beforeEach(async (to, from, next) => {
   // That is why it was never set on credentials handed to a third party. This is the
   // missing half: while the flag is set, the ONLY reachable destinations are this screen
   // and logging out. Placed before the role/admin-flag routing below, because those
-  // guards would otherwise send an admin to a dashboard whose every call 403s.
-  if (
-    authStore.isAuthenticated &&
-    authStore.mustChangePassword &&
-    to.name !== 'force-password-change' &&
-    to.path !== '/login'
-  ) {
+  // guards would otherwise send an admin to a dashboard whose every call 403s. V0683 83-DY: never a session-free page
+  // (services/sessionFreePages): a removal's mail link stays usable on an account whose password must change.
+  if (forcedPasswordChange(to.name, to.path, authStore.isAuthenticated, authStore.mustChangePassword)) {
     return next({ name: 'force-password-change', replace: true })
   }
   
@@ -1639,8 +1644,9 @@ router.beforeEach(async (to, from, next) => {
     userRole: authStore.userRole
   })
   
-  // Initialize auth if not already done
-  if (!authStore.user && authStore.token) {
+  // Initialize auth if not already done. V0683 83-DX: never on the way into a session-free page, and on the way out of
+  // one the session it never restored (services/sessionFreePages)
+  if (restoreSessionBefore(to.path, from?.path, !!authStore.user, !!authStore.token)) {
     import.meta.env.DEV && console.log('Initializing auth...')
     await authStore.initializeAuth()
   }

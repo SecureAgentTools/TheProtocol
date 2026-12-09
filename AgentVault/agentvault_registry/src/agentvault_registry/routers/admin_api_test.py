@@ -1982,7 +1982,7 @@ async def _sweep_challenge(developer_token: Optional[str], presented: bool = Fal
     try:
         async with httpx.AsyncClient(base_url=API_TEST_TARGET_URL, timeout=API_TEST_INNER_TIMEOUT) as c:
             r = await c.post("/api/v1/liability/challenges", headers=hdr, json={
-                "mandate_id": mid, "action_type": "contract.release",
+                "mandate_id": mid, "action_type": "contracts.engage",
                 "action_ref": f"apitest-{int(time.time() * 1000)}"})
             data = _json_or_text(r)
             if r.status_code != 201 or not isinstance(data, dict) or not data.get("id"):
@@ -9669,6 +9669,38 @@ except ImportError as e:
     AUTH_2FA_TEST_CLASS = None
     logger.warning(f"Could not import TestAuth2fa at module level: {e}")
 
+async def _flow_tokens(request: Request, flow_request: Dict[str, Any],
+                       current_developer: Optional[Any]) -> Tuple[Optional[str], Optional[str], str]:
+    """V0681 80-GT: (developer token, agent token, where they came from) for a flow.
+
+    On a sandbox target the flows run as the sandbox fixture accounts (get_sandbox_tokens logs in, onboards and funds them), as
+    before: a caller's token is ignored there, the body's too (the console's own tester sends developer_token in every test-flow
+    body, and a console's forwarded bearer is often not this registry's). The one change: when that login FAILS, it says so and the
+    caller's bearer is used if this registry accepts it (a regulator frame has no sandbox accounts and must never be given any: that
+    branch would onboard and fund agents there; the regulator gate calls with its admin bearer). With neither, the flow runs without
+    a token and the reason travels with it. Off a sandbox target, as before: the body's token, else the caller's bearer."""
+    body_dev, body_agent = flow_request.get("developer_token"), flow_request.get("agent_token")
+    auth = request.headers.get("Authorization", "")
+    bearer = auth.split(" ", 1)[1] if auth.startswith("Bearer ") else None
+    if "registry-test" in API_TEST_TARGET_URL:
+        try:
+            dev, agent = await get_sandbox_tokens()
+            why = "" if dev else "the sandbox login was refused"
+        except Exception as e:  # noqa: BLE001 - a failed login is named, never a crash of the flow
+            dev, agent, why = None, None, f"the sandbox login failed ({type(e).__name__})"
+        if dev:
+            return dev, agent, "the sandbox fixture accounts"
+        if bearer and current_developer is not None:
+            logger.warning("[test-flow] %s; the flow runs with the caller's bearer", why)
+            return bearer, body_agent, f"{why}; the caller's bearer instead"
+        return None, None, f"{why}, and the call carried no bearer this registry accepts"
+    if body_dev:
+        return body_dev, body_agent, "the caller's token (the request body)"
+    if bearer:
+        return bearer, body_agent, "the caller's bearer"
+    return None, body_agent, "the call carried no token"
+
+
 @router.post("/api-test/test-flow", summary="Test Complete Flow",
              dependencies=[Depends(require_api_test_execution), Depends(acquire_heavy_run_slot)])
 async def test_flow(
@@ -9695,16 +9727,8 @@ async def test_flow(
         return await _delegate(request, _target)
     flow_name = flow_request.get("flow_name", "")
 
-    # Get tokens — in sandbox mode, acquire tokens from registry-test
-    if "registry-test" in API_TEST_TARGET_URL:
-        developer_token, agent_token = await get_sandbox_tokens()
-    else:
-        developer_token = flow_request.get("developer_token")
-        agent_token = flow_request.get("agent_token")
-        if not developer_token:
-            auth_header = request.headers.get("Authorization", "")
-            if auth_header.startswith("Bearer "):
-                developer_token = auth_header.split(" ")[1]
+    # V0681 80-GT: the body's token, else (on a sandbox target) the sandbox fixture accounts, else the caller's bearer (_flow_tokens)
+    developer_token, agent_token, token_note = await _flow_tokens(request, flow_request, current_developer)
 
     # Map flow names to categories and methods
     flow_map = {
@@ -9903,6 +9927,7 @@ async def test_flow(
         
         # Create tester instance
         tester = test_class(base_url=API_TEST_TARGET_URL)
+        tester.token_note = token_note        # V0681 80-GT: a flow that ran without a token can say why
         await tester.setup()
         
         # Execute the flow method
@@ -9930,6 +9955,7 @@ async def test_flow(
         
         # Add current DYNAMIC_VALUES state to result
         result["current_values"] = {k: v for k, v in DYNAMIC_VALUES.items() if v is not None}
+        result["token_source"] = token_note       # V0681 80-GT: where the flow's token came from (never the token)
         
         return result
         

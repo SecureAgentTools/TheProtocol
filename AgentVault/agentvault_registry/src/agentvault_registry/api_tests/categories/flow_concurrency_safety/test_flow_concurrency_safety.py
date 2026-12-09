@@ -42,7 +42,7 @@ from agentvault_registry.api_tests.base import APITestBase
 from agentvault_registry.api_tests.multiframe_helpers import (
     SANDBOX_TARGET, get_target,
     login_admin, onboard_agent, get_agent_jwt, mint_to_agent,
-    query_event_count, query_supply_audit, http_in_container,
+    query_event_count, query_supply_audit, http_in_container, audit_unread_reason,
     registry_cached_balance_for, teg_balances_batch,
     # The DB-direct probes — these are THE drift detector. Endpoint reads
     # confirm the proxy works; DB reads catch real cache desync.
@@ -70,6 +70,19 @@ async def _teg_balance_via_agent(target, agent_jwt: str) -> Optional[float]:
         return float(body.get("balance", 0))
     except Exception:
         return None
+
+
+def audit_race_error(baseline_audit: Optional[dict], post_audit: Optional[dict]) -> str:
+    """The error of step 8's row when the audit did not stay unchanged. V0683 83-SM: an audit that was not read (a None
+    delta: no Docker socket, no key, no answer) is not a drift, and the row says NOT MEASURED with the reason; it used to say
+    "NEW DRIFT INTRODUCED: baseline=None post=None"."""
+    baseline_delta = (baseline_audit or {}).get("delta")
+    post_delta = (post_audit or {}).get("delta")
+    if baseline_delta is None:
+        return audit_unread_reason(baseline_audit)
+    if post_delta is None:
+        return audit_unread_reason(post_audit)
+    return f"NEW DRIFT INTRODUCED: baseline={baseline_delta} post={post_delta}"
 
 
 class TestFlowConcurrencySafety(APITestBase):
@@ -409,7 +422,7 @@ class TestFlowConcurrencySafety(APITestBase):
                 "delta_change": (post_delta - baseline_delta) if (baseline_delta is not None and post_delta is not None) else None,
                 "note": "Sandbox-A has pre-existing drift; we only assert our race didn't introduce more.",
             },
-            "error": None if audit_unchanged else f"NEW DRIFT INTRODUCED: baseline={baseline_delta} post={post_delta}",
+            "error": None if audit_unchanged else audit_race_error(baseline_audit, post_audit),
             "timestamp": datetime.now(timezone.utc).isoformat(),
         })
 

@@ -119,6 +119,12 @@ def http(method: str, url: str, body: Any = None, headers: Optional[Dict[str, st
         return 0, {"error": f"{type(e).__name__}: {e}"}
 
 
+# V0680 80-KC: the frame admin's current login (standup_extras.frame_admin_login), loaded as standup_federate loads it
+import importlib.util as _ilu  # noqa: E402
+_xs = _ilu.spec_from_file_location("standup_extras", Path(__file__).resolve().parent / "standup_extras.py")
+_extras = _ilu.module_from_spec(_xs); _xs.loader.exec_module(_extras)   # type: ignore[union-attr]
+
+
 def sh(*cmd: str, timeout: int = 600) -> Tuple[int, str]:
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     return r.returncode, (r.stdout or "") + (r.stderr or "")
@@ -134,12 +140,23 @@ def _env_value(envp: Path, key: str) -> str:
 
 
 def _admin_headers(registry_url: str, envp: Path) -> Optional[Dict[str, str]]:
-    """The FRAME ADMIN, for the treasury rail only. Both halves are DECLARED in the env
-    (`FIRST_ADMIN_EMAIL` / `FIRST_ADMIN_PASSWORD`) — read them, never rebuild the address from
-    the frame slug. ⚠ a bare `ADMIN_PASSWORD` also exists in that file and 401s here."""
+    """The FRAME ADMIN, for the treasury rail only. Never rebuild the address from the frame slug. ⚠ a bare `ADMIN_PASSWORD` also exists
+    in the env file and 401s here.
+    V0680 80-KC: the CURRENT login from the frame admins' secret files (standup_extras.frame_admin_login); the env file's
+    FIRST_ADMIN_EMAIL / FIRST_ADMIN_PASSWORD only when none is on file: a rotated frame keeps the standup's stale password there."""
+    env = {}
+    for k in ("FIRST_ADMIN_EMAIL", "FIRST_ADMIN_PASSWORD"):
+        try:
+            env[k] = _env_value(envp, k)
+        except KeyError:
+            pass
+    try:
+        name = json.loads((envp.parent / "hetzner-demo-run.json").read_text()).get("name") or ""
+    except Exception:  # noqa: BLE001 - a stack without its run file: the env file's login, as before
+        name = ""
+    lg = _extras.frame_admin_login(name, env)
     st, r = http("POST", f"{registry_url}/api/v1/auth/login",
-                 {"username": _env_value(envp, "FIRST_ADMIN_EMAIL"),
-                  "password": _env_value(envp, "FIRST_ADMIN_PASSWORD")}, form=True)
+                 {"username": lg["admin_email"], "password": lg["admin_password"]}, form=True)
     if st != 200 or not (r or {}).get("access_token"):
         log(f"!! frame admin login {st} — cannot fund; agents will stay unbonded")
         return None

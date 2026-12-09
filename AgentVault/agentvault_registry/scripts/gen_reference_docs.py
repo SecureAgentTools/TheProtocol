@@ -212,6 +212,8 @@ def mcp_page(d: dict) -> str:
            "`<registry>/mcp/sse` and `<registry>/mcp`. Each tool's full input schema is in the server's `tools/list` answer.", "",
            "**Choosing what is listed** (a query parameter or the header beside it; the query wins; an unknown name is an error, not a silent empty list):", "",
            "- `?mode=gateway` (`X-MCP-Mode`): the core tools plus the discovery tools (`listToolsets`, `searchTools`, `describeTools`, `invokeTool`).",
+           "- `?mode=learned` (`X-MCP-Mode`): the gateway listing plus the groups your account loaded (`enableToolset`) or used through `invokeTool` before, and your "
+           "session's own selection; a group unused for 60 days drops out. No credential lists the gateway listing; while learning is on, a credential the server does not take is refused.",
            "- `?toolsets=a,b` (`X-MCP-Toolsets`): chosen groups only, the group names below (a preset name works here too); `core` is always listed with them.",
            ] + (["- `?profile=<preset>` (`X-MCP-Profile`): a preset for a job, listed in the next section; it combines with `?toolsets=`."] if presets else []) + [
            "- `?tier=mine` (`X-MCP-Tier`): only the tools your credential can call: no credential (or one the server does not take) lists the public tools, an agent token adds the "

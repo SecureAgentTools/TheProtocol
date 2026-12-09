@@ -50,9 +50,11 @@ import { liveOld } from '@/services/ledgerNames'
 import SovereignRegistryCard from '@/components/SovereignRegistryCard.vue'
 import RegistryHoverCard from '@/components/RegistryHoverCard.vue'
 import { expiringCache, registryHoverData, registryPlacement } from '@/services/registryCard/registryNode'
+import { distinctPeers, fanOut, kmPerPixelAt, resolvePeerPosition } from '@/services/registryCard/globePlacement'
 import { registryCardView } from '@/services/api/registryCardView'
 import AgentDetailModal from '@/components/AgentDetailModal.vue'
 import TopologyHoverLabel from '@/components/TopologyHoverLabel.vue'
+import { useMeasuredHeight } from '@/composables/useMeasuredHeight'
 
 // 2026-05-08 P3.2: useLogger no-ops in production for info/warn/debug;
 // keeps errors. Replaces console.* noise that leaked Cesium/WebGL debug
@@ -66,7 +68,7 @@ import {
   NearFarScalar, SceneTransforms,
   defined, ArcType, Math as CesiumMath, Entity,
   UrlTemplateImageryProvider, ImageryLayer,
-  JulianDate, ClockRange, PostProcessStage, SkyBox,
+  JulianDate, ClockRange, PostProcessStage, SkyBox, ConstantPositionProperty, PerspectiveFrustum,
 } from 'cesium'
 import 'cesium/Build/Cesium/Widgets/widgets.css'
 
@@ -101,6 +103,8 @@ interface WorldAgent {
   status: string
   reputation: number
   visualReputation: number
+  /** V0681 80-HV: what visualReputation was derived from (deriveVisualReputation): ledger events, or the reputation score */
+  visualBasis?: 'events' | 'reputation'
   registryId: string
   registryName: string
   isSynced: boolean
@@ -109,6 +113,8 @@ interface WorldAgent {
   capabilities: string[]
   trackRecord?: WorldTrackRecord | null
   matchedSearch?: boolean
+  /** V0681 80-HV: the place the owner declared (the locations rail's label with its coordinates); never the globe's own seed */
+  locationLabel?: string | null
 }
 
 interface RegistryCardVisualSlice {
@@ -394,11 +400,14 @@ const hoverPos = ref({ x: 0, y: 0 })
 // viewport edge (and UP near the bottom) so hover labels never overflow the
 // canvas. Fixes the Commander bug "onhover right side canvas glitch / no label":
 // the old raw `left: hoverPos.x + 16` clipped the tooltip off the right edge.
+// V0681 80-HV: each hover box's measured height (the agent card now says what is published and is taller than the old 280 px guess)
+const { el: awAgentTipEl, height: awAgentTipH } = useMeasuredHeight(280)
+const { el: awRegTipEl, height: awRegTipH } = useMeasuredHeight(280)
 const tooltipStyle = computed<Record<string, string>>(() => {
   const x = hoverPos.value.x, y = hoverPos.value.y
   const vw = (typeof window !== 'undefined' ? window.innerWidth : 1600)
   const vh = (typeof window !== 'undefined' ? window.innerHeight : 900)
-  const TW = 340, TH = 280, M = 16
+  const TW = 340, TH = hoveredAgent.value ? awAgentTipH.value : awRegTipH.value, M = 16
   const s: Record<string, string> = {}
   if (x + M + TW > vw) s.right = Math.max(8, vw - x + M) + 'px'
   else s.left = (x + M) + 'px'
@@ -429,8 +438,14 @@ const awAgentEntity = computed<any>(() => {
   if (!a) return null
   return {
     type: 'agent', name: a.name, did: a.did, isSynced: a.isSynced,
+    // V0681 80-HV: the tier is this globe's own rank (by ledger event count, or by reputation with the top ones lifted for the flares), said as such
     tierLabel: agentTierLabel(a.visualReputation), tierClass: agentTierClass(a.visualReputation),
+    tierBasis: a.visualBasis === 'events' ? 'globe-events' : 'globe-reputation',
+    // the registry's 0-1000 score from the locations rail; the card reads it on that scale (a mirror's 0 is a placeholder there)
     reputation: a.reputation, status: a.status,
+    // the public profile already fetched for the avatar: the card reads home, bond, skills, price, organisation and settled work off it
+    profile: hoverAgentProfiles.value[a.did] || null,
+    locationLabel: a.locationLabel || null,
     liquidBalance: a.liquidBalance, stakedBalance: a.stakedBalance,
     balance: (a.liquidBalance || 0) + (a.stakedBalance || 0),
     currency: hoveredAgentCurrency.value || localCurrency.value,
@@ -1010,6 +1025,10 @@ function calcVisualRep(eventCount: number): number {
 // back to the agent's EigenTrust reputation_score (0–1000 → /10) so elite
 // agents still trigger flares + tier coloring on the public globe.
 // Audit follow-up 2026-05-05: re-enables elite shine on the embedded view.
+// V0681 80-HV: which of the two deriveVisualReputation used, so the hover card can say what the globe's rank is computed from
+function visualBasisOf(eventCount: number): 'events' | 'reputation' {
+  return eventCount > 0 ? 'events' : 'reputation'
+}
 function deriveVisualReputation(eventCount: number, reputationScore: number): number {
   if (eventCount > 0) return calcVisualRep(eventCount)
   return Math.min(100, Math.max(1, Math.round((reputationScore || 0) / 10)))
@@ -1369,6 +1388,18 @@ function initViewer() {
   }
 
   viewer.value = v
+  // V0680 80-GL: the fan-out follows the camera's height (one layout per frame at most)
+  let _glyphFrame = 0
+  const onCameraLayout = () => {
+    if (_glyphFrame) return
+    _glyphFrame = requestAnimationFrame(() => { _glyphFrame = 0; layoutRegistryGlyphs() })
+  }
+  if (v.camera.percentageChanged > 0.05) v.camera.percentageChanged = 0.05
+  v.camera.changed.addEventListener(onCameraLayout)
+  _cesiumCleanups.push(() => {
+    try { v.camera.changed.removeEventListener(onCameraLayout) } catch { /* */ }
+    if (_glyphFrame) cancelAnimationFrame(_glyphFrame)
+  })
   setupInteraction()
   setupPostProcessing(v)
   // Dev-tools / Playwright hook (safe; read-only by convention).
@@ -2569,9 +2600,33 @@ function buildRegistryEntities() {
     // on the HALO billboard above instead (same red/amber pulse semantics).
     // The 'registryPillar' picking branches remain harmless dead paths.
   }
+  layoutRegistryGlyphs(true)
   // Refresh the persistent Frame-A↔Frame-B wrapped-token bridge arc any time
   // the registry set changes, so it stays aligned with the latest positions.
   renderWrappedBridgeArc()
+}
+
+// V0680 80-GL: registries whose glyphs would fall within a few pixels of each other at the camera's current height (Nila 8 km from
+// ASIA) are drawn on a small ring around the point they share (services/registryCard/globePlacement.fanOut), so each stays hoverable
+// and clickable on its own. Display only: a registry's lat/lng stay what its card declares (the hover card, arcs, agents read them)
+// and only the glyph and its halo move; nothing is written anywhere.
+let _glyphLayoutKey = ''
+function layoutRegistryGlyphs(force = false) {
+  const v = viewer.value
+  if (!v || worldRegistries.value.length === 0) return
+  const fovy = (v.camera.frustum as PerspectiveFrustum).fovy ?? Math.PI / 3
+  const kpp = kmPerPixelAt(v.camera.positionCartographic.height, fovy, v.canvas.clientHeight)
+  const placed = fanOut(worldRegistries.value.map(r => ({ id: r.id, lat: r.lat, lng: r.lng })), kpp)
+  const key = [...placed].map(([id, p]) => `${id}:${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join('|')
+  if (!force && key === _glyphLayoutKey) return
+  _glyphLayoutKey = key
+  for (const [id, p] of placed) {
+    const at = new ConstantPositionProperty(Cartesian3.fromDegrees(p.lng, p.lat, 0))
+    const glyph = registryEntities.get(id)
+    if (glyph) glyph.position = at
+    const halo = registryEntities.get(`${id}__halo`)
+    if (halo) halo.position = new ConstantPositionProperty(Cartesian3.fromDegrees(p.lng, p.lat, 0))
+  }
 }
 
 // ─── Wrapped-Token Bridge (Frame A ↔ Frame B) ──────────────────────────────
@@ -2772,6 +2827,7 @@ function ingestLocationRows(rows: any[]): number {
       status: loc.status || 'active',
       reputation: Number(loc.reputation) || 0,
       visualReputation: deriveVisualReputation(0, Number(loc.reputation) || 0),
+      visualBasis: visualBasisOf(0),
       registryId: matchedReg.id,
       registryName: matchedReg.name,
       isSynced: isFederated,
@@ -3542,7 +3598,8 @@ async function loadData() {
     // Unified globe: include cross-frame peers too (previously filtered). They'll
     // be tagged with frame='B' and rendered with a distinct color so the viewer
     // can see both sovereign frames in one view.
-    const localPeers = (federationStore.registries || [])
+    // V0680 80-GL: one glyph per registry (a second row for the same host, named after the card, is not a second registry)
+    const localPeersAll = (federationStore.registries || [])
 
     // Pre-index the backend BFS result so direct-peer coords can fall back to
     // it when /operator fetch is unavailable (embedded mode, CORS, transient).
@@ -3557,6 +3614,7 @@ async function loadData() {
         trustedByName.set(n, { lat: tr.lat, lng: tr.lng })
       }
     }
+    const localPeers = distinctPeers(localPeersAll as any[], _trustedRegsEarly)
 
     // In embedded (landing page demo) mode, skip the per-peer cross-origin
     // fetches entirely — they fail 502/CORS and block the page.
@@ -3590,7 +3648,8 @@ async function loadData() {
       let pc: { lat: number; lng: number }
       let pcPlaced = false   // V0677 77-KA: the named map and the scatter are fallbacks, marked as placed for display
       const peerNameKey = String(peer.name || '').toLowerCase().trim()
-      const trustedCoord = trustedByName.get(peerNameKey)
+      // V0680 80-GL: by the row's name, else by its address's host (a row named after the card's display name matched no name)
+      const trustedCoord = trustedByName.get(peerNameKey) || resolvePeerPosition(peer as any, _trustedRegsEarly)
       if (peerOpLoc?.lat != null && peerOpLoc?.lng != null) {
         pc = { lat: peerOpLoc.lat, lng: peerOpLoc.lng }
       } else if (trustedCoord) {
@@ -3731,6 +3790,7 @@ async function loadData() {
         did: a.did, name: a.name, lat: coords.lat, lng: coords.lng,
         status: a.status || 'active', reputation: Number(a.reputation_score) || 0,
         visualReputation: deriveVisualReputation(eventCountMap.get(a.did) || 0, Number(a.reputation_score) || 0),
+        visualBasis: visualBasisOf(eventCountMap.get(a.did) || 0),
         registryId: '__local__', registryName: localName, isSynced: false,
         liquidBalance: Number(a.liquid_balance) || 0, stakedBalance: Number(a.staked_balance) || 0,
         capabilities: a.capabilities || [],
@@ -3798,6 +3858,7 @@ async function loadData() {
         status: loc.status || 'active',
         reputation: Number((loc as any).reputation) || 0,
         visualReputation: deriveVisualReputation(eventCountMap.get(loc.did) || 0, Number((loc as any).reputation) || 0),
+        visualBasis: visualBasisOf(eventCountMap.get(loc.did) || 0),
         registryId: matchedReg.id,
         registryName: matchedReg.name,
         isSynced: isFederated,
@@ -3806,6 +3867,8 @@ async function loadData() {
         capabilities: [],
         trackRecord: (loc as any).track_record || null,
         matchedSearch: !!(loc as any).matched_search,
+        // V0681 80-HV: a local row's coordinates and label are its owner's (§LOCTRUTH: nothing else writes them); a mirror's are not its own
+        locationLabel: (!isFederated && loc.lat != null && loc.lng != null && String((loc as any).label || '').trim()) || null,
       })
     }
 
@@ -3834,6 +3897,7 @@ async function loadData() {
         did: realDid, name: card.name || 'Unknown', lat: coords.lat, lng: coords.lng,
         status: card.is_active ? 'active' : 'inactive', reputation: 0,
         visualReputation: deriveVisualReputation(eventCountMap.get(realDid) || 0, 0),
+        visualBasis: visualBasisOf(eventCountMap.get(realDid) || 0),
         registryId, registryName: originName, isSynced: true,
         liquidBalance: 0, stakedBalance: 0, capabilities: card.capabilities || [],
       })
@@ -3883,6 +3947,7 @@ async function loadData() {
               status: loc.status || 'active',
               reputation: Number((loc as any).reputation) || 0,
               visualReputation: deriveVisualReputation(eventCountMap.get(loc.did) || 0, Number((loc as any).reputation) || 0),
+              visualBasis: visualBasisOf(eventCountMap.get(loc.did) || 0),
               registryId: frameBReg.id,
               registryName: frameBReg.name,
               isSynced: true,
@@ -4766,7 +4831,7 @@ watch(visualQuality, (q) => applyQualityPreset(q))
     <!-- ═══ HOVER TOOLTIP ═══════════════════════════════════════════════ -->
     <Teleport to="body">
       <!-- Agent hover -->
-      <div v-if="hoveredAgent && !selectedAgent && !selectedRegistry && (!embedded || globeInteractive)" class="aw-galactic-tooltip"
+      <div v-if="hoveredAgent && !selectedAgent && !selectedRegistry && (!embedded || globeInteractive)" ref="awAgentTipEl" class="aw-galactic-tooltip"
         :style="tooltipStyle">
         <!-- Unified reusable hover label (shared across all 3 topology views).
              AgentWorld keeps its lazy-loaded UserAvatar via the #avatar slot. -->
@@ -4812,7 +4877,7 @@ watch(visualQuality, (q) => applyQualityPreset(q))
 
       <!-- Registry hover -->
       <!-- V0677 77-KA: the shared registry hover card (the inline copy printed a literal health and invented text) -->
-      <div v-if="hoveredRegistryData && !selectedAgent && (!embedded || globeInteractive)" class="aw-galactic-tooltip" :style="tooltipStyle" data-testid="aw-registry-hover">
+      <div v-if="hoveredRegistryData && !selectedAgent && (!embedded || globeInteractive)" ref="awRegTipEl" class="aw-galactic-tooltip" :style="tooltipStyle" data-testid="aw-registry-hover">
         <RegistryHoverCard :registry="hoveredRegistryData" :currency="hoveredRegCurrency" />
       </div>
     </Teleport>

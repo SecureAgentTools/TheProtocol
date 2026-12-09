@@ -365,6 +365,10 @@
            serves it (its registry-config block). Under off nothing renders and nothing is asked. -->
       <QuantumCard v-if="quantumOn && quantumCardParams && resolvedDid" variant="full" :did="resolvedDid"
                    :params="quantumCardParams" class="adm-quantum" />
+      <PhysicalCard v-if="physicalOn && physicalCardParams && resolvedDid" variant="full" :did="resolvedDid"
+                    :params="physicalCardParams" class="adm-quantum" />
+      <ComputeCard v-if="computeOn && computeCardParams && resolvedDid" variant="full" :did="resolvedDid"
+                   :params="computeCardParams" class="adm-quantum" />
 
       <!-- ─── TEG Balance (if available) — §pass18-aligned band ─── -->
       <div v-if="tegBalance !== null" class="adm-balance">
@@ -696,6 +700,12 @@ import OrgMark from '@/components/OrgMark.vue'
 import QuantumCard from '@/components/quantum/QuantumCard.vue'
 import { useQuantumWorkloads } from '@/composables/useQuantumWorkloads'
 import { quantumParams } from '@/services/quantum/quantumCard'
+import PhysicalCard from '@/components/physical/PhysicalCard.vue'
+import ComputeCard from '@/components/compute/ComputeCard.vue'
+import { usePhysicalProfiles } from '@/composables/usePhysicalProfiles'
+import { useComputeWorkloads } from '@/composables/useComputeWorkloads'
+import { physicalParams } from '@/services/physical/physicalCard'
+import { computeParams } from '@/services/compute/computeCard'
 import type { TrackRecordCompact } from '@/services/api/trackRecord'
 import { fxService } from '@/services/api/fx'
 
@@ -1070,6 +1080,11 @@ const { doors: engDoors, draft: engDraft } = useEngageDoors(resolvedDid, hasSess
 // V0660 (e): the card's own quantum workload extension (top-level extensions[]); the card reads the registry's check
 const { served: quantumOn } = useQuantumWorkloads()
 const quantumCardParams = computed(() => quantumParams(agent.value?.rawCardData))
+// V0683 83-PB: the physical and compute cards, on the same conditions
+const { served: physicalOn } = usePhysicalProfiles()
+const { served: computeOn } = useComputeWorkloads()
+const physicalCardParams = computed(() => physicalParams(agent.value?.rawCardData))
+const computeCardParams = computed(() => computeParams(agent.value?.rawCardData))
 
 /**
  * §COCKPITUP U4 (2026-09-01) — a door from the card to the full agent view.

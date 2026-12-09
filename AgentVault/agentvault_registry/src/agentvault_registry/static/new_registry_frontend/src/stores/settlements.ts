@@ -156,6 +156,25 @@ export const useSettlementsStore = defineStore('settlements', () => {
     }
   }
 
+  /** V0682 82-S2: the peer's daily cap; an empty box sets it back to the ceiling. true when the registry took it; on a
+   *  refusal the peer keeps its value and `error` says why */
+  async function updatePeerDailyCap(peer: PeerSlashConfig, value: string): Promise<boolean> {
+    const cap = value.trim() === '' ? null : Math.max(parseInt(value, 10) || 0, 0)
+    try {
+      await settlementsApi.updatePeerConfig(peer.id, {
+        auto_slash_enabled: peer.auto_slash_enabled,
+        auto_slash_max_avt: peer.auto_slash_max_avt,
+        auto_slash_daily_cap: cap,
+      })
+      peer.auto_slash_daily_cap = cap
+      peer.auto_slash_daily_cap_in_force = cap ?? peer.auto_slash_max_avt
+      return true
+    } catch (e: any) {
+      error.value = e?.message || 'Failed to update the daily cap'
+      return false
+    }
+  }
+
   function setFilter(f: 'all' | 'pending' | 'settled' | 'failed') {
     filter.value = f
   }
@@ -191,6 +210,7 @@ export const useSettlementsStore = defineStore('settlements', () => {
     close,
     togglePeerAutoSlash,
     updatePeerThreshold,
+    updatePeerDailyCap,
     setFilter,
   }
 })

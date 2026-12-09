@@ -17,6 +17,7 @@ issuer against a trusted registries whitelist and verifies with that registry.
     )
     router = create_a2a_router(agent, dependencies=[Depends(verifier)])
 """
+import inspect
 import logging
 import time
 from collections import OrderedDict
@@ -46,7 +47,10 @@ class PaymentVerifier:
     1. Extracts X-Payment-Token and optional X-Payment-Issuer headers
     2. Determines which registry to verify against (local or issuer)
     3. Calls POST /api/v1/a2a-payment/verify on the issuing registry
-    4. Validates response (valid, target matches, not expired)
+    4. Reads the registry's answer: the token is valid there (the registry answers false for a token that expired,
+       was released or failed), it was issued for this agent, and its amount is at least min_amount when one is set.
+       A valid answer is reused for cache_ttl seconds (5 by default), so a token that ends inside that window can
+       pass once more.
     5. Stores payment info in request.state.payment
 
     Cross-registry flow:
@@ -65,6 +69,7 @@ class PaymentVerifier:
         cache_ttl: int = _CACHE_TTL,
         trusted_registries: Optional[List[str]] = None,
         reject_reused_tokens: bool = False,
+        seen_store: Any = None,
     ):
         self.registry_url = registry_url.rstrip("/")
         self.agent_did = agent_did
@@ -82,6 +87,10 @@ class PaymentVerifier:
         # already accepted once (in-memory, bounded — not shared across replicas).
         self.reject_reused_tokens = reject_reused_tokens
         self._seen_tokens: "OrderedDict[str, float]" = OrderedDict()
+        # V0683 83-PB: with a seen_store the refusal outlives the process and holds across replicas that share it: an
+        # object whose claim(key) answers True the first time a key is claimed and False after (sync or async; see
+        # theprotocol.payment.seen_tokens.SqliteSeenTokens). Without one, the in-memory set above.
+        self.seen_store = seen_store
 
     async def __call__(self, request: StarletteRequest) -> Dict[str, Any]:
         """FastAPI Depends() entry point.
@@ -165,14 +174,26 @@ class PaymentVerifier:
         # Opt-in single-use enforcement (this process only; see __init__ note).
         if self.reject_reused_tokens:
             seen_key = result.get("token_id") or token
-            if seen_key in self._seen_tokens:
+            if self.seen_store is not None:
+                try:
+                    fresh = self.seen_store.claim(seen_key)
+                    if inspect.isawaitable(fresh):
+                        fresh = await fresh
+                except Exception as e:  # noqa: BLE001 - unknown whether it was used: never served as if it was not
+                    logger.error("[PaymentVerifier] the store of used tokens could not be read (%s)", type(e).__name__)
+                    raise HTTPException(503, "Payment could not be checked against the tokens already used; try again",
+                                        headers={"Retry-After": "5"})
+            else:
+                fresh = seen_key not in self._seen_tokens
+                if fresh:
+                    self._seen_tokens[seen_key] = now
+                    while len(self._seen_tokens) > 5000:
+                        self._seen_tokens.popitem(last=False)
+            if fresh is not True:
                 if self.required:
                     raise HTTPException(402, "Payment token already used for a delivered task (reject_reused_tokens)")
                 request.state.payment = {"verified": False, "error": "token_reused"}
                 return {"verified": False}
-            self._seen_tokens[seen_key] = now
-            while len(self._seen_tokens) > 5000:
-                self._seen_tokens.popitem(last=False)
 
         payment_info = {
             "verified": True,

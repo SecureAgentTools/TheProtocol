@@ -41,7 +41,9 @@ def test_an_end_date_that_cannot_be_read_is_never_called_live():
 def test_the_listed_row_carries_its_state_and_the_regulators_reason():
     v = rc.held_view(row(withdrawn=NOW - dt.timedelta(days=1), reason="Withdrawn at the end of the walk."))
     assert v["state"] == "withdrawn" and v["withdrawn_reason"] == "Withdrawn at the end of the walk." and v["withdrawn_at"]
-    live = rc.held_view(row())
+    # held_view reads the wall clock (it takes no `now`), so the live row's end counts from it: a fixed NOW + 5 days aged out at
+    # 2026-11-30 12:00Z and failed every CI run after
+    live = rc.held_view(row(expires=dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=5)))
     assert live["state"] == "live" and live["withdrawn_at"] is None and live["withdrawn_reason"] is None
     assert {"hash", "regulator", "jurisdiction", "domain", "permitted_actions", "expires_at", "co_hosted", "demonstration", "warning"} <= set(live)   # what the console already reads stays
 

@@ -385,6 +385,15 @@ class Agent(Base):
     enforcement_status: Mapped[str] = mapped_column(
         String(20), default='active', nullable=False
     )  # 'active' | 'suspended' | 'revoked'  (≠ status which is registry status)
+    # V0682 82-S2 (F20, mig 0304): why the agent's current suspension was placed. 'developer': its owner's account
+    # was suspended and the cascade suspended the agent with it; 'admin': an administrator suspended this agent (one or
+    # in bulk); 'enforcement': the enforcement policy did (its top level). Reinstating the owner lifts only 'developer'.
+    # NULL while the agent is not suspended, and for a suspension placed before this was recorded (kept on the owner's
+    # reinstatement: an administrator lifts it on its own).
+    suspension_source: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    # V0683 83-PH (migration 0311): when the current suspension was placed (the coordinated suspension sets it, its
+    # reinstatement clears it); the state answer names it. NULL for a suspension placed before it.
+    suspended_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_offense_at: Mapped[Optional[datetime.datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -927,6 +936,12 @@ class PeerRegistry(Base):
     auto_slash_max_avt: Mapped[Decimal] = mapped_column(
         Numeric(30, 6), default=0, server_default='0', nullable=False,
         comment='Max AVT amount auto-slashable without admin approval (0=disabled)'
+    )
+    # V0682 82-S2 (#37, mig 0305): what this peer's requests may take automatically in any 24 hours, counted from the
+    # requested amounts of its automatic settlements. NULL = the ceiling above (one request at the ceiling a day).
+    auto_slash_daily_cap: Mapped[Optional[Decimal]] = mapped_column(
+        Numeric(30, 6), nullable=True,
+        comment='Most auto-slashed from this peer in any 24 hours (NULL = auto_slash_max_avt)'
     )
 
     # --- SPRINT 8 §5.1: Bayesian cross-registry trust columns (f030) ---
@@ -3340,7 +3355,12 @@ class CrossRegistrySettlement(Base):
     saga_retry_count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default='0'
     )
-    
+    # V0682 82-S2 (#37, mig 0305): the request was taken by the origin peer's auto-slash, without an administrator; the
+    # peer's daily cap counts these rows.
+    auto_approved: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=sa.false()
+    )
+
     # OWL25: No relationship — dispute_id references a remote registry's dispute, not a local FK
     # dispute: Mapped["Dispute"] = relationship("Dispute", backref="settlements")  # REMOVED: no FK
     
@@ -6776,6 +6796,12 @@ class Conversation(Base):
     a crashed worker's stale flag ages out). host_registry/remote_ref are
     OURSTATE-3 federation placeholders, unused in CORE."""
     __tablename__ = "conversations"
+    # V0682 82-DP (mig 0308): one copy here of a thread another registry hosts. A join and the host's first delivery each make
+    # the copy when they find none, and both insert with ON CONFLICT DO NOTHING on this key (chat_federation.ensure_copy).
+    __table_args__ = (
+        Index("uq_conversations_host_remote_ref", "host_registry", "remote_ref", unique=True,
+              postgresql_where=sa.text("remote_ref IS NOT NULL"), sqlite_where=sa.text("remote_ref IS NOT NULL")),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -7416,6 +7442,8 @@ class AuditGrant(Base):
     presence_method: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     # V0671 71-A7 (mig 0253): the grantee's X25519 public key (base64); openings are sealed to it
     opening_key: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    # V0683 83-GR (mig 0313): the list of reads the grant serves, the one its owner saw when opening it (services/audit_grants.READS_VERSION)
+    reads_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
 
 
 class AuditGrantRead(Base):
@@ -7435,6 +7463,9 @@ class AuditGrantRead(Base):
     reader_remote: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     # V0671 71-A6 (mig 0252): sha256 of the answer served (its canonical JSON, as the reader received it); NULL for reads served before
     answer_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    # V0683 83-GR (mig 0313): the read's checked question (services/audit_ledger.validate), kept beside its fingerprint; NULL for a read that
+    # takes none and for rows written before
+    question: Mapped[Optional[Dict[str, Any]]] = mapped_column(PG_JSONB, nullable=True)
     read_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False)
 
@@ -8443,3 +8474,195 @@ class DistributionPullGrant(Base):
     secret_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     expires_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class AgentFundsHold(Base):
+    """V0682 82-FH (migration 0307, services/funds_hold): the registry's record of a funds hold. The hold itself lives on the TEG
+    (teg_hold_id), which checks it; this row keeps the act behind it: the agent the act named and the purse the TEG holds (its own
+    account, or the purse a wallet-less agent spends), the amount (empty: the whole account), the source, the statement of reasons
+    the owner was sent, who placed it with which presence, and when it ends unless renewed."""
+    __tablename__ = "agent_funds_holds"
+    __table_args__ = (
+        sa.CheckConstraint("source IN ('admin', 'claim', 'alarm', 'regulator')", name="ck_agent_funds_holds_source"),
+        sa.CheckConstraint("mode IN ('shadow', 'enforce')", name="ck_agent_funds_holds_mode"),
+        sa.CheckConstraint("amount IS NULL OR amount > 0", name="ck_agent_funds_holds_amount"),
+        sa.CheckConstraint("release_reason IS NULL OR release_reason IN ('released', 'expired', 'resolved')",
+                           name="ck_agent_funds_holds_release_reason"),
+        sa.CheckConstraint("(released_at IS NULL) = (release_reason IS NULL)", name="ck_agent_funds_holds_released"),
+        Index("ix_agent_funds_holds_purse_active", "purse_did", postgresql_where=sa.text("released_at IS NULL")),
+        Index("ix_agent_funds_holds_agent", "agent_did"),
+        Index("ix_agent_funds_holds_expires_active", "expires_at", postgresql_where=sa.text("released_at IS NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    teg_hold_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    agent_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    purse_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(36, 18), nullable=True)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    claim_ref: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    also_suspended: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
+    placed_by: Mapped[int] = mapped_column(Integer, nullable=False)
+    place_presence: Mapped[str] = mapped_column(String(16), nullable=False)
+    place_act_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    placed_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    renewed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    released_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    release_reason: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    teg_released_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    owner_notified_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    end_alert_sent_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    buy_orders_cancelled: Mapped[List[Dict[str, Any]]] = mapped_column(PG_JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    # V0683 83-FF (migration 0310): when the worker found that the TEG no longer has this hold (its payouts keep waiting
+    # until a person ends it), and when the administrators and the placer were told
+    teg_gone_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    teg_gone_told_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AgentFundsHoldAct(Base):
+    """V0682 82-FH (migration 0307): one act on a funds hold (place, renew, release, escalate, expire): who, with which presence, and
+    the act id the TEG keeps (a repeated act is answered from it)."""
+    __tablename__ = "agent_funds_hold_acts"
+    __table_args__ = (
+        sa.CheckConstraint("act IN ('place', 'renew', 'release', 'escalate', 'expire')", name="ck_agent_funds_hold_acts_act"),
+        Index("ix_agent_funds_hold_acts_hold", "hold_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    hold_id: Mapped[int] = mapped_column(Integer, ForeignKey("agent_funds_holds.id", ondelete="CASCADE"), nullable=False)
+    act: Mapped[str] = mapped_column(String(16), nullable=False)
+    act_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    actor: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    presence: Mapped[str] = mapped_column(String(16), nullable=False)
+    detail: Mapped[Dict[str, Any]] = mapped_column(PG_JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class McpLearnedToolset(Base):
+    """V0683 83-SB (migration 0309): a tool group an account's MCP sessions loaded (enableToolset) or used (invokeTool), listed for
+    that account under ?mode=learned (mcp/learned_toolsets). One row per account and group: the first and last use and a count; a
+    group unused for 60 days is no longer listed and is deleted at the account's next record."""
+    __tablename__ = "mcp_learned_toolsets"
+    __table_args__ = (
+        sa.CheckConstraint("use_count >= 1", name="ck_mcp_learned_toolsets_count"),
+    )
+
+    developer_id: Mapped[int] = mapped_column(Integer, ForeignKey("developers.id", ondelete="CASCADE"), primary_key=True)
+    toolset: Mapped[str] = mapped_column(String(64), primary_key=True)
+    first_used_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_used_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    use_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("1"))
+
+
+class SlashStep(Base):
+    """V0683 83-FF (migration 0310, services/slash_order): one step a slash made, under the step's key (the key its moves
+    carry at the TEG): the bond's forfeit, the release of the locks with its penalty, a move of liquid units. A decision
+    that runs the slash again reads it and makes the step no second time; `done` is false while a release's moves to the
+    treasury are not all confirmed (the next decision asks the TEG for them again under the same keys)."""
+    __tablename__ = "slash_steps"
+    __table_args__ = (
+        sa.CheckConstraint("source IN ('bond', 'stake', 'liquid')", name="ck_slash_steps_source"),
+        Index("ix_slash_steps_slash_ref", "slash_ref"),
+    )
+
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    slash_ref: Mapped[str] = mapped_column(String(300), nullable=False)
+    agent_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(36, 18), nullable=False, server_default=sa.text("0"))
+    planned: Mapped[Optional[Decimal]] = mapped_column(Numeric(36, 18), nullable=True)
+    unlocked: Mapped[Decimal] = mapped_column(Numeric(36, 18), nullable=False, server_default=sa.text("0"))
+    penalty: Mapped[Decimal] = mapped_column(Numeric(36, 18), nullable=False, server_default=sa.text("0"))
+    penalty_moved: Mapped[Decimal] = mapped_column(Numeric(36, 18), nullable=False, server_default=sa.text("0"))
+    done: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
+    tx_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    detail: Mapped[Dict[str, Any]] = mapped_column(PG_JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AgentSafePark(Base):
+    """V0683 83-PH (migration 0311): an owner's choice for an agent, freeze only (no row, or park false) or freeze and a park
+    request (services/safe_park)."""
+    __tablename__ = "agent_safe_park"
+
+    agent_did: Mapped[str] = mapped_column(String(255), primary_key=True)
+    park: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
+    updated_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+
+class AgentParkRequest(Base):
+    """V0683 83-PH (migration 0311): a park asked of a machine after a permit naming it was revoked, open until the machine
+    reports parked once."""
+    __tablename__ = "agent_park_requests"
+    __table_args__ = (
+        Index("ix_agent_park_requests_open", "agent_did", postgresql_where=sa.text("cleared_at IS NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True, autoincrement=True)
+    agent_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    token_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    since: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    cleared_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    cleared_how: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+
+
+class AgentEvidenceKey(Base):
+    """V0683 83-PH (migration 0311): the evidence key pinned for an agent at its first anchor (one in force per agent)."""
+    __tablename__ = "agent_evidence_keys"
+    __table_args__ = (
+        Index("ux_agent_evidence_keys_in_force", "agent_did", unique=True, postgresql_where=sa.text("retired_at IS NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True, autoincrement=True)
+    agent_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    key_id: Mapped[str] = mapped_column(String(16), nullable=False)
+    public_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    pinned_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    retired_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    retired_by: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+
+class AgentEvidenceAnchor(Base):
+    """V0683 83-PH (migration 0311): the head of a proxy's evidence chain, with the registry's own receive time."""
+    __tablename__ = "agent_evidence_anchors"
+    __table_args__ = (
+        sa.UniqueConstraint("agent_did", "key_id", "seq", name="uq_agent_evidence_anchors_seq"),
+        Index("ix_agent_evidence_anchors_received", "agent_did", "received_at"),
+    )
+
+    id: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True, autoincrement=True)
+    agent_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    key_id: Mapped[str] = mapped_column(String(16), nullable=False)
+    seq: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
+    head_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    manifest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    written_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    offset_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    received_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    via: Mapped[str] = mapped_column(String(8), nullable=False)
+    agent_status: Mapped[str] = mapped_column(String(16), nullable=False)
+    sig: Mapped[str] = mapped_column(String(100), nullable=False)
+    signed_extra: Mapped[Optional[str]] = mapped_column(Text, nullable=True)   # the machine/park it signed, canonical JSON
+
+
+class AgentOwnerFreeze(Base):
+    """V0683 83-PH (migration 0311): an owner's freeze of their own agent (services/owner_freeze)."""
+    __tablename__ = "agent_owner_freezes"
+    __table_args__ = (
+        Index("ix_agent_owner_freezes_open", "agent_did", postgresql_where=sa.text("lifted_at IS NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True, autoincrement=True)
+    agent_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    placed_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    placed_by: Mapped[int] = mapped_column(Integer, nullable=False)
+    lifted_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    lifted_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    lift_method: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    lift_device_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

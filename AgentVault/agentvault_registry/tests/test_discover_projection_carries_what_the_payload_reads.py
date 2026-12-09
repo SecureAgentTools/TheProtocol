@@ -48,7 +48,8 @@ def _conditional_projection(src: str) -> str:
     if "{_q_cols}" not in _page_projection(src):
         return ""
     from agentvault_registry.routers import agent_cards as mod
-    return _strip_sql_comments(mod._DISCOVER_QUANTUM_COLUMNS)
+    # V0683 83-PB: every extension's columns ride the same placeholder (physical and compute beside quantum)
+    return _strip_sql_comments("".join(mod._DISCOVER_EXTENSION_COLUMNS.values()))
 
 
 def _missing(src: str) -> set:

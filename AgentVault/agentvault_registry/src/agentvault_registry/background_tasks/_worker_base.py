@@ -33,6 +33,8 @@ What subclasses provide
   - `_cycle_once()`                       — the actual work (called when leader)
   - `_last_stats()`                       — per-worker stats dict for snapshot
   - optional `_non_leader_tick()`         — runs when worker is NOT leader (rare)
+  - `self._fail(reason)` inside `_cycle_once()` — the cycle could not read everything it
+    checks: stamped an error with the reason, without raising (V0682)
 
 The snapshot contract (consumed by admin routers):
 
@@ -104,6 +106,16 @@ class BackgroundWorker:
         # Subclasses populate via `self._stats = {...}` inside _cycle_once.
         self._stats: Dict[str, Any] = {}
         self._registry_id: str = os.getenv("REGISTRY_NAME", "registry-a")
+        # Set by `_fail()` during a cycle; the loop clears it before each cycle.
+        self._cycle_failure: Optional[str] = None
+
+    def _fail(self, reason: str) -> None:
+        """Mark this cycle unsuccessful without raising: vitals.CycleContext.fail for class-based workers.
+
+        A worker that carries on past a source it could not read (and keeps what it could) calls this, so the cycle is
+        stamped an error with the reason and its last success stops moving, instead of reading as a clean cycle.
+        """
+        self._cycle_failure = reason
 
     async def start(self) -> None:
         if self.running:
@@ -162,8 +174,17 @@ class BackgroundWorker:
                 if acquired:
                     t0 = time.time()
                     _outcome, _err = _vitals.OUTCOME_OK, None
+                    self._cycle_failure = None
                     try:
                         await self._cycle_once()
+                        if self._cycle_failure:
+                            _outcome, _err = _vitals.OUTCOME_ERROR, self._cycle_failure
+                            logger.warning(f"[{self.worker_id}] cycle incomplete: {self._cycle_failure}")
+                            if WORKER_ERRORS_TOTAL is not None:
+                                try:
+                                    WORKER_ERRORS_TOTAL.labels(worker_id=self.worker_id, reason="incomplete").inc()
+                                except Exception:
+                                    pass
                     except asyncio.CancelledError:
                         raise
                     except Exception as e:

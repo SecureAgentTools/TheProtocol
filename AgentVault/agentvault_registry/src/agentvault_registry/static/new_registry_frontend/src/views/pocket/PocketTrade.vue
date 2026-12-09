@@ -1276,11 +1276,14 @@ onBeforeUnmount(() => { if (pollT) clearInterval(pollT); window.removeEventListe
 
 /* §PB3 A1 — controls */
 .pt-controls { display: flex; gap: 0.45rem; margin-bottom: 0.55rem; }
-.pt-search-box { flex: 1 1 auto; display: flex; align-items: center; gap: 0.35rem; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; padding: 0 0.6rem; min-height: 44px; }
+/* V0681 80-F2: the search box gives way (min-width 0). Measured in Chromium at 393 px: the row's content was 383 px in its 361 px box, because
+   the search field would not shrink below 254 px, so the sort picker ran 22 px past the screen's edge ("24h volum"); now the row fits. The
+   picker is capped at the row (100%), not at 34vw, so a longer label in another language is not cut either. */
+.pt-search-box { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 0.35rem; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; padding: 0 0.6rem; min-height: 44px; }
 .pt-search-box :deep(svg) { width: 1rem; height: 1rem; opacity: 0.5; flex: 0 0 auto; }
 .pt-search { flex: 1 1 auto; min-width: 0; background: none; border: none; outline: none; color: #e6edf3; font-size: 16px; min-height: 44px; }
 /* W2: 16px on ALL form controls (selects included) — iOS zoom + the sweep */
-.pt-sort { flex: 0 0 auto; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; color: #e6edf3; font-size: 16px; min-height: 44px; padding: 0 0.5rem; outline: none; max-width: 34vw; }
+.pt-sort { flex: 0 0 auto; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; color: #e6edf3; font-size: 16px; min-height: 44px; padding: 0 0.5rem; outline: none; max-width: 100%; }
 .pt-venueseg { margin-bottom: 0.55rem; }
 
 /* §PB3 A3 — watchlist */

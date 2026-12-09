@@ -11,7 +11,7 @@
   <div class="ct" data-testid="track-root">
     <CodeChangesTabs current="code-changes-track" />
 
-    <header class="ct-hero">
+    <header class="ct-hero" data-tour="track-hero">
       <span class="ct-eyebrow">{{ t('contributorTrack.view.eyebrow', 'Contributor track') }}</span>
       <h1>{{ t('contributorTrack.view.h1', 'Unlocked by building it') }}</h1>
       <p class="ct-lede">{{ t('contributorTrack.view.lede', 'Corner badges, rings and titles for the people who help build the platform. Only real governed-code work counts: a change proposed, reviewed, voted on or merged. Nothing is bought, nothing is granted by hand, and no value moves.') }}</p>
@@ -34,7 +34,7 @@
         <p v-if="commanderWorn" class="ct-note ct-worn" data-testid="track-commander-worn">{{ t('contributorTrack.view.commanderWorn', 'Worn under your name unless you choose another title.') }}</p>
       </section>
 
-      <section class="ct-sec" data-testid="track-tiers">
+      <section class="ct-sec" data-testid="track-tiers" data-tour="track-tiers">
         <h2>{{ t('contributorTrack.view.tiers', 'The pass') }}</h2>
         <div class="ct-pass-bar">
           <p class="ct-hint" aria-hidden="true">{{ tp('contributorTrack.view.scrollHint', '{n} tiers: scroll sideways for the next ones.', { n: g.tiers.length }) }}</p>

@@ -89,7 +89,7 @@ What is signed is `sha256(canonical(facts) ‖ nonce)`:
 - the phone can only show a summary **the server built**, so what the human reads and what they sign always agree;
 - a challenge is **single-use**, has a short life, and **expiry counts as a denial** (`410`): a confirmation that waits for three days is a queue, not a confirmation.
 
-The challenge flow: `POST /api/v1/liability/challenges` raises one for an action (or the gate raises it itself and names it in the `403`), the human approves it with `POST /api/v1/liability/challenges/{id}/approve` (or refuses with `.../deny`), and the agent retries with `X-Presence-Proof: {"method": "challenge", "challenge_id": "<id>"}`. An approval pays for one action, once.
+The challenge flow: the gate raises the challenge itself and names it in the `403`, the human approves it with `POST /api/v1/liability/challenges/{id}/approve` (or refuses with `.../deny`), and the agent retries with `X-Presence-Proof: {"method": "challenge", "challenge_id": "<id>"}`. An approval pays for one action, once, and only for the action the gate asked about: the same permission, reference, amount, unit, counterparty and acting hand (the hand is one of the lines the human reads). A challenge raised directly with `POST /api/v1/liability/challenges`, such as the console's self-test, is not a proof for a gated action.
 
 Where the device key is unavailable, an authenticator code is the fallback, if the consent posture allows it. The evidence records **which method was actually used** (`webauthn_uv`, `totp`, or `enclave` for an older raw device key that proves possession of a key but not a person), so the record never describes itself in stronger terms than it earned.
 

@@ -53,8 +53,10 @@ from agentvault_registry.routers import (
     track_record,                   # §AGENTDISC — registry-attested guild work history (public)
     teg_transactions,               # TEG advanced transactions
     admin_health,                   # Health monitoring for all endpoints
+    admin_forensic_outflow,         # V0683 83-TR: the outflow walk and the made-whole verdict
     admin_api_test,                 # Comprehensive API testing suite
     admin_tutorial,                  # Tutorial sandbox proxy (lightweight)
+    tutorial_sessions,               # V0681 80-LC: the tutorials' sandbox sessions, one per person, made on the server
     admin_invite_codes,              # Beta invite code management
     admin_broadcast,                 # f034: Admin notification broadcast channel
     support,                         # f042: Support ticket system
@@ -69,6 +71,7 @@ from agentvault_registry.routers import (
 from agentvault_registry.routers import federation_admission  # Phase 1: Policy admission pipeline
 from agentvault_registry.routers import assistant as assistant_router  # §POCKETBRIDGE3 WS-D
 from agentvault_registry.routers import registry_health        # Phase 1: Registry health profiles
+from agentvault_registry.routers import demo_responder         # V0681 80-DR: a sandbox's stand-in for its demo agents' addresses
 from agentvault_registry.routers import reputation_trust  # EigenTrust++ Phase 2
 from agentvault_registry.routers import federation_licenses  # f043: Federation license key system
 from agentvault_registry.routers import mcp_audit_log  # §pass68 (2026-05-23): per-tool MCP audit log query surface
@@ -148,6 +151,7 @@ from agentvault_registry.background_tasks.fx_reserve_keeper import start_fx_rese
 from agentvault_registry.background_tasks.gateway_float_keeper import start_gateway_float_keeper, stop_gateway_float_keeper  # AGORA gateway solvency keeper (0096)
 from agentvault_registry.background_tasks.treasury_market_maker import start_treasury_market_maker, stop_treasury_market_maker  # AGORA treasury MM (P2.1, 0098)
 from agentvault_registry.background_tasks.forensic_scanner import start_forensic_scanner, stop_forensic_scanner  # Ledger Forensics scanner (default-OFF)
+from agentvault_registry.background_tasks.swarm_scanner import start_swarm_scanner, stop_swarm_scanner  # V0683 83-SW (default off)
 from agentvault_registry.background_tasks.eigentrust_worker import start_eigentrust_worker, stop_eigentrust_worker  # EigenTrust++ Phase 2
 from agentvault_registry.background_tasks.eventstore_balance_sync import start as start_balance_sync, stop as stop_balance_sync
 from agentvault_registry.background_tasks.liquid_balance_reconciler import start_liquid_balance_reconciler, stop_liquid_balance_reconciler  # §FRAMELIC row 165: the backstop for agents.liquid_balance
@@ -801,6 +805,7 @@ def create_app() -> FastAPI:
     app.include_router(agent_authz_api.router, prefix=settings.API_V1_STR, tags=["Agent Authz"])  # IRONKEY
     app.include_router(agent_delegation_api.router, prefix=settings.API_V1_STR, tags=["Agent Delegation"])  # IRONKEY L3/L4
     app.include_router(forge.router, prefix=settings.API_V1_STR, tags=["GÖDEL FORGE"])  # self-improving-harness arena
+    app.include_router(demo_responder.router, prefix=settings.API_V1_STR)  # V0681 80-DR: answers only where REGISTRY_ENVIRONMENT=sandbox, else 404
     
     # Mount agent export/import endpoints
     app.include_router(
@@ -962,6 +967,9 @@ def create_app() -> FastAPI:
     # V0664 consoles, C2: a proxy's status (agent posts, owner reads)
     from agentvault_registry.routers import proxy_status as proxy_status_router
     app.include_router(proxy_status_router.router)
+    # V0683 83-PH: the owner's freeze, the safe-park choice and the evidence anchors (routers/physical)
+    from agentvault_registry.routers import physical as physical_router
+    app.include_router(physical_router.router)
     from agentvault_registry.routers import liability as liability_router
     app.include_router(liability_router.router)  # COCKPIT CARD (dark unless LIABILITY_MODE≠off)
     # §COCKPITA R4 — the two desk<->agent channels. Mounted UNCONDITIONALLY and gated by
@@ -1067,6 +1075,7 @@ def create_app() -> FastAPI:
         prefix=settings.API_V1_STR,
         tags=["Admin — Platform"]
     )
+    app.include_router(admin_forensic_outflow.router, prefix=settings.API_V1_STR, tags=["Admin — Platform"])
     
     # Admin API testing endpoints (§pass58 PR-6b: feature-area tag)
     app.include_router(
@@ -1099,6 +1108,7 @@ def create_app() -> FastAPI:
         prefix=settings.API_V1_STR,
         tags=["Tutorial"]
     )
+    app.include_router(tutorial_sessions.router, prefix=settings.API_V1_STR, tags=["Tutorial"])
 
     # Sandbox proxy — forwards requests to internal sandbox registries (for agent templates)
     app.include_router(
@@ -1314,6 +1324,16 @@ def create_app() -> FastAPI:
     from agentvault_registry.routers import quantum_agent_cards as _quantum_agent_cards_router
     from agentvault_registry.services.quantum_agent_card import served as _quantum_served
     app.include_router(_quantum_agent_cards_router.router, include_in_schema=_quantum_served())
+    # V0683 83-PB: the physical profile extension's reads; documented only where PHYSICAL_PROFILES_MODE serves it
+    # (shadow or on), and under off every route answers 403 with the switch's sentence (routers/physical_agent_cards.py)
+    from agentvault_registry.routers import physical_agent_cards as _physical_agent_cards_router
+    from agentvault_registry.services.physical_agent_card import served as _physical_served
+    app.include_router(_physical_agent_cards_router.router, include_in_schema=_physical_served())
+    # V0683 83-PB: the compute workload extension's reads; documented only where COMPUTE_WORKLOADS_MODE serves it
+    # (shadow or on), and under off every route answers 403 with the switch's sentence (routers/compute_agent_cards.py)
+    from agentvault_registry.routers import compute_agent_cards as _compute_agent_cards_router
+    from agentvault_registry.services.compute_agent_card import served as _compute_served
+    app.include_router(_compute_agent_cards_router.router, include_in_schema=_compute_served())
     # V0660 (b): acceptance tests on Guild work orders and contracts v2 milestones (the agreement, the verdict and its
     # read), under the same switch and documented only where it serves (routers/quantum_acceptance.py)
     from agentvault_registry.routers import quantum_acceptance as _quantum_acceptance_router
@@ -1567,8 +1587,9 @@ def create_app() -> FastAPI:
     # CHAT_SESSION_INVITES_ENABLED and documented only where it serves (routers/chat_session_invites.py)
     from agentvault_registry.routers import chat_session_invites as _chat_session_invites_router
     app.include_router(_chat_session_invites_router.router, include_in_schema=_chat_session_invites_router.served())
-    logger.info("AGORA Passport routers mounted (dev-card + agora-order; EXCHANGE_PASSPORT_ENABLED=%s)",
-                os.getenv("EXCHANGE_PASSPORT_ENABLED", "false"))
+    from agentvault_registry.services.exchange_passport import passport_enabled as _passport_enabled
+    logger.info("AGORA Passport routers mounted (dev-card + agora-order; the passport %s: EXCHANGE_PASSPORT_ENABLED is on only "
+                "when it reads exactly true)", "on" if _passport_enabled() else "off")
 
     logger.info("Included API routers.")
 
@@ -4369,10 +4390,13 @@ def create_app() -> FastAPI:
         _FRAME_A_SLUGS = {"", "registry-a", "registry-test", "registry-test-b", "registry-test-c"}
 
         if _is_federated_operator:
-            # Operator: probe local services only (registry + TEG)
+            # Operator: probe local services only (registry + TEG). V0682 82-S4: the TEG at the address the registry is
+            # configured to reach it at (TEG_LAYER_URL): the operator bundle's TEG binds a unix socket and answers only
+            # through its nginx-teg; an older bundle names http://teg-layer:8080 there (core/operator_compose).
+            from .core.operator_compose import operator_teg_health_url as _op_teg_health_url
             services = [
                 {"name": "Registry",   "url": "http://localhost:8000/health", "group": "core", "publicUrl": _self_public},
-                {"name": "TEG Layer",  "url": "http://teg-layer:8080/health", "group": "core", "publicUrl": None},
+                {"name": "TEG Layer",  "url": _op_teg_health_url(dict(_os_sh.environ)), "group": "core", "publicUrl": None},
             ]
         elif _is_frame_b:
             # Frame B sovereign mainframe — its OWN containers (NOT Frame A's).
@@ -4608,12 +4632,19 @@ def create_app() -> FastAPI:
         from agentvault_registry.routers.sandbox_proxy import configured_sandboxes as _sandbox_proxies
         from agentvault_registry.core.phone_fabric_gate import phone_fabric_enabled as _phone_fabric_enabled
         from agentvault_registry.services.quantum_workloads import registry_config_fields as _quantum_workloads_fields
+        # V0683 83-PB: the physical profile and compute workload blocks, each present only while its switch serves it
+        from agentvault_registry.services.physical_agent_card import registry_config_fields as _physical_profiles_fields
+        from agentvault_registry.services.compute_agent_card import registry_config_fields as _compute_workloads_fields
         # V0677 77-K1: the registry card's posture block states these keys from the same function
         # (services/registry_card_posture.posture_fields), so the card and this configuration can never differ on them
         from agentvault_registry.services.registry_card_posture import posture_fields as _posture_fields
+        from agentvault_registry.services.registry_card_posture import regulation_fields as _regulation_fields
         from agentvault_registry.services.regulatory_auth import regulation_catalogue as _regulation_catalogue
         return {
             **(await _posture_fields()),
+            # V0680 80-RC: the regulation gates' modes (registry_card_posture.regulation_fields; not on the card), which the console's
+            # jurisdiction section reads for this registry's own card
+            **_regulation_fields(),
             "registry_name": _os.environ.get("REGISTRY_NAME", "TheProtocol Registry"),
             # V0679 79-JS: what can be regulated here (every act REGAUTH knows, the domains a regulator's claim names), from the
             # constants the gate and the certificate issuer read; the console's jurisdiction profile reads it in place of its own copy
@@ -4759,7 +4790,8 @@ def create_app() -> FastAPI:
             "declared_links_enabled": _declared_links_enabled(),
             # V0677 77-A7: the kinds a poster may name here now (KINDS_OPEN, the constant check_agreement refuses on; none while the switch is
             # off), so a post form or chat_link refuses a kind not open BEFORE the post escrows the bounty, not after it
-            "guild_acceptance_kinds": list(_acceptance_service.KINDS_OPEN) if _acceptance_mode() != "off" else [],
+            # (V0683 83-PH: kinds_open(), with tolerance where COMPUTE_WORKLOADS_MODE serves compute workloads)
+            "guild_acceptance_kinds": list(_acceptance_service.kinds_open()) if _acceptance_mode() != "off" else [],
             # V0677 77-W1: the work desk's one read (GET /api/v1/work-items; WORK_ITEMS_ENABLED, off unless set: the function its routes refuse
             # on, off = both answer 403), so a console shows the desk only where it is served
             "work_items_enabled": _work_items_enabled(),
@@ -4768,8 +4800,9 @@ def create_app() -> FastAPI:
             # claim, regulator_role.holds_role), never for a genesis that only signs claims (REGULATOR_CLAIM_SIGNING_ENABLED)
             # V0674 74-RF1b: the genesis THIS registry's licence verifier is configured with (FEDERATION_GENESIS_TRUST_DOMAIN, and FEDERATION_GENESIS_CERT_HASH when pinned): public values (a trust
             # domain, the sha256 of a public certificate). The console verifies a regulator's licence to this genesis, an anchor the regulator does not supply; null says it names none
-            "federation_genesis_trust_domain": _fed_licence.genesis_trust_domain() or None,
-            "federation_genesis_cert_pin": _fed_licence.genesis_cert_pin() or None,
+            # V0681 80-OG: on a cloud operator with no network env, the genesis of the root it already follows (its parent's), so its own
+            # console verifies a regulator's licence too; read only for this config (configured() and the licence worker keep the env)
+            **dict(zip(("federation_genesis_trust_domain", "federation_genesis_cert_pin"), await _fed_licence.stated_genesis())),
             "sandbox_proxy": _sandbox_proxies(),
             "flare_local_purchase_enabled": (
                 _os.environ.get("FLARE_LOCAL_PURCHASE_ENABLED", "false").strip().lower()
@@ -4781,6 +4814,8 @@ def create_app() -> FastAPI:
             # V0660 (d): `quantum_workloads`, the registry card's own derived block (services/quantum_workloads.py), so
             # the console offers quantum surfaces where the frame hosts them; nothing at all while the switch is off
             **_quantum_workloads_fields(),
+            **_physical_profiles_fields(),
+            **_compute_workloads_fields(),
             # §FEFRAME W2 (2026-10-01) — THE FRAME MANIFEST: who this registry is (`self`) and who its federation peers
             # are (`peers`), from one resolver over the ACTIVE peer rows and their verified cards
             # (core/federation_view.py). The console reads identity, peers, currencies and ledger sockets from here,
@@ -5175,6 +5210,9 @@ def create_app() -> FastAPI:
         # inventory + ES detector scan → Open Findings inbox. Self-skips when disabled.
         logger.info("Starting Ledger Forensics scanner")
         await start_forensic_scanner()
+
+        # V0683 83-SW: the swarm scanner, off by default (SWARM_SCANNER_MODE); shadow records findings, never acts
+        await start_swarm_scanner()
 
         # Canary system Phase 4: per-frame validator reactors (5 event types)
         # Self-gates via CANARY_VALIDATOR_ENABLED (default true cluster-wide —
@@ -5889,6 +5927,17 @@ def create_app() -> FastAPI:
         asyncio.create_task(liability_expiry_loop())
         logger.info("Started liability/login expiry sweeper")
 
+        # V0682 82-FH: a funds hold ends unless a person renews it; this worker ends it (never a read), sends again a
+        # release the TEG has not confirmed, and alerts the placer and the admins a day before the end
+        from agentvault_registry.background_tasks.funds_hold_expiry import funds_hold_expiry_loop
+        asyncio.create_task(funds_hold_expiry_loop())
+        logger.info("Started funds hold expiry worker")
+
+        # V0683 83-DW: a device removal no enrolled device confirmed waits 24 hours; this worker carries it out when due
+        from agentvault_registry.background_tasks.device_removal_due import device_removal_due_loop
+        asyncio.create_task(device_removal_due_loop())
+        logger.info("Started device removal worker")
+
         # §VCSIGN-2: countersign-break watcher — alarms the recording admin when a
         # contract backing a LIVE regulatory authorization leaves the agreed state
         # (observes the derived state; immune to the missed-transition-site class).
@@ -6125,6 +6174,7 @@ def create_app() -> FastAPI:
 
         logger.info("Stopping Ledger Forensics scanner")
         await stop_forensic_scanner()
+        await stop_swarm_scanner()
 
         logger.info("Stopping canary validator reactors")
         try:

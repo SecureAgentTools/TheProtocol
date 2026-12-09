@@ -1317,17 +1317,14 @@ async def agent_token(
         client_id=form_data.username,  # username field holds client_id
         client_secret=form_data.password  # password field holds client_secret
     )
+    # V0683 83-PH: both typed by the state (errors/agent_suspended, errors/agent_revoked): a client reads the type
+    from agentvault_registry.core.typed_refusal import agent_state
     if why == "suspended":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=("This agent is suspended by its registry. Its credentials are valid, but it cannot act until "
-                    "the registry's operator reinstates it; its owner can see the enforcement status in the console."),
-        )
+        raise agent_state("suspended", (
+            "This agent is suspended. Its credentials are valid, but it cannot act until it is reinstated; its owner "
+            "can see the enforcement status in the console."))
     if why == "revoked":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This agent has been revoked by its registry and can no longer authenticate.",
-        )
+        raise agent_state("revoked", "This agent has been revoked by its registry and can no longer authenticate.")
 
     if not agent:
         logger.warning(f"Agent authentication failed for client_id: {form_data.username}")

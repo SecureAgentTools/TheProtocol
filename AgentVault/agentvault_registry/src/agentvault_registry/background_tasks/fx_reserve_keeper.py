@@ -93,6 +93,7 @@ class FxReserveKeeper(BackgroundWorker):
         from .. import models
         from ..routers.teg_integration import (
             _resolve_peer_currency, _resolve_dest_teg_mtls_base, _fx_read_reserve, _slug,
+            _fx_peer_teg_ids, FxPeerNotPaired,
         )
         peers = (await db.execute(
             select(models.PeerRegistry).where(models.PeerRegistry.status == "ACTIVE")
@@ -107,6 +108,11 @@ class FxReserveKeeper(BackgroundWorker):
                     continue
                 teg_id = f"teg-layer-{pslug.replace('registry-', '')}"
                 reg_id = pslug if pslug.startswith("registry-") else f"registry-{pslug}"
+                try:   # V0680 80-FX: the anchor through its FX entry (one entry or none: as derived)
+                    teg_id, reg_id = _fx_peer_teg_ids(anchor_ccy, teg_id, reg_id)
+                except FxPeerNotPaired as e:
+                    logger.warning(f"[fx_reserve_keeper] the anchor {anchor_ccy} is not in this frame's FX list: {e}")
+                    return None
                 base = await _resolve_dest_teg_mtls_base(teg_id, reg_id)
                 return await _fx_read_reserve(base, admin_key)
         return None

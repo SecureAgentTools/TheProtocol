@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { txTypeLabel } from '@/services/txTypeLabel'
 import { useI18n } from '@/composables/useI18n'
 import { appLocale } from '@/services/appLocale'
 /**
@@ -153,9 +154,6 @@ function fmtRate(v: number): string {
   return v.toLocaleString(appLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 6 })
 }
 /** A ledger type reads as words ("reward_fund_genesis_grant" -> "reward fund genesis grant"), so a long one can wrap. */
-function txTypeLabel(t?: string | null): string {
-  return (t || 'transfer').replace(/[_-]+/g, ' ').trim() || 'transfer'
-}
 function shortDid(d: string): string {
   if (!d) return ''
   return d.length <= 28 ? d : `${d.slice(0, 16)}…${d.slice(-8)}`

@@ -1,0 +1,207 @@
+"""V0683 83-TR: read-only reads of this TEG's transactions and balance journal for this frame's registry, mounted under
+/api/v1/admin.
+
+The registry's outflow walk (services/forensic_outflow) follows money from one transaction onward: which payments left an
+account after a time, the rows behind named ids or attached messages, and the account's balance over a window (each share
+it attributes rests on the balance at that moment). The admin scope (core/internal_auth) lets only this frame's own
+services reach these routes. Nothing here writes: every request reads inside a READ ONLY transaction under a statement
+timeout, every list has a cap and says when it reached it, and an account whose read did not finish is named with its
+error instead of answered empty.
+
+  POST /forensics/outflows   per account: the transactions it sent to another account in a window, oldest first
+  POST /forensics/rows       the transactions named by id, or by their attached message
+  POST /forensics/journal    per account: its balance before a window and its journal rows inside it, oldest first
+"""
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Annotated, Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Security
+from pydantic import BaseModel, Field, field_validator, model_validator
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from ...core.security import verify_admin_token
+from ...database.db_session import get_db
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+MAX_SPAN = timedelta(days=31)
+STATEMENT_TIMEOUT_MS = 8000
+TX_COLUMNS = ("transaction_id, sender_agent_id, receiver_agent_id, amount, fee_amount, status, transaction_type, "
+              "timestamp, attached_message")
+
+
+def _utc(v: datetime) -> datetime:
+    return v.replace(tzinfo=timezone.utc) if v.tzinfo is None else v.astimezone(timezone.utc)
+
+
+class AccountWindow(BaseModel):
+    agent_id: str = Field(..., min_length=3, max_length=255)
+    since: datetime
+    until: Optional[datetime] = Field(default=None, description="empty: now")
+
+    @model_validator(mode="after")
+    def _window(self):
+        self.since = _utc(self.since)
+        self.until = _utc(self.until) if self.until is not None else datetime.now(timezone.utc)
+        if self.since >= self.until:
+            raise ValueError("since must be before until")
+        if self.until - self.since > MAX_SPAN:
+            raise ValueError(f"a window spans at most {MAX_SPAN.days} days")
+        return self
+
+
+class OutflowsRequest(BaseModel):
+    accounts: List[AccountWindow] = Field(..., min_length=1, max_length=50)
+    limit: int = Field(default=200, ge=1, le=500, description="rows per account")
+
+
+class RowsRequest(BaseModel):
+    transaction_ids: List[str] = Field(default_factory=list, max_length=200)
+    attached_messages: List[str] = Field(default_factory=list, max_length=200)
+
+    @field_validator("transaction_ids")
+    @classmethod
+    def _ids(cls, v: List[str]) -> List[str]:
+        if any(not isinstance(x, str) or not 1 <= len(x) <= 36 for x in v):
+            raise ValueError("a transaction id is 1 to 36 characters")
+        return list(dict.fromkeys(v))
+
+    @field_validator("attached_messages")
+    @classmethod
+    def _messages(cls, v: List[str]) -> List[str]:
+        if any(not isinstance(x, str) or not 1 <= len(x) <= 256 for x in v):
+            raise ValueError("an attached message is 1 to 256 characters")
+        return list(dict.fromkeys(v))
+
+    @model_validator(mode="after")
+    def _something(self):
+        if not self.transaction_ids and not self.attached_messages:
+            raise ValueError("name at least one transaction id or attached message")
+        return self
+
+
+class JournalRequest(BaseModel):
+    accounts: List[AccountWindow] = Field(..., min_length=1, max_length=50)
+    limit: int = Field(default=1000, ge=1, le=5000, description="journal rows per account")
+
+
+def _amount(v: Any) -> Optional[str]:
+    return None if v is None else format(v, "f")
+
+
+def _when(v: Optional[datetime]) -> Optional[str]:
+    return _utc(v).isoformat() if v is not None else None
+
+
+def _tx(r: Any) -> Dict[str, Any]:
+    status = r.status.value if hasattr(r.status, "value") else r.status
+    return {"transaction_id": r.transaction_id, "sender": r.sender_agent_id, "receiver": r.receiver_agent_id,
+            "amount": _amount(r.amount), "fee": _amount(r.fee_amount) or "0", "status": status,
+            "type": r.transaction_type, "at": _when(r.timestamp), "attached_message": r.attached_message}
+
+
+def _begin_read_only(db: Session) -> None:
+    # the first statements of the request's transaction: nothing after them can write, and none can run away
+    db.execute(text("SET TRANSACTION READ ONLY"))
+    db.execute(text(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}"))
+
+
+def _per_account(db: Session, read) -> Dict[str, Any]:
+    """One account's read inside its own savepoint, so a read that times out names that account and the others still
+    answer (a failed statement aborts the transaction it runs in, and the savepoint keeps that to this account)."""
+    sp = db.begin_nested()
+    try:
+        out = read()
+        sp.commit()
+        return out
+    except Exception as e:  # noqa: BLE001
+        sp.rollback()
+        first = (str(e).splitlines() or [""])[0][:200]
+        logger.warning(f"[forensics] an account's read did not finish: {type(e).__name__}: {first}")
+        return {"error": "timeout" if "statement timeout" in str(e) else type(e).__name__}
+
+
+@router.post("/forensics/outflows")
+def forensic_outflows(req: OutflowsRequest, is_admin: Annotated[bool, Security(verify_admin_token)],
+                            db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """The transactions each account sent to another account in its window, oldest first (every status: the reader
+    decides what counts). A row whose receiver is its sender (an inbound cross-TEG credit, a lock) is not an outflow."""
+    _begin_read_only(db)
+    out: List[Dict[str, Any]] = []
+    try:
+        for a in req.accounts:
+            def read(a=a):
+                rows = db.execute(text(
+                    f"SELECT {TX_COLUMNS} FROM teg_transactions WHERE sender_agent_id = :a AND timestamp >= :s "
+                    "AND timestamp <= :u AND receiver_agent_id <> sender_agent_id "
+                    "ORDER BY timestamp, transaction_id LIMIT :n"),
+                    {"a": a.agent_id, "s": a.since, "u": a.until, "n": req.limit + 1}).fetchall()
+                return {"rows": [_tx(r) for r in rows[:req.limit]], "truncated": len(rows) > req.limit}
+            out.append({"agent_id": a.agent_id, "since": _when(a.since), "until": _when(a.until), **_per_account(db, read)})
+    finally:
+        db.rollback()
+    return {"accounts": out, "limit": req.limit, "read_at": datetime.now(timezone.utc).isoformat()}
+
+
+@router.post("/forensics/rows")
+def forensic_rows(req: RowsRequest, is_admin: Annotated[bool, Security(verify_admin_token)],
+                        db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """The transactions named by id, and those carrying one of the attached messages (an FX leg's fxref:<key>, a
+    trade's exref:<ref>), each once."""
+    _begin_read_only(db)
+    try:
+        rows: Dict[str, Any] = {}
+        if req.transaction_ids:
+            for r in db.execute(text(f"SELECT {TX_COLUMNS} FROM teg_transactions WHERE transaction_id = ANY(:ids)"),
+                                {"ids": req.transaction_ids}).fetchall():
+                rows[r.transaction_id] = _tx(r)
+        if req.attached_messages:
+            for r in db.execute(text(f"SELECT {TX_COLUMNS} FROM teg_transactions WHERE attached_message = ANY(:m) "
+                                     "ORDER BY timestamp LIMIT 400"), {"m": req.attached_messages}).fetchall():
+                rows.setdefault(r.transaction_id, _tx(r))
+    except Exception as e:  # noqa: BLE001
+        first = (str(e).splitlines() or [""])[0][:200]
+        logger.warning(f"[forensics] a rows read did not finish: {type(e).__name__}: {first}")
+        raise HTTPException(status_code=503, detail="the rows could not be read in time")
+    finally:
+        db.rollback()
+    found = list(rows.values())
+    return {"rows": found, "missing_ids": [i for i in req.transaction_ids if i not in rows],
+            "read_at": datetime.now(timezone.utc).isoformat()}
+
+
+@router.post("/forensics/journal")
+def forensic_journal(req: JournalRequest, is_admin: Annotated[bool, Security(verify_admin_token)],
+                           db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Each account's balance before its window (the last journal row before `since`; null when it has none) and its
+    journal rows inside the window, oldest first. new_liquid after each row is the balance the walk's shares rest on."""
+    _begin_read_only(db)
+    out: List[Dict[str, Any]] = []
+    try:
+        for a in req.accounts:
+            def read(a=a):
+                opening = db.execute(text(
+                    "SELECT id, changed_at, new_liquid, new_locked FROM balance_ledger_journal WHERE agent_id = :a "
+                    "AND changed_at < :s ORDER BY changed_at DESC, id DESC LIMIT 1"), {"a": a.agent_id, "s": a.since}).first()
+                rows = db.execute(text(
+                    "SELECT id, changed_at, delta_liquid, delta_locked, new_liquid, new_locked, entry_type, entry_ref "
+                    "FROM balance_ledger_journal WHERE agent_id = :a AND changed_at >= :s AND changed_at <= :u "
+                    "ORDER BY changed_at, id LIMIT :n"), {"a": a.agent_id, "s": a.since, "u": a.until, "n": req.limit + 1}).fetchall()
+                return {
+                    "opening": None if opening is None else {"at": _when(opening.changed_at),
+                                                             "liquid": _amount(opening.new_liquid),
+                                                             "locked": _amount(opening.new_locked)},
+                    "rows": [{"id": r.id, "at": _when(r.changed_at), "delta_liquid": _amount(r.delta_liquid),
+                              "delta_locked": _amount(r.delta_locked), "liquid": _amount(r.new_liquid),
+                              "locked": _amount(r.new_locked), "entry_type": r.entry_type, "entry_ref": r.entry_ref}
+                             for r in rows[:req.limit]],
+                    "truncated": len(rows) > req.limit,
+                }
+            out.append({"agent_id": a.agent_id, "since": _when(a.since), "until": _when(a.until), **_per_account(db, read)})
+    finally:
+        db.rollback()
+    return {"accounts": out, "limit": req.limit, "read_at": datetime.now(timezone.utc).isoformat()}

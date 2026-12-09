@@ -58,8 +58,9 @@ export const opFederationTour: GuidedTour = {
     {
       id: 'compliance', title: 'Compliance monitor', anchor: 'compliance-hero', placement: 'bottom', route: '/admin/compliance',
       body: 'The observation layer: every peer polled on a cycle, drift between what a peer ' +
-        '**claims** and what it **serves** flagged here. Today the fleet runs this in ' +
-        'observation mode — it reports, humans decide.',
+        '**claims** and what it **serves** flagged here. The page says which mode this ' +
+        'frame runs it in: **observing** judges every peer and withholds nothing, so humans decide; ' +
+        '**enforcing** acts on what it finds.',
     },
     {
       id: 'outro', title: 'Network, governed', placement: 'center',

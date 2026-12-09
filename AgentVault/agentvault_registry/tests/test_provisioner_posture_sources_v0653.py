@@ -21,6 +21,10 @@ from agentvault_registry.services import cloud_provisioner as cp
 
 REG = pathlib.Path(cp.__file__).resolve().parents[1]           # src/agentvault_registry
 TEG_ONLY = ("TEG_ONBOARDING_MINT_ENABLED", "TEG_STAKING_REWARD_CYCLE_ENABLED")
+# V0683 83-ST: the switch tree names the TEG's switches to show what the TEG's own statement says about them (the statement
+# arrives over HTTP and is mapped to the switch's name). Naming a TEG switch there is not the registry reading it from its own
+# environment, so that file is not a reader here; every other file still is.
+STATEMENT_ONLY_FILES = ("services/switch_tree.py",)
 
 
 def registry_reads() -> dict:
@@ -28,7 +32,7 @@ def registry_reads() -> dict:
     out: dict = {}
     for f in sorted(REG.rglob("*.py")):
         rel = f.relative_to(REG).as_posix()
-        if rel == "services/cloud_provisioner.py" or rel.startswith(("api_tests/", "tests/")):
+        if rel == "services/cloud_provisioner.py" or rel in STATEMENT_ONLY_FILES or rel.startswith(("api_tests/", "tests/")):
             continue
         try:
             tree = ast.parse(f.read_text(encoding="utf-8", errors="ignore"))
@@ -68,3 +72,14 @@ def test_control_a_teg_key_put_back_would_fail(monkeypatch):
     monkeypatch.setattr(cp, "PARENT_POSTURE_KEYS", tuple(cp.PARENT_POSTURE_KEYS) + ("TEG_ONBOARDING_MINT_ENABLED",))
     reads = registry_reads()
     assert [k for k in cp.PARENT_POSTURE_KEYS if k not in reads] == ["TEG_ONBOARDING_MINT_ENABLED"]
+
+
+def test_the_switch_tree_names_a_teg_switch_without_reading_it():
+    """83-ST: switch_tree.py maps the TEG's statement to switch names, so it carries the TEG keys as constants; the reader must
+    not count that, and the exclusion is that one file (a registry key named only there would then fail the first test)."""
+    text = (REG / "services/switch_tree.py").read_text(encoding="utf-8")
+    assert "TEG_ONBOARDING_MINT_ENABLED" in text                      # the file does carry the name ...
+    assert registry_reads().get("TEG_ONBOARDING_MINT_ENABLED") is None   # ... and it is not a read
+    assert STATEMENT_ONLY_FILES == ("services/switch_tree.py",)        # nothing else is excused
+    for k in ("REPUTATION_BOND_MODE", "COMMONS_MAX_BUDGET", "LEGACY_CONTRACTS_ENABLED"):
+        assert registry_reads().get(k) not in STATEMENT_ONLY_FILES, k  # a registry key is read outside the excused file

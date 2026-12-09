@@ -9,7 +9,7 @@
   <div class="cti" data-testid="cti-root">
     <header class="cti-hero">
       <span class="cti-eyebrow">{{ t('contributions.admin.eyebrow', 'Administration') }}</span>
-      <h1>{{ t('contributions.admin.title', 'Contributions inbox') }}</h1>
+      <h1 data-tour="contrib-hero">{{ t('contributions.admin.title', 'Contributions inbox') }}</h1>
       <p class="cti-lede">{{ t('contributions.admin.intro', 'Every organization’s release lines and their changes arrive here: our checker’s record on each, the pause of a line, and the platform’s veto.') }}</p>
     </header>
 

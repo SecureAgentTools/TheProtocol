@@ -8,6 +8,7 @@
  * (composables/useThreadCatchUp.ts, views/pocket/PocketOurStateThread.vue).
  */
 import { applyMessageChange } from './messageEdit'
+import { waitingOn, withWaiting } from './deliveryWaiting'
 
 export type LiveState = 'live' | 'catching_up' | 'offline'
 
@@ -24,7 +25,8 @@ export function liveState(o: { connected: boolean; catching: boolean }): LiveSta
  * starts after the next seq the thread expects: messages were missed in between (more than a page arrived while
  * away), and only a full reload of the page can say what they were. V0652 (aa): a message the thread holds whose card
  * was updated in place since (a higher card_rev in the answer) takes the newer card (`updated` counts them); an older
- * or equal rev changes nothing.
+ * or equal rev changes nothing. V0682 82-DP: a held line takes the answer's mark for a line still on its way to another
+ * registry (`delivery_waiting`), or loses it (counted in `updated` too).
  */
 export function mergeBySeq(have: SeqMsg[], incoming: SeqMsg[]): { messages: SeqMsg[]; gap: boolean; added: number; updated: number } {
   const ids = new Set(have.map((m) => m.id))
@@ -43,6 +45,10 @@ export function mergeBySeq(have: SeqMsg[], incoming: SeqMsg[]): { messages: SeqM
       updated++
     }
     if (ch.changed) updated++
+    if (JSON.stringify(waitingOn(n) ?? null) !== JSON.stringify(waitingOn(base) ?? null)) {
+      base = withWaiting(base, waitingOn(n))
+      updated++
+    }
     if ((Number(n.card_rev) || 0) <= (Number(base.card_rev) || 0)) return base
     updated++
     return { ...base, card: n.card, card_rev: Number(n.card_rev) || 0, card_updated_at: n.card_updated_at ?? null }

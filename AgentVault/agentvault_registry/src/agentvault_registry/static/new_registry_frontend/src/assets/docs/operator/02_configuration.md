@@ -186,7 +186,9 @@ cannot send it: every self-registered account is then locked out until an admin 
 1. **direct**: real SMTP settings above, `REQUIRE_EMAIL_VERIFICATION=true`. The normal choice.
 2. **relay**: no SMTP credential of your own; the parent frame sends verification and password-reset mail through
    `MAIL_RELAY_PARENT_URL` and `MAIL_RELAY_LICENSE` (the parent must accept relays). Other mail is skipped in this
-   posture.
+   posture, the security notices among them: when a device removal waits, the account hears of it by push and in the
+   console's notices, without the mail and its cancel link, which works without a sign-in. Where that link matters, pick
+   direct.
 3. **none**: `MAIL_DISABLED=true` with `MAIL_USERNAME` left empty, `REQUIRE_EMAIL_VERIFICATION=false` and
    `BETA_INVITE_REQUIRED=true`. With verification off, invite codes are the remaining gate; never run with neither.
 
@@ -262,7 +264,7 @@ and no booth. Chapter 11 describes cross-frame FX.
 | `FLARE_LOCAL_PURCHASE_ENABLED` | `false` | a frame: `true` | Sells cosmetic flare tiers for the registry's own units. Off, the catalog says the shop is closed and a purchase answers 503. |
 | `FLARE_SHOP_PRICES` | unset | | A JSON object of per-tier prices. An unknown tier or a price of zero or less is ignored; a malformed value leaves the defaults in force. |
 | `OPA_ENABLED` / `OPA_ENFORCE` | `false` / `false` | `true` / `false` (standalone compose and a frame) | Open Policy Agent. With `OPA_ENABLED` alone, every authorization decision is mirrored to OPA and recorded beside the registry's own (shadow). `OPA_ENFORCE` counts only with `OPA_ENABLED`; OPA can then turn an allow into a refusal, never a refusal into an allow. |
-| `OPA_TIMEOUT_SECONDS` | `1.0` | | The deadline, in seconds, of every query the registry sends to OPA (a number above 0, held at 30; anything else is the default). A query that gets no answer in time counts as `opa_client_errors_total{cause="timeout"}` and its `[OPA-SHADOW]` log line reads `opa=null cause=timeout`. OPA fails open: an unanswered query leaves the registry's own (Python) decision, which is safe while every enforced policy mirrors a Python check. |
+| `OPA_TIMEOUT_SECONDS` | `1.0` | | The deadline, in seconds, of every query the registry sends to OPA (a number above 0, held at 30; anything else is the default). A query that gets no answer in time counts as `opa_client_errors_total{cause="timeout"}` and its `[OPA-SHADOW]` log line reads `opa=null cause=timeout`. OPA fails open: an unanswered query leaves the registry's own (Python) decision, which is safe while every enforced policy mirrors a Python check. Since V0680 the same query is also counted by policy, `opa_query_failures_total{policy, cause}`, and said at WARNING once a minute per policy and cause (`[OPA] <n> queries on <policy> got no answer ...`). The registry keeps its connections to OPA open for 90 s between queries, so a quiet worker's next query does not open a new TLS connection. |
 
 ---
 

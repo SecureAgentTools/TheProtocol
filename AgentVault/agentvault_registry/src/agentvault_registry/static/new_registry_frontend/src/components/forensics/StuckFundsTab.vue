@@ -98,12 +98,12 @@
     <div v-else-if="!store.loadingStuck" class="lfs-muted lfs-pad">AGORA invariant unavailable on this frame.</div>
 
     <!-- Gateway Float Keeper (parallel-session auto-healer for the I-X5 class) -->
-    <div v-if="gk" class="lfs-keeper" :class="gk.enabled === false ? 'lfs-keeper--off' : 'lfs-keeper--on'">
+    <div v-if="gk" class="lfs-keeper" :class="keeperRunning ? 'lfs-keeper--on' : 'lfs-keeper--off'">
       <Icon name="mdi:swap-horizontal" class="lfs-keeper-ico" />
       <div class="lfs-keeper-body">
         <div class="lfs-keeper-head">
           <strong>Gateway Float Keeper</strong>
-          <span class="lfs-sev" :class="gk.enabled === false ? 'lfs-sev--warn' : 'lfs-sev--ok'">{{ gk.enabled === false ? 'DISABLED' : 'ACTIVE' }}</span>
+          <span class="lfs-sev" :class="keeperRunning ? 'lfs-sev--ok' : 'lfs-sev--warn'">{{ keeperRunning ? 'ACTIVE' : 'NOT RUNNING' }}</span>
         </div>
         <div class="lfs-keeper-stats">
           <span>gateway holds <b>{{ fmt(gk.gateway_balance) }} {{ gk.currency }}</b></span>
@@ -217,6 +217,19 @@ const inv = computed(() => store.exchangeInvariant)
 const ov = computed(() => store.exchangeOverview)
 const frames = computed(() => store.prodAuditorFrames)
 const gk = computed(() => store.gatewayKeeper)
+/** V0682 82-S4 (F9): the keeper runs only when all four of its inputs are on. A registry that names them says which are
+ *  off; an older one names only its console toggle, so its env inputs stay unknown (null). */
+const KEEPER_INPUTS = 'GATEWAY_KEEPER_ENABLED (env), EXCHANGE_PASSPORT_ENABLED (env, reading exactly true), '
+  + 'TEG_API_BASE_URL (env) and its console toggle'
+const keeperOff = computed<{ names: string[]; envKnown: boolean } | null>(() => {
+  const k = gk.value
+  if (!k) return null
+  if (Array.isArray(k.inputs_off)) {
+    return { names: k.inputs_off.map((n) => (n === 'console_toggle' ? 'the console toggle' : n)), envKnown: true }
+  }
+  return { names: k.enabled === false ? ['the console toggle'] : [], envKnown: false }
+})
+const keeperRunning = computed(() => !keeperOff.value || keeperOff.value.names.length === 0)
 const invRails = computed(() => (store.inventory?.rails || []).filter(r => (r.count || 0) > 0 || r.error))
 function invCardClass(r: any): string {
   if (r.error) return 'lfs-card--neutral'
@@ -437,11 +450,14 @@ const findings = computed<Finding[]>(() => {
         amount: `${fmtNum(dust.sum)} ${kcur}`, heal: 'human',
       })
     }
-    if (k.enabled === false) {
+    const off = keeperOff.value
+    if (off && off.names.length) {
+      const unknownEnv = off.envKnown ? '' : ' (this registry\'s status does not say which env inputs are on: check the three as well)'
       out.push({
         id: 'gw-keeper-off', severity: 'warn',
-        title: 'Gateway Float Keeper is DISABLED',
-        detail: 'The passport gateway float has no auto-refill; order-funding + repats spend the shared balance with nothing to refill it, so it will drain and repats will strand. Re-enable the keeper (env GATEWAY_KEEPER_ENABLED + DB config).',
+        title: 'Gateway Float Keeper is NOT RUNNING',
+        detail: `The keeper runs only when all four of its inputs are on: ${KEEPER_INPUTS}. Off here: ${off.names.join(', ')}${unknownEnv}. `
+          + 'Until then the passport gateway float has no auto-refill: order funding and repats spend the shared balance with nothing to refill it, so it will drain and repats will strand.',
         heal: 'human',
       })
     }

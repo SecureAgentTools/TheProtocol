@@ -11,7 +11,8 @@
             <dt>{{ t('registryCardView.signature', 'Signature') }}</dt>
             <dd :class="`rcv-sig rcv-sig--${sigState}`">{{ sigText }}</dd>
           </div>
-          <div v-for="f in s.fields" :key="f.path" class="rcv-row" data-testid="rcv-field" :data-path="f.path" :data-origin="f.origin">
+          <div v-for="f in s.fields" :key="f.path" class="rcv-row" data-testid="rcv-field" :data-path="f.path" :data-origin="f.origin"
+               :data-covers="f.covers ? f.covers.join(' ') : undefined">
             <dt :title="pathTitle(f.path)">
               <span class="rcv-origin" :class="`rcv-origin--${f.origin}`" role="img" :title="originText(f.origin)" :aria-label="originText(f.origin)"></span>
               {{ f.label }}
@@ -50,6 +51,8 @@ import { useI18n } from '@/composables/useI18n'
 import { appLocale } from '@/services/appLocale'
 import { safeExternalUrl } from '@/utils/safeUrl'
 import { cardSections, type FieldOrigin } from '@/services/registryCard/sections'
+import { useRegulatedAct } from '@/composables/useRegulatedAct'
+import { regulatedActWords } from '@/services/permissionLabel'
 
 const props = withDefaults(defineProps<{
   card: Record<string, unknown> | null | undefined
@@ -59,6 +62,7 @@ const props = withDefaults(defineProps<{
 }>(), { signatureVerified: null, showRaw: true })
 
 const { t, tp } = useI18n()
+const { actLabel } = useRegulatedAct()
 // V0678: a field's path is named as the card's field; alone (title="operator.bio") it read as an untranslated key
 const pathTitle = (path: string) => tp('registryCardView.fieldPath', 'Card field: {path}', { path })
 
@@ -68,6 +72,10 @@ const view = computed(() => cardSections(props.card, (k, fb) => t(k, fb), {
   no: t('registryCardView.no', 'No'),
   empty: '—',
   date: (iso: string) => { try { return new Date(iso).toLocaleString(appLocale()) } catch { return iso } },
+  // V0680 80-MP: a regulated act reads in the label map's words, its API id on hover
+  act: (id: string) => (regulatedActWords(id) ? actLabel(id) : null),
+  // V0681 80-RF: a declared act's sentences carry values (its mode, the authority the operator names): resolved and filled in one pass
+  tp: (key: string, fallback: string, params: Record<string, string>) => tp(key, fallback, params),
 }))
 
 const sigState = computed(() => props.signatureVerified === true ? 'verified' : props.signatureVerified === false ? 'unverified' : 'unknown')

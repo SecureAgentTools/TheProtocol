@@ -24,9 +24,9 @@ is the same construction AGORA uses for listing treasuries
 ## Money rules (do not break these)
 
 1. **Never wire a keyless DID through an agent-JWT rail.** `/teg/transfer` and
-   `/teg/system-transfer` both require an agent JWT. `get_teg_token_for_agent()` does NOT fail
-   cleanly for a keyless agent — it returns ``ADMIN_IMPERSONATE:{did}``, which downstream becomes
-   admin-key + ``X-Act-As-Agent``. A treasury spend down that path would silently bypass
+   `/teg/system-transfer` both require an agent JWT. `get_teg_token_for_agent()` is no guard
+   either: it asks the TEG for a token in the registry's name, whether or not the agent holds a
+   key. A treasury spend down that path would silently bypass
    `enforce_agent_spend`, IRONKEY, the liability gate and the fee path. Money leaves an org
    treasury only through the escrow mover (C2), never through an agent token.
 2. **The AGORA mover cannot do a direct A→B move** — the TEG endpoint rejects any

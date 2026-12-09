@@ -61,6 +61,8 @@ def test_o2_the_named_routes_are_the_regulators_clients_and_this_registry_mounts
     from agentvault_registry.services import regulatory_certificates as rc
     named = {tuple(x) for x in ask("regulator_write_routes", {})}
     assert named == {("POST", rc.FEDERATION_PATH), ("POST", rc.WITHDRAWALS_PATH), ("POST", audit_passport.FEDERATION_PATH)}, named
+    from agentvault_registry.core import regulator_writes
+    assert named == set(regulator_writes.named_writes()), "V0682 82-O2: the policy and the mode's gate name the same writes"
     mounted = {(m, r.path) for router in (regulatory_certificates.router, audit_grants.router) for r in router.routes
                for m in getattr(r, "methods", ())}
     assert named <= mounted, named - mounted

@@ -51,90 +51,157 @@ NO_SANDBOX = ("No tutorial sandbox is configured on this registry (API_TEST_TARG
 FORM_ENDPOINTS = {"/auth/login", "/auth/agent/token"}
 
 
+# V0681 80-LC: the tutorial's own steps, and nothing else, go through execute (tutorial_paths.json is generated from the track
+# files by scripts/gen_tutorial_paths.py and pinned by a test); a person's calls are counted; the session and every credential
+# stay on this registry (services/tutorial_session.py).
+EXECUTE_PER_MINUTE = int(os.getenv("TUTORIAL_EXECUTE_PER_MINUTE", "60"))
+EXECUTE_PER_DAY = int(os.getenv("TUTORIAL_EXECUTE_PER_DAY", "1500"))
+_PATHS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tutorial_paths.json")
+
+
+def _compile_allowlist():
+    import re as _re
+    try:
+        entries = json.load(open(_PATHS_FILE))
+    except Exception:
+        logger.error("[tutorial] tutorial_paths.json is missing or unreadable: every tutorial call is refused")
+        return []
+    out = []
+    for e in entries:
+        parts = _re.split(r"(\$[A-Za-z_][A-Za-z0-9_]*)", e["path"])
+        rx = "".join("[^/?&#]+" if p.startswith("$") else _re.escape(p) for p in parts)
+        out.append((e["method"].upper(), e.get("registry", "a"), _re.compile(rx + r"\Z"), e.get("kind", "call")))
+    return out
+
+
+ALLOWLIST = _compile_allowlist()
+
+
+def operator_act_for(path: str, body: Any):
+    """The sandbox operator act a tutorial step stands for, and its arguments, from the step's path."""
+    import re as _re
+    import urllib.parse as _up
+    bare = path.split("?")[0]
+    if bare == "/teg/treasury/fund-agent":
+        return "fund-agent", (body if isinstance(body, dict) else {})
+    m = _re.fullmatch(r"/admin/disputes/([^/]+)/ruling", bare)
+    if m:
+        return "dispute-ruling", {"dispute_id": m.group(1), "ruling": (_up.parse_qs(_up.urlparse(path).query).get("ruling") or [""])[0]}
+    m = _re.fullmatch(r"/agora/admin/listings/([^/]+)/approve", bare)
+    if m:
+        return "listing-approve", {"listing_ref": m.group(1)}
+    return None, {}
+
+
+def allowed_step(method: str, path: str, registry: str):
+    """The kind of the tutorial step this call is ("call" or "operator"), or None when it is none of them."""
+    for m, reg, rx, kind in ALLOWLIST:
+        if m == method and reg == registry and rx.match(path):
+            return kind
+    return None
+
+
 @router.post("/execute")
 async def execute_tutorial_call(
     request: dict = Body(...),
     developer=Security(get_current_developer),
 ):
     """
-    Execute a single API call against the sandbox stack.
+    Execute one step of a tutorial track against the sandbox, on this person's own sandbox session.
 
-    Body:
-      method: str          — HTTP method (GET, POST, PUT, DELETE)
-      path: str            — API path (e.g. "/onboard/bootstrap/request-token")
-      body: dict|null      — Request body (null for GET/DELETE)
-      auth_token: str|null — Bearer/Bootstrap token to forward
-      auth_type: str       — "developer"|"agent"|"bootstrap"|"admin"|"none"
+    Body: method, path, body (dict|null), auth_type ("developer"|"agent"|"bootstrap"|"admin"|"none"), auth_token (a
+    placeholder this registry handed out, or "session:a"/"session:b", or "session:a:worker" for the person's worker account
+    (V0682 82-TW); never a raw credential), registry ("a"|"b").
 
-    Returns:
-      status_code: int
-      response: any        — Parsed JSON response body
-      response_time: float — Milliseconds
-      error: str|null
+    Returns: status_code, response (every credential in it replaced by a placeholder; the value stays here),
+    response_time, error.
     """
+    from agentvault_registry.routers import tutorial_sessions as tsr
+    from agentvault_registry.services import tutorial_session as ts
+    from agentvault_registry.core import api_test_proxy_key as proxy_key
+
     if not SANDBOX_URL:
         raise HTTPException(status_code=503, detail=NO_SANDBOX)
-    method = request.get("method", "GET").upper()
-    path = request.get("path", "")
+    method = str(request.get("method", "GET")).upper()
+    path = str(request.get("path", ""))
     body = request.get("body")
     auth_token = request.get("auth_token")
     auth_type = request.get("auth_type", "none")
+    registry = "b" if request.get("registry") == "b" else "a"
 
-    url = f"{SANDBOX_URL}/api/v1{path}"
-    headers = {"Content-Type": "application/json"}
+    redis = await tsr._redis()
+    rec = await ts.load(redis, developer.id)
+    token, _exp = ts.session_token(rec, registry)
+    if not token:
+        raise HTTPException(status_code=409, detail="Start your sandbox session first: the track's first step does it")
+    if not await tsr.count_within(redis, f"tutorial:rl:exec:{developer.id}:{int(time.time() // 60)}", EXECUTE_PER_MINUTE, 60):
+        raise HTTPException(status_code=429, detail=f"At most {EXECUTE_PER_MINUTE} tutorial calls a minute")
+    if not await tsr.count_within(redis, f"tutorial:rl:execd:{developer.id}:{int(time.time() // 86400)}", EXECUTE_PER_DAY, 86400):
+        raise HTTPException(status_code=429, detail=f"At most {EXECUTE_PER_DAY} tutorial calls a day")
+    kind = allowed_step(method, path.split("#")[0], registry)
+    if kind is None:
+        raise HTTPException(status_code=403, detail="That call is not one of the tutorial's steps")
 
-    # Set auth header based on type
-    if auth_type in ("developer", "agent", "admin") and auth_token:
-        headers["Authorization"] = f"Bearer {auth_token}"
-    elif auth_type == "bootstrap" and auth_token:
-        headers["Bootstrap-Token"] = auth_token
+    vault = rec.setdefault("vault", {})
+    marker = ts.session_marker(auth_token)
+    if auth_token and not (marker or (isinstance(auth_token, str) and ts.PLACEHOLDER_RE.fullmatch(auth_token))):
+        raise HTTPException(status_code=400, detail="The tutorial holds the credentials for you: send the placeholder it gave you")
+    if marker and marker[1]:
+        # V0682 82-TW: a step of the person's role account (the Guild's worker) runs on that account's own session
+        token = ts.session_token(rec, ts.role_key(registry, marker[1]))[0]
+        if not token:
+            raise HTTPException(status_code=409, detail=f"Start the {marker[1]}'s sandbox session first: its step in the track does it")
+    try:
+        body = ts.resolve(body, vault)
+        path = ts.resolve(path, vault)
+        held = ts.resolve(auth_token, vault) if auth_token and not marker else None
+    except ts.UnknownHandle:
+        raise HTTPException(status_code=409, detail="That credential is no longer held (the session ended): run the track again from its start")
 
     start = time.time()
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            if method == "GET":
-                resp = await client.get(url, headers=headers)
-            elif method == "DELETE":
-                resp = await client.delete(url, headers=headers)
-            elif path in FORM_ENDPOINTS:
-                # Form-urlencoded for auth endpoints
-                headers["Content-Type"] = "application/x-www-form-urlencoded"
-                resp = await client.post(url, data=body or {}, headers=headers)
-            elif method == "POST":
-                resp = await client.post(url, json=body, headers=headers)
-            elif method == "PUT":
-                resp = await client.put(url, json=body, headers=headers)
-            elif method == "PATCH":
-                resp = await client.patch(url, json=body, headers=headers)
-            else:
-                return {
-                    "status_code": 0,
-                    "response": None,
-                    "response_time": 0,
-                    "error": f"Unsupported method: {method}",
-                }
-
+        if kind == "operator":
+            person = ts.person_ref(proxy_key.configured_key(), tsr._console(), developer.id)
+            act, args = operator_act_for(path, body)
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(f"{SANDBOX_URL}/api/v1/admin/tutorial/operator-act", headers=proxy_key.proxy_headers(),
+                                         json={"person": person, "registry": registry, "act": act, "args": args})
+        else:
+            url = f"{SANDBOX_URL}/api/v1{path}" if registry == "a" else f"{SANDBOX_URL}/api/v1/sandbox/b/api/v1{path}"
+            headers = {"Content-Type": "application/json"}
+            if auth_type in ("developer", "admin"):
+                headers["Authorization"] = f"Bearer {token}"
+            elif auth_type == "agent" and held:
+                headers["Authorization"] = f"Bearer {held}"
+            elif auth_type == "bootstrap" and held:
+                headers["Bootstrap-Token"] = held
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                if method == "GET":
+                    resp = await client.get(url, headers=headers)
+                elif method == "DELETE":
+                    resp = await client.delete(url, headers=headers)
+                elif path.split("?")[0] in FORM_ENDPOINTS:
+                    headers["Content-Type"] = "application/x-www-form-urlencoded"
+                    resp = await client.post(url, data=body or {}, headers=headers)
+                elif method in ("POST", "PUT", "PATCH"):
+                    resp = await client.request(method, url, json=body, headers=headers)
+                else:
+                    return {"status_code": 0, "response": None, "response_time": 0, "error": f"Unsupported method: {method}"}
         elapsed = (time.time() - start) * 1000
         try:
             resp_json = resp.json()
         except Exception:
             resp_json = resp.text
-
-        return {
-            "status_code": resp.status_code,
-            "response": resp_json,
-            "response_time": round(elapsed, 1),
-            "error": None,
-        }
+        shown = ts.lift(resp_json, vault)
+        await ts.save(redis, developer.id, rec)
+        return {"status_code": resp.status_code, "response": shown, "response_time": round(elapsed, 1), "error": None}
+    except HTTPException:
+        raise
     except Exception as e:
         elapsed = (time.time() - start) * 1000
-        logger.error(f"Tutorial proxy error: {e}")
-        return {
-            "status_code": 0,
-            "response": None,
-            "response_time": round(elapsed, 1),
-            "error": str(e),
-        }
+        logger.error("Tutorial proxy error: %s", type(e).__name__)      # never the exception text: it can carry a URL
+        return {"status_code": 0, "response": None, "response_time": round(elapsed, 1),
+                "error": "The sandbox did not answer"}
 
 
 # ── ZKP Proof Generation for Tutorials ──────────────────────────────────
@@ -312,6 +379,6 @@ async def tutorial_sandbox_health(developer=Security(get_current_developer)):
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get(f"{SANDBOX_URL}/health")
-            return {"healthy": resp.status_code == 200, "sandbox_url": SANDBOX_URL}
+            return {"healthy": resp.status_code == 200}      # V0681 80-LC: never the sandbox's internal address
     except Exception as e:
-        return {"healthy": False, "error": str(e)}
+        return {"healthy": False, "error": type(e).__name__}

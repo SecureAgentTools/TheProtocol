@@ -27,3 +27,11 @@ export function lockOnlyTiers(): LockOnlyTier[] {
     description: '',
   }))
 }
+
+/** The Locks page's tabs (V0681 80-F2). The admin tab only for someone who can open it (a member without the flag saw it with a lock); the
+ *  payout tabs only where the registry pays out on locked units (§BAFIN). */
+export type StakingTabId = 'positions' | 'auto-compound' | 'reward-history' | 'analytics' | 'admin'
+export function stakingTabIds(o: { ratesOn: boolean; isAdmin: boolean }): StakingTabId[] {
+  const ids: StakingTabId[] = ['positions', 'auto-compound', 'reward-history', 'analytics', 'admin']
+  return ids.filter((id) => (o.ratesOn || (id !== 'auto-compound' && id !== 'reward-history')) && (o.isAdmin || id !== 'admin'))
+}

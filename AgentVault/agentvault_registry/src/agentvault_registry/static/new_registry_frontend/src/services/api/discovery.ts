@@ -5,6 +5,8 @@ import { cardAuthSchemes } from '@/services/cardAuth'
 import { authService } from '@/services/auth'
 import { orgMarkFromParams, orgMarkOf } from '@/services/orgMark'
 import { asDiscoverFacets, asFacets, type QuantumDiscoverFacets } from '@/services/quantum/quantumCard'
+import { asPhysicalDiscoverFacets, asPhysicalFacets, type PhysicalDiscoverFacets } from '@/services/physical/physicalCard'
+import { asComputeDiscoverFacets, asComputeFacets, type ComputeDiscoverFacets } from '@/services/compute/computeCard'
 
 const log = useLogger('Discovery')
 
@@ -99,6 +101,9 @@ export interface DiscoverFacets {
   /** V0660 (a)/(e): the quantum workload extension's facets of the page's population. Present only where the frame
    *  serves the extension (QUANTUM_WORKLOADS_MODE shadow or on); null elsewhere. */
   quantum?: QuantumDiscoverFacets | null
+  /** V0683 83-PB: the physical profile and compute workload facets, each present only where the frame serves it */
+  physical?: PhysicalDiscoverFacets | null
+  compute?: ComputeDiscoverFacets | null
 }
 
 export interface DiscoverParams {
@@ -126,6 +131,10 @@ export interface DiscoverParams {
   /** V0660 (e): the quantum filters as query parameters (services/quantum/quantumCard.quantumQuery). Sent only where
    *  the frame serves the extension and a filter is set; absent, the request is the one before V0660. */
   quantum?: Record<string, string>
+  /** V0683 83-PB: the physical and compute filters as query parameters (physicalQuery, computeQuery), sent only where
+   *  the frame serves the extension and a filter is set */
+  physical?: Record<string, string>
+  compute?: Record<string, string>
   sort?: string
   limit?: number
   offset?: number
@@ -474,6 +483,9 @@ class DiscoveryService {
       // V0660 (a)/(e): the quantum workload extension's facets, as the index reads them (null where the card carries
       // none, and on a frame that does not serve the extension, which sends no such field)
       quantum: asFacets(it.quantum),
+      // V0683 83-PB: the physical profile and compute workload as the index reads them (every value declared)
+      physical: asPhysicalFacets(it.physical),
+      compute: asComputeFacets(it.compute),
       flare_tier:                  f.tier                        ?? null,
       flare_id:                    f.id                          ?? null,
       flare_display_name:          f.display_name                ?? null,
@@ -524,6 +536,8 @@ class DiscoveryService {
     // the one viewer it can widen the list for); 49-discovery found it
     if (params.include_unbonded) query.include_unbonded = true
     if (params.quantum) for (const [k, v] of Object.entries(params.quantum)) if (k.startsWith('quantum_') && v) query[k] = v
+    if (params.physical) for (const [k, v] of Object.entries(params.physical)) if (k.startsWith('physical_') && v) query[k] = v
+    if (params.compute) for (const [k, v] of Object.entries(params.compute)) if (k.startsWith('compute_') && v) query[k] = v
     const resp = await apiClient.get('/agent-cards/discover', { params: query })
     const d = resp.data || {}
     const facets: DiscoverFacets = {
@@ -534,6 +548,8 @@ class DiscoveryService {
       origins: Array.isArray(d.facets?.origins) ? d.facets.origins : [],
       tags: Array.isArray(d.facets?.tags) ? d.facets.tags : [],
       quantum: asDiscoverFacets(d.facets?.quantum),
+      physical: asPhysicalDiscoverFacets(d.facets?.physical),
+      compute: asComputeDiscoverFacets(d.facets?.compute),
     }
     return {
       results: (Array.isArray(d.items) ? d.items : []).map((it: any) => this.discoverItemToResult(it, params.q?.trim() || undefined)),

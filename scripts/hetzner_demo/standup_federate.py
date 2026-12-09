@@ -18,7 +18,9 @@ WHAT IT DOES, in order, for each peer (a third peer APPENDS, never overwrites):
      a new network holds no licence otherwise (measured on EU, `PLAN_2026-09-12_ONESHOT.md` §2)
   3. the post-approve env on BOTH frames: replication on + `<td>|<es url>`, `<peer>-registry` into
      KNOWN_INTERNAL_SERVICES, the peer td into TRUSTED_SPIFFE_DOMAINS, the six FX keys (list append
-     by registry_id, dict merge), EVENT_STORE_B_URL, the FRESH_NETWORK_JSON entry; baks first
+     by registry_id, dict merge), EVENT_STORE_B_URL, the FRESH_NETWORK_JSON entry; on a frame with an
+     @fx_router DID, the peer on its TEG's FX list (TEG_FX_PEERS, `<td>=<cap>`, a cap of 1000 a day unless
+     --fx-peer-cap names one; an entry already there keeps its cap); baks first
   4. recreate `--no-deps` event-store, teg, registry on both (health each; the public rails after)
   5. two roots on the four proxies, else the parked `registry:federation:cardpull_*` keys are cleared
   6. the reserve-keeper PUT on both, then `/fx/rates` available on both
@@ -35,6 +37,7 @@ import secrets
 import subprocess
 import time
 import urllib.parse
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional, Tuple
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,6 +50,11 @@ DOMAIN = extras.DOMAIN
 PROXIES = ("nginx-federation", "nginx-teg")          # the two per-frame proxies that must carry both roots
 RECREATE_ORDER = ("event-store", "teg", "registry")  # the registry proxies to the TEG; the ES first
 KEEPER_FLOATS = {"target_float": "100000", "min_float": "50000", "max_float": "200000", "max_move_per_cycle": "100000"}
+# V0682 82-S4: a frame's TEG answers its FX routes (GET fx/reserve, POST fx/move) only for the peer frames it names in
+# TEG_FX_PEERS (`<trust domain>=<cap>,...`, each cap in that TEG's units per 24 hours; 0 reads the reserve and moves
+# nothing). The step names each frame of a pair on the other's TEG with this cap unless the run names one.
+TEG_FX_PEERS_KEY = "FT_TEG_TEG_FX_PEERS"
+FX_PEER_CAP_DEFAULT = "1000"
 
 
 # ── pure helpers (unit-tested in tests/test_standup_federate.py) ──────────────────────────────────
@@ -165,6 +173,90 @@ def post_approve_env(text: str, peer: Dict[str, Any]) -> Tuple[str, List[str]]:
     return text, changed
 
 
+def network_anchor(peer: Dict[str, Any], tok: str) -> str:
+    """V0680 80-FX: the currency the network's reserve keepers peg to, as the PEER's keeper holds it, or "" when its keeper is not on
+    (a fresh peer: the caller takes the peer's own ticker, as before). A frame that joins a network takes the network's anchor, never
+    the peer's ticker: "the peer stood first" re-anchored a TRACKING frame onto itself once a third frame joined (Sandbox R's
+    federation with Sandbox Beta set Beta's anchor to SBXB, 2026-11-29: two anchors, 1:1 only while their floats were equal)."""
+    st, r = http("GET", f"{base(peer)}/api/v1/teg/fx/reserve-keeper", headers=hdr(tok), timeout=30)
+    cfg = r.get("config") if isinstance(r, dict) and isinstance(r.get("config"), dict) else (r if isinstance(r, dict) else {})
+    ccy = str(cfg.get("anchor_currency") or "").strip().upper()
+    return ccy if st == 200 and cfg.get("enabled") is True and ccy else ""
+
+
+def fx_peer_cap(raw: Optional[str]) -> Tuple[str, bool]:
+    """(cap, given) from --fx-peer-cap. Empty means the default and nothing given. A cap is a number of 0 or more, read the
+    way the TEG reads it; anything else raises ValueError, because an entry whose cap the TEG cannot read names no peer."""
+    s = (raw or "").strip()
+    if not s:
+        return FX_PEER_CAP_DEFAULT, False
+    try:
+        v: Optional[Decimal] = Decimal(s)
+    except (InvalidOperation, ValueError):
+        v = None
+    if v is None or not v.is_finite() or v < 0:
+        raise ValueError(f"--fx-peer-cap must be a number of 0 or more (the peer's units per 24 hours on this frame's "
+                         f"TEG), got {s!r}")
+    return s, True
+
+
+def _fx_entry_domain(entry: str) -> str:
+    return entry.partition("=")[0].strip().lower()
+
+
+def _fx_entry_names(entry: str, td: str) -> bool:
+    """True when one TEG_FX_PEERS entry names `td` as the TEG reads it: `<td>=<cap>`, the cap a number of 0 or more."""
+    domain, sep, raw = entry.partition("=")
+    if domain.strip().lower() != td or not sep:
+        return False
+    try:
+        v = Decimal(raw.strip())
+    except (InvalidOperation, ValueError):
+        return False
+    return v.is_finite() and v >= 0
+
+
+def fx_peer_entry(text: str, td: str) -> Optional[str]:
+    """The TEG_FX_PEERS entry that names `td` in a frame's env (the last readable one, as the TEG keeps the last), or None."""
+    td = (td or "").strip().lower()
+    hits = [x.strip() for x in (env_get(text, TEG_FX_PEERS_KEY) or "").split(",") if _fx_entry_names(x.strip(), td)]
+    return hits[-1] if hits else None
+
+
+def merge_fx_peer(text: str, key: str, td: str, cap: str, *, replace: bool) -> Tuple[str, bool]:
+    """A TEG's FX peer list (`<trust domain>=<cap>,...`). A peer the list does not name is appended with `cap`. An entry that
+    already names it keeps its cap, so a cap raised by hand survives a re-run, unless `replace` (the run named a cap): then
+    the peer's entries become one, with that cap, where the first stood. An entry for the peer the TEG cannot read is
+    replaced either way. Other peers and their order are kept."""
+    td = (td or "").strip().lower()
+    cur = [x.strip() for x in (env_get(text, key) or "").split(",") if x.strip()]
+    if not replace and any(_fx_entry_names(x, td) for x in cur):
+        return text, False
+    out: List[str] = []
+    placed = False
+    for x in cur:
+        if _fx_entry_domain(x) == td:
+            if not placed:
+                out.append(f"{td}={cap}")
+                placed = True
+            continue
+        out.append(x)
+    if not placed:
+        out.append(f"{td}={cap}")
+    return upsert_env_line(text, key, ",".join(out)) if out != cur else (text, False)
+
+
+def teg_fx_peer_env(text: str, me: Dict[str, Any], peer: Dict[str, Any], cap: str, *, replace: bool) -> Tuple[str, List[str]]:
+    """The peer on THIS frame's TEG (TEG_FX_PEERS). A payment from the peer into this frame's currency is paid out of this
+    frame's FX reserve: the peer's registry reads the reserve and moves units out of it on this TEG, through the route that
+    post_approve_env writes on the PEER's env when THIS frame has an @fx_router DID. So this frame names the peer exactly
+    when it has a router DID itself; a frame without one is paid by no route and names no peer."""
+    if not str(me.get("router_did") or "").startswith("did:") or not peer.get("td"):
+        return text, []
+    text, ch = merge_fx_peer(text, TEG_FX_PEERS_KEY, peer["td"], cap, replace=replace)
+    return text, ([TEG_FX_PEERS_KEY] if ch else [])
+
+
 def keeper_body(own_ticker: str, anchor_ticker: str) -> Dict[str, Any]:
     body: Dict[str, Any] = {"enabled": True, "anchor_currency": anchor_ticker, "ratio_vs_anchor": "1"}
     body.update(KEEPER_FLOATS)
@@ -225,7 +317,8 @@ def frame_facts(stack_dir: str) -> Dict[str, Any]:
     name = meta["name"]
     public_url = (meta.get("public_url") or env.get("PUBLIC_URL") or "").rstrip("/")
     host = urllib.parse.urlparse(public_url).hostname or f"{name}.{DOMAIN}"
-    _ov = admin_creds_override(name) or {}
+    # V0680 80-KC: the CURRENT login from the frame admins' secret files (73-R1's override first); the env file's standup password last
+    _ov = admin_creds_override(name) or extras.frame_admin_login(name, env)
     return {
         "name": name, "ts": meta.get("ts"), "stack_dir": sd,
         "frame_label": meta.get("frame_label") or name, "env_label": meta.get("env_label") or "sandbox",
@@ -369,6 +462,25 @@ def install_issued_licence(issuer: Dict[str, Any], holder: Dict[str, Any], holde
 
 # ── the dance ────────────────────────────────────────────────────────────────────────────────────
 
+APPROVE_UNVERIFIED_WAIT_S = 300   # a few licence cycles (one per federation-sync cycle, 30 s on the sandbox)
+APPROVE_UNVERIFIED_STEP_S = 15
+
+
+def approve_could_not_verify(st: int, r: Any) -> bool:
+    """V0680 80-FX: True for the approve refusal that says the approver could not verify a presented licence YET, and for
+    no other answer. The approve route verifies against the licence lists of the gunicorn worker that takes the request
+    (services/federation_licence._LISTS, in-process); a worker that has not itself led a licence cycle since the
+    registry's boot holds none, so right after the federate step's own recreate an approve is refused with "no verified
+    licence list from <genesis>" whatever licence the peer presented (measured 2026-11-29 on Sandbox Gallery, 4 workers,
+    and sbx-alpha, 8). A licence that IS bad (revoked, suspended, expired, unsigned) or none presented is not this."""
+    if st != 403:
+        return False
+    d = str(r)
+    if "federation licence required" not in d:
+        return False
+    return "no verified licence list from " in d or bool(re.search(r"the licence list from \S+ is \d+ s old \(max \d+\)", d))
+
+
 def completed_invitation_for(approver: Dict[str, Any], tok: str, peer_td: str) -> Optional[Dict[str, Any]]:
     st, r = http("GET", f"{base(approver)}/api/v1/admin/federation/frame-invitations?status=completed", headers=hdr(tok))
     items = (r.get("invitations") or r.get("items") or []) if isinstance(r, dict) else []
@@ -402,9 +514,16 @@ def ensure_approved(approver: Dict[str, Any], tok: str, peer: Dict[str, Any], no
     if st >= 300 or not isinstance(r, dict) or not r.get("id"):
         raise SystemExit(f"federate: [{approver['name']}] invitation describing {peer['name']} refused HTTP {st}: {str(r)[:200]}")
     inv = r["id"]
-    st, r = http("POST", f"{base(approver)}/api/v1/admin/federation/frame-invitations/{inv}/approve",
-                 {"notes": notes, **approve_licence_fields(approver_lic or {}, described_lic or {}, plan)},
-                 headers=hdr(tok), timeout=240)
+    deadline = time.time() + APPROVE_UNVERIFIED_WAIT_S
+    while True:
+        st, r = http("POST", f"{base(approver)}/api/v1/admin/federation/frame-invitations/{inv}/approve",
+                     {"notes": notes, **approve_licence_fields(approver_lic or {}, described_lic or {}, plan)},
+                     headers=hdr(tok), timeout=240)
+        if not (approve_could_not_verify(st, r) and time.time() < deadline):
+            break
+        log(f"federate: [{approver['name']}] approve of {peer['name']}: the worker that took it holds no verified licence list "
+            f"yet; asking again in {APPROVE_UNVERIFIED_STEP_S} s (the same invitation {inv})")
+        time.sleep(APPROVE_UNVERIFIED_STEP_S)
     if st >= 300 or not isinstance(r, dict):
         raise SystemExit(f"federate: [{approver['name']}] approve of {peer['name']} refused HTTP {st}: {str(r)[:200]}")
     log(f"federate: [{approver['name']}] approved {peer['name']}: status={r.get('status')} peer_row={r.get('peer_registry_id')} "
@@ -422,9 +541,26 @@ def resync_es(f: Dict[str, Any], tok: str, peer_id: int) -> Dict[str, Any]:
     return r if isinstance(r, dict) else {}
 
 
+PEER_PAGE = 1000   # the route's own ceiling (limit le=1000)
+
+
+def all_peer_rows(f: Dict[str, Any], tok: str) -> List[Dict[str, Any]]:
+    """Every row of `f`'s peer table, page by page. V0680 80-FX: GET /admin/federation/peers/all answers 100 rows unless asked for
+    more, and sbx-alpha holds 113 (2026-11-29): the federate step's verify read one page, missed sbx-alpha's row for Sandbox Gallery
+    (row 129, ACTIVE frame) and stopped the run with "the pair is NOT federated - missing: sbx-alpha:peer_row"."""
+    rows: List[Dict[str, Any]] = []
+    skip = 0
+    while True:
+        st, r = http("GET", f"{base(f)}/api/v1/admin/federation/peers/all?limit={PEER_PAGE}&skip={skip}", headers=hdr(tok), timeout=60)
+        page = peer_list_rows(r) if st == 200 else []
+        rows += page
+        if len(page) < PEER_PAGE:
+            return rows
+        skip += PEER_PAGE
+
+
 def peer_row(f: Dict[str, Any], tok: str, td: str, want_active: bool = True) -> Dict[str, Any]:
-    st, r = http("GET", f"{base(f)}/api/v1/admin/federation/peers/all", headers=hdr(tok), timeout=60)
-    items = (r.get("items") or []) if isinstance(r, dict) else (r if isinstance(r, list) else [])
+    items = all_peer_rows(f, tok)
     rows = [p for p in items if isinstance(p, dict) and p.get("trust_domain") == td and p.get("peer_type") == "frame"]
     if want_active:
         rows = [p for p in rows if str(p.get("status", "")).upper() == "ACTIVE"] or rows
@@ -693,6 +829,48 @@ def add_peer_ledger_lane(name: str, peer_name: str, peer_es_port: int, *, log_fn
 
 # ── the step ─────────────────────────────────────────────────────────────────────────────────────
 
+def write_post_approve_envs(me: Dict[str, Any], peer: Dict[str, Any], cap: str, *, replace: bool,
+                            log_fn=None) -> Dict[str, List[str]]:
+    """Step 3 on BOTH frames, each env's bak first: the post-approve keys about the other frame (post_approve_env) and, on a
+    frame with an @fx_router DID, the other frame on its TEG's FX list (teg_fx_peer_env). Each env is read back for what the
+    merges must have written, and the step refuses when a merge matched nothing. Returns {frame name: changed keys}."""
+    _log = log_fn or log
+    changed: Dict[str, List[str]] = {}
+    for f, other in ((me, peer), (peer, me)):
+        envp = os.path.join(f["stack_dir"], ".env.frame-test")
+        bak = f"{envp}.bak-pre-federate-{other['name']}"
+        if not os.path.exists(bak):
+            subprocess.run(["cp", "-a", envp, bak], check=True)
+        txt = open(envp).read()
+        txt, keys = post_approve_env(txt, other)
+        txt, teg_keys = teg_fx_peer_env(txt, f, other, cap, replace=replace)
+        keys = keys + teg_keys
+        if keys:
+            open(envp, "w").write(txt)
+        changed[f["name"]] = keys
+        if not other.get("router_did", "").startswith("did:"):
+            _log(f"federate: {other['name']} has no @fx_router DID in its env — {f['name']} gets no FX keys for it (no route to nobody)")
+        _log(f"federate: [{f['name']}] env keys changed for {other['name']}: {keys or 'none (already there)'}")
+        # read-back: the merge that matched nothing is the class this driver keeps paying for
+        back = open(envp).read()
+        for k in ("FT_ES_CROSS_FRAME_PEERS", "FT_ES_KNOWN_INTERNAL_SERVICES", "FT_TRUSTED_SPIFFE_DOMAINS"):
+            v = env_get(back, k) or ""
+            needle = {"FT_ES_CROSS_FRAME_PEERS": other["td"] + "|", "FT_ES_KNOWN_INTERNAL_SERVICES": f"{other['name']}-registry",
+                      "FT_TRUSTED_SPIFFE_DOMAINS": other["td"]}[k]
+            if needle not in v:
+                raise SystemExit(f"federate: [{f['name']}] {k} does not carry {needle!r} after the merge — refusing")
+        if str(f.get("router_did") or "").startswith("did:"):
+            entry = fx_peer_entry(back, other["td"])
+            if not entry:
+                raise SystemExit(f"federate: [{f['name']}] {TEG_FX_PEERS_KEY} does not name {other['td']} after the merge — "
+                                 f"refusing (its TEG would refuse {other['name']}'s FX calls)")
+            _log(f"federate: [{f['name']}] its TEG names {other['name']} as an FX peer: {entry} (units per 24 h"
+                 f"{'' if TEG_FX_PEERS_KEY in teg_keys else ', kept as it was'})")
+        else:
+            _log(f"federate: [{f['name']}] has no @fx_router DID — its TEG names no FX peer for {other['name']}")
+    return changed
+
+
 def verify_layers(me: Dict[str, Any], tok: str, peer: Dict[str, Any]) -> Dict[str, Any]:
     row = peer_row(me, tok, peer["td"])
     fed = spire(me, "federation", "list"); bl = spire(me, "bundle", "list")
@@ -718,6 +896,10 @@ def run(args, ctx, meta, ports: Dict[str, int], log_fn=None) -> Dict[str, Any]:
     me["registry_port"] = ports.get("registry", me["registry_port"]); me["es_port"] = ports.get("es", me["es_port"])
     record: Dict[str, Any] = {"frame": me["name"], "peers": {}, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     anchor_ccy = (getattr(args, "fx_anchor", "") or "").upper()
+    try:
+        fx_cap, fx_cap_given = fx_peer_cap(getattr(args, "fx_peer_cap", ""))
+    except ValueError as exc:
+        raise SystemExit(f"federate: {exc}")
     for peer_dir in args.federate_with:
         peer = frame_facts(peer_dir)
         _log(f"federate: {me['name']} ({me['td']}) with {peer['name']} ({peer['td']}) from {peer_dir}")
@@ -778,29 +960,8 @@ def run(args, ctx, meta, ports: Dict[str, int], log_fn=None) -> Dict[str, Any]:
             seed_license(peer, key_for_peer, issuer=me["name"]); peer["has_license"] = True
         if key_for_me and not me["has_license"]:
             seed_license(me, key_for_me, issuer=peer["name"]); me["has_license"] = True
-        # 3. the post-approve env on both, baks first
-        changed: Dict[str, List[str]] = {}
-        for f, other in ((me, peer), (peer, me)):
-            envp = os.path.join(f["stack_dir"], ".env.frame-test")
-            bak = f"{envp}.bak-pre-federate-{other['name']}"
-            if not os.path.exists(bak):
-                subprocess.run(["cp", "-a", envp, bak], check=True)
-            txt = open(envp).read()
-            txt, keys = post_approve_env(txt, other)
-            if keys:
-                open(envp, "w").write(txt)
-            changed[f["name"]] = keys
-            if not other.get("router_did", "").startswith("did:"):
-                _log(f"federate: {other['name']} has no @fx_router DID in its env — {f['name']} gets no FX keys for it (no route to nobody)")
-            _log(f"federate: [{f['name']}] env keys changed for {other['name']}: {keys or 'none (already there)'}")
-            # read-back: the merge that matched nothing is the class this driver keeps paying for
-            back = open(envp).read()
-            for k in ("FT_ES_CROSS_FRAME_PEERS", "FT_ES_KNOWN_INTERNAL_SERVICES", "FT_TRUSTED_SPIFFE_DOMAINS"):
-                v = env_get(back, k) or ""
-                needle = {"FT_ES_CROSS_FRAME_PEERS": other["td"] + "|", "FT_ES_KNOWN_INTERNAL_SERVICES": f"{other['name']}-registry",
-                          "FT_TRUSTED_SPIFFE_DOMAINS": other["td"]}[k]
-                if needle not in v:
-                    raise SystemExit(f"federate: [{f['name']}] {k} does not carry {needle!r} after the merge — refusing")
+        # 3. the post-approve env on both, baks first (the peer on each FX-armed frame's TEG with it)
+        changed = write_post_approve_envs(me, peer, fx_cap, replace=fx_cap_given, log_fn=_log)
         # 3b. the same-origin ledger lane on BOTH consoles (the first frame's vhost predates the peer)
         for f, other in ((me, peer), (peer, me)):
             if other.get("es_port"):
@@ -843,7 +1004,8 @@ def run(args, ctx, meta, ports: Dict[str, int], log_fn=None) -> Dict[str, Any]:
         # 6. keepers on both, then the rates
         anchor = ""
         if peer.get("router_did", "").startswith("did:") and me.get("router_did", "").startswith("did:"):
-            anchor = anchor_ccy or peer["ticker"]   # the peer stood first: it is the anchor unless --fx-anchor says otherwise
+            # --fx-anchor, else the network's anchor as the peer's keeper holds it (V0680 80-FX), else the peer's ticker (a fresh peer)
+            anchor = anchor_ccy or network_anchor(peer, peer_tok) or peer["ticker"]
             for f, tok in ((me, my_tok), (peer, peer_tok)):
                 st, r = http("PUT", f"{base(f)}/api/v1/teg/fx/reserve-keeper", keeper_body(f["ticker"], anchor), headers=hdr(tok), timeout=60)
                 _log(f"federate: [{f['name']}] reserve keeper PUT (anchor {anchor}): HTTP {st}")

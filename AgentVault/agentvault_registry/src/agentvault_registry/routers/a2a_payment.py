@@ -308,12 +308,13 @@ async def _purse_refusal(db: AsyncSession, purse_did: str, amount: Decimal, targ
 def _purse_settle_bearer(purse_agent: Agent, hand_did: str) -> str:
     """A short-lived token for the PURSE, used once for the settlement's inner transfer and never returned. The
     ``act`` claim records why the registry acts as it (attribution, not extra authority — the exchange gateway's
-    and the canary hub's pattern); ``service:`` is no agent principal, so no delegated grant can ride it."""
+    and the canary hub's pattern); ``service:`` is no agent principal, so no delegated grant can ride it.
+    V0682 82-S2 (D34): minted through agent_token_claims, so it carries the purse's credential version like every agent
+    token, and a reset of the purse's credential ends it too."""
     from datetime import timedelta as _td
-    from agentvault_registry.security import create_access_token
+    from agentvault_registry.security import agent_token_claims, create_access_token
     return create_access_token(
-        {"sub": purse_agent.did, "type": "agent", "agent_id": str(purse_agent.id),
-         "act": {"sub": "service:a2a-settle", "reason": "anchored-hand", "hand": hand_did}},
+        agent_token_claims(purse_agent, act={"sub": "service:a2a-settle", "reason": "anchored-hand", "hand": hand_did}),
         expires_delta=_td(minutes=10),
     )
 
@@ -435,6 +436,11 @@ def _settlement_record_bodies(receiver_did: str, amount, message: str, local: bo
     return [dict(base, backend=backend) for backend in (None, "2pc")]
 
 
+class SettlementHeld(Exception):
+    """V0683 83-FE: the settlement's transfer was refused because the paying account's funds are held (HTTP 423):
+    nothing moved, and the token settles once the hold ends."""
+
+
 async def _settle_via_transfer(
     caller_jwt: str, receiver_did: str, amount: Decimal,
     db: AsyncSession, message: str = "",
@@ -468,10 +474,14 @@ async def _settle_via_transfer(
             body = {"receiver_did": receiver_did, "amount": str(amount)}
             if message:
                 body["message"] = message
+            # V0680 79-RB: a settlement of the payment committed at authorize: this registry's own marker over this key and body, so the
+            # regulated act is not checked again after the work was delivered (services/regulated_transfers; /teg/send carries it on)
+            from agentvault_registry.services import regulated_transfers as _rt
+            _raw, _marked = _rt.settlement_request(body, idempotency_key)
             resp = await client.post(
                 "http://localhost:8000/api/v1/teg/send",
-                json=body,
-                headers=headers,   # /teg/send forwards the Idempotency-Key to the inner endpoint
+                content=_raw,
+                headers={**headers, **_marked},   # /teg/send forwards the Idempotency-Key to the inner endpoint
             )
             if resp.status_code == 200:
                 data = resp.json()
@@ -489,7 +499,11 @@ async def _settle_via_transfer(
                 detail = resp.json().get("detail", resp.text[:200])
             except Exception:
                 detail = resp.text[:200]
+            if resp.status_code == 423:
+                raise SettlementHeld(str(detail)[:500])
             logger.error(f"[A2APay] /teg/send settlement failed ({resp.status_code}): {str(detail)[:300]}")
+        except SettlementHeld:
+            raise
         except Exception as e:
             logger.error(f"[A2APay] /teg/send settlement error: {e}")
         return None
@@ -518,14 +532,13 @@ async def _settle_via_transfer(
             )
             endpoint_name = "/teg/transfer"
         else:
+            # V0680 79-RB: the settlement of the payment committed at authorize carries this registry's own marker
+            from agentvault_registry.services import regulated_transfers as _rt
+            _raw, _marked = _rt.settlement_request({"receiver_did": receiver_did, "amount": str(amount), "message": message}, idempotency_key)
             resp = await client.post(
                 "http://localhost:8000/api/v1/teg/cross-registry-transfer",
-                json={
-                    "receiver_did": receiver_did,
-                    "amount": str(amount),
-                    "message": message,
-                },
-                headers=headers,
+                content=_raw,
+                headers={**headers, **_marked},
             )
             endpoint_name = "/teg/cross-registry-transfer"
 
@@ -544,10 +557,41 @@ async def _settle_via_transfer(
                 detail = resp.json().get("detail", resp.text[:200])
             except Exception:
                 detail = resp.text[:200]
+            if resp.status_code == 423:
+                raise SettlementHeld(str(detail)[:500])
             logger.error(f"[A2APay] {endpoint_name} failed ({resp.status_code}): {detail}")
+    except SettlementHeld:
+        raise
     except Exception as e:
         logger.error(f"[A2APay] Settlement error: {e}")
     return None
+
+
+async def _put_back_held(db: AsyncSession, auth_id: str, why: str) -> bool:
+    """V0683 83-FE: the transfer was refused because the payer's funds are held, so nothing moved: the token goes back to
+    where the settle took it from (consumed once verified, else authorized), never failed, and settles when the payer
+    settles it again after the hold. While a hold placed in enforce binds the payer's account (a hold of any source,
+    whatever this registry's switch says now), the expiry sweep keeps the token, and once the hold has ended the token
+    lives an hour more, so its payer can settle it again (background_tasks/a2a_payment_expiry._keep_held_tokens)."""
+    auth = await db.get(A2APaymentAuthorization, auth_id)
+    if not auth or auth.status != A2APaymentStatus.SETTLING.value:
+        return False
+    back = A2APaymentStatus.CONSUMED.value if auth.consumed_at else A2APaymentStatus.AUTHORIZED.value
+    res = await db.execute(
+        update(A2APaymentAuthorization)
+        .where(A2APaymentAuthorization.id == auth_id,
+               A2APaymentAuthorization.status == A2APaymentStatus.SETTLING.value)
+        .values(status=back))
+    await db.commit()
+    if not res.rowcount:
+        return False
+    if _A2A_PROM_AVAILABLE:
+        try:
+            A2A_PAYMENT_SETTLED_TOTAL.labels(result="held", registry=_a2a_registry_label()).inc()
+        except Exception:  # noqa: BLE001 — a count never disturbs the token it counts
+            pass
+    logger.warning(f"[A2APay] settlement of {auth_id} waits for a funds hold (back to {back}): {why[:300]}")
+    return True
 
 
 async def _notify_payer(event: str, auth: A2APaymentAuthorization, tx_id: Optional[str]) -> None:
@@ -607,10 +651,14 @@ async def _process_settlement_async(
     """
     try:
         async with AsyncSessionLocal() as db:
-            tx_id = await _settle_via_transfer(
-                caller_jwt, receiver_did, amount, db, message, contract_id,
-                idempotency_key=settlement_key,
-            )
+            try:
+                tx_id = await _settle_via_transfer(
+                    caller_jwt, receiver_did, amount, db, message, contract_id,
+                    idempotency_key=settlement_key,
+                )
+            except SettlementHeld as held:
+                await _put_back_held(db, auth_id, str(held))
+                return
             auth = await db.get(A2APaymentAuthorization, auth_id)
             if not auth:
                 logger.error(f"[A2APay] Background: auth {auth_id} not found")
@@ -748,6 +796,10 @@ async def authorize_payment(
     # Verify target agent DID format (local or federated — actual existence checked at settlement)
     if not req.target_agent_did or len(req.target_agent_did) < 10:
         raise HTTPException(400, "Invalid target agent DID")
+    # V0680 79-RB: the payment is COMMITTED here, so a payee on another registry is checked here (the cross_transfer feature and the
+    # transfer.cross_registry act; fx too when its frame settles in another unit), pre-escrow; its settlement is not checked again
+    from agentvault_registry.services import regulated_transfers as _rt
+    await _rt.check_commitment(db, sender_did=caller_did, payee_did=req.target_agent_did, amount=amount, actor=caller_did)
 
     # Check the payer's balance (from registry DB, synced from TEG). §TWOAGENT G5: the payer is the PURSE — the caller
     # itself, or for an anchored hand the wallet it spends from (see _payer_purse above).
@@ -1050,6 +1102,10 @@ async def settle_payment(
         settle_bearer = _purse_settle_bearer(purse_agent, current_agent.did)
         logger.info("[A2APay] settling %s from %s, the wallet hand %s spends from", auth.id, purse_did,
                     current_agent.did)
+    # V0682 82-FH: a payment the held account authorized waits for a review; before the claim, so the token stays as it is
+    # and settles once the hold ends (the TEG refuses the debit itself; this says so before the settlement runs detached)
+    from agentvault_registry.services import funds_hold as _fh
+    await _fh.payout_gate(db, purse_did, auth.target_agent_did, "a2a_settle")
 
     # ── ASYNC FIRE-AND-FORGET SETTLEMENT ─────────────────────────────────
     # Mark token as SETTLING and return immediately (~30ms).

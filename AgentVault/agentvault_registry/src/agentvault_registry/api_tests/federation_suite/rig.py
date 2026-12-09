@@ -316,16 +316,32 @@ def container_exists_and_runs(name: str) -> tuple:
     """(exists, running) for a container name — distinguishes 'never provisioned'
     from 'provisioned but stopped'. Docker answers `exec` on a STOPPED container
     with APIError 409, which reads like a transport error rather than the plain
-    fact that the thing is not running."""
+    fact that the thing is not running.
+
+    V0682 82-SM: (None, None) when docker could not be asked: no Docker socket (a frame shaped like production), or
+    docker failing for a reason other than a missing container. A read that could not be made is not a container that
+    does not exist (the nightly's card-lifecycle rows said "does not exist" of two containers that ran)."""
     import subprocess
+    from agentvault_registry.api_tests import http_road
+    if not http_road.docker_socket_present():
+        return (None, None)
     try:
         r = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", name],
                            capture_output=True, text=True, timeout=10)
     except Exception:
-        return (False, False)
+        return (None, None)
     if r.returncode != 0:
-        return (False, False)
+        missing = any(s in (r.stderr or "").lower() for s in ("no such object", "no such container"))
+        return (False, False) if missing else (None, None)
     return (True, r.stdout.strip() == "true")
+
+
+def container_unread_reason() -> str:
+    """V0682 82-SM: why container_exists_and_runs answered (None, None)."""
+    from agentvault_registry.api_tests import http_road
+    if not http_road.docker_socket_present():
+        return "this registry holds no Docker socket (a frame shaped like production), so docker cannot be asked"
+    return "docker inspect failed for a reason other than a missing container"
 
 
 async def _did_from_sidecar(container: str) -> str:
@@ -390,6 +406,10 @@ def require_running_container(name: str) -> None:
     is stopped is a fixture someone can start.
     """
     exists, running = container_exists_and_runs(name)
+    if exists is None:
+        raise PreconditionUnmet(
+            f"whether fixture container {name!r} exists and runs could not be read: {container_unread_reason()} "
+            f"(the test reads an agent DID out of it)")
     if not exists:
         raise PreconditionUnmet(
             f"fixture container {name!r} does not exist on this tier — the test "

@@ -11,7 +11,7 @@
   <div class="bl" data-testid="bl-root">
     <CodeChangesTabs current="code-changes-backlog" />
 
-    <header class="bl-hero">
+    <header class="bl-hero" data-tour="bl-hero">
       <span class="bl-eyebrow">{{ t('backlog.eyebrow', 'Governed code') }}</span>
       <h1>{{ t('backlog.title', 'Backlog') }}</h1>
       <p class="bl-lede">{{ t('backlog.lede', 'The work the protocol and your organizations want done. An item costs nothing until a decider schedules it; then it becomes a Guild order, with its bounty held and its test attached.') }}</p>
@@ -20,7 +20,7 @@
 
     <div v-if="loading && !page && !refusal" class="bl-note" role="status" data-testid="bl-loading">{{ t('backlog.loading', 'Reading the backlog') }}</div>
 
-    <section v-else-if="refusal" class="bl-card bl-nolink" data-testid="bl-nolink">
+    <section v-else-if="refusal" class="bl-card bl-nolink" data-testid="bl-nolink" data-tour="bl-nolink">
       <p>{{ refusal.sentence }}</p>
       <RepoAccountLink v-if="refusal.code === 'repo_account_required'" :status="repo" @linked="onLinked" />
     </section>
@@ -33,7 +33,7 @@
     <template v-else-if="page">
       <p v-if="!page.can_act && !elsewhere" class="bl-note" data-testid="bl-readonly">{{ readOnlyWords }}</p>
 
-      <div class="bl-scopes" role="group" :aria-label="t('backlog.scope.aria', 'Whose backlog')" data-testid="bl-scopes">
+      <div class="bl-scopes" role="group" :aria-label="t('backlog.scope.aria', 'Whose backlog')" data-testid="bl-scopes" data-tour="bl-scopes">
         <button v-for="s in scopes" :key="s.key" type="button" class="bl-scope" :class="{ on: scope === s.key }" :aria-pressed="scope === s.key ? 'true' : 'false'"
           :data-testid="`bl-scope-${s.key}`" @click="setScope(s.key)">
           {{ s.label }}<span v-if="s.count !== undefined" class="bl-count">{{ s.count }}</span>
@@ -67,8 +67,8 @@
       </p>
       <p v-if="actError" class="bl-error" role="alert" data-testid="bl-act-error">{{ actError }}</p>
 
-      <p v-if="!page.items.length" class="bl-note" data-testid="bl-none">{{ t('backlog.list.none', 'No item here.') }}</p>
-      <ul v-else class="bl-grid" data-testid="bl-list">
+      <p v-if="!page.items.length" class="bl-note" data-testid="bl-none" data-tour="bl-none">{{ t('backlog.list.none', 'No item here.') }}</p>
+      <ul v-else class="bl-grid" data-testid="bl-list" data-tour="bl-list">
         <li v-for="it in page.items" :key="it.id" class="bl-card bl-item" :data-testid="`bl-card-${it.id}`">
           <header class="bl-item-h">
             <RouterLink :to="{ name: 'code-changes-backlog-item', params: { itemId: it.id } }" class="bl-item-title">{{ it.title }}</RouterLink>

@@ -1486,7 +1486,7 @@ class DbStore:
             await _acceptance.settlement_gate(self.db, "guild_work_order", oid)
             out = await settle_submitted_order(self.db, oid, actor=actor, via="governed_code")
         except HTTPException as e:
-            if e.status_code != 409:
+            if e.status_code not in (409, 423):     # V0682 82-FH: 423, a payout that waits while the poster's funds are held
                 raise
             return {"ok": False, "why": str(e.detail)}
         return {"ok": True, "status": out.get("status"), "payout": out.get("payout"), "payee": out.get("payee")}

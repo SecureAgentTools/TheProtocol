@@ -42,8 +42,11 @@ describe('the builder page', () => {
 
   it('writes migration.yaml as the person types, and the registry\'s gate says what is missing until there is a name and a title', async () => {
     const w = mountIt()
-    expect(tid(w, 'mb-problems').text()).toMatch(/name/)
+    // V0681 80-F1: an untouched draft's checks wait for the first edit (the screenshot run met two red rules on it); the gate holds
+    expect(tid(w, 'mb-checks-waiting').exists()).toBe(true)
     expect(tid(w, 'mb-download').attributes('disabled')).toBeDefined()
+    await tid(w, 'mb-title').setValue('Orders to PostgreSQL')
+    expect(tid(w, 'mb-problems').text()).toMatch(/name/)
     await setBasics(w)
     expect(yamlOf(w)).toContain('name: orders-to-pg')
     expect(tid(w, 'mb-problems').text()).toMatch(/Nothing to fix/i)
@@ -52,6 +55,8 @@ describe('the builder page', () => {
 
   it('keeps a status line within reach on a phone: what is left to fix, how many sample rows map, and a way to the kit', async () => {
     const w = mountIt()
+    expect(tid(w, 'mb-bar').text()).toContain('Start filling in the template')        // V0681 80-F1: untouched, nothing counted in red
+    await tid(w, 'mb-title').setValue('Orders to PostgreSQL')
     expect(tid(w, 'mb-bar').text()).toMatch(/\d+ things? to fix/)
     await setBasics(w)
     expect(tid(w, 'mb-bar').text()).toContain('Nothing to fix')

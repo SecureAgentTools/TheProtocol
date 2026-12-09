@@ -2,7 +2,7 @@
      the default draws each step with who acts and what happens (the page that explains the way a change goes). On a phone the steps stack. -->
 <template>
   <ol class="cs" :class="{ compact, explain }" data-testid="cs">
-    <li v-for="(s, i) in steps" :key="s.key" class="cs-step" :class="s.state" :data-testid="`cs-${s.key}`" :data-state="s.state" :aria-current="s.state === 'current' ? 'step' : undefined">
+    <li v-for="(s, i) in steps" :key="s.key" class="cs-step" :class="s.state" :data-testid="`cs-${s.key}`" :data-tour="explain ? `cc-step-${s.key}` : undefined" :data-state="s.state" :aria-current="s.state === 'current' ? 'step' : undefined">
       <span class="cs-dot" aria-hidden="true">
         <Icon v-if="s.state === 'done'" name="mdi:check-circle" />
         <Icon v-else-if="s.state === 'stopped'" name="mdi:alert-circle-outline" />

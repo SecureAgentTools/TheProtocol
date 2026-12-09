@@ -60,12 +60,14 @@ def _route_methods(path: str) -> set:
 
 
 def route_mismatches(schema: dict, path: str, choices: List[str]) -> List[str]:
-    """What differs between a tool's input schema and the route it calls: the properties are the path parameters, all required, the read name's choices the closed lists."""
+    """What differs between a tool's input schema and the route it calls: the properties are the path parameters, all required, the read name's choices the closed lists.
+    V0683 83-GR: the read tool also takes `params`, a ledger read's question (the route's query), never required."""
     out = []
     params = re.findall(r"\{(\w+)\}", path)
     props = (schema.get("inputSchema") or {}).get("properties") or {}
     req = (schema.get("inputSchema") or {}).get("required") or []
-    if sorted(props) != sorted(params):
+    query = {"params"} if schema.get("name") == "theprotocol_getAuditGrantRead" else set()
+    if sorted(set(props) - query) != sorted(params) or not query <= set(props):
         out.append(f"properties {sorted(props)} != the route's path parameters {sorted(params)}")
     if sorted(req) != sorted(params):
         out.append(f"required {sorted(req)} != {sorted(params)}")

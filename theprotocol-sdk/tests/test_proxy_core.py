@@ -476,3 +476,64 @@ async def test_the_service_answers_health_and_metrics_over_http(tmp_path):
     finally:
         await runner.cleanup()
         p.close()
+
+
+# ── a mapping keyed on a value of the record, and when.all (V0683 83-PH) ─────────────────────────────────────────────
+
+def _keyed(tmp_path, items, **mapping):
+    m = {"name": "finished", "version": 1, "from": "feed", "to": "attest", "key": "$.payload.thing",
+         "fields": {"thing": "$.payload.thing", "v": "$.payload.v"}}
+    m.update(mapping)
+    return F.spec_doc(tmp_path, items=items, mappings=[m])
+
+
+async def test_a_mapping_keyed_on_a_value_delivers_that_thing_once_however_many_records_carry_it(tmp_path):
+    reg = F.FakeRegistry()
+    items = [{"id": "r1", "thing": "A", "v": 1}, {"id": "r2", "thing": "A", "v": 2}, {"id": "r3", "thing": "B", "v": 3}]
+    p = _proxy(tmp_path, reg, _keyed(tmp_path, items))
+    await _drain(p)
+    assert [e["attestation_data"]["claim"] for e in reg.effects] == [{"thing": "A", "v": 1}, {"thing": "B", "v": 3}]
+    assert p.outbox.counts() == {"pending": 0, "done": 2, "dead": 0}
+    assert p.counters[("tp_proxy_records_repeated_total", (("mapping", "finished"), ("source", "feed")))] == 1
+    p.close()
+
+
+async def test_a_record_without_a_value_at_the_mappings_key_is_a_dead_letter_naming_the_key(tmp_path):
+    reg = F.FakeRegistry()
+    items = [{"id": "r1", "v": 1}, {"id": "r2", "thing": None, "v": 2}, {"id": "r3", "thing": {"x": 1}, "v": 3}]
+    p = _proxy(tmp_path, reg, _keyed(tmp_path, items))
+    await _drain(p)
+    dead = p.outbox.dead_letters()
+    assert reg.effects == [] and len(dead) == 3
+    assert all("$.payload.thing" in d.last_error for d in dead)
+    p.close()
+
+
+async def test_when_all_takes_a_record_only_when_every_condition_holds(tmp_path):
+    reg = F.FakeRegistry()
+    items = [{"id": "r1", "kind": "x", "v": 1}, {"id": "r2", "kind": "x", "v": 7}, {"id": "r3", "kind": "y", "v": 7}]
+    doc = F.spec_doc(tmp_path, items=items, mappings=[{
+        "name": "both", "version": 1, "from": "feed", "to": "attest",
+        "when": {"all": [{"path": "$.payload.kind", "equals": "x"}, {"path": "$.payload.v", "in": [7]}]},
+        "fields": {"v": "$.payload.v", "id": "$.record_id"}}])
+    p = _proxy(tmp_path, reg, doc)
+    await _drain(p)
+    assert [e["attestation_data"]["claim"]["id"] for e in reg.effects] == ["r2"]
+    p.close()
+
+
+@pytest.mark.parametrize("when", [{"all": []}, {"all": [{}]}, {"all": "x"}, {"all": [{"path": "$.v"}], "path": "$.v"}])
+def test_a_when_all_that_is_not_a_list_of_conditions_alone_cannot_be_read(when):
+    from theprotocol.proxy.mapping import takes
+    from theprotocol.proxy.plugins import Record
+    with pytest.raises(ValueError, match="when.all"):
+        takes(when, Record(record_id="r", payload={"v": 1}))
+
+
+def test_a_control_lane_mapping_takes_no_key_and_a_key_is_a_path(tmp_path):
+    from theprotocol.proxy.spec import SpecError, parse
+    with pytest.raises(SpecError, match=r"mappings.0.key: .payload.thing. does not match"):
+        parse(_keyed(tmp_path, [], key="payload.thing"), base=tmp_path)
+    with pytest.raises(SpecError, match="a control-lane mapping keeps no outbox row, so it takes no key"):
+        parse(_keyed(tmp_path, [], lane="control"), base=tmp_path, check_plugins=False)
+    assert parse(_keyed(tmp_path, []), base=tmp_path).mappings[0].key == "$.payload.thing"

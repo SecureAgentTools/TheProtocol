@@ -95,6 +95,8 @@ def _fakes(drv, monkeypatch, stack):
         raise _Died(msg)
 
     monkeypatch.setattr(drv, "die", died)
+    # 82-CA's lifetime check reads real certificates with openssl; its own tests are in test_pinned_agentvault.py
+    monkeypatch.setattr(drv, "x509pop_lifetimes", lambda prov, certs_dir: "x509pop certificates live 3650 and 730 days")
 
 
 def _ctx(path="/opt/theprotocol/stack/sbx-1789500000"):
@@ -159,7 +161,7 @@ def test_a_fresh_standup_registers_the_entries_before_its_first_full_compose_up(
     monkeypatch.setattr(drv, "derive_run_values", lambda a, interactive=True: [])
     monkeypatch.setattr(drv, "kit_directory_default", lambda a: None)
     monkeypatch.setattr(drv, "preflight", lambda a: None)
-    monkeypatch.setattr(drv, "load_provisioner", lambda: stack)
+    monkeypatch.setattr(drv, "load_provisioner", lambda *a: stack)
     monkeypatch.setattr(drv, "build_ctx", lambda a, ts, p: ctx)
     monkeypatch.setattr(drv, "mutate_rendered", lambda c, a: None)
     monkeypatch.setattr(drv, "post_boot", lambda a, c, m, **kw: stack.events.append("post_boot"))
@@ -177,7 +179,7 @@ def _fresh_main(drv, monkeypatch, tmp_path, stack):
                                 port_auditor=8045)
     for fn, fake in (("validate_args", lambda a: []), ("derive_run_values", lambda a, interactive=True: []),
                      ("kit_directory_default", lambda a: None), ("preflight", lambda a: None),
-                     ("load_provisioner", lambda: stack), ("build_ctx", lambda a, ts, p: ctx),
+                     ("load_provisioner", lambda *a: stack), ("build_ctx", lambda a, ts, p: ctx),
                      ("mutate_rendered", lambda c, a: None),
                      ("post_boot", lambda a, c, m, **kw: stack.events.append("post_boot"))):
         monkeypatch.setattr(drv, fn, fake)
@@ -209,7 +211,7 @@ def test_a_resume_of_another_generation_is_refused_before_any_spire_write(drv, m
         "# frame-template-generation: mtlshops-t2\nservices:\n  {{REGISTRY_NAME}}-registry:\n    image: r\n")
     monkeypatch.setattr(drv, "TEMPLATES", str(templates))
     for fn, fake in (("validate_args", lambda a: []), ("derive_run_values", lambda a, interactive=True: []),
-                     ("kit_directory_default", lambda a: None), ("load_provisioner", lambda: stack)):
+                     ("kit_directory_default", lambda a: None), ("load_provisioner", lambda *a: stack)):
         monkeypatch.setattr(drv, fn, fake)
     monkeypatch.setattr(sys, "argv", ["standup_driver.py", "--name", "lantern", "--resume-stack-dir", str(sd),
                                       "--resume-from", "compose"])

@@ -141,6 +141,16 @@ def test_every_refusal_in_its_tables_is_raised_by_the_rail_at_that_status():
     raised: dict = {}
     for m in re.finditer(r"AcceptanceRefusal\((\d{3}), \"([a-z_]+)\"", src):
         raised.setdefault(m.group(2), set()).add(m.group(1))
+    # V0683 83-PB: a witness's refusals come from acceptance_witness (witness_problem returns (code, sentence), and both of
+    # its callers raise that at 409)
+    from agentvault_registry.services import acceptance_witness as aw
+    wsrc = Path(aw.__file__).read_text(encoding="utf-8")
+    for m in re.finditer(r"AcceptanceRefusal\((\d{3}), \"([a-z_]+)\"", wsrc):
+        raised.setdefault(m.group(2), set()).add(m.group(1))
+    assert "AcceptanceRefusal(409, why[0], why[1])" in wsrc and "AcceptanceRefusal(409, wwhy[0], wwhy[1])" in src
+    problem = wsrc.split("async def witness_problem", 1)[1].split("\nasync def ", 1)[0]
+    for code in re.findall(r'return "([a-z_]+)", ', problem):
+        raised.setdefault(code, set()).add("409")
     for status, code in rows:
         assert status in raised.get(code, set()), f"{code} is documented at {status}, raised at {sorted(raised.get(code, []))}"
     gate = Path(acc.__file__).read_text(encoding="utf-8").split("async def settlement_gate", 1)[1].split("\nasync def ", 1)[0]

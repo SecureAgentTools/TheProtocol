@@ -29,7 +29,9 @@ export const settingsTour: GuidedTour = {
         '**An API key** is for **you** — a long-lived token so a script, a CI job or the MCP bridge ' +
         'can act as your developer account without your password.\n\n' +
         '**An invitation code** is for **someone else** — on a registry that gates registration, it is ' +
-        'the only way a new person gets an account at all.\n\nThis tour creates one of each.',
+        'the only way a new person gets an account at all.\n\nAny member can create an API key, and this tour walks through it. ' +
+        'Invitation codes are an administrator\'s: as one, the tour goes on to create a code; as a member, it ends after your keys and ' +
+        'approvals.',
     },
     {
       id: 'open', title: 'Settings', anchor: 'set-tab-profile', placement: 'bottom', route: '/settings',
@@ -84,7 +86,7 @@ export const settingsTour: GuidedTour = {
       // §TOURTRUTH (2026-09-02) — the Invitations tab exists only where the registry requires invites AND the account may administer them; `inv-tab` keeps its honest centred card, the four behind it are skipped.
       id: 'inv-form', optional: true, title: 'Create a code', anchor: 'inv-form', placement: 'auto',
       body: 'Choose **how many** codes, **how many times each may be used** (1 = single-use, the safe ' +
-        'default), an optional **expiry**, and a **note** for your own records — "Team Technik", ' +
+        'default), an optional **expiry**, and a **note** for your own records — "Engineering team", ' +
         '"conference booth". The note is the only thing that will tell you later who a code was for.',
     },
     {
@@ -110,8 +112,8 @@ export const settingsTour: GuidedTour = {
         'A code that has already been redeemed is history, not a live grant, so it has no revoke button.',
     },
     {
-      id: 'outro', title: 'Both credentials, handled', placement: 'center',
-      body: 'You can now let a machine act as you (**API key**) and let a person in at all ' +
+      id: 'outro', title: 'Your credentials, handled', placement: 'center',
+      body: 'You can now let a machine act as you (**API key**); an administrator can also let a person in ' +
         '(**invitation code**).\n\nTwo habits worth keeping: describe every key so future-you knows what ' +
         'it is, and prefer **single-use** invite codes so one leaked link cannot become five accounts.\n\n' +
         'Everything here is also available over the API — see `/docs` on this registry.',

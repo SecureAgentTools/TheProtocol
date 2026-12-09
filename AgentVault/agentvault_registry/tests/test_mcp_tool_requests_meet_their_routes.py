@@ -79,6 +79,9 @@ def test_the_instrument_finds_what_its_controls_carry(survey):
     assert any(k == "TYPE" and "query -> limit" in d and "less than or equal to" in d for k, d in c["page_too_large"]), \
         c["page_too_large"]
     assert any(k == "UNDECLARED" and "?phase6_no_such" in d for k, d in c["undeclared_query"]), c["undeclared_query"]
+    # V0683 83-GR: a handler that reads the raw query itself is reported apart, also where its router postpones annotations
+    raw = [k for k, d in c["undeclared_raw_query"] if "?phase6_no_such" in d]
+    assert raw == ["UNDECLARED_RAW"], c["undeclared_raw_query"]
     assert [k for k, d in c["undeclared_body"] if "body.phase6_no_such" in d] == ["BODY_UNDECLARED"], c["undeclared_body"]
     # (the good request is an admin's at an admin route: ADMIN_ROUTE, which is reported and never gated, is all it carries)
     assert [x for x in c["good"] if x[0] != "ADMIN_ROUTE"] == [], f"a well-formed request was refused by the instrument: {c['good']}"

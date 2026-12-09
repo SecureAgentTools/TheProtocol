@@ -35,6 +35,14 @@ REMOTE_POSTER, WORKER, PAYEE = "did:theprotocol:host.example:poster", "did:thepr
 SALT = "5a" * 32     # 78-CF: the salt a host's version 2 claim commits to its relation with
 
 
+@pytest.fixture(autouse=True)
+def _no_funds_holds(monkeypatch):
+    # V0683 83-FF: a payout asks the funds holds in every mode; the stand-in session holds no hold table, and no hold
+    # binds anyone here (the holds' own tests: test_funds_hold_*_db.py)
+    from tests._doubles import no_funds_holds
+    no_funds_holds(monkeypatch)
+
+
 def run(c):
     return asyncio.run(c)
 

@@ -193,6 +193,16 @@ def _abs(base: str, path: Optional[str]) -> Optional[str]:
     return path if path.startswith("http") else base.rstrip("/") + "/" + path.lstrip("/")
 
 
+CARD_MAX_CHARS = 200000
+
+
+def _whole_card(card: Any) -> Optional[str]:
+    """V0671 71-X1: the card as stored and served (Registry.card): whole, or not at all. It was cut at 200,000 characters, which made a longer card
+    an unparseable fragment; such a card is now not kept, and the index answers null for it."""
+    text = json.dumps(card)
+    return text if len(text) <= CARD_MAX_CHARS else None
+
+
 async def sync_registry(client: httpx.AsyncClient, store: Store, base: str, hop: int, fed_status: Optional[str]) -> Optional[Dict[str, Any]]:
     card, err = await fetch_json(client, f"{base}/.well-known/registry-card.json")
     if card is None:
@@ -215,7 +225,7 @@ async def sync_registry(client: httpx.AsyncClient, store: Store, base: str, hop:
         reachable=1, card_epoch=((card.get("lifecycle") or {}).get("card_etag")),
         location=oper.get("location_label"), latitude=oper.get("latitude"), longitude=oper.get("longitude"),
         parent_name=None, federation_status=fed_status, hop=hop, last_sync_at=now(), last_error=None,
-        agents_indexed=(store.get_registry(name) or {}).get("agents_indexed", 0), card_json=json.dumps(card)[:200000],
+        agents_indexed=(store.get_registry(name) or {}).get("agents_indexed", 0), card_json=_whole_card(card),
         currency=(((card.get("fees") or {}).get("settlement_currency") if isinstance(card.get("fees"), dict) else None) or None),
     )
     return {"name": name, "trust_domain": (ident.get("trust_domain") or "").lower(), "tier": ident.get("tier"), "base": base, "verified": verified}
@@ -494,6 +504,61 @@ async def federation_status_map(client: httpx.AsyncClient, frame_base: str) -> D
     return {str(r.get("registry_name")).lower(): str(r.get("federation_status") or "") for r in items if r.get("registry_name")}
 
 
+def crawl_client_kwargs() -> Tuple[Dict[str, Any], bool]:
+    """The crawl's HTTP client settings (its SVID when it has one, the bundle it verifies the fabric with), and whether it holds an SVID.
+    One place, so a pinged re-read (V0674 74-X4) presents exactly what the crawl presents."""
+    _cert, _bundle = _client_identity()
+    _verify = _verify_for(ANCHORS[0] if ANCHORS else "", _bundle)
+    if _cert and isinstance(_verify, str):
+        # §DEPS (2026-09-27): httpx 0.28 drops `cert=` beside a CA PATH (the context it builds from the path is returned
+        # before the client-certificate step), and this image is built FROM a registry image that now carries 0.28:
+        # the crawl would offer no certificate to a fabric hop. The chain rides inside the context instead.
+        import ssl as _ssl
+        _ctx = _ssl.create_default_context(cafile=_verify)
+        _ctx.load_cert_chain(*_cert)
+        _verify = _ctx
+    return {"timeout": 20.0, "follow_redirects": False, "cert": _cert, "verify": _verify,
+            "headers": {"User-Agent": "theprotocol-directory/trial"}}, bool(_cert)
+
+
+# ── V0674 74-X4: the pinged re-read (directory/ping.py) ─────────────────────────────────────────────────────────────────
+# A ping only queues its registry here; a small loop reads each queued registry's card from the registry within the tick, as the
+# crawl reads it (sync_registry), never anything from the ping. Several pings before a tick are one read.
+REREAD_TICK_SECONDS = int(os.environ.get("DIRECTORY_REREAD_TICK_SECONDS", "5"))
+PENDING: Dict[str, Dict[str, Any]] = {}
+
+
+def schedule_reread(reg: Dict[str, Any]) -> None:
+    base = str(reg.get("public_url") or "").rstrip("/")
+    if base:
+        PENDING[base] = reg
+
+
+async def reread_pending(store: Store) -> int:
+    if not PENDING:
+        return 0
+    todo = dict(PENDING)
+    PENDING.clear()
+    kwargs, _ = crawl_client_kwargs()
+    async with httpx.AsyncClient(**kwargs) as client:
+        for base, reg in todo.items():
+            try:
+                got = await sync_registry(client, store, base, int(reg.get("hop") or 0), reg.get("federation_status"))
+                log.info("[directory] pinged re-read of %s: %s", reg.get("name"), "read" if got else "unreachable")
+            except Exception as e:  # noqa: BLE001 - one registry's failure never stops the others
+                log.warning("[directory] pinged re-read of %s failed: %s", reg.get("name"), e)
+    return len(todo)
+
+
+async def reread_forever(store: Store) -> None:
+    while True:
+        try:
+            await reread_pending(store)
+        except Exception:  # noqa: BLE001
+            log.exception("pinged re-read tick failed")
+        await asyncio.sleep(REREAD_TICK_SECONDS)
+
+
 async def sync_cycle(store: Store) -> Dict[str, Any]:
     t0 = time.time()
     # a cycle is FULL when the operator asked, when the extraction rule changed under the stored epochs, or on
@@ -506,22 +571,12 @@ async def sync_cycle(store: Store) -> Dict[str, Any]:
                                "hops_default": MAX_HOPS, "hops_by_registry": HOPS_BY_REGISTRY,
                                "extract_version": EXTRACT_VERSION, "extract_changed": extract_changed,
                                "registries": {}, "errors": []}
-    _cert, _bundle = _client_identity()
-    summary["client_identity"] = "svid" if _cert else "anonymous"
-    if not _cert:
+    kwargs, has_svid = crawl_client_kwargs()
+    summary["client_identity"] = "svid" if has_svid else "anonymous"
+    if not has_svid:
         log.warning("[directory] no SVID at %s — crawling ANONYMOUSLY. Every hop that asks for a "
                     "client certificate will treat this index as an unauthenticated stranger.", _CERT_DIR)
-    _verify = _verify_for(ANCHORS[0] if ANCHORS else "", _bundle)
-    if _cert and isinstance(_verify, str):
-        # §DEPS (2026-09-27): httpx 0.28 drops `cert=` beside a CA PATH (the context it builds from the path is returned
-        # before the client-certificate step), and this image is built FROM a registry image that now carries 0.28:
-        # the crawl would offer no certificate to a fabric hop. The chain rides inside the context instead.
-        import ssl as _ssl
-        _ctx = _ssl.create_default_context(cafile=_verify)
-        _ctx.load_cert_chain(*_cert)
-        _verify = _ctx
-    async with httpx.AsyncClient(timeout=20.0, follow_redirects=False, cert=_cert, verify=_verify,
-                                 headers={"User-Agent": "theprotocol-directory/trial"}) as client:
+    async with httpx.AsyncClient(**kwargs) as client:
         seen: Dict[str, int] = {}
         todo: List[Tuple[str, int]] = [(a, 0) for a in ANCHORS]
         fed: Dict[str, str] = {}

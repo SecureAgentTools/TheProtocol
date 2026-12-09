@@ -49,6 +49,14 @@ FRIEND = "did:theprotocol:eu.theprotocol.cloud:friend-0000"
 T = sw.T
 
 
+@pytest.fixture(autouse=True)
+def _no_funds_holds(monkeypatch):
+    # V0683 83-FF: a payout asks the funds holds in every mode; the stand-in session holds no hold table, and no hold
+    # binds anyone here (the holds' own tests: test_funds_hold_*_db.py)
+    from tests._doubles import no_funds_holds
+    no_funds_holds(monkeypatch)
+
+
 def _message(tid):
     """The settlement's message as settle_payment builds it for a settle without a task id."""
     return f"A2A service payment (token={tid[:8]}, task=n/a)"
@@ -72,6 +80,7 @@ def conn(monkeypatch):
     """The sweep's SQLite session; the payee is remote unless a test adds it to sw.LOCAL."""
     eng = sa.create_engine("sqlite://", poolclass=StaticPool)
     T.__table__.create(eng)
+    sw.hold_table(eng)
     c = eng.connect()
     sw.LOCAL.clear()
 
@@ -188,7 +197,9 @@ class _Capture:
     def __init__(self):
         self.posts = []
 
-    async def post(self, url, json=None, headers=None):
+    async def post(self, url, json=None, headers=None, content=None):
+        if json is None and content is not None:   # V0680 79-RB: a settlement sends its exact bytes (content=), with its marker
+            import json as _j; json = _j.loads(content)
         self.posts.append((url, dict(json or {}), dict(headers or {})))
         return types.SimpleNamespace(status_code=200, json=lambda: {"transfer_id": "unused", "status": "completed"},
                                      text="")

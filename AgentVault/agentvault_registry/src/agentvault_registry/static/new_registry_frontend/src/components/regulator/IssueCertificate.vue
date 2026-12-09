@@ -16,14 +16,14 @@
       {{ t('regulator.issue.noAgent', 'Act as the regulator\'s agent (the agent switcher in the header) to ask for and issue a certificate. Deciding it is another person\'s act.') }}
     </p>
 
-    <ol class="rgx-steps" data-testid="rg-steps">
+    <ol class="rgx-steps" data-testid="rg-steps" data-tour="regulator-steps">
       <li v-for="s in steps" :key="s.id" class="rgx-step" :data-step="s.id" :data-state="s.state">
         <span class="rgx-n">{{ s.n }}</span><span class="rgx-step-t">{{ s.label }}</span>
       </li>
     </ol>
 
     <!-- 1. the facts -->
-    <form v-if="claim && !frozen" class="rgx-form" data-testid="rg-form" @submit.prevent="prepare">
+    <form v-if="claim && !frozen" class="rgx-form" data-testid="rg-form" data-tour="regulator-form" @submit.prevent="prepare">
       <label class="rgx-f"><span>{{ t('regulator.issue.subjectTd', 'The frame it certifies (its trust domain)') }}</span>
         <input v-model="draft.subjectTrustDomain" type="text" autocomplete="off" spellcheck="false" data-testid="rg-in-subject" />
       </label>

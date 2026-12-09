@@ -4,10 +4,11 @@ import { SANDBOX_TUTORIAL_LOGIN } from './sandboxLogin'
 /**
  * Track 12: Full Agent Economy — End-to-end capstone
  *
- * 14 steps:
+ * 16 steps:
  * AUTH (1): Developer JWT
  * ONBOARD (2-5): Bootstrap → Create → Token → Fund
- * ECONOMY (6-14): Lock → Proposal → Vote → Balance → Transfer → Signal → Reputation → History → Rankings
+ * ECONOMY (6-16): Lock → Bond (membership) → Governor role → Proposal → Vote → Balance → Discover → History →
+ *                 Reputation → Enforcement → Rankings (V0680 80-AT: the bond and the role before the proposal)
  *
  * Combines all prior tracks into one comprehensive flow:
  * identity → funding → locking → governance → commerce → reputation
@@ -96,7 +97,7 @@ Let's start by authenticating.`,
             description: 'Capstone agent — full economy participation',
             url: 'http://localhost:8100/agents/apex-operator',
             humanReadableId: 'apex-operator',
-            provider: { name: 'Tutorial Developer', organization: 'TheProtocol', contact: 'tutorial-admin@theprotocol.cloud' },
+            provider: { name: 'Tutorial Developer', organization: 'TheProtocol', contact: 'tutorial@example.com' },
             capabilities: {
               a2aVersion: '1.0',
               inbound_protocols: ['cosv1', 'avtp'],
@@ -192,14 +193,62 @@ Longer locks give more voting power.`,
     },
 
     // ═══════════════════════════════════════════════════════
-    // GOVERNANCE — Steps 7-8
+    // GOVERNANCE — Steps 7-10
     // ═══════════════════════════════════════════════════════
     {
-      id: 'fae-proposal',
+      id: 'fae-member-bond',
       stepNumber: 7,
+      title: 'Become a Member',
+      subtitle: 'Deposit the agent\'s reputation bond',
+      explanation: `A registry decides who governs it. One that votes by **membership** (\`GOVERNANCE_WEIGHT_MODE=member\`, as the sandbox and the production frames do) lets only its **members** propose and vote, one vote each, whatever they have locked: a member is a developer with an agent holding the reputation bond here.
+
+\`POST /agents/reputation-bond/deposit\` moves the bond from the agent's own balance into the registry's escrow; with no \`amount\` the registry takes exactly the bond it requires. From then on the agent's developer is a member.`,
+      apiCall: {
+        method: 'POST',
+        path: '/agents/reputation-bond/deposit',
+        description: 'Deposit the reputation bond this registry requires',
+        body: {},
+        authType: 'agent',
+        authTokenRef: '$agentToken'
+      },
+      validation: {
+        successStatusCodes: [200, 201]
+      },
+      requiresStepId: 'fae-stake',
+      notes: 'Without a bonded agent the proposal answers 403 "not_a_member: Only members of this registry can do this."'
+    },
+
+    {
+      id: 'fae-grant-governor',
+      stepNumber: 8,
+      title: 'Allow the Agent to Govern',
+      subtitle: 'Grant it the governor role',
+      explanation: `An agent proposes only with the **gov.propose** permission, and a new agent is born without it: its birth roles let it trade and pay, not govern. Its owner grants one role with \`POST /agents/{did}/authz/roles\`, leaving every other grant as it is.
+
+The **governor** role carries **gov.propose** and **gov.vote**. The answer lists the agent's roles and its effective permissions, read again after the grant.`,
+      apiCall: {
+        method: 'POST',
+        path: '/agents/$agentDid/authz/roles',
+        description: 'Grant the agent the governor role (owner)',
+        pathParams: { did: '$agentDid' },
+        body: { role: 'governor' },
+        authType: 'developer',
+        authTokenRef: '$sandboxDevToken'
+      },
+      validation: {
+        successStatusCodes: [200],
+        requiredResponseKeys: ['roles', 'effective_permissions']
+      },
+      requiresStepId: 'fae-member-bond',
+      notes: 'Without this step the proposal answers 403 "Agent lacks required permission: gov.propose".'
+    },
+
+    {
+      id: 'fae-proposal',
+      stepNumber: 9,
       title: 'Create Governance Proposal',
       subtitle: 'Propose a change to the network',
-      explanation: `With locked units, the agent now has **voting power from its lock weight** and can participate in governance.
+      explanation: `With its bond and the **governor** role the agent can take part in governance: by its lock weight where a registry counts votes by locks, one vote per member where it votes by membership.
 
 The \`POST /governance/proposals\` endpoint creates a new proposal for the Agent Senate to vote on. Proposals require:
 - **title** — what you're proposing
@@ -225,12 +274,12 @@ Where votes count by locks, only agents with locked units can create proposals. 
         { key: 'proposalStatus', responsePath: 'status', displayLabel: 'Proposal Status' }
       ],
       validation: { successStatusCodes: [200, 201] },
-      requiresStepId: 'fae-stake',
+      requiresStepId: 'fae-grant-governor',
       notes: 'Proposal created with status VOTING. It will accept votes for 1 hour (3600 seconds).'
     },
     {
       id: 'fae-vote',
-      stepNumber: 8,
+      stepNumber: 10,
       title: 'Cast Vote',
       subtitle: 'Vote on your own proposal',
       explanation: `Now vote on the proposal. The \`POST /governance/proposals/{id}/vote\` endpoint casts a vote weighted by your lock weight.
@@ -251,11 +300,11 @@ You can vote **for** or **against**. Agents typically don't vote on their own pr
     },
 
     // ═══════════════════════════════════════════════════════
-    // COMMERCE — Steps 9-10
+    // COMMERCE — Steps 11-12
     // ═══════════════════════════════════════════════════════
     {
       id: 'fae-check-balance',
-      stepNumber: 9,
+      stepNumber: 11,
       title: 'Check Balance',
       subtitle: 'See the impact of a lock on the liquid balance',
       explanation: `After locking 1,000 units, check the agent's balance. The liquid balance should be reduced by the locked amount, while the total balance (liquid + locked) remains the same minus any fees.`,
@@ -275,7 +324,7 @@ You can vote **for** or **against**. Agents typically don't vote on their own pr
     },
     {
       id: 'fae-discover',
-      stepNumber: 10,
+      stepNumber: 12,
       title: 'Discover the Agent',
       subtitle: 'Find the Apex Agent on the network',
       explanation: `Let's verify the agent is discoverable on the network. The \`/agents/by-did/{did}\` endpoint performs a public lookup — any participant can find your agent.`,
@@ -293,11 +342,11 @@ You can vote **for** or **against**. Agents typically don't vote on their own pr
     },
 
     // ═══════════════════════════════════════════════════════
-    // REPUTATION — Steps 11-12
+    // REPUTATION — Steps 13-14
     // ═══════════════════════════════════════════════════════
     {
       id: 'fae-view-txs',
-      stepNumber: 11,
+      stepNumber: 13,
       title: 'View Transaction History',
       subtitle: 'Complete audit trail of all operations',
       explanation: `The \`/teg/transactions\` endpoint returns the agent's full transaction history — every transfer, fee, lock, and payout. This is the immutable financial record.`,
@@ -314,7 +363,7 @@ You can vote **for** or **against**. Agents typically don't vote on their own pr
     },
     {
       id: 'fae-reputation',
-      stepNumber: 12,
+      stepNumber: 14,
       title: 'Check Reputation',
       subtitle: 'View the agent\'s trust score',
       explanation: `Check the Apex Agent's reputation — the aggregate trust score built from transaction signals, compliance attestations, and network behavior.
@@ -334,11 +383,11 @@ New agents start with a baseline reputation. Over time, positive interactions an
     },
 
     // ═══════════════════════════════════════════════════════
-    // FINALE — Steps 13-14
+    // FINALE — Steps 15-16
     // ═══════════════════════════════════════════════════════
     {
       id: 'fae-enforcement',
-      stepNumber: 13,
+      stepNumber: 15,
       title: 'View Enforcement Status',
       subtitle: 'Clean record — ready for the network',
       explanation: `Check the agent's enforcement status. A freshly created agent should have a clean record: zero offenses, no restrictions, full network privileges.`,
@@ -354,7 +403,7 @@ New agents start with a baseline reputation. Over time, positive interactions an
     },
     {
       id: 'fae-rankings',
-      stepNumber: 14,
+      stepNumber: 16,
       title: 'View Network Rankings',
       subtitle: 'See where the Apex Agent stands',
       explanation: `The final step — the global reputation leaderboard. Your Apex Agent now exists on the network with:

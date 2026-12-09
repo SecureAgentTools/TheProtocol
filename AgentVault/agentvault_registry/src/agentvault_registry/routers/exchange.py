@@ -26,6 +26,7 @@ from agentvault_registry.database import get_db
 from agentvault_registry.models import Agent, Developer, ExchangeListing
 from agentvault_registry.security import get_current_agent, get_current_developer, require_admin_flag, require_agent_permission, enforce_agent_spend
 from agentvault_registry.services import exchange_service as svc
+from agentvault_registry.services.exchange_passport import passport_enabled as _passport_enabled
 from agentvault_registry.services.idempotency import idempotency_lookup, idempotency_store
 from agentvault_registry.services.idempotency.cache import agent_caller, developer_caller  # D6-777
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
@@ -412,7 +413,7 @@ async def create_listing(
     except svc.ExchangeError as e:
         raise _err(e)
     resp = _listing_public(l)
-    resp["note"] = "listing awaits admin approval (D15); IPO + trading open on approve"
+    resp["note"] = "listing awaits admin approval (D15); the launch and trading open on approve"
     await idempotency_store("exchange.listings", idempotency_key, body.model_dump(), resp, principal=me)
     return resp
 
@@ -1162,6 +1163,9 @@ async def ipo_buy(
     db: AsyncSession = Depends(get_db),
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ):
+    # V0680 80-RC: the regulated act is named exchange.launch, but the IRONKEY permission above and the idempotency scope below keep
+    # the name exchange.ipo. The permission sits in stored grants and in signed capability caveats (the console labels it a launch,
+    # services/permissionLabel.ts); a new scope would let a buy retried across the release miss its 24 h cache and be charged twice.
     # Jurisdiction Profiles (SPEC 2026-07-31): operator-declared feature restriction.
     # Deny-only, pre-escrow, before any money moves. Byte-inert while JURISDICTION_MODE=off.
     from agentvault_registry.services import jurisdiction as _juris
@@ -1212,11 +1216,11 @@ async def admin_approve(
     except svc.ExchangeError as e:
         raise _err(e)
     # REGAUTH (SPEC 2026-08-15): if the operator's jurisdiction profile declares
-    # that listing approval / IPO opening requires a recorded regulatory
+    # that listing approval / a launch opening requires a recorded regulatory
     # authorization, park this approval (409 + blockers checklist) until one is
     # on file. Approval IS the act that opens the market, so BOTH acts gate at
-    # this one seam: exchange.listing always, exchange.ipo additionally when the
-    # listing carries an IPO float. Byte-inert while JURISDICTION_MODE=off or
+    # this one seam: exchange.listing always, exchange.launch additionally when the
+    # listing carries a launch float. Byte-inert while JURISDICTION_MODE=off or
     # nothing is declared; parks BEFORE any state change (delta-irrelevant).
     from agentvault_registry.services import regulatory_auth as _regauth
     _actor = f"dev:{getattr(_admin, 'id', '?')}"
@@ -1224,7 +1228,7 @@ async def admin_approve(
         db, "exchange.listing", subject_ref=l.symbol, actor=_actor)
     if (l.ipo_float or 0) > 0:
         await _regauth.check_regulatory_authorization(
-            db, "exchange.ipo", subject_ref=l.symbol, actor=_actor)
+            db, "exchange.launch", subject_ref=l.symbol, actor=_actor)
     try:
         l = await svc.approve_listing(db, l.id)
     except svc.ExchangeError as e:
@@ -1473,6 +1477,7 @@ async def admin_gateway_keeper(
     terminal `abandoned` credits (re-armed to the max generation, genuinely
     undeliverable = real stranded value) and the sub-`REPAT_DUST` credits the
     worker skips. Powers the Ledger Forensics Stuck-Funds board. Pure read."""
+    import json as _json
     import os as _os
 
     from sqlalchemy import func
@@ -1519,9 +1524,23 @@ async def admin_gateway_keeper(
     except Exception:  # noqa: BLE001 — balance read is best-effort telemetry
         gw_balance = None
 
-    env_enabled = (_os.getenv("GATEWAY_KEEPER_ENABLED", "false") or "").strip().lower() in (
-        "1", "true", "yes", "on",
-    )
+    # V0682 82-S4 (F9): the keeper's four inputs, read as its worker reads them, and what its worker did. It runs only
+    # when all four are on; this status named two (the toggle and GATEWAY_KEEPER_ENABLED), so a frame without the
+    # passport switch or the TEG URL read a keeper that was on and never ran.
+    from agentvault_registry.background_tasks import gateway_float_keeper as _gk
+    from agentvault_registry.background_tasks import vitals as _vitals
+
+    env_in = _gk.env_inputs()
+    env_enabled = env_in["GATEWAY_KEEPER_ENABLED"]
+    inputs = {**env_in, "console_toggle": bool(cfg.enabled) if cfg else False}
+    snap = await _vitals.snapshot()
+    vitals_read = not snap.get("error")
+    row = next((w for w in snap.get("workers", []) if w.get("worker_id") == _gk.GatewayFloatKeeper.worker_id), None)
+    stamp = (row or {}).get("state") or {}
+    try:
+        last_stats = _json.loads(stamp["last_stats"]) if stamp.get("last_stats") else None
+    except (TypeError, ValueError):
+        last_stats = None
     # §VENUEGW — read the currency from the frame, never by parsing the DID. The
     # scoped shape still ends in the currency so this would have kept working, which
     # is precisely why it was worth removing: a naming choice should not be load-bearing.
@@ -1530,6 +1549,18 @@ async def admin_gateway_keeper(
     return {
         "enabled": bool(cfg.enabled) if cfg else False,
         "env_enabled": env_enabled,
+        "inputs": inputs,
+        "inputs_off": [k for k, v in inputs.items() if not v],
+        "worker": {
+            "started": _gk.started(),
+            "vitals_read": vitals_read,
+            "declared": row is not None if vitals_read else None,
+            "last_outcome": stamp.get("last_outcome") or None,
+            "last_cycle_at": stamp.get("last_cycle_at") or None,
+            "last_success_at": stamp.get("last_success_at") or None,
+            "last_error": stamp.get("last_error") or None,
+            "last_stats": last_stats,
+        },
         "buffer": float(cfg.buffer) if cfg else 0.0,
         "deadband_pct": float(cfg.deadband_pct) if cfg else None,
         "max_move_per_cycle": float(cfg.max_move_per_cycle) if cfg else None,
@@ -2068,7 +2099,7 @@ async def admin_overview(
         logger.warning(f"[AGORA-admin] escrow read failed for overview: {e}")
     return {
         "venue_enabled": svc.EXCHANGE_ENABLED,
-        "passport_enabled": os.getenv("EXCHANGE_PASSPORT_ENABLED", "false").lower() == "true",
+        "passport_enabled": _passport_enabled(),
         "global_halt": (halted or "false") == "true",
         "currency": os.getenv("FRAME_CURRENCY", "AVT"),
         "listings_by_status": listings_by,
@@ -2112,7 +2143,7 @@ async def passport_place_order(
     """①  relay the order to the foreign AGORA market over federation mTLS (home-vouched)
     ②  fund that market's gateway via /teg/send (auto-FX cross-frame)
     ③  notify that market; its sweeper opens the order on arrival."""
-    if _os.getenv("EXCHANGE_PASSPORT_ENABLED", "false").lower() != "true":
+    if not _passport_enabled():
         raise HTTPException(status_code=503, detail="AGORA Passport disabled on this registry")
     from agentvault_registry.services import exchange_passport as passport
 
@@ -2313,7 +2344,7 @@ async def passport_order_status(
     current_agent.did; no DID travels in the request). This is the poller's truth
     source: a passport buy's 200 is acceptance, not a fill.
     """
-    if _os.getenv("EXCHANGE_PASSPORT_ENABLED", "false").lower() != "true":
+    if not _passport_enabled():
         raise HTTPException(status_code=503, detail="AGORA Passport disabled on this registry")
     from agentvault_registry.services import exchange_passport as passport
 
@@ -2346,7 +2377,7 @@ async def passport_portfolio(
     §PASSPORTSELL P1: read-only relay to the foreign market's federation holdings view
     (scoped to the caller). The restart-proof rebuild source for passport holdings.
     """
-    if _os.getenv("EXCHANGE_PASSPORT_ENABLED", "false").lower() != "true":
+    if not _passport_enabled():
         raise HTTPException(status_code=503, detail="AGORA Passport disabled on this registry")
     from agentvault_registry.services import exchange_passport as passport
 

@@ -258,60 +258,42 @@ async def get_federation_network_stats(
     agent_count_result = await db.execute(agent_count_stmt)
     total_agents = agent_count_result.scalar() or 0
     
-    # Cross-registry agents = locally-cached cards that were federation-synced from a
-    # peer (their card_data.federation_metadata.source_registry is set). Portable JSONB
-    # count; 0 on any read error (best-effort stat, never blocks the endpoint).
+    # Every agent_cards figure in ONE pass (V0681 80-F2). Each card's federation source is read ONCE, behind OFFSET 0 so the planner
+    # cannot copy that read into each FILTER; measured on Sandbox Gallery (30,560 cards, 111 MB, 2026-11-30): the three scans this
+    # replaces took 553 + 1,336 + 253 ms, this pass 750 to 765 ms over the same rows, with the same figures. Best-effort like before:
+    # a read error leaves the figures at 0 and never blocks the endpoint.
+    #   crossRegistryAgents  cards federation-synced from a peer (card_data.federation_metadata.source_registry is set), any state
+    #   localAgents          active local cards (no federation source); activeAgents is the same count, kept for its consumers
+    #   paidServices         local cards whose pricing says payment_required (§TOURBLOG-3), any state
+    #   networkAgents        DISTINCT agent_did over active cards (§DISCFIX: mirrors of one agent collapse, name twins do not)
     cross_registry_agents = 0
-    try:
-        from sqlalchemy import text as _sql_text
-        cross_registry_agents = (await db.execute(_sql_text(
-            "SELECT COUNT(*) FROM agent_cards "
-            "WHERE card_data #>> '{federation_metadata,source_registry}' IS NOT NULL"
-        ))).scalar() or 0
-    except Exception:
-        cross_registry_agents = 0
-
-    # §TOURBLOG-3: network-wide ACTIVE/PAID counts for the discovery stat strip. The
-    # strip used to sum the visible page, which reads 0 on a first page of fresh
-    # federation mirrors. Local scope (no federation_metadata source) keeps the numbers
-    # coherent next to totalAgents. Best-effort like the cross-registry count above.
     active_agents_now = 0
     paid_services = 0
+    network_agents = 0
+    local_agents = 0
     try:
-        from sqlalchemy import text as _sql_text2
-        _row = (await db.execute(_sql_text2(
+        from sqlalchemy import text as _sql_text
+        _cards = (await db.execute(_sql_text(
             "SELECT "
-            "COUNT(*) FILTER (WHERE is_active AND card_data #>> '{federation_metadata,source_registry}' IS NULL), "
-            "COUNT(*) FILTER (WHERE (card_data #> '{pricing,payment_required}')::text = 'true' "
-            "AND card_data #>> '{federation_metadata,source_registry}' IS NULL) "
-            "FROM agent_cards"
+            "COUNT(*) FILTER (WHERE src IS NOT NULL), "
+            "COUNT(*) FILTER (WHERE is_active AND src IS NULL), "
+            "COUNT(*) FILTER (WHERE src IS NULL AND (card_data #> '{pricing,payment_required}')::text = 'true'), "
+            "COUNT(DISTINCT agent_did) FILTER (WHERE is_active AND agent_did IS NOT NULL) "
+            "FROM (SELECT is_active, agent_did, card_data, card_data #>> '{federation_metadata,source_registry}' AS src "
+            "FROM agent_cards OFFSET 0) c"
         ))).one()
-        active_agents_now = int(_row[0] or 0)
-        paid_services = int(_row[1] or 0)
+        cross_registry_agents = int(_cards[0] or 0)
+        local_agents = active_agents_now = int(_cards[1] or 0)
+        paid_services = int(_cards[2] or 0)
+        network_agents = int(_cards[3] or 0)
     except Exception:
         pass
 
-    # §DISCFIX (2026-08-03): honest additions for the reworked Discovery strip.
-    #   networkAgents  — DISTINCT agent_did over active cards = real network-wide
-    #                    agent count as seen from this registry (mirrors of one
-    #                    agent collapse; name collisions like the forge lineages
-    #                    do NOT). Matches /agent-cards/discover facets.total.
-    #   localAgents    — active local (non-mirror) cards.
-    #   activeAgents24h/15m — real liveness from agents.last_active_at, not the
-    #                    near-vacuous is_active listing flag.
-    network_agents = 0
-    local_agents = 0
+    # activeAgents24h/15m: real liveness from agents.last_active_at, not the near-vacuous is_active listing flag (§DISCFIX).
     active_24h = 0
     active_15m = 0
     try:
         from sqlalchemy import text as _sql_text3
-        _row3 = (await db.execute(_sql_text3(
-            "SELECT COUNT(DISTINCT agent_did) FILTER (WHERE agent_did IS NOT NULL), "
-            "COUNT(*) FILTER (WHERE card_data #>> '{federation_metadata,source_registry}' IS NULL) "
-            "FROM agent_cards WHERE is_active"
-        ))).one()
-        network_agents = int(_row3[0] or 0)
-        local_agents = int(_row3[1] or 0)
         _row4 = (await db.execute(_sql_text3(
             "SELECT COUNT(*) FILTER (WHERE last_active_at > now() - interval '24 hours'), "
             "COUNT(*) FILTER (WHERE last_active_at > now() - interval '15 minutes') "

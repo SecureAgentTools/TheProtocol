@@ -120,7 +120,7 @@ test('pocket_confirmations_approved_and_denied @phone-only', async ({ page, cont
 
     await steps.run('a-confirmation-approved-with-the-fingerprint', 'ui:developer', async () => {
       const c = await api.json('POST', '/api/v1/liability/challenges', { token: dev.token, body: {
-        mandate_id: mandateId, action_type: 'support_reply', action_ref: refs.approve, facts: { note: 'the console suite asks' } } })
+        mandate_id: mandateId, action_type: 'support.act', action_ref: refs.approve, facts: { note: 'the console suite asks' } } })
       expect(c.status, `the challenge (${JSON.stringify(c.body).slice(0, 160)})`).toBeLessThan(300)
       await page.reload({ waitUntil: 'domcontentloaded' })
       const head = page.locator('[data-testid="dq-presentable"]')
@@ -140,7 +140,7 @@ test('pocket_confirmations_approved_and_denied @phone-only', async ({ page, cont
 
     await steps.run('a-confirmation-denied-with-a-reason', 'ui:developer', async () => {
       const c = await api.json('POST', '/api/v1/liability/challenges', { token: dev.token, body: {
-        mandate_id: mandateId, action_type: 'support_reply', action_ref: refs.deny, facts: { note: 'the console suite asks again' } } })
+        mandate_id: mandateId, action_type: 'support.act', action_ref: refs.deny, facts: { note: 'the console suite asks again' } } })
       expect(c.status).toBeLessThan(300)
       await page.reload({ waitUntil: 'domcontentloaded' })
       await expect(page.locator('[data-testid="dq-presentable"]'), 'the phone shows it').toBeVisible({ timeout: 30_000 })

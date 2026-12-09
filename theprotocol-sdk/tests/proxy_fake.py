@@ -8,6 +8,7 @@ twice" from "kept twice". `mode` switches it: "ok", "down" (503), "refuse" (403)
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -156,6 +157,26 @@ class ListSource(Source):
 
     async def rewind(self, point):
         await self.ctx.state.set("cursor", None if point in ("", "start") else point)
+
+
+class MachineSource(Source):
+    """The machine's state as a fleet summarizer yields it (V0683 83-PH): each record a test puts in, in turn, for as
+    long as the proxy runs."""
+    name = "machine_source"
+    config_schema = {"type": "object"}
+
+    def __init__(self, config, ctx):
+        super().__init__(config, ctx)
+        self.queue: "asyncio.Queue[Record]" = asyncio.Queue()
+        self.n = 0
+
+    def put(self, **payload: Any) -> None:
+        self.n += 1
+        self.queue.put_nowait(Record(record_id=f"m-{self.n}", payload=payload))
+
+    async def records(self):
+        while True:
+            yield await self.queue.get()
 
 
 class KeylessAction(Action):

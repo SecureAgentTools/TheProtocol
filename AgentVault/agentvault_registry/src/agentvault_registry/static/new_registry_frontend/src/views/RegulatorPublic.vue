@@ -10,7 +10,7 @@
     <!-- V0679 79-JP: a demonstration authority's own page is framed as one, always: its name and its claim inside the caution frame. -->
     <component :is="claim?.demonstration ? DemonstrationAuthorityFrame : 'div'" class="rgp-authority"
                v-bind="claim?.demonstration ? { note: t('regulator.public.demoNote', 'A demonstration authority, not a real regulator: it authorizes nothing. The certificates it issues are for demonstration only and cover no regulated act.') } : {}">
-      <header data-testid="rgp-hero">
+      <header data-testid="rgp-hero" data-tour="regulator-public-hero">
         <div class="rgp-eyebrow"><Icon name="mdi:scale-balance" :size="14" /> {{ t('regulator.public.eyebrow', 'REGULATOR') }}</div>
         <h1 class="rgp-h1">{{ claim ? claim.authority || claim.name : t('regulator.public.title', 'Regulator') }}</h1>
         <p class="rgp-sub">
@@ -29,17 +29,17 @@
 
     <template v-else-if="claim">
 
-      <section class="rgp-card" data-testid="rgp-verify">
+      <section class="rgp-card" data-testid="rgp-verify" data-tour="regulator-verify">
         <h2 class="rgp-h2">{{ t('regulator.public.verifyTitle', 'Verify a certificate') }}</h2>
         <CertificateChecker :key-jwk="claim.key" :regulator-trust-domain="claim.trustDomain" :list="list" :licence="chain" />
       </section>
 
-      <section class="rgp-card" data-testid="rgp-withdrawn">
+      <section class="rgp-card" data-testid="rgp-withdrawn" data-tour="regulator-withdrawn">
         <h2 class="rgp-h2">{{ t('regulator.public.withdrawnTitle', 'The certificates it withdrew') }}</h2>
         <WithdrawalListCard :list="list" />
       </section>
 
-      <section class="rgp-card" data-testid="rgp-files">
+      <section class="rgp-card" data-testid="rgp-files" data-tour="regulator-files">
         <h2 class="rgp-h2">{{ t('regulator.public.filesTitle', 'What it publishes') }}</h2>
         <ul class="rgp-files">
           <li><a href="/.well-known/federation-licence.json" target="_blank" rel="noopener">/.well-known/federation-licence.json</a> <span>{{ t('regulator.public.fileLicence', 'its licence and the key its certificates are signed with') }}</span></li>

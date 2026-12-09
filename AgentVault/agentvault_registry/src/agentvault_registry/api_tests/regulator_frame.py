@@ -109,7 +109,7 @@ def certificate_rows(cert: str, lic: Dict[str, Any], lic_jws: str, claim: Dict[s
 
 
 async def run_checks(fetch: Fetch, base: str, admin_headers: Optional[Dict[str, str]] = None,
-                     now: Optional[dt.datetime] = None) -> List[Dict[str, Any]]:
+                     now: Optional[dt.datetime] = None, no_token_why: str = "") -> List[Dict[str, Any]]:
     """Every check, in order: [{group, name, ok (True | False | None = not measured), said}]."""
     now = now or dt.datetime.now(dt.timezone.utc)
     base = base.rstrip("/")
@@ -157,7 +157,8 @@ async def run_checks(fetch: Fetch, base: str, admin_headers: Optional[Dict[str, 
         verdict = me.get("verdict") or me.get("state") or (st or {}).get("verdict") if isinstance(st, dict) else None
         chk("G3", "its licence reads licensed (its own admin read)", verdict == "licensed", why or str(verdict))
     else:
-        not_measured("G3", "its licence reads licensed (its own admin read)", "the suite ran without this frame's admin token")
+        not_measured("G3", "its licence reads licensed (its own admin read)", "the suite ran without this frame's admin token"
+                     + (f": {no_token_why}" if no_token_why else ""))
     beta, why_b = await get_json(f"{base}/.well-known/federation-licence.json")
     lic_jws = (beta or {}).get("certificate") if isinstance(beta, dict) else None
     if not chk("G3", "its public licence document is readable", bool(lic_jws), why_b):

@@ -41,12 +41,13 @@ export const cockpitDeskTour: GuidedTour = {
     },
     {
       id: 'layouts', title: 'Layouts, and honest absence', anchor: 'cockpit-layouts', placement: 'bottom',
-      body: 'Triage, Money, Incident and Build are starting points; you can edit and save your own.\n\n' +
+      body: 'Triage, Money, Trading, Analytics, Incident, Build, Operations and Network are starting points; ' +
+        'you can edit and save your own.\n\n' +
         'A saved layout names panes as strings, so a pane that **cannot** exist on this ' +
         'deployment renders a tile saying so and why — rather than quietly vanishing. A door ' +
         'that is silently not there is worse than a door that says it is locked.\n\n' +
         'Press **Arrange** to add, move or remove panes — and to **rename or delete** a layout ' +
-        'you saved. The four starters are built into the registry, so they cannot be renamed or ' +
+        'you saved. The starters are built into the registry, so they cannot be renamed or ' +
         'deleted; the panel tells you that instead of just leaving the buttons out.',
     },
     {

@@ -28,6 +28,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from agentvault_registry.api_tests.federation_suite import own_developer, throwaways
 from agentvault_registry.api_tests.federation_suite.decorator import federation_test
+from agentvault_registry.api_tests.fixture_tags import FEDERATION_SUITE as _FIXTURE_TAGS   # V0681 80-FT
 from agentvault_registry.api_tests.federation_suite.rig import (
     FederationTestRig, AssertionResult, PreconditionUnmet,
     ensure_bonded,
@@ -264,7 +265,8 @@ async def _guild_lifecycle(rig: FederationTestRig, owners: list) -> AssertionRes
     # ── act ───────────────────────────────────────────────────────────────
     order, oref = await _call(rig, "sandbox-A", "guildPostOrder", {
         "title": f"fedsuite lifecycle {uuid.uuid4().hex[:6]}",
-        "bounty": _BOUNTY, "spec": "federation suite probe", "agent_jwt": poster["jwt"]})
+        "bounty": _BOUNTY, "spec": "federation suite probe", "required_skills": _FIXTURE_TAGS,   # V0681 80-FT: off the board
+        "agent_jwt": poster["jwt"]})
     if oref or not isinstance(order, dict):
         state["verdict"] = f"guildPostOrder refused: {oref}"
         return await rig.assert_within(

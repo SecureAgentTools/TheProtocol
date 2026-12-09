@@ -162,14 +162,19 @@ def _plain(result: Any) -> Any:
 # ---- the reads: a closed list per scope -----------------------------------------------------------------------------------
 
 ReadFn = Callable[[Any, Any, Any], Awaitable[Any]]      # (db, grant, issuer developer) -> data
+# V0683 83-GR: a read that takes a question (services/audit_ledger.QUESTIONS) is called with the checked question as a fourth argument
 
 
 async def _developer_account(db: Any, grant: Any, issuer: Any) -> Any:
     """The owner's own account export (Art. 20), minus what a grant never serves: the e-mail, notification and saved preferences, the support desk's
     conversations, and the webhook addresses (an address can carry a secret)."""
     from agentvault_registry.routers.developers import export_my_account
+    from agentvault_registry.services.audit_ledger import owned_agents
     body = _plain(await export_my_account(current_developer=issuer, db=db)) or {}
     if isinstance(body, dict):
+        # V0683 83-GR: the agents the owner owns now (an organization's accounts only while they own it), as every developer grant's read
+        owned = {d for (d, _c) in await owned_agents(db, issuer.id)}
+        body["agents"] = [a for a in body.get("agents") or [] if isinstance(a, dict) and a.get("did") in owned]
         for k in ("preferences", "support_tickets"):
             body.pop(k, None)
         if isinstance(body.get("profile"), dict):
@@ -182,27 +187,108 @@ async def _developer_account(db: Any, grant: Any, issuer: Any) -> Any:
     return body
 
 
+# V0682 82-S3 (F11): how the developer transactions read asks the ledger
+TX_WINDOW = dt.timedelta(days=31)      # the store's widest forensic search window
+TX_PAGE = 1000                         # the store's largest page
+TX_PARTIES_PER_READ = 40               # accounts per store read (the store takes 100; 40 keeps the request line well under 8 KB)
+TX_CAP = 10_000                        # the most transactions one read serves
+TX_SKEW = dt.timedelta(days=1)         # the reading starts a day before the account or its first agent was created (clocks differ)
+
+
 async def _developer_transactions(db: Any, grant: Any, issuer: Any) -> Any:
     """The ledger events of the owner's own agents, as the transaction export reads them (its helpers), never every account's: the scope is always the
-    owner's agents, even when the owner is a treasury administrator."""
-    from sqlalchemy import select
-    from agentvault_registry import models
+    owner's agents, even when the owner is a treasury administrator.
+
+    V0682 82-S3 (F11): it read the oldest 10,000 events of the whole frame and kept the owner's, so on a busy frame the answer missed every later
+    transaction and still read as complete. It asks the ledger itself now: the store's forensic search for the events whose parties (aggregate,
+    from, to, agent_did: teg_transactions' own helpers) include the owner's agents, newest first, window by window from now back to the day before
+    the owner's account or the first of its agents was created, whichever is earlier (an imported agent keeps its DID and history but is created
+    anew). The answer says what it covers (`window`) and whether it is all of it (`complete`: false when it reached TX_CAP). A store that does not
+    echo the parties filter would have answered every account's events; that read is refused, nothing served.
+
+    V0683 83-GR: a party that is not one of the owner's agents or the frame's own accounts reads "outside party N"; no memo or free text leaves.
+    """
     from agentvault_registry.routers import teg_transactions as tt
-    dids = {d for (d,) in (await db.execute(select(models.Agent.did).where(models.Agent.creator_developer_id == issuer.id))).all() if d}
-    events: Any = [] if not dids else await tt._es_get("/api/v1/events/", params={"limit": 10000})
-    if events is None:
-        raise AuditRefusal(503, "ledger_unreachable", "the ledger did not answer; nothing was served", {"Retry-After": "30"})
-    if isinstance(events, dict):
-        events = events.get("items", events.get("events", []))
-    out = []
-    for evt in events or []:
-        if evt.get("event_type", "") not in tt._TX_TYPES or not tt._in_scope(evt, dids):
-            continue
-        data = evt.get("data", {}) or {}
-        out.append({"id": str(evt.get("id", "")), "event_type": evt.get("event_type"), "aggregate_id": evt.get("aggregate_id", ""),
-                    "from": data.get("from", data.get("agent_did", "")), "to": data.get("to", data.get("agent_did", "")),
-                    "amount": str(data.get("amount", "0")), "timestamp": evt.get("timestamp", ""), "data": data})
-    return {"agents": sorted(dids), "transactions": out, "total": len(out), "source": "event_store"}
+    from agentvault_registry.services.audit_ledger import owned_agents
+    rows = await owned_agents(db, issuer.id)       # V0683 83-GR: the agents the owner owns now
+    dids = sorted({d for (d, _c) in rows if d})
+    now = dt.datetime.now(dt.timezone.utc)
+    if not dids:
+        return {"agents": [], "transactions": [], "total": 0, "complete": True, "window": None, "source": "event_store"}
+    starts = [_aware(c) for (d, c) in rows if d and isinstance(c, dt.datetime)]
+    if isinstance(getattr(issuer, "created_at", None), dt.datetime):
+        starts.append(_aware(issuer.created_at))
+    floor = min(starts, default=now - TX_WINDOW) - TX_SKEW
+    scope, types = set(dids), ",".join(sorted(tt._TX_TYPES))
+    seen: set = set()
+    out: List[Dict[str, Any]] = []
+    complete, end = True, now
+    while complete and end > floor:
+        start = max(floor, end - TX_WINDOW)
+        for i in range(0, len(dids), TX_PARTIES_PER_READ):
+            parties = ",".join(dids[i:i + TX_PARTIES_PER_READ])
+            offset = 0
+            while complete:
+                body = await tt._es_get("/api/v1/forensics/search", params={
+                    "start": start.isoformat(), "end": end.isoformat(), "event_type": types, "parties": parties,
+                    "limit": TX_PAGE, "offset": offset, "order": "desc"})
+                if body is None:
+                    raise AuditRefusal(503, "ledger_unreachable", "the ledger did not answer; nothing was served", {"Retry-After": "30"})
+                if not isinstance(body, dict) or (body.get("applied_filters") or {}).get("parties") != parties:
+                    raise AuditRefusal(503, "ledger_unfiltered", "the ledger could not read the account's agents alone; nothing was served",
+                                       {"Retry-After": "300"})
+                page = body.get("events") or []
+                for evt in page:
+                    eid = str(evt.get("id", ""))
+                    if eid in seen or evt.get("event_type", "") not in tt._TX_TYPES or not tt._in_scope(evt, scope):
+                        continue
+                    if len(out) >= TX_CAP:
+                        complete = False
+                        break
+                    seen.add(eid)
+                    out.append(evt)
+                if len(page) < TX_PAGE:
+                    break
+                offset += TX_PAGE
+            if not complete:
+                break
+        end = start
+    out.sort(key=lambda t: str(t.get("timestamp") or ""), reverse=True)
+    # V0683 83-GR: the answer names the parties as the ledger reads do: the owner's agents and the frame's own accounts as they are, every
+    # other party "outside party N" (the same N within the answer, in the order it first shows them); the data keeps the money fields only
+    from agentvault_registry.services import audit_ledger
+    names = audit_ledger.Names(dids)
+    txs: List[Dict[str, Any]] = []
+    for evt in out:
+        raw = evt.get("data", {}) or {}
+        shown = audit_ledger.project(evt, names)
+        txs.append({"id": shown["id"], "event_type": shown["event_type"], "aggregate_id": shown["aggregate_id"],
+                    "from": names(raw.get("from", raw.get("agent_did", ""))), "to": names(raw.get("to", raw.get("agent_did", ""))),
+                    "amount": str(raw.get("amount", "0")), "timestamp": shown["timestamp"], "data": shown["data"]})
+    return {"agents": dids, "transactions": txs, "total": len(txs), "complete": complete,
+            "window": {"start": floor.isoformat(), "end": now.isoformat()}, "source": "event_store"}
+
+
+async def _ledger_search(db: Any, grant: Any, issuer: Any, question: Dict[str, Any]) -> Any:
+    from agentvault_registry.services import audit_ledger
+    return await audit_ledger.search(db, grant, issuer, question)
+
+
+async def _ledger_trace(db: Any, grant: Any, issuer: Any, question: Dict[str, Any]) -> Any:
+    from agentvault_registry.services import audit_ledger
+    return await audit_ledger.trace(db, grant, issuer, question)
+
+
+async def _ledger_findings(db: Any, grant: Any, issuer: Any, question: Dict[str, Any]) -> Any:
+    from agentvault_registry.services import audit_ledger
+    return await audit_ledger.findings(db, grant, issuer, question)
+
+
+_LEDGER: Dict[str, Tuple[ReadFn, str]] = {
+    "ledger_search": (_ledger_search, "a search of the ledger events of the scope's accounts, in a window of at most 31 days"),
+    "ledger_trace": (_ledger_trace, "every leg of one transaction of the scope's accounts"),
+    "ledger_findings": (_ledger_findings, "the ledger checks over the scope's accounts' events, in a window of at most 7 days"),
+}
 
 
 def _org_actor(issuer: Any) -> Dict[str, Any]:
@@ -303,6 +389,7 @@ READS: Dict[str, Dict[str, Tuple[ReadFn, str]]] = {
         "account": (_developer_account, "the account's own export: profile, agents and cards, API-key and webhook metadata, memberships, purchases, legal acceptances"),
         "transactions": (_developer_transactions, "the ledger events of the account's own agents"),
         "openings": (_openings, "the attestation openings delivered under this grant, sealed to its opening key"),
+        **_LEDGER,
     },
     "organization": {
         "members": (_org_members, "the members: names and roles"),
@@ -314,6 +401,7 @@ READS: Dict[str, Dict[str, Tuple[ReadFn, str]]] = {
         "release_lines": (_org_release_lines, "its release lines (where this registry governs code)"),
         "content_changes": (_org_content_changes, "its content changes, its compliance packs among them"),
         "openings": (_openings, "the attestation openings delivered under this grant, sealed to its opening key"),
+        **_LEDGER,
     },
     "frame_money": dict(_FRAME_MONEY),
     "frame_compliance": {
@@ -325,8 +413,19 @@ READS: Dict[str, Dict[str, Tuple[ReadFn, str]]] = {
 }
 
 
-def read_list(scope_kind: str) -> List[Dict[str, str]]:
-    return [{"name": k, "reads": v[1]} for k, v in READS.get(scope_kind, {}).items()]
+# V0683 83-GR: a grant serves the reads its owner saw listed when it was opened. READS_VERSION is the list a grant opened now covers; a read
+# added later names the version it came with (SINCE), so it serves only grants opened from then on. A read taken away is gone for every grant.
+READS_VERSION = 2
+SINCE: Dict[str, int] = {name: 2 for name in _LEDGER}
+
+
+def reads_for(scope_kind: str, version: Any = READS_VERSION) -> Dict[str, Tuple[ReadFn, str]]:
+    v = int(version or 1)
+    return {k: fn for k, fn in READS.get(scope_kind, {}).items() if SINCE.get(k, 1) <= v}
+
+
+def read_list(scope_kind: str, version: Any = READS_VERSION) -> List[Dict[str, str]]:
+    return [{"name": k, "reads": v[1]} for k, v in reads_for(scope_kind, version).items()]
 
 
 # ---- the store -----------------------------------------------------------------------------------------------------------
@@ -417,7 +516,8 @@ def public(grant: Any, now: Optional[dt.datetime] = None) -> Dict[str, Any]:
             "revoked_by_developer_id": grant.revoked_by_developer_id, "revoke_reason": grant.revoke_reason, "rate_per_hour": grant.rate_per_hour,
             "read_count": int(grant.read_count or 0), "last_read_at": _iso(grant.last_read_at), "state": state_of(grant, now),
             "presence_method": getattr(grant, "presence_method", None),
-            "reads_available": read_list(grant.scope_kind)}
+            "reads_version": int(getattr(grant, "reads_version", None) or 1),
+            "reads_available": read_list(grant.scope_kind, getattr(grant, "reads_version", None))}
 
 
 def _require_enabled() -> None:
@@ -471,7 +571,8 @@ async def issue(db: Any, actor: Any, body: Dict[str, Any]) -> Dict[str, Any]:
         grantee_remote_registry=remote[0] if remote else None, grantee_remote_trust_domain=remote[1] if remote else None,
         grantee_remote_identity=remote[2] if remote else None, purpose=purpose,
         reference=_text(body.get("reference"), REFERENCE_MAX) or None, granted_by_developer_id=int(actor.id), created_at=now,
-        expires_at=now + dt.timedelta(days=days), rate_per_hour=default_rate_per_hour(), read_count=0, presence_method=presence)
+        expires_at=now + dt.timedelta(days=days), rate_per_hour=default_rate_per_hour(), read_count=0, presence_method=presence,
+        reads_version=READS_VERSION)
     db.add(row)
     await db.commit()
     await db.refresh(row)
@@ -571,8 +672,6 @@ def presence_max_fails() -> int:
 async def _remote_grantee(db: Any, body: Dict[str, Any]) -> Optional[Tuple[str, Optional[str], str]]:
     """V0671 71-A3: an auditor on another registry, named by that registry and their id there: (the peer's own name, its trust domain, the id).
     The registry must be an ACTIVE peer whose licence verdict is not refused; their reads arrive over the passport lane with their home's card."""
-    from sqlalchemy import func, select
-    from agentvault_registry import models
     from .federation_licence import REFUSED_STATES
     reg = str(body.get("grantee_remote_registry") or "").strip()
     ident = _text(body.get("grantee_remote_identity"), 255)
@@ -580,8 +679,10 @@ async def _remote_grantee(db: Any, body: Dict[str, Any]) -> Optional[Tuple[str, 
         return None
     if not (reg and ident):
         raise AuditRefusal(422, "remote_grantee", "an auditor on another registry is named by that registry and their id there")
-    peer = (await db.execute(select(models.PeerRegistry).where(func.lower(models.PeerRegistry.name) == reg.lower(),
-                                                               models.PeerRegistry.status == "ACTIVE"))).scalars().first()
+    # V0681 80-PP: a person names the auditor's registry as it names itself (its card), so 'Rosa Regulator' is EU's ACTIVE row
+    # 'rosa'; an ACTIVE row of that very name still comes first, and an inactive one is never the peer
+    from .peer_identity import peer_for_name
+    peer = await peer_for_name(db, reg)
     if peer is None:
         raise AuditRefusal(404, "no_peer", f"{reg} is not an active peer of this registry")
     if str(getattr(peer, "licence_state", "") or "") in REFUSED_STATES:
@@ -619,7 +720,49 @@ async def list_for(db: Any, actor: Any) -> Dict[str, Any]:
     about = (await db.execute(select(models.AuditGrant).where(or_(*conds)).order_by(models.AuditGrant.created_at.desc()).limit(200))).scalars().all()
     held = (await db.execute(select(models.AuditGrant).where(models.AuditGrant.grantee_developer_id == actor.id)
                              .order_by(models.AuditGrant.created_at.desc()).limit(200))).scalars().all()
-    return {"about_me": [public(g, now) for g in about], "held": [public(g, now) for g in held]}
+    about_out, held_out = [public(g, now) for g in about], [public(g, now) for g in held]
+    await _with_names(db, about_out + held_out)
+    return {"about_me": about_out, "held": held_out}
+
+
+def _public_name(*candidates: Any) -> Optional[str]:
+    """The first non-empty candidate that is not an e-mail address (an address never leaves in an answer, and a name typed as one is not a
+    name)."""
+    for c in candidates:
+        v = (c or "").strip() if isinstance(c, str) else ""
+        if v and "@" not in v:
+            return v
+    return None
+
+
+async def _with_names(db: Any, rows: List[Dict[str, Any]]) -> None:
+    """V0681 80-F2: each listed grant names who granted it (`granted_by_name`: the account's display name, else the name on it) and what it
+    covers (`scope_name`: the organization, or the audited account), so a grant never reads as "from developer #5003". None where nobody is
+    named. Two reads for the whole list; `public()` itself is unchanged."""
+    from sqlalchemy import select
+    from agentvault_registry import models
+    dev_ids = {int(r["granted_by_developer_id"]) for r in rows if r.get("granted_by_developer_id") is not None}
+    dev_ids |= {int(r["scope_ref"]) for r in rows if r.get("scope_kind") == "developer" and str(r.get("scope_ref") or "").isdigit()}
+    org_ids = {str(r["scope_ref"]) for r in rows if r.get("scope_kind") == "organization" and r.get("scope_ref")}
+    devs: Dict[int, str] = {}
+    if dev_ids:
+        for i, display, name in (await db.execute(select(models.Developer.id, models.Developer.display_name, models.Developer.name)
+                                                  .where(models.Developer.id.in_(sorted(dev_ids))))).all():
+            named = _public_name(display, name)
+            if named:
+                devs[int(i)] = named
+    orgs: Dict[str, str] = {}
+    if org_ids:
+        for i, name in (await db.execute(select(models.Organization.id, models.Organization.name)
+                                         .where(models.Organization.id.in_(sorted(org_ids))))).all():
+            named = _public_name(name)
+            if named:
+                orgs[str(i)] = named
+    for r in rows:
+        by = r.get("granted_by_developer_id")
+        r["granted_by_name"] = devs.get(int(by)) if by is not None else None
+        kind, ref = r.get("scope_kind"), str(r.get("scope_ref") or "")
+        r["scope_name"] = orgs.get(ref) if kind == "organization" else devs.get(int(ref)) if kind == "developer" and ref.isdigit() else None
 
 
 def answer_digest(answer: Any) -> str:
@@ -636,7 +779,8 @@ async def reads_of(db: Any, grant_id: str, limit: int = 500) -> List[Dict[str, A
     from agentvault_registry import models
     rows = (await db.execute(select(models.AuditGrantRead).where(models.AuditGrantRead.grant_id == grant_id)
                              .order_by(models.AuditGrantRead.read_at.desc(), models.AuditGrantRead.id.desc()).limit(limit))).scalars().all()
-    return [{"read_name": r.read_name, "endpoint": r.endpoint, "params_sha256": r.params_sha256, "rows_returned": r.rows_returned,
+    return [{"read_name": r.read_name, "endpoint": r.endpoint, "params_sha256": r.params_sha256, "question": getattr(r, "question", None),
+             "rows_returned": r.rows_returned,
              "reader_developer_id": r.reader_developer_id, "reader_remote": getattr(r, "reader_remote", None),
              "answer_sha256": getattr(r, "answer_sha256", None), "read_at": _iso(r.read_at)}
             for r in rows]
@@ -697,9 +841,11 @@ async def _reads_last_hour(db: Any, grant_id: str) -> int:
 
 async def _log_read(db: Any, grant: Any, read_name: str, endpoint: str, params: Dict[str, Any], rows: int, reader_id: Optional[int],
                     reader_remote: Optional[str] = None, answer_sha256: Optional[str] = None, now: Optional[dt.datetime] = None) -> None:
+    """One read's row: `params` is the checked question (V0683 83-GR), kept as asked beside its fingerprint (none for a read that takes none)."""
     from agentvault_registry import models
     now = now or _now()
     db.add(models.AuditGrantRead(grant_id=grant.id, read_name=read_name, endpoint=endpoint[:300], params_sha256=params_digest(params),
+                                 question=dict(params) if params else None,
                                  rows_returned=int(rows), reader_developer_id=int(reader_id) if reader_id is not None else None,
                                  reader_remote=reader_remote[:255] if reader_remote else None, answer_sha256=answer_sha256, read_at=now))
     grant.read_count = int(grant.read_count or 0) + 1
@@ -727,6 +873,15 @@ async def _same_home(db: Any, grant: Any, home: str, verified: Optional[Dict[str
     return await same_home(verified, home, grant.grantee_remote_registry, grant.grantee_remote_trust_domain, row_type)
 
 
+def policy_input(grant: Any, read_name: str, *, grant_live: bool, is_grantee: bool, in_scope: bool, issuer_holds: bool,
+                 params: Optional[Dict[str, Any]], question: Optional[Dict[str, Any]], valid: bool) -> Dict[str, Any]:
+    """The facts the policy service judges a read on (identity-fabric/policies/agentvault_audit.rego): the grant's, and since V0683 83-GR the
+    read's own and its question's (services/audit_ledger.policy_facts)."""
+    from agentvault_registry.services import audit_ledger
+    return {"grant_live": grant_live, "is_grantee": is_grantee, "read_in_scope": in_scope, "issuer_holds": issuer_holds, "method": "GET",
+            "scope_kind": grant.scope_kind, "read_name": read_name, **audit_ledger.policy_facts(read_name, params, question, valid)}
+
+
 async def serve_read(db: Any, actor: Any, grant_id: str, read_name: str, *, endpoint: str, params: Optional[Dict[str, Any]] = None,
                      remote: Optional[Tuple[str, str]] = None, remote_home: Optional[Dict[str, Any]] = None) -> Any:
     """One read under a grant: every check, then the answer withheld of what never leaves, then its row in the read log, then the answer.
@@ -749,30 +904,42 @@ async def serve_read(db: Any, actor: Any, grant_id: str, read_name: str, *, endp
         raise AuditRefusal(404, "not_found", NOT_FOUND)
     now = _now()
     grant_live = live(grant, now)
-    in_scope = read_name in READS.get(grant.scope_kind, {})
+    available = reads_for(grant.scope_kind, getattr(grant, "reads_version", None))
+    in_scope = read_name in available
     issuer = await _issuer_still_holds(db, grant) if grant_live else None
-    python_allow = bool(grant_live and in_scope and is_grantee and issuer is not None)
-    allow = await shadow_check("agentvault/audit/allow", {
-        "grant_live": grant_live, "is_grantee": is_grantee, "read_in_scope": in_scope, "issuer_holds": issuer is not None,
-        "method": "GET", "scope_kind": grant.scope_kind}, python_allow, label="audit_grant")
+    # V0683 83-GR: the read's question, checked before anything is read; the policy service judges the same clamp beside Python
+    from agentvault_registry.services import audit_ledger
+    question: Dict[str, Any] = {}
+    asked_wrong: Optional[AuditRefusal] = None
+    if in_scope:
+        try:
+            question = audit_ledger.validate(read_name, params, now)
+        except AuditRefusal as e:
+            asked_wrong = e
+    python_allow = bool(grant_live and in_scope and is_grantee and issuer is not None and asked_wrong is None)
+    allow = await shadow_check("agentvault/audit/allow", policy_input(
+        grant, read_name, grant_live=grant_live, is_grantee=is_grantee, in_scope=in_scope, issuer_holds=issuer is not None,
+        params=params, question=question, valid=asked_wrong is None), python_allow, label="audit_grant")
     if not grant_live:
         raise AuditRefusal(403, state_of(grant, now), f"this grant is {state_of(grant, now)}")
     if not in_scope:
-        raise AuditRefusal(403, "out_of_scope", f"a {grant.scope_kind} grant reads only: {', '.join(READS.get(grant.scope_kind, {}))}")
+        raise AuditRefusal(403, "out_of_scope", f"this {grant.scope_kind} grant reads only: {', '.join(available)}")
     if issuer is None:
         raise AuditRefusal(403, "issuer_lapsed", "the authority that issued this grant no longer holds: it grants nothing")
+    if asked_wrong is not None:
+        raise asked_wrong
     if not allow:
         raise AuditRefusal(403, "policy", "refused by the frame's policy")
     if await _reads_last_hour(db, grant.id) >= int(grant.rate_per_hour or default_rate_per_hour()):
         raise AuditRefusal(429, "rate", f"this grant reads at most {grant.rate_per_hour} times an hour", {"Retry-After": "300"})
-    fn = READS[grant.scope_kind][read_name][0]
-    data = withheld(await fn(db, grant, issuer))
+    fn = available[read_name][0]
+    data = withheld(await (fn(db, grant, issuer, question) if read_name in audit_ledger.QUESTIONS else fn(db, grant, issuer)))
     previous = _aware(grant.last_read_at)
     # V0671 71-A6: the answer is whole before its row is written, and the row records its digest (the evidence manifest signs it)
     answer = {"grant_id": grant.id, "read": read_name, "served_at": now.isoformat(), "data": data}
     digest = answer_digest(answer)
     try:
-        await _log_read(db, grant, read_name, endpoint, params, count_rows(data), reader_id, reader_remote,
+        await _log_read(db, grant, read_name, endpoint, question, count_rows(data), reader_id, reader_remote,
                         answer_sha256=digest, now=now)
     except Exception as e:  # noqa: BLE001 — a read that cannot be logged is not served
         logger.warning("[AUDIT] read of grant %s not logged, so not served: %s", grant.id, type(e).__name__)

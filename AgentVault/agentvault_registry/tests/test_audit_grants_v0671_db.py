@@ -158,7 +158,10 @@ async def test_the_money_read_is_the_owners_agents_only(mk, monkeypatch):
                              "data": {"from": frm, "to": to, "amount": "1"}}
 
     async def es_get(path, params=None):
-        return [ev("e1", MINE, "did:x"), ev("e2", THEIRS, "did:y")]
+        # the store's forensic search (V0682 82-S3, F11): it answers here with an event outside the owner's agents too, which the read drops
+        assert path == "/api/v1/forensics/search" and params["parties"] == MINE, (path, params)
+        return {"events": [ev("e1", MINE, "did:x"), ev("e2", THEIRS, "did:y")], "count": 2,
+                "applied_filters": {"event_type": params["event_type"], "parties": params["parties"]}}
     monkeypatch.setattr(tt, "_es_get", es_get)
     gid = await grant(mk)
     r = await call(mk, AUDITOR, "GET", f"/api/v1/audit/{gid}/transactions")

@@ -43,6 +43,11 @@ export const PATTERN_RULES: Record<string, [string, string]> = {
   '\\.ics$': ['proxy.b.w.rule.ics', 'end with .ics'],
   '^[A-Z0-9]{2,10}$': ['proxy.b.w.rule.currency', 'be a code of 2 to 10 capital letters or digits'],
   '^/': ['proxy.b.w.rule.slash', 'start with /'],
+  // V0683: the patterns SDK 0.13.0 adds (a record path in a mapping, a SHA-256 digest, a payload field's name, an amount)
+  '^\\$': ['proxy.b.w.rule.recordPath', 'be a path into the record, starting with $, for example $.payload.id'],
+  '^[0-9a-f]{64}$': ['proxy.b.w.rule.sha256', 'be a SHA-256 digest: 64 characters, each a digit or a letter from a to f'],
+  '^[A-Za-z_][A-Za-z0-9_]{0,62}$': ['proxy.b.w.rule.field', 'use only letters, digits and underscore, start with a letter or underscore, and be at most 63 characters'],
+  '^\\d+(\\.\\d+)?$': ['proxy.b.w.rule.amount', 'be a number in digits, with a decimal point if it needs one, for example 5 or 12.50'],
 }
 
 const show = (v: Json): string => (typeof v === 'string' ? v : JSON.stringify(v))

@@ -27,10 +27,14 @@ def test_nothing_secret_or_personal_leaves_an_answer():
 def test_the_read_lists_are_closed_and_named_per_scope():
     assert ag.SCOPES == ("developer", "organization", "frame_money", "frame_compliance")
     # V0671 71-A7: both scopes that can ask for openings read them (sealed, served and logged like every read)
-    assert set(ag.READS["developer"]) == {"account", "transactions", "openings"}
-    assert set(ag.READS["organization"]) == {"members", "agents", "teams", "trail", "treasury", "work_orders", "release_lines", "content_changes",
-                                             "openings"}
-    assert [r["name"] for r in ag.read_list("developer")] == ["account", "transactions", "openings"]
+    # V0683 83-GR: a grant serves the list it was opened with; the list of version 1 is the one below, version 2 adds the ledger reads
+    assert set(ag.reads_for("developer", 1)) == {"account", "transactions", "openings"}
+    assert set(ag.reads_for("organization", 1)) == {"members", "agents", "teams", "trail", "treasury", "work_orders", "release_lines",
+                                                    "content_changes", "openings"}
+    assert [r["name"] for r in ag.read_list("developer", 1)] == ["account", "transactions", "openings"]
+    ledger = {"ledger_search", "ledger_trace", "ledger_findings"}
+    assert set(ag.READS["developer"]) == set(ag.reads_for("developer", 1)) | ledger
+    assert set(ag.READS["organization"]) == set(ag.reads_for("organization", 1)) | ledger
     # V0671 71-A2: the frame-wide scopes; compliance reads everything money reads, and more
     assert set(ag.READS["frame_money"]) == {"supply", "balances", "emission_policy"}
     assert set(ag.READS["frame_compliance"]) == {"supply", "balances", "emission_policy", "jurisdiction", "regulatory_authorizations", "code_changes"}

@@ -16,13 +16,13 @@
       </dl>
     </section>
 
-    <section class="wdp-sec" data-testid="wdp-money">
+    <section class="wdp-sec" data-testid="wdp-money" data-tour="wdp-money">
       <h3 class="wdp-k">{{ t('guildDesk.detail.money', 'Money') }}</h3>
       <p v-for="(line, i) in moneyLines" :key="i">{{ line }}</p>
-      <p v-if="holdLine" class="wdp-hold" data-testid="wdp-hold">{{ holdLine }}</p>
+      <p v-if="holdLine" class="wdp-hold" data-testid="wdp-hold" data-tour="wdp-hold">{{ holdLine }}</p>
     </section>
 
-    <section v-if="item.test || verdict" class="wdp-sec" data-testid="wdp-test">
+    <section v-if="item.test || verdict" class="wdp-sec" data-testid="wdp-test" data-tour="wdp-test">
       <h3 class="wdp-k">{{ t('guildDesk.detail.test', 'Test and verdict') }}</h3>
       <p v-if="item.test">{{ item.test.kind }} · {{ item.test.state }}</p>
       <p v-if="verdict">{{ verdict }}</p>
@@ -82,7 +82,7 @@
     </section>
 
     <p class="wdp-doors">
-      <RouterLink v-if="sections?.room" :to="{ name: 'desk-ourchat-thread', params: { id: sections.room } }" class="wdp-link" data-testid="wdp-room">
+      <RouterLink v-if="sections?.room" :to="{ name: 'desk-ourchat-thread', params: { id: sections.room } }" class="wdp-link" data-testid="wdp-room" data-tour="wdp-room">
         {{ t('guildDesk.detail.room', 'Its room') }}</RouterLink>
       <RouterLink v-if="disputeId" :to="{ name: 'disputes', query: { dispute: disputeId } }" class="wdp-link" data-testid="wdp-dispute">
         {{ t('guildDesk.detail.dispute', 'Its dispute') }}</RouterLink>
@@ -253,9 +253,9 @@ const disputeId = computed(() => (props.item.dispute?.id != null ? String(props.
 .wdp-sec { display: grid; gap: 4px; padding-top: 10px; border-top: 1px solid rgba(var(--nc-primary-rgb, 0, 210, 210), .12); }
 .wdp-sec p { margin: 0; }
 .wdp-k { margin: 0; font: 600 10px/1.2 'IBM Plex Mono', monospace; letter-spacing: .06em; text-transform: uppercase; color: var(--nc-text-muted, #8b97a8); }
-.wdp-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; }
+.wdp-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; }
 .wdp-facts dt { color: var(--nc-text-muted, #8b97a8); }
-.wdp-facts dd { margin: 0; display: grid; }
+.wdp-facts dd { margin: 0; display: grid; overflow-wrap: anywhere; }   /* V0681 80-F5: a long name wraps inside its column */
 .wdp-mute { color: var(--nc-text-muted, #8b97a8); font-size: 12px; }
 .wdp-hold { color: var(--nc-primary, #00d2d2); }
 .wdp-error { margin: 0; color: var(--nc-danger, #ff9b8a); }

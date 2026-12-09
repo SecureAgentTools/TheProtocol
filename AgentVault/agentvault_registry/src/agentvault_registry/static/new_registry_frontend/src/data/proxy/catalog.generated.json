@@ -52,6 +52,40 @@
     },
     "type": "object"
    },
+   "evidence": {
+    "additionalProperties": false,
+    "properties": {
+     "hold_work": {
+      "type": "boolean"
+     },
+     "record": {
+      "contains": {
+       "const": "delivered"
+      },
+      "items": {
+       "enum": [
+        "delivered",
+        "source_refused",
+        "registry_refused",
+        "dead_letter",
+        "control_dropped",
+        "breaker",
+        "dispatch_refused",
+        "spec"
+       ]
+      },
+      "type": "array",
+      "uniqueItems": true
+     },
+     "sink": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "sink"
+    ],
+    "type": "object"
+   },
    "identity": {
     "additionalProperties": false,
     "properties": {
@@ -89,15 +123,110 @@
     "items": {
      "additionalProperties": false,
      "properties": {
+      "dispatch": {
+       "additionalProperties": false,
+       "properties": {
+        "reported": {
+         "additionalProperties": false,
+         "properties": {
+          "path": {
+           "pattern": "^\\$",
+           "type": "string"
+          },
+          "source": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "source",
+          "path"
+         ],
+         "type": "object"
+        },
+        "weights_sha256": {
+         "pattern": "^[0-9a-f]{64}$",
+         "type": "string"
+        }
+       },
+       "required": [
+        "weights_sha256",
+        "reported"
+       ],
+       "type": "object"
+      },
       "fields": {
        "type": "object"
       },
       "from": {
        "type": "string"
       },
+      "key": {
+       "pattern": "^\\$",
+       "type": "string"
+      },
+      "lane": {
+       "enum": [
+        "record",
+        "control"
+       ]
+      },
       "name": {
        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$",
        "type": "string"
+      },
+      "personal": {
+       "additionalProperties": {
+        "maxLength": 300,
+        "minLength": 8,
+        "type": "string"
+       },
+       "minProperties": 1,
+       "type": "object"
+      },
+      "summarize": {
+       "additionalProperties": false,
+       "properties": {
+        "change": {
+         "additionalProperties": {
+          "minimum": 0,
+          "type": "number"
+         },
+         "type": "object"
+        },
+        "fields": {
+         "additionalProperties": {
+          "pattern": "^\\$",
+          "type": "string"
+         },
+         "minProperties": 1,
+         "type": "object"
+        },
+        "ring": {
+         "additionalProperties": false,
+         "properties": {
+          "age_s": {
+           "maximum": 31536000,
+           "minimum": 60,
+           "type": "integer"
+          },
+          "rows": {
+           "maximum": 10000000,
+           "minimum": 100,
+           "type": "integer"
+          }
+         },
+         "type": "object"
+        },
+        "window_s": {
+         "maximum": 86400,
+         "minimum": 1,
+         "type": "number"
+        }
+       },
+       "required": [
+        "fields"
+       ],
+       "type": "object"
       },
       "to": {
        "type": "string"
@@ -125,6 +254,24 @@
     "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$",
     "type": "string"
    },
+   "outbox": {
+    "additionalProperties": false,
+    "properties": {
+     "prune_done_after_s": {
+      "minimum": 3600,
+      "type": "integer"
+     },
+     "prune_every_s": {
+      "maximum": 86400,
+      "minimum": 60,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "prune_done_after_s"
+    ],
+    "type": "object"
+   },
    "registry": {
     "pattern": "^https?://",
     "type": "string"
@@ -150,12 +297,99 @@
    "service": {
     "additionalProperties": false,
     "properties": {
+     "anchors": {
+      "additionalProperties": false,
+      "properties": {
+       "every_s": {
+        "maximum": 86400,
+        "minimum": 60,
+        "type": "integer"
+       },
+       "sink": {
+        "minLength": 1,
+        "type": "string"
+       }
+      },
+      "required": [
+       "sink"
+      ],
+      "type": "object"
+     },
+     "clock_max_offset_ms": {
+      "maximum": 60000,
+      "minimum": 100,
+      "type": "integer"
+     },
      "enabled": {
       "type": "boolean"
      },
      "listen": {
       "pattern": "^[^:]*:\\d+$",
       "type": "string"
+     },
+     "park": {
+      "additionalProperties": false,
+      "properties": {
+       "evidence": {
+        "minLength": 1,
+        "type": "string"
+       },
+       "machine": {
+        "additionalProperties": false,
+        "properties": {
+         "answer": {},
+         "answer_for": {},
+         "charge": {},
+         "fault": {},
+         "order": {},
+         "read_at": {},
+         "source": {
+          "minLength": 1,
+          "type": "string"
+         },
+         "state": {},
+         "when": {
+          "type": "object"
+         }
+        },
+        "required": [
+         "source",
+         "state"
+        ],
+        "type": "object"
+       },
+       "max_age_ms": {
+        "maximum": 10000,
+        "minimum": 1,
+        "type": "integer"
+       },
+       "payload": {
+        "type": "object"
+       },
+       "repeat_s": {
+        "maximum": 3600,
+        "minimum": 5,
+        "type": "number"
+       },
+       "sink": {
+        "minLength": 1,
+        "type": "string"
+       },
+       "topic": {
+        "minLength": 1,
+        "type": "string"
+       },
+       "vars": {
+        "type": "object"
+       }
+      },
+      "required": [
+       "sink",
+       "topic",
+       "payload",
+       "machine"
+      ],
+      "type": "object"
      },
      "report_every_s": {
       "minimum": 10,
@@ -840,6 +1074,10 @@
        "minLength": 1,
        "type": "string"
       },
+      "min_free_mb": {
+       "minimum": 0,
+       "type": "integer"
+      },
       "mirror": {
        "properties": {
         "access_key": {
@@ -1061,6 +1299,182 @@
     "internal": false,
     "kind": "sink",
     "name": "journal"
+   },
+   {
+    "class": "theprotocol.proxy.sinks.mqtt:MqttSink",
+    "config_schema": {
+     "additionalProperties": false,
+     "properties": {
+      "client_id": {
+       "description": "The record lane's client; the control lane connects as <client_id>-control.",
+       "minLength": 1,
+       "type": "string"
+      },
+      "connect_timeout_s": {
+       "default": 10,
+       "description": "How long the first delivery waits for the first connection.",
+       "exclusiveMinimum": 0,
+       "maximum": 120,
+       "type": "number"
+      },
+      "control": {
+       "additionalProperties": false,
+       "properties": {
+        "max_age_ms": {
+         "default": 2000,
+         "maximum": 10000,
+         "minimum": 1,
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      },
+      "host": {
+       "description": "The broker's host name or address.",
+       "minLength": 1,
+       "type": "string"
+      },
+      "keepalive_s": {
+       "default": 60,
+       "maximum": 65535,
+       "minimum": 5,
+       "type": "integer"
+      },
+      "key_field": {
+       "description": "A top-level payload field the record's key is written into (the topic's schema must allow it); required on MQTT 3.1.1.",
+       "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+       "type": "string"
+      },
+      "key_property": {
+       "default": "tp-key",
+       "description": "MQTT 5: the user property the record's key rides in.",
+       "minLength": 1,
+       "type": "string"
+      },
+      "password": {
+       "type": "string",
+       "x-secret": true
+      },
+      "port": {
+       "description": "Default 8883 with tls, 1883 without.",
+       "maximum": 65535,
+       "minimum": 1,
+       "type": "integer"
+      },
+      "protocol": {
+       "default": "5",
+       "description": "5 (the default) or 3.1.1, which carries no user property: name key_field.",
+       "enum": [
+        "3.1.1",
+        "5",
+        5
+       ]
+      },
+      "puback_timeout_s": {
+       "default": 30,
+       "exclusiveMinimum": 0,
+       "maximum": 300,
+       "type": "number"
+      },
+      "tls": {
+       "additionalProperties": false,
+       "properties": {
+        "ca_file": {
+         "minLength": 1,
+         "type": "string"
+        },
+        "cert_file": {
+         "minLength": 1,
+         "type": "string"
+        },
+        "key_password": {
+         "type": "string",
+         "x-secret": true
+        },
+        "private_key": {
+         "type": "string",
+         "x-secret": true
+        }
+       },
+       "type": "object"
+      },
+      "topics": {
+       "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+         "lane": {
+          "default": "record",
+          "enum": [
+           "record",
+           "control"
+          ]
+         },
+         "min_interval_ms": {
+          "maximum": 5000,
+          "minimum": 0,
+          "type": "integer"
+         },
+         "retain": {
+          "type": "boolean"
+         },
+         "schema_file": {
+          "minLength": 1,
+          "type": "string"
+         },
+         "schema_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+         },
+         "stamp": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+           "counter": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+            "type": "string"
+           },
+           "time": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+            "type": "string"
+           }
+          },
+          "type": "object"
+         },
+         "template": {
+          "minLength": 1,
+          "type": "string"
+         }
+        },
+        "required": [
+         "template",
+         "schema_file",
+         "schema_sha256"
+        ],
+        "type": "object"
+       },
+       "description": "The closed list: name -> {template, lane, schema_file, schema_sha256, min_interval_ms, retain, stamp}.",
+       "minProperties": 1,
+       "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$"
+       },
+       "type": "object"
+      },
+      "username": {
+       "minLength": 1,
+       "type": "string"
+      }
+     },
+     "required": [
+      "host",
+      "client_id",
+      "topics"
+     ],
+     "type": "object"
+    },
+    "description": "Publish to an MQTT broker on a closed list of topic templates with pinned JSON Schemas: a record lane done at PUBACK, and a control lane that never queues (newest wins, an age limit)",
+    "internal": false,
+    "kind": "sink",
+    "name": "mqtt"
    },
    {
     "class": "theprotocol.proxy.quantum.plugins:QuantumSubmitSink",
@@ -1298,6 +1712,70 @@
    }
   ],
   "source": [
+   {
+    "class": "theprotocol.proxy.sources.a2a:A2ASource",
+    "config_schema": {
+     "additionalProperties": false,
+     "properties": {
+      "commit_timeout_s": {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      "listen": {
+       "pattern": "^[^:]*:\\d+$",
+       "type": "string"
+      },
+      "max_bytes": {
+       "minimum": 1024,
+       "type": "integer"
+      },
+      "min_amount": {
+       "pattern": "^\\d+(\\.\\d+)?$",
+       "type": "string"
+      },
+      "path": {
+       "pattern": "^/",
+       "type": "string"
+      },
+      "ready": {
+       "additionalProperties": false,
+       "properties": {
+        "max_age_s": {
+         "exclusiveMinimum": 0,
+         "maximum": 86400,
+         "type": "number"
+        },
+        "min_charge": {
+         "maximum": 100,
+         "minimum": 0,
+         "type": "number"
+        },
+        "retry_after_s": {
+         "maximum": 3600,
+         "minimum": 1,
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      },
+      "trusted_registries": {
+       "items": {
+        "pattern": "^https?://",
+        "type": "string"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "listen"
+     ],
+     "type": "object"
+    },
+    "description": "Paid A2A requests (message/send) for a machine: refused while it cannot take work, then the payment checked at the registry, then one record per payment token",
+    "internal": false,
+    "kind": "source",
+    "name": "a2a"
+   },
    {
     "class": "theprotocol.proxy.sources.filedrop:FileDropSource",
     "config_schema": {
@@ -1955,6 +2433,167 @@
     "name": "theprotocol_events"
    },
    {
+    "class": "theprotocol.proxy.sources.vda5050:Vda5050Source",
+    "config_schema": {
+     "additionalProperties": false,
+     "properties": {
+      "client_id": {
+       "description": "The name the broker keeps this source's session under: stable, and used by no other client.",
+       "minLength": 1,
+       "type": "string"
+      },
+      "finish_after_idle_s": {
+       "default": 0,
+       "description": "With a value, finish once subscribed and quiet this long (tp-proxy run --once); 0 listens until stopped.",
+       "minimum": 0,
+       "type": "number"
+      },
+      "format": {
+       "default": "json",
+       "description": "json (text when it is not JSON), text (base64 when it is not UTF-8) or bytes (base64).",
+       "enum": [
+        "json",
+        "text",
+        "bytes"
+       ]
+      },
+      "host": {
+       "description": "The broker's host name or address.",
+       "minLength": 1,
+       "type": "string"
+      },
+      "id_field": {
+       "description": "A field of a JSON payload ($.a.b, or a top-level key) holding the publisher's own id for the message; the record id is topic#id.",
+       "minLength": 1,
+       "type": "string"
+      },
+      "id_property": {
+       "description": "MQTT 5 only: a user property holding the publisher's own id (its first value, when the name is given more than once).",
+       "minLength": 1,
+       "type": "string"
+      },
+      "interface": {
+       "default": "uagv",
+       "description": "The topic's first level (VDA 5050: uagv).",
+       "minLength": 1,
+       "type": "string"
+      },
+      "keepalive_s": {
+       "default": 60,
+       "maximum": 65535,
+       "minimum": 5,
+       "type": "integer"
+      },
+      "major": {
+       "default": "v3",
+       "description": "The topic's second level, the protocol's major version.",
+       "minLength": 1,
+       "type": "string"
+      },
+      "park_prefix": {
+       "default": "tp-park-",
+       "description": "The actionId prefix of the proxy's own park requests.",
+       "maxLength": 40,
+       "minLength": 1,
+       "type": "string"
+      },
+      "password": {
+       "type": "string",
+       "x-secret": true
+      },
+      "port": {
+       "description": "Default 8883 with tls, 1883 without.",
+       "maximum": 65535,
+       "minimum": 1,
+       "type": "integer"
+      },
+      "protocol": {
+       "default": "3.1.1",
+       "description": "3.1.1 or 5 (YAML's protocol: 5, a number, is taken as \"5\").",
+       "enum": [
+        "3.1.1",
+        "5",
+        5
+       ]
+      },
+      "qos": {
+       "default": 1,
+       "description": "The QoS a filter given as a string is subscribed with. 2 is refused: see the source's documentation (a QoS 2 message is handed over before it is on disk).",
+       "enum": [
+        0,
+        1
+       ]
+      },
+      "session_expiry_s": {
+       "default": 4294967295,
+       "description": "MQTT 5: how long the broker keeps the session while the proxy is away (default: it does not end).",
+       "maximum": 4294967295,
+       "minimum": 1,
+       "type": "integer"
+      },
+      "tls": {
+       "additionalProperties": false,
+       "properties": {
+        "ca_file": {
+         "description": "The CA certificates the broker's certificate is checked against (default: the system's).",
+         "minLength": 1,
+         "type": "string"
+        },
+        "cert_file": {
+         "description": "The client certificate (PEM).",
+         "minLength": 1,
+         "type": "string"
+        },
+        "key_password": {
+         "description": "The private key's password, when it is encrypted.",
+         "type": "string",
+         "x-secret": true
+        },
+        "private_key": {
+         "description": "The client certificate's private key: a reference (file:/path or env:NAME holding the PEM).",
+         "type": "string",
+         "x-secret": true
+        }
+       },
+       "type": "object"
+      },
+      "username": {
+       "minLength": 1,
+       "type": "string"
+      },
+      "vehicle": {
+       "additionalProperties": false,
+       "description": "The one vehicle this source reads (the proxy's agent is this machine).",
+       "properties": {
+        "manufacturer": {
+         "minLength": 1,
+         "type": "string"
+        },
+        "serial_number": {
+         "minLength": 1,
+         "type": "string"
+        }
+       },
+       "required": [
+        "manufacturer",
+        "serial_number"
+       ],
+       "type": "object"
+      }
+     },
+     "required": [
+      "host",
+      "client_id",
+      "vehicle"
+     ],
+     "type": "object"
+    },
+    "description": "One vehicle's VDA 5050 3.0.1 state and connection messages (an MQTT broker), each checked against the protocol's own schema and read as the machine's state, an order finished, a FATAL error or the connection",
+    "internal": false,
+    "kind": "source",
+    "name": "vda5050"
+   },
+   {
     "class": "theprotocol.proxy.sources_builtin:WebhookSource",
     "config_schema": {
      "additionalProperties": false,
@@ -2002,7 +2641,7 @@
   ]
  },
  "schema": "theprotocol.proxy.catalog/v1",
- "sdk_version": "0.10.0",
+ "sdk_version": "0.13.0",
  "value_nodes": {
   "as": [
    "text",

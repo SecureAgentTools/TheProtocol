@@ -64,7 +64,7 @@ async def list_work_types():
     part that opens it. A library template that carries a test is a work type too (GET /api/v1/contracts/templates)."""
     from agentvault_registry.routers.guild import _require_enabled
     _require_enabled()
-    return {"mode": acc.mode(), "kinds_open": list(acc.KINDS_OPEN), "work_types": wt.listing()}
+    return {"mode": acc.mode(), "kinds_open": list(acc.kinds_open()), "work_types": wt.listing()}
 
 
 @router.post("/orders/from-template", summary="Post a Guild order from a work type in one press: its form, bounty, deadline and test")

@@ -145,7 +145,7 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="owo-root" data-testid="org-work-orders">
+  <section class="owo-root" data-testid="org-work-orders" data-tour="org-work-orders">
     <div class="owo-head">
       <h3 class="owo-title">
         <Icon name="mdi:briefcase" class="owo-title-ic" />

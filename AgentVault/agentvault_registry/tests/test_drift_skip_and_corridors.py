@@ -72,7 +72,8 @@ def test_our_own_cloud_operator_is_still_dialled():
 
 def test_a_discovered_peer_with_no_matching_frame_is_still_dialled():
     """Only a frame we ACTIVELY federate with re-serves its operators' cards. A discovered row in
-    a domain we do not carry as a frame is nobody's relay — it is ours to dial."""
+    a domain we do not carry as a frame is nobody's relay. Whether it is dialled at all is another
+    question, is_peer_unfederated's (V0680 80-PD: not when this registry holds no federation with its domain)."""
     orphan = _peer("stray", "discovered", "somewhere.else", id=99)
     assert not is_peer_frames_operator(orphan, EU_PEERS + [orphan])
 

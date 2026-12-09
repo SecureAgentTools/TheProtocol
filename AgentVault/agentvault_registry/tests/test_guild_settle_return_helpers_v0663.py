@@ -30,6 +30,14 @@ from agentvault_registry.routers import guild as G
 ROOT = pathlib.Path(G.__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def _no_funds_holds(monkeypatch):
+    # V0683 83-FF: a payout asks the funds holds in every mode; the stand-in session holds no hold table, and no hold
+    # binds anyone here (the holds' own tests: test_funds_hold_*_db.py)
+    from tests._doubles import no_funds_holds
+    no_funds_holds(monkeypatch)
+
+
 class _Res:
     def __init__(self, rowcount):
         self.rowcount = rowcount
@@ -164,6 +172,25 @@ def test_settle_that_loses_the_race_moves_nothing(guild):
     with pytest.raises(HTTPException) as e:
         run(G.settle_submitted_order(_Db(log, lose_race=True), "gwo_1", actor="a", via="governed_code"))
     assert e.value.status_code == 409 and [x[0] for x in log] == ["claim"]
+
+
+def test_v0682_a_held_posters_settle_waits_before_its_claim_and_moves_nothing(guild, monkeypatch):
+    """V0682 82-FH (D4b): the bounty the poster set aside is paid out only while no hold on the poster's funds stands.
+    The hold is asked before the claim: 423 funds_hold_waits, the order stays submitted and nothing moved."""
+    from agentvault_registry.services import funds_hold
+    log, _ = guild
+    asked = []
+
+    async def held(db, payer, payee, site):
+        asked.append((payer, payee, site))
+        return funds_hold.Wait(["fh_1"], "This payment waits for a review: the paying account's funds are held (fh_1).",
+                               True)
+    monkeypatch.setattr(funds_hold, "payout_wait", held)
+    with pytest.raises(HTTPException) as e:
+        run(G.settle_submitted_order(_Db(log), "gwo_1", actor="a", via="governed_code"))
+    assert e.value.status_code == 423 and e.value.detail["error"] == "funds_hold_waits"
+    assert e.value.detail["hold_ids"] == ["fh_1"]
+    assert log == [] and asked == [("did:a:poster", "did:a:worker", "guild_settle")]
 
 
 @pytest.mark.parametrize("held", ["open", "awarded", "submitted"])

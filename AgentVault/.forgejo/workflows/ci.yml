@@ -272,8 +272,10 @@ jobs:
           # Fleet TEG images import env-free only because roll builds COPY a
           # gitignored working-tree .env into the image (the §V0160 baked-env
           # class); the CI checkout is clean, so Settings honestly requires
-          # these two — dummies again.
+          # these two — dummies again. V0682 82-S4: ENVIRONMENT unset is production, so the import runs the
+          # production checks of the configuration (no SQLite, no wildcard CORS): a Postgres URL, as every TEG has.
           docker run --rm --cpus 2 --memory 2g -w /app -e PYTHONPATH=/app/src \
+            -e DATABASE_URL='postgresql://ci:ci@localhost:5432/ci' \
             -e AVTP_SYSTEM_API_KEY=ci-dummy-0123456789abcdef0123456789abcdef \
             -e TEG_TOKEN_SIGNING_KEY=ci-dummy-0123456789abcdef0123456789abcdef \
             "ci-agentvault-teg:${GITHUB_SHA}" \
@@ -366,6 +368,13 @@ jobs:
           NFE=$(find "$STAGE/fe_src" -type f | wc -l)
           echo "staged frontend source files: ${NFE}"
           if [ "$NFE" -lt 100 ]; then echo "FATAL: the frontend source was not staged (${NFE} files)"; exit 1; fi
+          # V0681 80-FT: the console suite's specs, where tests/test_suite_orders_fixture_tag_v0681.py reads them (new_registry_frontend/
+          # e2e/suite beside src): every Guild order the suite posts carries the fixture tag. The image carries no e2e tree either. A copy,
+          # and no skip guard: a missing suite fails.
+          cp -a agentvault_registry/src/agentvault_registry/static/new_registry_frontend/e2e/suite "$STAGE/fe_e2e_suite"
+          NE2E=$(find "$STAGE/fe_e2e_suite" -name '*.ts' | wc -l)
+          echo "staged console suite files: ${NE2E}"
+          if [ "$NE2E" -lt 100 ]; then echo "FATAL: the console suite was not staged (${NE2E} files)"; exit 1; fi
           # The TEG's own source, staged above as teg_src for the profile parity gate, is also read where a checkout
           # keeps it, beside the registry tree: agentvault2-45's tests/test_payout_outcome.py pins the 2PC's clean-abort
           # sentences (core/cross_teg/coordinator.py, api/cross_teg_router.py) and fx/move's 409
@@ -401,6 +410,9 @@ jobs:
               F=/app/src/agentvault_registry/static/new_registry_frontend
               [ -d "$F" ] && [ ! -e "$F/src" ] || { echo "FATAL: $F/src is in the image, or $F is not"; exit 1; }
               ln -s /w/fe_src "$F/src"
+              # the console suite staged above (V0681 80-FT), beside src as in a checkout; it refuses if the image ever carries e2e
+              [ ! -e "$F/e2e" ] || { echo "FATAL: $F/e2e is in the image"; exit 1; }
+              mkdir -p "$F/e2e" && ln -s /w/fe_e2e_suite "$F/e2e/suite"
               # the TEG source staged above, where tests/ look for it beside the registry tree; it refuses if the
               # image ever carries that path, rather than hide it behind the stage
               [ ! -e /agentvault_teg_layer_mvp ] || { echo "FATAL: /agentvault_teg_layer_mvp is in the image"; exit 1; }
@@ -752,7 +764,65 @@ jobs:
           #   test_regcert_operator_relay_v0679_db.py  1  V0679 79-OPD: a cloud operator receives a regulator's certificate through its
           #                                            parent (the relay, the operator's own verification, withdrawals both roads, inert);
           #                                            on THREE REAL Postgres (CODE_PASSPORT_TEST_DB, CODE_PASSPORT_HOME_TEST_DB, ORGS_TEST_DB)
-          ALLOW="test_org_door_permits_v0677_db.py:1 test_pack_exports_coherent_db_v0674.py:1 test_federation_mirror_identity_v0670_db.py:1 test_agent_batch_reads_v0674_db.py:1 test_card_cannot_make_a_frame_v0674_db.py:1 test_demonstration_regulator_v0674_db.py:1 test_agent_limits_tighten_v0674_db.py:1 test_org_approval_presence_v0674_db.py:1 test_residency_touch_v0674_db.py:1 test_member_draw_approval_v0674_db.py:1 test_named_approval_refusals_v0674_db.py:1 test_compliance_report_card_v0674_db.py:1 test_org_retention_batches_v0674_db.py:1 test_room_kept_seat_posts_v0674_db.py:1 test_code_lane_home_binding_v0674_db.py:1 test_jurisdiction_cache_workers_v0674_db.py:1 test_audit_grant_member_notice_v0674_db.py:1 test_fleet_held_units_v0674_db.py:1 test_room_files_on_copies_v0674_db.py:1 test_org_card_exports_v0674_db.py:1 test_directory_card_ping_v0674_db.py:2 test_fanout_mode_own_v0674_db.py:1 test_spawn_anchor.py:1 test_chat_remote_faces_db_v0670.py:1 test_room_join_states_v0670_db.py:1 test_room_logo_v0670_db.py:1 test_relayed_attachment_v0670_db.py:1 test_org_door_deliverable_read_v0670_db.py:1 test_procurement_limit_entry_v0670_db.py:1 test_room_check_reads_v0670_db.py:1 test_change_room_check_reads_v0670_db.py:1 test_room_agent_mtls_c4_db.py:1 test_room_invite_role_check_db.py:1 test_chat_room_names_doors_b2_db.py:1 test_org_procurement_scope_db.py:1 test_org_commission_db.py:1 test_api_tests_no_tier_literals.py:3 test_fund_origin_allowlist.py:1 test_admin_sweep_honours_skip_reason.py:2 test_sovereign_owners_are_frame_data.py:1 test_operator_runner_branch.py:7 test_operator_host_work_phases.py:13 test_release_channel.py:1 test_membership_db.py:1 test_commons_db.py:1 test_federation_ballot_db.py:1 test_card_key_migration_db.py:1 test_authz_role_add_db.py:1 test_operator_opa.py:1 test_operator_push.py:1 test_moira_template_words_db.py:1 test_webhook_delete_race_db.py:1 test_chat_named_sender_v0653.py:1 test_chat_read_floor_race_v0654.py:1 test_chat_assistant_v0654.py:1 test_chat_wake_modes_v0654.py:1 test_owner_reads_db.py:1 test_chat_org_room_logo_v0658.py:1 test_orgs_v2_db.py:1 test_dispute_correction_race_db.py:1 test_firm_member_work_v0658_db.py:1 test_alembic_chain_0230_to_0233_db.py:1 test_code_authority_v0666_db.py:1 test_code_change_card_v0666_db.py:1 test_code_changes_bootstrap_hold_pg_v0666.py:1 test_code_distributions_v0666_db.py:1 test_flare_agent_earned_wear_db_v0666.py:1 test_opa_verifier_db_v0666.py:1 test_opa_verifier_rego_v0666.py:1 test_guild_award_asyncpg_v0666.py:1 test_repo_accounts_pg_v0666.py:1 test_repo_accounts_forgejo_v0666.py:1 test_code_passport_pg_v0667.py:1 test_code_upstream_v0667_db.py:1 test_content_changes_v0667_db.py:1 test_content_change_card_v0667_db.py:1 test_content_change_apply_once_v0667_db.py:1 test_distribution_releases_v0667_db.py:1 test_distribution_report_v0667_db.py:1 test_code_distributions_org404_v0668_db.py:1 test_code_line_accept_v0667_db.py:1 test_test_databases_real_docker_v0667.py:1 test_code_changes_ballot_outcome_v0668_db.py:1 test_ci_skip_allowance_v0669.py:3 test_org_audit_policies_v0669_db.py:1 test_guild_spend_and_lapse_v0669_db.py:1 test_spend_doors_v0669_db.py:1 test_chat_unread_system_rows_v0669_db.py:1 test_org_work_order_room_v0669_db.py:1 test_org_agent_door_reads_v0669_db.py:1 test_registry_logos_v0669_db.py:1 test_room_org_approvals_v0670_db.py:1 test_room_read_until_v0670_db.py:1 test_remote_agent_one_key_v0670_db.py:1 test_audit_grants_v0671_db.py:1 test_audit_frame_scopes_v0671_db.py:1 test_audit_remote_read_v0671_db.py:1 test_regulator_role_v0671_db.py:1 test_regulatory_certificates_v0671_db.py:1 test_regauth_certificate_cover_v0671_db.py:1 test_firm_remote_delivered_v0671_db.py:1 test_ci_skip_rule_every_file_v0671.py:2 test_room_mtls_mirror_follows_host_v0671_db.py:1 test_mirror_mtls_change_db.py:1 test_audit_evidence_v0671_db.py:1 test_audit_openings_v0671_db.py:1 test_room_rail_card_line_every_path_v0672_db.py:1 test_room_member_faces_v0672_db.py:1 test_outbox_permanent_refusal_v0671_db.py:1 test_room_mtls_home_word_v0671_db.py:1 test_room_mtls_on_keeps_vouched_agents_v0672_db.py:1 test_one_registry_name_v0672_db.py:1 test_pack_modes_v0673_db.py:1 test_pack_hold_v0673_db.py:1 test_regulator_binding_v0673_db.py:1 test_pack_chat_retention_v0673_db.py:1 test_pack_audit_retention_v0673_db.py:1 test_pack_report_v0673_db.py:1 test_frame_invitation_adopts_peer_row_v0673_db.py:1 test_pack_residency_rails_v0673_db.py:1 test_pack_residency_pay_export_v0673_db.py:1 test_org_compliance_pack_v0673_db.py:1 test_cert_subject_row_v0673_db.py:1 test_audit_grant_home_v0673_db.py:1 test_pack_coherent_db_v0673.py:1 test_pack_rego_mirror_v0673.py:1 test_held_list_v0675_db.py:1 test_regulator_binding_kind_v0676_db.py:1 test_related_party_v0677_db.py:1 test_acceptance_v0677_db.py:1 test_chat_session_invites_v0677_db.py:1 test_seam_ties_v0677_db.py:1 test_agent_probe_candidates_v0677_db.py:1 test_opa_invariants_sites_v0677_db.py:1 test_opa_invariants_rego_v0677.py:1 test_chat_inbox_l4_v0677_db.py:1 test_backlog_v0677_db.py:1 test_declared_links_v0677_db.py:1 test_agent_reachability_v0677_db.py:1 test_trust_fold_v0677_db.py:1 test_pack_agreed_tests_v0677_db.py:1 test_work_types_v0677_db.py:1 test_mcp_acceptance_tools_v0677_db.py:1 test_acceptance_ci_v0677_db.py:1 test_acceptance_recompute_v0677_db.py:1 test_chat_approval_plans_v0678_db.py:1 test_chat_approval_amendments_v0678_db.py:1 test_track_record_split_v0677_db.py:1 test_acceptance_attested_v0677_db.py:1 test_guild_receipts_v2_v0677_db.py:1 test_agent_request_rollup_v0677_db.py:1 test_work_items_v0677_db.py:1 test_licence_peer_identity_v0677_db.py:1 test_exchange_held_escrow_v0677_db.py:1 test_relation_withheld_v0678_db.py:1 test_workflow_permit_join_v0678_db.py:1 test_org_workflows_v0677_db.py:1 test_registry_key_archive_v0678_db.py:1 test_chat_hand_seats_v0677_db.py:1 test_fx_held_close_v0679_db.py:1 test_emit_outcome_v0679_db.py:1 test_compliance_regulator_binding_v0679_db.py:1 test_compliance_regulator_certificates_v0679_db.py:1 test_compliance_audit_grants_check_v0679_db.py:1 test_compliance_residency_check_v0679_db.py:1 test_operator_checks_summary_v0679_db.py:1 test_compliance_regulator_withdrawals_v0679_db.py:1 test_compliance_licence_check_v0679_db.py:1 test_policy_hash_readings_v0679_db.py:1 test_compliance_cadence_v0679_db.py:1 test_compliance_checks_v0679_db.py:1 test_regcert_subject_is_this_registry_v0679_db.py:1 test_regcert_operator_relay_v0679_db.py:1"
+          #   test_guild_step_lines_v0680_db.py  1  V0680 80-LW: a Guild step names who must act next in one line under the order's
+          #                                            card (its wait wakes, here and on another registry's copy), on a REAL Postgres (ORGS_TEST_DB)
+          #   test_regulated_transfers_v0680_db.py  1  V0680 79-RB: fx.conversion and transfer.cross_registry, inert until declared, parked
+          #                                            and covered when declared, and the fx and cross_transfer features where money moves;
+          #                                            on a REAL Postgres (ORGS_TEST_DB)
+          #   test_audit_grant_names_v0681_db.py  1  V0681 80-F2: an audit grant names its grantor and what it covers, never a
+          #                                            developer number; on a REAL Postgres (ORGS_TEST_DB)
+          #   test_guild_board_fixtures_v0681_db.py  1  V0681 80-F2: the board leaves out an order tagged fixture:<suite> (the
+          #                                            test-fixture marker), every other open order stays; on a REAL Postgres (ORGS_TEST_DB)
+          #   test_demo_responder_v0681_db.py  1  V0681 80-DR: the sandbox demo responder answers only for an agent whose own active
+          #                                            card names exactly /api/v1/demo/<agent>, never a mirror; on a REAL Postgres (ORGS_TEST_DB)
+          #   test_suspend_every_lever_v0682_db.py  1  V0682 82-S2: an agent suspended on its own, and at the enforcement policy's
+          #                                            top level, is suspended through every lever, as in bulk; on a REAL Postgres (DISPUTES_TEST_DB)
+          #   test_owner_reinstate_keeps_own_suspensions_v0682_db.py  1  V0682 82-S2: the owner's reinstatement lifts only the
+          #                                            suspensions the owner's suspension placed; a revoked agent stays revoked; on a REAL Postgres (DISPUTES_TEST_DB)
+          #   test_enforcement_queue_decides_once_v0682_db.py  1  V0682 82-S2: the pending enforcement queue decides an action once
+          #                                            under a row lock, and a level without the review flag waits; on a REAL Postgres (DISPUTES_TEST_DB)
+          #   test_bond_held_while_suspended_v0682_db.py  1  V0682 82-S2: a suspended or revoked agent's reputation bond is neither
+          #                                            released nor unlocked; on a REAL Postgres (DISPUTES_TEST_DB)
+          #   test_autoslash_daily_cap_v0682_db.py  1  V0682 82-S2: a peer's automatic slashes stay within its daily cap, counted
+          #                                            under a lock on the peer's row; on a REAL Postgres (DISPUTES_TEST_DB)
+          #   test_collusion_ring_fields_v0682_db.py  1  V0682 82-S3: the rings read shows the size and score the detector wrote,
+          #                                            and a ring is flagged once a day by its sorted key; on a REAL Postgres (DISPUTES_TEST_DB)
+          #   test_forensic_scanner_reports_failures_v0682_db.py  1  V0682 82-S3: a scanner cycle that could not read a source is stamped
+          #                                            an error naming it, the inbox says off/failing, 0306 keeps the table; REAL Postgres (DISPUTES_TEST_DB)
+          #   test_funds_hold_v0682_db.py  1  V0682 82-FH: the funds hold's acts, presence, owner notice, ending, expiry by the worker,
+          #                                            what waits under which hold, and that no reinstate lever touches a hold; REAL Postgres (DISPUTES_TEST_DB)
+          #   test_stepup_prompt_origin_v0683_db.py  1  V0683 83-DY: the step-up lookups that are queries (a resend's waiting prompt,
+          #                                            a device registration's challenge and its spend) and a funds hold's act take no mandate's prompt; REAL Postgres (DISPUTES_TEST_DB)
+          #   test_device_removal_mail_v0683_db.py  1  V0683 83-DY: a waiting device removal's mail read again before it goes, the resend's
+          #                                            held rows, a replaced link's answer, and a cancel at the due time; REAL Postgres (DISPUTES_TEST_DB)
+          #   test_presence_citation_bound_v0683_db.py  1  V0683 83-DZ: the liability gate passes a confirmation only for the act it asked
+          #                                            about (its verb, its facts, its hand), never one made through the create route; REAL Postgres (DISPUTES_TEST_DB)
+          #   test_funds_hold_v0683_db.py  1  V0683 83-FE: a slash takes from a held account only under an escalation for that same slash,
+          #                                            within its maximum; waits, the worker, re-drives and records in every mode; REAL Postgres (DISPUTES_TEST_DB)
+          #   test_funds_hold_binds_v0683_db.py  1  V0683 83-FF: a hold placed in enforce binds payouts whatever the switch says now, a
+          #                                            slash asks the TEG's own holds and makes each step once, the worker finds a hold the
+          #                                            TEG no longer has; REAL Postgres (DISPUTES_TEST_DB)
+          #   test_enforcement_pending_page_v0682_db.py  1  V0682 82-SM: the pending enforcement queue's pages cover every waiting
+          #                                            action once (a tie broken on the id), and its total counts them; REAL Postgres (DISPUTES_TEST_DB)
+          #   test_chat_copy_once_v0682_db.py  1  V0682 82-DP: a join and the host's first delivery arriving together make one copy of
+          #                                            the room here, in either order (the second waits and takes it); on a REAL Postgres (ORGS_TEST_DB)
+          #   test_conversation_copies_merge_v0682_db.py  1  V0682 82-DP: migration 0308 merges the copies a registry already holds of one
+          #                                            thread into one (messages, seats, every reference), then adds the key; REAL Postgres (ORGS_TEST_DB)
+          #   test_chat_delivery_waiting_v0682_db.py  1  V0682 82-DP: a line still waiting to reach another registry reads as waiting
+          #                                            to its sender; the outbox's waiting rows and oldest are published; REAL Postgres (ORGS_TEST_DB)
+          #   test_mcp_learned_toolsets_v0683_db.py  1  V0683 83-SB: the learned tool listing's store (each use counted, 60 days
+          #                                            unused drops, a day's freshness, forget) and migration 0309; REAL Postgres (ORGS_TEST_DB)
+          #   test_compute_m4_v0683_db.py    1  V0683 83-PH: a compute job settles through the tolerance check with its canaries (the
+          #                                            opening route, the Guild's submit, a milestone's submit_as, the gate); REAL Postgres (ORGS_TEST_DB)
+          #   test_physical_witness_v0683_db.py  1  V0683 83-PB: k of n bonded witnesses, the machine's state and who reads it,
+          #                                            the physical filters on the real statement; REAL Postgres (ORGS_TEST_DB)
+          #   test_physical_mvp_v0683_db.py  1  V0683 83-PH: the owner's freeze and its lift, the park requests, the evidence anchors,
+          #                                            presence for a machine's permit and the weights gate; REAL Postgres (DISPUTES_TEST_DB)
+          #   test_swarm_scanner_v0683_db.py  1  V0683 83-SW: the swarm scanner's cycles read the ledger by sequence, write a pattern
+          #                                            with its evidence, keep a person's decision and move no public count; REAL Postgres (DISPUTES_TEST_DB)
+          #   test_audit_rego_clamp_v0683.py  1  V0683 83-GR: the audit policy's clamp judged by a real opa on the facts serve_read sends; the
+          #                                            stack's identity-fabric/policies, which CI's layout does not carry (OPA_VERIFIER_BIN, OPA_VERIFIER_POLICY_DIR)
+          ALLOW="test_mcp_learned_toolsets_v0683_db.py:1 test_physical_witness_v0683_db.py:1 test_compute_m4_v0683_db.py:1 test_physical_mvp_v0683_db.py:1 test_swarm_scanner_v0683_db.py:1 test_audit_rego_clamp_v0683.py:1 test_chat_delivery_waiting_v0682_db.py:1 test_conversation_copies_merge_v0682_db.py:1 test_chat_copy_once_v0682_db.py:1 test_enforcement_pending_page_v0682_db.py:1 test_funds_hold_v0682_db.py:1 test_stepup_prompt_origin_v0683_db.py:1 test_device_removal_mail_v0683_db.py:1 test_presence_citation_bound_v0683_db.py:1 test_funds_hold_v0683_db.py:1 test_funds_hold_binds_v0683_db.py:1 test_forensic_scanner_reports_failures_v0682_db.py:1 test_collusion_ring_fields_v0682_db.py:1 test_autoslash_daily_cap_v0682_db.py:1 test_bond_held_while_suspended_v0682_db.py:1 test_enforcement_queue_decides_once_v0682_db.py:1 test_owner_reinstate_keeps_own_suspensions_v0682_db.py:1 test_suspend_every_lever_v0682_db.py:1 test_demo_responder_v0681_db.py:1 test_audit_grant_names_v0681_db.py:1 test_guild_board_fixtures_v0681_db.py:1 test_peer_for_name_v0681_db.py:1 test_operator_genesis_v0681_db.py:1 test_peer_drift_quiet_v0680_db.py:1 test_peer_identity_v0680_db.py:1 test_org_door_permits_v0677_db.py:1 test_pack_exports_coherent_db_v0674.py:1 test_federation_mirror_identity_v0670_db.py:1 test_agent_batch_reads_v0674_db.py:1 test_card_cannot_make_a_frame_v0674_db.py:1 test_demonstration_regulator_v0674_db.py:1 test_agent_limits_tighten_v0674_db.py:1 test_org_approval_presence_v0674_db.py:1 test_residency_touch_v0674_db.py:1 test_member_draw_approval_v0674_db.py:1 test_named_approval_refusals_v0674_db.py:1 test_compliance_report_card_v0674_db.py:1 test_org_retention_batches_v0674_db.py:1 test_room_kept_seat_posts_v0674_db.py:1 test_code_lane_home_binding_v0674_db.py:1 test_jurisdiction_cache_workers_v0674_db.py:1 test_audit_grant_member_notice_v0674_db.py:1 test_fleet_held_units_v0674_db.py:1 test_room_files_on_copies_v0674_db.py:1 test_org_card_exports_v0674_db.py:1 test_directory_card_ping_v0674_db.py:2 test_fanout_mode_own_v0674_db.py:1 test_spawn_anchor.py:1 test_chat_remote_faces_db_v0670.py:1 test_room_join_states_v0670_db.py:1 test_room_logo_v0670_db.py:1 test_relayed_attachment_v0670_db.py:1 test_org_door_deliverable_read_v0670_db.py:1 test_procurement_limit_entry_v0670_db.py:1 test_room_check_reads_v0670_db.py:1 test_change_room_check_reads_v0670_db.py:1 test_room_agent_mtls_c4_db.py:1 test_room_invite_role_check_db.py:1 test_chat_room_names_doors_b2_db.py:1 test_org_procurement_scope_db.py:1 test_org_commission_db.py:1 test_api_tests_no_tier_literals.py:3 test_fund_origin_allowlist.py:1 test_admin_sweep_honours_skip_reason.py:2 test_sovereign_owners_are_frame_data.py:1 test_operator_runner_branch.py:7 test_operator_host_work_phases.py:13 test_release_channel.py:1 test_membership_db.py:1 test_commons_db.py:1 test_federation_ballot_db.py:1 test_card_key_migration_db.py:1 test_authz_role_add_db.py:1 test_operator_opa.py:1 test_operator_push.py:1 test_moira_template_words_db.py:1 test_webhook_delete_race_db.py:1 test_chat_named_sender_v0653.py:1 test_chat_read_floor_race_v0654.py:1 test_chat_assistant_v0654.py:1 test_chat_wake_modes_v0654.py:1 test_owner_reads_db.py:1 test_chat_org_room_logo_v0658.py:1 test_orgs_v2_db.py:1 test_dispute_correction_race_db.py:1 test_firm_member_work_v0658_db.py:1 test_alembic_chain_0230_to_0233_db.py:1 test_code_authority_v0666_db.py:1 test_code_change_card_v0666_db.py:1 test_code_changes_bootstrap_hold_pg_v0666.py:1 test_code_distributions_v0666_db.py:1 test_flare_agent_earned_wear_db_v0666.py:1 test_opa_verifier_db_v0666.py:1 test_opa_verifier_rego_v0666.py:1 test_guild_award_asyncpg_v0666.py:1 test_repo_accounts_pg_v0666.py:1 test_repo_accounts_forgejo_v0666.py:1 test_code_passport_pg_v0667.py:1 test_code_upstream_v0667_db.py:1 test_content_changes_v0667_db.py:1 test_content_change_card_v0667_db.py:1 test_content_change_apply_once_v0667_db.py:1 test_distribution_releases_v0667_db.py:1 test_distribution_report_v0667_db.py:1 test_code_distributions_org404_v0668_db.py:1 test_code_line_accept_v0667_db.py:1 test_test_databases_real_docker_v0667.py:1 test_code_changes_ballot_outcome_v0668_db.py:1 test_ci_skip_allowance_v0669.py:3 test_org_audit_policies_v0669_db.py:1 test_guild_spend_and_lapse_v0669_db.py:1 test_spend_doors_v0669_db.py:1 test_chat_unread_system_rows_v0669_db.py:1 test_org_work_order_room_v0669_db.py:1 test_org_agent_door_reads_v0669_db.py:1 test_registry_logos_v0669_db.py:1 test_room_org_approvals_v0670_db.py:1 test_room_read_until_v0670_db.py:1 test_remote_agent_one_key_v0670_db.py:1 test_audit_grants_v0671_db.py:1 test_audit_frame_scopes_v0671_db.py:1 test_audit_remote_read_v0671_db.py:1 test_regulator_role_v0671_db.py:1 test_regulatory_certificates_v0671_db.py:1 test_regauth_certificate_cover_v0671_db.py:1 test_firm_remote_delivered_v0671_db.py:1 test_ci_skip_rule_every_file_v0671.py:2 test_room_mtls_mirror_follows_host_v0671_db.py:1 test_mirror_mtls_change_db.py:1 test_audit_evidence_v0671_db.py:1 test_audit_openings_v0671_db.py:1 test_room_rail_card_line_every_path_v0672_db.py:1 test_room_member_faces_v0672_db.py:1 test_outbox_permanent_refusal_v0671_db.py:1 test_room_mtls_home_word_v0671_db.py:1 test_room_mtls_on_keeps_vouched_agents_v0672_db.py:1 test_one_registry_name_v0672_db.py:1 test_pack_modes_v0673_db.py:1 test_pack_hold_v0673_db.py:1 test_regulator_binding_v0673_db.py:1 test_pack_chat_retention_v0673_db.py:1 test_pack_audit_retention_v0673_db.py:1 test_pack_report_v0673_db.py:1 test_frame_invitation_adopts_peer_row_v0673_db.py:1 test_pack_residency_rails_v0673_db.py:1 test_pack_residency_pay_export_v0673_db.py:1 test_org_compliance_pack_v0673_db.py:1 test_cert_subject_row_v0673_db.py:1 test_audit_grant_home_v0673_db.py:1 test_pack_coherent_db_v0673.py:1 test_pack_rego_mirror_v0673.py:1 test_held_list_v0675_db.py:1 test_regulator_binding_kind_v0676_db.py:1 test_related_party_v0677_db.py:1 test_acceptance_v0677_db.py:1 test_chat_session_invites_v0677_db.py:1 test_seam_ties_v0677_db.py:1 test_agent_probe_candidates_v0677_db.py:1 test_opa_invariants_sites_v0677_db.py:1 test_opa_invariants_rego_v0677.py:1 test_chat_inbox_l4_v0677_db.py:1 test_backlog_v0677_db.py:1 test_declared_links_v0677_db.py:1 test_agent_reachability_v0677_db.py:1 test_trust_fold_v0677_db.py:1 test_pack_agreed_tests_v0677_db.py:1 test_work_types_v0677_db.py:1 test_mcp_acceptance_tools_v0677_db.py:1 test_acceptance_ci_v0677_db.py:1 test_acceptance_recompute_v0677_db.py:1 test_chat_approval_plans_v0678_db.py:1 test_chat_approval_amendments_v0678_db.py:1 test_track_record_split_v0677_db.py:1 test_acceptance_attested_v0677_db.py:1 test_guild_receipts_v2_v0677_db.py:1 test_agent_request_rollup_v0677_db.py:1 test_work_items_v0677_db.py:1 test_licence_peer_identity_v0677_db.py:1 test_exchange_held_escrow_v0677_db.py:1 test_relation_withheld_v0678_db.py:1 test_workflow_permit_join_v0678_db.py:1 test_org_workflows_v0677_db.py:1 test_registry_key_archive_v0678_db.py:1 test_chat_hand_seats_v0677_db.py:1 test_fx_held_close_v0679_db.py:1 test_emit_outcome_v0679_db.py:1 test_compliance_regulator_binding_v0679_db.py:1 test_compliance_regulator_certificates_v0679_db.py:1 test_compliance_audit_grants_check_v0679_db.py:1 test_compliance_residency_check_v0679_db.py:1 test_operator_checks_summary_v0679_db.py:1 test_compliance_regulator_withdrawals_v0679_db.py:1 test_compliance_licence_check_v0679_db.py:1 test_policy_hash_readings_v0679_db.py:1 test_compliance_cadence_v0679_db.py:1 test_compliance_checks_v0679_db.py:1 test_regcert_subject_is_this_registry_v0679_db.py:1 test_regcert_operator_relay_v0679_db.py:1 test_guild_step_lines_v0680_db.py:1 test_regulated_transfers_v0680_db.py:1"
           SKIPS=$(awk '/^SKIPPED \[[0-9]+\] tests\// { n = $2; gsub(/[][]/, "", n); f = $3; sub(/^tests\//, "", f); sub(/:.*/, "", f); c[f] += n } END { for (k in c) print k ":" c[k] }' /tmp/registry-tests.log | sort)
           echo "registry unit tests skipped, by file: $(echo $SKIPS)"
           BAD=0
@@ -829,7 +899,7 @@ jobs:
           DBU="postgresql://teg:test@${PG}:5432/tegtest"
           : > /tmp/teg-tests.log
           RC=0
-          for f in test_conservation.py test_reward_fund_idem.py test_single_transfer_idem.py test_admin_key_defaults.py test_reputation_signal_atomic.py test_fund_send_resume.py test_balance_outbox_txid_reuse.py test_ledger_health_cycle.py test_token_exchange_auth.py test_move_replay_key.py test_bootstrap_token_hash.py test_bridge_unlock_bound.py test_cross_teg_partner_legs.py test_ledger_event_ties_cycle_v0677.py test_fx_move_read_v0678.py; do
+          for f in test_conservation.py test_reward_fund_idem.py test_single_transfer_idem.py test_admin_key_defaults.py test_reputation_signal_atomic.py test_fund_send_resume.py test_balance_outbox_txid_reuse.py test_ledger_health_cycle.py test_token_exchange_auth.py test_move_replay_key.py test_bootstrap_token_hash.py test_bridge_unlock_bound.py test_cross_teg_partner_legs.py test_ledger_event_ties_cycle_v0677.py test_fx_move_read_v0678.py test_cross_teg_reverse_stored_v0682.py test_suspension_fail_closed_v0682.py test_licence_verdicts_kept_v0682.py test_fx_peers_named_v0682.py test_funds_hold_v0682.py test_transfer_replay_and_hold_reads_v0682.py test_funds_hold_v0683.py test_forensic_reads_v0683.py; do
             echo "===== $f" >> /tmp/teg-tests.log
             # 300s outer bound: the per-scenario alarm already makes a hang
             # legible; this only stops a wedged docker from holding the runner.
@@ -871,10 +941,31 @@ jobs:
           # runs the statements it always ran) = 85;
           # + V0679 78-HS's 5 (test_fx_move_read_v0678: the read of one fx/move leg's key moves nothing, a moved leg reads its execution,
           # failed and pending read as they stand, the route holds no statement that moves, a bad key is refused) = 90;
+          # + V0682 82-S1's 7 (test_cross_teg_reverse_stored_v0682: a reverse debits the stored transfer's account and amount,
+          # never the request's, and only a completed credit; reversed, unknown and repeated reverses move nothing) = 97;
+          # + V0682 82-S1's 17 (test_suspension_fail_closed_v0682: the suspension check fails closed and writes nothing;
+          # every route that takes a named agent's units elsewhere asks it; deactivate and reactivate never overwrite it) = 114;
+          # + V0682 82-S1's 9 (test_licence_verdicts_kept_v0682: the TEG keeps its licence verdicts in its database when they
+          # change and starts from them, so a refused frame is refused from the first request after a restart) = 123;
+          # + V0682 82-S1's 12 (test_fx_peers_named_v0682: each TEG names the frames that may pay out of its FX reserve, a
+          # named frame moves only out of the reserve to an agent or the fee collector, within its cap per 24 hours; the
+          # migration replays cleanly) = 135;
+          # + V0682 82-FH's 18 (test_funds_hold_v0682: a held account's units stay in it on every route that takes them,
+          # money arriving lands and stays held, the drain passes only through its escalation, also through the transfer
+          # service a booted TEG uses, the database check refuses what no route stopped, the hold's acts move nothing, no
+          # reinstate lever touches a hold) = 153;
+          # + V0682 82-SM's 13 (test_transfer_replay_and_hold_reads_v0682: a finished transfer answers its retry before the
+          # checks that read the account as it is now, on token/transfer and cross-teg/transfer; a check that refuses after
+          # the key is claimed frees it; a funds hold read the database refuses rolls back only its savepoint, so shadow
+          # lets the transfer, the lock, the batch and the drain go on) = 166;
+          # + V0683 83-FE's 8 (test_funds_hold_v0683: an escalation lets only the slash it names take units, one recorded
+          # without a slash lets none; holds placed in shadow beside an enforced one are only noted, in the routes, the
+          # drain and the database check; a hold names the registry that placed it and the list reads page by page; a hold
+          # landing while a batch is checked fails only its own items) = 174;
           # adding a test raises this number deliberately.
           PASSED=$(command grep -oE '^[0-9]+/[0-9]+ passed' /tmp/teg-tests.log | cut -d/ -f1 | awk '{s+=$1} END {print s+0}')
-          echo "TEG tests passed=${PASSED} (floor 90)"
-          if [ "$PASSED" -lt 90 ]; then
+          echo "TEG tests passed=${PASSED} (floor 183)"
+          if [ "$PASSED" -lt 183 ]; then
             echo "FATAL: only ${PASSED} TEG tests ran; the suite collapsed rather than passed"
             exit 1
           fi
@@ -905,7 +996,14 @@ jobs:
               tests/test_inbound_reconciler.py tests/test_ledger_names_teg.py \
               tests/test_home_frame_async_check_v0653.py tests/test_validation_log_no_input_v0653.py tests/test_d8_onboarding_mint_flag.py \
               tests/test_metrics_multiproc_v0657.py tests/test_release_sql_tag_v0658.py tests/test_dispute_withdraw_v0658.py \
-              tests/test_ledger_event_ties_v0677.py tests/test_gates_statement_v0677.py \
+              tests/test_ledger_event_ties_v0677.py tests/test_gates_statement_v0677.py tests/test_gates_settings_v0683.py \
+              tests/test_dispute_resolve_retired_v0682.py \
+              tests/test_tokenomics_lock_own_frame_v0682.py \
+              tests/test_suspension_census_v0682.py \
+              tests/test_funds_hold_census_v0682.py \
+              tests/test_agent_routes_signed_token_v0682.py \
+              tests/test_teg_admin_scope.py \
+              tests/test_unset_environment_is_production_v0682.py \
               -q -p no:cacheprovider -o asyncio_mode=auto -rs > /tmp/teg-pytest.log 2>&1 || RC2=$?
           : "${RC2:=0}"
           cat /tmp/teg-pytest.log
@@ -929,12 +1027,29 @@ jobs:
           # the reference and the unit) = 226.
           # V0677 77-K5: + test_gates_statement_v0677 (6: GET /api/v1/gates states how the ledger gate and the partner rule
           # are set, read the way each gate decides, a reader the ledger gate passes, nothing else) = 232 (the V0677 cut: both).
+          # V0682 82-S1: + test_dispute_resolve_retired_v0682 (4: the dispute resolution answers 410 before a session opens,
+          # holds no statement that moves a balance, stays registered) = 236.
+          # V0682 82-S1: + test_tokenomics_lock_own_frame_v0682 (8: lock and unlock refuse a peer frame and another operator
+          # before the database, also while this TEG's identity is unreadable; the own registry passes; shadow and off) = 244.
+          # V0682 82-S1: + test_suspension_census_v0682 (5: every value route has one suspension class, every checked
+          # handler asks the check, no route asks the old one, the rule fails closed) = 249.
+          # V0682 82-S1: + test_agent_routes_signed_token_v0682 (6: a bare id is no identity on any agent route, the
+          # checks take only this TEG's signed token, forged and expired tokens are refused, initialize's real status) = 255.
+          # V0682 82-S1: + test_teg_admin_scope (11: the admin routes per caller relation, and a peer frame this TEG does not
+          # name as an FX peer reaches no FX route; the file ran in no list before) = 266.
+          # V0682 82-S4: + test_unset_environment_is_production_v0682 (12: ENVIRONMENT unset or empty is production in both
+          # settings classes, each case booted in a fresh interpreter; a stated development keeps its branches) = 278 with 82-S1's (the V0682 cut: both).
+          # V0682 82-FH: + test_funds_hold_census_v0682 (12: every debit route is checked or a named correction, a planted
+          # route without the check is named, only the correction and the drain carry a pass mark, the rule and modes) = 290.
+          # V0683 83-ST: + test_gates_settings_v0683 (45: GET /api/v1/gates also states how the five settings the switch view could not read are set
+          # (licence mode, funds hold mode, mTLS required, whether the onboarding mint is mounted, the testing faucet), each read by the function the TEG
+          # decides with, only modes and on/off, route and audience unchanged) = 335.
           # adding a test raises the floor.
           P2=$(command grep -oE '[0-9]+ passed' /tmp/teg-pytest.log | tail -1 | cut -d' ' -f1)
           S2=$(command grep -oE '[0-9]+ skipped' /tmp/teg-pytest.log | tail -1 | cut -d' ' -f1)
           : "${P2:=0}"; : "${S2:=0}"
-          echo "TEG pytest-style tests passed=${P2} skipped=${S2} (floor 232, skip ceiling 0)"
-          if [ "$P2" -lt 232 ] || [ "$S2" -gt 0 ]; then
+          echo "TEG pytest-style tests passed=${P2} skipped=${S2} (floor 335, skip ceiling 0)"
+          if [ "$P2" -lt 335 ] || [ "$S2" -gt 0 ]; then
             echo "FATAL: TEG pytest-style suites collapsed (passed=${P2} skipped=${S2})"
             exit 1
           fi

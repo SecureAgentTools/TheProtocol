@@ -3,7 +3,10 @@ import json
 from functools import lru_cache
 from typing import Optional, List, Dict, Any
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .environment import environment_from
 
 
 # Auditor Rule Codes
@@ -37,8 +40,11 @@ class Settings(BaseSettings):
     app_name: str = "TEG Core Service"
     app_version: str = "0.1.0"
     debug: bool = False
-    environment: str = "development"
-    cors_allowed_origins: list = ["*"]
+    # Unset or empty means production, as the registry reads REGISTRY_ENVIRONMENT (core/environment.py).
+    environment: str = "production"
+    # No browser calls a TEG (the registry, the peer TEGs and the store do, through its proxy), so it names no
+    # origin unless CORS_ALLOWED_ORIGINS does; a wildcard is refused in production (secure_config).
+    cors_allowed_origins: list = []
     
     # API
     api_v1_prefix: str = "/api/v1"
@@ -122,6 +128,11 @@ class Settings(BaseSettings):
     cross_teg_transfer_timeout: int = 300  # 5 minutes timeout for transfers
     cross_teg_max_amount: float = 10000.0  # Maximum cross-TEG transfer amount
     
+    @field_validator("environment", mode="before")
+    @classmethod
+    def _environment_unset_is_production(cls, v):
+        return environment_from(v)
+
     @property
     def parsed_trusted_registries(self) -> List[Dict[str, Any]]:
         """Parse trusted registries JSON configuration"""

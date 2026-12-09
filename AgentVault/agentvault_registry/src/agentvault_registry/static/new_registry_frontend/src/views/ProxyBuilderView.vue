@@ -15,7 +15,7 @@
 
     <div class="pb-grid">
       <div class="pb-edit">
-        <section class="pb-sec" data-testid="pb-spec">
+        <section class="pb-sec" data-testid="pb-spec" data-tour="proxy-spec">
           <h2>{{ t('proxy.b.spec', 'The spec') }}</h2>
           <div class="pb-fields">
             <label>{{ t('proxy.b.name', 'Name') }}<input v-model="doc.name" type="text" spellcheck="false" data-testid="pb-name" /></label>
@@ -25,13 +25,13 @@
           <p class="pb-fine">{{ t('proxy.b.stateSays', 'The state file is the proxy\'s outbox: it is what makes each record go out once, across restarts. Keep it on a volume.') }}</p>
         </section>
 
-        <section class="pb-sec" data-testid="pb-identity">
+        <section class="pb-sec" data-testid="pb-identity" data-tour="proxy-identity">
           <h2>{{ t('proxy.b.identity', 'Its agent') }}</h2>
           <p class="pb-fine">{{ t('proxy.b.identitySays', 'The proxy acts as its own agent. Name its credentials by reference; the values stay in the environment or a file.') }}</p>
           <ProxyPartForm :schema="IDENTITY_SCHEMA" :config="doc.identity" prefix="identity" />
         </section>
 
-        <section v-for="role in ROLES" :key="role" class="pb-sec" :data-testid="`pb-${role}s`">
+        <section v-for="role in ROLES" :key="role" class="pb-sec" :data-testid="`pb-${role}s`" :data-tour="role === 'source' ? 'proxy-sources' : undefined">
           <div class="pb-sec-head">
             <h2>{{ roleWord(role) }}</h2>
             <span class="pb-fine">{{ roleSays(role) }}</span>
@@ -58,7 +58,7 @@
           </form>
         </section>
 
-        <section class="pb-sec" data-testid="pb-mappings">
+        <section class="pb-sec" data-testid="pb-mappings" data-tour="proxy-mappings">
           <div class="pb-sec-head">
             <h2>{{ t('proxy.b.mappings', 'Mappings') }}</h2>
             <span class="pb-fine">{{ t('proxy.b.mappingsSay', 'A mapping takes a source\'s records to an action or a sink, field by field.') }}</span>
@@ -114,7 +114,7 @@
       </div>
 
       <aside class="pb-side">
-        <section class="pb-sec pb-check" :class="{ clean: !problems.length && !idle, idle: !problems.length && idle }" data-testid="pb-problems" aria-live="polite">
+        <section class="pb-sec pb-check" :class="{ clean: !problems.length && !idle, idle: !problems.length && idle }" data-testid="pb-problems" data-tour="proxy-checks" aria-live="polite">
           <h2 v-if="problems.length">{{ tp('proxy.b.problems', '{n} to fix before it runs', { n: problems.length }) }}</h2>
           <template v-else-if="idle">
             <h2>{{ t('proxy.b.idle', 'Valid, but it reads nothing yet') }}</h2>
@@ -128,7 +128,7 @@
             </li>
           </ul>
         </section>
-        <section id="pb-out" class="pb-sec" data-testid="pb-output">
+        <section id="pb-out" class="pb-sec" data-testid="pb-output" data-tour="proxy-output">
           <div class="pb-out-tabs" role="tablist">
             <button v-for="o in OUTPUTS" :key="o" type="button" role="tab" class="pb-out-tab" :class="{ on: out === o }" :aria-selected="out === o" :data-testid="`pb-out-${o}`" @click="out = o">{{ outWord(o) }}</button>
           </div>
@@ -141,7 +141,7 @@
       </aside>
     </div>
 
-    <div class="pb-bar" :class="{ clean: !problems.length && !idle, idle: !problems.length && idle }" data-testid="pb-bar">
+    <div class="pb-bar" :class="{ clean: !problems.length && !idle, idle: !problems.length && idle }" data-testid="pb-bar" data-tour="proxy-bar">
       <span class="pb-bar-says">{{ problems.length ? tp('proxy.b.problems', '{n} to fix before it runs', { n: problems.length }) : idle ? t('proxy.b.barIdle', 'Nothing to run yet') : t('proxy.b.barReady', 'Ready to validate') }}</span>
       <button type="button" class="pb-btn" data-testid="pb-bar-go" @click="goOut">{{ t('proxy.b.barGo', 'See proxy.yaml') }}</button>
     </div>

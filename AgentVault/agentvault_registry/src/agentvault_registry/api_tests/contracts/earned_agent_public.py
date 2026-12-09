@@ -33,6 +33,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional, Tuple
 
 from agentvault_registry.api_tests.contracts import earned_fixtures as ef
+from agentvault_registry.api_tests.fixture_tags import MCP_LIFECYCLE as _FIXTURE_TAGS   # V0681 80-FT
 
 RpcCall = ef.RpcCall
 ParseResult = ef.ParseResult
@@ -717,8 +718,16 @@ async def lifecycle_earned_teg_attestation(rpc: RpcCall, parse: ParseResult, bag
         # target does not enforce it (the sandbox operators set neither mode, read 2026-10-24; production's four enforce
         # both) nothing refuses a missing permission, so the refusal is not measured there. A run that does not say its
         # target's posture (bag.target_posture unset: the frame sweep, frames that enforce) asks as before.
-        rbac = str((getattr(bag, "target_posture", None) or {}).get("AGENT_RBAC_MODE", "enforce") or "").lower()
-        if rbac != "enforce":
+        # V0682 82-SM: a mode the run could not read (None, with its reason in bag.target_posture_unread) is not "unset":
+        # whether a missing permission is refused there is not known, so the refusal is not measured, and says why.
+        posture = getattr(bag, "target_posture", None) or {}
+        rbac = str(posture.get("AGENT_RBAC_MODE", "enforce") or "").lower()
+        if "AGENT_RBAC_MODE" in posture and posture["AGENT_RBAC_MODE"] is None:
+            why = (getattr(bag, "target_posture_unread", None) or {}).get("AGENT_RBAC_MODE") or "it was not read"
+            ef.unmeasured(outcomes, ef.refusal_row(tool, "an agent without reputation.signal"), "2",
+                          f"whether this registry enforces agent permissions is not known: its AGENT_RBAC_MODE was not "
+                          f"measured ({why})")
+        elif rbac != "enforce":
             ef.unmeasured(outcomes, ef.refusal_row(tool, "an agent without reputation.signal"), "2",
                           f"this registry does not enforce agent permissions (AGENT_RBAC_MODE {rbac or 'unset'}): "
                           f"nothing refuses an agent a permission it lacks here")
@@ -1178,7 +1187,8 @@ async def lifecycle_earned_guild_cross_registry(rpc: RpcCall, parse: ParseResult
                                  f"{bool(p_jwt)}, fund HTTP {st_f}: {ef.said(fund)})")
         st, order = await peer.rest("POST", "/api/v1/guild/orders", {
             "title": f"MCP tester cross-registry bid {tag}", "bounty": float(DUST), "deadline_seconds": 3600,
-            "spec": "Posted by the MCP tester for one bid from another registry; cancelled in the same run."},
+            "spec": "Posted by the MCP tester for one bid from another registry; cancelled in the same run.",
+            "required_skills": _FIXTURE_TAGS},      # V0681 80-FT: off the peer's public board (an older peer keeps it as a skill)
             bearer=p_jwt)
         oid = _d(order).get("id") or _d(order).get("order_id")
         if not oid:
@@ -1335,7 +1345,8 @@ async def lifecycle_earned_guild_local(rpc: RpcCall, parse: ParseResult, bag: An
             return _unmeasured_all(outcomes, GUILD_LOCAL_TOOLS, why.replace("provider", "worker"))
         for i, role in enumerate(GUILD_LOCAL_ORDERS):
             ok, r = await ef.step(rpc, parse, "theprotocol_guildPostOrder", "2", {
-                "title": f"MCP tester guild {role} {tag}", "bounty": DUST, "agent_jwt": P["agent_jwt"]},
+                "title": f"MCP tester guild {role} {tag}", "bounty": DUST, "required_skills": _FIXTURE_TAGS,   # V0681 80-FT
+                "agent_jwt": P["agent_jwt"]},
                 bag.developer_jwt, outcomes, record_as_separate=(i == 0))
             oid = str(_d(r).get("order_id") or "")
             if i == 0 and ok:
@@ -1515,7 +1526,7 @@ async def lifecycle_earned_guild_org_door(rpc: RpcCall, parse: ParseResult, bag:
 
         async def post(role: str, key: Optional[str] = None, *, own_row: bool = False) -> Tuple[bool, dict, str]:
             args = {"org_id": org_id, "idempotency_key": key or f"mcp-guild-org-{tag}-{role}", "title": f"MCP tester org order {role} {tag}",
-                    "bounty": DUST, "agent_jwt": C["agent_jwt"]}
+                    "bounty": DUST, "required_skills": _FIXTURE_TAGS, "agent_jwt": C["agent_jwt"]}   # V0681 80-FT: off the board
             if own_row:
                 ok_, r_ = await ef.step(rpc, parse, GUILD_ORG_POST, "2", args, bag.developer_jwt, outcomes)
                 return bool(ok_), _d(r_), ef.said(r_)

@@ -66,7 +66,7 @@ export const BLUEPRINTS: Blueprint[] = [
 
 export { RAILS, RAIL_BY_ID } from './rails'
 export * from './types'
-export { PROXY_DOCS_URL, PROXY_RECIPES_URL, PROXY_RECIPE_IDS, proxyRecipeUrl } from './proxy'
+export { PROXY_DOCS_URL, PROXY_RECIPES_URL, PROXY_RECIPE_IDS, proxyRecipeUrl, recipeBlueprintId } from './proxy'
 
 /** Sectors we can see but have not drafted (strategy §6, The Vault). */
 export const VAULT: string[] = [

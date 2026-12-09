@@ -52,7 +52,15 @@ from agentvault_registry.services import exchange_service as svc
 
 logger = logging.getLogger(__name__)
 
-PASSPORT_ENABLED = os.getenv("EXCHANGE_PASSPORT_ENABLED", "false").lower() == "true"
+def passport_enabled() -> bool:
+    """EXCHANGE_PASSPORT_ENABLED as this venue reads it: exactly "true", in any case; any other value, "yes" and "1" included,
+    is off. V0682 82-S4 (F9): the one reading. The gateway keeper and the registry card read the switch more loosely
+    ("1", "yes" and "on" too), so on a frame that wrote "yes" the keeper kept a gateway solvent for a venue that refused
+    every order, and the card told peers this home relays passport orders. Every reader asks this function now
+    (tests/test_passport_switch_one_reading_v0682.py holds the source to it)."""
+    return os.getenv("EXCHANGE_PASSPORT_ENABLED", "false").lower() == "true"
+
+
 # §2026-06-15 FRAME-SPECIFIC gateway DID (derive from FRAME_CURRENCY). A single
 # shared "did:theprotocol:agora-gateway" across A/B/C broke (1) cross-frame
 # /teg/send receiver resolution → MultipleResultsFound 500 on cross-frame passport
@@ -94,21 +102,21 @@ async def _peer_base(db: AsyncSession, registry_name: str) -> Optional[str]:
             return str(mapped).rstrip("/")
     except Exception:
         pass
-    from agentvault_registry import models as m
+    # V0681 80-PP: the name a home publishes (an envelope's home_registry, a card's origin) is found by the peer it stands for: an
+    # ACTIVE row of that name, else the one ACTIVE row whose signed card bears it (sbx-alpha's 'sandbox-g' answers to 'Sandbox
+    # Gallery', EU's 'rosa' to 'Rosa Regulator'). Never an inactive row: before, a name with no ACTIVE row fell back to the first row.
+    from agentvault_registry.services.peer_identity import peer_for_name
 
-    peers = (
-        await db.execute(
-            select(m.PeerRegistry).where(func.lower(m.PeerRegistry.name) == registry_name.lower())
-        )
-    ).scalars().all()
-    peer = next((p for p in peers if (p.status or "").upper() == "ACTIVE"), peers[0] if peers else None)
-    return peer.base_url.rstrip("/") if peer and peer.base_url else None
+    peer = await peer_for_name(db, registry_name)
+    return peer.base_url.rstrip("/") if peer is not None and peer.base_url else None
 
 
-def _client_config_for(url: str) -> Tuple[Optional[dict], Optional[str]]:
+def _client_config_for(url: str, *, internal_secret: bool = True) -> Tuple[Optional[dict], Optional[str]]:
     """ALWAYS attach the license/secret headers (they authenticate at the app
     layer regardless of transport — public 443 does not terminate client
-    certs); add the SVID client cert too when talking to an mTLS gateway."""
+    certs); add the SVID client cert too when talking to an mTLS gateway.
+    V0679 79-SY: `internal_secret=False` leaves out this registry's FEDERATION_INTERNAL_SECRET and the SPIFFE id that pairs with it, for a
+    call that authenticates by its SVID alone: the secret is this host's internal lane, and each frame holds its own."""
     from agentvault_registry.identity import svid_client
 
     cfg: dict = {"timeout": PEER_TIMEOUT}
@@ -116,10 +124,10 @@ def _client_config_for(url: str) -> Tuple[Optional[dict], Optional[str]]:
     lic = os.getenv("FEDERATION_LICENSE_KEY", "")
     if lic:
         headers["X-Federation-License"] = lic
-    sec = os.getenv("FEDERATION_INTERNAL_SECRET", "")
+    sec = os.getenv("FEDERATION_INTERNAL_SECRET", "") if internal_secret else ""
     if sec:
         headers["X-Federation-Secret"] = sec
-    spiffe = svid_client.get_spiffe_id() or ""
+    spiffe = (svid_client.get_spiffe_id() or "") if internal_secret else ""
     if spiffe:
         headers["X-Federation-SPIFFE-ID"] = spiffe
     if headers:
@@ -174,7 +182,7 @@ def _client_config_for(url: str) -> Tuple[Optional[dict], Optional[str]]:
 
 
 async def peer_request(
-    db: AsyncSession, registry_name: str, method: str, path: str, json_body: Optional[dict] = None
+    db: AsyncSession, registry_name: str, method: str, path: str, json_body: Optional[dict] = None, *, internal_secret: bool = True
 ) -> Tuple[int, Dict[str, Any]]:
     from agentvault_registry.routers.teg_integration import _to_internal_mtls_url
 
@@ -182,7 +190,7 @@ async def peer_request(
     if not base:
         raise PassportError(502, f"no ACTIVE peer registry '{registry_name}'")
     url = _to_internal_mtls_url(base) + path
-    cfg, err = _client_config_for(url)
+    cfg, err = _client_config_for(url, internal_secret=internal_secret)
     if err:
         raise PassportError(502, err)
     try:
@@ -600,7 +608,7 @@ async def accept_federated_vote(
 async def accept_federated_order(
     db: AsyncSession, peer_spiffe: str, body: Dict[str, Any]
 ) -> Dict[str, Any]:
-    if not PASSPORT_ENABLED:
+    if not passport_enabled():
         raise PassportError(503, "AGORA Passport disabled on this market (EXCHANGE_PASSPORT_ENABLED=false)")
     await svc._require_venue_open(db)
 
@@ -758,7 +766,7 @@ async def sweep_foreign_funding(db: AsyncSession, batch: Optional[int] = None,
     `deadline` bounds the serial-mover inner loop so a larger batch self-limits
     within the worker's cycle budget (no lease over-run, no escrow-row over-contention).
     Per-order money logic is unchanged — bigger batch = more opens per cycle only."""
-    if not PASSPORT_ENABLED:
+    if not passport_enabled():
         return 0
     if batch is None:
         batch = PASSPORT_SWEEP_BATCH
@@ -841,7 +849,7 @@ async def expire_stale_funding(db: AsyncSession, batch: int = 200,
     This is the cleanup half of the §2026-06-17 fix; sweep_foreign_funding (above)
     now `continue`s past uncoverable orders so genuinely-funded buys open first —
     expire_stale_funding only ever reaches the permanently-unfunded remainder."""
-    if not PASSPORT_ENABLED:
+    if not passport_enabled():
         return 0
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=PASSPORT_FUNDING_STALE_SEC)
     rows = (
@@ -886,7 +894,7 @@ async def expire_stale_funding(db: AsyncSession, batch: int = 200,
 async def federated_order_status(
     db: AsyncSession, peer_spiffe: str, body: Dict[str, Any]
 ) -> Dict[str, Any]:
-    if not PASSPORT_ENABLED:
+    if not passport_enabled():
         raise PassportError(503, "AGORA Passport disabled on this market (EXCHANGE_PASSPORT_ENABLED=false)")
     from agentvault_registry.models import ExchangeListing, ExchangeOrder
 
@@ -932,7 +940,7 @@ async def federated_certificate(
 
     Same gate as every other passport read: the peer registry is the voucher.
     Holding nothing refuses BY NAME (404), never an empty certificate."""
-    if not PASSPORT_ENABLED:
+    if not passport_enabled():
         raise PassportError(503, "AGORA Passport disabled on this market (EXCHANGE_PASSPORT_ENABLED=false)")
     from agentvault_registry.config import settings as _st
     from agentvault_registry.services.share_certificate import build_certificate
@@ -953,7 +961,7 @@ async def federated_certificate(
 async def federated_portfolio(
     db: AsyncSession, peer_spiffe: str, body: Dict[str, Any]
 ) -> Dict[str, Any]:
-    if not PASSPORT_ENABLED:
+    if not passport_enabled():
         raise PassportError(503, "AGORA Passport disabled on this market (EXCHANGE_PASSPORT_ENABLED=false)")
     from agentvault_registry.models import ExchangeListing, OrgSharePosition
 

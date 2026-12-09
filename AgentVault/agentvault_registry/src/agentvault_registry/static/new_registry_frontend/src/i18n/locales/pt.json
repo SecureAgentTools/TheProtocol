@@ -6251,6 +6251,34 @@
     "webhook_failing": {
       "desc": "Avisado antes de o webhook ser desligado.",
       "label": "Entregas de webhook a falhar"
+    },
+    "agent_funds_held": {
+      "label": "Fundos do agente retidos"
+    },
+    "agent_funds_escalated": {
+      "label": "Um corte pode levar fundos retidos"
+    },
+    "agent_funds_released": {
+      "label": "Retenção dos fundos do agente terminou"
+    },
+    "enforcement_funds_hold_ending": {
+      "label": "Uma retenção de fundos termina em um dia"
+    },
+    "forensic_finding_high": {
+      "label": "Uma constatação forense alta foi aberta"
+    },
+    "enforcement_funds_hold_teg_gone": {
+      "label": "Uma retenção de fundos falta no TEG"
+    },
+    "enforcement_slash_decision_stopped": {
+      "label": "Um corte parou e aguarda uma pessoa"
+    },
+    "enforcement_slash_decision_conflict": {
+      "label": "Uma decisão de corte cruzou-se com outra decisão"
+    },
+    "security_device_removal": {
+      "label": "Uma remoção de dispositivo na tua conta",
+      "desc": "Um dispositivo vai ser removido da tua conta, foi removido, ou a sua remoção foi cancelada. Enviado sempre, em todos os canais."
     }
   },
   "notifications": {
@@ -7411,7 +7439,9 @@
       "unlocks": "Desbloqueia: {what}",
       "waiting": "{n} a aguardar decisão",
       "whoDecides": "O proprietário da organização ou um aprovador nomeado decide estes.",
-      "why": "Porquê"
+      "why": "Porquê",
+      "signCancelled": "A impressão digital não foi dada. Nada foi decidido.",
+      "signFailed": "Este dispositivo não conseguiu confirmá-lo. Nada foi decidido."
     },
     "picture": {
       "onHost": "Esta sala guarda os seus ficheiros no servidor de origem: não são copiados para este registo."
@@ -8980,9 +9010,9 @@
       "bio": "Bio",
       "bioPlaceholder": "Arquiteto de IA soberana…",
       "company": "Empresa / organização",
-      "companyPlaceholder": "TheProtocol",
+      "companyPlaceholder": "A sua empresa",
       "displayName": "Nome de exibição",
-      "displayNamePlaceholder": "Comandante",
+      "displayNamePlaceholder": "O seu nome",
       "email": "E-mail",
       "fleetStats": "Estatísticas da frota",
       "github": "URL do GitHub",
@@ -9196,7 +9226,7 @@
     "stats": {
       "activePositions": "posições ativas",
       "autoPushDaily": "Push automático diário às 00:00 UTC",
-      "portfolioValue": "Valor do Portefólio",
+      "lockedTotal": "Bloqueado no total",
       "upTo": "Até",
       "viewHistory": "Ver Histórico",
       "withLockBonus": "com bónus de bloqueio"
@@ -10195,6 +10225,7 @@
       "approve": "Aprovar",
       "approved": "Aprovado.",
       "changed": "Alterado desde a tua última decisão",
+      "lineNotShown": "não mostrado",
       "code": "código",
       "denied": "Recusado.",
       "deny": "Recusar",
@@ -10224,7 +10255,42 @@
       "deniedWhat": "Negado: {what}.",
       "keyRefused": "A chave de assinatura deste dispositivo não foi aceite, por isso nada foi aprovado. Ative de novo a assinatura neste dispositivo, ou negue.",
       "notConfirmed": "A sua impressão digital não foi confirmada, por isso nada foi enviado. Aprove de novo, ou negue.",
-      "receiptsUnread": "As suas decisões anteriores não puderam ser lidas agora, por isso não se pode verificar se isto mudou desde a última."
+      "receiptsUnread": "As suas decisões anteriores não puderam ser lidas agora, por isso não se pode verificar se isto mudou desde a última.",
+      "cannotSign": "Este dispositivo não pode assinar neste momento.",
+      "cannotSignCode": "Introduz antes um código da tua app de autenticação.",
+      "cannotSignDevice": "Esta decisão requer a impressão digital de um dispositivo registado: ativa a assinatura neste dispositivo ou confirma-a num dispositivo registado.",
+      "needDevice": "Esta decisão requer a impressão digital de um dispositivo registado. Ativa a assinatura neste dispositivo ou confirma-a num dispositivo registado.",
+      "ownDeviceAdd": "Este dispositivo aguarda que um dos teus dispositivos registados o aprove. Abre as Aprovações num deles (num telemóvel, Pocket e depois Aprovações; num computador, o modo Pocket e depois Aprovações) e escreve lá o código {code} mostrado aqui. Até lá, este dispositivo não pode assinar.",
+      "formPhone": "telemóvel",
+      "formDesk": "computador",
+      "formUnknown": "telemóvel ou computador",
+      "unnamedKey": "Uma chave sem nome",
+      "enrolledOn": "registado em {when}",
+      "lastUsedOn": "última utilização em {when}",
+      "lastUsedNone": "sem utilização registada",
+      "ownDeviceAddWayOut": "Se não conseguires aceder a nenhum: abre o Pocket Frame e, em «Push devices», remove o dispositivo a que não consegues aceder com um código da tua app de autenticação (ainda sem app na tua conta? Ativa-a primeiro nas Definições). Uma remoção por código aguarda 24 horas, e os teus dispositivos registados são avisados de imediato e podem cancelá-la. Quando estiver concluída, toca de novo aqui em «Finish enrolling this device»: como primeiro dispositivo da tua conta, pede esse código.",
+      "openPocketFrame": "Abrir o Pocket Frame",
+      "ownDeviceAddNoCode": "Este dispositivo aguarda que um dos teus dispositivos registados o aprove. Abre as Aprovações num deles (num telemóvel, Pocket e depois Aprovações; num computador, o modo Pocket e depois Aprovações) e escreve lá o código que este dispositivo mostrou quando pediu para ser adicionado. Até lá, este dispositivo não pode assinar.",
+      "enrolWaitCode": "Aprova este computador num dos teus dispositivos registados: abre lá as Aprovações (num telemóvel, Pocket e depois Aprovações) e escreve o código {code} mostrado aqui. Este painel conclui sozinho.",
+      "enrolWait": "Aprova este computador num dos teus dispositivos registados: abre lá as Aprovações (num telemóvel, Pocket e depois Aprovações). Este painel conclui sozinho.",
+      "enrolNeedsCode": "O primeiro dispositivo de uma conta com início de sessão em dois passos pede um código atual da tua app de autenticação. Ativa de novo a assinatura para o introduzir.",
+      "enrolTimedOut": "Nenhum dispositivo registado aprovou este computador a tempo. Ativa de novo a assinatura para pedir outra vez.",
+      "enrolCodeLabel": "Introduz um código atual da tua app de autenticação para adicionar este computador como o teu primeiro dispositivo.",
+      "enrolCodeSend": "Enviar código",
+      "matchCodeLabel": "Escreve o código que o novo dispositivo mostra. Aprova apenas se fores tu a adicionar esse dispositivo.",
+      "matchCodeRemovalLabel": "Escreve o código que mostra o ecrã onde esta remoção foi pedida. Aprova apenas se fores tu a pedi-la.",
+      "matchCodeRemovalNeeded": "Escreve o código que mostra o ecrã onde esta remoção foi pedida antes de a aprovares.",
+      "matchCodeRemovalWrong": "Esse não é o código que mostra o ecrã onde esta remoção foi pedida. Restam {n} tentativas.",
+      "matchCodeRemovalRefused": "Mais uma vez não era o código que mostra o ecrã onde esta remoção foi pedida: a remoção foi recusada. O ecrã que a pediu pode voltar a pedir.",
+      "matchCodeRecoveryLabel": "Escreve o código que mostra o ecrã onde esta recuperação de conta foi pedida. Aprova apenas se fores tu a pedi-la.",
+      "matchCodeRecoveryNeeded": "Escreve o código que mostra o ecrã onde esta recuperação de conta foi pedida antes de a aprovares.",
+      "matchCodeRecoveryWrong": "Esse não é o código que mostra o ecrã onde esta recuperação de conta foi pedida. Restam {n} tentativas.",
+      "matchCodeRecoveryRefused": "Mais uma vez não era o código que mostra o ecrã onde esta recuperação de conta foi pedida: a recuperação de conta foi recusada. O ecrã que a pediu pode voltar a pedir.",
+      "notDeniable": "Este pedido não pode ser recusado: aprova-o para manteres o dispositivo, ou deixa-o, e expira sozinho.",
+      "notDeniableRemoval": "Este pedido não pode ser recusado: deixa-o, e expira sozinho. Aprova-o apenas se fores tu a pedir esta remoção.",
+      "matchCodeNeeded": "Escreve o código que o novo dispositivo mostra antes de o aprovares.",
+      "matchCodeWrong": "Esse não é o código que o novo dispositivo mostra. Restam {n} tentativas.",
+      "matchCodeRefused": "Mais uma vez não era o código que o novo dispositivo mostra: o novo dispositivo foi recusado. Pode voltar a pedir."
     },
     "decisions": {
       "count": "{n} à espera",
@@ -10414,6 +10480,7 @@
     "shown": {
       "action": "Ação",
       "agent": "Agente que age",
+      "hand": "Através da sua mão",
       "amount": "Montante",
       "counterparty": "Contraparte",
       "counterpartyHome": "Registo da contraparte",
@@ -10639,6 +10706,7 @@
     "readFailed": "Não foi possível ler agora os seus agentes. Continuam lá."
   },
   "tour": {
+    "actingAs": "Você atua como {name}",
     "needsAgent": {
       "kicker": "AGIR COMO UM AGENTE",
       "title": "Isto é feito como um dos seus agentes",
@@ -10764,7 +10832,8 @@
       "stable": "estável",
       "hotfix": "hotfix",
       "security": "segurança"
-    }
+    },
+    "fullNote": "Ler a nota completa"
   },
   "membership": {
     "stepUp": {
@@ -11980,7 +12049,38 @@
     "sigVerified": "Verificada",
     "sigVerifiedAlg": "Verificada ({alg})",
     "signature": "Assinatura",
-    "yes": "Sim"
+    "yes": "Sim",
+    "sections": {
+      "regulatedBy": "Campos de conformidade, tal como o cartão os publica"
+    },
+    "act": {
+      "declared": "Declarado regulado pelo operador, em modo {mode}.",
+      "declaredNoMode": "Declarado regulado pelo operador; nenhum modo é indicado.",
+      "wholeRegistry": "É declarado para todo o registro.",
+      "perSubject": "É declarado para cada sujeito.",
+      "scope": "O seu âmbito declarado: {scope}.",
+      "frame": "A declaração nomeia o frame regulador cujo certificado pode cobri-lo: {frame}.",
+      "authority": "O operador nomeia como autoridade: {authority}. É uma declaração do próprio operador.",
+      "noAuthority": "O operador não nomeia nenhuma autoridade.",
+      "certificateOne": "1 certificado publicado neste cartão nomeia este ato: ver Certificados regulatórios.",
+      "certificateMany": "{n} certificados publicados neste cartão nomeiam este ato: ver Certificados regulatórios."
+    },
+    "declaredBy": {
+      "operator": "O operador"
+    },
+    "fields": {
+      "compliance_jurisdiction_profile_name": "Perfil jurisdicional",
+      "compliance_jurisdiction_profile_version": "Versão do perfil",
+      "compliance_jurisdiction_profile_features_denied": "Funcionalidades que o perfil nega",
+      "compliance_jurisdiction_profile_declared_at": "Perfil declarado",
+      "compliance_jurisdiction_profile_declared_by": "Perfil declarado por",
+      "compliance_jurisdiction_profile_profile_hash": "Hash do perfil",
+      "compliance_regulatory_certificates": "Certificados regulatórios",
+      "compliance_regulators_trust_domain": "Domínio de confiança do frame regulador",
+      "compliance_regulators_regulator": "Frame regulador",
+      "compliance_regulators_demonstration": "Regulador de demonstração",
+      "compliance_regulators_console_url": "Consola do frame regulador"
+    }
   },
   "registryHoverCard": {
     "agents": "Agentes",
@@ -11990,7 +12090,9 @@
     "role": "Papel",
     "software": "Software",
     "statedOnCard": "conforme declara o seu cartão",
-    "unknown": "desconhecido"
+    "unknown": "desconhecido",
+    "notPublished": "não publicado",
+    "currency": "Moeda"
   },
   "registryPlate": {
     "demonstration": "DEMONSTRAÇÃO",
@@ -12045,6 +12147,114 @@
       "title": "Microfone",
       "try": "Experimentar",
       "tryStop": "Parar"
+    }
+  },
+  "topologyHover": {
+    "notPublished": "não publicado",
+    "repNone": "Ainda sem confiança de outros agentes",
+    "repTop": "O agente mais confiável deste registro",
+    "repRelative": "Relativo ao agente mais confiável deste registro, que tem {max}",
+    "roleServiceMirror": "Serviço pago · espelhado de {home}",
+    "roleService": "Serviço pago",
+    "roleMirror": "Espelhado de {home}",
+    "roleAgent": "Agente em {home}",
+    "roleAgentBare": "Agente",
+    "perCall": "por chamada",
+    "perRequest": "por pedido",
+    "activeMin": "Ativo há {n} min",
+    "activeH": "Ativo há {n} h",
+    "activeD": "Ativo há {n} d",
+    "reachable": "Acessível",
+    "unreachable": "Inacessível",
+    "home": "Origem",
+    "bond": "Caução",
+    "bonded": "Com caução: {amount} {currency}",
+    "notBonded": "Sem caução ({status})",
+    "seen": "Visto",
+    "skills": "Competências",
+    "price": "Preço",
+    "organisation": "Organização",
+    "location": "Local",
+    "locationDeclared": "Declarado pelo dono do agente",
+    "settled": "Trabalho liquidado",
+    "settledTitle": "Trabalho da Guild que este registro liquidou e verificou para o agente",
+    "currency": "Moeda",
+    "version": "Versão",
+    "agents": "Agentes",
+    "provenToday": "hoje",
+    "provenDayAgo": "há 1 d",
+    "provenDaysAgo": "há {n} d",
+    "badgeAgent": "AGENTE",
+    "badgeFederated": "FEDERADO",
+    "badgeRegistry": "REGISTRO",
+    "copied": "copiado",
+    "copyHint": "C para copiar",
+    "proven": "COMPROVADO",
+    "provenVerified": "{n} verificados",
+    "provenCross": "{n} entre registros",
+    "provenOpenOne": "1 disputa aberta",
+    "provenOpenMany": "{n} disputas abertas",
+    "provenLost": "{n} perdidas",
+    "provenOnTime": "{x} no prazo",
+    "provenSettled": "{x} liquidado",
+    "provenClients": "{n} clientes",
+    "provenLast": "último {when}",
+    "cosmetic": "Cosmético",
+    "repTitle": "EigenTrust, tal como este registro o publica: 1000 é o seu agente mais confiável, cada outra pontuação é lida em relação a ele",
+    "reputation": "Reputação",
+    "total": "Total",
+    "liquid": "Disponível",
+    "locked": "Bloqueado",
+    "txns": "Transações",
+    "crossCurrency": "entre moedas",
+    "status": "Estado",
+    "health": "Saúde",
+    "hop": "Salto",
+    "hopLocal": "local",
+    "trust": "Confiança",
+    "globeRank": "Posição no globo",
+    "basisEvents": "pelo seu número de eventos no livro-razão",
+    "basisReputationRank": "pela reputação, entre os agentes mostrados",
+    "orgPerCard": "segundo o seu cartão",
+    "notPublishedLead": "Não publicado:"
+  },
+  "deviceRemoval": {
+    "title": "Uma remoção de dispositivo aguarda",
+    "titleMany": "{n} remoções de dispositivos aguardam",
+    "revokeKey": "{names} deixa de confirmar ações por ti {when}.",
+    "delete": "{names} é removido da tua conta {when}.",
+    "when": "a {date}",
+    "due": "dentro de poucos minutos",
+    "via": {
+      "totp": "Foi pedida com o teu código de autenticação.",
+      "none": "Foi pedida sem um segundo fator (esta conta não tem nenhum).",
+      "admin": "Foi pedida pelo suporte, como recuperação da conta.",
+      "other": "Nenhum dispositivo registado a confirmou."
+    },
+    "notYou": "Não foste tu? Cancela-a: basta a impressão digital de um dos teus dispositivos registados.",
+    "cancel": "Cancelar esta remoção",
+    "unnamed": "um dispositivo sem nome",
+    "cancelled": "A remoção foi cancelada. Os teus dispositivos são avisados.",
+    "alreadyDone": "Esta remoção já não estava à espera: entretanto foi cancelada ou entrou em vigor.",
+    "cancelledPartly": "A remoção foi cancelada para {kept}. Para {gone} já tinha entrado em vigor. Os teus dispositivos são avisados.",
+    "failed": "Não foi possível cancelar a remoção: {why}",
+    "failedShort": "Não foi possível cancelar a remoção.",
+    "stepTitle": "Cancelar uma remoção de dispositivo",
+    "stepLead": "Aqui, só a impressão digital de um dos teus dispositivos registados cancela uma remoção: confirma-a neste dispositivo, ou nas Aprovações de outro dispositivo registado. O link do email de aviso da remoção também a cancela.",
+    "stepExpired": "Esta confirmação expirou. Toca de novo em «Cancelar esta remoção».",
+    "link": {
+      "tagline": "Segurança da conta",
+      "title": "Cancelar a remoção de um dispositivo",
+      "lead": "Esta página cancela a remoção de dispositivo que o seu email anunciou. O link funciona uma vez, até a remoção entrar em vigor, e não precisa de sessão iniciada.",
+      "missing": "Este link está incompleto. Abre de novo o botão do email.",
+      "confirm": "Cancelar a remoção",
+      "working": "A cancelar…",
+      "done": "A remoção foi cancelada: {names} fica como estava. Os teus dispositivos são avisados.",
+      "next": "Se não pediste esta remoção, outra pessoa pode conseguir iniciar sessão como tu: define uma palavra-passe nova a partir da página de início de sessão e depois verifica os teus dispositivos e o teu início de sessão em dois passos.",
+      "spent": "Este link já não cancela nada: a remoção para a qual foi enviado foi cancelada ou entrou em vigor, ou o link já foi usado.",
+      "replaced": "Um email mais recente substituiu este link: a remoção continua à espera. Usa o botão do email mais recente sobre ela, ou cancela-a num dos teus dispositivos registados (Pocket, Aprovações).",
+      "limited": "Demasiadas tentativas a partir desta rede. Espera um minuto e carrega de novo no botão.",
+      "signIn": "Ir para o início de sessão"
     }
   }
 }

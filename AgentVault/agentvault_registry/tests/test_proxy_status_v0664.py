@@ -38,6 +38,10 @@ from agentvault_registry.services import proxy_status as ps         # red on the
 DDL = (
     "CREATE TABLE agents (did TEXT PRIMARY KEY, creator_developer_id INTEGER)",
     "CREATE TABLE agent_proxy_status (agent_did TEXT PRIMARY KEY, reported_at TIMESTAMP NOT NULL, report TEXT NOT NULL)",
+    # V0683 83-PH: the report's answer names the agent's state (services/safe_park reads these two)
+    "CREATE TABLE agent_safe_park (agent_did TEXT PRIMARY KEY, park BOOLEAN NOT NULL, updated_at TIMESTAMP, updated_by INTEGER)",
+    "CREATE TABLE agent_park_requests (id INTEGER PRIMARY KEY, agent_did TEXT, reason TEXT, token_id INTEGER, since TIMESTAMP, "
+    "cleared_at TIMESTAMP, cleared_how TEXT)",
 )
 
 
@@ -66,7 +70,7 @@ def _app(store, agent=None, developer=None):
     app.include_router(route.router)
 
     async def get_db():
-        yield None
+        yield getattr(store, "db", None)        # V0683 83-PH: the route reads the agent's state on the store's session
     app.dependency_overrides[database.get_db] = get_db
     if agent is not None:
         app.dependency_overrides[security.get_current_agent] = lambda: agent

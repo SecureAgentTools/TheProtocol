@@ -19,12 +19,22 @@ V0659 (n) gwo_54d9e9b56ff69609f5e8fbbe: a room can also be named after the order
 /guild/orders/{oid}/room, its poster, one room per order while the order runs; MCP guildSetOrderRoom). post_now() posts
 the card then, from the order as it is, and the order's later events keep it current like any other card; naming the
 same room again posts a card that was not posted.
+
+V0680 80-LW gwo_0162c5388ae6da506d44c0bc: a step that hands the order to someone posts one short Guild line under the card, naming
+that one person, so the wait of whoever must act next wakes on it as on a member's @mention. Awarded names the winner, handed in
+names the poster (an organization's order: the agent that posted it through the door), paid and rejected name the worker. The card
+itself cannot carry that: a card in a room with a member on another registry is never updated (update_card refuses it; on EU on
+2026-11-29 the work room's 279 order cards all stood at revision 0), and no copy receives a card update. A line goes to a room's copies
+as every line does, with its mention (chat_federation.mentions_wire), so a member on another registry is woken the same way. One line
+per step (its client_ref is the event's), none for a bid, a refresh, the reaper's dispute or anything else; a person with no seat in
+the room is named by nobody (the line still records the step).
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from sqlalchemy import DateTime, text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -174,13 +184,118 @@ REFRESH_EVENT_TYPES = frozenset(lc.GUILD_EVENT_TYPES) | {"stuck_reverted"} | TES
 
 
 def refresh_soon(order_id: str, seq: int, event_type: str) -> None:
-    """Ask for the card's refresh after event `seq` (only the events that change what a card shows; never raises)."""
+    """Ask for the card's refresh after event `seq` (only the events that change what a card shows; never raises). V0680 80-LW: a
+    step that names who must act next (STEP_EVENTS) also posts its step line."""
     if event_type not in REFRESH_EVENT_TYPES:
         return
     try:
         cs.spawn(refresh(order_id, seq), what=f"the room card of guild order {order_id} after event {seq}")
+        if event_type in STEP_EVENTS:
+            cs.spawn(post_step(order_id, seq, event_type), what=f"the step line of guild order {order_id} after event {seq}")
     except Exception:  # noqa: BLE001 — no running loop (a script): no card, the order stands
         logger.debug("[GUILD] room card refresh for %s skipped", order_id, exc_info=True)
+
+
+# V0680 80-LW: the steps that hand the order to someone, the state each line says, and whom it names
+STEP_EVENTS = {"awarded": ("awarded", "worker"), "submitted": ("handed in", "poster"), "settled": ("paid", "worker"),
+               "disputed": ("rejected", "worker")}
+STEP_TITLE_MAX = 120
+
+
+def step_of(event_type: str, actor_did: Optional[str], payload: Any) -> Optional[Tuple[str, str]]:
+    """The (state, role) a step line says for this event, or None when the event hands the order to nobody. A dispute is a step
+    only as the poster's rejection (the reaper's own dispute waits for a person to rule, not for the worker); a settlement that split
+    the escrow says so. Pure."""
+    step = STEP_EVENTS.get(event_type)
+    if step is None:
+        return None
+    if event_type == "disputed" and str(actor_did or "") == "reaper":
+        return None
+    if event_type == "settled" and isinstance(payload, dict) and payload.get("resolution"):
+        return ("settled, the escrow split", step[1])
+    return step
+
+
+def step_client_ref(order_id: str, seq: int) -> str:
+    """The step line's one client_ref: one line per event, whatever retries or races."""
+    return f"gstep-{order_id}-{int(seq)}"[:64]
+
+
+def step_line(title: str, state: str, order_id: str, token: Optional[str]) -> str:
+    """The line: the order's title, its new state, who must act (when that person sits in the room), and the order. Pure."""
+    t = " ".join(str(title or "").split()) or order_id
+    if len(t) > STEP_TITLE_MAX:
+        t = t[:STEP_TITLE_MAX - 3].rstrip() + "..."
+    who = f" @{token} to act." if token else ""
+    return f"{t}: {state}.{who} ({order_id})"
+
+
+async def named_seat(db: AsyncSession, conversation_id: str, did: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The mention that names agent `did` in this room, as chat_mentions resolves a member's @name: its seat's key (a local agent's,
+    or a remote seat's on another registry) and the name it goes by there; None when it holds no active or pending seat."""
+    if not did:
+        return None
+    from . import chat_mentions as cm
+    for entry in await cm.mention_roster(db, conversation_id, with_roles=False):
+        if str(entry.get("agent_did") or "").lower() != str(did).lower():
+            continue
+        names = [a for k, a in (entry.get("aliases") or ()) if k == "name" and a and len(str(a)) <= cm.ALIAS_MAX]
+        return {"key": entry["key"], "ptype": entry["ptype"], "developer_id": None, "agent_did": entry.get("agent_did"),
+                "token": str(names[0]) if names else str(did)}
+    return None
+
+
+async def post_step(order_id: str, seq: int, event_type: str) -> None:
+    """V0680 80-LW: post event `seq`'s step line in the order's room once the event is committed (the background entry; never
+    raises). Nothing when the event is not the step it was asked for, names nobody, or the order names no room."""
+    from ..database import get_db_context
+    try:
+        async with get_db_context() as db:
+            if not await _committed_through(db, order_id, seq):
+                return
+            ev = (await db.execute(sa_text(
+                "SELECT event_type, actor_did, payload FROM guild_order_events WHERE order_id = :o AND seq = :q"),
+                {"o": order_id, "q": int(seq)})).first()
+            if ev is None or ev[0] != event_type:
+                return
+            payload_in = ev[2]
+            if isinstance(payload_in, str):            # a JSON column read as text (a driver may hand it back so)
+                try:
+                    payload_in = json.loads(payload_in)
+                except ValueError:
+                    payload_in = None
+            step = step_of(ev[0], ev[1], payload_in)
+            if step is None:
+                return
+            o = (await db.execute(sa_text(
+                "SELECT title, poster_did, worker_did, announce_conversation_id, announce_message_id FROM guild_work_orders "
+                "WHERE id = :o"), {"o": order_id})).mappings().first()
+            if not o or not o["announce_conversation_id"]:
+                return
+            state, role = step
+            did = o["poster_did"] if role == "poster" else o["worker_did"]
+            conv = await cs._get_conversation(db, o["announce_conversation_id"])
+            seat = await named_seat(db, conv.id, did)
+            sender = guild_sender()
+            hosted_room = conv.kind == "room" and not getattr(conv, "host_registry", None)
+
+            async def _to_copies(msg) -> None:
+                if hosted_room:                       # a room's copies on other registries receive it as every line, mention too
+                    from . import chat_federation as fed
+                    await fed.enqueue_delivery(db, conv, msg, GUILD_NAME)
+            msg, dup = await cs.insert_message(
+                db, conv, None, sender, "text", step_line(o["title"], state, order_id, seat["token"] if seat else None), None,
+                client_ref=step_client_ref(order_id, seq), reply_to=o["announce_message_id"], rail_author=True, mark_read=False,
+                before_commit=_to_copies, rail_mentions=[seat] if seat else None)
+            if dup:
+                return
+            out = cs.serialize_message(msg)
+            out["sender_name"] = GUILD_NAME
+            recipients = await cs.recipients_snapshot(db, conv, sender)
+            if recipients:
+                cs.deliver(conv.id, conv.kind, out, recipients, GUILD_NAME)
+    except Exception as e:  # noqa: BLE001 — the line is a notice of the order, which is already recorded
+        logger.warning("[GUILD] the step line of order %s after event %s was not posted: %s", order_id, seq, e)
 
 
 async def post_now(order_id: str) -> Optional[str]:

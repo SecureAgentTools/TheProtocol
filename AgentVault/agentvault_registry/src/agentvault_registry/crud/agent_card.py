@@ -86,6 +86,12 @@ async def create_agent_card(
     # nothing; shadow logs and counts what on would refuse; on refuses with the sentences (the route answers 422).
     from ..services import quantum_agent_card as _qac
     _qac.gate(validated_data, where="create")
+    # V0683 83-PH: the compute workload extension under its own switch (services/compute_agent_card.gate), the same way
+    from ..services import compute_agent_card as _cac
+    _cac.gate(validated_data, where="create")
+    # V0683 83-PB: the physical profile extension under its own switch (services/physical_agent_card.gate), the same way
+    from ..services import physical_agent_card as _pac
+    _pac.gate(validated_data, where="create")
     # ── Strict field validation (beyond Pydantic schema) ──────────────────
     # Reject whitespace-only, empty, or missing critical fields.
     _errors = []
@@ -399,6 +405,10 @@ async def update_agent_card(
         # V0660 (a): the merged card passes the same quantum workload check as a new one (off reads nothing).
         from ..services import quantum_agent_card as _qac
         _qac.gate(validated_data, where="update", name=db_card.name)
+        from ..services import compute_agent_card as _cac   # V0683 83-PH: and the compute workload extension
+        _cac.gate(validated_data, where="update", name=db_card.name)
+        from ..services import physical_agent_card as _pac   # V0683 83-PB: and the physical profile extension
+        _pac.gate(validated_data, where="update", name=db_card.name)
         db_card.card_data = validated_data
         try:
             db_card.name = validated_data.get("name")

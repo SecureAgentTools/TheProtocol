@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from ..database import get_db_context
@@ -84,14 +85,36 @@ class AccountDeletionWorker:
                 "[AccountDeletionWorker] Found %d developers past cooling-off; anonymizing...",
                 len(candidates),
             )
-            for dev in candidates:
+            # V0683 83-FE: each account is read again by its id: a rollback below (one account's failure) expires every
+            # row this session holds, and an expired row read outside the session's own awaits ends the whole cycle
+            for dev_id in [d.id for d in candidates]:
+                dev = await db.get(Developer, dev_id)
+                if dev is None:
+                    continue
+                # V0682 82-FH (F21): the anonymization drains the agents into the treasury; while any of their funds are
+                # held it waits, and every cycle asks again (the account stays pending until the holds end)
+                try:
+                    from agentvault_registry.routers.account_deletion import _deletion_waits_for_holds
+                    await _deletion_waits_for_holds(db, dev_id, "account_deletion_worker")
+                except HTTPException as held:
+                    logger.warning("[AccountDeletionWorker] dev_id=%s waits (%s): %s", dev_id, held.status_code,
+                                   "funds of its agents are held" if held.status_code == 423 else held.detail)
+                    continue
+                except Exception as exc:  # noqa: BLE001  V0683 83-FE: one account's failed check never ends the cycle
+                    logger.error("[AccountDeletionWorker] dev_id=%s: the funds hold check failed (%s); next account",
+                                 dev_id, exc)
+                    try:
+                        await db.rollback()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    continue
                 try:
                     report = await anonymize_developer(
                         db, dev, actor_email_for_audit="account_deletion_worker"
                     )
                     # V0667: the repository account closes with the deletion, in its transaction (services/repo_accounts)
                     from agentvault_registry.services.repo_accounts import enqueue_in
-                    await enqueue_in(db, dev.id, "close", "developer_deleted (self, after the cooling-off)")
+                    await enqueue_in(db, dev_id, "close", "developer_deleted (self, after the cooling-off)")
                     await db.commit()
                     anonymized_count += 1
                     drain_failures += int(report.get("teg_drain_failures") or 0)
@@ -105,7 +128,7 @@ class AccountDeletionWorker:
                     failure_count += 1
                     logger.exception(
                         "[AccountDeletionWorker] Failed to anonymize dev_id=%s: %s",
-                        getattr(dev, "id", "unknown"), exc,
+                        dev_id, exc,
                     )
                     # Roll back this dev's partial changes; the next cycle retries.
                     try:

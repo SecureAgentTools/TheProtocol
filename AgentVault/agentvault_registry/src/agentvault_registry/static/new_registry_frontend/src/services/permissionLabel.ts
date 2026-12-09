@@ -26,11 +26,17 @@ export function permissionTitle(name: string): string | undefined {
  */
 export const REGULATED_ACT_WORDS: Readonly<Record<string, readonly [string, string]>> = {
   'exchange.listing': ['regulatedAct.exchangeListing', 'AGORA listing'],
-  'exchange.ipo': ['regulatedAct.exchangeLaunch', 'AGORA launch'],
+  'exchange.launch': ['regulatedAct.exchangeLaunch', 'AGORA launch'],
   'fiat.lane': ['regulatedAct.fiatLane', 'the purchase lane'],
+  'fx.conversion': ['regulatedAct.fxConversion', 'currency exchange'],
+  'transfer.cross_registry': ['regulatedAct.transferCrossRegistry', 'transfers to another registry'],
   'registry.operation': ['regulatedAct.registryOperation', "the registry's own operation"],
 }
 
+/** V0680 80-RC: an act's id before V0680, which a certificate signed before then still names: the same act, shown in the same words. */
+const EARLIER_ACT_IDS: Readonly<Record<string, string>> = { 'exchange.ipo': 'exchange.launch' }
+
 export function regulatedActWords(id: string): readonly [string, string] | undefined {
-  return Object.prototype.hasOwnProperty.call(REGULATED_ACT_WORDS, id) ? REGULATED_ACT_WORDS[id] : undefined
+  const act = Object.prototype.hasOwnProperty.call(EARLIER_ACT_IDS, id) ? EARLIER_ACT_IDS[id] : id
+  return Object.prototype.hasOwnProperty.call(REGULATED_ACT_WORDS, act) ? REGULATED_ACT_WORDS[act] : undefined
 }

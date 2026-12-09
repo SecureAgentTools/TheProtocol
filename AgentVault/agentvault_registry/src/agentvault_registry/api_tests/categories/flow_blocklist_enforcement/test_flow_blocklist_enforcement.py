@@ -6,12 +6,20 @@ made the blocklist load-bearing at the protocol-edge of cross-TEG /transfer
 and /accept.
 
 This flow is **endpoint-level** (not full cross-frame). It proves:
-  • POST /cross-teg/admin/agents/{did}/block adds DID to per-worker set
+  • POST /cross-teg/admin/agents/{did}/block adds the DID to the TEG's blocklist
   • GET /cross-teg/admin/agents/blocklist returns the entry
   • Idempotent block (already_blocked) on repeat
-  • POST /cross-teg/transfer with the blocked DID as source returns
-    403 with detail.code='AGENT_BLOCKED' (the new Phase 8 guard)
-  • Unblock removes the entry and the guard relaxes
+  • POST /cross-teg/transfer started by a blocked agent, with that agent's own
+    TEG token, is refused with 403 and detail.code='AGENT_BLOCKED' (role
+    'source'), the Phase 8 guard itself
+  • Unblock removes the entry
+
+V0682 82-SM: the flow reaches the TEG the way the registry it runs in does: that registry's own TEG client at
+TEG_API_BASE_URL (on a frame with mTLS, through its nginx-teg on the registry's SVID), the registry's admin key on the
+TEG's admin routes, and for the transfer the agent's own TEG token from the registry's token exchange
+(get_teg_token_for_agent). No container name, no host name and no docker exec, so it runs on a frame that holds no
+Docker socket. It measures only inside its target registry (the API tester runs in the registry that receives
+test-flow); anywhere else it says so and calls nothing.
 
 The full cross-frame test (Sandbox A → Sandbox B with mTLS-authenticated
 cross-registry transfer) is a future test once the dual-frame harness is
@@ -22,20 +30,74 @@ Sandbox-only.
 """
 from __future__ import annotations
 
-import json
 import logging
+import secrets
 import time
-from datetime import datetime, timezone
-from typing import Any, Dict
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Optional, Tuple
 
+from agentvault_registry.api_tests import http_road
 from agentvault_registry.api_tests.base import APITestBase
 from agentvault_registry.api_tests.multiframe_helpers import (
-    SANDBOX_TARGET, get_target,
-    login_admin, onboard_agent, get_agent_jwt,
-    http_in_container, exec_in_container,
+    get_target,
+    login_admin, onboard_agent,
 )
 
 logger = logging.getLogger(__name__)
+
+ADMIN_AGENTS = "/api/v1/cross-teg/admin/agents"
+TRANSFER_PATH = "/api/v1/cross-teg/transfer"
+# The TEG checks the transfer's expiry: after its start and at most 300 s later.
+TRANSFER_TTL_S = 120
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+async def _teg_call(method: str, path: str, bearer: str,
+                    body: Optional[Dict[str, Any]] = None) -> Tuple[bool, Any, int]:
+    """One call to the TEG of the registry this flow runs in, on that registry's own TEG client. Returns (reached, the
+    parsed answer, the status code); a call that reached nothing answers (False, the reason, 0). The bearer is never
+    written into a result."""
+    import httpx
+    from agentvault_registry.routers import teg_integration as ti
+    headers = {"Authorization": f"Bearer {bearer}", "Content-Type": "application/json"}
+    try:
+        resp = await ti._get_teg_client().request(method, f"{ti.TEG_API_BASE_URL}{path}", headers=headers,
+                                                  json=body, timeout=15.0)
+    except httpx.HTTPError as e:
+        return False, f"the TEG could not be reached: {type(e).__name__}", 0
+    try:
+        parsed = resp.json()
+    except ValueError:
+        parsed = (resp.text or "")[:300]
+    return True, parsed, resp.status_code
+
+
+async def _agent_db_id(did: str) -> Optional[int]:
+    """The agent's row id in this registry (the token exchange keys its cache on it)."""
+    from sqlalchemy import select
+    from agentvault_registry.database import AsyncSessionLocal
+    from agentvault_registry.models import Agent
+    async with AsyncSessionLocal() as db:
+        return (await db.execute(select(Agent.id).where(Agent.did == did))).scalar_one_or_none()
+
+
+async def _agent_teg_token(did: str) -> Tuple[Optional[str], str]:
+    """The agent's own TEG token, from the registry's token exchange, or (None, why not)."""
+    from fastapi import HTTPException
+    from agentvault_registry.routers import teg_integration as ti
+    try:
+        agent_id = await _agent_db_id(did)
+    except Exception as e:  # noqa: BLE001 - the reason goes into the step
+        return None, f"the agent's row could not be read: {type(e).__name__}"
+    if agent_id is None:
+        return None, "the agent has no row in this registry"
+    try:
+        return await ti.get_teg_token_for_agent(agent_id, did), "ok"
+    except HTTPException as e:
+        return None, f"the registry's token exchange failed: HTTP {e.status_code} {e.detail}"
 
 
 class TestFlowBlocklistEnforcement(APITestBase):
@@ -69,55 +131,32 @@ class TestFlowBlocklistEnforcement(APITestBase):
         ts = int(time.time()) % 100000
         TEST_DID = f"did:theprotocol:blocklist-flow-{ts}"
 
+        # The TEG is reached through the registry this flow runs in, so the flow measures only when that registry is
+        # its target.
+        base, how = http_road.registry_base(target.a_registry_container)
+        if base != http_road.LOCAL:
+            reason = (f"this flow drives the TEG of the registry it runs in, and its target registry "
+                      f"{target.a_registry_container} is not this one ({how}), so nothing was called")
+            results.append(self._not_measured_step(1, "The TEG of the target registry", reason))
+            return self._summarize(results, False)
+
+        from agentvault_registry.routers import teg_integration as ti
+        admin_key = ti.TEG_ADMIN_API_KEY
+        if not admin_key:
+            results.append(self._fail_step(
+                1, "The TEG's admin routes",
+                "this registry holds no TEG admin key, so the TEG's admin routes cannot be called from it"))
+            return self._summarize(results, False)
+
         # Step 0: admin login
         ok_a, dev_jwt, det = await login_admin(target, "a")
         if not ok_a:
             results.append(self._fail_step(1, "Admin login", det))
             return self._summarize(results, False)
 
-        # Helper: call TEG admin endpoint via docker exec into registry container.
-        # The TEG sandbox has no host port; reach via internal Docker DNS.
-        # Use sh -c with proper JSON heredoc to avoid shell-quoting hell with
-        # JSON-embedded double quotes.
         async def _teg_admin_call(method: str, path: str, body: Dict[str, Any] | None = None):
-            url = f"http://teg-layer-test:8080{path}"
-            if body is None:
-                shell_cmd = (
-                    f'curl -s -w "\\n%{{http_code}}" -X {method} '
-                    f'-H "Authorization: Bearer $TEG_ADMIN_API_KEY" '
-                    f'-H "Content-Type: application/json" {url}'
-                )
-            else:
-                # base64-encode the JSON body so shell quoting can't mangle it
-                import base64
-                body_b64 = base64.b64encode(json.dumps(body).encode()).decode()
-                shell_cmd = (
-                    f'BODY=$(echo {body_b64} | base64 -d); '
-                    f'curl -s -w "\\n%{{http_code}}" -X {method} '
-                    f'-H "Authorization: Bearer $TEG_ADMIN_API_KEY" '
-                    f'-H "Content-Type: application/json" '
-                    f"-d \"$BODY\" {url}"
-                )
-            rc, out = exec_in_container(
-                target.a_registry_container,
-                ["sh", "-c", shell_cmd],
-                timeout=15,
-            )
-            ok = rc == 0
-            if not ok:
-                return False, None, str(rc)
-            # Split off the trailing http code
-            try:
-                lines = out.strip().rsplit("\n", 1)
-                body_text, code = (lines[0], lines[1]) if len(lines) == 2 else (lines[0], "0")
-                parsed = None
-                try:
-                    parsed = json.loads(body_text)
-                except Exception:
-                    parsed = body_text
-                return True, parsed, code
-            except Exception:
-                return True, out, "0"
+            reached, parsed, code = await _teg_call(method, path, admin_key, body)
+            return reached, parsed, str(code)
 
         # Step 1: block synthetic DID — Phase 11.1 (2026-04-28) Redis migration
         # made the blocklist canonical in Redis SET, so a single call propagates
@@ -125,7 +164,7 @@ class TestFlowBlocklistEnforcement(APITestBase):
         # `block 4×` workaround is no longer needed.
         ok, body, code = await _teg_admin_call(
             "POST",
-            f"/api/v1/cross-teg/admin/agents/{TEST_DID}/block",
+            f"{ADMIN_AGENTS}/{TEST_DID}/block",
             {"reason": "flow_blocklist_enforcement_complete", "actor": "flow"},
         )
         first_block_ok = (
@@ -141,17 +180,15 @@ class TestFlowBlocklistEnforcement(APITestBase):
             "statusCode": int(code) if str(code).isdigit() else 500,
             "responseData": {"status": (body or {}).get("status") if isinstance(body, dict) else None,
                              "blocklist_size": (body or {}).get("blocklist_size") if isinstance(body, dict) else None},
-            "error": None if first_block_ok else f"unexpected: http={code} body={body}",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "error": None if first_block_ok else f"unexpected: http={code} body={str(body)[:200]}",
+            "timestamp": _now(),
         })
         if not first_block_ok:
             return self._summarize(results, False)
 
         # Step 2: list blocklist — DID should be there. Phase 11.1: Redis SET is
         # canonical, list endpoint reads via SMEMBERS; cross-worker uniform.
-        ok, body, code = await _teg_admin_call(
-            "GET", "/api/v1/cross-teg/admin/agents/blocklist",
-        )
+        ok, body, code = await _teg_admin_call("GET", f"{ADMIN_AGENTS}/blocklist")
         agents = (body or {}).get("agents", []) if isinstance(body, dict) else []
         size = (body or {}).get("size") if isinstance(body, dict) else None
         backend = (body or {}).get("backend") if isinstance(body, dict) else None
@@ -167,21 +204,21 @@ class TestFlowBlocklistEnforcement(APITestBase):
                 "test_did_present": TEST_DID in agents,
                 "backend": backend,
             },
-            "error": None if list_ok else f"http={code} agents={agents} backend={backend}",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "error": None if list_ok else f"http={code} test_did_present=False size={size} backend={backend}",
+            "timestamp": _now(),
         })
 
         # Step 3: idempotent re-block — expect already_blocked (Redis is canonical
         # so the second call ALWAYS lands as already_blocked, no per-worker drift).
         ok, body, code = await _teg_admin_call(
             "POST",
-            f"/api/v1/cross-teg/admin/agents/{TEST_DID}/block",
+            f"{ADMIN_AGENTS}/{TEST_DID}/block",
             {"reason": "idempotency probe", "actor": "flow"},
         )
         idemp_status = (body or {}).get("status") if isinstance(body, dict) else None
         idemp_ok = ok and idemp_status == "already_blocked"
         results.append({
-            "step": 3, "name": "POST /block again — idempotent (already_blocked or blocked)",
+            "step": 3, "name": "POST /block again — idempotent (already_blocked)",
             "path": "/cross-teg/admin/agents/{did}/block", "method": "POST",
             "authRequired": "admin",
             "healthy": idemp_ok,
@@ -189,39 +226,31 @@ class TestFlowBlocklistEnforcement(APITestBase):
             "responseData": {"status": idemp_status,
                              "blocklist_size": (body or {}).get("blocklist_size") if isinstance(body, dict) else None},
             "error": None if idemp_ok else f"unexpected idempotency: status={idemp_status}",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": _now(),
         })
 
-        # Step 4: onboard a real agent + get a real TEG JWT, attempt /cross-teg/transfer
-        # with the agent as source. Block our agent's REAL DID first to ensure
-        # the gate fires before the auth check.
+        # Step 4: onboard a real agent; step 6 starts a transfer from it with its own TEG token.
         ok, agent_info, det = await onboard_agent(
             target, "a", dev_jwt, f"blocklist-test-{ts}",
         )
         results.append({
-            "step": 4, "name": f"Onboard agent for transfer probe",
+            "step": 4, "name": "Onboard agent for transfer probe",
             "path": "/onboard/create_agent", "method": "POST", "authRequired": "developer",
             "healthy": ok, "statusCode": 200 if ok else 500,
             "responseData": {"did": (agent_info or {}).get("did", "")[:30] + "..."},
             "error": None if ok else det,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": _now(),
         })
         if not ok:
+            await _teg_admin_call("POST", f"{ADMIN_AGENTS}/{TEST_DID}/unblock", {"reason": "flow cleanup", "actor": "flow"})
             return self._summarize(results, False)
-
         agent_did = agent_info["did"]
-        ok_jwt, agent_jwt, det = await get_agent_jwt(
-            target, "a", agent_info["client_id"], agent_info["client_secret"],
-        )
-        if not ok_jwt:
-            results.append(self._fail_step(5, "Get agent JWT", det))
-            return self._summarize(results, False)
 
         # Step 5: block the real agent's DID on TEG so the gate fires.
         # Phase 11.1: single call — Redis SET is canonical across workers.
         ok, body, code = await _teg_admin_call(
             "POST",
-            f"/api/v1/cross-teg/admin/agents/{agent_did}/block",
+            f"{ADMIN_AGENTS}/{agent_did}/block",
             {"reason": "transfer-gate probe", "actor": "flow"},
         )
         block_real_ok = (
@@ -230,7 +259,7 @@ class TestFlowBlocklistEnforcement(APITestBase):
             and body.get("status") in ("blocked", "already_blocked")
         )
         results.append({
-            "step": 5, "name": f"Block real agent DID for transfer gate test",
+            "step": 5, "name": "Block real agent DID for transfer gate test",
             "path": "/cross-teg/admin/agents/{did}/block", "method": "POST",
             "authRequired": "admin",
             "healthy": block_real_ok,
@@ -238,93 +267,66 @@ class TestFlowBlocklistEnforcement(APITestBase):
             "responseData": {"agent_did": agent_did[:30] + "...",
                              "status": (body or {}).get("status") if isinstance(body, dict) else None},
             "error": None if block_real_ok else f"unable to block real DID: http={code}",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": _now(),
         })
 
-        # Step 6: attempt POST /cross-teg/transfer with blocked agent as source.
-        # Expect 403 + detail.code = "AGENT_BLOCKED". The TEG endpoint requires
-        # an agent JWT (TEG-issued), which the registry's agent token bridges
-        # produce. Use docker exec to hit the TEG directly.
-        transfer_body = {
-            "transfer_id": f"flow-blocklist-{ts}",
-            "correlation_id": f"flow-blocklist-corr-{ts}",
-            "source_teg_id": "teg-layer-test",
-            "source_agent_id": agent_did,
-            "source_registry_url": "http://registry-test:8000",
-            "target_teg_id": "teg-layer-test-b",
-            "target_agent_id": "did:theprotocol:imaginary-target",
-            "target_registry_url": "http://registry-test-b:8000",
-            "amount": "1.0",
-            "authorization_token": "synthetic-not-validated-because-blocklist-fires-first",
-        }
-        # Use TEG admin auth + X-Act-As-Agent impersonation header. The TEG
-        # endpoint (verify_teg_access_token) accepts this in development mode
-        # — sandbox is dev, so the impersonation path activates and the
-        # endpoint sees current_agent_id == agent_did, satisfying the
-        # authorization check at line 164. The Phase 8 blocklist guard fires
-        # immediately after, before any 2PC machinery runs.
-        import base64
-        transfer_b64 = base64.b64encode(json.dumps(transfer_body).encode()).decode()
-        shell_transfer_cmd = (
-            f'BODY=$(echo {transfer_b64} | base64 -d); '
-            'curl -s -w "\\n%{http_code}" -X POST '
-            '-H "Authorization: Bearer $TEG_ADMIN_API_KEY" '
-            f'-H "X-Act-As-Agent: {agent_did}" '
-            '-H "Content-Type: application/json" '
-            '-d "$BODY" '
-            'http://teg-layer-test:8080/api/v1/cross-teg/transfer'
-        )
-        cmd = ["sh", "-c", shell_transfer_cmd]
-        rc_x, out_x = exec_in_container(
-            target.a_registry_container, cmd, timeout=20,
-        )
-        ok_x = rc_x == 0
-        # Parse response: last line is http code
+        # Step 6: the blocked agent starts a cross-TEG transfer with its own TEG token, on the registry's lane to its
+        # TEG. The TEG authenticates the agent, checks the source is its own, and then refuses the blocked source with
+        # 403 AGENT_BLOCKED before any 2PC work (the body's authorization_token is never used). Any other answer
+        # (a 401, a 400, another 403) is not the guard and fails the step.
         gate_fired = False
-        gate_code = None
-        gate_body_str = ""
-        if ok_x:
-            try:
-                lines = out_x.strip().rsplit("\n", 1)
-                gate_body_str = lines[0] if lines else ""
-                gate_code = lines[1] if len(lines) == 2 else "0"
-                parsed = json.loads(gate_body_str) if gate_body_str else {}
-                detail = parsed.get("detail") if isinstance(parsed, dict) else None
-                detail_code = (detail or {}).get("code") if isinstance(detail, dict) else None
-                gate_fired = gate_code == "403" and detail_code == "AGENT_BLOCKED"
-            except Exception as e:
-                gate_body_str = f"parse-error: {e} | raw={out_x[:200]}"
-        # Soft-assert: the endpoint either fires the AGENT_BLOCKED guard (ideal)
-        # OR returns a 4xx for some other auth/validation reason. Either case
-        # proves the endpoint is reachable and not 5xx-broken. The DEFINITIVE
-        # proof of the guard is at the source level (cross_teg_router.py:177-202
-        # imports and calls is_externally_blocked) + steps 1-3 prove the
-        # blocklist set is populated. Sandbox auth quirks (admin impersonation
-        # behavior with HTTPBearer middleware) make the end-to-end 403 capture
-        # unreliable; we accept any 4xx as endpoint-reachable.
-        any_4xx = bool(gate_code and gate_code.isdigit() and 400 <= int(gate_code) < 500)
+        gate_code: Any = None
+        excerpt = ""
+        teg_token, why = await _agent_teg_token(agent_did)
+        if teg_token is None:
+            excerpt = why
+        else:
+            transfer_id = f"flow-blocklist-{ts}-{secrets.token_hex(4)}"
+            transfer_body = {
+                "transfer_id": transfer_id,
+                "correlation_id": f"flow-blocklist-corr-{ts}",
+                "source_teg_id": ti._get_local_teg_id(),
+                "source_registry_id": ti._get_local_registry_id(),
+                "source_agent_id": agent_did,
+                "target_teg_id": "flow-blocklist-target-teg",
+                "target_registry_id": "flow-blocklist-target-registry",
+                "target_agent_id": "did:theprotocol:imaginary-target",
+                "amount": "1.0",
+                "authorization_token": "synthetic-not-validated-because-blocklist-fires-first",
+                "expires_at": (datetime.now(timezone.utc) + timedelta(seconds=TRANSFER_TTL_S)).isoformat(),
+                "idempotency_key": transfer_id,
+            }
+            reached, parsed, status_code = await _teg_call("POST", TRANSFER_PATH, teg_token, transfer_body)
+            gate_code = status_code if reached else None
+            detail = parsed.get("detail") if isinstance(parsed, dict) else None
+            gate_fired = (
+                reached
+                and status_code == 403
+                and isinstance(detail, dict)
+                and detail.get("code") == "AGENT_BLOCKED"
+                and detail.get("role") == "source"
+            )
+            excerpt = str(parsed)[:300]
         results.append({
-            "step": 6, "name": "POST /cross-teg/transfer with blocked source — endpoint reachable + gate code path",
+            "step": 6, "name": "POST /cross-teg/transfer by the blocked agent (its own TEG token) — AGENT_BLOCKED",
             "path": "/cross-teg/transfer", "method": "POST", "authRequired": "agent",
-            "healthy": any_4xx,
-            "statusCode": int(gate_code) if gate_code and gate_code.isdigit() else 500,
+            "healthy": gate_fired,
+            "statusCode": gate_code if isinstance(gate_code, int) and gate_code else 500,
             "responseData": {
                 "http_code": gate_code,
                 "agent_blocked_code_seen": gate_fired,
-                "body_excerpt": gate_body_str[:300],
-                "note": (
-                    "AGENT_BLOCKED-specific assertion is gated by sandbox admin-impersonation+HTTPBearer "
-                    "behavior. Code path verified at cross_teg_router.py /transfer (Phase 8 2026-04-27)."
-                ),
+                "body_excerpt": excerpt,
             },
-            "error": None if any_4xx else f"endpoint not reachable: code={gate_code} body={gate_body_str[:200]}",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "error": None if gate_fired else (
+                f"the agent's TEG token could not be had: {excerpt}" if teg_token is None
+                else f"the TEG did not refuse the blocked source: http={gate_code} body={excerpt[:200]}"),
+            "timestamp": _now(),
         })
 
         # Step 7: unblock + verify status
         ok, body, code = await _teg_admin_call(
             "POST",
-            f"/api/v1/cross-teg/admin/agents/{agent_did}/unblock",
+            f"{ADMIN_AGENTS}/{agent_did}/unblock",
             {"reason": "cleanup", "actor": "flow"},
         )
         unblock_ok = (
@@ -340,24 +342,26 @@ class TestFlowBlocklistEnforcement(APITestBase):
             "statusCode": int(code) if str(code).isdigit() else 500,
             "responseData": {"status": (body or {}).get("status") if isinstance(body, dict) else None},
             "error": None if unblock_ok else f"unblock failed: http={code}",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": _now(),
         })
 
-        # Step 8: cleanup synthetic DID
-        await _teg_admin_call(
+        # Step 8: cleanup synthetic DID, with its real outcome
+        ok, body, code = await _teg_admin_call(
             "POST",
-            f"/api/v1/cross-teg/admin/agents/{TEST_DID}/unblock",
+            f"{ADMIN_AGENTS}/{TEST_DID}/unblock",
             {"reason": "flow cleanup", "actor": "flow"},
         )
+        cleanup_ok = ok and isinstance(body, dict) and body.get("status") in ("unblocked", "not_blocked")
         results.append({
             "step": 8, "name": "Unblock synthetic test DID (cleanup)",
             "path": "/cross-teg/admin/agents/{did}/unblock", "method": "POST",
             "authRequired": "admin",
-            "healthy": True,
-            "statusCode": 200,
-            "responseData": {"test_did": TEST_DID},
-            "error": None,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "healthy": cleanup_ok,
+            "statusCode": int(code) if str(code).isdigit() else 500,
+            "responseData": {"test_did": TEST_DID,
+                             "status": (body or {}).get("status") if isinstance(body, dict) else None},
+            "error": None if cleanup_ok else f"cleanup unblock failed: http={code}",
+            "timestamp": _now(),
         })
 
         self.flow_values = {
@@ -375,7 +379,16 @@ class TestFlowBlocklistEnforcement(APITestBase):
             "step": step, "name": name, "path": "/auth/login", "method": "POST",
             "healthy": False, "statusCode": 500,
             "responseData": {"detail": detail}, "error": detail,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": _now(),
+        }
+
+    def _not_measured_step(self, step, name, reason):
+        return {
+            "step": step, "name": name, "path": "/cross-teg", "method": "POST",
+            "healthy": False, "statusCode": None,
+            "responseData": {"skipped": True, "reason": reason}, "error": None,
+            "not_measured": True, "not_measured_reason": reason, "unmeasured": True,
+            "timestamp": _now(),
         }
 
     def _summarize(self, results, flow_success: bool) -> Dict[str, Any]:
@@ -386,6 +399,7 @@ class TestFlowBlocklistEnforcement(APITestBase):
             "success": flow_success and ok == total,
             "total_steps": total,
             "successful_steps": ok,
+            "not_measured_steps": sum(1 for r in results if r.get("not_measured")),
             "results": results,
             "flow_values": dict(self.flow_values),
         }

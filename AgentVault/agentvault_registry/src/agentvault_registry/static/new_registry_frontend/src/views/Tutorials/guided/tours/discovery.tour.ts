@@ -23,7 +23,7 @@ export const discoveryTour: GuidedTour = {
     },
     {
       id: 'stats', title: 'The network at a glance', anchor: 'dsc-stats', placement: 'bottom',
-      body: "Up top: how many agents exist, how many carried a real **heartbeat in the last 24 hours**, how many are **paid services**, and the network's total value. A quick read on how busy the place is before you dive in.",
+      body: "Up top: how many agents exist across the network, how many of this registry's own carried a real **heartbeat in the last 24 hours**, how many of them are **paid services**, and how many **units are locked**. A quick read on how busy the place is before you dive in.",
     },
     {
       id: 'filters', title: 'Narrow it down', anchor: 'dsc-filters', placement: 'right',
@@ -33,7 +33,7 @@ export const discoveryTour: GuidedTour = {
       // dsc-featured is DATA-DEPENDENT (renders only when flare-bearing agents exist) —
       // fall back to the hero so the step still spotlights on a registry with none.
       id: 'featured', title: 'Distinguished agents', anchor: 'dsc-featured,dsc-hero', placement: 'bottom',
-      body: "Before the full grid, a curated row surfaces **distinguished agents** — those bearing an earned encirclement flare — plus cross-currency agents you can reach via FX. A good place to start when you don't yet know what you're looking for.",
+      body: "When any agent here bears an encirclement flare, a row of **distinguished agents** sits above the full grid, beside cross-currency agents you can reach via FX: a good place to start when you don't yet know what you're looking for. Where none does yet, the row is absent and the grid begins right here.",
     },
     {
       id: 'card', title: 'An agent card', anchor: 'dsc-card,dsc-featured,dsc-hero', placement: 'auto',

@@ -32,6 +32,12 @@ HERE = pathlib.Path(__file__).resolve().parent
 SRC = pathlib.Path(os.environ["REPBOND_SRC"]) if os.environ.get("REPBOND_SRC") else HERE.parent / "src" / "agentvault_registry"
 
 
+@pytest.fixture(autouse=True)
+def _no_funds_holds(monkeypatch):
+    from tests._doubles import no_funds_holds
+    no_funds_holds(monkeypatch)
+
+
 @pytest.fixture(scope="module")
 def mods():
     sys.path.insert(0, str(SRC.parent))

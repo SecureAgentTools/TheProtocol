@@ -249,6 +249,12 @@ async def _resolve_host(db: AsyncSession, host: str) -> Dict[str, str]:
     rows = (await db.execute(select(m.PeerRegistry).where(func.lower(m.PeerRegistry.name) == host.strip().lower(),
                                                           func.upper(m.PeerRegistry.status) == "ACTIVE",
                                                           m.PeerRegistry.peer_type == "frame"))).scalars().all()
+    if not rows:
+        # V0681 80-PP: a host named as its card names it ('Rosa Regulator' for EU's row 'rosa'): the one ACTIVE row the rule finds,
+        # taken only when it is a frame row
+        from agentvault_registry.services.peer_identity import peer_for_name
+        peer = await peer_for_name(db, host.strip())
+        rows = [peer] if peer is not None and (peer.peer_type or "").lower() == "frame" else []
     if len(rows) != 1:
         raise fb.BallotRefusal(404, "unknown_host", f"no single ACTIVE frame peer named {host!r}.")
     ident = fb._row_identity(rows[0])

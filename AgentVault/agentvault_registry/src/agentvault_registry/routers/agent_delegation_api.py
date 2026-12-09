@@ -16,10 +16,10 @@ import json
 import logging
 import os
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Security, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictFloat, StrictInt, StrictStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -101,6 +101,13 @@ class CaveatsIn(BaseModel):
     phone_ttl_seconds: Optional[int] = None             # session wall-clock cap (absent = registry default; 0 or less = no session)
     phone_no_screenshot: Optional[bool] = None          # privacy: tree-only, never pixels
     phone_no_network: Optional[bool] = None             # airplane-mode instance
+    # V0683 83-PH: the physical envelope (services/physical_caveats). zone_ids, max_speed_mps and max_force_n are
+    # DECLARED: carried to the machine's controller and enforced by its own safety functions, never here.
+    allowed_topics: Optional[List[str]] = None
+    certified_weights_sha256: Optional[str] = None
+    zone_ids: Optional[List[str]] = None
+    max_speed_mps: Optional[Union[StrictStr, StrictInt, StrictFloat]] = None    # a number or its decimal text
+    max_force_n: Optional[Union[StrictStr, StrictInt, StrictFloat]] = None
 
 
 class IssueIn(BaseModel):
@@ -110,6 +117,9 @@ class IssueIn(BaseModel):
     currency: Optional[str] = None
     max_uses: Optional[int] = None
     ttl_seconds: int = Field(capmod.DEFAULT_TTL_SECONDS, ge=60, le=capmod.MAX_TTL_SECONDS)
+    # V0683 83-PH: a person's presence for a permit that names a machine (PHYSICAL_PRESENCE_MODE); read only then
+    totp_code: Optional[str] = Field(None, max_length=12)
+    challenge_id: Optional[str] = Field(None, max_length=44)
 
 
 class AttenuateIn(BaseModel):
@@ -150,6 +160,11 @@ def _caveats_dict(c: CaveatsIn) -> dict:
         d["phone_no_network"] = True
     if c.no_redelegate:
         d["no_redelegate"] = True
+    from agentvault_registry.services import physical_caveats
+    try:
+        d.update(physical_caveats.normalized({k: getattr(c, k) for k in physical_caveats.AXES}))
+    except physical_caveats.CaveatError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e)) from None
     return d
 
 
@@ -322,7 +337,8 @@ async def revoke_delegation(
 
 # ═══════════════════════ L4 — attenuable capability tokens ═══════════════════
 async def _issue_root_token(db: AsyncSession, issuer_did: str, body: IssueIn,
-                            issued_via: str = "agent", *, extra_caveats: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                            issued_via: str = "agent", *, extra_caveats: Optional[Dict[str, Any]] = None,
+                            person: Optional[models.Developer] = None) -> Dict[str, Any]:
     """The ONE root-issue path — shared by the agent route and the owner wrapper so the
     subset check, insert, audit row and event can never drift between the two.
 
@@ -339,6 +355,18 @@ async def _issue_root_token(db: AsyncSession, issuer_did: str, body: IssueIn,
     if over:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail=f"Cannot delegate permissions you lack: {sorted(over)}")
+    # V0683 83-PH: a permit that names a machine takes a person's presence where PHYSICAL_PRESENCE_MODE asks for it; what
+    # was achieved goes on the audit row (raises physical_presence.PresenceError, which the routes answer)
+    from agentvault_registry.services import physical_caveats, physical_presence
+    physical: Dict[str, Any] = {}
+    if physical_caveats.names_a_machine(cav):
+        envelope = physical_caveats.envelope(cav)
+        physical = {"envelope": envelope, "presence": await physical_presence.for_permit(
+            db, person, agent_did=body.holder_agent_did or issuer_did, totp_code=body.totp_code,
+            challenge_id=body.challenge_id,
+            facts={"act": "issue a permit that names a machine", "issuer_did": issuer_did,
+                   "holder_did": body.holder_agent_did, "permissions": cav["permissions"], "envelope": envelope,
+                   "budget_total": body.budget_total, "ttl_seconds": body.ttl_seconds})}
     plain = capmod.generate_token()
     exp = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(seconds=body.ttl_seconds)
     row = (await db.execute(text("""
@@ -355,7 +383,8 @@ async def _issue_root_token(db: AsyncSession, issuer_did: str, body: IssueIn,
         target_type="capability_token", target_id=str(row.id),
         details={"holder_did": body.holder_agent_did, "permissions": cav["permissions"],
                  "budget_total": body.budget_total, "currency": body.currency,
-                 "expires_at": exp.isoformat(), "via": issued_via, **door})
+                 "expires_at": exp.isoformat(), "via": issued_via, **door,
+                 **({"physical": physical} if physical else {})})
     await db.commit()
     logger.info("[IRONKEY-L4] issued cap id=%s issuer=%s holder=%s perms=%s budget=%s",
                 row.id, issuer_did, body.holder_agent_did, cav["permissions"], body.budget_total)
@@ -379,9 +408,12 @@ async def _issue_root_token(db: AsyncSession, issuer_did: str, body: IssueIn,
         )
     except Exception:  # noqa: BLE001
         logger.debug("[IRONKEY-L4] AgentCapabilityIssued emit skipped", exc_info=True)
-    return {"id": row.id, "token": plain, "issuer_did": issuer_did, "depth": 0,
-            "caveats": cav, "expires_at": exp.isoformat(),
-            "note": "token shown once — store it now"}
+    out = {"id": row.id, "token": plain, "issuer_did": issuer_did, "depth": 0,
+           "caveats": cav, "expires_at": exp.isoformat(),
+           "note": "token shown once — store it now"}
+    if physical:   # V0683 83-PH: the declared limits say whose they are to enforce
+        out["physical"] = {**physical, "declared": physical_caveats.describe(cav)}
+    return out
 
 
 @router.post("/agents/capabilities", summary="Issue an att_ capability permit to a sub-agent (L4)")
@@ -390,7 +422,11 @@ async def issue_capability(
     issuer: models.Agent = Depends(require_agent_permission("authz.delegate")),
     db: AsyncSession = Depends(get_db),
 ):
-    return await _issue_root_token(db, issuer.did, body)
+    from agentvault_registry.services import physical_presence
+    try:
+        return await _issue_root_token(db, issuer.did, body)
+    except physical_presence.PresenceError as e:
+        return e.response()
 
 
 @router.post("/agents/{did}/capabilities/issue-as-owner",
@@ -432,7 +468,11 @@ async def issue_capability_as_owner(
                 pass
             raise HTTPException(status.HTTP_403_FORBIDDEN,
                                 detail="Agent lacks required permission: authz.delegate")
-    return await _issue_root_token(db, did, body, issued_via=f"owner_dev:{developer.id}")
+    from agentvault_registry.services import physical_presence
+    try:
+        return await _issue_root_token(db, did, body, issued_via=f"owner_dev:{developer.id}", person=developer)
+    except physical_presence.PresenceError as e:
+        return e.response()
 
 
 @router.post("/agents/capabilities/{token_id}/attenuate", summary="Derive a strictly-weaker child permit (L4)")
@@ -471,6 +511,18 @@ async def attenuate_capability(
                                                               parent.budget_spent)
     if not ok:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Child not ≤ parent: {why}")
+    # V0683 83-PH: a derived permit that names a machine is a permit that names a machine: PHYSICAL_PRESENCE_MODE asks for
+    # a person's presence here as at the root's issue, and an agent alone has none (enforce refuses; optional records it)
+    from agentvault_registry.services import physical_caveats, physical_presence
+    physical: Dict[str, Any] = {}
+    if physical_caveats.names_a_machine(child_cav):
+        envelope = physical_caveats.envelope(child_cav)
+        try:
+            physical = {"envelope": envelope, "presence": await physical_presence.for_permit(
+                db, None, agent_did=holder.did, facts={"act": "derive a permit that names a machine",
+                                                       "parent_token_id": parent.id, "envelope": envelope})}
+        except physical_presence.PresenceError as e:
+            return e.response()
     child_bt_out = float(child_bt) if child_bt is not None else None   # the audit row, the ledger event, the answer
     # child expiry ≤ parent expiry
     exp = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(seconds=body.ttl_seconds)
@@ -491,7 +543,7 @@ async def attenuate_capability(
         target_type="capability_token", target_id=str(row.id),
         details={"parent_token_id": parent.id, "depth": parent.depth + 1,
                  "permissions": child_cav["permissions"], "budget_total": child_bt_out,
-                 "expires_at": exp.isoformat()})
+                 "expires_at": exp.isoformat(), **({"physical": physical} if physical else {})})
     await db.commit()
     logger.info("[IRONKEY-L4] attenuated parent=%s -> child=%s depth=%s by=%s",
                 parent.id, row.id, parent.depth + 1, holder.did)

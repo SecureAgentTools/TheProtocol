@@ -82,6 +82,14 @@ def delegatable_for(flags: set[str]) -> set[str]:
     return out - NON_DELEGATABLE
 
 
+# V0683 83-DY: the verbs a mandate's confirmation is made for (POST /api/v1/liability/challenges): every permission a
+# mandate's scope can carry, which is the verb the gate's own step-up uses (check_liability_gate's `needed`), and the
+# console's self-test of the phone (Cockpit, "test confirmation"), which no act spends. A step-up rail's action type is
+# never one of them (services.stepup.STEP_UP_ACTIONS): those prompts are made only by the rail of the act they confirm.
+SELF_TEST_VERB = "cockpit.test"
+CHALLENGE_VERBS: frozenset[str] = frozenset(delegatable_for(set(_ADMIN_FLAGS)) | {SELF_TEST_VERB})
+
+
 def validate_scope(scope: list[str], flags: set[str]) -> list[str]:
     """Scope requested at issue must be ⊆ what the human actually holds — we never store a lie.
     Returns the list of offending permissions (empty = valid)."""
@@ -391,10 +399,44 @@ def build_facts_v2(*, verb: str, action_ref: Optional[str], mandate_id: str, age
 # So the comparison is over the fields a human actually READS and could be harmed by
 # a change in. `auto_stepped_up` and `schema` are provenance, not content; `verb` and
 # `action_type` are the same string by construction, so only one is compared.
+# V0683 83-DZ: the hand acting for the agent is one of them (the liability gate asks about it, the human reads it).
 _COMPARABLE_FACT_KEYS = (
     "verb", "action_ref", "mandate_id", "agent_did",
-    "amount", "currency", "counterparty_did", "counterparty_home_registry",
+    "amount", "currency", "counterparty_did", "counterparty_home_registry", "acting_hand_did",
 )
+# Keys that joined the comparable set after its first release. One is in the subset only while the facts carry it, so
+# a blob without it keeps, byte for byte, the digest it had before the key joined: the digest stored with a preview or
+# an announcement before then still matches (decisions are compared by digests made afresh on both sides), and a blob
+# without a hand compares as one whose agent acts itself.
+_COMPARABLE_FACT_KEYS_LATER = frozenset({"acting_hand_did"})
+
+
+def gate_facts(*, needed: str, action_ref: Optional[str], mandate_id: str, agent_did: str, amount: Any,
+               currency: Optional[str], counterparty_did: Any, counterparty_home_registry: Optional[str],
+               hand: Optional[str]) -> tuple[Optional[dict], Optional[str]]:
+    """V0683 83-DZ: the facts the liability gate asks a human to confirm for one act, and the facts a confirmation it
+    is shown for that act must carry: one builder for both, so the two are compared over the very facts the
+    confirmation's hash is made over (the amount as the human reads it, its unit, the counterparty, the hand that acts
+    for the agent when one does). Returns (facts, refusal_reason) as build_facts_v2 does."""
+    return build_facts_v2(
+        verb=needed, action_ref=action_ref, mandate_id=mandate_id, agent_did=agent_did,
+        # the ORIGINAL value, not the float the threshold comparison used: `amt` is for arithmetic, `amount` is what
+        # the human reads.
+        amount=amount,
+        currency=currency or (frame_currency() if amount is not None else None),
+        counterparty_did=counterparty_did,
+        counterparty_home_registry=counterparty_home_registry,
+        auto_stepped_up=True,
+        extra={"acting_hand_did": hand} if hand else None)
+
+
+_ABSENT: Any = object()
+
+
+def facts_axes(cited: Optional[dict], act: Optional[dict]) -> list:
+    """V0683 83-DZ: the keys on which two facts blobs differ, a key only one of them has included (sorted)."""
+    a, b = cited or {}, act or {}
+    return sorted(k for k in set(a) | set(b) if a.get(k, _ABSENT) != b.get(k, _ABSENT))
 
 
 def facts_comparable(facts: Optional[dict]) -> dict:
@@ -405,6 +447,8 @@ def facts_comparable(facts: Optional[dict]) -> dict:
         v = f.get(k)
         if k == "verb" and v is None:
             v = f.get("action_type")   # v1 blobs only ever carried action_type
+        if k in _COMPARABLE_FACT_KEYS_LATER and (v is None or v == ""):
+            continue
         out[k] = v
     return out
 
@@ -423,7 +467,7 @@ def facts_diff(a: Optional[dict], b: Optional[dict]) -> dict:
     about what changed.
     """
     ca, cb = facts_comparable(a), facts_comparable(b)
-    return {k: {"was": ca[k], "now": cb[k]} for k in _COMPARABLE_FACT_KEYS if ca[k] != cb[k]}
+    return {k: {"was": ca.get(k), "now": cb.get(k)} for k in _COMPARABLE_FACT_KEYS if ca.get(k) != cb.get(k)}
 
 
 # ---------------------------------------------------------------------------
@@ -650,11 +694,16 @@ async def record_hand_action(db: AsyncSession, *, principal_did: str, hand_did: 
 # (strategy §15.5) — rather than a second, weaker copy of presence verification
 # living in the gate where nothing audits it.
 #
-# The citation is bound on five axes, all server-side:
+# The citation is bound on eight axes, all server-side:
 #   owner      — the challenge belongs to this developer
 #   mandate    — …and to the mandate that underwrites this agent
+#   verb       — …and to the gate's own verb, never the self-test's (V0683 83-DZ)
 #   action     — …and to THIS action_ref, so an approval for one milestone cannot
 #                release another
+#   origin     — …and the gate itself asked for it: one made through the create route
+#                carries a caller's facts, never the gate's question (V0683 83-DZ)
+#   facts      — …and its facts are this act's, key for key (amount, unit, counterparty,
+#                the acting hand), its hash made over them (gate_facts, V0683 83-DZ)
 #   state      — …and it is `approved`, not pending/denied/expired
 #   exactly-once — …and no earlier `gate_pass` already spent it. That is enforced by
 #                reading the evidence chain rather than by a new column: the chain is
@@ -678,13 +727,17 @@ _PRESENCE_SHAPE_HINT = (
 
 
 async def verify_presence_citation(db: AsyncSession, dev, presence: Optional[dict], *,
-                                   mandate_id: str, action_ref: Optional[str]
+                                   mandate_id: str, action_ref: Optional[str], needed: str, facts: dict
                                    ) -> tuple[bool, Optional[str], str]:
     """Is this proof a valid, unspent citation of an approved challenge for THIS action?
 
     Returns (ok, challenge_id, reason). `reason` is always populated so the denial can
     say which axis failed — a 403 that cannot explain itself trains people to retry
     blindly. Never raises: a malformed proof is a denial, not a 500.
+
+    V0683 83-DZ: `needed` is the gate's verb and `facts` this act's facts (gate_facts). A citation passes only for a
+    confirmation the gate itself asked for that verb (never the self-test's, never one made through the create
+    route), whose facts are this act's, key for key, and whose hash is made over them.
     """
     if dev is None:
         return False, None, "no_developer"
@@ -703,8 +756,8 @@ async def verify_presence_citation(db: AsyncSession, dev, presence: Optional[dic
         return False, None, "no_challenge_id"
 
     row = (await db.execute(text(
-        "SELECT id, mandate_id, developer_id, action_ref, status, method, device_id "
-        "FROM liability_challenges WHERE id = :c LIMIT 1"), {"c": chid})).mappings().first()
+        "SELECT id, mandate_id, developer_id, action_type, action_ref, facts, nonce, challenge_hash, status, "
+        "method, device_id FROM liability_challenges WHERE id = :c LIMIT 1"), {"c": chid})).mappings().first()
     if not row:
         return False, None, "challenge_not_found"
     if int(row["developer_id"]) != int(getattr(dev, "id", -1)):
@@ -714,8 +767,26 @@ async def verify_presence_citation(db: AsyncSession, dev, presence: Optional[dic
         return False, None, "challenge_not_yours"
     if row["mandate_id"] != mandate_id:
         return False, None, "challenge_other_mandate"
+    if row["action_type"] == SELF_TEST_VERB:
+        return False, None, "challenge_self_test"
+    if row["action_type"] != needed:
+        return False, None, "challenge_other_verb"
     if (row["action_ref"] or None) != (action_ref or None):
         return False, None, "challenge_other_action"
+    cited = row["facts"]
+    if isinstance(cited, str):
+        try:
+            cited = json.loads(cited)
+        except ValueError:
+            cited = None
+    if not isinstance(cited, dict) or cited.get("auto_stepped_up") is not True:
+        # made through the create route (or another rail): its facts are a caller's, never this gate's question
+        return False, None, "challenge_not_from_the_gate"
+    axes = facts_axes(cited, facts)
+    if axes:
+        return False, None, "challenge_other_facts:" + ",".join(axes)
+    if challenge_hash_for(facts, row["nonce"] or "") != row["challenge_hash"]:
+        return False, None, "challenge_hash_other_facts"
     if row["status"] != "approved":
         return False, None, f"challenge_{row['status']}"
 
@@ -844,13 +915,21 @@ async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
     # big/liable action (amount >= threshold). No proof / bad proof ⇒ denial.
     # §PROOFBIND — the proof must CITE an approved challenge for this exact action;
     # the gate no longer verifies signatures of its own (see the block above).
+    hand = acting_hand_did  # None when the agent acted itself; the HAND's DID when a hand acted for it
     presence_ok, cited_chid, presence_reason = True, None, "not_required"
     if needs_presence:
-        presence_ok, cited_chid, presence_reason = await verify_presence_citation(
-            db, dev, presence, mandate_id=mid, action_ref=action_ref) if mid else (False, None, "no_mandate")
+        if not mid:
+            presence_ok, cited_chid, presence_reason = False, None, "no_mandate"
+        else:
+            act_facts, act_facts_err = gate_facts(
+                needed=needed, action_ref=action_ref, mandate_id=mid, agent_did=agent_did, amount=amount,
+                currency=currency, counterparty_did=counterparty_did,
+                counterparty_home_registry=counterparty_home_registry, hand=hand)
+            presence_ok, cited_chid, presence_reason = await verify_presence_citation(
+                db, dev, presence, mandate_id=mid, action_ref=action_ref, needed=needed, facts=act_facts
+            ) if act_facts is not None else (False, None, act_facts_err)
     if needs_presence and ok and not presence_ok:
         reasons = list(reasons) + [f"presence_required:{presence_reason}"]
-    hand = acting_hand_did  # None when the agent acted itself; the HAND's DID when a hand acted for it
     if mode == "shadow":
         logger.info("[LIABILITY-SHADOW] gate agent=%s needed=%s ok=%s presence_req=%s presence_ok=%s "
                     "presence_reason=%s amt=%s ccy=%s thr=%s hand=%s reasons=%s ref=%s",
@@ -914,15 +993,11 @@ async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
 
     if mid and ok and needs_presence and not presence_ok and dev is not None and not human_away:
         try:
-            facts, facts_err = build_facts_v2(
-                verb=needed, action_ref=action_ref, mandate_id=mid, agent_did=agent_did,
-                # the ORIGINAL value, not the float the threshold comparison used:
-                # `amt` is for arithmetic, `amount` is what the human reads.
-                amount=amount,
-                currency=currency or (frame_currency() if amount is not None else None),
-                counterparty_did=counterparty_did,
-                counterparty_home_registry=counterparty_home_registry,
-                auto_stepped_up=True)
+            # the same builder the citation is checked against (gate_facts), the acting hand among the facts
+            facts, facts_err = gate_facts(
+                needed=needed, action_ref=action_ref, mandate_id=mid, agent_did=agent_did, amount=amount,
+                currency=currency, counterparty_did=counterparty_did,
+                counterparty_home_registry=counterparty_home_registry, hand=hand)
             if facts is None:
                 # I11 — refuse to mint a money challenge that cannot name its unit or
                 # declare its counterparty. The block still stands; the human is simply

@@ -2766,6 +2766,7 @@ async def insert_message(db: AsyncSession, conv: Conversation,
                          *, rail_author: bool = False,
                          mark_read: bool = True,
                          before_commit: Optional[Callable[[ChatMessage], Awaitable[Any]]] = None,
+                         rail_mentions: Optional[List[dict]] = None,
                          ) -> Tuple[ChatMessage, bool]:
     """Insert one message with an atomic per-thread seq. Returns
     (message, was_duplicate). COMMITS. Never announces — the caller fans out
@@ -2855,6 +2856,10 @@ async def insert_message(db: AsyncSession, conv: Conversation,
     # V0650 (h): the principals the body @mentions, stored with the message (none read for a rail or a body with no "@")
     from agentvault_registry.services import chat_mentions as _mentions
     mentions = await _mentions.mentions_for(db, conv.id, sender, kind, body, rail_author)
+    if rail_author and rail_mentions:
+        # V0680 80-LW: a rail names whom its line is for itself (the Guild's step lines name who must act next), stored as a
+        # member's resolved mentions are, so the named seat's wait wakes on it here and, through the delivery, on its copy
+        mentions = [dict(m) for m in rail_mentions if isinstance(m, dict) and m.get("key")][:_mentions.MENTIONS_MAX] or None
 
     pv = preview_for(kind, body, card, getattr(sender, "display_name", None))
     row = (await db.execute(sa_text("""
@@ -3491,6 +3496,14 @@ async def list_messages(db: AsyncSession, conversation_id: str, actor: Actor,
     reacts = await reaction_summaries(db, conv.id, [d["id"] for d in out if not d.get("deleted")], my_keys)
     for d in out:
         d["reactions"] = reacts.get(d["id"], [])
+    # V0682 82-DP: the reader's own lines this registry hosts that have not reached every registry they go to yet (the
+    # outbox rows still to deliver; a copy's lines are delivered by their host, which says nothing of it here)
+    if getattr(conv, "host_registry", None) is None:
+        own = {int(m.seq): d for m, d in zip(msgs, out) if (sender_key_of(m) or "") in my_keys and not d.get("deleted")}
+        if own:
+            from agentvault_registry.services import chat_delivery as _delivery
+            for n, names in (await _delivery.waiting_by_line(db, conv.id, list(own))).items():
+                own[n]["delivery_waiting"] = names
     room = None
     if conv.kind == "org":
         # Live room state travels with the page: what the wall says (genesis),

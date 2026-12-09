@@ -204,6 +204,29 @@ def world(monkeypatch):
     app.include_router(r.router)
     app.dependency_overrides[ae.verify_admin_key] = lambda: True
     app.dependency_overrides[r.get_current_agent] = lambda: AGENT
+
+    class _ActiveSender:
+        """V0682 82-S1: /transfer reads its source's suspension (core/suspension) before the partner rule; the sender is
+        active. V0682 82-SM: before that it reads this TEG's row of the transfer (a transfer it completed answers its
+        retry); there is none. A test that needs the database replaces this, as test_the_treasury_fund_drain_is_not_asked
+        does."""
+
+        def query(self, *a, **k):
+            return self
+
+        def filter(self, *a, **k):
+            return self
+
+        def one_or_none(self):
+            return None
+
+        def scalar(self):
+            return "active"
+
+    def _db():
+        yield _ActiveSender()
+
+    app.dependency_overrides[r.get_db] = _db
     client = TestClient(app)
     yield {"redis": fake, "coord": coord, "factory": factory, "sessions": sessions, "caller": caller, "client": client}
 

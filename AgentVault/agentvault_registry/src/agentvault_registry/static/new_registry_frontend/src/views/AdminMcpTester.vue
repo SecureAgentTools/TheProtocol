@@ -16,7 +16,7 @@
           <span class="mcp-chip-dot"></span>
           {{ tr('mcpTester.head.badge', 'MCP REGRESSION SWEEP') }} · {{ heroBadge }}
         </div>
-        <h1 class="mcp-h1">
+        <h1 data-tour="mcp-hero" class="mcp-h1">
           MCP <span class="mcp-accent">Tester</span>
         </h1>
         <!-- §MCPTEST30 (V0535): the lead said "public 421 + admin 317 = 738 tools" and "86 lifecycles (77 + 9)" long after

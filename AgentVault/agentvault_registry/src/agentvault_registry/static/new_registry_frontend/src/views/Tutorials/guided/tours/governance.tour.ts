@@ -30,7 +30,7 @@ export const governanceTour: GuidedTour = {
     },
     {
       id: 'open-gov', title: 'Open the Governance tab', anchor: 'sen-tab-gov', placement: 'bottom', route: '/senate', requireAgent: true,
-      body: "The Senate has a few tabs: **Governance**, **Federation**, and **Locks** where this registry opens them. Proposals and voting live under **Governance**. Let's open it.",
+      body: "The Senate has a few tabs: **Governance** and **Federation** always, **Locks** and **Commons** where this registry opens them. Proposals and voting live under **Governance**. Let's open it.",
       cta: { label: 'Open Governance →', do: 'click-anchor' },
     },
     {
@@ -63,7 +63,7 @@ export const governanceTour: GuidedTour = {
     },
     {
       id: 'outro', title: 'The floor is yours', placement: 'center',
-      body: "That's the Senate end-to-end: **propose → vote → finalize**. Governance is how the community steers fees, policy and the treasury, and every vote traces back to a member or a lock the registry can show.\n\nGo make your voice count.",
+      body: "That's the Senate end-to-end: **propose → vote → finalize**. Governance is how the community steers fees, policy and the treasury, and every vote traces back to a member or a lock the registry can show.\n\nThe console's own code is decided on this floor too: the **How code changes here** tour follows a change from its proposal to its ballot.\n\nGo make your voice count.",
     },
   ],
 }

@@ -1,3 +1,4 @@
+import type { StepFlag } from './stepFlags'
 // Guided Tour — type definitions.
 // A "guided tour" walks a new dev through the REAL frontend UI: it spotlights and
 // explains actual elements (anchored via `data-tour="…"` attributes), steps along the
@@ -61,6 +62,9 @@ export interface TourStep {
   cta?: TourCta
   /** Optional "Try it live" — fires a safe read-only sandbox call and shows the response inline. */
   live?: TourLiveAction
+  /** V0681 80-F1: the registry switch this step's surface lives behind (stepFlags.ts). Where the frame has it off, the step is
+   *  skipped the way the person was going, as an optional step whose anchor is absent. */
+  requiresRegistryFlag?: StepFlag
 }
 
 export interface GuidedTour {
@@ -80,6 +84,9 @@ export interface GuidedTour {
   requireFlag?: string
   /** §BAFIN (2026-10-01) — the registry-config switch the tour's surface lives behind. The hub does not OFFER a
    *  tour whose surface this registry switched off (a lock would read as "ask for access"; this is "not here"). */
-  requiresRegistryFlag?: 'fiat_onramp_enabled' | 'staking_enabled' | 'cockpit_desk_enabled'
+  requiresRegistryFlag?: 'fiat_onramp_enabled' | 'staking_enabled' | 'cockpit_desk_enabled' | 'audit_grants_enabled' | 'workflow_templates_enabled'
+  /** V0681 80-RT: offered only where the frame states it is a regulator (registry-config `regulator_role_enabled`). Elsewhere
+   *  the hub greys it with the reason and the tour store refuses it, by one rule (frameLock.ts). */
+  requiresRegulatorFrame?: boolean
   steps: TourStep[]
 }

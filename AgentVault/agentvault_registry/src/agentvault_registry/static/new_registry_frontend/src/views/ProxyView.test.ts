@@ -57,11 +57,12 @@ describe('the proxy overview', () => {
     expect(w.find('[data-testid=px-plugin-action-attestation]').exists()).toBe(true)
   })
 
-  it('shows the eight recipes, each with its blueprint, its commands and its spec', () => {
+  it('shows the nine recipes, each with its blueprint, its commands and its spec', () => {
     const w = mountIt()
-    for (const id of ['bazaar', 'dynamo', 'hansa', 'keystone', 'lyceum', 'meridian', 'scrivener', 'trunk']) {
+    const blueprintOf: Record<string, string> = { foundry_line: 'foundry' }   // a recipe folder not named for its blueprint
+    for (const id of ['bazaar', 'dynamo', 'foundry_line', 'hansa', 'keystone', 'lyceum', 'meridian', 'scrivener', 'trunk']) {
       expect(w.find(`[data-testid=px-recipe-${id}]`).exists(), id).toBe(true)
-      expect(JSON.parse(w.find(`[data-testid=px-recipe-bp-${id}]`).attributes('data-to')!)).toEqual({ name: 'blueprint-detail', params: { id } })
+      expect(JSON.parse(w.find(`[data-testid=px-recipe-bp-${id}]`).attributes('data-to')!)).toEqual({ name: 'blueprint-detail', params: { id: blueprintOf[id] ?? id } })
       expect(w.find(`[data-testid=px-recipe-cmds-${id}]`).text()).toMatch(/^tp-proxy validate/)
       expect(w.find(`[data-testid=px-recipe-yaml-${id}]`).text()).toContain('version: 1')
     }

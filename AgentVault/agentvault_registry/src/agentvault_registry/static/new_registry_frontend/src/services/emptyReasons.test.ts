@@ -8,6 +8,12 @@ import { discoveryActiveFilters, discoveryEmptyReason, ledgerEmptyReason, type D
 const OFF: DiscoveryEmptyState = { query: '', registry: 'all', frames: 0, tags: [], pricing: '', certified: false, online: false, quantum: false }
 
 describe('why a Discovery search is empty', () => {
+  it('V0683 83-PB: the machine and compute filter groups are named when set, and absent from the state as before', () => {
+    expect(discoveryActiveFilters({ ...OFF, physical: true })).toEqual(['the machine filters'])
+    expect(discoveryActiveFilters({ ...OFF, compute: true })).toEqual(['the compute filters'])
+    expect(discoveryEmptyReason({ ...OFF, physical: false, compute: false }).kind).toBe('none-yet')
+  })
+
   it('with no filter on, says so instead of telling the person to broaden a search they did not narrow', () => {
     const r = discoveryEmptyReason(OFF)
     expect(r.kind).toBe('none-yet')

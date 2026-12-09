@@ -65,4 +65,26 @@ async def posture_fields() -> Dict[str, Any]:
     return fields
 
 
-__all__ = ["POSTURE_KEYS", "posture_fields"]
+# V0680 80-RC: the two regulation gates' modes, published by /public/registry-config (NOT on the card: the card's shapes are frozen, and
+# stating them there waits for a later card step, session-lead's ruling 2026-11-30 02:04Z). The console's jurisdiction section reads them
+# for this registry's own card, to say what each regulated act's rail does; for a peer's card it says the mode is not stated.
+REGULATION_POSTURE_KEYS = (
+    "jurisdiction_mode",             # the jurisdiction gate (services/jurisdiction): off | shadow | enforce, as the gate acts on it
+    "regulatory_certificates_mode",  # whether a held certificate is cover (services/regulatory_certificates): off | shadow | enforce
+)
+
+
+def regulation_fields() -> Dict[str, Any]:
+    """The regulation gates' modes as they act: the jurisdiction gate observes on any value but off and enforce (check_jurisdiction,
+    and REGAUTH runs on any value but off), so such a value is stated as shadow; the certificates' mode reader already normalizes."""
+    from agentvault_registry.services import jurisdiction, regulatory_certificates
+    jm = jurisdiction.mode()
+    fields: Dict[str, Any] = {
+        "jurisdiction_mode": jm if jm in ("off", "enforce") else "shadow",
+        "regulatory_certificates_mode": regulatory_certificates.mode(),
+    }
+    assert tuple(fields) == REGULATION_POSTURE_KEYS
+    return fields
+
+
+__all__ = ["POSTURE_KEYS", "posture_fields", "REGULATION_POSTURE_KEYS", "regulation_fields"]

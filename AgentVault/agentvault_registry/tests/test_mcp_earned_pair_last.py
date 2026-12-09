@@ -327,3 +327,45 @@ def _leave_a_current_event_loop():
         asyncio.get_event_loop()
     except RuntimeError:
         asyncio.set_event_loop(asyncio.new_event_loop())
+
+
+# ── V0682 82-SM: a read the byte transport could not make (no status came back: on a registry with no Docker socket, a
+# target other than itself) is not an icon that serves nothing. The run uploaded its icon onto a card that held none,
+# could not read it back and filed a BUG-FIND; the icon stayed. ──────────────────────────────────────────────────────
+NOT_RUN = "not read: the bytes are read inside pair-a-registry, which needs docker exec, and this registry holds no Docker socket"
+
+
+class _Unread(_Pair):
+    """A pair whose byte transport makes no read at all (only=None), or none for `only` once the run's icon is up."""
+
+    def __init__(self, *, only: Optional[str] = None, **kw: Any):
+        super().__init__(**kw)
+        self.only = only
+
+    async def b64(self, path: str) -> Tuple[str, str]:
+        if self.only is None or (path == self.only and ("admin", pl.ICON) in self.calls):
+            return "", NOT_RUN
+        return await super().b64(path)
+
+
+def test_an_unmade_read_on_a_card_without_an_icon_uploads_nothing_and_says_why(monkeypatch):
+    p = _Unread(held=False)
+    row = _run(p, monkeypatch)[ROWS[pl.ICON]]
+    assert ("admin", pl.ICON) not in p.calls
+    assert not row.get("fail_reason") and "holds no Docker socket" in str(row.get("skip_reason")), row
+    assert "uploads nothing" in str(row.get("skip_reason"))
+
+
+def test_an_unmade_read_of_the_held_icon_says_why(monkeypatch):
+    p = _Unread(held=True)
+    row = _run(p, monkeypatch)[ROWS[pl.ICON]]
+    assert ("admin", pl.ICON) not in p.calls
+    assert "could not be read whole (" + NOT_RUN in str(row.get("skip_reason")), row
+
+
+def test_an_unmade_read_back_is_not_measured_never_a_finding_and_the_icon_goes_back(monkeypatch):
+    p = _Unread(held=True, only=ICON_PATH)
+    row = _run(p, monkeypatch)[ROWS[pl.ICON]]
+    assert not row.get("fail_reason"), row
+    assert "could not be read back (" + NOT_RUN in str(row.get("skip_reason")), row
+    assert p.files[ICON_PATH] == HELD, "the held icon goes back"

@@ -75,6 +75,8 @@ def boot(tmp_path, monkeypatch):
                     or (k.startswith("AUDITOR_") and k != "AUDITOR_TREE")):
                 monkeypatch.delenv(k, raising=False)
         monkeypatch.setenv("DATA_DIR", str(tmp_path))
+        # V0680 80-AU: a frame's tier is what it states; these two stated it before this boot (the statements a restart keeps)
+        (tmp_path / "frame_statements.json").write_text(json.dumps({"eu": "production", "sbx-alpha": "sandbox"}))
         monkeypatch.setenv("FRONTEND_DIR", os.path.join(TREE, "frontend"))
         monkeypatch.setenv("EVENT_STORE_URL", stores["frame_a"].url)
         monkeypatch.setenv("EVENT_STORE_INTERNAL_KEY", "frame-a-key-for-tests")

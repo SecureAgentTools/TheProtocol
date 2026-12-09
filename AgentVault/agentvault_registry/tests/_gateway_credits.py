@@ -79,7 +79,10 @@ class CreditsTable:
         p = dict(params or {})
         self.log.append(sql)
         if "FROM agents" in sql:
-            return _Res(one=SimpleNamespace(id=7))
+            # V0682 82-S2 (D34): the gateway's row as a pass reads it (select by GATEWAY_DID): the pass's token is minted
+            # from it (agent_token_claims), so it has the DID and a stored secret, as the real row has
+            from agentvault_registry.services.exchange_service import GATEWAY_DID
+            return _Res(one=SimpleNamespace(id=7, did=GATEWAY_DID, hashed_client_secret="gateway-stored-hash"))
         if sql.startswith("UPDATE exchange_gateway_credits SET status='unresolved', tx_ref=:tr WHERE status IN"):
             return self._legacy_hold(sql, p)
         if sql.startswith("SELECT status, tx_ref, array_agg(id ORDER BY id) ids"):

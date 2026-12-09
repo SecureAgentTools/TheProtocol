@@ -1016,6 +1016,22 @@ class AgentCardPullSync(BackgroundWorker):
                 _stamp_attempt(row, "quantum_refused", True, now)
                 logger.warning(f"[AgentCardPullSync] {row.agent_did}: the published card was not taken: {_qe}")
                 return
+            try:   # V0683 83-PH: the compute workload extension, the same way
+                from ..services import compute_agent_card as _cac
+                _cac.gate(merged, where="pullsync", name=getattr(row, "name", None))
+            except ValueError as _ce:
+                stats["refused"] = stats.get("refused", 0) + 1
+                _stamp_attempt(row, "compute_refused", True, now)
+                logger.warning(f"[AgentCardPullSync] {row.agent_did}: the published card was not taken: {_ce}")
+                return
+            try:   # V0683 83-PB: the physical profile extension, the same way
+                from ..services import physical_agent_card as _pac
+                _pac.gate(merged, where="pullsync", name=getattr(row, "name", None))
+            except ValueError as _pe:
+                stats["refused"] = stats.get("refused", 0) + 1
+                _stamp_attempt(row, "physical_refused", True, now)
+                logger.warning(f"[AgentCardPullSync] {row.agent_did}: the published card was not taken: {_pe}")
+                return
         if _sync_listed_columns(row, merged):
             stats["listed_synced"] = stats.get("listed_synced", 0) + 1
 
@@ -1170,6 +1186,16 @@ async def trigger_pull_for_did(agent_did: str) -> Dict[str, Any]:
                     _qac.gate(merged, where="pullsync", name=getattr(row, "name", None))
                 except ValueError as _qe:
                     return {"status": "quantum_refused", "reason": str(_qe), "url": well_known, "http": 200}
+                try:   # V0683 83-PH: the compute workload extension, the same way
+                    from ..services import compute_agent_card as _cac
+                    _cac.gate(merged, where="pullsync", name=getattr(row, "name", None))
+                except ValueError as _ce:
+                    return {"status": "compute_refused", "reason": str(_ce), "url": well_known, "http": 200}
+                try:   # V0683 83-PB: the physical profile extension, the same way
+                    from ..services import physical_agent_card as _pac
+                    _pac.gate(merged, where="pullsync", name=getattr(row, "name", None))
+                except ValueError as _pe:
+                    return {"status": "physical_refused", "reason": str(_pe), "url": well_known, "http": 200}
             listed = _sync_listed_columns(row, merged)
 
             if drifted:

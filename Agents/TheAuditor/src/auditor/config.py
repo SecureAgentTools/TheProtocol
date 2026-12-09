@@ -1,6 +1,8 @@
 """The Auditor — Configuration."""
+import json
 import os
 from pathlib import Path
+from typing import Optional
 
 EVENT_STORE_URL = os.getenv("EVENT_STORE_URL", "http://agentvault_event_store:8200")
 EVENT_STORE_KEY = os.getenv(
@@ -165,6 +167,61 @@ FX_ROUTER_RESIDUE_THRESHOLD = float(os.getenv("FX_ROUTER_RESIDUE_THRESHOLD", "10
 # above, whose env names describe THIS host's fleet; without it the forced Frame A slot (EVENT_STORE_URL's
 # default) would make a solo auditor show a phantom "Frame A" beside the one frame it can reach.
 AUDITOR_SOLO = (os.getenv("AUDITOR_SOLO", "") or "").strip().lower() in ("1", "true", "yes", "on")
+
+# ── Which tier a frame is in: what the FRAME states (V0680 80-AU) ──────────────────────────────────────────────────
+# A frame's tier (prod or sandbox) decides which view lists it and whether its audits are signed into the TPSA-1 chain
+# (ATTEST_MODES). It was the `mode` its slot writer put in the list, and the writer's default was "sandbox": the two
+# production regulator frames, Rosa and Nila, were filed under SANDBOX and PROD counted two frames (80-TA's finding 1).
+# Now each frame's tier is what its own signed registry card states (card v0.8 `identity.environment`: "production" or
+# "sandbox"), read at its registry address (`registry_url`). The list's mode is kept only to be shown (`listed_mode`).
+# A frame whose card states neither, or that has no registry address, is in its own tier, "unstated": it is shown as
+# stating nothing and never guessed into one. A card that cannot be READ keeps the last statement read; the statements
+# are kept in DATA_DIR so a restart files each frame as before until its card is read again.
+ENV_TO_MODE: dict[str, str] = {"production": "prod", "sandbox": "sandbox"}
+UNSTATED = "unstated"
+STATEMENTS_FILE: Path = Path(os.getenv("AUDITOR_STATEMENTS_FILE", "") or (DATA_DIR / "frame_statements.json"))
+STATED: dict[str, str] = {}     # frame id -> what its card states ("production" | "sandbox")
+
+
+def load_statements(path: Optional[Path] = None) -> dict:
+    """The statements last read, from disk (an unreadable or malformed file is an empty one)."""
+    try:
+        data = json.loads(Path(path or STATEMENTS_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+    return {str(k): v for k, v in data.items() if v in ENV_TO_MODE} if isinstance(data, dict) else {}
+
+
+def save_statements(path: Optional[Path] = None) -> None:
+    """Write STATED (a failed write is logged; the statements in memory stay in use)."""
+    target = Path(path or STATEMENTS_FILE)
+    try:
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        tmp.write_text(json.dumps(STATED, sort_keys=True))
+        tmp.replace(target)
+    except OSError as e:
+        print(f"[config] the frame statements were not written to {target}: {e}")
+
+
+def statement_of(card) -> Optional[str]:
+    """What a registry card states it is ("production" | "sandbox"), or None when it states neither."""
+    ident = card.get("identity") if isinstance(card, dict) else None
+    env = ident.get("environment") if isinstance(ident, dict) else None
+    return env if env in ENV_TO_MODE else None
+
+
+def stated_mode(fid: str) -> str:
+    """The tier a frame's statement files it in: prod, sandbox, or UNSTATED when it has stated nothing."""
+    return ENV_TO_MODE.get(STATED.get(fid, ""), UNSTATED)
+
+
+def tier_of(fid: str, listed: str) -> str:
+    """A frame's tier. "legacy" is not something a frame states: it is this auditor's tier for a frame being retired (its
+    chain kept, §LEGACYTIER), so a slot listed legacy stays there. Every other frame is filed by what it states."""
+    return "legacy" if listed == "legacy" else stated_mode(fid)
+
+
+STATED.update(load_statements())
 FRAMES: list[dict] = []
 for _mode, _fid, _name, _url_env, _dsn_env, _ccy in ([] if AUDITOR_SOLO else _FRAME_SLOTS):
     if _fid == "frame-a" and not FRAME_A_ENABLED:
@@ -186,13 +243,20 @@ for _mode, _fid, _name, _url_env, _dsn_env, _ccy in ([] if AUDITOR_SOLO else _FR
             "id": _fid, "name": _name, "url": _url, "dsn": _dsn,
             # §BATCH9: a per-frame EventStore key (FRAME_<X>_EVENT_STORE_KEY) beats the per-mode one — every
             # provisioned frame has its own INTERNAL_API_KEY, so one key per mode stopped being true.
-            "mode": _mode, "key": (os.getenv(_url_env.replace("_EVENT_STORE_URL", "_EVENT_STORE_KEY"), "") or "").strip()
-                                 or _MODE_KEYS.get(_mode, EVENT_STORE_KEY),
+            # V0680 80-AU: the tier is what the frame states; the slot table's tier is shown (listed_mode) and still picks the
+            # per-tier key fallback below, which is about this host's credentials, not about what the frame is
+            "mode": tier_of(_fid, _mode), "listed_mode": _mode,
+            "key": (os.getenv(_url_env.replace("_EVENT_STORE_URL", "_EVENT_STORE_KEY"), "") or "").strip()
+                   or _MODE_KEYS.get(_mode, EVENT_STORE_KEY),
             "currency": _currency,
             "fx_reserve_floor": FX_RESERVE_FLOORS.get(_currency, 0.0),
             "fx_router_did": _router_did,
             "reg_dsn": _reg_dsn,
             "teg_dsn": _teg_dsn,
+            # V0677 77-S3: the frame's trust domain (the seam pairs frames by it) and the registry whose signed card it is
+            # checked against (the event store's URL above serves no card): <SLOT>_TRUST_DOMAIN, <SLOT>_REGISTRY_URL
+            "trust_domain": (os.getenv(_url_env.replace("_EVENT_STORE_URL", "_TRUST_DOMAIN"), "") or "").strip().lower(),
+            "registry_url": (os.getenv(_url_env.replace("_EVENT_STORE_URL", "_REGISTRY_URL"), "") or "").strip().rstrip("/"),
             # §MTLSHOPS (a): a built-in slot's URL and key come from this host's own env, so it keeps the mode-key fallback
             "builtin": True, "public_only": False, "public_read": False,
         })
@@ -249,17 +313,21 @@ def _extra_frame(x: dict) -> dict:
     §MTLSHOPS (a) (2026-09-15): an extra slot never inherits a mode key; it carries its own or none (agentvault2-85: a
     slot's URL is written by whoever wrote the slot, so the host's key must not follow it). `public_read` marks a live read
     of the frame's public supply audit (no key); `public_only` is a public read and nothing else (no DSN at all)."""
-    fid = str(x["id"]); mode = str(x.get("mode") or "sandbox"); ccy = str(x.get("currency") or "").upper()
+    fid = str(x["id"]); ccy = str(x.get("currency") or "").upper()
+    listed = str(x.get("mode") or "")        # V0680 80-AU: shown only; the tier is what the frame states (stated_mode)
     public_only = bool(x.get("public_only"))
     public_read = public_only or bool(x.get("public_read"))
     return {
         "id": fid, "name": str(x.get("name") or fid), "url": str(x.get("url") or ""),
         "dsn": "" if public_only else str(x.get("dsn") or ""),
-        "mode": mode, "key": "" if public_read else str(x.get("key") or ""),
+        "mode": tier_of(fid, listed), "listed_mode": listed, "key": "" if public_read else str(x.get("key") or ""),
         "currency": ccy, "fx_reserve_floor": FX_RESERVE_FLOORS.get(ccy, 0.0),
         "fx_router_did": "" if public_only else str(x.get("fx_router_did") or ""),
         "reg_dsn": "" if public_only else str(x.get("reg_dsn") or ""),
         "teg_dsn": "" if public_only else str(x.get("teg_dsn") or ""),
+        # V0677 77-S3: kept, not dropped (the seam pairs frames by trust domain and checks it on the registry's signed card)
+        "trust_domain": str(x.get("trust_domain") or "").strip().lower(),
+        "registry_url": str(x.get("registry_url") or "").strip().rstrip("/"),
         "builtin": False, "public_only": public_only, "public_read": public_read,
     }
 
@@ -313,9 +381,26 @@ def apply_extra_frames(extra: list) -> dict:
             FRAMES.append(f); added.append(fid)
         elif FRAMES[idx] != f:
             FRAMES[idx] = f; replaced.append(fid)
-    FRAME_MODE.clear(); FRAME_MODE.update({f["id"]: f["mode"] for f in FRAMES})
-    MODES[:] = [m for m in ("prod", "sandbox", "legacy") if any(f["mode"] == m for f in FRAMES)] or ["prod"]
+    _recompute_modes()
     return {"added": added, "removed": removed, "replaced": replaced, "frames": [f["id"] for f in FRAMES]}
+
+
+def _recompute_modes() -> None:
+    FRAME_MODE.clear(); FRAME_MODE.update({f["id"]: f["mode"] for f in FRAMES})
+    MODES[:] = [m for m in ("prod", "sandbox", "legacy", UNSTATED) if any(f["mode"] == m for f in FRAMES)] or ["prod"]
+
+
+def apply_modes() -> dict:
+    """V0680 80-AU: each frame's tier set IN PLACE from its statement (FRAMES, FRAME_MODE, MODES; main.py holds them by
+    name). Its pools are not touched: only the tier it is listed and signed under moves. Returns {id: (was, now)}."""
+    moved: dict = {}
+    for f in FRAMES:
+        now = tier_of(f["id"], f.get("listed_mode") or "")
+        if f["mode"] != now:
+            moved[f["id"]] = (f["mode"], now)
+            f["mode"] = now
+    _recompute_modes()
+    return moved
 
 
 _EXTRA, EXTRA_FRAMES_SOURCE = read_extra_frames()
@@ -417,3 +502,12 @@ MAINTENANCE_SEED_PATCH_REF = os.getenv("MAINTENANCE_PATCH_REF", "pass73.3.20 · 
 # Token gating writes to the maintenance/reset endpoints. Reads are public (the
 # banner needs them). If unset, write endpoints are disabled (safe default).
 AUDITOR_ADMIN_TOKEN = os.getenv("AUDITOR_ADMIN_TOKEN", "")
+
+
+# ── V0677 77-S3: the seam's network step (CONTRACT_2026-11-25_SEAM_VERDICT.md §4) ──
+# off | shadow | on, read once at boot and env-only. off computes and publishes nothing; shadow publishes the verdict as
+# computed and raises nothing; on also sets auditor_seam_breach on a breach. Any other value reads as off, said once here.
+_SEAM_RAW = (os.getenv("SEAM_CHECK_MODE", "") or "off").strip().lower()
+SEAM_CHECK_MODE: str = _SEAM_RAW if _SEAM_RAW in ("off", "shadow", "on") else "off"
+if _SEAM_RAW != SEAM_CHECK_MODE:
+    print(f"[config] SEAM_CHECK_MODE={_SEAM_RAW!r} is not off, shadow or on: read as off")

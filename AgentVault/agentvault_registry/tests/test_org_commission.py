@@ -28,6 +28,14 @@ REMOTE_FIRM = "did:theprotocol:orgtreasury-shenzhen-firm-0001"
 OID = "gwo_door0001"
 
 
+@pytest.fixture(autouse=True)
+def _no_funds_holds(monkeypatch):
+    # V0683 83-FF: a payout asks the funds holds in every mode; the stand-in session holds no hold table, and no hold
+    # binds anyone here (the holds' own tests: test_funds_hold_*_db.py)
+    from tests._doubles import no_funds_holds
+    no_funds_holds(monkeypatch)
+
+
 class _Result:
     def __init__(self, rows=(), rowcount=None):
         self._rows = list(rows)
@@ -429,7 +437,9 @@ def stage(monkeypatch):
         async def __aexit__(self, *a):
             return False
 
-        async def post(self, url, json=None, headers=None):
+        async def post(self, url, json=None, headers=None, content=None):
+            if json is None and content is not None:   # V0680 79-RB: a settlement sends its exact bytes (content=), with its marker
+                import json as _j; json = _j.loads(content)
             s.posts.append((url, json, headers))
             if s.error is not None:
                 raise s.error

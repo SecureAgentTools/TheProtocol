@@ -1,11 +1,12 @@
 <template>
   <!-- V0658 (k): each peer's automatic slashing, admin only (PUT /federation/disputes/peer-slash-config/{peer_id},
        admin_enforcement): whether a slash request from that peer is taken without an administrator, and up to what
-       amount. The settings and their writes are the settlements store's, shared with the settlements overview. -->
+       amount. The settings and their writes are the settlements store's, shared with the settlements overview.
+       V0682 82-S2: and how much its requests may take automatically in any 24 hours (empty: the amount per request). -->
   <section class="pa" data-testid="peer-auto-slash">
     <header class="pa-head">
       <h2 class="pa-title">{{ t('adminSettlementsView.peerSlash.title', 'Slash requests from each peer') }}</h2>
-      <p class="pa-lead">{{ t('adminSettlementsView.peerSlash.lead', 'A request from a peer with automatic slashing on, up to its amount, is taken at once in the slash order above; any other request waits here for an administrator.') }}</p>
+      <p class="pa-lead">{{ t('adminSettlementsView.peerSlash.lead', 'A request from a peer with automatic slashing on, up to its amount per request and within its cap for any 24 hours, is taken at once in the slash order above; any other request waits here for an administrator.') }}</p>
     </header>
 
     <p v-if="store.peerConfigError" class="pa-err" role="alert" data-testid="peer-auto-slash-read-failed">
@@ -33,6 +34,16 @@
                  :data-testid="`peer-auto-slash-max-${peer.id}`" @change="setMax(peer, $event)" />
           <span>{{ localCurrency }}</span>
         </label>
+        <label class="pa-amount">
+          <span>{{ t('adminSettlementsView.peerSlash.perDay', 'at most') }}</span>
+          <input type="number" min="0" step="1" :value="peer.auto_slash_daily_cap ?? ''" :placeholder="String(peer.auto_slash_max_avt ?? 0)"
+                 :disabled="busy === peer.id || !peer.auto_slash_enabled" :data-testid="`peer-auto-slash-cap-${peer.id}`"
+                 @change="setCap(peer, $event)" />
+          <span>{{ tp('adminSettlementsView.peerSlash.perDayUnit', '{currency} in 24 hours', { currency: localCurrency }) }}</span>
+        </label>
+        <span class="pa-taken" :data-testid="`peer-auto-slash-taken-${peer.id}`">{{ tp('adminSettlementsView.peerSlash.taken',
+          'taken automatically in the last 24 hours: {taken} of {cap}', { taken: peer.auto_slashed_last_24h ?? 0,
+            cap: peer.auto_slash_daily_cap_in_force ?? peer.auto_slash_max_avt ?? 0 }) }}</span>
       </li>
     </ul>
   </section>
@@ -45,7 +56,7 @@ import { useCurrency } from '@/composables/useCurrency'
 import { useSettlementsStore } from '@/stores/settlements'
 import type { PeerSlashConfig } from '@/services/api/settlements'
 
-const { t } = useI18n()
+const { t, tp } = useI18n()
 const { localCurrency } = useCurrency()
 const store = useSettlementsStore()
 const loaded = ref(false)
@@ -68,6 +79,14 @@ async function setMax(peer: PeerSlashConfig, ev: Event) {
   busy.value = null
 }
 
+async function setCap(peer: PeerSlashConfig, ev: Event) {
+  const box = ev.target as HTMLInputElement
+  busy.value = peer.id
+  writeFailed.value = !(await store.updatePeerDailyCap(peer, box.value))
+  box.value = peer.auto_slash_daily_cap == null ? '' : String(peer.auto_slash_daily_cap)
+  busy.value = null
+}
+
 onMounted(async () => {
   await store.fetchPeerConfigs()
   loaded.value = true
@@ -87,7 +106,7 @@ onMounted(async () => {
 .pa-lead { font-size: 0.82rem; color: #94a3b8; margin: 0; max-width: 62rem; }
 .pa-list { list-style: none; margin: 0.9rem 0 0; padding: 0; display: grid; gap: 0.5rem; }
 .pa-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0.9rem; align-items: center;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 0.9rem; align-items: center;
   padding: 0.55rem 0.75rem; border: 1px solid rgba(148, 163, 184, 0.14); border-radius: 8px;
 }
 .pa-who { display: flex; flex-direction: column; min-width: 0; }
@@ -102,6 +121,7 @@ onMounted(async () => {
   border: 1px solid rgba(148, 163, 184, 0.3); background: transparent; color: #cbd5e1; border-radius: 6px;
   padding: 0.15rem 0.5rem; font-size: 0.78rem; cursor: pointer; margin-left: 0.5rem;
 }
+.pa-taken { grid-column: 1 / -1; color: #94a3b8; font-size: 0.74rem; font-variant-numeric: tabular-nums; }
 .pa-err { color: #f87171; font-size: 0.8rem; margin: 0.6rem 0 0; }
 .pa-muted { color: #94a3b8; font-size: 0.8rem; margin: 0.6rem 0 0; }
 @media (max-width: 720px) {

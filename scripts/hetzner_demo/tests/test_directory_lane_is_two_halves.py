@@ -12,7 +12,7 @@ strip stopped existing, and `directory_url` read `''` while the index itself was
 healthy (6 registries / 106 agents / fresh cycle). That is the failure this pins.
 """
 import re
-import pytest
+from _pinned_source import registry_source
 import sys
 from pathlib import Path
 
@@ -54,22 +54,22 @@ def test_the_template_still_renders_every_placeholder():
 
 
 def test_the_env_template_carries_the_key_the_compose_reads():
-    """The three-file chain: env tmpl → compose interpolation → the name main.py reads. A key
-    written in only the first two places is a value the process never sees (§D12)."""
-    if not (REPO / "AgentVault/agentvault_registry/src/agentvault_registry/main.py").exists():
-        pytest.skip("the registry source is not beside this tree")      # V0669 T5: a fresh worktree or clone has the submodule folder empty
+    """The three-file chain: env tmpl → compose interpolation → the name the registry reads. A key
+    written in only the first two places is a value the process never sees (§D12). V0672 (72-OP2) moved both
+    reads from main.py to routers/public_directory.py; this test read the host's V0509 working tree until 82-CA
+    and never saw the move."""
+    reader = registry_source("routers/public_directory.py")              # V0669 T5 / 82-CA: at the stack's pin
     env = (REPO / "templates/frame-test/frame-test.env.tmpl").read_text()
     compose = (REPO / "templates/frame-test/docker-compose.frame-test.yml.tmpl").read_text()
-    main = (REPO / "AgentVault/agentvault_registry/src/agentvault_registry/main.py").read_text()
     assert re.search(r"^FT_REG_DIRECTORY_PUBLIC_URL=", env, re.M)
     assert "DIRECTORY_PUBLIC_URL: ${FT_REG_DIRECTORY_PUBLIC_URL}" in compose
-    assert 'environ.get("DIRECTORY_PUBLIC_URL"' in main
+    assert 'os.getenv("DIRECTORY_PUBLIC_URL"' in reader
     # ⚠ THE LANE IS THREE HALVES, NOT TWO. The registry ANDs the address with DISCOVERY_VIA_DIRECTORY
     # and the FE ANDs them again, so an address alone still renders NOTHING — which is exactly what
     # the first pass at this fix produced: directory_url published, strip still absent.
     assert re.search(r"^FT_REG_DISCOVERY_VIA_DIRECTORY=", env, re.M)
     assert "DISCOVERY_VIA_DIRECTORY: ${FT_REG_DISCOVERY_VIA_DIRECTORY}" in compose
-    assert 'environ.get("DISCOVERY_VIA_DIRECTORY"' in main
+    assert 'os.getenv("DISCOVERY_VIA_DIRECTORY"' in reader
 
 
 def test_the_driver_writes_the_env_key_from_the_same_flag_as_the_vhost():

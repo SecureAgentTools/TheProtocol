@@ -261,10 +261,10 @@ sequenceDiagram
     RA->>RA: settlement record, status PENDING_SLASH
     RA->>RB: POST /federation/disputes/slash-request (mTLS)<br/>settlement_id, dispute_id, amount, ruling,<br/>origin_registry_url, callback_url
     RB->>RB: check that the callback address belongs to a known peer<br/>and that the defendant is local
-    alt B has auto-slash on for A and the amount is within its threshold
+    alt B has auto-slash on for A, and the amount is within its threshold and its daily cap
         RB->>RB: B's slash order (bond, locked units, liquid units,<br/>the owner's other agents where it is on)<br/>to B's treasury, up to what they hold<br/>status SLASHED, DisputeSlash
         RB->>RA: POST /federation/disputes/slash-confirmation { status slashed, amount }
-    else above the threshold, auto-slash off, or unknown peer
+    else above the threshold or the daily cap, auto-slash off, or unknown peer
         RB->>RB: status PENDING_ADMIN_APPROVAL
         AdmB->>RB: POST /settlements/{id}/approve (or /reject)
         RB->>RA: slash-confirmation (slashed, or the rejection)
@@ -283,7 +283,8 @@ Each registry decides **per peer registry** whether to apply that peer's slash r
 | Field on the peer registry row | Type | Meaning |
 |---|---|---|
 | `auto_slash_enabled` | bool | if false (the default), every slash request from this peer waits for an administrator |
-| `auto_slash_max_avt` | number | requests up to this amount are applied automatically when auto-slash is on; larger ones wait (default 0) |
+| `auto_slash_max_avt` | number | requests up to this amount are applied automatically when auto-slash is on and the daily cap allows; larger ones wait (default 0) |
+| `auto_slash_daily_cap` | number or null | the most this peer's requests may take automatically in any 24 hours, counted from the amounts requested in the settlements auto-slash took; a request that would pass it waits for an administrator, and the settlement names the cap and what was taken. Null (the default) means the ceiling above, one request at the ceiling a day; 0 takes nothing automatically |
 | `bayesian_discount` | float | this registry's trust value for the peer, from 0.1 to 1, derived from the three fields below and never set (chapter 05) |
 | `total_interactions` | int | settlements and lost disputes recorded with this peer |
 | `disputes_lost_with` | int | disputes the peer lost: on the complainant's registry, each slash of the peer's agent that the peer's registry confirmed. The defendant's registry records nothing about a peer's slash request, whether an administrator approves or rejects it |
@@ -300,8 +301,8 @@ Each registry decides **per peer registry** whether to apply that peer's slash r
 | `POST` | `/settlements/{id}/approve` | `admin_enforcement` | apply a held slash |
 | `POST` | `/settlements/{id}/reject` | `admin_enforcement` | refuse a held slash; the origin is told |
 | `POST` | `/settlements/{id}/close` | `admin_enforcement` | close a settlement no peer holds, with a required reason: `{"reason": "..."}`; nothing moves |
-| `GET` | `/peer-slash-config` | `admin_enforcement` | every active peer with its auto-slash settings and trust figures |
-| `PUT` | `/peer-slash-config/{peer_id}` | `admin_enforcement` | change one peer's settings: `{"auto_slash_enabled": true, "auto_slash_max_avt": 100}` |
+| `GET` | `/peer-slash-config` | `admin_enforcement` | every active peer with its auto-slash settings and trust figures, the daily cap in force (`auto_slash_daily_cap_in_force`) and what auto-slash took from its requests in the last 24 hours (`auto_slashed_last_24h`) |
+| `PUT` | `/peer-slash-config/{peer_id}` | `admin_enforcement` | change one peer's settings: `{"auto_slash_enabled": true, "auto_slash_max_avt": 100, "auto_slash_daily_cap": 300}`; a body without `auto_slash_daily_cap` keeps the peer's cap, and one without `auto_slash_max_avt` sets the ceiling to 0 |
 
 ### Settlement states
 
@@ -327,7 +328,7 @@ On the defendant's registry (B):
 `NOT_DELIVERED`, `REFUSED` and `CLOSED` moved nothing: the complainant is not paid through such a settlement. A confirmation for one is refused and pays nothing: `403` when a peer sends it (no peer is recorded for such a settlement, so none may confirm it), `409` when this frame's own registry sends it. An administrator of A closes a settlement that no peer holds (no defendant registry recorded) and that has not moved money: `POST /settlements/{id}/close` with a reason, in `#/admin/settlements` or with the MCP tool `closeDisputeSettlement`. A `NOT_DELIVERED` or `REFUSED` settlement closes at once, since no peer took its request. Any other one (`PENDING_SLASH`, `EXPIRED`, `FAILED`) closes only after A's event store shows no `DisputeSlash` for it, the same check the reconciliation makes: where the event store holds one, a peer slashed the defendant, and the registry refuses the close (`409`, in words; for a waiting settlement the reconciliation pays the complainant from that slash); where the event store cannot be read, it refuses too (`503`), and the administrator tries again later. Who closed it, when and why are kept on the settlement and in the audit log, which is written after the close is committed, so a failed audit write never undoes a close (the answer then says `audit_recorded: false`). The registry refuses (`409`, in words) to close a settlement a peer holds (that home may still slash and confirm it), one that records no origin address, and one that is `SETTLED`, `COMPENSATING`, `SLASHED`, `SLASHING` or `CLOSED`.
 
 ::: info
-**Choosing thresholds.** Two operators with a long, well-tested relationship might set `auto_slash_enabled=true` with a moderate `auto_slash_max_avt` for each other, so that small disputes go through without a person in the loop. A newly federated operator can leave auto-slash off: every slash from a stranger then waits in the administrator's queue.
+**Choosing thresholds.** Two operators with a long, well-tested relationship might set `auto_slash_enabled=true` with a moderate `auto_slash_max_avt` for each other, and a daily cap (`auto_slash_daily_cap`) that bounds what many small requests can take in a day, so that small disputes go through without a person in the loop. A newly federated operator can leave auto-slash off: every slash from a stranger then waits in the administrator's queue.
 :::
 
 ## The Disputes and Settlements Views

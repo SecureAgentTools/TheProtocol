@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useOwnCardName } from '@/composables/useOwnCardName'
+import { mcpServerName } from '@/services/frameHost'
 import { ref, onMounted, reactive, computed } from 'vue'
 import { developerApi } from '@/services/api/developer'
 import { useUIStore } from '@/stores/ui'
@@ -44,6 +46,10 @@ const createdKey = ref<string | null>(null)
 // window.location.origin IS the registry URL the developer should target
 // (the SPA loads from the same origin as the API). Snippets are paste-ready
 // for THIS registry; developers pointing elsewhere just swap the URL.
+// V0681 80-F5: the snippets' server is named after this registry's own card name, never the flagship's production name on another frame
+const cardName = useOwnCardName()
+const serverName = computed(() => mcpServerName(cardName.value))
+
 const detectedRegistryUrl = computed(() => {
   if (typeof window === 'undefined') return 'https://api.theprotocol.cloud'
   return window.location.origin
@@ -51,7 +57,7 @@ const detectedRegistryUrl = computed(() => {
 
 const claudeCodeSnippet = computed(() => `{
   "mcpServers": {
-    "theprotocol-prod": {
+    "${serverName.value}": {
       "command": "/usr/local/bin/node",
       "args": ["/path/to/mcp-stdio-bridge.js"],
       "env": {
@@ -64,7 +70,7 @@ const claudeCodeSnippet = computed(() => `{
 
 const claudeDesktopSnippet = computed(() => `{
   "mcpServers": {
-    "theprotocol-prod": {
+    "${serverName.value}": {
       "command": "node",
       "args": ["/path/to/mcp-stdio-bridge.js"],
       "env": {
@@ -494,7 +500,7 @@ onMounted(() => {
         <p class="text-xs nc-text-muted">
           Replace <code>YOUR_API_KEY_HERE</code> with your <code>avreg_...</code> key from above
           and <code>/path/to/mcp-stdio-bridge.js</code> with the absolute path to where you saved the file.
-          Restart Claude Code / Desktop. The <code>theprotocol-prod</code> server should connect and
+          Restart Claude Code / Desktop. The <code>{{ serverName }}</code> server should connect and
           expose 17 tools (Tier 1 public discovery + Tier 2 agent ops + Tier 3 developer ops).
         </p>
       </NeuralCard>

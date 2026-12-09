@@ -87,7 +87,7 @@ STARTING: Tuple[Tuple[str, str], ...] = (
     ("POST", "/api/v1/tokenomics/lock"),
     ("POST", "/api/v1/tokenomics/unlock"),
     ("POST", "/api/v1/tokenomics/rewards/claim"),
-    ("POST", "/api/v1/disputes/{dispute_id}/resolve"),        # a penalty moves the defendant's balance
+    ("POST", "/api/v1/disputes/{dispute_id}/resolve"),        # retired in V0682 (410, moves nothing); kept so the census stays whole
     ("POST", "/api/v1/onboarding/onboard/register"),           # the onboarding issuance (D8)
 )
 
@@ -123,6 +123,13 @@ NO_VALUE: Tuple[Tuple[str, str], ...] = (
     ("POST", "/api/v1/admin/auditor/flags/bulk-update"),
     ("POST", "/api/v1/admin/auditor/flags/{flag_id}/escalate"),
     ("POST", "/api/v1/admin/auditor/flags/{flag_id}/update"),
+    ("POST", "/api/v1/admin/funds-holds"),                         # V0682 82-FH: hold rows only (core/funds_hold)
+    ("POST", "/api/v1/admin/funds-holds/{hold_id}/escalate"),
+    ("POST", "/api/v1/admin/funds-holds/{hold_id}/release"),
+    ("POST", "/api/v1/admin/funds-holds/{hold_id}/renew"),
+    ("POST", "/api/v1/admin/forensics/journal"),                  # V0683 83-TR: reads (a POST for its body), READ ONLY
+    ("POST", "/api/v1/admin/forensics/outflows"),
+    ("POST", "/api/v1/admin/forensics/rows"),
     ("POST", "/api/v1/admin/reputation/recalculate/{agent_id}"),
     ("POST", "/api/v1/agent/{agent_id}/reactivate"),
     ("POST", "/api/v1/agent/bulk-initialize"),

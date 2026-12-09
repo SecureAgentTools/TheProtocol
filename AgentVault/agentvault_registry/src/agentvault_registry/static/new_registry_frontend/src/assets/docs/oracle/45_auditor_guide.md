@@ -24,6 +24,8 @@ Each read is one call: `GET /api/v1/audit/{grant_id}/{read}`. The answer names t
 
 **Every read leaves a mark before it is answered.** One row goes into the grant's read log first (the read, when, who read it, how many rows, and the sha256 of the exact answer served); a read that cannot be logged is not served. The side being audited sees that log as it grows. Whatever the read returns, e-mail addresses, passwords, keys, client secrets, two-factor material, credentials of every kind, recovery codes and direct messages are removed first and read `[withheld]`.
 
+**The `transactions` read says what it covers.** It reads the ledger for the account's own agents, newest first, from the day before the account or its first agent was created: `window` is that period, and `complete` says whether the answer holds all of it (one read serves at most 10,000 transactions; `complete: false` means there are more).
+
 **Keep the answers.** You will need them to check the evidence later.
 
 ## 3. Ask for an opening

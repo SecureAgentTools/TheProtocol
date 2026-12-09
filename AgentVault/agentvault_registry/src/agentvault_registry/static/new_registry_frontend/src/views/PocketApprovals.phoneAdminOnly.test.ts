@@ -35,6 +35,7 @@ vi.mock('vue-router', () => ({ useRoute: () => ({ query: {}, path: '/pocket/appr
 // (asked as before), and the read is a double, never a real fetch that outlives a test
 vi.mock('@/composables/useRegistryConfig', () => ({ loadRegistryConfig: vi.fn(async () => ({})) }))
 
+vi.mock('@/composables/useCockpitBus', () => ({ useCockpitBus: () => {} }))   // the removals panel listens for cues (V0683 83-DW)
 import PocketApprovals from './PocketApprovals.vue'
 
 // V0651 (y): the chat's approval requests are their own section with their own tests (PocketChatApprovals.test.ts)

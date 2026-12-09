@@ -164,7 +164,9 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
         503: "service_unavailable"
     }
     
-    error_type = error_type_map.get(exc.status_code, "error")
+    # V0683 83-PH: a refusal that names its own type keeps it (core/typed_refusal: agent_suspended, agent_revoked)
+    from agentvault_registry.core.typed_refusal import type_of
+    error_type = type_of(exc) or error_type_map.get(exc.status_code, "error")
     
     # Extract additional context from headers if present
     context = {}

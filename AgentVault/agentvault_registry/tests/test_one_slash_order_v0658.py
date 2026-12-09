@@ -49,6 +49,12 @@ CASCADE_ON = {"slash_waterfall": [{"source": "bond", "max_percent": 100}, {"sour
                                   {"source": "liquid", "max_percent": 100}, {"source": "cascade", "max_percent": 100}]}
 
 
+@pytest.fixture(autouse=True)
+def _no_funds_holds(monkeypatch):
+    from tests._doubles import no_funds_holds
+    no_funds_holds(monkeypatch)
+
+
 def _run(coro):
     loop = asyncio.new_event_loop()
     try:
@@ -217,6 +223,12 @@ class Db:
     async def execute(self, stmt, *a, **k):
         if "federated_registry_compliance" in str(stmt):   # no registry is held in quarantine here
             return _Result([], [])
+        sql = " ".join(str(stmt).split())
+        if sql.startswith("SELECT status FROM cross_registry_settlements ") and sql.endswith(" FOR UPDATE"):
+            # the approval re-reads its settlement's status before it writes
+            sid = (a[0] if a else k.get("params") or {}).get("i")
+            row = next((r for r in self.tables[CrossRegistrySettlement] if r.id == sid), None)
+            return types.SimpleNamespace(scalar=lambda: getattr(row, "status", None))
         desc = stmt.column_descriptions[0]
         entity = desc.get("entity")
         rows = [r for r in self.tables.get(entity, []) if _matches(r, _conditions(stmt.whereclause))]

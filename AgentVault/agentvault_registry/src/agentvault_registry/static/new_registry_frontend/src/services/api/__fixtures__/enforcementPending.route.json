@@ -1,0 +1,76 @@
+{
+  "page1": {
+    "items": [
+      {
+        "id": "ea_fixture_3",
+        "agent_did": "did:theprotocol:fixture-agent-3",
+        "action_type": "slash_liquid",
+        "trigger": "dispute_ruling",
+        "trigger_reference": "dispute-fixture-3",
+        "amount": 30,
+        "escalation_level": 3,
+        "correlation_count": 0,
+        "correlation_multi": 1.0,
+        "policy_version": 1,
+        "created_at": "2026-12-05T09:30:00+00:00",
+        "steps_made": []
+      },
+      {
+        "id": "ea_fixture_2",
+        "agent_did": "did:theprotocol:fixture-agent-2",
+        "action_type": "slash_stake",
+        "trigger": "dispute_ruling",
+        "trigger_reference": "dispute-fixture-2",
+        "amount": 20,
+        "escalation_level": 4,
+        "correlation_count": 0,
+        "correlation_multi": 1.0,
+        "policy_version": 1,
+        "created_at": "2026-12-05T09:23:00+00:00",
+        "steps_made": []
+      }
+    ],
+    "page": 1,
+    "per_page": 2,
+    "total": 3
+  },
+  "page2": {
+    "items": [
+      {
+        "id": "ea_fixture_1",
+        "agent_did": "did:theprotocol:fixture-agent-1",
+        "action_type": "slash_liquid",
+        "trigger": "dispute_ruling",
+        "trigger_reference": "dispute-fixture-1",
+        "amount": 10,
+        "escalation_level": 3,
+        "correlation_count": 0,
+        "correlation_multi": 1.0,
+        "policy_version": 1,
+        "created_at": "2026-12-05T09:18:00+00:00",
+        "steps_made": []
+      }
+    ],
+    "page": 2,
+    "per_page": 2,
+    "total": 3
+  },
+  "past_end": {
+    "items": [],
+    "page": 3,
+    "per_page": 2,
+    "total": 3
+  },
+  "empty": {
+    "items": [],
+    "page": 1,
+    "per_page": 20,
+    "total": 0
+  },
+  "filed_between_reads": {
+    "items": [],
+    "page": 1,
+    "per_page": 20,
+    "total": 1
+  }
+}

@@ -23,7 +23,14 @@ export type LedgerWord = 'whole' | 'no-retry-after'
 export interface MsgRow { type: string; text: string; where: string; route?: string; at?: number }
 /** Where a capture stands: what came after it belongs to whatever the page or lifecycle did since (checkpoint(), since(), adminSince()). */
 export interface Checkpoint { refused: number; transport: number; pageErrors: number; consoleErrors: number; admin: number; warnings: number }
-interface Allowance { re: RegExp; statuses: number[] | null; reason: string; hits: number }
+/** A refusal a page earns by design (support/pages.ts EXPECTED_REFUSALS): on the routes it names the call answers `status`,
+ *  and the page reads that as "nothing to show". `everyTest`: the capture fixture holds it in every test, lifecycles included,
+ *  not only on the routes a sweep walks. `oncePerCall`: it covers the first answer for each distinct call in a test; the
+ *  same call answered again is a finding. */
+export interface PageRefusal { route: RegExp; call: RegExp; status: number; reason: string; everyTest?: true; oncePerCall?: true }
+/** `route`: only rows on a matching route; `oncePerCall`: only the first row of each call; `standing`: held for the whole
+ *  test by the capture fixture (holdPageRefusal), so a test that never meets it does not list it as unused. */
+interface Allowance { re: RegExp; statuses: number[] | null; reason: string; hits: number; route?: RegExp; oncePerCall?: boolean; standing?: boolean }
 interface ConsoleAllowance { re: RegExp; reason: string; hits: number }
 
 /** Console lines that are the browser's or the toolchain's, never the product's. Each has its reason. */
@@ -153,10 +160,18 @@ export class Capture {
     } catch { /* not Chromium, or the session closed: the rows simply carry no initiator */ }
   }
 
-  /** A refusal this lifecycle provokes on purpose. statuses null = any status >= 400. */
+  /** A refusal this lifecycle provokes on purpose. statuses null = any status >= 400. A pattern the capture already holds
+   *  for the whole test (holdPageRefusal) stays as narrow as it is: a sweep's allow of the same entry adds nothing. */
   allow(re: RegExp, statuses: number | number[] | null, reason: string): void {
+    if (this.allowances.some((a) => a.standing && a.re === re)) return
     const list = statuses === null ? null : Array.isArray(statuses) ? statuses : [statuses]
     this.allowances.push({ re, statuses: list, reason, hits: 0 })
+  }
+
+  /** A refusal a page earns whatever drives it (a PageRefusal marked everyTest; the capture fixture holds each for the
+   *  whole test): covered only on its routes and, if oncePerCall, only for the first answer to each call. */
+  holdPageRefusal(e: PageRefusal): void {
+    this.allowances.push({ re: e.call, statuses: [e.status], reason: e.reason, hits: 0, route: e.route, oncePerCall: !!e.oncePerCall, standing: true })
   }
 
   /** The ledger gate's refusal, provoked on purpose (a store-outage drill): a 503 on a matching call is expected ONLY
@@ -288,9 +303,18 @@ export class Capture {
       : r.ledger === 'whole' ? "; the ledger gate's refusal, on a call no lifecycle named" : ''
   }
 
+  /** Whether an allowance covers a refused row: its call and status, its route if it names one, and for one that covers
+   *  each call once, only the first row of that call it would cover. */
+  private covers(a: Allowance, r: NetRow): boolean {
+    const fits = (x: NetRow) => a.re.test(`${x.method} ${x.path}`) && (a.statuses === null || a.statuses.includes(x.status))
+      && (!a.route || a.route.test(x.route || ''))
+    if (!fits(r)) return false
+    return !a.oncePerCall || this.refused.find((x) => x.method === r.method && x.path === r.path && fits(x)) === r
+  }
+
   private allowed(row: NetRow): boolean {
     for (const a of this.allowances) {
-      if (a.re.test(`${row.method} ${row.path}`) && (a.statuses === null || a.statuses.includes(row.status))) {
+      if (this.covers(a, row)) {
         a.hits += 1
         return true
       }
@@ -309,8 +333,7 @@ export class Capture {
   since(cp: Checkpoint): string[] {
     const out: string[] = []
     for (const r of this.refused.slice(cp.refused)) {
-      const allowed = (r.status < 500 && this.allowances.some((a) => a.re.test(`${r.method} ${r.path}`) && (a.statuses === null || a.statuses.includes(r.status))))
-        || this.allowedLedger(r, false)
+      const allowed = (r.status < 500 && this.allowances.some((a) => this.covers(a, r))) || this.allowedLedger(r, false)
       if (!allowed) out.push(`${r.method} ${r.path} answered ${r.status}${r.bearer ? ' (with a bearer' : ' (no bearer'}${r.by ? `, asked by ${r.by}` : ''}${this.refusedWords(r)})`)
     }
     for (const t of this.transport.slice(cp.transport)) {
@@ -397,7 +420,7 @@ export class Capture {
       unexpected.push(`console error: ${c.text}${c.where ? ` (${c.where})` : ''}${c.route ? ` on ${c.route}` : ''}`)
     }
     const unusedAllowances = [
-      ...this.allowances.filter((a) => a.hits === 0).map((a) => `${a.re} (${a.reason})`),
+      ...this.allowances.filter((a) => a.hits === 0 && !a.standing).map((a) => `${a.re} (${a.reason})`),
       ...this.ledgerAllowances.filter((a) => a.hits === 0).map((a) => `ledger refusal ${a.re} (${a.reason})`),
       ...this.consoleAllowances.filter((a) => a.hits === 0).map((a) => `console ${a.re} (${a.reason})`),
     ]

@@ -5,7 +5,7 @@
   workflows) is never shown as the organization's. Each run links its page.
 -->
 <template>
-  <section class="orr" data-testid="orr-root" :aria-label="t('orgRuns.aria', 'The organization\'s runs')">
+  <section class="orr" data-testid="orr-root" data-tour="org-runs" :aria-label="t('orgRuns.aria', 'The organization\'s runs')">
     <p class="orr-lede">{{ t('orgRuns.lede', 'A run is a workflow of the organization: its steps post as Guild orders through the organization\'s door, the treasury paying, as each step they wait for settles.') }}</p>
     <p v-if="loading && !runs.length" class="orr-note" data-testid="orr-loading">{{ t('orgRuns.loading', 'Reading the runs…') }}</p>
     <div v-else-if="refusal" class="orr-error" role="alert" data-testid="orr-refused">
@@ -16,7 +16,7 @@
     <p v-else-if="notListed" class="orr-note" data-testid="orr-not-listed">{{ t('orgRuns.notListed', 'This registry does not list an organization\'s runs yet.') }}</p>
     <p v-else-if="!runs.length" class="orr-note" data-testid="orr-empty">{{ t('orgRuns.empty', 'No runs yet. A run is made with chat_link workflow create, or the createWorkflow tool, naming this organization.') }}</p>
     <ul v-else class="orr-list">
-      <li v-for="r in runs" :key="r.id" class="orr-row" :data-testid="`orr-run-${r.id}`">
+      <li v-for="r in runs" :key="r.id" class="orr-row" :data-testid="`orr-run-${r.id}`" data-tour="org-runs-row">
         <RouterLink :to="{ name: 'org-run', params: { wid: r.id } }" class="orr-title">{{ r.title }}</RouterLink>
         <span class="orr-chip" :data-status="r.status">{{ statusWord(r.status) }}</span>
         <span class="orr-mute">{{ tp('orgRuns.progress', '{done} of {steps} steps done', { done: r.steps.done, steps: r.steps.steps }) }}<template

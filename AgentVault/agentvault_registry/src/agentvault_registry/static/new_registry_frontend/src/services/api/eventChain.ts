@@ -23,6 +23,8 @@ export interface ChainResult {
   /** Windows auto-stepped back to find activity (0 = found in the requested one). */
   walkedBack: number
   error?: string
+  /** V0682 82-SM: the store refused the read itself; `error` is the sentence that says so. */
+  refused?: boolean
 }
 
 export interface ChainPage {
@@ -30,6 +32,7 @@ export interface ChainPage {
   count?: number
   truncated?: boolean
   error?: string
+  refused?: boolean
 }
 
 /** One forensics-search page fetch, frame routing supplied by the caller. */
@@ -95,9 +98,11 @@ export async function fetchAggregateChain(
         } catch (e: any) {
           page = { error: e?.response?.data?.detail || e?.message || 'page fetch failed' }
         }
-        if (!page?.error) break
+        if (!page?.error || page?.refused) break
         if (attempt < CHAIN_PAGE_TRIES) await new Promise((r) => setTimeout(r, 500 * attempt))
       }
+      // a refusal is an answer: asking again, or in an older window, gets the same one
+      if (page?.refused) return { events, window, truncated: false, walkedBack, error: page.error, refused: true }
       if (page?.error) { error = page.error; truncated = events.length > 0; break }
       const rows = page?.events ?? []
       for (const ev of rows) {

@@ -35,16 +35,20 @@ which the caller records.
 """
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import copy
 import hashlib
 import logging
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..crud.crud_enforcement import DEFAULT_POLICY_JSON
@@ -52,6 +56,7 @@ from ..es_ssl_helper import get_httpx_verify
 from ..event_emitter import get_event_emitter
 from ..models import Agent, Developer
 from ..teg_client import get_teg_client
+from . import slash_steps
 
 logger = logging.getLogger(__name__)
 
@@ -196,17 +201,24 @@ def _never_sent(e: BaseException) -> bool:
     return never_sent(e)
 
 
-async def move_to_treasury(source_did: str, amount: Decimal, *, key: str, reason: str, reference_id: str) -> Receive:
+async def move_to_treasury(source_did: str, amount: Decimal, *, key: str, reason: str, reference_id: str,
+                           escalation_id: Optional[str] = None, slash_ref: Optional[str] = None) -> Receive:
     """`amount` from `source_did` to the treasury through the TEG's /admin/treasury/receive (fee-free, delta 0), under
     `key`. §DOCSFIX D6-441: an answer other than a confirmation does not say the move failed once the request reached
     the TEG (a timeout after the request went out, a 5xx, the key still held by the first request, a 400 "Treasury
     receive failed" for an error after its transfer committed). The TEG is asked once more under the same key: its
     record answers a move it already made (it never debits twice), refuses again what it refused, and makes a move that
     never ran. A move still unconfirmed after that is not counted, and a lost answer says its outcome is not known. A
-    request that never reached the TEG (no connection) is not asked again."""
+    request that never reached the TEG (no connection) is not asked again.
+    V0683 83-FE: out of an account a funds hold covers, the move names the escalation a person gave for this slash
+    (`escalation_id`, from funds_hold.slash_gate) and the slash (`slash_ref`); the TEG lets it through only for that
+    slash and within the escalation's maximum, and refuses it otherwise (423, nothing moved)."""
     from .ledger_unavailable import ledger_refusal
     url = f"{settings.TEG_API_BASE_URL.rstrip('/')}/api/v1/admin/treasury/receive"
     body = {"source_agent_id": source_did, "amount": str(amount), "reason": reason, "reference_id": reference_id}
+    if escalation_id:
+        body["funds_hold_escalation_id"] = escalation_id
+        body["funds_hold_slash_ref"] = slash_ref
     headers = {"Authorization": f"Bearer {settings.TEG_ADMIN_API_KEY}", "Content-Type": "application/json",
                "Idempotency-Key": key}
     error, unknown = "", False
@@ -238,6 +250,13 @@ async def move_to_treasury(source_did: str, amount: Decimal, *, key: str, reason
                     nsb = None
                 return Receive(ok=True, tx_id=str(data.get("transaction_id") or ""), new_source_balance=nsb)
             error = f"HTTP {resp.status_code}"
+            if resp.status_code == 423:
+                # V0682 82-FH: the account's funds are held and no escalation covers this move; nothing moved
+                logger.warning("[SlashOrder] treasury receive of %s from %s refused: the account's funds are held",
+                               amount, source_did)
+                return Receive(ok=False, unknown=False,
+                               error="HTTP 423 (the account's funds are held and no escalation of the hold for this "
+                                     "slash covers the move; nothing moved)")
             if ledger_refusal(resp) is not None:
                 error += " (the ledger cannot record it right now; nothing moved)"
                 unknown = False
@@ -337,6 +356,7 @@ class Move:
     note: str = ""
     failed: bool = False              # a move the TEG did not confirm (refused, or its answer was lost)
     unknown: bool = False             # its answer was lost: it may have moved the units
+    made_before: bool = False         # V0683 83-FF: an earlier decision of this slash made it (services/slash_steps)
 
     def plan_entry(self) -> Dict[str, Any]:
         entry: Dict[str, Any] = {"source": CASCADE if self.cascade else self.source,
@@ -360,6 +380,11 @@ class Drained:
     cascade_on: bool = False
     cascade_refused: Optional[str] = None
     cascade_asked: int = 0
+    # V0683 83-FE: the funds hold that made the whole slash wait (funds_hold.SlashGate): nothing was taken, from anyone
+    waited: Any = None
+    # V0683 83-FF: why the decision stopped before its next step (its lock ended, one_decision): what it made stays
+    # made, nothing more was taken, and a person decides the slash again
+    stopped: Optional[str] = None
 
     @property
     def moved(self) -> Decimal:
@@ -405,6 +430,10 @@ class _Ctx:
     liquid_key: Optional[str]
     enforcement_action_id: Any
     emitter: Any
+    # V0683 83-FE: what each escalation of a funds hold still lets this slash take (by escalation id: agents spending
+    # one purse share it)
+    allowances: Dict[str, Decimal] = field(default_factory=dict)
+    stopped: Optional[str] = None     # V0683 83-FF
 
     def key(self, did: str, source: str, cascade: bool) -> str:
         if cascade:
@@ -414,22 +443,173 @@ class _Ctx:
         return move_key(self.ref, source)
 
 
+class DecisionRunning(Exception):
+    """V0683 83-FE: another decision on the same slash runs now (one_decision)."""
+
+
+class DecisionStopped(Exception):
+    """V0683 83-FF: the decision's lock ended before the decision did (one_decision): it stopped before its next step
+    that forfeits or moves units. Not a ForceUnstakeError: no caller reads it as a refusal of the release."""
+
+
+STOPPED_WORDS = ("This slash's decision stopped before its next step: the lock that keeps a second decision out ended "
+                 "before the decision did. What it made stays made and nothing more was taken. Decide the slash again: a "
+                 "decision makes only the steps not yet made.")
+
+
+@dataclass
+class _Held:
+    key: str
+    pid: Optional[int]
+    lost: bool = False
+
+
+# V0683 83-FF: the decision this task runs (set by one_decision), asked by decision_holds
+_HELD: contextvars.ContextVar[Optional[_Held]] = contextvars.ContextVar("slash_decision_held", default=None)
+
+_LOCK_HELD_SQL = ("SELECT count(*) FROM pg_locks l WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 "
+                  "AND l.pid = :p AND ((l.classid::bigint << 32) | l.objid::bigint) = hashtextextended(:k, 0)")
+
+
+async def decision_holds(db) -> bool:
+    """V0683 83-FF: whether the decision this task runs still holds its lock (one_decision), asked right before each
+    step that forfeits or moves units: a decision whose lock ended stops there, and a person decides the slash again
+    (its steps made stay made: services/slash_steps). True outside a decision (the paths no decision lock covers) and
+    on a test's stand-in session. False once the lock's connection ended, or when the database cannot say."""
+    held = _HELD.get()
+    if held is None or not isinstance(db, AsyncSession):
+        return True
+    if held.lost or held.pid is None:
+        return False
+    try:
+        async with db.begin_nested():
+            n = (await db.execute(text(_LOCK_HELD_SQL), {"p": held.pid, "k": f"slash-decision:{held.key}"})).scalar()
+    except Exception as e:  # noqa: BLE001
+        logger.error("[SlashOrder] whether decision %s still holds its lock could not be read (%s): it stops",
+                     held.key, type(e).__name__)
+        return False
+    if not n:
+        held.lost = True
+        logger.error("[SlashOrder] the lock on decision %s ended before the decision did: it stops before its next "
+                     "step", held.key)
+        return False
+    return True
+
+
+async def _still_decides(ctx: "_Ctx") -> bool:
+    """Before a step that forfeits or moves units (enforce only): False, with ctx.stopped set, when the decision stopped."""
+    if ctx.stopped:
+        return False
+    if ctx.mode != "enforce" or await decision_holds(ctx.db):
+        return True
+    ctx.stopped = STOPPED_WORDS
+    return False
+
+
+# V0683 83-FE: how often the decision lock's connection says something while its decision runs. A transaction left idle
+# is ended by the database (postgresql.conf idle_in_transaction_session_timeout, 60 s where it is set) and by this
+# registry's own janitor (background_tasks/idle_txn_reaper, 120 s by default), and the lock ends with it; one statement
+# every 20 s keeps the lock's transaction from ever looking idle for that long.
+DECISION_LOCK_BEAT = 20.0
+
+
+async def _keep_decision_lock(side: AsyncSession, key: str, stop: asyncio.Event, held: Optional[_Held] = None) -> None:
+    """Keeps the decision lock's transaction from looking idle until `stop` is set; says so if it ended anyway (and, V0683
+    83-FF, marks the decision's handle: its next step stops)."""
+    while True:
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=DECISION_LOCK_BEAT)
+            return
+        except asyncio.TimeoutError:
+            pass
+        try:
+            await side.execute(text("SELECT 1"))
+        except Exception as e:  # noqa: BLE001
+            if held is not None:
+                held.lost = True
+            logger.error("[SlashOrder] the lock on decision %s ended before the decision did (%s): a second decision "
+                         "on it is no longer kept out while this one runs; this one stops before its next step", key,
+                         type(e).__name__)
+            return
+
+
+@asynccontextmanager
+async def one_decision(db, key: str):
+    """V0683 83-FE: one decision on a slash at a time (its approval, its rejection, its timeout). A drain commits
+    between its steps (the bond's forfeit, the release of the locks), which ends the row lock its caller took, so a
+    second decision made meanwhile would find the slash still pending and decide it again. This holds a lock named for
+    the slash on a connection of its own for the whole decision (released at its end, or when that connection ends); a
+    decision that finds it taken raises DecisionRunning at once, and never waits for it (so it cannot wait on a lock
+    whose holder waits on it). The lock's transaction says something every DECISION_LOCK_BEAT seconds, so neither the
+    database's idle-in-transaction timeout nor the registry's idle-transaction janitor ends it while the decision runs;
+    and the end of the lock never turns the decision's own answer into an error (a lock whose connection ended is
+    logged). V0683 83-FF: a decision whose lock ended stops before its next step that forfeits or moves units
+    (decision_holds, DecisionStopped): with the lock gone, a second decision could run the same steps."""
+    if not isinstance(db, AsyncSession):     # a test's stand-in session: no database to hold a lock in
+        yield
+        return
+    side = AsyncSession(bind=db.bind)
+    token = None
+    try:
+        row = (await side.execute(text("SELECT pg_try_advisory_xact_lock(hashtextextended(:k, 0)), pg_backend_pid()"),
+                                  {"k": f"slash-decision:{key}"})).first()
+        if row is None or not row[0]:
+            raise DecisionRunning(key)
+        held = _Held(key=key, pid=row[1])
+        token = _HELD.set(held)
+        stop = asyncio.Event()
+        beat = asyncio.create_task(_keep_decision_lock(side, key, stop, held))
+        try:
+            yield
+        finally:
+            stop.set()
+            await asyncio.gather(beat, return_exceptions=True)
+    finally:
+        if token is not None:
+            try:
+                _HELD.reset(token)
+            except ValueError:      # ended in another context than it began in
+                _HELD.set(None)
+        try:
+            await side.close()      # ends the lock's transaction (it wrote nothing), and the lock with it
+        except Exception as e:  # noqa: BLE001
+            logger.error("[SlashOrder] the lock on decision %s could not be ended cleanly (%s): it ends with its "
+                         "connection", key, type(e).__name__)
+
+
 async def drain(db, agent: Any, amount: Any, *, ref: str, reason: str, reference_id: str, actor: str,
                 why: str = "", mode: str = "enforce", liquid_key: Optional[str] = None,
                 enforcement_action_id: Any = None, emitter: Any = None) -> Drained:
     """Drain `amount` from `agent` in this registry's slash order (see the module's text). mode "enforce" moves the
     units; "shadow" reads the same capacities and moves nothing. Never raises for a step: a step that cannot be read or
-    is refused takes nothing and says why, and the next step drains."""
+    is refused takes nothing and says why, and the next step drains.
+    V0683 83-FE: a funds hold first (services/funds_hold.slash_gate, under `ref`): while a hold placed in enforce covers
+    the slashed agent and no escalation of it for this slash allows anything, the slash takes nothing at all (no bond,
+    no locks, no units, no cascade) and `waited` says why; a person escalates the hold for this slash, or the slash runs
+    again once the hold ends. With an escalation, the agent's whole take (bond, locks with their penalty, units) stays
+    within what it allows. A held agent of the cascade without an escalation for this slash is passed over."""
+    from . import funds_hold
     order = await load_order(db)
     requested = units(amount)
     out = Drained(requested=requested, mode=mode, order=order)
+    gate = await funds_hold.slash_gate(db, agent.did, ref, "slash")
+    if gate is not None and gate.waits:
+        out.waited = gate
+        logger.warning("[SlashOrder] %s (%s): %s waits for its funds hold, nothing taken: %s", ref, mode, agent.did,
+                       gate.message)
+        return out
     own = [s for s in order if enabled(s) and s.get("source") in OWN_SOURCES]
     cascade = next((s for s in order if enabled(s) and s.get("source") == CASCADE), None)
     out.cascade_on = cascade is not None
     ctx = _Ctx(db=db, ref=ref, reason=reason, reference_id=reference_id, why=why or reason, actor=actor, mode=mode,
                slash_of=agent.did, liquid_key=liquid_key, enforcement_action_id=enforcement_action_id,
                emitter=emitter if emitter is not None else get_event_emitter())
-    left = await _drain_agent(ctx, agent, own, requested, requested, out, cascade=False)
+    left = await _drain_agent(ctx, agent, own, requested, requested, out, cascade=False, gate=gate)
+    if ctx.stopped:
+        out.stopped = ctx.stopped
+        logger.error("[SlashOrder] %s: %s stopped before its next step (%s made): %s", ref, agent.did, out.moved,
+                     ctx.stopped)
+        return out
     if cascade is not None and left > 0:
         budget = min(left, cap(requested, cascade))
         try:
@@ -438,56 +618,144 @@ async def drain(db, agent: Any, amount: Any, *, ref: str, reason: str, reference
             out.cascade_refused, others = f"the owner's other agents could not be read: {type(e).__name__}", []
             logger.error("[SlashOrder] %s: the cascade's agents could not be read: %s", ref, e)
         for other in others:
-            if budget <= 0:
+            if budget <= 0 or ctx.stopped:
                 break
             out.cascade_asked += 1
-            budget = await _drain_agent(ctx, other, own, requested, budget, out, cascade=True)
+            held = await funds_hold.slash_gate(db, other.did, ref, "slash_cascade")
+            if held is not None and held.waits:
+                out.moves.append(Move(agent_did=other.did, source=CASCADE, asked=budget,
+                                      key=ctx.key(other.did, CASCADE, True), cascade=True,
+                                      note=f"passed over: {held.message}"[:500]))
+                continue
+            budget = await _drain_agent(ctx, other, own, requested, budget, out, cascade=True, gate=held)
+        out.stopped = ctx.stopped
     logger.log(logging.INFO if mode == "enforce" else logging.WARNING,
                "[SlashOrder] %s (%s) %s: %s of %s from %s, shortfall %s, plan=%s", ref, mode,
                "TOOK" if mode == "enforce" else "WOULD TAKE", out.moved, requested, agent.did, out.shortfall, out.plan())
     return out
 
 
+def _allowed(ctx: _Ctx, gate: Any) -> Optional[Decimal]:
+    """What the funds hold still lets this slash take from an agent: None when no escalation bounds it."""
+    if gate is None or not getattr(gate, "escalation_id", None) or gate.allowance is None:
+        return None
+    return ctx.allowances.setdefault(gate.escalation_id, Decimal(str(gate.allowance)))
+
+
 async def _drain_agent(ctx: _Ctx, agent: Any, steps: Sequence[Dict[str, Any]], requested: Decimal, budget: Decimal,
-                       out: Drained, *, cascade: bool) -> Decimal:
-    """Drain one agent through `steps`; returns the budget left."""
+                       out: Drained, *, cascade: bool, gate: Any = None) -> Decimal:
+    """Drain one agent through `steps`; returns the budget left. `gate`: funds_hold.slash_gate's answer for the agent
+    (with an escalation, its take stays within what the escalation allows).
+    V0683 83-FF: a step this slash made before (services/slash_steps, under the step's key) is counted as it was made
+    and made no second time; a release of the locks whose moves to the treasury were not all confirmed asks the TEG
+    again for those only. Before each step that forfeits or moves units the decision is asked whether it still holds
+    its lock (decision_holds): one that does not stops there (ctx.stopped)."""
     balances: Optional[Tuple[Decimal, Decimal]] = None
     for step in steps:
-        if budget <= 0:
+        if budget <= 0 or ctx.stopped:
             break
         source = step.get("source")
+        key = ctx.key(agent.did, source, cascade)
+        allow = _allowed(ctx, gate)
+        if ctx.mode == "enforce":
+            made = await slash_steps.read(ctx.db, key, slash_ref=ctx.ref, agent_did=agent.did, source=source)
+            if made is slash_steps.UNREADABLE or made is slash_steps.FOREIGN:
+                out.moves.append(Move(agent_did=agent.did, source=source, asked=min(budget, cap(requested, step)),
+                                      key=key, cascade=cascade,
+                                      note=("this step's record could not be read: it takes nothing"
+                                            if made is slash_steps.UNREADABLE else
+                                            "this step's key names another slash's step: it takes nothing")))
+                continue
+            if made is not None:
+                move = await _made_before(ctx, agent, made, source, key, cascade, gate)
+                if move is None:
+                    break           # the decision stopped
+                out.moves.append(move)
+                _spend(ctx, gate, allow, move)
+                budget -= move.moved
+                balances = None     # read again for the next step
+                if move.moved > 0 and not move.made_before:
+                    await _count_and_record(ctx, move, cascade)
+                continue
         take = min(budget, cap(requested, step))
+        if allow is not None:
+            take = min(take, units(allow))
         if take <= 0:
             continue
-        move = Move(agent_did=agent.did, source=source, asked=take, key=ctx.key(agent.did, source, cascade),
-                    cascade=cascade)
-        out.moves.append(move)
+        move = Move(agent_did=agent.did, source=source, asked=take, key=key, cascade=cascade)
         if source == "bond":
+            if not await _still_decides(ctx):
+                break
+            out.moves.append(move)
             await _take_bond(ctx, agent, move)
         else:
             if balances is None:
                 try:
                     balances = await read_balances(agent.did)
                 except Exception as e:  # noqa: BLE001
+                    out.moves.append(move)
                     move.note = f"the TEG's balance could not be read ({type(e).__name__})"
                     logger.error("[SlashOrder] %s: %s's balance could not be read: %s", ctx.ref, agent.did, e)
                     continue
+            if not await _still_decides(ctx):
+                break
+            out.moves.append(move)
             if source == "stake":
-                balances = await _take_stake(ctx, agent, move, balances)
+                balances = await _take_stake(ctx, agent, move, balances, gate=gate, allow=allow)
             else:
-                await _take_liquid(ctx, agent, move, balances)
+                await _take_liquid(ctx, agent, move, balances, gate=gate)
                 if balances is not None:
                     balances = (balances[0] - move.moved, balances[1])
+        _spend(ctx, gate, allow, move)
         budget -= move.moved
-        if move.moved > 0:
-            if ENFORCEMENT_SLASH_WATERFALL is not None:
-                try:
-                    ENFORCEMENT_SLASH_WATERFALL.labels(mode=ctx.mode, source=CASCADE if cascade else str(source)).inc()
-                except Exception:  # noqa: BLE001
-                    pass
-            if ctx.mode == "enforce":
-                await _record(ctx, move)
+        if move.moved > 0 and not move.made_before:
+            await _count_and_record(ctx, move, cascade)
     return budget
+
+
+def _spend(ctx: _Ctx, gate: Any, allow: Optional[Decimal], move: Move) -> None:
+    """What a step leaves of the funds hold's escalation for this slash: the escalation counts every unit that left the
+    held account for it, the penalty included. A step made before by an earlier decision of the slash spends nothing
+    more, unless it is the bond: the TEG counts the moves it made (the escalation's room read at the gate already lacks
+    them) and never the bond's forfeit, which is this registry's own record."""
+    if allow is None:
+        return
+    if move.made_before and move.source != "bond":
+        return
+    ctx.allowances[gate.escalation_id] = max(allow - move.moved - move.penalty, Decimal(0))
+
+
+async def _count_and_record(ctx: _Ctx, move: Move, cascade: bool) -> None:
+    if ENFORCEMENT_SLASH_WATERFALL is not None:
+        try:
+            ENFORCEMENT_SLASH_WATERFALL.labels(mode=ctx.mode, source=CASCADE if cascade else str(move.source)).inc()
+        except Exception:  # noqa: BLE001
+            pass
+    if ctx.mode == "enforce":
+        await _record(ctx, move)
+
+
+MADE_BEFORE = "made before by this slash: not made again"
+
+
+async def _made_before(ctx: _Ctx, agent: Any, made: Any, source: str, key: str, cascade: bool,
+                       gate: Any) -> Optional[Move]:
+    """V0683 83-FF: the part of a step an earlier decision of this slash made (`made`, its record). A release of the
+    locks whose moves to the treasury were not all confirmed asks the TEG again for those, under their own keys
+    (services/force_unstake releases nothing again); every other step is counted as it was made. None when the decision
+    stopped before asking."""
+    asked = units(made.planned if made.planned is not None else made.amount)
+    move = Move(agent_did=agent.did, source=source, asked=asked, key=key, cascade=cascade)
+    if source == "stake" and not made.done:
+        if not await _still_decides(ctx):
+            return None
+        await _release_locks(ctx, agent, move, max(int(asked), 1), gate=gate)
+        if ctx.stopped:
+            return None
+        return move
+    move.moved, move.penalty, move.tx_id = units(made.amount), units(made.penalty_moved), made.tx_id
+    move.made_before, move.note = True, MADE_BEFORE
+    return move
 
 
 async def _take_bond(ctx: _Ctx, agent: Any, move: Move) -> None:
@@ -506,52 +774,105 @@ async def _take_bond(ctx: _Ctx, agent: Any, move: Move) -> None:
         move.moved = give
         return
     try:
-        move.moved = units(await rb.forfeit(ctx.db, agent, amount=give, reason=ctx.why, ref=move.key, actor=ctx.actor))
+        move.moved = units(await rb.forfeit(ctx.db, agent, amount=give, reason=ctx.why, ref=move.key, actor=ctx.actor,
+                                            slash_ref=ctx.ref))
     except Exception as e:  # noqa: BLE001
         move.note = f"the bond was not forfeited ({type(e).__name__})"
         logger.error("[SlashOrder] %s: forfeit of %s from %s failed: %s", ctx.ref, give, agent.did, e)
+        return
+    if move.moved <= 0:
+        # V0683 83-FF: a forfeit under this key absorbs once: one made meanwhile by another decision of the slash is
+        # counted as it was made
+        made = await slash_steps.read(ctx.db, move.key, slash_ref=ctx.ref, agent_did=agent.did, source="bond")
+        if isinstance(made, slash_steps.Step):
+            move.moved, move.made_before, move.note = units(made.amount), True, MADE_BEFORE
+        elif made is slash_steps.FOREIGN:
+            move.note = "this step's key names another slash's step: nothing was forfeited"
 
 
-async def _take_stake(ctx: _Ctx, agent: Any, move: Move,
-                      balances: Tuple[Decimal, Decimal]) -> Optional[Tuple[Decimal, Decimal]]:
+def hold_lock_cap(allow: Decimal) -> Decimal:
+    """V0683 83-FE: the most the lock step may give a slash when a funds hold's escalation allows `allow` in all: the
+    released units' penalty comes on top of what the slash gets, and both leave the held account."""
+    from .force_unstake import FORCE_UNSTAKE_PENALTY_RATE as rate
+    return units(Decimal(str(allow)) * (1 - rate))
+
+
+async def _take_stake(ctx: _Ctx, agent: Any, move: Move, balances: Tuple[Decimal, Decimal], *, gate: Any = None,
+                      allow: Optional[Decimal] = None) -> Optional[Tuple[Decimal, Decimal]]:
     """The lock step; returns the balances after it (None when they must be read again)."""
+    import dataclasses
     liquid, locked = balances
     give = min(move.asked, lock_capacity(locked))
+    if allow is not None:
+        give = min(give, hold_lock_cap(allow))
     if give <= 0:
-        move.note = "nothing locked on the TEG"
+        move.note = "nothing locked on the TEG" if allow is None or allow > 0 else "the funds hold's escalation allows no more"
         return balances
     released, penalty, net = lock_break(give, locked)
     move.sent = give
     if ctx.mode != "enforce":
+        keep = Decimal(str(getattr(gate, "keep", 0) or 0))
+        if keep > 0 and Decimal(str(liquid)) < keep:
+            # V0683 83-FE: as services/force_unstake refuses it: below what other holds of stated amounts keep in
+            # the liquid balance, no lock is released (the TEG would refuse the slash after the penalty was taken)
+            kept = ", ".join(getattr(gate, "keep_ids", None) or [])
+            move.note = (f"the locks would not be released: the funds holds {kept} keep {keep} in the account's "
+                         f"liquid balance, which holds {liquid}. Nothing would be released.")
+            return balances
         move.moved, move.penalty = give, penalty
         return liquid + (net - give), locked - released
-    from .force_unstake import ForceUnstakeError, get_force_unstake_service
+    hold_gate = gate if gate is None or allow is None else dataclasses.replace(gate, allowance=allow)
+    await _release_locks(ctx, agent, move, int(give), gate=hold_gate)
+    return None
+
+
+async def _release_locks(ctx: _Ctx, agent: Any, move: Move, required: int, *, gate: Any) -> None:
+    """The release of the locks for this step (services/force_unstake, under the step's key: a release made before is
+    not made again, and its moves not yet confirmed are asked again under their own keys)."""
+    from .force_unstake import ForceUnstakeError, FundsHeldError, get_force_unstake_service
     try:
         res = await get_force_unstake_service().force_unstake_for_slash(
-            db=ctx.db, agent_did=agent.did, required_amount=int(give),
+            db=ctx.db, agent_did=agent.did, required_amount=required,
             enforcement_action_id=ctx.enforcement_action_id, slash_ref=ctx.ref,
-            reason=ctx.why, slash_key=move.key, treasury_reason=ctx.reason, reference_id=ctx.reference_id)
+            reason=ctx.why, slash_key=move.key, treasury_reason=ctx.reason, reference_id=ctx.reference_id,
+            hold_gate=gate)
+    except DecisionStopped:
+        ctx.stopped = STOPPED_WORDS
+        return
+    except FundsHeldError as e:
+        move.note = f"the locks were not released: {e}"
+        return
     except ForceUnstakeError as e:
         move.note = f"the locks were not released: {e}"
         move.failed = True
-        return None
+        return
     except Exception as e:  # noqa: BLE001
         move.note = f"the locks were not released ({type(e).__name__})"
         move.failed = True
         logger.error("[SlashOrder] %s: force-unstake of %s failed: %s", ctx.ref, agent.did, e)
-        return None
+        return
     move.moved = units(res.get("slashed") or 0)
     move.penalty = units(res.get("penalty_moved") or 0)
     move.tx_id = str(res.get("slash_transaction_id") or "")
+    if res.get("replayed") and not res.get("asked_again"):
+        move.made_before, move.note = True, MADE_BEFORE
     if res.get("slash_error"):
         move.note = str(res["slash_error"])
         move.failed = move.moved <= 0
         move.unknown = bool(res.get("slash_unknown"))
-    return None
 
 
-async def _take_liquid(ctx: _Ctx, agent: Any, move: Move, balances: Tuple[Decimal, Decimal]) -> None:
+async def _take_liquid(ctx: _Ctx, agent: Any, move: Move, balances: Tuple[Decimal, Decimal], *,
+                       gate: Any = None) -> None:
     give = min(move.asked, units(balances[0]))
+    keep = Decimal(str(getattr(gate, "keep", 0) or 0))
+    if keep > 0:
+        # V0683 83-FE: other holds of stated amounts keep those amounts in the liquid balance (the TEG refuses less)
+        give = min(give, units(Decimal(str(balances[0])) - keep))
+        if give <= 0:
+            move.note = (f"the funds holds {', '.join(getattr(gate, 'keep_ids', None) or [])} keep {keep} in the "
+                         "account: nothing liquid lies above it")
+            return
     if give <= 0:
         move.note = "nothing liquid on the TEG"
         return
@@ -559,11 +880,19 @@ async def _take_liquid(ctx: _Ctx, agent: Any, move: Move, balances: Tuple[Decima
     if ctx.mode != "enforce":
         move.moved = give
         return
-    got = await move_to_treasury(agent.did, give, key=move.key, reason=ctx.reason, reference_id=ctx.reference_id)
+    esc = getattr(gate, "escalation_id", None)
+    got = await move_to_treasury(agent.did, give, key=move.key, reason=ctx.reason, reference_id=ctx.reference_id,
+                                 escalation_id=esc, slash_ref=gate.slash_ref if esc else None)
     if not got.ok:
         move.note, move.failed, move.unknown = got.error, True, got.unknown
         return
     move.moved, move.tx_id = give, got.tx_id
+    if slash_steps.kept(ctx.db):
+        # V0683 83-FF: on a connection of its own: a decision that stops or waits later rolls its own transaction back
+        await slash_steps.record_apart(ctx.db.bind, move.key, ctx.ref, agent.did, "liquid", amount=give,
+                                       planned=move.asked, done=True, tx_id=got.tx_id,
+                                       detail={"slash_of": ctx.slash_of, "reason": ctx.reason,
+                                               "reference_id": ctx.reference_id, "escalation_id": esc})
     try:
         if got.new_source_balance is not None:
             agent.liquid_balance = got.new_source_balance

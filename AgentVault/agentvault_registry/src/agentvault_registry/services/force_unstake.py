@@ -66,6 +66,18 @@ class TegUnlockError(ForceUnstakeError):
     """The TEG did not unlock a position; the transaction was rolled back and nothing was slashed."""
 
 
+class FundsHeldError(ForceUnstakeError):
+    """V0683 83-FE: a funds hold covers the agent and no escalation of it lets this slash take from it (services/
+    funds_hold.slash_gate): nothing was released, nothing moved. `gate` says which holds and why."""
+
+    def __init__(self, gate: Any):
+        super().__init__(getattr(gate, "message", None) or "the agent's funds are held: nothing was taken")
+        self.gate = gate
+
+
+_UNASKED = object()
+
+
 class ForceUnstakeService:
     """
     Bypasses veToken time-lock for enforcement slashing.
@@ -93,6 +105,7 @@ class ForceUnstakeService:
         slash_key: Optional[str] = None,
         treasury_reason: str = "enforcement_slash",
         reference_id: Optional[str] = None,
+        hold_gate: Any = _UNASKED,
     ) -> Dict[str, Any]:
         """
         Force-unstake staking positions and move the slashed units to the treasury.
@@ -118,6 +131,21 @@ class ForceUnstakeService:
             slash_key: the Idempotency-Key of the slashed units' move (the penalty's is the same with "-penalty");
                 without one, an administrator's direct slash, a fresh key per call
             treasury_reason / reference_id: how the TEG labels the slashed units' move
+            hold_gate: V0683 83-FE: services/funds_hold.slash_gate's answer for this slash, when the caller asked it
+                (the slash order passes it with what the escalation still allows); asked here otherwise, under the
+                slash it serves (slash_ref, else slash-<enforcement_action_id>; an administrator's direct slash names
+                none, so it waits on any hold in enforce). Asked before any TEG call: a slash that waits releases
+                nothing (FundsHeldError), and with an escalation what leaves the account (the penalty and the slashed
+                units) stays within what it allows
+
+        V0683 83-FF: a release is made once per slash step. Its record (services/slash_steps) is keyed like its moves
+        (slash_key; else the step key of slash-<enforcement_action_id> or of slash_ref; an administrator's direct slash
+        names none and gets a key of its own): written with the released positions, before the moves to the treasury,
+        and marked done once both moved. A release asked again under a key that has one releases nothing: it answers
+        what was made and asks the TEG again only for the moves not confirmed, under their own keys and bodies. The
+        positions are locked while they are read, so two releases of one slash at once release once (the second waits
+        for the first's record). Inside a decision (slash_order.one_decision), a decision whose lock ended releases
+        nothing (slash_order.DecisionStopped).
 
         Returns:
             Dict with: unstaked, penalty, slashed (units moved to the treasury), remaining_stake,
@@ -137,6 +165,42 @@ class ForceUnstakeService:
             raise ForceUnstakeError("required_amount must be positive")
 
         action_ref = enforcement_action_id or slash_ref or f"admin:{admin_did}"
+
+        # ── V0683 83-FE: a funds hold, before any TEG call ─────────────
+        asked_amount = int(required_amount)
+        gate = hold_gate
+        if gate is _UNASKED:
+            from . import funds_hold
+            bound = slash_ref or (f"slash-{enforcement_action_id}" if enforcement_action_id else None)
+            gate = await funds_hold.slash_gate(db, agent_did, bound, "force_unstake")
+        if gate is not None and gate.waits:
+            raise FundsHeldError(gate)
+        escalation_id = getattr(gate, "escalation_id", None) if gate is not None else None
+        # ── V0683 83-FF: a release made before for this slash step is not made again ──
+        from . import slash_steps
+        from .slash_order import move_key
+        if slash_key:
+            key = slash_key
+        elif enforcement_action_id:
+            key = move_key(f"slash-{enforcement_action_id}", "stake")
+        elif slash_ref:
+            key = move_key(str(slash_ref), "stake")
+        else:
+            key = f"force-unstake-{uuid.uuid4().hex}"
+        step_ref = slash_ref or (f"slash-{enforcement_action_id}" if enforcement_action_id else str(action_ref))
+        made = await slash_steps.read(db, key, lock=True, slash_ref=step_ref, agent_did=agent_did, source="stake")
+        if made is slash_steps.UNREADABLE:
+            raise TegUnlockError("The record of this slash's release could not be read. Nothing was released.")
+        if made is slash_steps.FOREIGN:
+            raise ForceUnstakeError("This release's key names another slash's step. Nothing was released.")
+        if made is not None:
+            return await self._made_before(db, agent_did, made, key, asked=asked_amount, action_ref=action_ref,
+                                           gate=gate, escalation_id=escalation_id)
+        if escalation_id and gate.allowance is not None:
+            from .slash_order import hold_lock_cap
+            required_amount = min(int(required_amount), int(hold_lock_cap(gate.allowance)))
+            if required_amount <= 0:
+                raise FundsHeldError(gate)
         logger.info(
             f"[ForceUnstake] Starting: agent={agent_did}, "
             f"required={required_amount} AVT, ref={action_ref}"
@@ -161,12 +225,23 @@ class ForceUnstakeService:
                 f"TEG locked balance unreadable: {e}. Nothing was released, transaction rolled back."
             )
         gross_needed = min(gross_needed, int(teg_locked))
+        keep = Decimal(str(getattr(gate, "keep", 0) or 0)) if gate is not None else Decimal(0)
+        if keep > 0 and Decimal(str(_teg_liquid)) < keep:
+            # V0683 83-FE: other holds of stated amounts keep `keep` in the liquid balance. Releasing locks moves their
+            # units through the liquid balance and out again (the penalty and the slash), so the TEG would refuse the
+            # slash below `keep` after the positions were closed and the penalty taken: nothing is released
+            import dataclasses
+            raise FundsHeldError(dataclasses.replace(gate, waits=True, message=(
+                f"The locks are not released for this slash: the funds holds {', '.join(gate.keep_ids or [])} keep "
+                f"{keep} in the account's liquid balance, which holds {_teg_liquid}. Nothing was released.")))
         logger.info(
             f"[ForceUnstake] Gross needed: {gross_needed} AVT "
             f"(required={required_amount} + penalty overhead, TEG locked={teg_locked})"
         )
 
         # ── STEP 3: Select positions FIFO ─────────────────────────────
+        # V0683 83-FF: locked while read: a second release of the same slash at the same moment waits here for the
+        # first one's record, then answers what it made
         positions_result = await db.execute(
             select(Stake).where(
                 and_(
@@ -174,8 +249,17 @@ class ForceUnstakeService:
                     Stake.is_active == True
                 )
             ).order_by(Stake.staked_at.asc())  # FIFO: oldest first
+            .with_for_update().execution_options(populate_existing=True)
         )
         positions = list(positions_result.scalars().all())
+        made = await slash_steps.read(db, key, lock=True, slash_ref=step_ref, agent_did=agent_did, source="stake")
+        if made is slash_steps.UNREADABLE:
+            raise TegUnlockError("The record of this slash's release could not be read. Nothing was released.")
+        if made is slash_steps.FOREIGN:
+            raise ForceUnstakeError("This release's key names another slash's step. Nothing was released.")
+        if made is not None:
+            return await self._made_before(db, agent_did, made, key, asked=asked_amount, action_ref=action_ref,
+                                           gate=gate, escalation_id=escalation_id)
 
         if not positions:
             raise NoActiveStakeError(
@@ -185,6 +269,10 @@ class ForceUnstakeService:
             raise NoActiveStakeError(
                 f"Agent {agent_did} has no active lock positions to unlock: the TEG holds nothing locked for it"
             )
+
+        from .slash_order import DecisionStopped, STOPPED_WORDS, decision_holds
+        if not await decision_holds(db):
+            raise DecisionStopped(STOPPED_WORDS)
 
         # ── STEP 4: Process positions ─────────────────────────────────
         total_unstaked = 0
@@ -214,6 +302,21 @@ class ForceUnstakeService:
                 logger.error(
                     f"[ForceUnstake] TEG unlock failed for position {position.id}: {e}"
                 )
+                if total_unstaked > 0:
+                    # V0683 83-FF: the TEG released the positions before this one: their release is recorded and
+                    # committed now (the positions and the step's record), so neither a stop of the decision that
+                    # follows (its rollback) nor the slash's next decision releases them again; the next decision
+                    # moves their penalty and their slash to the treasury, as a release whose moves were not
+                    # confirmed (_made_before)
+                    await self._keep_partial(db, agent, key, step_ref, agent_did, total_unstaked, total_penalty,
+                                             min(int(required_amount), total_net_to_liquid),
+                                             {"reason": treasury_reason, "reference_id": reference_id or str(action_ref),
+                                              "enforcement_ref": str(action_ref), "escalation_id": escalation_id,
+                                              "partial": True})
+                    raise TegUnlockError(
+                        f"TEG unlock failed: {e}. The TEG released {total_unstaked} before it; that release is "
+                        "recorded, and the slash's next decision moves its penalty and its slash without releasing it "
+                        "again.")
                 raise TegUnlockError(
                     f"TEG unlock failed: {e}. Transaction rolled back."
                 )
@@ -280,20 +383,41 @@ class ForceUnstakeService:
             agent.staked_balance = 0
 
         # ── STEP 6: Commit the released positions ─────────────────────
+        # V0683 83-FF: with the release's record, before any move to the treasury (what the moves are to move, under
+        # which keys and bodies, so a decision asked again asks the TEG for exactly those)
+        ref_id = reference_id or str(action_ref)
+        planned = min(int(required_amount), total_net_to_liquid)
+        claimed = True
+        if slash_steps.kept(db) and total_unstaked > 0:
+            claimed = await slash_steps.claim(
+                db, key, step_ref, agent_did, "stake", amount=0, planned=planned, unlocked=total_unstaked,
+                penalty=total_penalty, penalty_moved=0, done=False,
+                detail={"reason": treasury_reason, "reference_id": ref_id, "enforcement_ref": str(action_ref),
+                        "escalation_id": escalation_id})
         await db.commit()
+        if not claimed:
+            # another slash's step was recorded under this key while the locks were released (a reference that meets
+            # this one's): the released units stay liquid with the agent, and nothing moves under that key
+            logger.error("[ForceUnstake] %s: the record under %s is another slash's step: the %s released units stay "
+                         "liquid and nothing moves to the treasury", agent_did, key, total_unstaked)
+        if claimed and slash_steps.kept(db) and total_unstaked > 0:
+            # held through the moves: a decision asking for this release meanwhile waits for what they moved
+            again = await slash_steps.read(db, key, lock=True, slash_ref=step_ref, agent_did=agent_did, source="stake")
+            if isinstance(again, slash_steps.Step) and again.done:
+                return await self._made_before(db, agent_did, again, key, asked=asked_amount, action_ref=action_ref,
+                                               gate=gate, escalation_id=escalation_id)
 
         # ── STEP 7: Move the penalty and the slashed units to the treasury (V0658 (k), D6-460) ──
         # The same rail as every slash's other steps (services/slash_order.move_to_treasury: the TEG's
         # /admin/treasury/receive, fee-free, delta 0, under an Idempotency-Key, a lost answer asked once more).
         from .slash_order import move_to_treasury
-        key = slash_key or f"force-unstake-{uuid.uuid4().hex}"
-        ref_id = reference_id or str(action_ref)
         penalty_moved = 0
-        slash_error = ""
+        slash_error = "" if claimed else "this release's key names another slash's step: nothing moved to the treasury"
         slash_unknown = False
-        if total_penalty > 0:
+        if total_penalty > 0 and claimed:
             got = await move_to_treasury(agent_did, Decimal(total_penalty), key=f"{key}-penalty",
-                                         reason="force_unstake_penalty", reference_id=ref_id)
+                                         reason="force_unstake_penalty", reference_id=ref_id,
+                                         escalation_id=escalation_id, slash_ref=gate.slash_ref if escalation_id else None)
             if got.ok:
                 penalty_moved = total_penalty
                 logger.info(f"[ForceUnstake] Penalty {total_penalty} AVT → treasury OK")
@@ -301,11 +425,12 @@ class ForceUnstakeService:
                 slash_error = f"the penalty did not move ({got.error})"
                 slash_unknown = got.unknown
                 logger.warning(f"[ForceUnstake] Treasury penalty transfer failed: {got.error}")
-        actual_slash = min(int(required_amount), total_net_to_liquid)
+        actual_slash = planned if claimed else 0
         slash_tx_id = ""
         if actual_slash > 0:
             got = await move_to_treasury(agent_did, Decimal(actual_slash), key=key,
-                                         reason=treasury_reason, reference_id=ref_id)
+                                         reason=treasury_reason, reference_id=ref_id,
+                                         escalation_id=escalation_id, slash_ref=gate.slash_ref if escalation_id else None)
             if got.ok:
                 slash_tx_id = got.tx_id
             else:
@@ -313,7 +438,7 @@ class ForceUnstakeService:
                 slash_error = "; ".join(x for x in (slash_error, f"the slashed units did not move ({got.error})") if x)
                 slash_unknown = slash_unknown or got.unknown
                 actual_slash = 0
-        deficit = int(required_amount) - actual_slash
+        deficit = asked_amount - actual_slash
 
         if deficit > 0:
             logger.warning(
@@ -325,6 +450,10 @@ class ForceUnstakeService:
         agent.liquid_balance = Decimal(str(agent.liquid_balance or 0)) - penalty_moved - actual_slash
         if agent.liquid_balance < 0:
             agent.liquid_balance = 0
+        if claimed and slash_steps.kept(db) and total_unstaked > 0:
+            await slash_steps.finish(db, key, amount=actual_slash, penalty_moved=penalty_moved,
+                                     done=penalty_moved >= total_penalty and actual_slash >= planned,
+                                     tx_id=slash_tx_id)
         await db.commit()
 
         logger.info(
@@ -398,6 +527,84 @@ class ForceUnstakeService:
 
         return result
     
+    async def _keep_partial(self, db: AsyncSession, agent: Any, key: str, step_ref: str, agent_did: str,
+                            unlocked: int, penalty: int, planned: int, detail: Dict[str, Any]) -> None:
+        """V0683 83-FF: a release the TEG made in part (an unlock failed after others): the positions it released, the
+        cached balances and the step's record (not done: its moves to the treasury are still to be made) are committed
+        together. A record another slash wrote under the key leaves the released units liquid with the agent."""
+        from . import slash_steps
+        agent.staked_balance = max(Decimal(str(agent.staked_balance or 0)) - unlocked, Decimal(0))
+        agent.liquid_balance = Decimal(str(agent.liquid_balance or 0)) + unlocked
+        if slash_steps.kept(db):
+            claimed = await slash_steps.claim(db, key, step_ref, agent_did, "stake", amount=0, planned=planned,
+                                              unlocked=unlocked, penalty=penalty, penalty_moved=0, done=False,
+                                              detail=detail)
+            if not claimed:
+                logger.error("[ForceUnstake] %s: the record under %s is another slash's step: the %s released units "
+                             "stay liquid", agent_did, key, unlocked)
+        await db.commit()
+        logger.error("[ForceUnstake] %s: the TEG released %s of the locks before an unlock failed: recorded under %s",
+                     agent_did, unlocked, key)
+
+    async def _made_before(self, db: AsyncSession, agent_did: str, made: Any, key: str, *, asked: int,
+                           action_ref: Any, gate: Any, escalation_id: Optional[str]) -> Dict[str, Any]:
+        """V0683 83-FF: the release recorded under `key` was made before (by an earlier decision of the slash, or by
+        another one running at the same moment, whose moves are done once this answers). Nothing is released. The
+        moves to the treasury its record does not mark confirmed are asked again, under their own keys and with the
+        same bodies (the TEG answers a move it made as it did, and makes one it never ran); inside a decision whose lock
+        ended, nothing is asked (DecisionStopped). Answers what the release made, as a release does, with `replayed`
+        (and `asked_again` when a move was asked again)."""
+        from . import slash_steps
+        from .slash_order import DecisionStopped, STOPPED_WORDS, decision_holds, move_to_treasury
+        penalty, planned = int(made.penalty), int(made.planned if made.planned is not None else made.amount)
+        penalty_moved, slashed, tx_id = int(made.penalty_moved), int(made.amount), made.tx_id
+        slash_error, slash_unknown, asked_again = "", False, False
+        if not made.done:
+            if not await decision_holds(db):
+                raise DecisionStopped(STOPPED_WORDS)
+            detail = made.detail or {}
+            ref_id = str(detail.get("reference_id") or action_ref)
+            esc = escalation_id or None
+            via = {"escalation_id": esc, "slash_ref": gate.slash_ref if esc else None}
+            if penalty_moved < penalty:
+                asked_again = True
+                got = await move_to_treasury(agent_did, Decimal(penalty), key=f"{key}-penalty",
+                                             reason="force_unstake_penalty", reference_id=ref_id, **via)
+                if got.ok:
+                    penalty_moved = penalty
+                else:
+                    slash_error, slash_unknown = f"the penalty did not move ({got.error})", got.unknown
+            if slashed < planned:
+                asked_again = True
+                got = await move_to_treasury(agent_did, Decimal(planned), key=key,
+                                             reason=str(detail.get("reason") or "enforcement_slash"),
+                                             reference_id=ref_id, **via)
+                if got.ok:
+                    slashed, tx_id = planned, got.tx_id
+                else:
+                    slash_error = "; ".join(x for x in (slash_error, f"the slashed units did not move ({got.error})")
+                                            if x)
+                    slash_unknown = slash_unknown or got.unknown
+            now_moved = (penalty_moved - int(made.penalty_moved)) + (slashed - int(made.amount))
+            if now_moved > 0:
+                agent = (await db.execute(select(Agent).where(Agent.did == agent_did))).scalar_one_or_none()
+                if agent is not None:
+                    agent.liquid_balance = max(Decimal(str(agent.liquid_balance or 0)) - now_moved, Decimal(0))
+            await slash_steps.finish(db, key, amount=slashed, penalty_moved=penalty_moved,
+                                     done=penalty_moved >= penalty and slashed >= planned, tx_id=tx_id)
+            await db.commit()
+            logger.info("[ForceUnstake] the release under %s was made before: its moves not confirmed were asked again "
+                        "(penalty %s of %s, slash %s of %s)", key, penalty_moved, penalty, slashed, planned)
+        else:
+            logger.info("[ForceUnstake] the release under %s was made before: nothing is released again", key)
+        return {
+            "unstaked": int(made.unlocked), "penalty": penalty, "penalty_moved": penalty_moved, "slashed": slashed,
+            "deficit": max(int(asked) - slashed, 0), "remaining_stake": None, "remaining_liquid": None,
+            "positions_affected": 0, "positions": [], "enforcement_ref": action_ref, "teg_locked": "",
+            "slash_transaction_id": tx_id, "slash_error": slash_error, "slash_unknown": slash_unknown,
+            "replayed": True, "asked_again": asked_again,
+        }
+
     async def calculate_force_unstake_preview(
         self,
         db: AsyncSession,

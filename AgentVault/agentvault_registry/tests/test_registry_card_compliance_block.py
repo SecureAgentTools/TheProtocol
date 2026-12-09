@@ -104,7 +104,8 @@ def test_the_gate_and_the_card_read_one_rule():
 
 
 async def test_the_gate_still_looks_up_per_subject_for_an_ipo_declared_without_scope(monkeypatch):
-    """Not a change: the gate's own lookup, now through declared_scope, asks for the subject (control for the card)."""
+    """Not a change: the gate's own lookup, now through declared_scope, asks for the subject (control for the card). V0680 80-RC: it asks
+    under the act's current id, exchange.launch, whatever id the caller used (the lookup reads a row under either)."""
     asked = []
 
     async def _active(db, action, subject_ref):
@@ -115,4 +116,4 @@ async def test_the_gate_still_looks_up_per_subject_for_an_ipo_declared_without_s
     monkeypatch.setattr(regulatory_auth, "active_authorization", _active)
     await regulatory_auth.check_regulatory_authorization(_Db(), "exchange.ipo", subject_ref="ACME")
     await regulatory_auth.check_regulatory_authorization(_Db(), "fiat.lane", subject_ref="ignored")
-    assert asked == [("exchange.ipo", "ACME"), ("fiat.lane", None)]
+    assert asked == [("exchange.launch", "ACME"), ("fiat.lane", None)]

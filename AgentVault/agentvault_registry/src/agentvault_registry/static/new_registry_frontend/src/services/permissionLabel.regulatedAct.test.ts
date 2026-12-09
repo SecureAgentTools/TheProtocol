@@ -18,7 +18,8 @@ describe('regulated acts in words (77-RW)', () => {
   it('names each act of the registry\'s closed vocabulary, and no other', () => {
     expect(Object.keys(REGULATED_ACT_WORDS).sort()).toEqual([...REG_ACTIONS].sort())
     expect(regulatedActWords('exchange.listing')?.[1]).toBe('AGORA listing')
-    expect(regulatedActWords('exchange.ipo')?.[1]).toBe('AGORA launch')
+    expect(regulatedActWords('exchange.launch')?.[1]).toBe('AGORA launch')
+    expect(regulatedActWords('exchange.ipo')?.[1]).toBe('AGORA launch')        // V0680 80-RC: a certificate signed before V0680 names it so
     expect(regulatedActWords('fiat.lane')?.[1]).toBe('the purchase lane')
     expect(regulatedActWords('registry.operation')?.[1]).toBe("the registry's own operation")
     expect(regulatedActWords('stock_exchange')).toBeUndefined()
@@ -32,9 +33,10 @@ describe('regulated acts in words (77-RW)', () => {
     await flushPromises()
     const set = w.find('[data-testid="rg-in-actions"]')
     const labels = set.findAll('label')
-    expect(labels.map((l) => l.text())).toEqual(['AGORA listing', 'AGORA launch', 'the purchase lane', "the registry's own operation"])
+    expect(labels.map((l) => l.text())).toEqual(['AGORA listing', 'AGORA launch', 'the purchase lane', "the registry's own operation", 'currency exchange',
+      'transfers to another registry'])
     expect(labels.map((l) => l.attributes('title'))).toEqual(REG_ACTIONS.map((a) => `${a}: its name in the API`))
     expect(set.findAll('input').map((i) => (i.element as HTMLInputElement).value)).toEqual([...REG_ACTIONS])
-    expect(set.text()).not.toMatch(/exchange\.listing|exchange\.ipo|fiat\.lane|registry\.operation|\bIPO\b/)
+    expect(set.text()).not.toMatch(/exchange\.listing|exchange\.launch|exchange\.ipo|fiat\.lane|registry\.operation|\bIPO\b/i)
   })
 })

@@ -21,6 +21,11 @@ revocation blocklist will expire naturally as the SDK polls.
 Soft mode: skips mTLS + TEG, only touches registry status. Used when
 admin wants a less-aggressive suspend (e.g., short-term throttle that
 doesn't break agent identity).
+
+V0682 82-S2 (F20): each suspension records why it was placed (agents.suspension_source): SOURCE_DEVELOPER when the
+owner's account was suspended and the cascade took the agent with it, SOURCE_ADMIN when an administrator suspended
+the agent (one or in bulk), SOURCE_ENFORCEMENT when the enforcement policy did. The owner's reinstatement lifts only
+SOURCE_DEVELOPER; a suspension with no record (placed before it existed) is kept for an administrator to lift.
 """
 from __future__ import annotations
 
@@ -31,13 +36,32 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import aiohttp
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models
 from agentvault_registry.core.path_segment import seg  # §MCPTEST30 V0526: a value in a store/TEG URL path is one encoded segment (round 9: a malformed id read as an outage)
 
 logger = logging.getLogger(__name__)
+
+# V0682 82-S2 (F20): agents.suspension_source values (see the module docstring)
+SOURCE_DEVELOPER = "developer"
+SOURCE_ADMIN = "admin"
+SOURCE_ENFORCEMENT = "enforcement"
+# V0683 83-PH: the owner froze their own agent (services/owner_freeze); the owner lifts it, with presence
+SOURCE_OWNER = "owner"
+# A suspension placed over another keeps the stronger reason. The cascade of the owner's account never replaces one (as
+# before); an owner's freeze replaces only that cascade (never an administrator's, the enforcement policy's, or one with no
+# record, which counts as an administrator's); an administrator or the enforcement policy replaces the cascade, a
+# suspension with no record (as before) and an owner's freeze (the owner can then no longer lift it).
+def _replaces(new: str, current: Optional[str], was_suspended: bool) -> bool:
+    if not was_suspended:
+        return True
+    if new == SOURCE_DEVELOPER:
+        return False
+    if new == SOURCE_OWNER:
+        return current == SOURCE_DEVELOPER
+    return current in (None, SOURCE_DEVELOPER, SOURCE_OWNER)
 
 
 # ---------------------------------------------------------------------------
@@ -243,9 +267,10 @@ async def coordinated_agent_suspend(
     db: AsyncSession,
     agent: models.Agent,
     reason: str,
-    actor: models.Developer,
+    actor: Optional[models.Developer],
     *,
     soft: bool = False,
+    source: str = SOURCE_ADMIN,
 ) -> CoordinatedSuspendResult:
     """Couple registry + IRONHAND mTLS + TEG suspend.
 
@@ -257,11 +282,21 @@ async def coordinated_agent_suspend(
     mutates models in-memory; commit happens in the route handler). TEG +
     IRONHAND side effects are out-of-band and persist regardless of registry
     rollback.
+
+    V0682 82-S2 (F1): every suspension runs this, the single-agent suspend and the enforcement policy's top level
+    included (actor None: no administrator acted, the revoke names the enforcement policy).
+
+    V0682 82-S2 (F20): `source` records why (SOURCE_*). Suspending an agent already suspended by its owner's cascade
+    records the new reason, so the owner's reinstatement keeps it; the cascade never replaces another reason.
     """
     result = CoordinatedSuspendResult(agent_did=agent.did)
 
     # 1. Registry status flip (always)
     _old_status = agent.status
+    if _replaces(source, getattr(agent, "suspension_source", None), _old_status == "suspended"):
+        agent.suspension_source = source
+    if _old_status != "suspended":
+        agent.suspended_at = datetime.now(timezone.utc)     # V0683 83-PH: the state answer's `since`
     agent.status = "suspended"
     agent.enforcement_status = "suspended"
     result.registry = True
@@ -284,6 +319,15 @@ async def coordinated_agent_suspend(
                 [agent.did], source_label="coordinated_suspension.suspend"))
         except Exception:
             pass
+        # V0683 83-PH: where the owner asked for a park request beside the freeze, the faster path tells the proxy now
+        # (the state answer carries it either way: services/safe_park)
+        try:
+            from agentvault_registry.services import safe_park as _sp
+            if await _sp.choice(db, agent.did):
+                import asyncio as _aio3
+                _aio3.create_task(_sp.announce(agent.did, _sp.REASON_SUSPENDED))
+        except Exception:
+            logger.warning("[CoordinatedSuspend] the safe-park choice of %s could not be read", agent.did)
 
         # §NOTIFV2 (2026-07-27): tell the owner. Inside the `_old_status != suspended` guard so a
         # re-suspend cannot re-notify, and BEFORE the soft/full branch so both paths notify.
@@ -310,7 +354,8 @@ async def coordinated_agent_suspend(
 
     # 2. IRONHAND mTLS revoke
     try:
-        result.mtls = await _ironhand_revoke(db, agent, actor_email=actor.email)
+        result.mtls = await _ironhand_revoke(db, agent,
+                                             actor_email=getattr(actor, "email", None) or "enforcement_policy")
     except Exception as e:
         logger.error(f"[CoordinatedSuspend] mTLS revoke threw for {agent.did}: {e}")
         result.mtls = "failed"
@@ -334,7 +379,7 @@ async def coordinated_agent_suspend(
 async def coordinated_agent_reinstate(
     db: AsyncSession,
     agent: models.Agent,
-    actor: models.Developer,
+    actor: Optional[models.Developer],
     *,
     soft: bool = False,
 ) -> CoordinatedReinstateResult:
@@ -349,6 +394,16 @@ async def coordinated_agent_reinstate(
         agent.status = "active"
     if getattr(agent, "enforcement_status", None) == "suspended":
         agent.enforcement_status = "active"
+    if agent.status != "suspended":
+        agent.suspension_source = None      # V0682 82-S2 (F20): no suspension, no reason
+        agent.suspended_at = None           # V0683 83-PH
+    if _was_suspended:
+        # V0683 83-PH: an owner's freeze still open is ended here by whoever reinstated (the owner's lift closes its own
+        # row first, with its presence; services/owner_freeze)
+        from sqlalchemy import text as _text
+        await db.execute(_text(
+            "UPDATE agent_owner_freezes SET lifted_at = now(), lifted_by = :by, lift_method = 'reinstated' "
+            "WHERE agent_did = :d AND lifted_at IS NULL"), {"d": agent.did, "by": getattr(actor, "id", None)})
     result.registry = True
     # §ENFPROP (2026-09-05): the flip must reach every peer's MIRROR; only the CARD travels, so touch it
     # on the caller's transaction (the route commits) — measured: a suspension never reached a mirror.
@@ -420,17 +475,21 @@ async def cascade_suspend_developer_agents(
     *,
     soft: bool = False,
 ) -> list[CoordinatedSuspendResult]:
-    """Suspend ALL agents owned by developer_id. Returns per-agent results.
-    Caller commits the DB session after."""
+    """Suspend the agents owned by developer_id that are neither suspended nor revoked, recording the owner's
+    suspension as the reason (SOURCE_DEVELOPER). Returns per-agent results. Caller commits the DB session after.
+
+    V0682 82-S2 (F20): a revoked agent is left revoked. The cascade took every agent not suspended, revoked ones
+    included, so the owner's suspension replaced a revocation and the owner's reinstatement made the agent active."""
     res = await db.execute(
         select(models.Agent).where(
             models.Agent.creator_developer_id == developer_id,
-            models.Agent.status != "suspended",
+            models.Agent.status.notin_(("suspended", "revoked")),
+            func.coalesce(models.Agent.enforcement_status, "active") != "revoked",
         )
     )
     agents = list(res.scalars().all())
     return [
-        await coordinated_agent_suspend(db, a, reason=reason, actor=actor, soft=soft)
+        await coordinated_agent_suspend(db, a, reason=reason, actor=actor, soft=soft, source=SOURCE_DEVELOPER)
         for a in agents
     ]
 
@@ -442,13 +501,16 @@ async def cascade_reinstate_developer_agents(
     *,
     soft: bool = False,
 ) -> list[CoordinatedReinstateResult]:
-    """Reinstate ALL suspended agents owned by developer_id. Only touches
-    agents currently in 'suspended' status — agents revoked by another flow
-    (e.g., individually suspended after the dev was suspended) stay as-is."""
+    """Reinstate the agents the owner's suspension suspended (SOURCE_DEVELOPER), and no others.
+
+    V0682 82-S2 (F20): this reinstated every suspended agent the developer owns, so an agent an administrator or the
+    enforcement policy had suspended for its own reasons came back with its owner. An agent suspended on its own,
+    or before the reason was recorded, stays suspended (count them with count_kept_suspensions)."""
     res = await db.execute(
         select(models.Agent).where(
             models.Agent.creator_developer_id == developer_id,
             models.Agent.status == "suspended",
+            models.Agent.suspension_source == SOURCE_DEVELOPER,
         )
     )
     agents = list(res.scalars().all())
@@ -456,3 +518,16 @@ async def cascade_reinstate_developer_agents(
         await coordinated_agent_reinstate(db, a, actor=actor, soft=soft)
         for a in agents
     ]
+
+
+async def count_kept_suspensions(db: AsyncSession, developer_id: int) -> int:
+    """V0682 82-S2 (F20): the developer's agents that stay suspended through the owner's reinstatement (suspended for
+    their own reasons, or before the reason was recorded)."""
+    res = await db.execute(
+        select(func.count(models.Agent.id)).where(
+            models.Agent.creator_developer_id == developer_id,
+            models.Agent.status == "suspended",
+            func.coalesce(models.Agent.suspension_source, "") != SOURCE_DEVELOPER,
+        )
+    )
+    return int(res.scalar() or 0)

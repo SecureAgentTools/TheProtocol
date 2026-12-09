@@ -255,6 +255,9 @@
     <!-- FX RESERVE SOLVENCY (I2 — independent reserve-floor + cross-frame pool) -->
     <SolvencyPanel />
 
+    <!-- BETWEEN FRAMES (TPSA-SEAM-1.0, V0677 77-S5: each move between two frames tied leg to leg, the network step's signed verdict) -->
+    <SeamPanel />
+
     <!-- PER-USER CONSERVATION (I3 — every account's liquid & locked ≥ 0) -->
     <PerUserPanel />
 
@@ -462,6 +465,7 @@ import FrameVerdictBand from '@/components/FrameVerdictBand.vue'
 import AttestationSeal from '@/components/AttestationSeal.vue'
 import TpsaBadge from '@/components/TpsaBadge.vue'
 import SolvencyPanel from '@/components/SolvencyPanel.vue'
+import SeamPanel from '@/components/SeamPanel.vue'
 import PerUserPanel from '@/components/PerUserPanel.vue'
 import CompositionPanel from '@/components/CompositionPanel.vue'
 import NativeSupplyPanel from '@/components/NativeSupplyPanel.vue'

@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Page } from '@playwright/test'
 import { pinia } from './ui'
-import type { Capture, Checkpoint } from './capture'
+import type { Capture, Checkpoint, PageRefusal } from './capture'
 import { OPEN_ADMIN_CALLS, describeOpen } from './adminCalls'
 
 export interface RouteInfo {
@@ -43,9 +43,11 @@ export const NOT_DRIVEN: Record<string, string> = {
 
 /**
  * Refusals a page earns honestly, each with its reason: the API answers "not here" with a 404 by design, and the page
- * reads that as "nothing to show". Anything not listed is a finding. The list is short on purpose.
+ * reads that as "nothing to show". Anything not listed is a finding. The list is short on purpose. The sweeps and tours
+ * apply an entry on the routes they walk; one marked `everyTest` the capture fixture holds in every test, lifecycles
+ * included, and one marked `oncePerCall` covers only the first answer to each call (capture.ts PageRefusal).
  */
-export const EXPECTED_REFUSALS: Array<{ route: RegExp; call: RegExp; status: number; reason: string }> = [
+export const EXPECTED_REFUSALS: PageRefusal[] = [
   { route: /^\/agora$/, call: /GET \/api\/v1\/exchange\/solvency-card$/, status: 404,
     reason: 'the venue serves no solvency card here (EXCHANGE_SOLVENCY_CARD_ENABLED off); the desk reads 404 as "no card"' },
   { route: /^\/(showcase|protocol-theatre)$/, call: /GET \/api\/v1\/agents\/by-did\//, status: 404,
@@ -56,6 +58,10 @@ export const EXPECTED_REFUSALS: Array<{ route: RegExp; call: RegExp; status: num
     reason: 'the mail console exists only on a registry that holds mail credentials (admin_mail_fleet.py answers 404 elsewhere, by design); the page says this registry does not manage mail' },
   { route: /^\/operator-portal$/, call: /GET \/api\/v1\/operators\/me\/lifecycle$/, status: 404,
     reason: 'the rail answers "you are not an operator" with 404 by design (operator_lifecycle.py); the portal shows the apply path' },
+  { route: /^\/(pocket\/(home|pay)|(pocket\/)?ourchat(\/[^/]+)?)$/,
+    call: /^GET \/api\/v1\/physical\/agents\/did%3Atheprotocol%3A([a-z0-9.-]+%3A)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    status: 404, everyTest: true, oncePerCall: true,
+    reason: 'the send sheet (Pocket home and pay, a chat thread in Pocket or on the desk) asks once per payee whether it is a machine with a physical profile, after the typed address has stood for 600 ms (PayMachineNotice); the registry answers 404 for "no physical profile" by design and the notice shows nothing. A second ask for the same payee, or one for a partly typed address, is a finding' },
 ]
 
 /** What the sweeps of this worker asked of OPEN_ADMIN_CALLS, for the run's log (reset by each spec's beforeEach). */

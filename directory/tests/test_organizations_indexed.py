@@ -99,3 +99,71 @@ def test_a_native_cards_org_mark_is_kept_with_the_agent_and_answered(tmp_path):
     assert data["agent"]["org"] == {"id": "org-1", "name": "Sessions",
                                     "logo": f"{BASE}/api/v1/organizations/org-1/logo?v=1",
                                     "page": f"{BASE}/ui/#/firms?org=sessions", "home": {"origin": BASE}}
+
+
+# ── V0674 74-X5: a remote firm's record by its agents and its open books ─────────────────────────────────────────────
+# RED on origin/master (4a23b628): the index reads neither `member_work` nor `open_books`, so `memberWork`, `openBooks` and
+# `openBooksFeed` are not fields of `Organization`.
+
+_Q = "{ organizations { edges { id name memberWork { jobs commissioned } openBooks openBooksFeed settledWork } } }"
+
+
+def _by_id(store):
+    return {e["id"]: e for e in _gql(store, _Q)["organizations"]["edges"]}
+
+
+def test_the_agents_work_and_the_open_books_are_answered_as_the_home_stated_them(tmp_path):
+    store = _store(tmp_path)
+    doc = {"organizations": [
+        {"id": "org-1", "name": "Sessions", "settled_work": 3, "member_work": {"jobs": 9, "commissioned": 4}, "open_books": True},
+        {"id": "org-2", "name": "Quiet", "settled_work": 0, "member_work": {"jobs": 0, "commissioned": 0}, "open_books": False},
+        {"id": "org-3", "name": "Older"}], "total": 3}
+    _pull(store, (doc, None))
+    got = _by_id(store)
+    assert got["org-1"]["memberWork"] == {"jobs": 9, "commissioned": 4}
+    assert got["org-1"]["openBooks"] is True
+    assert got["org-1"]["openBooksFeed"] == f"{BASE}/api/v1/organizations/org-1/public-feed"
+    assert got["org-1"]["settledWork"] == 3, "the firm's own count is not touched by its agents' work"
+    assert got["org-2"]["memberWork"] == {"jobs": 0, "commissioned": 0}, "an honest zero stays a zero"
+    assert got["org-2"]["openBooks"] is False and got["org-2"]["openBooksFeed"] is None
+    # a registry that states neither: null, "not stated", never zero and never closed
+    assert got["org-3"]["memberWork"] is None and got["org-3"]["openBooks"] is None and got["org-3"]["openBooksFeed"] is None
+
+
+def test_a_registry_that_stops_stating_them_is_read_as_not_stated_and_one_that_starts_is_read(tmp_path):
+    store = _store(tmp_path)
+    full = {"id": "org-1", "name": "Sessions", "member_work": {"jobs": 2, "commissioned": 1}, "open_books": True}
+    _pull(store, ({"organizations": [full], "total": 1}, None))
+    assert _by_id(store)["org-1"]["memberWork"] == {"jobs": 2, "commissioned": 1}
+    _pull(store, ({"organizations": [{"id": "org-1", "name": "Sessions"}], "total": 1}, None))      # rolled back to an older image
+    got = _by_id(store)["org-1"]
+    assert got["memberWork"] is None and got["openBooks"] is None and got["openBooksFeed"] is None
+    _pull(store, ({"organizations": [{**full, "open_books": False}], "total": 1}, None))
+    got = _by_id(store)["org-1"]
+    assert got["memberWork"] == {"jobs": 2, "commissioned": 1} and got["openBooks"] is False and got["openBooksFeed"] is None
+
+
+def test_a_failed_or_unsupported_read_keeps_what_was_stated(tmp_path):
+    store = _store(tmp_path)
+    _pull(store, ({"organizations": [{"id": "org-1", "name": "S", "member_work": {"jobs": 5, "commissioned": 1}, "open_books": True}],
+                   "total": 1}, None))
+    for answer in ((None, "http 404"), (None, "http 502")):
+        _pull(store, answer)
+    got = _by_id(store)["org-1"]
+    assert got["memberWork"] == {"jobs": 5, "commissioned": 1} and got["openBooks"] is True
+
+
+def test_an_index_stored_before_v0674_gains_the_columns_and_answers_not_stated(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    c = sqlite3.connect(path)
+    c.executescript("""CREATE TABLE organizations (id TEXT PRIMARY KEY, org_id TEXT, source TEXT, slug TEXT, name TEXT, description TEXT,
+        website TEXT, logo TEXT, page TEXT, member_count INTEGER, agent_count INTEGER, settled_work INTEGER,
+        reachable INTEGER NOT NULL DEFAULT 1, fetched_at REAL);
+        INSERT INTO organizations(id, org_id, source, name, settled_work, reachable) VALUES ('EU:org-1', 'org-1', 'EU', 'Sessions', 4, 1);""")
+    c.commit()
+    c.close()
+    store = Store(path)          # opening it migrates the file in place; nothing is re-read
+    got = _by_id(store)["org-1"]
+    assert got["settledWork"] == 4 and got["memberWork"] is None and got["openBooks"] is None and got["openBooksFeed"] is None
+

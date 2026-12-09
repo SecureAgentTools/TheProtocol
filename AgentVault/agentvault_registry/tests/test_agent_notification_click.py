@@ -8,6 +8,8 @@ list, "/ui/#/my-agents" (the format D6-679 used): the desktop bell opens My Agen
 type to Pocket's own Agents tab whatever a desktop click says (services/notificationDoors.ts, rule 2, pinned in
 notificationDoors.test.ts), so each device lands on its own agent list. Read from the source and the console's router:
 nothing runs and nothing is sent.
+V0682 82-S2 (F1): the single-agent rail's two (agent.suspended, agent.reinstated in routers/enforcement_admin.py) are gone;
+that route runs coordinated suspension now, whose own two send the owner's push, so five named sites remain.
 """
 from __future__ import annotations
 
@@ -25,11 +27,11 @@ PKG = Path(agentvault_registry.__file__).resolve().parent
 ROUTER = PKG / "static" / "new_registry_frontend" / "src" / "router" / "index.ts"
 NOTIFIERS = {"notify_agent_owners", "notify", "notify_developers"}
 AGENT_LIST = "/ui/#/my-agents"
-# the seven sites the finding named, by module and notification type
+# the sites the finding named, by module and notification type. It named seven; V0682 82-S2 (F1) routes the admin's
+# single suspend and reinstate through coordinated suspension, which sends the owner's push (the two
+# services/coordinated_suspension.py rows below), so enforcement_admin's own two pushes are gone: one push per act
 NAMED = Counter({
     ("routers/agent_mtls.py", "agent.mtls_revoked"): 1,
-    ("routers/enforcement_admin.py", "agent.suspended"): 1,
-    ("routers/enforcement_admin.py", "agent.reinstated"): 1,
     ("background_tasks/agent_health_checker.py", "agent.health_changed"): 1,
     ("services/coordinated_suspension.py", "agent.suspended"): 1,
     ("services/coordinated_suspension.py", "agent.reinstated"): 1,
@@ -100,7 +102,7 @@ def _console_routes(src: str) -> dict:
     return routes
 
 
-def test_the_seven_named_notifications_open_the_desktop_agent_list():
+def test_the_named_notifications_open_the_desktop_agent_list():
     found = _agent_notifications()
     missing = NAMED - Counter((rel, t) for rel, t, _ in found)
     assert not missing, f"the reader no longer sees these notifications: {sorted(missing)}"

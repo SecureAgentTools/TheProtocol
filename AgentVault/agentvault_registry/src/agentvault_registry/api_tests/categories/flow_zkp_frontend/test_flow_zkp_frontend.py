@@ -29,7 +29,7 @@ from agentvault_registry.api_tests.base import APITestBase
 from agentvault_registry.api_tests.multiframe_helpers import (
     get_target,
     login_admin, onboard_agent, get_agent_jwt,
-    http_in_container, exec_in_container,
+    http_in_container, exec_in_container, not_run_reason,
 )
 from agentvault_registry.api_tests.zkp_v2_helpers import FAIR_MARKUP, prove_and_submit
 
@@ -39,6 +39,17 @@ logger = logging.getLogger(__name__)
 # exact text in `assets/docs/oracle/10_zkp_attestation.md`.
 # The chapter's opening line since the §ZKV2 rewrite; no quote character, since it goes into a sh -c grep.
 _ORACLE_CH10_MARKER = "Prove that a public policy limit held for a private figure"
+
+
+def oracle_marker_error(rc: int, out: str) -> str:
+    """The error of step 6's row when the marker was not found in the dist's JS. V0683 83-SM: a find that was not run
+    (rc is http_road.NOT_RUN_RC: a registry with no Docker socket) found nothing, and the row says it was NOT MEASURED, with
+    the reason; it used to say the dist had not been rebuilt and send the reader to `npm run build-quick`."""
+    unrun = not_run_reason(rc, out)
+    if unrun:
+        return f"NOT MEASURED: the dist's JS was not searched ({unrun})"
+    return ("marker not found — frontend dist not rebuilt with updated ch10. "
+            "Run `npm run build-quick` and `docker compose --build registry-test`.")
 
 
 class TestFlowZkpFrontend(APITestBase):
@@ -274,10 +285,7 @@ class TestFlowZkpFrontend(APITestBase):
             "healthy": oracle_ok,
             "statusCode": 200 if oracle_ok else 500,
             "responseData": {"matching_file": out.strip()[:120] if oracle_ok else None},
-            "error": None if oracle_ok else (
-                "marker not found — frontend dist not rebuilt with updated ch10. "
-                "Run `npm run build-quick` and `docker compose --build registry-test`."
-            ),
+            "error": None if oracle_ok else oracle_marker_error(rc, out),
             "timestamp": datetime.now(timezone.utc).isoformat(),
         })
 

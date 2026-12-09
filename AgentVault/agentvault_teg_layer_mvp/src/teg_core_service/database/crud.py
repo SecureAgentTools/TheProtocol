@@ -222,36 +222,14 @@ class AgentCRUD:
 
     @staticmethod
     def is_agent_suspended(db: Session, agent_id: str) -> tuple[bool, Optional[dict]]:
-        """Check if an agent is suspended and return suspension details"""
-        agent = AgentCRUD.get_or_create(db, agent_id)
-        if agent.account_status != "suspended":
-            return False, None
-        
-        # Get suspension details
-        suspension_key = f"suspension_{agent_id}"
-        suspension_data_str = SystemConfigCRUD.get_value(db, suspension_key)
-        if not suspension_data_str:
-            return False, None
-        
-        import json
-        from datetime import datetime, timezone
-        try:
-            suspension_data = json.loads(suspension_data_str)
-            suspended_until = datetime.fromisoformat(suspension_data["suspended_until"])
-            
-            # Check if suspension has expired
-            if datetime.now(timezone.utc) > suspended_until:
-                # Unsuspend the agent
-                agent.account_status = "active"
-                db.commit()
-                # Clean up suspension data
-                db.query(SystemConfig).filter(SystemConfig.key == suspension_key).delete()
-                db.commit()
-                return False, None
-            
-            return True, suspension_data
-        except Exception:
-            return False, None
+        """Check if an agent is suspended and return suspension details.
+
+        V0682 82-S1: core/suspension's check (a read that writes nothing and fails closed: "suspended" with its record
+        missing or unreadable is a suspension; an ended one is not). It no longer creates the account or lifts an ended
+        suspension inside the caller's transaction. Raises when it cannot read; the routes use core/suspension."""
+        from ..core.suspension import suspension_of
+        suspension = suspension_of(db, agent_id)
+        return (suspension is not None), suspension
 
 
 class AVTPLogCRUD:
@@ -560,7 +538,9 @@ class TransactionCRUD:
         if transaction:
             transaction.status = status
             if error_message:
-                transaction.error_message = error_message
+                # V0682 82-FH: cut to the column (a database error's text, its statement included, is longer and failed
+                # this write, so a failed transfer stayed PENDING)
+                transaction.error_message = error_message[:TEGTransaction.__table__.c.error_message.type.length or 500]
             db.commit()
             db.refresh(transaction)
         
@@ -731,9 +711,14 @@ class TransferService:
         attached_message: Optional[str] = None,
         entry_type: Optional[str] = "transfer",
         entry_ref: Optional[str] = None,
+        funds_hold_mark: Optional[str] = None,
     ) -> TEGTransaction:
         """
         Execute atomic token transfer with validation.
+
+        `funds_hold_mark` (V0682 82-FH): the pass mark the funds hold's database check reads in this transaction
+        (core/funds_hold.PASS_GUC): the drain into the treasury passes the escalation core/funds_hold.check_drain read.
+        Absent, no statement is added. A debit the check refuses rolls back and raises 423 agent_funds_held.
 
         `entry_ref` (V0677 77-S1): when given, the balance journal's entry_ref of this movement (the fx mover passes its
         leg's idempotency key), so the movement's LedgerBalanceChanged carries it as `ref`. Absent: unchanged.
@@ -878,6 +863,9 @@ class TransferService:
             # the journal column's width (VARCHAR(160)). Absent, no statement is added.
             if entry_ref:
                 db.execute(text("SELECT set_config('teg.entry_ref', :r, true)"), {"r": str(entry_ref)[:160]})
+            # V0682 82-FH: the funds hold's pass mark, in the debit's own transaction (core/funds_hold)
+            if funds_hold_mark:
+                db.execute(text("SELECT set_config('teg.funds_hold_pass', :m, true)"), {"m": str(funds_hold_mark)[:80]})
 
             # Update balances atomically
             # Using direct assignment ensures both updates happen in same transaction
@@ -925,8 +913,12 @@ class TransferService:
                     f"keeping status COMPLETED (not downgrading to FAILED): {e}"
                 )
                 return transaction
-            # Store transaction ID before rollback
-            transaction_id = transaction.transaction_id
+            # Store transaction ID before rollback. V0682 82-FH: read from the identity map, which needs no load: a flush
+            # that failed inside the commit (the funds hold's database check, any constraint) leaves the row expired
+            # and the session refusing every load until the rollback, so reading the attribute raised instead.
+            from sqlalchemy import inspect as _sa_inspect
+            _ident = _sa_inspect(transaction).identity
+            transaction_id = _ident[0] if _ident else transaction.transaction_id
             # Rollback all changes including the transaction record
             db.rollback()
             # Mark transaction as failed for audit trail
@@ -936,6 +928,10 @@ class TransferService:
                 TransactionStatus.FAILED,
                 str(e)
             )
+            # V0682 82-FH: the funds hold's database check refused the debit (core/funds_hold); nothing moved
+            from ..core import funds_hold as _funds_hold
+            if _funds_hold.is_backstop_refusal(e):
+                raise _funds_hold.backstop_refusal(sender_id, e) from e
             raise
     
     @staticmethod

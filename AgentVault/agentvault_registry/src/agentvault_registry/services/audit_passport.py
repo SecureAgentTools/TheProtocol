@@ -35,11 +35,15 @@ def _out(status: int, code: str, detail: str) -> Tuple[int, Dict[str, Any]]:
     return status, {"code": code, "detail": detail}
 
 
-def card_payload(dev: Any, agent: Any, home: str, grant_id: str, read_name: str, now: dt.datetime) -> Dict[str, Any]:
-    """The code passport's card for one read act: its fields, purpose audit_read, and the grant and the read it asks for."""
+def card_payload(dev: Any, agent: Any, home: str, grant_id: str, read_name: str, now: dt.datetime,
+                 params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The code passport's card for one read act: its fields, purpose audit_read, and the grant and the read it asks for; V0683 83-GR: and the
+    read's question when it asks one (the audited registry checks it as it checks its own grantees')."""
     from . import code_passport as cp
     p = cp.card_payload(dev, agent, home, now)
     p.update({"purpose": PURPOSE, "grant_id": str(grant_id), "read": str(read_name)})
+    if params:
+        p["params"] = {str(k): str(v) for k, v in params.items()}
     return p
 
 
@@ -52,7 +56,8 @@ async def send(db: Any, registry: str, body: Dict[str, Any]) -> Tuple[int, Dict[
         return _out(502, "registry_unreachable", str(getattr(e, "detail", e)))
 
 
-async def relay_read(db: Any, dev: Any, registry: str, grant_id: str, read_name: str, agent_did: Optional[str] = None) -> Tuple[int, Dict[str, Any]]:
+async def relay_read(db: Any, dev: Any, registry: str, grant_id: str, read_name: str, agent_did: Optional[str] = None,
+                     params: Optional[Dict[str, Any]] = None) -> Tuple[int, Dict[str, Any]]:
     """At the auditor's home: sign the card for this read (its disclosure row first), send it, answer what the audited registry answered."""
     from .. import models
     from ..routers.dev_card import sign_devcard_payload
@@ -63,13 +68,15 @@ async def relay_read(db: Any, dev: Any, registry: str, grant_id: str, read_name:
     registry = str(registry or "").strip()
     if not registry or not str(grant_id or "").startswith(ag.ID_PREFIX) or not str(read_name or "").strip():
         return _out(422, "read_request", "name the registry, the grant and the read")
+    if params and (len(params) > 8 or any(len(str(k)) > 40 or len(str(v)) > 200 for k, v in params.items())):
+        return _out(422, "read_request", "a read's question names at most 8 values, each at most 200 characters")
     agent = await cp._first_agent(db, dev, agent_did)
     if agent is None:
         return _out(409, "no_agent", "a read on another registry is carried by one of your own agents: create one first")
     home = cp._home_name()
     if registry.casefold() == home.casefold():
         return _out(409, "same_registry", "this grant is on this registry: read it here")
-    payload = card_payload(dev, agent, home, grant_id, read_name, dt.datetime.now(dt.timezone.utc))
+    payload = card_payload(dev, agent, home, grant_id, read_name, dt.datetime.now(dt.timezone.utc), params)
     db.add(models.DevCardDisclosure(developer_id=dev.id, agent_did=agent.did, requested_by=registry[:255], purpose=PURPOSE))
     await db.flush()
     env = await sign_devcard_payload(db, payload)
@@ -91,6 +98,8 @@ async def accept_read(db: Any, peer_spiffe: str, body: Dict[str, Any]) -> Tuple[
     p = env["payload"]
     if not (isinstance(p.get("grant_id"), str) and isinstance(p.get("read"), str) and p["grant_id"] and p["read"]):
         return _out(403, "card_malformed", "the card does not name the grant and the read it asks for")
+    if p.get("params") is not None and not isinstance(p.get("params"), dict):
+        return _out(403, "card_malformed", "the card's question is not a set of named values")
     mode = (os.getenv("FEDERATION_LICENCE_MODE", "off") or "off").strip().lower()
     bound, refused = cp.bind_home(await cp._peer_rows(db), peer_spiffe, p["home_registry"], mode, lane="audit-passport")
     if refused:
@@ -104,7 +113,7 @@ async def accept_read(db: Any, peer_spiffe: str, body: Dict[str, Any]) -> Tuple[
         return _out(403, "home_suspended", f"{home} says this developer is not in good standing: they read nothing here")
     try:
         out = await ag.serve_read(db, None, p["grant_id"], p["read"], endpoint=f"{FEDERATION_PATH} {p['grant_id']}/{p['read']}"[:300],
-                                  params={"via": home}, remote=(home, p["developer_ref"]), remote_home=bound)
+                                  params=p.get("params") or {}, remote=(home, p["developer_ref"]), remote_home=bound)
     except ag.AuditRefusal as r:
         return _out(r.status, r.code, r.sentence)
     return 200, out

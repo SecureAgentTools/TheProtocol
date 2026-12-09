@@ -932,10 +932,13 @@
     },
     "peerSlash": {
       "auto": "Automatic",
-      "lead": "A request from a peer with automatic slashing on, up to its amount, is taken at once in the slash order above; any other request waits here for an administrator.",
+      "lead": "A request from a peer with automatic slashing on, up to its amount per request and within its cap for any 24 hours, is taken at once in the slash order above; any other request waits here for an administrator.",
       "none": "No active peers.",
+      "perDay": "at most",
+      "perDayUnit": "{currency} in 24 hours",
       "readFailed": "The peers' settings could not be read just now.",
       "retry": "Read again",
+      "taken": "taken automatically in the last 24 hours: {taken} of {cap}",
       "title": "Slash requests from each peer",
       "upTo": "up to"
     },
@@ -1003,7 +1006,7 @@
       "h1Accent": "Conservation",
       "h1a": "Supply ",
       "h1b": " Console",
-      "lead": "Self-consistent supply audit, treasury health, fee flows, and the provenance of every issuance — all from the immutable EventStore. Frame-aware. Period-bracketed. AAA+ source of truth for any review of a frame's units and books."
+      "lead": "Self-consistent supply audit, treasury health, fee flows, and the provenance of every issuance, all from the immutable EventStore. Frame-aware. Period-bracketed. The source of truth for any review of a frame's units and books."
     },
     "legend": {
       "fees": "Fees",
@@ -6947,6 +6950,8 @@
       "problems": "The library's checks",
       "nothing": "Nothing to fix: the library would take this kit.",
       "preview": "The mapping on your sample",
+      "barWait": "Start filling in the template",
+      "checksWait": "The library's checks read your template here once you start filling it in.",
       "noSample": "Paste a few rows above and the mapping runs on them here.",
       "taken": "taken",
       "mapped": "mapped",
@@ -7568,6 +7573,7 @@
       "releaseChannel": "Releases",
       "consoleSuite": "Console Suite",
       "emissionPolicy": "Emission Policy",
+      "switches": "Switches",
       "firms": "Firms",
       "chatDelivery": "Chat Delivery",
       "codeChanges": "Code changes",
@@ -7987,6 +7993,34 @@
     },
     "audit_opening_delivered": {
       "label": "An opening you asked for arrived"
+    },
+    "agent_funds_held": {
+      "label": "Agent's funds held"
+    },
+    "agent_funds_escalated": {
+      "label": "A slash may take held funds"
+    },
+    "agent_funds_released": {
+      "label": "Hold on agent's funds ended"
+    },
+    "enforcement_funds_hold_ending": {
+      "label": "A funds hold ends within a day"
+    },
+    "forensic_finding_high": {
+      "label": "A high forensic finding opened"
+    },
+    "enforcement_funds_hold_teg_gone": {
+      "label": "A funds hold is missing at the TEG"
+    },
+    "enforcement_slash_decision_stopped": {
+      "label": "A slash stopped and waits for a person"
+    },
+    "enforcement_slash_decision_conflict": {
+      "label": "A slash decision met another decision"
+    },
+    "security_device_removal": {
+      "label": "A device removal on your account",
+      "desc": "A device is to be removed from your account, was removed, or its removal was cancelled. Always sent, on every channel."
     }
   },
   "notifications": {
@@ -9015,6 +9049,23 @@
       "attachTooBig": "{name} is over {max}.",
       "attachTooMany": "{n} files at most, in one message.",
       "attachType": "{name}: images, PDF, text, Markdown, JSON and CSV only.",
+      "attachOfflineShort": "offline",
+      "refusedAsk": "Send the text without it?",
+      "refusedAskMany": "Send the text without them?",
+      "refusedAskRest": "Send the rest without it?",
+      "refusedAskRestMany": "Send the rest without them?",
+      "refusedAndMore": "{name} and {n} more",
+      "refusedDismiss": "Dismiss {name}",
+      "refusedEmpty": "it is empty",
+      "refusedKeep": "Keep editing",
+      "refusedNothing": "Nothing was sent. {why}",
+      "refusedSendRest": "Send the rest",
+      "refusedSendText": "Send the text only",
+      "refusedTooBig": "it is over {max}",
+      "refusedTooMany": "{n} files at most go in one message",
+      "refusedType": "only images, PDF, text, Markdown, JSON and CSV are taken",
+      "refusedWas": "{name} was not attached: {why}.",
+      "uploading": "uploading…",
       "audit": "Background check",
       "auditNeedsAgent": "/audit needs an agent counterparty or target DID.",
       "auditNote": "Public data only. Composed locally — nothing was posted, nobody was notified.",
@@ -9503,7 +9554,9 @@
       "open": "Open",
       "more": "{n} more",
       "showOne": "Show one",
-      "hide": "Hide"
+      "hide": "Hide",
+      "signCancelled": "The fingerprint was not given. Nothing was decided.",
+      "signFailed": "This device could not confirm it. Nothing was decided."
     },
     "settings": {
       "aria": "Settings for {name}",
@@ -9791,6 +9844,10 @@
       "used": "used",
       "usedAt": "used {at}",
       "waiting": "waiting"
+    },
+    "delivery": {
+      "waiting": "not yet at {names}",
+      "waitingTitle": "Stored here, not delivered to {names} yet"
     }
   },
   "ourstate.away.digestHead": "While you were away",
@@ -11844,9 +11901,9 @@
       "bio": "Bio",
       "bioPlaceholder": "Sovereign AI architect…",
       "company": "Company / org",
-      "companyPlaceholder": "TheProtocol",
+      "companyPlaceholder": "Your company",
       "displayName": "Display name",
-      "displayNamePlaceholder": "Commander",
+      "displayNamePlaceholder": "Your name",
       "email": "Email",
       "fleetStats": "Fleet Stats",
       "github": "GitHub URL",
@@ -12121,7 +12178,7 @@
       "autoPushDaily": "Auto-push daily at 00:00 UTC",
       "baseApy": "Base payout rate",
       "lastReward": "Last Payout Received",
-      "portfolioValue": "Portfolio Value",
+      "lockedTotal": "Locked in total",
       "stakedPrincipal": "Locked units",
       "totalStaked": "Total Locked",
       "upTo": "Up to",
@@ -12307,6 +12364,15 @@
         "body": "Free and paid agents are both fine, and Discovery shows both. A price is in your frame's units. Common rates: 0.1 units (utility), 0.5 units (data), 1.0 units (DNS and SSL checks), 5.0 units (threat intelligence).",
         "title": "Pricing"
       }
+    },
+    "session": {
+      "note": "This step signs you in to the sandbox with an account of your own, made for you. You never type or see its password, and this page never holds the sign-in.",
+      "visitor": "Sign in to run this. Each run uses a sandbox account made for you, and you never see its password.",
+      "readOnly": "This step changes the sandbox for everyone, so the tutorial shows it without running it.",
+      "wait": "This can run in {n} s, when the voting period has ended.",
+      "retrying": "Not there yet: asked {asked} times in {seconds} s. It asks again every {every} s, for up to {upTo} s.",
+      "markRead": "Mark as read",
+      "start": "Start my sandbox session"
     }
   },
   "tutorialHubView": {
@@ -13065,6 +13131,10 @@
     "upgradeFlare": "Upgrade its flare",
     "viewPublic": "See it as the network sees it",
     "notYours": "This agent belongs to another developer: you see its public card. Editing it and its owner's pages stay with them.",
+    "fundsHold": {
+      "title": "This agent's funds are held",
+      "titleTrial": "Funds hold, in trial mode"
+    },
     "gUnbonded": "hidden until bonded",
     "listingBondNote": "Not shown yet: this registry shows an agent in discovery once it holds its reputation bond ({amt} {ccy}), so whoever finds it can see it answers for its work. Post the bond in the section above; a direct link to its DID resolves meanwhile."
   },
@@ -13298,6 +13368,7 @@
       "approve": "Approve",
       "approved": "Approved.",
       "changed": "Changed since your last decision",
+      "lineNotShown": "not shown",
       "code": "code",
       "denied": "Denied.",
       "denyFailed": "Could not deny.",
@@ -13331,7 +13402,42 @@
       "planIncomplete": "A step of this plan has no label or no hash to show, so it cannot be confirmed here.",
       "planProduction": "production",
       "planRestore": "restore",
-      "planSteps": "This covers {n} steps, each opened once:"
+      "planSteps": "This covers {n} steps, each opened once:",
+      "cannotSign": "This device cannot sign right now.",
+      "cannotSignCode": "Enter a code from your authenticator app instead.",
+      "cannotSignDevice": "This decision takes the fingerprint of an enrolled device: enable signing on this device, or confirm it on a device that is enrolled.",
+      "needDevice": "This decision takes the fingerprint of an enrolled device. Enable signing on this device, or confirm it on a device that is enrolled.",
+      "ownDeviceAdd": "This device waits for one of your enrolled devices to approve it. Open Approvals on one of them (on a phone, Pocket, then Approvals; on a desk, Pocket mode, then Approvals) and type the code {code} shown here. Until then this device cannot sign.",
+      "formPhone": "phone",
+      "formDesk": "desk",
+      "formUnknown": "phone or desk",
+      "unnamedKey": "A key with no name",
+      "enrolledOn": "enrolled {when}",
+      "lastUsedOn": "last used {when}",
+      "lastUsedNone": "no use recorded",
+      "ownDeviceAddWayOut": "If you cannot reach any of them: open Pocket Frame and, under Push devices, remove the device you cannot reach with a code from your authenticator app (no app on your account yet? Turn it on under Settings first). A removal by code waits 24 hours, and your enrolled devices are told at once and can cancel it. Once it is complete, press Finish enrolling this device here again: as your account's first device it asks for that code.",
+      "openPocketFrame": "Open Pocket Frame",
+      "ownDeviceAddNoCode": "This device waits for one of your enrolled devices to approve it. Open Approvals on one of them (on a phone, Pocket, then Approvals; on a desk, Pocket mode, then Approvals) and type the code this device showed when it asked to be added. Until then this device cannot sign.",
+      "enrolWaitCode": "Approve this desk on one of your enrolled devices: open Approvals there (on a phone, Pocket, then Approvals) and type the code {code} shown here. This pane finishes by itself.",
+      "enrolWait": "Approve this desk on one of your enrolled devices: open Approvals there (on a phone, Pocket, then Approvals). This pane finishes by itself.",
+      "enrolNeedsCode": "A first device on an account with two-factor sign-in takes a current code from your authenticator app. Enable signing again to enter one.",
+      "enrolTimedOut": "No enrolled device approved this desk in time. Enable signing again to ask once more.",
+      "enrolCodeLabel": "Enter a current code from your authenticator app to add this desk as your first device.",
+      "enrolCodeSend": "Send code",
+      "matchCodeLabel": "Type the code the new device shows. Approve only if you are adding that device yourself.",
+      "matchCodeRemovalLabel": "Type the code the screen that asked this removal shows. Approve only if you asked this removal yourself.",
+      "matchCodeRemovalNeeded": "Type the code the screen that asked this removal shows before you approve it.",
+      "matchCodeRemovalWrong": "That is not the code the screen that asked this removal shows. {n} tries left.",
+      "matchCodeRemovalRefused": "That was not the code the screen that asked this removal shows, again: this removal was refused. The screen that asked it can ask again.",
+      "matchCodeRecoveryLabel": "Type the code the screen that asked this account recovery shows. Approve only if you asked this recovery yourself.",
+      "matchCodeRecoveryNeeded": "Type the code the screen that asked this account recovery shows before you approve it.",
+      "matchCodeRecoveryWrong": "That is not the code the screen that asked this account recovery shows. {n} tries left.",
+      "matchCodeRecoveryRefused": "That was not the code the screen that asked this account recovery shows, again: this account recovery was refused. The screen that asked it can ask again.",
+      "notDeniable": "This prompt cannot be declined: approve it to keep the device, or leave it, and it expires on its own.",
+      "notDeniableRemoval": "This prompt cannot be declined: leave it, and it expires on its own. Approve it only if you asked this removal yourself.",
+      "matchCodeNeeded": "Type the code the new device shows before you approve it.",
+      "matchCodeWrong": "That is not the code the new device shows. {n} tries left.",
+      "matchCodeRefused": "That was not the code the new device shows, again: the new device was refused. It can ask again."
     },
     "decisions": {
       "count": "{n} waiting",
@@ -13513,6 +13619,7 @@
       "noCounterparty": "none at this stage",
       "reference": "Reference",
       "agent": "Acting agent",
+      "hand": "Through its hand",
       "mandate": "Under mandate",
       "choice": "Your vote",
       "choiceAgainst": "Against",
@@ -13987,6 +14094,7 @@
     "readFailed": "Your agents could not be read just now. They are still there."
   },
   "tour": {
+    "actingAs": "You act as {name}",
     "needsAgent": {
       "kicker": "ACT AS AN AGENT",
       "title": "This is done as one of your agents",
@@ -14995,7 +15103,8 @@
       "release": "Release",
       "published": "Published",
       "image": "Image"
-    }
+    },
+    "fullNote": "Read the full note"
   },
   "forexDeskView": {
     "fromAria": "Pay from agent"
@@ -15103,7 +15212,10 @@
   "juriRegauth": {
     "addActionAria": "Action to declare",
     "modeAria": "Mode",
-    "scopeAria": "Scope"
+    "scopeAria": "Scope",
+    "authorityForAria": "Approving authority for {action}",
+    "addAuthorityAria": "Approving authority for the new declaration",
+    "revokeReasonAria": "Reason for revoking this authorization"
   },
   "membership": {
     "stepUp": {
@@ -15119,7 +15231,9 @@
       "codeLabel": "Or enter the code from your authenticator app",
       "phone": "On your phone: open Pocket, then Approvals. A notification is on its way.",
       "waiting": "Waiting for your phone…",
-      "signHere": "Confirm with this device"
+      "matchCode": "If you approve it on another enrolled device, type this code there:",
+      "signHere": "Confirm with this device",
+      "here": "This device holds your enrolled key: confirm it here with your fingerprint."
     },
     "reason": {
       "developer_unverified": "email not verified",
@@ -15867,6 +15981,142 @@
     "totals": "{types} event types · {rows} rows in the table · the registry's code emits {reg}, the TEG's {teg}",
     "yes": "yes"
   },
+  "switchTree": {
+    "short": {
+      "ON": "on",
+      "OFF": "off",
+      "SHADOW": "observing",
+      "BLOCKED": "blocked",
+      "UNKNOWN": "cannot tell"
+    },
+    "layer": {
+      "db": "database row",
+      "teg": "the TEG",
+      "probe": "a check",
+      "env": "env file"
+    },
+    "yes": "yes",
+    "no": "no",
+    "peer": {
+      "frame": "frame",
+      "operator": "cloud operator"
+    },
+    "policy": {
+      "shipped": "the shipped default: no admin has saved a policy here",
+      "saved": "saved by an admin: version {v}",
+      "proposal": "The policy says a change needs a proposal: {value}. {read}."
+    },
+    "title": "Switches",
+    "subtitle": "What each switch reads on this registry, and whether what it turns on works. Nothing on this page changes a setting: the switches live in the env files, and the rows below are changed on their own pages.",
+    "readAt": "Read",
+    "reading": "Reading…",
+    "readAgain": "Read again",
+    "loading": "Reading the switches…",
+    "stale": "The last read failed: this is the read before it.",
+    "role": {
+      "operator": "This registry is a cloud operator: it creates no units.",
+      "frame": "This registry is a frame."
+    },
+    "totals": "{env} switches in env files, {db} in database rows, {described} of them described by hand; {config} plain settings are not switches and are never read here.",
+    "treesTitle": "Three worked examples",
+    "reads": "reads {word}",
+    "readsNothing": "reads nothing this registry can tell",
+    "inputs": "What it needs",
+    "neededWhen": "needed when it reads {words}",
+    "rowsTitle": "Rows any one admin can change, with no proposal",
+    "autoSlash": "Automatic slash, per peer",
+    "notReadWhy": "not read: {why}",
+    "noSlashPeers": "No active peer, and none with it on.",
+    "col": {
+      "peer": "Peer",
+      "state": "State",
+      "ceiling": "Ceiling per request",
+      "dailyCap": "Daily cap",
+      "level": "Level",
+      "slash": "Slash",
+      "actions": "Actions",
+      "pause": "Pause (days)",
+      "review": "Waits for an admin's review",
+      "switch": "Switch",
+      "value": "Value here",
+      "stated": "Stated publicly",
+      "why": "Why"
+    },
+    "policyTitle": "The enforcement policy",
+    "allTitle": "Every switch",
+    "filterBy": "Show",
+    "anyState": "Every state",
+    "scopeLabel": "Which switches",
+    "scope": {
+      "described": "Described by hand",
+      "all": "Every switch",
+      "envOnly": "Set only in the env file",
+      "database": "Database rows",
+      "teg": "Read by the TEG",
+      "warnings": "With a warning"
+    },
+    "search": "Switch name or what it does",
+    "shown": "{n} of {total} shown",
+    "tag": {
+      "envOnly": "env file only",
+      "undescribed": "not described yet"
+    },
+    "statedNothing": "nothing",
+    "onCard": "on the registry card",
+    "inConfig": "in the public registry configuration",
+    "statedGap": "stated as set; it does not work here",
+    "detail": {
+      "what": "What it does",
+      "refusal": "While it is off",
+      "envOnly": "Set only in the env file",
+      "decidedBy": "Decided by",
+      "needs": "What it needs",
+      "warnings": "Warnings",
+      "pair": "Moves together with",
+      "scope": "Set per"
+    },
+    "noneMatch": "No switch matches.",
+    "peersTitle": "What the other registries state",
+    "peersSub": "Each peer's public registry configuration and env catalog beside this registry's: what is set, not whether it works there.",
+    "noPeers": "This registry names no peer to compare with.",
+    "here": "here",
+    "differs": "differs",
+    "state": {
+      "ON": "on, and everything it needs is in place",
+      "OFF": "off",
+      "SHADOW": "observing: it counts or logs what it would do, and refuses nothing",
+      "BLOCKED": "switched on, but something it needs is missing: it does not work",
+      "UNKNOWN": "this registry cannot tell"
+    },
+    "input": {
+      "holds": "in place",
+      "missing": "missing",
+      "unknown": "cannot tell",
+      "notNow": "needed only for another setting",
+      "beside": "shown beside: nothing depends on it"
+    },
+    "value": {
+      "set": "set",
+      "notSet": "not set",
+      "empty": "set to nothing",
+      "notRead": "not read",
+      "noRow": "no row",
+      "null": "empty column",
+      "notStated": "the TEG has not said",
+      "tegOnly": "the TEG does not state it",
+      "perRow": "per row",
+      "defaultUnstated": "unset: no default stated",
+      "notShown": "not shown",
+      "default": "unset: the default",
+      "profile": "from the network profile",
+      "teg": "as the TEG states it"
+    },
+    "tree": {
+      "gateway_keeper": "The gateway float keeper",
+      "voice": "Voice input",
+      "audit_grants": "Audit grants"
+    }
+  },
   "orgCompliance": {
     "reports": {
       "failed": "The organization's compliance reports could not be read just now.",
@@ -16171,6 +16421,7 @@
     "stateBackingOff": "Backing off"
   },
   "codeChanges": {
+    "roadmapLink": "The roadmap",
     "governed": {
       "open": "Open it there"
     },
@@ -16860,7 +17111,11 @@
           "mandate": "look like lm_ followed by letters or digits",
           "ics": "end with .ics",
           "currency": "be a code of 2 to 10 capital letters or digits",
-          "slash": "start with /"
+          "slash": "start with /",
+          "recordPath": "be a path into the record, starting with $, for example $.payload.id",
+          "sha256": "be a SHA-256 digest: 64 characters, each a digit or a letter from a to f",
+          "field": "use only letters, digits and underscore, start with a letter or underscore, and be at most 63 characters",
+          "amount": "be a number in digits, with a decimal point if it needs one, for example 5 or 12.50"
         },
         "minLengthOne": "{field} must have at least {n} character",
         "minLengthMany": "{field} must have at least {n} characters",
@@ -17020,9 +17275,9 @@
     "rSource": "Read from",
     "rSpec": "Its spec (proxy.yaml)",
     "rTry": "Try it locally.",
-    "recipesBody": "A ready spec for eight of the blueprints, each with a fake of the system it connects, run end to end on the sandbox before it shipped.",
+    "recipesBody": "A ready spec for nine of the blueprints, each with a fake of the system it connects, run end to end on the sandbox before it shipped.",
     "recipesRepo": "The recipes in the repository",
-    "recipesTitle": "Eight recipes",
+    "recipesTitle": "Nine recipes",
     "required": "required",
     "runNote": "A dry run maps every record and prints what it would send, sending nothing. --once stops when every source has finished; a receiver (a webhook, MQTT, TheProtocol's events) never finishes.",
     "secret": "a reference",
@@ -17571,7 +17826,25 @@
     "nameKey": "Name the key",
     "openingOf": "of",
     "openingsSub": "An opening shows what one attested commitment holds, sealed to a key you name. You name the key, then ask by the attestation's id; the audited agent delivers it.",
-    "openingsTitle": "Openings"
+    "openingsTitle": "Openings",
+    "fromNamed": "from {name}",
+    "fromUnnamed": "from an account with no public name",
+    "askTitle": "The question",
+    "qFrom": "From",
+    "qUntil": "Until",
+    "eventTypesPh": "Event types, separated by commas (empty: every type)",
+    "partyPh": "One of the grant's accounts (its DID), if any",
+    "txPh": "A transaction id",
+    "perPage": "Per page",
+    "newestFirst": "Newest first",
+    "oldestFirst": "Oldest first",
+    "qOrder": "Order",
+    "outsideNote": "Parties outside the grant read as \"outside party 1, 2 …\", the same number within one answer. The question is written to the read log beside the read.",
+    "ask": "Read",
+    "qTx": "a transaction id",
+    "qWindow": "a window of at most {days} days, its start before its end",
+    "qLimit": "1 to {max} a page",
+    "question": "asked:"
   },
   "ourstate.rooms.row.mtlsOnHeld": "{by} asked every agent here for an active mTLS identity; held until their registry vouches for them: {held}",
   "regulator": {
@@ -17823,14 +18096,18 @@
     "placedForDisplay": "Placed for display: its card declares no position",
     "role": "Role",
     "software": "Software",
-    "unknown": "unknown"
+    "unknown": "unknown",
+    "notPublished": "not published",
+    "currency": "Currency"
   },
   "regulatedAct": {
     "exchangeListing": "AGORA listing",
     "exchangeLaunch": "AGORA launch",
     "fiatLane": "the purchase lane",
     "registryOperation": "the registry's own operation",
-    "apiName": "{id}: its name in the API"
+    "apiName": "{id}: its name in the API",
+    "fxConversion": "currency exchange",
+    "transferCrossRegistry": "transfers to another registry"
   },
   "adminEvalsView": {
     "addTask": {
@@ -18217,19 +18494,134 @@
     "sigVerified": "Verified",
     "sigVerifiedAlg": "Verified ({alg})",
     "signature": "Signature",
-    "yes": "Yes"
+    "yes": "Yes",
+    "sections": {
+      "regulatedBy": "Compliance fields, as the card publishes them"
+    },
+    "act": {
+      "declared": "Declared regulated by the operator, in {mode} mode.",
+      "declaredNoMode": "Declared regulated by the operator; no mode is stated.",
+      "wholeRegistry": "It is declared for the whole registry.",
+      "perSubject": "It is declared for each subject.",
+      "scope": "Its declared scope: {scope}.",
+      "frame": "The declaration names the regulator frame whose certificate may cover it: {frame}.",
+      "authority": "The operator names the authority as: {authority}. That is the operator's own statement.",
+      "noAuthority": "The operator names no authority.",
+      "certificateOne": "1 certificate published on this card names this act: see Regulatory certificates.",
+      "certificateMany": "{n} certificates published on this card name this act: see Regulatory certificates."
+    },
+    "declaredBy": {
+      "operator": "The operator"
+    },
+    "fields": {
+      "compliance_jurisdiction_profile_name": "Jurisdiction profile",
+      "compliance_jurisdiction_profile_version": "Profile version",
+      "compliance_jurisdiction_profile_features_denied": "Features the profile denies",
+      "compliance_jurisdiction_profile_declared_at": "Profile declared",
+      "compliance_jurisdiction_profile_declared_by": "Profile declared by",
+      "compliance_jurisdiction_profile_profile_hash": "Profile hash",
+      "compliance_regulatory_certificates": "Regulatory certificates",
+      "compliance_regulators_trust_domain": "Regulator frame's trust domain",
+      "compliance_regulators_regulator": "Regulator frame",
+      "compliance_regulators_demonstration": "Demonstration regulator",
+      "compliance_regulators_console_url": "Regulator frame's console"
+    }
   },
   "registryPlate": {
     "demonstration": "DEMONSTRATION",
     "regulatedBy": "Regulated by",
     "regulatorFrame": "Regulator frame",
-    "until": "until {date}"
+    "until": "until {date}",
+    "certificates": "{n} certificates from this regulator"
   },
   "sovereignRegistryCard": {
+    "demoTitle2": "A demonstration regulator issued this certificate: it authorizes nothing",
     "demoTitle": "A demonstration regulator issued this certificate: it covers no regulated act",
     "demonstration": "DEMONSTRATION",
     "ourView": "Our view",
     "regulation": {
+      "certificateId": "Certificate id",
+      "certificateIdTitle": "The sha256 of the certificate's text: the id the regulator's own page shows for it",
+      "checkedAt": "Read from the regulator's own address, {origin}",
+      "demoCertNote2": "Issued by a demonstration authority: a demonstration certificate. It authorizes nothing, and outside a sandbox it is never cover for a regulated act.",
+      "demoHoldingNote2": "Named by a demonstration authority's certificate: a demonstration only, it authorizes nothing.",
+      "demoSectionNote": "A demonstration authority certifies acts on this registry: a demonstration only, it authorizes nothing.",
+      "deniedChip": "denied",
+      "deniedTitle": "The profile denies the feature this act serves",
+      "disclaimer": "Declared by this registry's operator. It states the scope the operator runs here; it is not a statement by TheProtocol about that operator's law. The operator's declarations, and any authorization references it records, are its own attestation: the card's signature covers them, and no one verifies them; on a pilot deployment they may be placeholders naming no real authority. A regulatory certificate is different: its regulator signs it, and anyone can check that signature on this page (Verify, under Regulated by). A demonstration authority authorizes nothing. TheProtocol approves, certifies and endorses nothing about an operator's legal or regulatory status, and none of this is legal advice.",
+      "names": "Names",
+      "oneIdForAll": "one certificate id for all {n}",
+      "regulatorNote": "Each certificate is its regulator's own signed statement, published whole on this card. Verify checks it in this browser: its signature against the key the regulator publishes in its licence, read at the regulator's own address; that licence to the network's genesis; its period; and the regulator's signed withdrawal list. The certificate id is the sha256 of the certificate's text, the id the regulator's own page shows. TheProtocol certifies and endorses nothing about any regulator or frame.",
+      "sameCertificate": "the same certificate names {n} acts",
+      "verify": "Verify",
+      "verifyAgain": "Check again",
+      "verifyNow": "Verify",
+      "verifying": "Checking…",
+      "answer": {
+        "cannotTell": "CANNOT BE CHECKED HERE",
+        "notValid": "NOT VALID",
+        "valid": "VALID"
+      },
+      "check": {
+        "format": "its text",
+        "key": "the key it names",
+        "licence": "the regulator's licence, to the genesis",
+        "period": "its period",
+        "regulator": "the regulator it names",
+        "signature": "the signature",
+        "type": "its kind",
+        "withdrawn": "the withdrawal list"
+      },
+      "say": {
+        "certificate": "Certificate {certificate} from {authority} names this act.",
+        "certificateDemo": "Certificate {certificate} from {authority}, a demonstration authority, names this act.",
+        "certificateDemoMore": "Certificate {certificate} from {authority}, a demonstration authority, names this act and {others} other acts: one id stands for all of them.",
+        "certificateMore": "Certificate {certificate} from {authority} names this act and {others} other acts: one id stands for all of them.",
+        "coverDemoProduction": "A demonstration certificate authorizes nothing and is never cover outside a sandbox: this registry does not state that it is one.",
+        "coverNoFrame": "The operator's declaration names no regulator frame for this act, so no certificate is its cover.",
+        "coverOff": "This registry takes no certificate as cover: its certificate mode is off.",
+        "coverOtherFrame": "The operator's declaration names another regulator frame ({frame}), so this certificate is not its cover.",
+        "coverPerSubject": "A certificate covers the whole registry, and this act is declared per subject, so it needs a recorded authorization for each subject: the certificate is not its cover.",
+        "coverShadow": "Certificates are read in shadow mode here: this one would cover the act, and that is logged, never used as cover.",
+        "coverUnstated": "Whether this registry takes a certificate as cover is not stated where this page can read it: a registry publishes its certificate mode in its own configuration, not on its card.",
+        "coverYes": "This certificate is the act's cover here.",
+        "coverYesDemo": "On this sandbox the certificate is the act's cover; it remains a demonstration and authorizes nothing outside it.",
+        "declared": "Declared regulated by the operator, in {mode} mode.",
+        "declaredAuthority": "The operator names the authority as: {authority}. That is the operator's own statement.",
+        "declaredDisplay": "Declared by the operator and published. Never gated: it is the registry's own operation.",
+        "declaredFrame": "The declaration names the regulator frame whose certificate may cover it: {frame}.",
+        "deniedEnforce": "The profile denies {feature} here, and the jurisdiction gate refuses it.",
+        "deniedOff": "The profile denies {feature} here; the jurisdiction gate is off, so the denial is not applied.",
+        "deniedShadow": "The profile denies {feature} here. The jurisdiction gate runs in shadow, so the denial is only logged: it refuses nothing by itself.",
+        "deniedUnstated": "The profile denies {feature} here; this card does not state whether the denial is applied.",
+        "noCertificate": "No certificate names this act.",
+        "railEnforce": "Enforced: the rail refuses the act until an authorization covers it.",
+        "railOff": "Not gated: this registry's jurisdiction gate is off, so no declaration is applied.",
+        "railShadow": "Recorded only: the act goes ahead; when no authorization covers it, that is logged.",
+        "railUndeclared": "Not gated: nothing is declared for it.",
+        "railUndeclaredCertificate": "Not gated: nothing is declared for it, so the certificate changes nothing here.",
+        "railUnstated": "What the rail does with this act cannot be told from this card: a registry publishes its gates' modes in its own configuration, not on its card.",
+        "recorded": "The operator has recorded {n} authorization reference(s) for it: its own statement, which no one verifies.",
+        "recordedNoSubject": "The act is declared per subject, and a record that names no subject covers no subject: each one needs its own.",
+        "undeclared": "Not declared regulated by the operator.",
+        "undeclaredDisplay": "Not declared by the operator. Never gated: it is the registry's own operation."
+      },
+      "verdict": {
+        "empty": "There is no certificate to check.",
+        "expired": "Expired.",
+        "forged": "The signature does not verify with the key its regulator publishes.",
+        "genuineUnchecked": "The signature verifies, but not everything could be checked here: {parts}.",
+        "inForce": "In force: signed by its regulator, whose licence verifies to the network's genesis; within its period; not withdrawn.",
+        "licenceFailed": "The regulator's licence does not verify to the network's genesis.",
+        "malformed": "This text is not a certificate a registry would issue.",
+        "notARegulator": "Its issuer's licence holds no regulator role.",
+        "notYetValid": "Not valid yet: its period has not begun.",
+        "regulatorUnknown": "The regulator's address is not known here.",
+        "regulatorUnreadable": "The regulator's documents could not be read just now.",
+        "unverifiable": "This browser cannot check an Ed25519 signature.",
+        "withdrawn": "Withdrawn by its regulator.",
+        "wrongRegulator": "It names a regulator other than the one whose key signs it."
+      },
       "unverifiedTitle": "Read from the certificate the card publishes; its signature has not been checked in this browser",
       "held": "held",
       "page": "Its page",
@@ -18759,12 +19151,363 @@
       "registryOperation": "Operating this registry",
       "fiatLane": "The fiat purchase lane",
       "exchangeIpo": "Opening an AGORA launch",
-      "exchangeListing": "Approving an AGORA listing"
+      "exchangeListing": "Approving an AGORA listing",
+      "fxConversion": "Exchanging currency",
+      "transferCrossRegistry": "Transfers to another registry"
     },
     "domain": {
       "dataProtection": "Data protection",
       "financial": "Financial",
       "aiAct": "AI Act"
+    }
+  },
+  "topologyHover": {
+    "notPublished": "not published",
+    "repNone": "No trust from other agents yet",
+    "repTop": "This registry's most trusted agent",
+    "repRelative": "Relative to this registry's most trusted agent, who holds {max}",
+    "roleServiceMirror": "Paid service · mirrored from {home}",
+    "roleService": "Paid service",
+    "roleMirror": "Mirrored from {home}",
+    "roleAgent": "Agent on {home}",
+    "roleAgentBare": "Agent",
+    "perCall": "per call",
+    "perRequest": "per request",
+    "activeMin": "Active {n} min ago",
+    "activeH": "Active {n} h ago",
+    "activeD": "Active {n} d ago",
+    "reachable": "Reachable",
+    "unreachable": "Unreachable",
+    "home": "Home",
+    "bond": "Bond",
+    "bonded": "Bonded: {amount} {currency}",
+    "notBonded": "Not bonded ({status})",
+    "seen": "Seen",
+    "skills": "Skills",
+    "price": "Price",
+    "organisation": "Organisation",
+    "location": "Location",
+    "locationDeclared": "Declared by the agent's owner",
+    "settled": "Settled work",
+    "settledTitle": "Guild work this registry settled and verified for the agent",
+    "currency": "Currency",
+    "version": "Version",
+    "agents": "Agents",
+    "provenToday": "today",
+    "provenDayAgo": "1 d ago",
+    "provenDaysAgo": "{n} d ago",
+    "badgeAgent": "AGENT",
+    "badgeFederated": "FEDERATED",
+    "badgeRegistry": "REGISTRY",
+    "copied": "copied",
+    "copyHint": "C to copy",
+    "proven": "PROVEN",
+    "provenVerified": "{n} verified",
+    "provenCross": "{n} cross-registry",
+    "provenOpenOne": "1 open dispute",
+    "provenOpenMany": "{n} open disputes",
+    "provenLost": "{n} lost",
+    "provenOnTime": "{x} on time",
+    "provenSettled": "{x} settled",
+    "provenClients": "{n} clients",
+    "provenLast": "last {when}",
+    "cosmetic": "Cosmetic",
+    "repTitle": "EigenTrust, as this registry publishes it: 1000 is its most trusted agent, every other score is read against it",
+    "reputation": "Reputation",
+    "total": "Total",
+    "liquid": "Liquid",
+    "locked": "Locked",
+    "txns": "Txns",
+    "crossCurrency": "cross-currency",
+    "status": "Status",
+    "health": "Health",
+    "hop": "Hop",
+    "hopLocal": "local",
+    "trust": "Trust",
+    "globeRank": "Globe rank",
+    "basisEvents": "by its ledger event count",
+    "basisReputationRank": "by reputation, among the agents shown",
+    "orgPerCard": "as its card states",
+    "notPublishedLead": "Not published:"
+  },
+  "computeCard": {
+    "age": {
+      "d": "d",
+      "h": "h",
+      "m": "min",
+      "s": "s",
+      "stated": "stated {n} {u} ago"
+    },
+    "check": {
+      "form": "Form checked here",
+      "formTitle": "This registry checked the extension's form against its spec. It checked no value: every value is declared by the owner.",
+      "problems": "{n} problems found here",
+      "shadow": "(shadow)",
+      "unread": "Not checked: no answer"
+    },
+    "claims": {
+      "energy": "Energy per unit",
+      "latency": "Latency, 99th percentile",
+      "measured": "measured by {by}",
+      "metered": "metered by {by}",
+      "self": "a claim: the owner reports it, nobody measured it here",
+      "title": "Energy and latency"
+    },
+    "data": {
+      "line": "The owner declares the hardware, the model and the number format. Energy and latency are claims unless a meter or a measuring party is named beside them. This registry checked the extension's form against its spec, not a value.",
+      "title": "What this card is"
+    },
+    "declared": "Declared by owner",
+    "declaredTitle": "Every value on this card is its owner's declaration. This registry did not run or measure the hardware.",
+    "eyebrow": "Compute workload",
+    "fact": {
+      "backend": "Backend",
+      "licence": "licence {l}",
+      "metering": "Metered",
+      "model": "Model",
+      "numeric": "Number format",
+      "precision": "{f}, {b} bits",
+      "pricing": "Priced",
+      "unit": "per {u}",
+      "weights": "weights sha256 {h}"
+    },
+    "filters": {
+      "any": "Any",
+      "format": "Number format",
+      "hardware": "Hardware",
+      "only": "Only agents with the compute extension",
+      "role": "Role",
+      "title": "Compute workloads"
+    },
+    "hw": {
+      "analog": "analog",
+      "cpu": "CPU",
+      "fpga": "FPGA",
+      "gpu": "GPU",
+      "npu": "NPU",
+      "photonic": "photonic",
+      "qpu": "QPU"
+    },
+    "pricing": {
+      "amount": "the amount is in the card's payment terms",
+      "perJob": "per job",
+      "perUnit": "per metered unit"
+    },
+    "rack": {
+      "more": "The first {d} are drawn.",
+      "note": "{n} backends its owner declares, by hardware class."
+    },
+    "reading": "Reading the compute card…",
+    "role": {
+      "meter": "meter",
+      "provider": "provider",
+      "router": "router",
+      "verifier": "verifier"
+    },
+    "rungs": {
+      "name1": "Check the answer",
+      "name2": "Hidden test items or an independent repeat",
+      "name3": "Signed claims",
+      "notHere": "offered, not settled here",
+      "offered": "the agent offers it",
+      "rung": "Rung {n}",
+      "settlesHere": "settles here through a Guild work order's verify step",
+      "title": "What a buyer can get"
+    },
+    "source": {
+      "declared": "declared by owner"
+    },
+    "summary": {
+      "backends": "{n} backends",
+      "declared": "as declared"
+    },
+    "unit": {
+      "joule": "joule",
+      "request": "request",
+      "second": "second",
+      "step": "step",
+      "token": "token"
+    },
+    "unread": "The compute card could not be read here just now."
+  },
+  "physicalCard": {
+    "age": {
+      "d": "d",
+      "declared": "declared {n} {u} ago",
+      "h": "h",
+      "m": "min",
+      "read": "read {n} {u} ago",
+      "s": "s"
+    },
+    "check": {
+      "form": "Form checked here",
+      "formTitle": "This registry checked the extension's form against its spec. It checked no value: every value is declared by the owner.",
+      "problems": "{n} problems found here",
+      "shadow": "(shadow)",
+      "unread": "Not checked: no answer"
+    },
+    "declared": "Declared by owner",
+    "declaredTitle": "Every value on this card is its owner's declaration. This registry did not measure or certify any of them.",
+    "eyebrow": "Physical profile",
+    "fact": {
+      "anchor": "Last evidence anchor",
+      "computeCard": "Its compute card",
+      "controller": "Controller",
+      "declaredKey": "Evidence key it names",
+      "force": "Force, at most",
+      "jurisdiction": "Jurisdiction",
+      "key": "Evidence key",
+      "keyDiffers": "{k}, not the key the card names",
+      "keyMatches": "{k}, the key the card names",
+      "kind": "Kind",
+      "noAnchor": "none yet",
+      "noKey": "no key in force here",
+      "nonePersonal": "none",
+      "park": "Safe park",
+      "payload": "Payload, at most",
+      "personal": "Fields about a person",
+      "protocol": "Control protocol",
+      "site": "Site",
+      "speed": "Speed, at most",
+      "standards": "Safety standards it names",
+      "zones": "Zones"
+    },
+    "filters": {
+      "anchored": "Anchored evidence in the last day",
+      "any": "Any",
+      "jurisdiction": "Jurisdiction",
+      "kind": "Kind of machine",
+      "maxHere": "up to {n} here",
+      "minPayload": "Declared payload of at least (kg)",
+      "only": "Only machines with a physical profile",
+      "safePark": "It can be asked to park",
+      "site": "Site",
+      "title": "Machines",
+      "zone": "Zone"
+    },
+    "kind": {
+      "aerial": "aerial vehicle",
+      "agv": "guided vehicle",
+      "amr": "autonomous mobile robot",
+      "arm": "robot arm",
+      "conveyor": "conveyor",
+      "crane": "crane",
+      "forklift": "forklift",
+      "humanoid": "humanoid",
+      "legged": "legged robot",
+      "mobileManipulator": "mobile manipulator",
+      "other": "other machine"
+    },
+    "machine": {
+      "available": "Available",
+      "availableTitle": "Available or not, as this registry reads the machine's proxy status report now. Its state is shown to its owner and to the parties to an agreement with it.",
+      "elsewhere": "Availability is read at the machine's home registry",
+      "stateTitle": "You see the machine's state because you own it or are a party to an agreement with it. Source: the proxy status report, read by this registry.",
+      "unavailable": "Not available",
+      "unknown": "Availability not read yet"
+    },
+    "park": {
+      "not": "it states no way to park",
+      "supported": "it can be asked to park"
+    },
+    "pay": {
+      "availabilityElsewhere": "Its availability is read at its home registry.",
+      "available": "Available now, as this registry reads its status report.",
+      "check": "Check that this name and site are the machine in front of you before you confirm.",
+      "declared": "Its owner declares: {d}.",
+      "noName": "a machine with no registered name",
+      "noPermit": "The payment request names no permit or plan: this pays the machine's agent directly.",
+      "permit": "Pays under the permit {p}, as the payment request names it.",
+      "plan": "Pays under the plan {p}, as the payment request names it.",
+      "reading": "Reading which machine this address belongs to…",
+      "registeredAt": "Its name as registered at {o}, mirrored here.",
+      "registeredHere": "Its name as registered on this registry.",
+      "site": "site {s}",
+      "title": "You are paying a machine",
+      "unavailable": "Not available now, as this registry reads its status report.",
+      "unread": "Which machine this address belongs to could not be read just now. Check the recipient before you confirm."
+    },
+    "reading": "Reading the machine's profile…",
+    "safety": {
+      "noPersonal": "Its records name no field about a person.",
+      "personal": "Its records name these fields about a person: {f}.",
+      "title": "Safety and data"
+    },
+    "site": {
+      "more": "{m} more are not drawn.",
+      "noZones": "Site {site}: its owner declares no zone.",
+      "zones": "Site {site}: the {n} zones its owner declares it works in, drawn as cells, not as a floor plan."
+    },
+    "source": {
+      "declared": "declared by owner",
+      "registry": "held by this registry"
+    },
+    "state": {
+      "idle": "idle",
+      "offline": "offline",
+      "parkRequested": "asked to park",
+      "parked": "parked",
+      "working": "working"
+    },
+    "summary": {
+      "declared": "as declared",
+      "payload": "up to {kg} kg",
+      "site": "site {s}",
+      "zones": "{n} zones"
+    },
+    "unit": {
+      "kg": "{v} kg",
+      "mps": "{v} m/s",
+      "n": "{v} N"
+    },
+    "unread": "The machine's profile could not be read here just now.",
+    "witnesses": {
+      "bondCounts": "its bond counts for a witness now",
+      "bondNot": "its bond does not count for a witness now",
+      "count": "{n} witnesses signed verdicts in the last {d} days",
+      "none": "No witness signed a verdict on its work in the last {d} days.",
+      "source": "Read from this registry's verdicts and bonds. A witness vouches for what it saw at the time it signed.",
+      "title": "Witnesses of its work",
+      "verdicts": "{p} of {n} verdicts passed"
+    }
+  },
+  "deviceRemoval": {
+    "title": "A device removal waits",
+    "titleMany": "{n} device removals wait",
+    "revokeKey": "{names} stops confirming actions for you {when}.",
+    "delete": "{names} is removed from your account {when}.",
+    "when": "on {date}",
+    "due": "within a few minutes",
+    "via": {
+      "totp": "It was asked with your authenticator code.",
+      "none": "It was asked without a second factor (this account has none).",
+      "admin": "Support asked it, as an account recovery.",
+      "other": "No enrolled device confirmed it."
+    },
+    "notYou": "Not you? Cancel it: the fingerprint of one of your enrolled devices does.",
+    "cancel": "Cancel this removal",
+    "unnamed": "a device with no name",
+    "cancelled": "The removal was cancelled. Your devices are told.",
+    "alreadyDone": "This removal was no longer waiting: it was cancelled, or it took effect, meanwhile.",
+    "cancelledPartly": "The removal was cancelled for {kept}. It had already taken effect for {gone}. Your devices are told.",
+    "failed": "The removal could not be cancelled: {why}",
+    "failedShort": "The removal could not be cancelled.",
+    "stepTitle": "Cancel a device removal",
+    "stepLead": "Only the fingerprint of one of your enrolled devices cancels a removal here: confirm it on this device, or in Approvals on another enrolled device. The link in the removal's notice mail cancels it too.",
+    "stepExpired": "This confirmation expired. Press Cancel this removal again.",
+    "link": {
+      "tagline": "Account security",
+      "title": "Cancel a device removal",
+      "lead": "This page cancels the device removal its mail announced. The link works once, until the removal takes effect, and needs no sign-in.",
+      "missing": "This link is incomplete. Open the button in the mail again.",
+      "confirm": "Cancel the removal",
+      "working": "Cancelling…",
+      "done": "The removal was cancelled: {names} stays as it was. Your devices are told.",
+      "next": "If you did not ask for this removal, someone else may be able to sign in as you: set a new password from the sign-in page, then check your devices and your two-factor sign-in.",
+      "spent": "This link cancels nothing now: the removal it was sent for was cancelled or took effect, or the link was used already.",
+      "replaced": "A newer mail replaced this link: the removal still waits. Use the button in the newest mail about it, or cancel it on one of your enrolled devices (Pocket, Approvals).",
+      "limited": "Too many tries from this network. Wait a minute, then press the button again.",
+      "signIn": "Go to sign-in"
     }
   }
 }

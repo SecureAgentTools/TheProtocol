@@ -11,7 +11,7 @@ import logging
 import os
 import types
 from datetime import datetime, timedelta, timezone
-from typing import Optional, Tuple
+from typing import NamedTuple, Optional, Tuple
 
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -152,17 +152,122 @@ def _tell_expired(unused_rows, consumed_rows) -> None:
         logger.debug("[A2APay] expiry notices skipped", exc_info=True)
 
 
+HELD_WINDOW = timedelta(seconds=180)      # three sweeps: a kept token never lapses between two of them
+KEEP_PAGE = 500
+KEEP_PAGES = 20
+
+
+class Kept(NamedTuple):
+    """What the keeper did: `n` tokens kept or given their hour; `checked_to`, when its pages ran out before the tokens
+    due did, the end of the last token it read (a token due at or after it was not asked about, and must not lapse
+    this sweep); None when it read every token due."""
+    n: int
+    checked_to: Optional[datetime] = None
+
+
+async def _keep_held_tokens(db: AsyncSession, now: datetime) -> Kept:
+    """V0683 83-FE: a live token (authorized, or verified and not yet settled) whose payer's account a hold placed in
+    enforce binds is not expired: the TEG refuses its settle while the hold stands (423; the token goes back,
+    routers/a2a_payment._put_back_held). While such a hold binds, each sweep that finds the token near its end moves the
+    end on to an hour (the longest a token may live) from the sweep; once the hold has ended, here and at the TEG, a
+    token from before that end lives until an hour after it, so its payer has that hour to settle it again. Holds of
+    every source count, whatever this registry's switch says now (the TEG keeps a hold placed in enforce until its
+    release lands). Asked quietly, soonest end first, in pages; returns the tokens kept or given their hour, and how far
+    the pages reached when they ran out (Kept.checked_to: the sweep then lapses only tokens due before it). Raises when
+    the holds cannot be read (the sweep then expires nothing). A payer whose purse cannot be read keeps its tokens to
+    the next sweeps (HELD_WINDOW from this one, not an hour: it may be held, or free), and the others are asked on."""
+    from ..services import funds_hold
+    from ..routers.a2a_payment import MAX_TTL_SECONDS
+    life = timedelta(seconds=MAX_TTL_SECONDS)
+    binding, ended = await funds_hold.kept_payers(db, now - life)
+    if not binding and not ended:
+        return Kept(0)
+    live = [A2APaymentStatus.AUTHORIZED.value, A2APaymentStatus.CONSUMED.value]
+    T = A2APaymentAuthorization
+    upto = now + (life if ended else HELD_WINDOW)
+    purses: dict = {}
+    keep: list = []
+    spare: list = []        # tokens of payers whose purse could not be read: to the next sweeps only
+    extend: dict = {}       # the new end -> the tokens given it
+    after = None
+    checked_to: Optional[datetime] = None
+    unreadable = 0
+    for page_no in range(KEEP_PAGES):
+        q = select(T.id, T.caller_did, T.created_at, T.expires_at).where(T.status.in_(live)).where(T.expires_at < upto)
+        if after is not None:
+            q = q.where(or_(T.expires_at > after[0], and_(T.expires_at == after[0], T.id > after[1])))
+        rows = (await db.execute(q.order_by(T.expires_at, T.id).limit(KEEP_PAGE))).all()
+        for tid, caller, created, ends in rows:
+            if caller not in purses:
+                try:
+                    async with db.begin_nested():       # a failed read leaves the sweep's transaction usable
+                        purses[caller] = await funds_hold.purse_of(db, caller)
+                except Exception:  # noqa: BLE001
+                    purses[caller] = None
+                    unreadable += 1
+            purse = purses[caller]
+            if purse is None:
+                if ends < now + HELD_WINDOW:
+                    spare.append(tid)
+            elif purse in binding:
+                if ends < now + HELD_WINDOW:
+                    keep.append(tid)
+            elif purse in ended:
+                until = ended[purse] + life
+                if (created is None or created < ended[purse]) and ends < until:
+                    extend.setdefault(until, []).append(tid)
+        if len(rows) < KEEP_PAGE:
+            break
+        after = (rows[-1][3], rows[-1][0])
+        if page_no == KEEP_PAGES - 1:
+            checked_to = after[0]
+    if checked_to is not None:
+        logger.warning("[A2APay] the keeper read %d tokens due before %s and stopped: those due from %s on are asked "
+                       "about next sweep, and none of them lapses before", KEEP_PAGES * KEEP_PAGE, upto.isoformat(),
+                       checked_to.isoformat())
+    if unreadable:
+        logger.error("[A2APay] the purses of %d payer(s) could not be read: their tokens are kept to the next sweeps "
+                     "(%d s), no longer", unreadable, int(HELD_WINDOW.total_seconds()))
+    n = 0
+    if keep:
+        n += (await db.execute(update(T).where(T.id.in_(keep)).where(T.status.in_(live))
+                               .values(expires_at=now + life))).rowcount or 0
+    if spare:                # counted in the error above, not as kept for a hold
+        await db.execute(update(T).where(T.id.in_(spare)).where(T.status.in_(live))
+                         .where(T.expires_at < now + HELD_WINDOW).values(expires_at=now + HELD_WINDOW))
+    for until, ids in extend.items():
+        n += (await db.execute(update(T).where(T.id.in_(ids)).where(T.status.in_(live)).where(T.expires_at < until)
+                               .values(expires_at=until))).rowcount or 0
+    if keep or spare or extend:
+        await db.commit()
+    if n:
+        logger.info("[A2APay] %d token(s) kept past their lifetime: their payers' funds are held, or were until less "
+                    "than an hour ago", n)
+    return Kept(n, checked_to)
+
+
 async def _expire_stale_tokens():
     """Find and expire tokens past their TTL + recover stale settlements."""
     try:
         async with async_session_factory() as db:
             now = datetime.now(timezone.utc)
+            # V0683 83-FE: a token a hold keeps must not lapse because the holds could not be read: then no token
+            # expires this sweep (the next sweep asks again); the recovery of stale settlements below still runs
+            lapse_before = now
+            try:
+                kept = await _keep_held_tokens(db, now)
+                if kept.checked_to is not None and kept.checked_to < lapse_before:
+                    lapse_before = kept.checked_to      # V0683 83-FE: a token the keeper did not reach does not lapse
+            except Exception:  # noqa: BLE001
+                await db.rollback()
+                lapse_before = datetime(1970, 1, 1, tzinfo=timezone.utc)
+                logger.error("[A2APay] the held tokens could not be read: no token expires this sweep", exc_info=True)
 
             # 1. Expire AUTHORIZED tokens past TTL
             result = await db.execute(
                 update(A2APaymentAuthorization)
                 .where(A2APaymentAuthorization.status == A2APaymentStatus.AUTHORIZED.value)
-                .where(A2APaymentAuthorization.expires_at < now)
+                .where(A2APaymentAuthorization.expires_at < lapse_before)
                 .values(status=A2APaymentStatus.EXPIRED.value)
                 # V0652 (af): who to tell (each row changes status once, so each is told once)
                 .returning(A2APaymentAuthorization.caller_did, A2APaymentAuthorization.target_agent_did)
@@ -180,7 +285,7 @@ async def _expire_stale_tokens():
             result_consumed = await db.execute(
                 update(A2APaymentAuthorization)
                 .where(A2APaymentAuthorization.status == A2APaymentStatus.CONSUMED.value)
-                .where(A2APaymentAuthorization.expires_at < now)
+                .where(A2APaymentAuthorization.expires_at < lapse_before)
                 .values(status=A2APaymentStatus.EXPIRED.value)
                 .returning(A2APaymentAuthorization.caller_did, A2APaymentAuthorization.target_agent_did)
             )

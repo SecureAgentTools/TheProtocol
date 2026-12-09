@@ -1633,37 +1633,37 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         tier="2",
         arguments={"title": "", "total_budget": 1, "steps": [{"key": "a", "role": "probe", "budget": 1}], "agent_jwt": "${sentinel_jwt}"},
         expect_status="error_4xx", expect_error_message_contains=["title is required", "The Guild is disabled on this registry"],
-        success_path_unmeasured="the success is measured by WF5's proofs (an organization's run on the sandbox: created, started, a step posted again and skipped, cancelled), which need the Guild and the organization's door on",
+        success_path_unmeasured="an agent's own workflow is measured by lifecycle earn_agent_workflows (V0682 82-SL: created, started, a step posted again and skipped, cancelled, every order its steps posted cancelled and the owner holding what it held before) on a sandbox target torn down after its run (MCP_TESTER_EPHEMERAL_TARGET), and it keeps this refusal as a refusal row; an organization's run by WF5's proofs, which need the organization's door on",
     ),
     "theprotocol_getWorkflow": McpContract(
         tier="2",
         arguments={"workflow_id": "wf_000000000000000000000000", "agent_jwt": "${sentinel_jwt}"},
         expect_status="error_4xx", expect_error_message_contains=["Workflow not found", "The Guild is disabled on this registry"],
-        success_path_unmeasured="the success is measured by WF5's proofs (an organization's run on the sandbox: created, started, a step posted again and skipped, cancelled), which need the Guild and the organization's door on",
+        success_path_unmeasured="an agent's own workflow is measured by lifecycle earn_agent_workflows (V0682 82-SL: created, started, a step posted again and skipped, cancelled, every order its steps posted cancelled and the owner holding what it held before) on a sandbox target torn down after its run (MCP_TESTER_EPHEMERAL_TARGET), and it keeps this refusal as a refusal row; an organization's run by WF5's proofs, which need the organization's door on",
     ),
     "theprotocol_startWorkflow": McpContract(
         tier="2",
         arguments={"workflow_id": "wf_000000000000000000000000", "agent_jwt": "${sentinel_jwt}"},
         expect_status="error_4xx", expect_error_message_contains=["Workflow not found", "The Guild is disabled on this registry"],
-        success_path_unmeasured="the success is measured by WF5's proofs (an organization's run on the sandbox: created, started, a step posted again and skipped, cancelled), which need the Guild and the organization's door on",
+        success_path_unmeasured="an agent's own workflow is measured by lifecycle earn_agent_workflows (V0682 82-SL: created, started, a step posted again and skipped, cancelled, every order its steps posted cancelled and the owner holding what it held before) on a sandbox target torn down after its run (MCP_TESTER_EPHEMERAL_TARGET), and it keeps this refusal as a refusal row; an organization's run by WF5's proofs, which need the organization's door on",
     ),
     "theprotocol_postWorkflowStepAgain": McpContract(
         tier="2",
         arguments={"workflow_id": "wf_000000000000000000000000", "step_key": "a", "agent_jwt": "${sentinel_jwt}"},
         expect_status="error_4xx", expect_error_message_contains=["Workflow not found", "The Guild is disabled on this registry"],
-        success_path_unmeasured="the success is measured by WF5's proofs (an organization's run on the sandbox: created, started, a step posted again and skipped, cancelled), which need the Guild and the organization's door on",
+        success_path_unmeasured="an agent's own workflow is measured by lifecycle earn_agent_workflows (V0682 82-SL: created, started, a step posted again and skipped, cancelled, every order its steps posted cancelled and the owner holding what it held before) on a sandbox target torn down after its run (MCP_TESTER_EPHEMERAL_TARGET), and it keeps this refusal as a refusal row; an organization's run by WF5's proofs, which need the organization's door on",
     ),
     "theprotocol_skipWorkflowStep": McpContract(
         tier="2",
         arguments={"workflow_id": "wf_000000000000000000000000", "step_key": "a", "agent_jwt": "${sentinel_jwt}"},
         expect_status="error_4xx", expect_error_message_contains=["Workflow not found", "The Guild is disabled on this registry"],
-        success_path_unmeasured="the success is measured by WF5's proofs (an organization's run on the sandbox: created, started, a step posted again and skipped, cancelled), which need the Guild and the organization's door on",
+        success_path_unmeasured="an agent's own workflow is measured by lifecycle earn_agent_workflows (V0682 82-SL: created, started, a step posted again and skipped, cancelled, every order its steps posted cancelled and the owner holding what it held before) on a sandbox target torn down after its run (MCP_TESTER_EPHEMERAL_TARGET), and it keeps this refusal as a refusal row; an organization's run by WF5's proofs, which need the organization's door on",
     ),
     "theprotocol_cancelWorkflow": McpContract(
         tier="2",
         arguments={"workflow_id": "wf_000000000000000000000000", "agent_jwt": "${sentinel_jwt}"},
         expect_status="error_4xx", expect_error_message_contains=["Workflow not found", "The Guild is disabled on this registry"],
-        success_path_unmeasured="the success is measured by WF5's proofs (an organization's run on the sandbox: created, started, a step posted again and skipped, cancelled), which need the Guild and the organization's door on",
+        success_path_unmeasured="an agent's own workflow is measured by lifecycle earn_agent_workflows (V0682 82-SL: created, started, a step posted again and skipped, cancelled, every order its steps posted cancelled and the owner holding what it held before) on a sandbox target torn down after its run (MCP_TESTER_EPHEMERAL_TARGET), and it keeps this refusal as a refusal row; an organization's run by WF5's proofs, which need the organization's door on",
     ),
     "theprotocol_guildOrgCancel": McpContract(
         tier="2",
@@ -2842,17 +2842,20 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
                    "agent_jwt": "${sentinel_jwt}"},
         expect_status="error_4xx", expect_error_message_contains=["Order not found"],
         success_path_unmeasured="naming a test needs an open order of the caller's own with no bid and an attestor agent unrelated to "
-                                "it, and the test stays with the order for good; the success is measured by the registry's tests on a "
-                                "real database (tests/test_mcp_acceptance_tools_v0677_db.py), never by a walk: this call is the refusal "
-                                "that writes nothing",
+                                "it, and the test stays with the order for good: lifecycle earn_acceptance_tests (V0682 82-SL) names one "
+                                "on an order of the run's own, with the fixture tag, where the target states sandbox, and keeps this "
+                                "refusal as a refusal row; the registry's tests on a real database hold the rest "
+                                "(tests/test_mcp_acceptance_tools_v0677_db.py): this call is the refusal that writes nothing",
     ),
     "theprotocol_fileAcceptanceVerdict": McpContract(
         tier="2",
         arguments={"rail": "guild_work_order", "ref": "gwo_000000000000000000000000",
                    "verdict": {"type": "theprotocol.acceptance-verdict/1", "outcome": "passed"}, "agent_jwt": "${sentinel_jwt}"},
         expect_status="error_4xx", expect_error_message_contains=["Order not found"],
-        success_path_unmeasured="a verdict needs a delivered order with an agreed test and the agreed checker's Ed25519 key, which no "
-                                "run holds; the success is measured by the registry's tests on a real database "
+        success_path_unmeasured="a verdict needs a delivered order with an agreed test and the agreed checker's Ed25519 key: lifecycle "
+                                "earn_acceptance_tests (V0682 82-SL) files one signed by the run's own attestor, whose key an admin "
+                                "rotated in that run, on its own order, where the target states sandbox, and keeps this refusal as a "
+                                "refusal row; the registry's tests on a real database hold the rest "
                                 "(tests/test_mcp_acceptance_tools_v0677_db.py): this call is the refusal that writes nothing",
     ),
     # V0669 C6, B2-d (session-code, gwo_9e712b4f): the main line's code-change rail (mcp/tools_code_changes.py). The three
@@ -5325,6 +5328,57 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         expect_error_message_contains=["Failed to reply to ticket #999999"],   # V0551: without the status (as above)
         override_coverage_fan=True,
         notes="V0550 pin (rule 1): the probe's own nonexistent target; refused on the frame and both operators in round 15.",
+    ),
+    # V0682 82-FH: the holds in force (with the hold off: mode off and no holds), then the funds hold's acts and its
+    # context read, each against the probe's own nonexistent agent or hold: refused before presence and before anything
+    # is written (an act on a hold reads its agent, then its hold, first)
+    "theprotocol_getFundsHolds": McpContract(
+        tier="admin",
+        expect_keys=["mode", "presence", "holds"],
+        notes="V0682 82-FH: the funds holds in force on this registry, with the registry's two switches.",
+    ),
+    "theprotocol_getFundsHoldContext": McpContract(
+        tier="admin",
+        arguments={"agent_did": "did:theprotocol:phase6-no-such-agent"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["Agent did:theprotocol:phase6-no-such-agent not found"],
+        override_coverage_fan=True,
+        notes="V0682 82-FH: the context read of an agent that does not exist.",
+    ),
+    "theprotocol_placeFundsHold": McpContract(
+        tier="admin",
+        arguments={"agent_did": "did:theprotocol:phase6-no-such-agent",
+                   "reason": "phase-6 sweep probe of an agent that does not exist"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["Agent did:theprotocol:phase6-no-such-agent not found"],
+        override_coverage_fan=True,
+        notes="V0682 82-FH: a hold on an agent that does not exist, refused before presence and before the TEG.",
+    ),
+    "theprotocol_renewFundsHold": McpContract(
+        tier="admin",
+        arguments={"agent_did": "did:theprotocol:phase6-no-such-agent", "hold_id": "phase6-no-such-hold"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["no funds hold phase6-no-such-hold"],
+        override_coverage_fan=True,
+        notes="V0682 82-FH: a hold that does not exist, refused before presence.",
+    ),
+    "theprotocol_releaseFundsHold": McpContract(
+        tier="admin",
+        arguments={"agent_did": "did:theprotocol:phase6-no-such-agent", "hold_id": "phase6-no-such-hold"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["no funds hold phase6-no-such-hold"],
+        override_coverage_fan=True,
+        notes="V0682 82-FH: a hold that does not exist, refused before presence.",
+    ),
+    "theprotocol_escalateFundsHold": McpContract(
+        tier="admin",
+        arguments={"agent_did": "did:theprotocol:phase6-no-such-agent", "hold_id": "phase6-no-such-hold",
+                   "max_amount": "1", "slash_ref": "slash-phase6-no-such-action"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["no funds hold phase6-no-such-hold"],
+        override_coverage_fan=True,
+        notes="V0682 82-FH: a hold that does not exist, refused before presence and before the TEG. V0683 83-FE: an "
+              "escalation names the slash it lets take; the missing hold is refused before the slash is read.",
     ),
     "theprotocol_suspendAgent": McpContract(
         tier="admin",

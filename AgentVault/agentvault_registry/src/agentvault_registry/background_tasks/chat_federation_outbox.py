@@ -39,6 +39,22 @@ DUE_POLL_SECONDS = float(os.getenv("CHAT_FEDERATION_OUTBOX_POLL", "1"))
 
 _running = False
 
+# V0682 82-DP: what the outbox still holds, for the stack's warning rule (monitoring/prometheus_alerts.yml): how many rows
+# wait and when the oldest was queued (0 when none waits; the rule reads its age against time(), so a waiting row's age
+# keeps growing between two cycles). Set by the leader after each drain; livemostrecent, so the leader's value is read.
+try:
+    from prometheus_client import Gauge
+    OUTBOX_WAITING_ROWS = Gauge(
+        "chat_federation_outbox_waiting_rows",
+        "Chat federation outbox rows not delivered and not dropped (a given-up row included), at the leader's last drain.",
+        multiprocess_mode="livemostrecent")
+    OUTBOX_OLDEST_WAITING = Gauge(
+        "chat_federation_outbox_oldest_waiting_unixtime",
+        "When the oldest chat federation outbox row still waiting was queued (unix seconds); 0 when none waits.",
+        multiprocess_mode="livemostrecent")
+except Exception:  # pragma: no cover: the client is optional at import time
+    OUTBOX_WAITING_ROWS = OUTBOX_OLDEST_WAITING = None
+
 # The cycle summary lives in REDIS, not in module memory. This registry runs 32
 # gunicorn workers: the leader that drains the outbox is ONE of them, so a
 # status request served by any other worker would read its own untouched zeros
@@ -93,9 +109,23 @@ async def outbox_stats() -> dict:
         return {"cycles": None, "note": f"worker state unreadable: {type(e).__name__}"}
 
 
+async def publish_waiting(db) -> None:
+    """V0682 82-DP: the waiting rows and the time the oldest was queued, into the two gauges."""
+    from ..services import chat_delivery
+    n, oldest = await chat_delivery.waiting_totals(db)
+    if OUTBOX_WAITING_ROWS is not None:
+        OUTBOX_WAITING_ROWS.set(n)
+    if OUTBOX_OLDEST_WAITING is not None:
+        OUTBOX_OLDEST_WAITING.set(oldest.timestamp() if n and oldest is not None else 0)
+
+
 async def _drain_once() -> None:
     async with async_session_factory() as db:
         out = await fed.drain_outbox(db)
+        try:
+            await publish_waiting(db)
+        except Exception as e:  # noqa: BLE001: the drain is done; the gauges keep their last value, and this says so
+            logger.warning("[CHATFED] outbox: the waiting rows could not be read for the gauges: %s", type(e).__name__)
     await _publish_stats(out)
     if out["considered"]:
         logger.info("[CHATFED] outbox: considered=%s delivered=%s failed=%s",

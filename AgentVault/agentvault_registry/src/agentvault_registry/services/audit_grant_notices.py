@@ -36,14 +36,20 @@ ORG_READ_NOUNS: Dict[str, Tuple[str, str]] = {
     "work_orders": ("its Guild work orders", "ihre Gildenaufträge"),
     "release_lines": ("its release lines", "ihre Release-Linien"),
     "content_changes": ("its content changes, its compliance packs among them", "ihre Inhaltsänderungen, darunter ihre Compliance-Pakete"),
+    # V0683 83-GR: the ledger reads (a grant opened from V0683 on), parties outside the organization unnamed
+    "ledger_search": ("a search of its accounts' ledger events, other parties unnamed",
+                      "eine Suche in den Buchungen ihrer Konten, andere Beteiligte ohne Namen"),
+    "ledger_trace": ("the legs of a transaction of its accounts", "die Teile einer Transaktion ihrer Konten"),
+    "ledger_findings": ("the ledger checks over its accounts", "die Prüfungen der Buchungen ihrer Konten"),
 }
 NOT_A_NOUN = frozenset({"openings"})
 
 
-def what_may_be_read() -> Tuple[str, str]:
-    """The organization's reads as one English and one German phrase, in the order the grant lists them."""
+def what_may_be_read(version: Any = None) -> Tuple[str, str]:
+    """The organization's reads as one English and one German phrase, in the order the grant lists them: the reads of the grant's own list
+    (its reads_version; none named: the list a grant opened now covers)."""
     from agentvault_registry.services import audit_grants as ag
-    names = [r["name"] for r in ag.read_list("organization") if r["name"] not in NOT_A_NOUN]
+    names = [r["name"] for r in ag.read_list("organization", version or ag.READS_VERSION) if r["name"] not in NOT_A_NOUN]
     return "; ".join(ORG_READ_NOUNS[n][0] for n in names), "; ".join(ORG_READ_NOUNS[n][1] for n in names)
 
 
@@ -80,7 +86,7 @@ def _two(en: str, de: str) -> str:
 
 def opened_notice(grant: Any, org_name: str, who: str) -> Tuple[str, str]:
     """(title, body) of the opening notice."""
-    what_en, what_de = what_may_be_read()
+    what_en, what_de = what_may_be_read(getattr(grant, "reads_version", None))
     until = until_text(getattr(grant, "expires_at", None))
     purpose = _purpose(grant)
     title = "An audit grant was opened over your organization / Ein Prüfzugriff wurde für Ihre Organisation eröffnet"

@@ -650,11 +650,14 @@ async def lifecycle_earn_downloads_as_served(rpc: Any, parse: Any, bag: Any, out
         return tool_row(MANIFEST, outcomes, "1", False, code, int((time.time() - t0) * 1000),
                         f"getDownloadsManifest answered HTTP {code} and lists {len(files)} files", {})
     served: Dict[str, Optional[bytes]] = {}
+    not_read: List[str] = []       # V0682 82-SM: why a read was not made (no status came back), said in the row
     for e in files:
         url = str(e.get("url") or "")
         if e.get("available") is False or not url.startswith("/api/v1/downloads/"):
             continue
         st, enc = await b64(url)
+        if not st and (enc or "").strip() and (enc or "").strip() not in not_read:
+            not_read.append((enc or "").strip())
         try:
             served[url] = base64.b64decode((enc or "").strip(), validate=True) if st == "200" else None
         except (binascii.Error, ValueError):
@@ -663,7 +666,8 @@ async def lifecycle_earn_downloads_as_served(rpc: Any, parse: Any, bag: Any, out
     ms = int((time.time() - t0) * 1000)
     if not checked:
         return unmeasured(outcomes, MANIFEST, "1", f"no file the manifest lists could be downloaded inside the target "
-                                                   f"({', '.join(unread) or 'none listed as available'})")
+                                                   f"({', '.join(unread) or 'none listed as available'})"
+                                                   + (f": {'; '.join(not_read)}" if not_read else ""))
     tool_row(MANIFEST, outcomes, "1", True, code, ms, None,
              {"files": [str(e.get("filename")) for e in files], "checked": checked, "unread": unread,
               "rendered_per_request": [str(e.get("filename")) for e in files if e.get("rendered_per_request") is True]})

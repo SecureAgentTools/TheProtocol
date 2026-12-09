@@ -154,13 +154,22 @@ def _stack_spec(root, frame_dir, **over):
     return spec
 
 
+def _stack_templates() -> pathlib.Path:
+    """The stack's operator templates (scripts/distribution/nginx-templates). V0682 82-SM: from OPA_TEMPLATES_DIR, the
+    name test_operator_opa.py and test_operator_push.py read, when a job holds the stack outside the host's tree (a CI
+    checkout beside this one; AgentVault's own CI has no stack at the host's path, so every test below that needs the
+    template skipped there), else the host's stack tree, where the release build's suite mounts the release's own stack
+    cut."""
+    return pathlib.Path(os.environ.get("OPA_TEMPLATES_DIR")
+                        or "/opt/theprotocol/stack/Agentvault2/scripts/distribution/nginx-templates")
+
+
 def _bundle_with_the_real_template(bundles_dir, name="tartu.tar.gz", with_federation_conf=False):
     """The SHIPPED template, so the adaptation is measured against the text an operator actually gets."""
     import tarfile
-    tmpl = pathlib.Path("/opt/theprotocol/stack/Agentvault2/scripts/distribution/nginx-templates/"
-                        "docker-compose.operator.yml")
+    tmpl = _stack_templates() / "docker-compose.operator.yml"
     if not tmpl.exists():
-        pytest.skip("the operator compose template is not on this host")
+        pytest.skip(f"the operator compose template is not at {tmpl} (OPA_TEMPLATES_DIR names the dir)")
     work = tempfile.mkdtemp()
     (pathlib.Path(work) / "docker-compose.operator.yml").write_text(tmpl.read_text())
     members = ["docker-compose.operator.yml"]
@@ -170,10 +179,9 @@ def _bundle_with_the_real_template(bundles_dir, name="tartu.tar.gz", with_federa
     # was reproducing the defect and passing; the gate that now refuses it is what turned the fixture honest.
     # ⚠ THE COPY THE BUNDLE ACTUALLY CARRIES (nginx-templates, the file writer), not the stdout one a level up
     # that shares its name. Using the wrong one is how the suite agreed with a wrong fix.
-    gen = pathlib.Path("/opt/theprotocol/stack/Agentvault2/scripts/distribution/nginx-templates/"
-                       "generate-operator-env.sh")
+    gen = _stack_templates() / "generate-operator-env.sh"
     if not gen.exists():
-        pytest.skip("the operator env generator is not on this host")
+        pytest.skip(f"the operator env generator is not at {gen} (OPA_TEMPLATES_DIR names the dir)")
     (pathlib.Path(work) / "generate-operator-env.sh").write_text(gen.read_text())
     members.append("generate-operator-env.sh")
     # ⚠ AND EVERY FILE-SHAPED `./` SOURCE THE COMPOSE BINDS. A real bundle carries them (the provisioner adds the
@@ -206,6 +214,27 @@ def _bundle_with_the_real_template(bundles_dir, name="tartu.tar.gz", with_federa
         for member in members:
             t.add(os.path.join(work, member), arcname=member)
     return path
+
+
+def test_the_stack_templates_come_from_the_dir_opa_templates_dir_names(monkeypatch, tmp_path):
+    """V0682 82-SM: a job that holds the stack beside this checkout names its templates in OPA_TEMPLATES_DIR, and the
+    bundle is made from the templates there, never skipped for the host's path."""
+    import tarfile
+    d = tmp_path / "stack" / "scripts" / "distribution" / "nginx-templates"
+    d.mkdir(parents=True)
+    (d / "docker-compose.operator.yml").write_text("# the named stack's template\nservices: {}\n")
+    (d / "generate-operator-env.sh").write_text("#!/bin/sh\n# the named stack's generator\n")
+    monkeypatch.setenv("OPA_TEMPLATES_DIR", str(d))
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    try:
+        path = _bundle_with_the_real_template(str(bundles))
+    except pytest.skip.Exception as e:
+        pytest.fail(f"the templates OPA_TEMPLATES_DIR names were not read: {e}")
+    with tarfile.open(path) as t:
+        compose = t.extractfile("docker-compose.operator.yml").read().decode()
+        gen = t.extractfile("generate-operator-env.sh").read().decode()
+    assert "the named stack's template" in compose and "the named stack's generator" in gen
 
 
 def _stub_docker(mod, monkeypatch):
@@ -283,7 +312,14 @@ def test_the_stack_phase_reuses_the_activation_bundle_and_adapts_the_compose(mon
     assert r["parent_peer_registered"] is True
 
     compose = open(os.path.join(r["stack_dir"], "docker-compose.operator.yml")).read()
-    assert '"31500:8000"' in compose and '"31543:8443"' in compose and '"31580:8080"' in compose
+    assert '"31500:8000"' in compose and '"31543:8443"' in compose
+    # V0682 82-S4: the shipped template's TEG binds a unix socket that only its two terminators share, so the
+    # adaptation publishes no TEG port (core/operator_compose.teg_binds_socket): the spec's teg_port is nowhere
+    import yaml
+    teg = yaml.safe_load(compose)["services"]["teg-layer"]
+    assert "ports" not in teg, teg.get("ports")
+    assert str(teg["environment"]["GUNICORN_BIND"]).startswith("unix:/"), teg["environment"].get("GUNICORN_BIND")
+    assert "31580" not in compose
     # the identity network comes from the RUNNER's stamp, never the caller's claim beside it
     assert "lantern_network_identity:" in compose and "a-caller-claim" not in compose
     assert "tartu.op.lantern.theprotocol.cloud" in compose

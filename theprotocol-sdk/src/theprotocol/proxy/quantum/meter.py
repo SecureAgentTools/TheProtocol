@@ -99,7 +99,9 @@ class ShotClaim:
 
 
 class ShotMeter:
-    """One meter per proxy. Its log is a file; its commitments are published as the work runs."""
+    """One meter per proxy. Its log is a local file: record() appends each job's entry, hash-linked to the one before
+    and synced to disk, when the job runs. Nothing here sends the log anywhere; a verifier compares a claim against a
+    copy of it."""
 
     def __init__(self, dir: str, agent_did: str, *, max_discrepancy_bps: int = POLICY_MAX_DISCREPANCY_BPS):
         self.dir = Path(dir)

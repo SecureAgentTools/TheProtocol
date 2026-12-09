@@ -22,17 +22,13 @@ import json
 import sys
 from pathlib import Path
 
-import pytest
+from _pinned_source import registry_source
 
 REPO = Path(__file__).resolve().parents[3]
-if not (REPO / "AgentVault/agentvault_registry/src/agentvault_registry/services/frame_test_provisioner.py").exists():
-    # V0669 T5: a fresh worktree or clone has the submodule folder empty; the tests read the registry's source at import
-    pytest.skip("the registry source is not beside this tree", allow_module_level=True)
 sys.path.insert(0, str(REPO / "scripts" / "hetzner_demo"))
-sys.path.insert(0, str(REPO / "AgentVault" / "agentvault_registry" / "src"))
 
-PROV = (REPO / "AgentVault/agentvault_registry/src/agentvault_registry/services/"
-        "frame_test_provisioner.py").read_text()
+# V0669 T5 / 82-CA: the provisioner at the stack's pin (a clone without its objects skips)
+PROV = registry_source("services/frame_test_provisioner.py", module_level=True)
 DRIVER = (REPO / "scripts/hetzner_demo/standup_driver.py").read_text()
 EXTRAS = (REPO / "scripts/hetzner_demo/standup_extras.py").read_text()
 ENV_TMPL = (REPO / "templates/frame-test/frame-test.env.tmpl").read_text()

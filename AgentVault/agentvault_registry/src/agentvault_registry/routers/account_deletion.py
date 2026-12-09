@@ -242,6 +242,26 @@ async def _has_active_dispute(db: AsyncSession, dev_id: int) -> bool:
     return res.scalar_one_or_none() is not None
 
 
+async def _deletion_waits_for_holds(db: AsyncSession, dev_id: int, site: str) -> None:
+    """V0682 82-FH (F21): 423 `funds_hold_waits` while any of the developer's agents' funds are held (services/funds_hold);
+    nothing is recorded, and the deletion can be asked for again once the holds end. V0683 83-FE: asked in every mode (a
+    hold placed in enforce stays at the TEG until it is released), and the agents are read in a savepoint: a failed read
+    leaves the caller's transaction usable and answers 503 (nothing recorded)."""
+    from ..services import funds_hold
+    try:
+        async with db.begin_nested():
+            dids = list((await db.execute(
+                select(models.Agent.did).where(models.Agent.creator_developer_id == dev_id))).scalars().all())
+    except Exception as exc:  # noqa: BLE001
+        logger.error("[AccountDeletion] the agents of developer %s could not be read for the funds hold check: %s",
+                     dev_id, exc)
+        raise HTTPException(status_code=503, detail="The account's agents could not be read just now; nothing was "
+                                                    "recorded. Ask again in a moment.")
+    w = await funds_hold.deletion_wait(db, dids, site=site)
+    if w is not None and w.enforced:
+        raise HTTPException(status_code=423, detail=w.detail())
+
+
 async def _is_federation_operator_with_downstream(db: AsyncSession, dev: models.Developer) -> bool:
     """Federation operator with active peers depending on them. Refusal branch."""
     if not getattr(dev, "is_federation_operator", False):
@@ -335,6 +355,9 @@ async def request_deletion(
             "Transfer your operator role or wait for downstream peers to "
             "deregister before deleting your account.",
         )
+
+    # V0682 82-FH (F21): a deletion drains the account's agents into the treasury, so it waits while their funds are held
+    await _deletion_waits_for_holds(db, current_developer.id, "account_deletion_request")
 
     # All clear — flip the state. Capture the email for the final
     # anonymization-confirmation email (we'll need a "last known good"

@@ -121,6 +121,48 @@ async def delivery_by_peer(db: Any, *, now: dt.datetime) -> List[Dict[str, Any]]
     return delivery_view(await read_rows(db), await active_peers(db), now=now)
 
 
+# --- V0682 82-DP: what still waits, for a line's sender and for the stack's alert -------------------------------------
+
+def waiting_lines_stmt(conversation_id: str, seqs: List[int]):
+    """The rows of these lines of a thread still to deliver: not delivered, not dropped (a given-up row still waits: for an
+    admin). A line's own rows only (an event's rows carry an event_id); served by uq_chat_fed_outbox_message."""
+    from sqlalchemy import select
+    O = _outbox()
+    return select(O.seq, O.peer_base_url).where(
+        O.conversation_id == conversation_id, O.seq.in_(seqs), O.event_id.is_(None),
+        O.delivered_at.is_(None), O.dropped_at.is_(None))
+
+
+async def waiting_by_line(db: Any, conversation_id: str, seqs: List[int]) -> Dict[int, List[str]]:
+    """{seq: the names of the registries the line has not reached yet}, for the lines among `seqs` that still wait to
+    reach one; a name is the registry's display name, else its host (chat_federation.registry_name_of)."""
+    wanted = sorted({int(n) for n in seqs if n is not None})
+    if not wanted:
+        return {}
+    rows = (await db.execute(waiting_lines_stmt(conversation_id, wanted))).all()
+    if not rows:
+        return {}
+    from .chat_federation import registry_name_of
+    names = {url: await registry_name_of(db, url) for url in sorted({str(r[1]) for r in rows})}
+    out: Dict[int, set] = {}
+    for seq, url in rows:
+        out.setdefault(int(seq), set()).add(names[str(url)])
+    return {n: sorted(v) for n, v in out.items()}
+
+
+def waiting_totals_stmt():
+    """How many rows still wait (any kind, given up included: each is something that has not arrived) and when the oldest
+    of them was queued."""
+    from sqlalchemy import text
+    return text(f"SELECT count(*), min(created_at) FROM chat_federation_outbox WHERE {_WAITS}")
+
+
+async def waiting_totals(db: Any) -> Tuple[int, Optional[dt.datetime]]:
+    row = (await db.execute(waiting_totals_stmt())).first()
+    n = int(row[0] or 0) if row else 0
+    return n, (_aware(row[1]) if row and n else None)
+
+
 # --- V0664: one row at a time (order gwo_efdd53bd198423a5ec2b742d) ----------------------------------------------------
 
 class DeliveryRefusal(Exception):

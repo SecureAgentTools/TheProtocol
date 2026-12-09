@@ -135,6 +135,10 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'deadline_seconds': {"maximum": 31622400, "minimum": 60},
         'message': {"maxLength": 2000},
     },
+    'theprotocol_escalateFundsHold': {
+        'act_id': {"pattern": "^[A-Za-z0-9_.:-]+$"},
+        'escalation_id': {"pattern": "^[A-Za-z0-9_.:-]+$"},
+    },
     'theprotocol_federationSlashRequest': {
         'amount': {"exclusiveMinimum": 0},
         'callback_url': {"maxLength": 500},
@@ -242,6 +246,9 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'qty': {"exclusiveMinimum": 0},
         'ttl_seconds': {"maximum": 604800, "minimum": 10},
     },
+    'theprotocol_placeFundsHold': {
+        'act_id': {"pattern": "^[A-Za-z0-9_.:-]+$"},
+    },
     'theprotocol_postChatProgress': {
         'client_ref': {"maxLength": 64, "minLength": 8},
     },
@@ -264,6 +271,12 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
     },
     'theprotocol_rejectFunding': {
         'reason': {"maxLength": 1000, "minLength": 1},
+    },
+    'theprotocol_releaseFundsHold': {
+        'act_id': {"pattern": "^[A-Za-z0-9_.:-]+$"},
+    },
+    'theprotocol_renewFundsHold': {
+        'act_id': {"pattern": "^[A-Za-z0-9_.:-]+$"},
     },
     'theprotocol_replySupportTicket': {
         'message': {"minLength": 1},

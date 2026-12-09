@@ -44,6 +44,8 @@ from . import (
     endpoints_treasury,  # OWL26: Treasury transfer/receive endpoints
     endpoints_bridge,  # SF-3: Wrapped token bridge (lock/unlock/mint/burn)
     endpoints_exchange_admin,  # AGORA: exchange escrow mover (2026-06-12)
+    endpoints_funds_hold,  # V0682 82-FH: the funds hold's admin routes
+    endpoints_forensics,  # V0683 83-TR: read-only forensic reads for this frame's registry
 )
 
 # Create the master router
@@ -75,7 +77,17 @@ api_router.include_router(endpoints_avtp.router, prefix="/avtp", tags=["AVTP Int
 # so a compose that never named the key ran the faucet: the four production operators until V0652's roll, Frame A's
 # TEG until 2026-11-01 22:02Z. Only an explicit TEG_ONBOARDING_MINT_ENABLED=true (1, yes, on) mounts it now.
 import os as _os_d8
-if (_os_d8.getenv("TEG_ONBOARDING_MINT_ENABLED", "false") or "false").strip().lower() in ("1", "true", "yes", "on"):
+
+
+def onboarding_mint_enabled() -> bool:
+    """TEG_ONBOARDING_MINT_ENABLED as the mount reads it: only 1, true, yes or on (any case) mounts the route."""
+    return (_os_d8.getenv("TEG_ONBOARDING_MINT_ENABLED", "false") or "false").strip().lower() in ("1", "true", "yes", "on")
+
+
+# V0683 83-ST: the decision is taken once, here, when this module is imported; core/gates.py states the recorded result
+# (what is mounted), not the environment as it reads later.
+ONBOARDING_MINT_MOUNTED = onboarding_mint_enabled()
+if ONBOARDING_MINT_MOUNTED:
     api_router.include_router(endpoints_onboarding.router, prefix="/onboarding", tags=["Onboarding Protocol"])
 api_router.include_router(endpoints_internal.router, prefix="/internal", tags=["Internal Service Communication"])
 
@@ -85,6 +97,14 @@ api_router.include_router(endpoints_treasury.router, prefix="/admin", tags=["Tre
 # AGORA (2026-06-12): exchange escrow mover — every stock-exchange money leg
 # flows through /admin/exchange/move (escrow-one-side, exref: idempotent replay).
 api_router.include_router(endpoints_exchange_admin.router, prefix="/admin", tags=["Exchange"])
+
+# V0682 82-FH: the funds hold (core/funds_hold): place, renew, release and escalate a hold, and read them. Admin scope,
+# this frame's own identity; no route here moves a unit (core/ledger_gate NO_VALUE).
+api_router.include_router(endpoints_funds_hold.router, prefix="/admin", tags=["Funds hold"])
+
+# V0683 83-TR: read-only reads of this TEG's transactions and balance journal for the registry's outflow walk. Admin
+# scope, this frame's own identity; every read runs in a READ ONLY transaction (core/ledger_gate NO_VALUE).
+api_router.include_router(endpoints_forensics.router, prefix="/admin", tags=["Forensics"])
 
 # Mount new endpoints at the end to avoid context issues
 # Reputation signal endpoints (mounted under existing /reputation prefix)

@@ -29,7 +29,7 @@ export const jurisdictionTour: GuidedTour = {
     },
     {
       id: 'declare', title: 'Declare a regulated action', anchor: 'juri-regulated-actions', placement: 'bottom',
-      body: 'Pick an act from the closed vocabulary: `exchange.listing` (approving a listing), `exchange.launch` (opening a launch), `fiat.lane`, or `registry.operation` (your own operating license, display-only).\n\nName the **authority** that must approve it. Saving writes the declaration into your profile: it becomes part of the signed public attestation.',
+      body: 'Pick an act from the closed vocabulary: `exchange.listing` (approving a listing), `exchange.launch` (opening a launch), `fiat.lane`, `fx.conversion` (exchanging currency), `transfer.cross_registry` (a transfer to another registry, checked where the payment is committed), or `registry.operation` (your own operating license, display-only).\n\nName the **authority** that must approve it. Saving writes the declaration into your profile: it becomes part of the signed public attestation.',
     },
     {
       id: 'modes', title: 'Shadow first, enforce when ready', anchor: 'juri-regulated-actions', placement: 'bottom',

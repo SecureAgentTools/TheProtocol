@@ -162,6 +162,23 @@ async def init_db() -> None:
                 "CREATE INDEX IF NOT EXISTS idx_breach_kind ON breaches(kind)"
             )
 
+        # ── V0677 77-S3: the seam verdicts (CONTRACT_2026-11-25_SEAM_VERDICT.md §3.5) ──
+        # A table of its own, never `attestations` (its prev_hash is NOT NULL and it names no pair): one hash chain per
+        # pair, append-only. `payload` holds the exact signed bytes; `pair`, `ts` and `prev_digest` are unsigned copies.
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS seam_verdicts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                pair TEXT NOT NULL,
+                ts TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                prev_digest TEXT,
+                signature TEXT NOT NULL,
+                kid TEXT NOT NULL
+            )
+        """)
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_seam_pair ON seam_verdicts(pair, id DESC)")
+
         await db.commit()
 
 
@@ -664,3 +681,63 @@ async def get_attestation(att_id: int) -> Optional[dict]:
         )
         row = await cursor.fetchone()
         return _att_row(row) if row else None
+
+
+# ── V0677 77-S3: the seam verdicts ────────────────────────────────────────────
+_SEAM_COLS = ("id", "pair", "ts", "payload", "digest", "prev_digest", "signature", "kid")
+
+
+def _seam_row(row) -> dict:
+    return dict(zip(_SEAM_COLS, row))
+
+
+async def record_seam_verdict(pair: str, ts: str, payload: str, digest: str, prev_digest: Optional[str],
+                              signature: str, kid: str) -> int:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        cursor = await db.execute(
+            "INSERT INTO seam_verdicts (pair, ts, payload, digest, prev_digest, signature, kid) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (pair, ts, payload, digest, prev_digest, signature, kid),
+        )
+        await db.commit()
+        return cursor.lastrowid
+
+
+async def seam_head(pair: str) -> Optional[dict]:
+    """The pair's newest stored verdict row, or None."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        cursor = await db.execute(
+            f"SELECT {', '.join(_SEAM_COLS)} FROM seam_verdicts WHERE pair = ? ORDER BY id DESC LIMIT 1", (pair,))
+        row = await cursor.fetchone()
+        return _seam_row(row) if row else None
+
+
+async def seam_first(pair: str) -> Optional[dict]:
+    """The pair's first stored verdict row (chain_index 0: its window starts), or None."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        cursor = await db.execute(
+            f"SELECT {', '.join(_SEAM_COLS)} FROM seam_verdicts WHERE pair = ? ORDER BY id ASC LIMIT 1", (pair,))
+        row = await cursor.fetchone()
+        return _seam_row(row) if row else None
+
+
+async def seam_newest_all() -> list:
+    """The newest row of every pair that has one, sorted by pair."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        cursor = await db.execute(
+            f"SELECT {', '.join(_SEAM_COLS)} FROM seam_verdicts WHERE id IN "
+            "(SELECT MAX(id) FROM seam_verdicts GROUP BY pair) ORDER BY pair")
+        return [_seam_row(r) for r in await cursor.fetchall()]
+
+
+async def seam_history(pair: str, limit: int = 50, before_id: Optional[int] = None) -> list:
+    """The pair's rows, newest first by id; `before_id` exclusive. The caller checks `limit` (1 to 200)."""
+    q = f"SELECT {', '.join(_SEAM_COLS)} FROM seam_verdicts WHERE pair = ?"
+    params: list = [pair]
+    if before_id is not None:
+        q += " AND id < ?"
+        params.append(int(before_id))
+    q += " ORDER BY id DESC LIMIT ?"
+    params.append(int(limit))
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        cursor = await db.execute(q, params)
+        return [_seam_row(r) for r in await cursor.fetchall()]

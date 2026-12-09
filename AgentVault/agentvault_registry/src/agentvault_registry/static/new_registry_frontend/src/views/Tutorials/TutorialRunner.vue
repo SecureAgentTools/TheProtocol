@@ -3,6 +3,7 @@ import Icon from '@/components/Icon.vue'
 import { onMounted, onUnmounted, watch, computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useTutorialRunnerStore } from './stores/tutorialRunnerStore'
+import { useAuthStore } from '@/stores/auth'
 import { getTrackById, allTracks } from './data/trackDefinitions'
 import { useEventStoreWebSocket, destroyEventStoreWebSocket } from './services/eventStoreWebSocket'
 import TutorialProgress from './components/shared/TutorialProgress.vue'
@@ -87,9 +88,13 @@ const allCapturedKeys = computed(() => {
 })
 
 // Load track on mount + connect WS
+// V0681 80-LC: a visitor reads every track; running one takes a sign-in, and nothing signed-in is asked meanwhile
+const auth = useAuthStore()
+const signedIn = computed(() => !!auth.token)
+
 onMounted(() => {
   loadTrack()
-  store.checkSandbox()
+  if (signedIn.value) store.checkSandbox()
   esws.connect()
 })
 
@@ -260,6 +265,10 @@ function handleReset() {
             :captured-values="store.capturedValues"
             :is-executing="store.isExecuting"
             :can-execute="store.canExecuteCurrentStep"
+            :is-session="store.currentStepIsSession"
+            :read-only="store.currentStepReadOnly"
+            :wait-remaining="store.waitRemaining"
+            :signed-in="signedIn"
             :track-color="store.activeTrack?.color"
             @execute="executeStep"
           />

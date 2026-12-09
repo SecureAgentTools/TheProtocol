@@ -106,6 +106,18 @@ async def lifespan(app: FastAPI):
         logger.info("balance_ledger_journal_trigger_applied")
     except Exception as e:
         logger.error(f"balance_journal_apply_failed - error: {str(e)} (continuing)")
+
+    # V0682 82-FH: the funds hold's database check, written for this TEG's mode (off drops it), and the alert that counts
+    # its refusals (core/funds_hold). Every worker runs this, one at a time (an advisory lock). Non-fatal: the route
+    # checks stand without it, and GET /api/v1/admin/funds-holds/status says whether it is installed.
+    try:
+        from .core import funds_hold as _fh
+        from .database import db_session as _fh_db
+        _fh_state = _fh.apply_backstop(engine)
+        _fh.install_backstop_alert(engine, _fh_db.async_engine)
+        logger.info(f"funds_hold_backstop {_fh_state} (mode {_fh.mode()})")
+    except Exception as e:
+        logger.error(f"funds_hold_backstop_apply_failed - error: {str(e)} (continuing; the route checks stand)")
     
     # Verify database connection (sync engine)
     try:
@@ -314,7 +326,13 @@ async def lifespan(app: FastAPI):
 
     # §FEDLICENCE (2026-09-28; the cross-TEG cut-off on a revoke): copy this frame's registry's licence
     # verdicts, so the certificate reader refuses a frame the registry refuses (core/licence_gate). Every worker holds
-    # its own copy; a failed read keeps the last one.
+    # its own copy; a failed read keeps the last one. V0682 82-S1 (D33 B): each worker starts from the copy kept in the
+    # database, before it serves, so a refused frame is refused from the first request after a restart.
+    try:
+        from .core.licence_gate import load_stored_verdicts as _licence_load_stored
+        await asyncio.to_thread(_licence_load_stored)
+    except Exception as e:  # noqa: BLE001  (it never raises; a start without the kept copy is the old start)
+        logger.warning(f"licence_verdicts_not_loaded - {type(e).__name__}: {e}")
     try:
         from .core.licence_gate import refresh_loop as _licence_refresh_loop
         asyncio.create_task(_licence_refresh_loop())
@@ -625,7 +643,7 @@ async def _ledger_unavailable_handler(request: Request, exc: LedgerUnavailableEr
 # ledger, only how each gate is set, so the registry's card and public configuration can say it.
 @app.get("/api/v1/gates",
          tags=["health"],
-         summary="The gates this TEG runs (the ledger gate and the partner rule)",
+         summary="The gates this TEG runs and how its other safety settings are set (modes and on/off only)",
          response_model=Dict[str, Any])
 async def gates():
     from .core.gates import gates_statement

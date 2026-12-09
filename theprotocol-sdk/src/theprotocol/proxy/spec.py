@@ -29,6 +29,11 @@ it "x-secret", and every key whose name says it holds one (secret, password, tok
 value there is refused at load, naming its path. The spec is checked against the core's schema and each plugin's config
 against the plugin's own config_schema.
 
+V0683 83-PH: a record-lane mapping may name `key`, a path into the record whose value names the thing the mapping
+delivers (an order finished, say, that many state messages show): the exactly-once key is then made from that value
+instead of the record's id, so the thing is delivered once however many records carry it. A record without a value
+there goes to the dead letters, named.
+
 A mapping goes from a source to an action (inbound: the legacy system's record becomes a call on TheProtocol) or to a
 sink (outbound: a source of TheProtocol's events, delivered to a legacy system); actions and sinks share one namespace.
 
@@ -38,6 +43,8 @@ needs them and lacks them is refused, naming the action or source that needs the
 """
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -56,6 +63,10 @@ TP_SOURCES = frozenset({"theprotocol_events"})
 SECRET_KEY = re.compile(r"(?:^|[_-])(?:secret|password|passwd|passphrase|token|api[_-]?key|private[_-]?key|credentials?)s?$",
                         re.I)
 NAME = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$"
+PURPOSE_MIN, PURPOSE_MAX = 8, 300     # V0683 83-PH: a personal field's stated purpose
+# V0683 83-PH: what the evidence records besides the deliveries mapped to it (evidence.record; [delivered] by default)
+EVIDENCE_CLASSES = ("delivered", "source_refused", "registry_refused", "dead_letter", "control_dropped", "breaker",
+                    "dispatch_refused", "spec")
 
 _PLUGIN_SECTION = {
     "type": "object",
@@ -103,8 +114,48 @@ CORE_SCHEMA: Dict[str, Any] = {
                 "to": {"type": "string"},
                 "when": {"type": "object"},
                 "fields": {"type": "object"},
+                # V0683 83-PH: record (the outbox, the default) or control (an MQTT sink's now-or-never lane, filled
+                # only from a theprotocol_events source)
+                "lane": {"enum": ["record", "control"]},
+                # V0683 83-PH: the exactly-once key from a value of the record instead of its id (see the module)
+                "key": {"type": "string", "pattern": r"^\$"},
+                # V0683 83-PH: the fields that identify a person (a badge, a name, a face crop, a voice), each with the
+                # purpose it leaves the box for; `tp-proxy personal` lists them (see personal_problems)
+                "personal": {"type": "object", "minProperties": 1,
+                             "additionalProperties": {"type": "string", "minLength": PURPOSE_MIN, "maxLength": PURPOSE_MAX}},
+                # V0683 83-PH: fast data stays on the box: one record per window (and/or per change) from a ring of the
+                # raw messages (theprotocol.proxy.summarize)
+                # V0683 83-PH: no work to a machine reporting another model than the permit certified (see runtime)
+                "dispatch": {"type": "object", "additionalProperties": False,
+                             "required": ["weights_sha256", "reported"], "properties": {
+                                 "weights_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                                 "reported": {"type": "object", "additionalProperties": False,
+                                              "required": ["source", "path"], "properties": {
+                                                  "source": {"type": "string"},
+                                                  "path": {"type": "string", "pattern": r"^\$"}}}}},
+                "summarize": {"type": "object", "additionalProperties": False, "required": ["fields"], "properties": {
+                    "window_s": {"type": "number", "minimum": 1, "maximum": 86400},
+                    "fields": {"type": "object", "minProperties": 1,
+                               "additionalProperties": {"type": "string", "pattern": r"^\$"}},
+                    "change": {"type": "object", "additionalProperties": {"type": "number", "minimum": 0}},
+                    "ring": {"type": "object", "additionalProperties": False, "properties": {
+                        "rows": {"type": "integer", "minimum": 100, "maximum": 10000000},
+                        "age_s": {"type": "integer", "minimum": 60, "maximum": 31536000}}}}},
             },
         }},
+        # V0683 83-PH: done rows older than prune_done_after_s are deleted (at start, then every prune_every_s, an hour by
+        # default); absent = never, as before. A pruned key is forgotten, so the age must be longer than any source can
+        # hand a record back.
+        # V0683 83-PH: the evidence sink the proxy records its refusals and its own spec in (`record`, beside the
+        # deliveries its mappings send there), and which, while it cannot be written, holds every other mapping
+        "evidence": {"type": "object", "additionalProperties": False, "required": ["sink"], "properties": {
+            "sink": {"type": "string"},
+            "record": {"type": "array", "uniqueItems": True, "items": {"enum": list(EVIDENCE_CLASSES)},
+                       "contains": {"const": "delivered"}},
+            "hold_work": {"type": "boolean"}}},
+        "outbox": {"type": "object", "additionalProperties": False, "required": ["prune_done_after_s"], "properties": {
+            "prune_done_after_s": {"type": "integer", "minimum": 3600},
+            "prune_every_s": {"type": "integer", "minimum": 60, "maximum": 86400}}},
         "retry": {"type": "object", "additionalProperties": False, "properties": {
             "first_s": {"type": "number", "exclusiveMinimum": 0}, "max_s": {"type": "number", "exclusiveMinimum": 0},
             "attempts": {"type": "integer", "minimum": 1}}},
@@ -116,7 +167,36 @@ CORE_SCHEMA: Dict[str, Any] = {
             "enabled": {"type": "boolean"},
             "listen": {"type": "string", "pattern": r"^[^:]*:\d+$"},
             # V0664 (C2): post the proxy's status (names and counts) to its registry every this many seconds; absent = off
-            "report_every_s": {"type": "number", "minimum": 10}}},
+            "report_every_s": {"type": "number", "minimum": 10},
+            # V0683 83-PH: above this offset from the registry's clock (measured at each token), /health says degraded and
+            # the control lane judges no instruction made on the registry's clock; default 2000
+            "clock_max_offset_ms": {"type": "integer", "minimum": 100, "maximum": 60000},
+            # V0683 83-PH: send the evidence chain's head (the evidence sink `sink`) to the registry every every_s
+            # (default 3600) and at shutdown, in the status report while the agent holds a token, signed without one
+            # while it does not; the status report then carries the clock too, so the registry must take V0683's report
+            "anchors": {"type": "object", "required": ["sink"], "additionalProperties": False, "properties": {
+                "sink": {"type": "string", "minLength": 1},
+                "every_s": {"type": "integer", "minimum": 60, "maximum": 86400}}},
+            # V0683 83-PH: the park loop. While the registry says park is required (the owner chose freeze and a park
+            # request, and the agent is suspended, or a permit naming its machine was revoked) and the machine does not
+            # read parked, a fresh park request goes on the control lane of `sink`, to `topic`, with `payload` (the
+            # text {park_id} in it is the request's own id); `machine` says how the machine's state is read from one
+            # source's records. The status report then carries the machine's state and the request's outcome.
+            "park": {"type": "object", "required": ["sink", "topic", "payload", "machine"], "additionalProperties": False,
+                     "properties": {
+                         "sink": {"type": "string", "minLength": 1},
+                         "topic": {"type": "string", "minLength": 1},
+                         "vars": {"type": "object"},
+                         "payload": {"type": "object"},
+                         "max_age_ms": {"type": "integer", "minimum": 1, "maximum": 10000},
+                         "repeat_s": {"type": "number", "minimum": 5, "maximum": 3600},
+                         "evidence": {"type": "string", "minLength": 1},
+                         "machine": {"type": "object", "required": ["source", "state"], "additionalProperties": False,
+                                     "properties": {
+                                         "source": {"type": "string", "minLength": 1},
+                                         "when": {"type": "object"},
+                                         "state": {}, "read_at": {}, "answer": {}, "answer_for": {}, "order": {},
+                                         "charge": {}, "fault": {}}}}}}},
     },
 }
 
@@ -266,6 +346,29 @@ class PluginSpec:
     per_minute: Optional[float] = None
 
 
+def field_at(fields: Any, dotted: str) -> bool:
+    """Whether `dotted` (a.b.c) names a field of a mapping's `fields`: a leaf, or a group of fields under one name."""
+    from .mapping import is_value_node
+    node: Any = fields
+    for part in dotted.split("."):
+        if not isinstance(node, dict) or is_value_node(node) or part not in node:
+            return False
+        node = node[part]
+    return True
+
+
+def personal_problems(fields: Any, personal: Any) -> List[str]:
+    """V0683 83-PH: a `personal` mark names a field the mapping fills and states the purpose it leaves the box for."""
+    out: List[str] = []
+    for name, why in (personal or {}).items():
+        if not field_at(fields, str(name)):
+            out.append(f"personal.{name}: no field {name!r} in this mapping's fields")
+        if not isinstance(why, str) or len(why.strip()) < PURPOSE_MIN:
+            out.append(f"personal.{name}: the purpose this field about a person leaves the box for, as text "
+                       f"({PURPOSE_MIN} to {PURPOSE_MAX} characters)")
+    return out
+
+
 @dataclass(frozen=True)
 class MappingSpec:
     name: str
@@ -275,6 +378,11 @@ class MappingSpec:
     fields: Dict[str, Any]
     when: Optional[Dict[str, Any]] = None
     kind: str = "action"  # "action" (inbound) or "sink" (outbound)
+    lane: str = "record"  # V0683 83-PH: "control" hands each record to the sink's control lane, never to the outbox
+    key: Optional[str] = None  # V0683 83-PH: a path whose value makes the exactly-once key instead of the record's id
+    personal: Dict[str, str] = field(default_factory=dict)  # V0683 83-PH: field -> the purpose it leaves the box for
+    summarize: Optional[Dict[str, Any]] = None  # V0683 83-PH: one record per window from the ring (summarize.py)
+    dispatch: Optional[Dict[str, Any]] = None   # V0683 83-PH: the weights a machine must report before work goes to it
 
 
 @dataclass(frozen=True)
@@ -291,6 +399,9 @@ class Spec:
     breaker: Dict[str, Any] = field(default_factory=dict)
     service: Dict[str, Any] = field(default_factory=dict)
     base: Optional[Path] = None
+    outbox: Dict[str, Any] = field(default_factory=dict)   # V0683 83-PH: the prune of done rows
+    evidence: Dict[str, Any] = field(default_factory=dict)  # V0683 83-PH: {sink, record, hold_work}
+    sha256: Optional[str] = None   # V0683 83-PH: the spec file's SHA-256 (of its canonical JSON when not read from a file)
 
     def secret(self, ref: str) -> str:
         return resolve(ref, base=self.base)
@@ -334,6 +445,43 @@ class Spec:
         return out
 
 
+PARK_MACHINE_NODES = ("state", "read_at", "answer", "answer_for", "order", "charge", "fault")
+
+
+def _park_problems(doc: Mapping[str, Any], check_plugins: bool) -> List[str]:
+    """V0683 83-PH: what is wrong with service.park, each with its path."""
+    park = (doc.get("service") or {}).get("park")
+    if park is None:
+        return []
+    out = []
+    for part in ("registry", "identity"):
+        if not doc.get(part):
+            out.append(f"spec.service.park: the park loop follows the agent's state at its registry, so it needs the "
+                       f"proxy's {part}")
+    sink = (doc.get("sinks") or {}).get(park.get("sink"))
+    if not isinstance(sink, Mapping):
+        out.append(f"spec.service.park.sink: {park.get('sink')!r} is not a sink of this spec")
+    elif check_plugins:
+        try:
+            has = callable(getattr(load("sink", str(sink.get("type"))), "control", None))
+        except PluginError:
+            has = True                    # named at the sink
+        if not has:
+            out.append(f"spec.service.park.sink: the sink {park.get('sink')!r} ({sink.get('type')}) has no control lane")
+    ev = park.get("evidence")
+    if ev is not None:
+        target = (doc.get("sinks") or {}).get(ev)
+        if not isinstance(target, Mapping) or target.get("type") != "evidence":
+            out.append(f"spec.service.park.evidence: {ev!r} is not an evidence sink of this spec")
+    machine = park.get("machine") or {}
+    if machine.get("source") not in (doc.get("sources") or {}):
+        out.append(f"spec.service.park.machine.source: no source called {machine.get('source')!r}")
+    from .mapping import check_fields
+    nodes = {k: machine[k] for k in PARK_MACHINE_NODES if k in machine}
+    out.extend(f"spec.service.park.machine.{p}" for p in check_fields(nodes, ""))
+    return out
+
+
 def parse(doc: Any, *, base: Optional[Path] = None, check_plugins: bool = True) -> Spec:
     """A spec document (already read) to a Spec, or SpecError naming every problem."""
     problems = _validate(doc, CORE_SCHEMA, "spec")
@@ -342,16 +490,35 @@ def parse(doc: Any, *, base: Optional[Path] = None, check_plugins: bool = True) 
     problems.extend(literal_secrets(doc.get("identity") or {}, declared=("client_secret",), prefix="identity."))
     needs = [f"actions.{n} ({sec.get('type')})" for n, sec in (doc.get("actions") or {}).items()]
     needs += [f"sources.{n} ({sec.get('type')})" for n, sec in (doc.get("sources") or {}).items()
-              if sec.get("type") in TP_SOURCES]
+              if sec.get("type") in TP_SOURCES or sec.get("type") == "a2a"]
     for part in ("registry", "identity"):
         if needs and not doc.get(part):
             problems.append(f"spec.{part}: {', '.join(needs)} {'calls' if len(needs) == 1 else 'call'} TheProtocol and "
                             f"{'needs' if len(needs) == 1 else 'need'} the proxy's {part}")
+    inbound = [n for n, sec in (doc.get("sources") or {}).items() if sec.get("type") == "a2a"]
+    if inbound and not (doc.get("service") or {}).get("park"):
+        problems.append(f"spec.sources.{inbound[0]}: an a2a source takes work only while the machine can do it, which "
+                        f"it reads from service.park (its machine reading); set service.park")
     if (doc.get("service") or {}).get("report_every_s") is not None:
         for part in ("registry", "identity"):
             if not doc.get(part):
                 problems.append(f"spec.service.report_every_s: a proxy reports its status as its own agent, so it needs the "
                                 f"proxy's {part}")
+    anchors = (doc.get("service") or {}).get("anchors")
+    if anchors is not None:
+        for part in ("registry", "identity"):
+            if not doc.get(part):
+                problems.append(f"spec.service.anchors: an anchor is sent as the proxy's own agent, so it needs the proxy's "
+                                f"{part}")
+        target = (doc.get("sinks") or {}).get(anchors.get("sink"))
+        if not isinstance(target, Mapping) or target.get("type") != "evidence":
+            problems.append(f"spec.service.anchors.sink: {anchors.get('sink')!r} is not an evidence sink of this spec")
+    problems.extend(_park_problems(doc, check_plugins))
+    ev = doc.get("evidence") or {}
+    if ev:
+        target = (doc.get("sinks") or {}).get(ev.get("sink"))
+        if not isinstance(target, Mapping) or target.get("type") != "evidence":
+            problems.append(f"spec.evidence.sink: {ev.get('sink')!r} is not an evidence sink of this spec")
     groups: Dict[str, Dict[str, PluginSpec]] = {}
     for kind, section in (("source", "sources"), ("action", "actions"), ("sink", "sinks")):
         groups[kind] = {}
@@ -387,15 +554,54 @@ def parse(doc: Any, *, base: Optional[Path] = None, check_plugins: bool = True) 
         # V0664: a value node (a transform on a field) is checked here, not at the first record
         from .mapping import check_fields
         problems.extend(f"{where}.fields.{p} (mapping {m['name']!r})" for p in check_fields(dict(m["fields"]), ""))
+        problems.extend(f"{where}.{p} (mapping {m['name']!r})" for p in personal_problems(m["fields"], m.get("personal")))
+        if m.get("summarize"):
+            from .summarize import problems as summarize_problems
+            problems.extend(f"{where}.{p} (mapping {m['name']!r})" for p in summarize_problems(m["summarize"]))
+            if (m.get("lane") or "record") == "control":
+                problems.append(f"{where}.summarize: the control lane hands each instruction on at once; it is not summarized")
+            if m.get("key"):
+                problems.append(f"{where}.key: a summary's key is its window's; a summarized mapping takes no key")
+        if m.get("dispatch"):
+            if m["dispatch"]["reported"]["source"] not in groups["source"]:
+                problems.append(f"{where}.dispatch.reported.source: no source called "
+                                f"{m['dispatch']['reported']['source']!r}")
+            if (m.get("lane") or "record") == "control":
+                problems.append(f"{where}.dispatch: the control lane carries instructions that lower risk (a park "
+                                f"request); the weights check guards work sent through the outbox")
+        lane = m.get("lane") or "record"
+        if m.get("key") and lane == "control":
+            problems.append(f"{where}.key: a control-lane mapping keeps no outbox row, so it takes no key")
+        if lane == "control":
+            src = groups["source"].get(m["from"])
+            if src is not None and src.type not in TP_SOURCES:
+                problems.append(f"{where}.lane: a control-lane mapping takes only signed instructions, from a "
+                                f"theprotocol_events source, not from {src.type!r}")
+            sink = groups["sink"].get(m["to"])
+            if m["to"] in groups["action"]:
+                problems.append(f"{where}.lane: the control lane is a sink's: {m['to']!r} is an action")
+            elif sink is not None and check_plugins:
+                try:
+                    has = callable(getattr(load("sink", sink.type), "control", None))
+                except PluginError:
+                    has = True            # named above, at the sink
+                if not has:
+                    problems.append(f"{where}.lane: the sink {m['to']!r} ({sink.type}) has no control lane")
         mappings.append(MappingSpec(m["name"], int(m["version"]), m["from"], m["to"], dict(m["fields"]),
                                     dict(m["when"]) if m.get("when") else None,
-                                    "sink" if m["to"] in groups["sink"] else "action"))
+                                    "sink" if m["to"] in groups["sink"] else "action", lane, m.get("key") or None,
+                                    {str(k): v for k, v in (m.get("personal") or {}).items()},
+                                    dict(m["summarize"]) if m.get("summarize") else None,
+                                    dict(m["dispatch"]) if m.get("dispatch") else None))
     if problems:
         raise SpecError(problems)
     return Spec(name=doc["name"], registry=str(doc.get("registry") or "").rstrip("/"), identity=dict(doc.get("identity") or {}),
                 state=doc.get("state") or f"{doc['name']}.proxy.db", sources=groups["source"],
                 actions=groups["action"], sinks=groups["sink"], mappings=mappings, retry=dict(doc.get("retry") or {}),
-                breaker=dict(doc.get("breaker") or {}), service=dict(doc.get("service") or {}), base=base)
+                breaker=dict(doc.get("breaker") or {}), service=dict(doc.get("service") or {}), base=base,
+                outbox=dict(doc.get("outbox") or {}), evidence=dict(doc.get("evidence") or {}),
+                sha256=hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":"), default=str)
+                                      .encode("utf-8")).hexdigest())
 
 
 def read(path: str, *, check_plugins: bool = True) -> Spec:
@@ -415,4 +621,5 @@ def read(path: str, *, check_plugins: bool = True) -> Spec:
         doc = yaml.safe_load(text)
     if not isinstance(doc, dict):
         raise SpecError([f"{p}: the spec is not a mapping"])
-    return parse(doc, base=p.parent.resolve(), check_plugins=check_plugins)
+    spec = parse(doc, base=p.parent.resolve(), check_plugins=check_plugins)
+    return dataclasses.replace(spec, sha256=hashlib.sha256(p.read_bytes()).hexdigest())     # the file's own bytes

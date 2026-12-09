@@ -91,6 +91,38 @@ BUNDLE_EXPIRY_WARN_SECONDS = int(os.getenv("FEDERATION_BUNDLE_EXPIRY_WARN_SECOND
 # data drift, not a cert drift.
 PEER_NEVER_SYNCED_THRESHOLD_SECONDS = 1800  # 30 min — federation_sync runs every 5min
 DRIFT_TYPE_PEER_URL_MISCONFIGURED = "peer_url_misconfigured"
+# V0680 80-PD: check 5 judges a row only this long after its registration or approval (the later of the two). 900 s is three sync
+# cycles at the 5-minute cadence the threshold above assumes (FEDERATION_SYNC_INTERVAL_SECONDS is 30 on the live frames). A row the
+# card fan-out inserted two minutes after a fresh federation was reported at once (Nila 2026-11-29 09:41Z, the Commander's banner).
+PEER_DRIFT_GRACE_SECONDS = int(os.getenv("FEDERATION_PEER_DRIFT_GRACE_SECONDS", "900"))
+
+# the reasons check 5 does not judge a row, as peer_url_drift_skip answers them
+SKIP_SYNCED, SKIP_IN_GRACE, SKIP_FRAMES_OPERATOR, SKIP_UNFEDERATED = "synced", "in_grace", "frames_operator", "unfederated"
+
+
+def peer_url_drift_skip(peer, all_active, *, now: datetime, own_trust_domain: Optional[str] = None,
+                        synced_after: Optional[datetime] = None, grace_seconds: Optional[int] = None) -> Optional[str]:
+    """Why check 5 does NOT judge `peer` (an ACTIVE non-frame row), or None when it does (the licence gate still comes after).
+    `all_active` = every ACTIVE row, frames included: the two federation_sync predicates read their trust domains from them.
+      synced           it synced within the threshold;
+      in_grace         registered or approved within the grace period: its first sync may simply not have run yet;
+      frames_operator  a federated frame's own operator, reached through that frame's export (§DRIFTSKIP);
+      unfederated      a discovered row of a trust domain this registry holds no federation with: the worker never dials it.
+    The last two are federation_sync's own predicates, so the worker and the monitor ask the same questions."""
+    from .federation_sync import is_peer_frames_operator, is_peer_unfederated
+    cutoff = now - timedelta(seconds=PEER_NEVER_SYNCED_THRESHOLD_SECONDS) if synced_after is None else synced_after
+    grace = PEER_DRIFT_GRACE_SECONDS if grace_seconds is None else grace_seconds
+    ls = getattr(peer, "last_synced_at", None)
+    if ls is not None and ls > cutoff:
+        return SKIP_SYNCED
+    born = [t for t in (getattr(peer, "registered_at", None), getattr(peer, "approved_at", None)) if t is not None]
+    if born and max(born) > now - timedelta(seconds=grace):
+        return SKIP_IN_GRACE
+    if is_peer_frames_operator(peer, all_active):
+        return SKIP_FRAMES_OPERATOR
+    if is_peer_unfederated(peer, all_active, own_trust_domain):
+        return SKIP_UNFEDERATED
+    return None
 # 2026-04-30 (wave 10b/10c): operator_network_topology — cloud-op-* nginx-fed
 # attached to fewer identity networks than the dual-frame deployment expects,
 # OR with a wrong/missing per-frame Docker alias. Caught by inspecting the
@@ -804,10 +836,14 @@ async def run_once() -> Tuple[int, dict]:
             if (getattr(p, "peer_type", "") or "").lower() != "frame"
         ]
         not_dialled = 0
+        skipped_by = {SKIP_IN_GRACE: 0, SKIP_UNFEDERATED: 0}
         for peer in active_peers:
-            ls = getattr(peer, "last_synced_at", None)
-            if ls is not None and ls > url_drift_threshold:
+            _why = peer_url_drift_skip(peer, all_active, now=cycle_started, synced_after=url_drift_threshold)
+            if _why == SKIP_SYNCED:
                 continue  # synced recently, healthy
+            if _why in skipped_by:   # V0680 80-PD: a fresh row, or one the worker never dials; counted below, never silent
+                skipped_by[_why] += 1
+                continue
 
             # ── §DRIFTSKIP (2026-09-09) — THE WORKER'S OTHER GATE ────────────────────────────
             # The comment below has always said "mirror the worker's gate so the two agree on
@@ -824,7 +860,7 @@ async def run_once() -> Tuple[int, dict]:
             #
             # `is_peer_frames_operator` lives at module scope in federation_sync precisely so
             # every caller can ask the same question. It had exactly one caller until now.
-            if is_peer_frames_operator(peer, all_active):
+            if _why == SKIP_FRAMES_OPERATOR or is_peer_frames_operator(peer, all_active):
                 not_dialled += 1
                 continue
 
@@ -876,6 +912,16 @@ async def run_once() -> Tuple[int, dict]:
                 "[DriftMonitor] %d peer(s) not dialled by design (a frame's own operator reached "
                 "through that frame's export) — excluded from peer_url_misconfigured, not silenced",
                 not_dialled,
+            )
+        if skipped_by[SKIP_UNFEDERATED]:
+            logger.info(
+                "[DriftMonitor] %d peer(s) of a trust domain this registry holds no federation with (the sync worker never dials "
+                "them) — excluded from peer_url_misconfigured, not silenced", skipped_by[SKIP_UNFEDERATED],
+            )
+        if skipped_by[SKIP_IN_GRACE]:
+            logger.info(
+                "[DriftMonitor] %d peer(s) registered or approved within the last %d s — judged once the grace period ends",
+                skipped_by[SKIP_IN_GRACE], PEER_DRIFT_GRACE_SECONDS,
             )
 
         # ── Check 6: operator network topology drift (wave 10c) ─────────────

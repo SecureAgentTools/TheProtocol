@@ -107,7 +107,8 @@ def env(monkeypatch):
     monkeypatch.setattr(cs, "agent_owner_map", _owners)
     db = sqlite_db(models.Developer, models.Agent, models.Conversation, models.ConversationParticipant,
                    models.ChatMessage, models.ChatCardUpdate, models.ChatMessageEdit, models.ChatPin, models.ChatReaction, models.ChatBlock,
-                   models.GuildWorkOrder, models.GuildOrderEvent, models.GuildBid)
+                   models.GuildWorkOrder, models.GuildOrderEvent, models.GuildBid,
+                   models.ChatFederationOutbox)                # the page reads which of the reader's lines still wait in it
     s = db.sync
     # the send's own UPDATE stamps last_message_at with now(), which SQLite does not have
     s.connection().connection.driver_connection.create_function(

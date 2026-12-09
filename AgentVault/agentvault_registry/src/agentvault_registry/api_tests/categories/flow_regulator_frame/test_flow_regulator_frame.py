@@ -33,7 +33,8 @@ class TestFlowRegulatorFrame(APITestBase):
                 r = await client.get(url, headers=headers or {})
                 return r.status_code, r.text
             admin = {"Authorization": f"Bearer {developer_token}"} if developer_token else None
-            rows = await run_checks(fetch, self.base_url, admin)
+            # V0681 80-GT: a run without this frame's admin token says why (test-flow's token_note)
+            rows = await run_checks(fetch, self.base_url, admin, no_token_why=getattr(self, "token_note", "") or "")
         return summarize(rows)
 
 

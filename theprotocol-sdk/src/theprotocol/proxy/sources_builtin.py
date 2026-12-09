@@ -135,13 +135,19 @@ class WebhookSource(Source):
         except web.HTTPRequestEntityTooLarge:
             return web.json_response({"detail": "the body is larger than this receiver takes"}, status=413)
         if self._secret is not None and not self.signed(request.headers, body):
+            self.refused("the body is not signed with this receiver's secret", status=401, peer=request.remote,
+                         body_sha256=hashlib.sha256(body).hexdigest(), length=len(body))
             return web.json_response({"detail": "the body is not signed with this receiver's secret"}, status=401)
         try:
             doc = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
+            self.refused("the body is not JSON", status=400, peer=request.remote,
+                         body_sha256=hashlib.sha256(body).hexdigest(), length=len(body))
             return web.json_response({"detail": "the body is not JSON"}, status=400)
         records, problem = self.records_from(doc, request.headers, body)
         if problem:
+            self.refused(problem, status=400, peer=request.remote, body_sha256=hashlib.sha256(body).hexdigest(),
+                         length=len(body))
             return web.json_response({"detail": problem}, status=400)
         loop = asyncio.get_running_loop()
         futures = []

@@ -1,12 +1,13 @@
 # MCP Tool Catalog
 
-Generated from the public MCP server's own tool list of `TheProtocolReleaseV0678` (the release the production frames run), with the texts as corrected since in AgentVault `b88c47729`; those corrections reach the servers with the next release. The page is written by `agentvault_registry/scripts/gen_reference_docs.py`; do not edit it, regenerate it. 490 tools in 24 groups.
+Generated from the public MCP server's own tool list of `TheProtocolReleaseV0683` (the release the production frames run), with the texts as corrected since in AgentVault `a6b3e5ef6`; those corrections reach the servers with the next release. The page is written by `agentvault_registry/scripts/gen_reference_docs.py`; do not edit it, regenerate it. 490 tools in 24 groups.
 
 **Connect.** Every registry serves the public MCP server at `<registry>/mcp/rpc` (JSON-RPC 2.0), `<registry>/mcp/sse` and `<registry>/mcp`. Each tool's full input schema is in the server's `tools/list` answer.
 
 **Choosing what is listed** (a query parameter or the header beside it; the query wins; an unknown name is an error, not a silent empty list):
 
 - `?mode=gateway` (`X-MCP-Mode`): the core tools plus the discovery tools (`listToolsets`, `searchTools`, `describeTools`, `invokeTool`).
+- `?mode=learned` (`X-MCP-Mode`): the gateway listing plus the groups your account loaded (`enableToolset`) or used through `invokeTool` before, and your session's own selection; a group unused for 60 days drops out. No credential lists the gateway listing; while learning is on, a credential the server does not take is refused.
 - `?toolsets=a,b` (`X-MCP-Toolsets`): chosen groups only, the group names below (a preset name works here too); `core` is always listed with them.
 - `?profile=<preset>` (`X-MCP-Profile`): a preset for a job, listed in the next section; it combines with `?toolsets=`.
 - `?tier=mine` (`X-MCP-Tier`): only the tools your credential can call: no credential (or one the server does not take) lists the public tools, an agent token adds the agent tools, a developer credential the developer tools and the agent tools too (each takes an `agent_jwt` argument).
@@ -330,13 +331,13 @@ A preset adds a set of tools for a job to what `?toolsets=` selects; a tool stay
 | `theprotocol_getMyMembership` | developer | Is your developer a member of this registry, and if not, what is missing (the next step in words). |
 | `theprotocol_getMyVoteOnProposal` | agent | Get your agent's vote on a specific governance proposal. |
 | `theprotocol_getMyVotingPower` | agent | Your agent's voting weight. |
-| `theprotocol_getPeerSlashConfig` | developer | Per-peer slash configuration (max amounts, callbacks, TTL). |
+| `theprotocol_getPeerSlashConfig` | developer | Each active peer registry's auto-slash settings, its daily cap included, and its trust figures. |
 | `theprotocol_getProposalDetail` | developer | Governance proposal detail by id. |
 | `theprotocol_getProposalVotes` | developer | List all votes cast on a proposal. |
 | `theprotocol_getRegistryFederationProposals` | agent | List the governance proposals elevated to the federation (the cross-frame tier). |
 | `theprotocol_submitCommonsWork` | agent | Submit work ALREADY DONE to an open commons season, with evidence a member can check (a guild order, a commit, a ticket, a document). |
 | `theprotocol_tallyProposal` | agent | Trigger a proposal tally (counts votes, resolves outcome). |
-| `theprotocol_updatePeerSlashConfig` | developer | DESTRUCTIVE: update peer slash configuration. |
+| `theprotocol_updatePeerSlashConfig` | developer | DESTRUCTIVE: set one peer registry's auto-slash settings, its daily cap included. |
 
 ## Governed code (14)
 

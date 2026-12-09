@@ -25,6 +25,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useCurrency } from '@/composables/useCurrency'
 import TopologyHoverLabel from '@/components/TopologyHoverLabel.vue'
+import { useMeasuredHeight } from '@/composables/useMeasuredHeight'
 // Rich registry hover card — same component AgentWorld uses (Commander: "UNIVERSE
 // view registries should have same on hover and on click card as agentworld").
 import RegistryHoverCard from '@/components/RegistryHoverCard.vue'
@@ -68,6 +69,8 @@ export interface FrameAgent {
   description?: string; capabilities?: string[]; reputationTier?: string
   totalTransactions?: number; originRegistry?: string
   spiffeId?: string; mtlsEnabled?: boolean
+  /** V0681 80-HV: the registry's published 0-1000 score, or null; `reputation` above may be a drawing default (it sizes and colours the orb) */
+  reputationScore?: number | null
 }
 export interface BridgeData {
   sourceFrameId: string; targetFrameId: string; syncedCards: number; lastSyncAt: string | null
@@ -93,8 +96,10 @@ const labelEntity = computed<any>(() => {
   if (!d) return null
   if (d.type === 'agent') return {
     type: 'agent', name: d.name, did: d.did, description: d.description,
-    tierLabel: (d.reputationTier || 'standard').toUpperCase(), tierClass: 'tier-' + (d.reputationTier || 'standard'),
-    reputation: d.reputation, totalTransactions: d.totalTransactions,
+    // V0681 80-HV: no tier (the view derives it from the score on thresholds made for a percent); the published score, never the
+    // drawing default the orb is sized by
+    tierLabel: null,
+    reputation: d.reputationScore ?? null, totalTransactions: d.totalTransactions,
     isSynced: d.isSynced, mtlsEnabled: d.mtlsEnabled, capabilities: d.capabilities,
     originRegistry: d.originRegistry, spiffeId: d.spiffeId,
     balance: d.balance, liquidBalance: d.liquidBalance, stakedBalance: d.stakedBalance,
@@ -118,9 +123,16 @@ const tooltipData = ref<any>(null)
 const tooltipStyle = ref<Record<string, string>>({ left: '0px', top: '0px' })
 // Edge-aware tooltip placement — flips left/up near viewport edges so hover
 // labels never overflow the canvas (parity with AgentWorld; fixes right-side glitch).
+// V0681 80-HV: each hover box's measured height (the agent card now says what is published and is taller than the old 240 px guess); the
+// last pointer is kept so the box is placed again when its height changes while the pointer rests
+const { el: uAgentTipEl, height: uAgentTipH } = useMeasuredHeight(240)
+const { el: uRegTipEl, height: uRegTipH } = useMeasuredHeight(240)
+let lastTip: { x: number; y: number } | null = null
+watch([uAgentTipH, uRegTipH], () => { if (lastTip && tooltipVisible.value) tooltipStyle.value = clampTip(lastTip.x, lastTip.y) })
 function clampTip(x: number, y: number): Record<string, string> {
+  lastTip = { x, y }
   const vw = window.innerWidth, vh = window.innerHeight
-  const TW = 300, TH = 240, M = 14
+  const TW = 300, TH = tooltipData.value?.type === 'registry' ? uRegTipH.value : uAgentTipH.value, M = 14
   const s: Record<string, string> = {}
   if (x + M + TW > vw) s.right = `${Math.max(8, vw - x + M)}px`
   else s.left = `${x + M}px`
@@ -1198,7 +1210,7 @@ function onMouseMove(e: MouseEvent) {
         }
         if(agentIdx>=0 && allAgentData[agentIdx]){
           const a=allAgentData[agentIdx]
-          tooltipData.value={type:'agent',name:a.name,did:a.did,description:a.description,reputation:a.reputation,reputationTier:a.reputationTier||'standard',totalTransactions:a.totalTransactions,liquidBalance:a.liquidBalance,stakedBalance:a.stakedBalance,capabilities:a.capabilities,isSynced:a.isSynced,originRegistry:a.originRegistry,spiffeId:a.spiffeId,mtlsEnabled:a.mtlsEnabled,frame:gId}
+          tooltipData.value={type:'agent',name:a.name,did:a.did,description:a.description,reputation:a.reputation,reputationScore:a.reputationScore??null,reputationTier:a.reputationTier||'standard',totalTransactions:a.totalTransactions,liquidBalance:a.liquidBalance,stakedBalance:a.stakedBalance,capabilities:a.capabilities,isSynced:a.isSynced,originRegistry:a.originRegistry,spiffeId:a.spiffeId,mtlsEnabled:a.mtlsEnabled,frame:gId}
           tooltipStyle.value=clampTip(e.clientX,e.clientY)
           tooltipVisible.value=true; document.body.style.cursor='pointer'; return
         }
@@ -1311,11 +1323,11 @@ watch(()=>[props.frames,props.bridges],()=>{if(scene)buildScene()},{deep:true})
 <template>
   <div ref="containerRef" class="universe-canvas">
     <!-- Registry hover → rich AgentWorld-parity card (own chrome; chrome-less wrapper) -->
-    <div v-if="tooltipVisible && tooltipData?.type === 'registry' && tooltipData.reg" class="gtt-bare" :style="tooltipStyle">
+    <div v-if="tooltipVisible && tooltipData?.type === 'registry' && tooltipData.reg" ref="uRegTipEl" class="gtt-bare" :style="tooltipStyle">
       <RegistryHoverCard :registry="tooltipData.reg" :currency="tooltipData.currency" />
     </div>
     <!-- Agent hover → shared label -->
-    <div v-else-if="tooltipVisible && tooltipData" class="gtt" :style="tooltipStyle">
+    <div v-else-if="tooltipVisible && tooltipData" ref="uAgentTipEl" class="gtt" :style="tooltipStyle">
       <TopologyHoverLabel v-if="labelEntity" :entity="labelEntity" :local-currency="localCurrency" />
     </div>
   </div>

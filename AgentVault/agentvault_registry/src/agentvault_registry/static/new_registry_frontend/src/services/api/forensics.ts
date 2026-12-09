@@ -215,6 +215,20 @@ export interface KeeperStatusBucket { count: number; sum: number }
 export interface GatewayKeeperStatus {
   enabled: boolean
   env_enabled?: boolean
+  /** V0682 82-S4 (F9): the keeper's four inputs as its worker reads them (the three env inputs and console_toggle), the
+   *  ones that are off, and what its worker did; absent on a registry older than V0682 */
+  inputs?: Record<string, boolean>
+  inputs_off?: string[]
+  worker?: {
+    started?: boolean
+    vitals_read?: boolean
+    declared?: boolean | null
+    last_outcome?: string | null
+    last_cycle_at?: string | null
+    last_success_at?: string | null
+    last_error?: string | null
+    last_stats?: Record<string, unknown> | null
+  }
   buffer?: number
   deadband_pct?: number
   max_move_per_cycle?: number
@@ -250,6 +264,9 @@ export interface ForensicSearchResult {
   window?: { start: string; end: string }
   frame?: string
   error?: string
+  /** V0682 82-SM: the store refused this registry its forensic reads (an operator: they run on the parent frame's
+   *  console); `error` is the sentence that says so. */
+  refused?: boolean
 }
 export interface ForensicScanFinding {
   key: string; severity: string; title: string; detail?: string; count: number; samples?: string[]
@@ -260,6 +277,7 @@ export interface ForensicScanResult {
   event_type_histogram?: Array<{ event_type: string; count: number }>
   frame?: string
   error?: string
+  refused?: boolean
 }
 export interface InventoryRail {
   rail: string; class: string; severity: string; heal?: string; holding?: string
@@ -271,6 +289,30 @@ export interface OpenFinding {
   finding_key: string; source: string; severity: string; title: string; detail?: string
   count?: number; amount?: number | null; currency?: string | null; frame?: string
   status: string; first_seen?: string; last_seen?: string; acked_at?: string | null; acked_by?: string | null
+  // V0683 83-SW: a pattern finding's detector, window, account and evidence, and a person's decision on it
+  detector?: string | null; detector_version?: number | null; window_seconds?: number | null
+  first_payment_at?: string | null; subject?: string | null; evidence?: Record<string, any> | null
+  note?: string | null; resolved_at?: string | null; resolved_by?: string | null; alerted_at?: string | null
+}
+
+/** V0683 83-SW: the states a person sets on a finding */
+export type FindingStatus = 'open' | 'acked' | 'resolved' | 'dismissed'
+
+/** V0683 83-SW: the swarm scanner's switch (off or shadow) and what its last cycle stamped in the worker vitals */
+export interface SwarmScannerState {
+  mode: string; enabled: boolean; vitals_read?: boolean; last_outcome?: string | null; last_cycle_at?: string | null
+  last_success_at?: string | null; last_error?: string | null
+}
+
+/** V0683 83-SW: an account the swarm scanner leaves out: an agent by its DID, or every agent of a developer by its id */
+export interface SwarmExclusion {
+  id: number; kind: 'agent' | 'developer'; value: string; reason: string; created_at?: string | null; created_by?: string | null
+}
+
+/** V0682 82-S3 (F8): the scanner's own state beside its findings: its switch and what its last cycle stamped in the worker vitals */
+export interface ForensicScannerState {
+  enabled: boolean; vitals_read: boolean; last_outcome?: string | null; last_cycle_at?: string | null
+  last_success_at?: string | null; last_error?: string | null
 }
 
 export interface ForensicSearchParams {
@@ -366,7 +408,10 @@ class ForensicsService {
     }
   }
 
-  async findings(status?: 'open' | 'acked'): Promise<{ findings: OpenFinding[]; count: number; scanner_inactive?: boolean }> {
+  async findings(status?: FindingStatus): Promise<{
+    findings: OpenFinding[]; count: number; scanner_inactive?: boolean; scanner_failing?: boolean; scanner?: ForensicScannerState
+    swarm?: SwarmScannerState; swarm_failing?: boolean
+  }> {
     try {
       const resp = await apiClient.get('/admin/forensics/findings', { params: status ? { status } : {} })
       return resp.data
@@ -386,6 +431,28 @@ class ForensicsService {
     } catch {
       return false
     }
+  }
+
+  /** V0683 83-SW: a person's decision on a finding (acked, resolved, dismissed, open again) with an optional note */
+  async setFindingState(findingKey: string, state: FindingStatus, note?: string): Promise<OpenFinding> {
+    const body: Record<string, string> = { state }
+    if (note && note.trim()) body.note = note.trim()
+    const resp = await apiClient.post(`/admin/forensics/findings/${encodeURIComponent(findingKey)}/state`, body)
+    return resp.data
+  }
+
+  async swarmExclusions(): Promise<SwarmExclusion[]> {
+    const resp = await apiClient.get('/admin/forensics/swarm/exclusions')
+    return resp.data?.exclusions || []
+  }
+
+  async addSwarmExclusion(body: { kind: 'agent' | 'developer'; value: string; reason: string }): Promise<SwarmExclusion> {
+    const resp = await apiClient.post('/admin/forensics/swarm/exclusions', body)
+    return resp.data
+  }
+
+  async removeSwarmExclusion(id: number): Promise<void> {
+    await apiClient.delete(`/admin/forensics/swarm/exclusions/${id}`)
   }
 }
 

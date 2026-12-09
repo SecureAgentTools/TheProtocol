@@ -28,8 +28,10 @@ def test_only_an_organizations_owner_issues_for_it_and_frame_wide_grants_are_two
 
 def test_the_closed_lists_of_reads_are_the_ones_the_text_names():                    # "What an auditor can read is a closed list for the scope"
     names = {k: set(v) for k, v in ag.READS.items()}
-    assert names["developer"] == {"account", "transactions", "openings"}
-    assert names["organization"] == {"members", "agents", "teams", "trail", "treasury", "work_orders", "release_lines", "content_changes", "openings"}
+    # V0683 83-GR: the ledger reads, for the developer and organization scopes only (a grant opened before them does not serve them)
+    ledger = {"ledger_search", "ledger_trace", "ledger_findings"}
+    assert names["developer"] == {"account", "transactions", "openings"} | ledger
+    assert names["organization"] == {"members", "agents", "teams", "trail", "treasury", "work_orders", "release_lines", "content_changes", "openings"} | ledger
     assert names["frame_money"] == {"supply", "balances", "emission_policy"}
     assert names["frame_compliance"] == names["frame_money"] | {"jurisdiction", "regulatory_authorizations", "code_changes"}
 
@@ -58,7 +60,9 @@ def test_what_never_leaves_is_dropped_by_field_name_and_value_shape_and_free_tex
 
 def test_the_read_log_records_who_what_when_and_a_fingerprint_never_the_answer():    # "which read, when, who read, how many rows and a fingerprint of the answer, never the answer"
     cols = {c.name for c in models.AuditGrantRead.__table__.columns}
-    assert cols == {"id", "grant_id", "read_name", "endpoint", "params_sha256", "rows_returned", "reader_developer_id", "reader_remote", "answer_sha256", "read_at"}
+    # V0683 83-GR: and the question a read asked ("what was asked"), never the answer
+    assert cols == {"id", "grant_id", "read_name", "endpoint", "params_sha256", "question", "rows_returned", "reader_developer_id", "reader_remote",
+                    "answer_sha256", "read_at"}
     assert not any(c in cols for c in ("answer", "body", "data", "payload", "result"))
     a = {"x": [1, 2]}
     assert ag.answer_digest(a) == ag.answer_digest({"x": [1, 2]}) and len(ag.answer_digest(a)) == 64 and ag.answer_digest(a) != ag.answer_digest({"x": [1]})

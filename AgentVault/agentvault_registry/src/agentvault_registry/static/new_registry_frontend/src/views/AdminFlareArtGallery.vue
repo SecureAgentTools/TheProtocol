@@ -13,7 +13,7 @@
 <template>
   <div class="fag" :class="{ 'fag-still': still }" data-testid="flare-art-gallery">
     <header class="fag-head">
-      <h1>{{ t('contributorTrack.gallery.title', 'Contributor track art') }}</h1>
+      <h1 data-tour="flare-art-hero">{{ t('contributorTrack.gallery.title', 'Contributor track art') }}</h1>
       <p>{{ t('contributorTrack.gallery.subtitle', 'For review.') }}</p>
       <div class="fag-motion" role="group">
         <button type="button" :class="{ on: !still }" data-testid="fag-moving" @click="still = false">{{ t('contributorTrack.gallery.moving', 'Moving') }}</button>

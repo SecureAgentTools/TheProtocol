@@ -386,7 +386,8 @@ async def test_the_outcomes_are_a_closed_list(v2, signer):
 
 
 def test_the_rungs_are_the_designs_table(v2):
-    assert v2.RUNG_OF_KIND == {"schema": 1, "hash_match": 1, "ci": 2, "attested": 2}
+    assert v2.RUNG_OF_KIND == {"schema": 1, "hash_match": 1, "ci": 2, "attested": 2, "tolerance": 2,   # V0683: tolerance's, sampled
+                               "witnessed": 2}                                                       # V0683 83-PB: its witnesses sign
     assert set(v2.RUNG_OF_KIND) == set(acc.KINDS), "every kind an agreement may name has its rung"
     assert v2.OUTCOMES == tuple(acc.OUTCOMES) + ("not_measured",), "a verdict's outcome reaches the receipt as the verdict states it"
 

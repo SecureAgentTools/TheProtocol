@@ -25,6 +25,7 @@ export const opAssistantTour: GuidedTour = {
     },
     {
       id: 'api-tab', title: 'The credential is an API key', anchor: 'set-tab-api', placement: 'bottom', route: '/settings',
+      cta: { label: 'Open API Keys', do: 'click-anchor' },   // V0681 80-F4: as settings' API Keys step, so 'mint' reads its own tab
       body: 'MCP authenticates with a **developer API key** (`avreg_…`), created here in ' +
         'Settings. The key acts as **you**: your tier, your admin areas. Treat it like a ' +
         'password — and scope or expire it if the assistant does not need everything.',

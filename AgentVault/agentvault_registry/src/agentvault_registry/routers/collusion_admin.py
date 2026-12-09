@@ -264,8 +264,10 @@ async def rings_endpoint(
             "flagged_agent_did": r.flagged_agent_did,
             "severity": r.severity,
             "created_at": r.created_at.isoformat() if r.created_at else None,
-            "scc_size": details.get("scc_size"),
-            "score": details.get("score"),
+            # V0682 82-S3 (F7): the detector writes ring_size and collusion_score (services/collusion_detector.py); the
+            # answer keeps its own keys, which the console and MCP read
+            "scc_size": details.get("ring_size", details.get("scc_size")),
+            "score": details.get("collusion_score", details.get("score")),
             "members": details.get("members") or details.get("ring_members") or [],
             "details": details,
         })

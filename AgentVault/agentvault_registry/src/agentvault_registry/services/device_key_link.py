@@ -43,11 +43,16 @@ def paired_key_id(prefs: Any) -> Optional[int]:
     return k if k > 0 else None
 
 
+# V0683 83-DW: a waiting removal (services.device_removal) is the server's too: a client never schedules one
+SERVER_KEYS = (PREFS_KEY, "removal")
+
+
 def client_prefs(prefs: Any) -> dict:
-    """A client's prefs without the server-authored link (a client never names the key its device revokes)."""
+    """A client's prefs without the server-authored keys (a client never names the key its device revokes, nor a
+    removal of its device)."""
     if not isinstance(prefs, dict):
         return {}
-    return {k: v for k, v in prefs.items() if k != PREFS_KEY}
+    return {k: v for k, v in prefs.items() if k not in SERVER_KEYS}
 
 
 async def revoke_paired_key(db: AsyncSession, developer_id: int, key_id: Optional[int]) -> bool:

@@ -17,6 +17,7 @@ import { withUnit } from './guided/tourUnit'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
 import { useAuthStore } from '@/stores/auth'
 import { usePermissions, type AdminAction } from '@/composables/usePermissions'
+import { frameLockReason } from './guided/frameLock'
 
 const { t } = useI18n()
 // §FESUITE V0597: localCurrency also fills a tour's {unit} (guided/tourUnit.ts)
@@ -31,12 +32,16 @@ const { can } = usePermissions()
 // required admin flag (or the is_admin super-flag). `requireFlag` is an RBAC flag
 // like 'admin_enforcement'; usePermissions().can() takes the bare action, so we
 // strip the 'admin_' prefix. Server enforces independently — this is UX only.
-function isLocked(item: { requireAdmin?: boolean; requireFlag?: string }): boolean {
+// V0681 80-RT: a tour that walks a frame's role is greyed where the frame does not state it, for everyone (frameLock.ts, the store's rule)
+function isLocked(item: { requireAdmin?: boolean; requireFlag?: string; requiresRegulatorFrame?: boolean }): boolean {
+  if (frameLockReason(item, hubRegistryCfg.value)) return true
   if (item.requireAdmin && !auth.isAdmin) return true
   if (item.requireFlag && !can(item.requireFlag.replace(/^admin_/, '') as AdminAction)) return true
   return false
 }
-function lockLabel(item: { requireAdmin?: boolean; requireFlag?: string }): string {
+function lockLabel(item: { requireAdmin?: boolean; requireFlag?: string; requiresRegulatorFrame?: boolean }): string {
+  const frame = frameLockReason(item, hubRegistryCfg.value)
+  if (frame) return frame
   return item.requireFlag ? `Requires ${item.requireFlag}` : 'Requires admin access'
 }
 
@@ -72,11 +77,12 @@ const earnedAchievements = ref<Record<string, { payout_avt: number; awarded_at: 
 
 onMounted(async () => {
   // §SANDBOXGATE — ask once; the banner and the locks read the answer.
-  store.checkSandbox().catch(() => { /* null stays null: unknown, not off */ })
+  if (auth.token) store.checkSandbox().catch(() => { /* null stays null: unknown, not off */ })   // V0681 80-LC: a visitor asks nothing signed-in
   try {
     const [catalogRes, earnedRes] = await Promise.all([
       apiClient.get('/achievements/catalog').catch(() => ({ data: { achievements: [] } })),
-      apiClient.get('/achievements/me').catch(() => ({ data: { achievements: [] } })),
+      // V0681 80-LC3: a person's own achievements only when signed in (the guard above); the catalog is public
+      auth.token ? apiClient.get('/achievements/me').catch(() => ({ data: { achievements: [] } })) : Promise.resolve({ data: { achievements: [] } }),
     ])
     for (const a of (catalogRes.data?.achievements || [])) {
       achievementCatalog.value[a.type] = { payout_avt: a.payout_avt, name: a.name }
@@ -114,6 +120,8 @@ const FLAG_DEFAULT_ON: Record<NonNullable<GuidedTour['requiresRegistryFlag']>, b
   fiat_onramp_enabled: false,
   staking_enabled: true,
   cockpit_desk_enabled: false,  // the router's reading: an unreadable config leaves the desk closed
+  audit_grants_enabled: false,  // V0680 80-TA: audit grants are off unless the registry says on (AUDIT_GRANTS_MODE), as Settings reads it
+  workflow_templates_enabled: false,  // the router's reading: /migrate is closed while the config is unknown
 }
 const tourOffered = (tr: GuidedTour) => {
   const flag = tr.requiresRegistryFlag
@@ -250,9 +258,14 @@ const showProgressDetail = ref(false)
         </div>
       </div>
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <button v-for="tr in userTours" :key="tr.id"
-          @click="guidedTour.start(tr.id)"
+        <!-- V0681 80-RT: a member's tour can be greyed too, by the frame rule alone (no member tour carries a person's lock) -->
+        <button v-for="tr in userTours" :key="tr.id" :data-tour-card="tr.id"
+          @click="!isLocked(tr) && guidedTour.start(tr.id)"
+          :disabled="isLocked(tr)"
+          :aria-disabled="isLocked(tr) || undefined"
+          :title="isLocked(tr) ? lockLabel(tr) : undefined"
           class="th-tour-card text-left rounded-xl border p-4"
+          :class="{ 'tour-card--locked cursor-not-allowed': isLocked(tr) }"
           :style="{ borderColor: tr.accent + '55', '--th-accent': tr.accent }">
           <div class="flex items-center gap-2.5 mb-2">
             <span class="th-tour-ico" :style="{ color: tr.accent, background: tr.accent + '1c', borderColor: tr.accent + '44' }"><Icon :name="tr.icon" /></span>
@@ -261,7 +274,10 @@ const showProgressDetail = ref(false)
           <p class="text-sm text-gray-400 mb-3">{{ withUnit(tr.subtitle, localCurrency) }}</p>
           <div class="text-xs text-gray-500 flex items-center justify-between">
             <span>{{ tr.estMinutes }} min · {{ tr.steps.length }} stops</span>
-            <span class="th-start font-semibold" :style="{ color: tr.accent }">Start &rarr;</span>
+            <span v-if="isLocked(tr)" class="font-semibold inline-flex items-center gap-1 text-gray-400">
+              <Icon name="mdi:lock" /> {{ lockLabel(tr) }}
+            </span>
+            <span v-else class="th-start font-semibold" :style="{ color: tr.accent }">Start &rarr;</span>
           </div>
         </button>
       </div>
@@ -277,7 +293,7 @@ const showProgressDetail = ref(false)
         </div>
       </div>
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <button v-for="tr in opTours" :key="tr.id"
+        <button v-for="tr in opTours" :key="tr.id" :data-tour-card="tr.id"
           @click="!isLocked(tr) && guidedTour.start(tr.id)"
           :disabled="isLocked(tr)"
           :aria-disabled="isLocked(tr) || undefined"

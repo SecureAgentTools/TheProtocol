@@ -6,6 +6,16 @@ A proxy (theprotocol-sdk, tp-proxy) whose spec says `service: {report_every_s: N
      mappings: {<name>: {pending, done, dead, paused, breaker}},      breaker: the NAME of a state ("stopped", "cooling") or null
      sources:  {<name>: {finished, last_read_at}}}                    last_read_at: UTC ISO text, or null
 
+V0683 83-PH adds four optional fields, each closed like the rest:
+    machine: {state, read_at}           state: idle | working | park_requested | parked | offline (the owner sees it)
+    park:    {outcome, at}              the last park request's outcome: requested | acknowledged | declined | unreachable |
+                                        parked (information beside a suspension; a reported park clears the park
+                                        requests made before it, services/safe_park)
+    clock:   {offset_ms}                the proxy's measured offset against the registry
+    anchor:  {...}                      the evidence chain's head, taken into its own table (services/evidence_anchors),
+                                        never kept in the report row
+and the answer names the agent's state and its park reasons (services/safe_park.state) beside {ok, reported_at}.
+
 NAMES AND COUNTS ONLY. The registry does not trust the sender to keep to that: `check` refuses (422) any field the contract does not
 name, any text where a count belongs, and any "breaker" that is not a short state name, so a proxy cannot put a record, a config value
 or an error message into the row, and a refusal names the field and never repeats what was sent. One row per agent, overwritten by the
@@ -23,6 +33,10 @@ MAX_BYTES = 16 * 1024
 MAX_ENTRIES = 200
 MAX_LIST = 200
 TOP = ("name", "sdk_version", "uptime_s", "mappings", "sources")
+OPTIONAL = ("machine", "park", "clock", "anchor")       # V0683 83-PH
+MACHINE_STATES = ("idle", "working", "park_requested", "parked", "offline")
+PARK_OUTCOMES = ("requested", "acknowledged", "declined", "unreachable", "parked")
+MAX_OFFSET_MS = 86_400_000
 MAPPING_FIELDS = ("pending", "done", "dead", "paused", "breaker")
 SOURCE_FIELDS = ("finished", "last_read_at")
 _STATE = re.compile(r"^[a-z_]{1,24}$")
@@ -55,20 +69,67 @@ def _count(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= _BIG
 
 
-def _exact(obj: Any, fields: tuple, path: str) -> None:
+def _exact(obj: Any, fields: tuple, path: str, optional: tuple = ()) -> None:
     if not isinstance(obj, dict):
         raise _bad(path, "must be an object")
     for f in fields:
         if f not in obj:
             raise _bad(f"{path}.{f}", "is required")
     for f in obj:
-        if f not in fields:
+        if f not in fields and f not in optional:
             raise _bad(f"{path}.{_label(f)}", "is not a field of a status report (names and counts only)")
 
 
+def _stamp_ok(v: Any) -> bool:
+    if not (isinstance(v, str) and _STAMP.match(v)):
+        return False
+    try:
+        dt.datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ")
+        return True
+    except ValueError:
+        return False
+
+
+def machine_problem(v: Any, path: str) -> Optional[Refusal]:
+    """V0683 83-PH: a machine's state word and the time it was read, or the refusal naming what is wrong."""
+    if not isinstance(v, dict) or set(v) != {"state", "read_at"}:
+        return _bad(path, "an object with exactly state and read_at")
+    if v["state"] not in MACHINE_STATES:
+        return _bad(f"{path}.state", "one of " + ", ".join(MACHINE_STATES))
+    if not _stamp_ok(v["read_at"]):
+        return _bad(f"{path}.read_at", "a UTC time as YYYY-MM-DDTHH:MM:SSZ")
+    return None
+
+
+def park_problem(v: Any, path: str) -> Optional[Refusal]:
+    """V0683 83-PH: the last park request's outcome and its time, or the refusal naming what is wrong."""
+    if not isinstance(v, dict) or set(v) != {"outcome", "at"}:
+        return _bad(path, "an object with exactly outcome and at")
+    if v["outcome"] not in PARK_OUTCOMES:
+        return _bad(f"{path}.outcome", "one of " + ", ".join(PARK_OUTCOMES))
+    if not _stamp_ok(v["at"]):
+        return _bad(f"{path}.at", "a UTC time as YYYY-MM-DDTHH:MM:SSZ")
+    return None
+
+
 def check(report: Any) -> Dict[str, Any]:
-    """The report as it is kept, or a Refusal naming the first field that is not what the contract says."""
-    _exact(report, TOP, "report")
+    """The report as it is kept (without its anchor), or a Refusal naming the first field that is not what the contract
+    says."""
+    _exact(report, TOP, "report", OPTIONAL)
+    for name, problem in (("machine", machine_problem), ("park", park_problem)):
+        if name in report:
+            refused = problem(report[name], f"report.{name}")
+            if refused is not None:
+                raise refused
+    if "clock" in report:
+        c = report["clock"]
+        if not isinstance(c, dict) or set(c) != {"offset_ms"}:
+            raise _bad("report.clock", "an object with exactly offset_ms")
+        o = c["offset_ms"]
+        if not (isinstance(o, int) and not isinstance(o, bool) and abs(o) <= MAX_OFFSET_MS):
+            raise _bad("report.clock.offset_ms", f"a whole number of milliseconds, at most {MAX_OFFSET_MS} either way")
+    if "anchor" in report and not isinstance(report["anchor"], dict):
+        raise _bad("report.anchor", "must be an object")
     if not _text(report["name"], 1, 120):
         raise _bad("report.name", "a name of 1 to 120 characters, no control characters")
     if not _text(report["sdk_version"], 1, 40):
@@ -101,7 +162,7 @@ def check(report: Any) -> Dict[str, Any]:
                 t = entry["last_read_at"]
                 if t is not None and not (isinstance(t, str) and _STAMP.match(t)):
                     raise _bad(f"{at}.last_read_at", "null, or a UTC time as YYYY-MM-DDTHH:MM:SSZ")
-    return report
+    return {k: v for k, v in report.items() if k != "anchor"}
 
 
 def _as_dt(v: Any) -> dt.datetime:
@@ -149,9 +210,10 @@ class DbStore:
             "ORDER BY s.reported_at DESC LIMIT :n", {"dev": developer_id, "n": int(limit)})
 
 
-async def report(store: Any, did: str, body: Any, now: Optional[dt.datetime] = None) -> Dict[str, Any]:
-    """Keep an agent's own report (the route has checked the size)."""
-    kept = check(body)
+async def report(store: Any, did: str, body: Any, now: Optional[dt.datetime] = None, *,
+                 kept: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Keep an agent's own report (the route has checked the size; `kept` when the route checked it already)."""
+    kept = kept if kept is not None else check(body)
     now = now or dt.datetime.now(dt.timezone.utc)
     await store.put(did, kept, now)
     return {"ok": True, "reported_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
@@ -172,3 +234,22 @@ async def read_for_owner(store: Any, developer_id: Any, did: str, now: Optional[
 async def list_for_owner(store: Any, developer_id: Any, now: Optional[dt.datetime] = None) -> List[Dict[str, Any]]:
     now = now or dt.datetime.now(dt.timezone.utc)
     return [_view(r, now) for r in await store.list_for(developer_id, MAX_LIST)]
+
+
+async def merge_machine(db: Any, did: str, machine: Optional[Dict[str, Any]], park: Optional[Dict[str, Any]]) -> None:
+    """V0683 83-PH: a signed anchor's machine state and park outcome, written into the agent's kept report (its other
+    fields and its reported_at unchanged), so the owner sees them beside a suspension. No row yet: nothing to merge into.
+    The caller commits."""
+    if not machine and not park:
+        return
+    from sqlalchemy import text
+    row = (await db.execute(text("SELECT report FROM agent_proxy_status WHERE agent_did = :d"), {"d": did})).first()
+    if row is None:
+        return
+    kept = json.loads(row[0])
+    if machine:
+        kept["machine"] = machine
+    if park:
+        kept["park"] = park
+    await db.execute(text("UPDATE agent_proxy_status SET report = :r WHERE agent_did = :d"),
+                     {"d": did, "r": json.dumps(kept, sort_keys=True, separators=(",", ":"), ensure_ascii=False)})

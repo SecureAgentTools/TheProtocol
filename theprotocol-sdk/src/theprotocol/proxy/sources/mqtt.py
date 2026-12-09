@@ -904,6 +904,7 @@ class MqttSource(Source):
 
     def _note_passed_over(self, topic: str) -> None:
         self._passed_over += 1
+        self.refused("a message on a topic no filter of this source names: acknowledged and passed over", topic=topic)
         if topic in self._passed_over_topics or len(self._passed_over_topics) >= PASSED_OVER_NAMED:
             return
         self._passed_over_topics.add(topic)

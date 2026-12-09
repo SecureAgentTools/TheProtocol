@@ -21,8 +21,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models, security
 from ..core import provider_facts as pf
-from ..core.legal_versions import (ACCEPTABLE_DOCUMENTS, DOCUMENTS_VERSION, EFFECTIVE, EFFECTIVE_LABEL,
-                                   OPERATOR_TERMS_SET_VERSION, PUBLISHED, TOS_VERSION, current_version)
+from ..core.legal_versions import (ACCEPTABLE_DOCUMENTS, DOCUMENTS_VERSION, EFFECTIVE, EFFECTIVE_LABEL, OPERATOR_TERMS_EFFECTIVE,
+                                   OPERATOR_TERMS_EFFECTIVE_LABEL, OPERATOR_TERMS_SET_VERSION, PUBLISHED, TERMS_EFFECTIVE,
+                                   TERMS_EFFECTIVE_LABEL, TOS_VERSION, current_version)
 from ..database import get_db
 from ..services.legal_acceptance import (SUBJECT_DEVELOPER, developer_acceptances, reconsent_documents,
                                          reconsent_required, record_acceptance)
@@ -38,6 +39,9 @@ async def legal_config():
                           effective=EFFECTIVE, published=PUBLISHED)
     cfg["effective_label"] = EFFECTIVE_LABEL
     cfg["documents"] = dict(ACCEPTABLE_DOCUMENTS)
+    # V0683 83-GR: the day each accepted document takes effect, apart from the set's (a set may change neither)
+    cfg["documents_effective"] = {"terms": TERMS_EFFECTIVE, "operators": OPERATOR_TERMS_EFFECTIVE}
+    cfg["documents_effective_label"] = {"terms": TERMS_EFFECTIVE_LABEL, "operators": OPERATOR_TERMS_EFFECTIVE_LABEL}
     return cfg
 
 

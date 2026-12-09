@@ -16,6 +16,7 @@ import { organizationsTrack } from './organizations.track'
 // REGAUTH (SPEC 2026-08-15) — the regulatory authorization rail.
 import { jurisdictionTrack } from './jurisdiction.track'
 import { agentCicdTrack } from './agentCicd.track'
+import { guildAgreedTestTrack } from './guildAgreedTest.track'   // V0680 80-AT
 
 /**
  * Master track registry.
@@ -44,6 +45,7 @@ export const allTracks: TutorialTrack[] = [
   organizationsTrack,
   agentCicdTrack,
   jurisdictionTrack,
+  guildAgreedTestTrack,
 ]
 
 export function getTrackById(id: string): TutorialTrack | undefined {

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
+import { defaultAgentDid } from '@/services/attestations/defaultAgent'
 import { useAttestationsStore } from '@/stores/attestations'
 import { useAgentStore } from '@/stores/agents'
 import { useAuthStore } from '@/stores/auth'
@@ -170,7 +171,8 @@ onMounted(async () => {
       try { await fetchAgents.call(agents) } catch { /* best-effort */ }
     }
     if (!selectedDid.value && myAgentList.value.length > 0) {
-      selectedDid.value = myAgentList.value[0].did
+      // V0681 80-F1: the agent the person acts as, when it is one of theirs (else the list's first, as before)
+      selectedDid.value = defaultAgentDid(myAgentList.value, auth.agentToken ? auth.activeAgent?.did : null)
     }
     // Load circuits for the dropdowns. Public endpoint, no auth required.
     try {

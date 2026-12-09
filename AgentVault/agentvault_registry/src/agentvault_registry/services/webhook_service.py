@@ -82,6 +82,7 @@ class WebhookService:
         "agent.health_changed",
         "agent.mtls_revoked",
         "agent.mtls_enrolled",
+        "agent.safe_park_requested",   # V0683 83-PH: services/safe_park (an advisory park request, the faster path)
         
         # Staking events
         "staking.position_created",
@@ -131,6 +132,11 @@ class WebhookService:
         # Suspension lifecycle (Phase 6 — coordinated suspension)
         "agent.suspended",
         "agent.reinstated",
+
+        # V0682 82-FH: a funds hold on the owner's agent (services/funds_hold), with the statement of reasons
+        "agent.funds_held",
+        "agent.funds_released",
+        "agent.funds_escalated",
         "developer.suspended",
         "developer.reinstated",
 

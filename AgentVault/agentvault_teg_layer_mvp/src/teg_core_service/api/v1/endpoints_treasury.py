@@ -13,7 +13,7 @@ Endpoints:
 """
 from decimal import Decimal
 from datetime import datetime, timezone, timedelta
-from typing import Annotated, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Security, status
 from pydantic import BaseModel, Field, field_validator
@@ -29,6 +29,10 @@ from ...core.structured_logging import get_logger, LogContext, log_performance, 
 from ...core.error_handling import TEGException, ErrorCode
 from ...core.ledger_gate import require_ledger
 from ...core.move_replay import same_move, refuse_other_move
+from ...core.suspension import refuse_if_suspended  # V0682 82-S1
+from ...core import funds_hold as _funds_hold  # V0682 82-FH
+from ...core import fx_peers  # V0682 82-S1 (D32 B)
+from ...database.home_frame_resolver import is_system_account
 from ...core.idempotency import IdempotencyService
 from ...database.db_session import get_db
 from ...database.crud import AgentCRUD, TransferService, SystemConfigCRUD
@@ -86,6 +90,19 @@ def _idem_fail(db: Session, key: Optional[str], err: Dict) -> None:
             IdempotencyService.mark_failed(db, key, err)
         except Exception:
             pass
+
+
+def _idem_release(db: Session, key: Optional[str], err: Dict) -> None:
+    """A refusal after the claim, before any unit moved: the key is freed for a retry (marked failed, which the next
+    claim replaces). The refusing check may have left the session's transaction aborted, so it is rolled back first;
+    the claim itself is already committed."""
+    if not key:
+        return
+    try:
+        db.rollback()
+    except Exception:
+        pass
+    _idem_fail(db, key, err)
 
 
 def _idem_cache_partial(db: Session, key: Optional[str], content: Dict) -> None:
@@ -222,6 +239,14 @@ class TreasuryReceiveRequest(BaseModel):
     amount: Decimal = Field(..., gt=0, description="Amount of AVT to return to treasury")
     reason: str = Field(..., description="Reason: dispute_slash, penalty, fee_collection, admin_clawback")
     reference_id: Optional[str] = Field(None, description="External reference (e.g., dispute ID)")
+    funds_hold_escalation_id: Optional[str] = Field(
+        None, max_length=64,
+        description="V0682 82-FH: the escalation the registry recorded on the source's funds hold (a slash through the "
+                    "hold); without it a held source's units do not leave it (core/funds_hold)")
+    funds_hold_slash_ref: Optional[str] = Field(
+        None, max_length=200,
+        description="V0683 83-FE: the slash this drain belongs to; an escalation lets only the slash it was recorded "
+                    "for take a held source's units")
 
     @field_validator('amount')
     def validate_amount(cls, v):
@@ -512,6 +537,12 @@ async def treasury_receive(
                     detail=f"Agent has {source.token_balance} AVT, requested {request.amount} AVT"
                 )
             
+            # V0682 82-FH: a held source's units leave it only through an escalation the registry recorded on its hold;
+            # the mark carries it into the debit's own transaction, where the database check counts it (core/funds_hold)
+            _hold_mark = _funds_hold.check_drain(db, request.source_agent_id, "/api/v1/admin/treasury/receive",
+                                                 request.amount, request.funds_hold_escalation_id,
+                                                 slash_ref=request.funds_hold_slash_ref)
+
             # Execute transfer: agent → treasury (fee=0)
             transaction = TransferService.execute_transfer(
                 db=db,
@@ -520,6 +551,7 @@ async def treasury_receive(
                 amount=request.amount,
                 fee_amount=Decimal("0"),
                 entry_type=f"treasury_rcv_{request.reason}"[:48],   # W-F: prefixed, never a reserved kind
+                funds_hold_mark=_hold_mark,
             )
             # §POCKETBRIDGE5 W-F (Window A) — see treasury_transfer; same class.
             _moved = True
@@ -2122,13 +2154,74 @@ class FxMoveResponse(BaseModel):
     idempotent_replay: bool = False
 
 
+class FxMoveExecution(BaseModel):
+    """V0678 78-HS: one execution the TEG holds under an fx/move leg's key."""
+    transaction_id: str
+    status: str                       # completed | pending | failed (TransactionStatus)
+    from_did: str                     # "@fx_reserve" / "@fee_collector" for the system accounts, as fx/move names them
+    to_did: str
+    amount: Decimal
+    timestamp: Optional[str] = None
+
+
+class FxMoveRead(BaseModel):
+    idempotency_key: str
+    executions: List[FxMoveExecution]
+    moved: bool                       # an execution under the key COMPLETED: the leg moved
+    in_flight: bool                   # one is PENDING: its outcome is not known yet
+
+
+_FX_KEY_MAX = 128
+
+
+@router.get("/fx/move/{idempotency_key}", response_model=FxMoveRead)
+async def fx_move_read(
+    idempotency_key: str,
+    is_admin: Annotated[bool, Security(verify_admin_token)],
+    db: Session = Depends(get_db),
+):
+    """V0678 78-HS: what this TEG holds under ONE fx/move leg's idempotency key (its transactions under fxref:<key>), and
+    nothing else: one SELECT, no write, no balance read, no event. A registry closing a held swap dead letter reads each
+    of its legs here (the replay of POST /fx/move under a key is no read: on a leg that never ran it runs the leg).
+    Admin-gated as the TEG's admin reads are (the registry's own identity over mTLS)."""
+    key = (idempotency_key or "").strip()
+    if not key or len(key) > _FX_KEY_MAX:
+        raise TEGException(status_code=HTTP_422_UNPROCESSABLE_ENTITY, error_code=ErrorCode.VALIDATION_INVALID_INPUT,
+                           message=f"an fx/move key is 1 to {_FX_KEY_MAX} characters")
+    rows = (
+        db.query(TEGTransaction)
+        .filter(TEGTransaction.attached_message == f"fxref:{key}")
+        .order_by(TEGTransaction.timestamp.asc())
+        .all()
+    )
+    aliases = {_FX_RESERVE_DID: "@fx_reserve"}
+
+    def _named(did: Optional[str]) -> str:
+        return aliases.get(did or "", did or "")
+
+    def _status(st: Any) -> str:
+        return str(getattr(st, "value", st) or "").lower()
+
+    executions = [FxMoveExecution(transaction_id=str(r.transaction_id), status=_status(r.status), from_did=_named(r.sender_agent_id),
+                                  to_did=_named(r.receiver_agent_id), amount=Decimal(str(r.amount)),
+                                  timestamp=r.timestamp.isoformat() if r.timestamp else None) for r in rows]
+    return FxMoveRead(idempotency_key=key, executions=executions,
+                      moved=any(e.status == "completed" for e in executions),
+                      in_flight=any(e.status == "pending" for e in executions))
+
+
 @router.post("/fx/move", response_model=FxMoveResponse)
 async def fx_move(
     request: FxMoveRequest,
     is_admin: Annotated[bool, Security(verify_admin_token)],
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
-    """Move value into/out of the FX reserve for ONE leg of a cross-frame swap (WS-D)."""
+    """Move value into/out of the FX reserve for ONE leg of a cross-frame swap (WS-D).
+
+    V0682 82-S1 (D32 B): a peer frame (another trusted domain, named in TEG_FX_PEERS) may only move units out of the
+    reserve, to an agent or the fee collector, up to its cap per 24 hours (core/fx_peers). This frame's own callers are
+    unchanged."""
     def _resolve(did: str) -> str:
         d = (did or "").strip()
         if d == "@fx_reserve":
@@ -2154,6 +2247,15 @@ async def fx_move(
             error_code=ErrorCode.VALIDATION_INVALID_INPUT,
             message="fx/move from_did and to_did must differ",
         )
+
+    # V0682 82-S1 (D32 B): a peer frame's move goes only out of the reserve, to an agent or the fee collector
+    peer = fx_peers.peer_of(http_request)
+    if peer is not None:
+        why = fx_peers.shape_refusal(from_did, to_did, reserve=_FX_RESERVE_DID,
+                                     fee_collector=SystemConfigCRUD.get_fee_collection_address(db),
+                                     treasury=SystemConfigCRUD.get_treasury_did(db))
+        if why:
+            fx_peers.refuse_shape(peer, why)
 
     ref = f"fxref:{request.idempotency_key}"
 
@@ -2211,6 +2313,13 @@ async def fx_move(
     if to_did == _FX_RESERVE_DID:
         await require_ledger("/api/v1/admin/fx/move")
 
+    # V0682 82-S1: a suspended agent source moves nothing (core/suspension). A completed move's replay answered above;
+    # a system account (the reserve, the fee collector, the treasury) is never suspended.
+    if not is_system_account(from_did) and from_did != SystemConfigCRUD.get_treasury_did(db):
+        refuse_if_suspended(db, from_did, "/api/v1/admin/fx/move")
+        # V0682 82-FH: nor does a held one (core/funds_hold)
+        _funds_hold.refuse_if_held(db, from_did, "/api/v1/admin/fx/move", debit=request.amount)
+
     # Ensure both accounts exist (system rows are ordinary profiles).
     AgentCRUD.get_or_create(db, from_did)
     AgentCRUD.get_or_create(db, to_did)
@@ -2228,6 +2337,12 @@ async def fx_move(
                     f"< floor {floor}"
                 ),
             )
+
+    # V0682 82-S1 (D32 B): a peer frame's cap, its lock and the record of the move; nothing may commit between this step
+    # and the transfer's first commit, which commits the record and releases the lock (core/fx_peers.take_within_cap)
+    if peer is not None:
+        fx_peers.take_within_cap(db, peer, request.idempotency_key, request.amount, reserve=_FX_RESERVE_DID,
+                                 moving_out=(from_did == _FX_RESERVE_DID))
 
     try:
         txn = TransferService.execute_transfer(

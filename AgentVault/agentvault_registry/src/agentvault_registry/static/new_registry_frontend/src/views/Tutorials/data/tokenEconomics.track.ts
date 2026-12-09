@@ -131,7 +131,7 @@ The \`/onboard/create_agent\` endpoint exchanges the bootstrap token for permane
             provider: {
               name: 'Tutorial Developer',
               organization: 'TheProtocol',
-              contact: 'tutorial-admin@theprotocol.cloud'
+              contact: 'tutorial@example.com'
             },
             capabilities: {
               a2aVersion: '1.0',
@@ -288,7 +288,7 @@ Same process as Agent A: bootstrap token in the \`Bootstrap-Token\` header, full
             provider: {
               name: 'Tutorial Developer',
               organization: 'TheProtocol',
-              contact: 'tutorial-admin@theprotocol.cloud'
+              contact: 'tutorial@example.com'
             },
             capabilities: {
               a2aVersion: '1.0',

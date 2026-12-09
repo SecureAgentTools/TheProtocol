@@ -30,8 +30,8 @@ describe('the catalog the builder offers', () => {
     expect(secretPaths(plugin('sink', 'rest')!.config_schema)).toEqual(['bearer'])
   })
 
-  it('carries the eight recipes with their commands and their spec text', () => {
-    expect(RECIPES.map((r) => r.id)).toEqual(['bazaar', 'dynamo', 'hansa', 'keystone', 'lyceum', 'meridian', 'scrivener', 'trunk'])
+  it('carries the nine recipes with their commands and their spec text', () => {
+    expect(RECIPES.map((r) => r.id)).toEqual(['bazaar', 'dynamo', 'foundry_line', 'hansa', 'keystone', 'lyceum', 'meridian', 'scrivener', 'trunk'])
     for (const r of RECIPES) {
       expect(r.commands[0]).toMatch(/^tp-proxy validate/)
       expect(r.proxy_yaml).toMatch(/^#|^version: 1/m)

@@ -4,7 +4,8 @@ sessionlogs2026/FINDINGS_2026-10-02_TEG_ADMIN_SCOPE.md: every internal service i
 admin on every admin route, so a peer frame's registry could read and move this frame's treasury (measured 200 on
 treasury/info and fee-collector/info on the sandbox pair). Now:
   own         (same trust domain, same owner: the frame's /service/ ids, an operator's /operator/<op>/ ids) -> everything
-  peer        (another trusted domain)        -> TEG_PEER_ADMIN_ROUTES (default GET fx/reserve, POST fx/move)
+  peer        (another trusted domain)        -> TEG_PEER_ADMIN_ROUTES (default GET fx/reserve, POST fx/move; since V0682
+                                                 82-S1 those two only for a frame TEG_FX_PEERS names, core/fx_peers)
   local-other (same domain, another owner)    -> TEG_LOCAL_OTHER_ADMIN_ROUTES (default none)
 The certificates are real (minted here). RED control: with the module before this change every peer and local-other
 refusal below is accepted ("mtls"), while the own and FX-route controls pass on both.
@@ -68,7 +69,8 @@ def _env(monkeypatch):
     monkeypatch.setenv("TRUSTED_SPIFFE_DOMAINS", f"{A},{B}")
     monkeypatch.setenv("TEG_PROXY_TRUST_SECRET", SECRET)
     monkeypatch.setenv("TEG_MTLS_REQUIRED", "true")
-    for name in ("TEG_ADMIN_SCOPE_MODE", "TEG_PEER_ADMIN_ROUTES", "TEG_LOCAL_OTHER_ADMIN_ROUTES", "TEG_OWN_SPIFFE_ID"):
+    for name in ("TEG_ADMIN_SCOPE_MODE", "TEG_PEER_ADMIN_ROUTES", "TEG_LOCAL_OTHER_ADMIN_ROUTES", "TEG_OWN_SPIFFE_ID",
+                 "TEG_FX_PEERS"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setitem(ia._OWN_ID, "value", None)
     monkeypatch.setitem(ia._OWN_ID, "read_at", 0.0)
@@ -89,6 +91,7 @@ def test_on_a_frame_teg_its_own_frame_keeps_every_admin_route(monkeypatch):
 
 def test_on_a_frame_teg_a_peer_frame_keeps_only_the_fx_pool(monkeypatch):
     monkeypatch.setenv("TEG_OWN_SPIFFE_ID", FRAME_TEG)
+    monkeypatch.setenv("TEG_FX_PEERS", f"{B}=100")   # V0682 82-S1: the FX pool is for a frame this TEG names
     assert _call(PEER_REG, "GET", RESERVE) == ("mtls", PEER_REG), "the designed use: the FX pool's reserve read"
     assert _call(PEER_REG, "POST", MOVE) == ("mtls", PEER_REG), "the designed use: the FX pool's move"
     assert _call(PEER_REG, "GET", RESERVE + "/") == ("mtls", PEER_REG), "a trailing slash is the same route"
@@ -97,6 +100,22 @@ def test_on_a_frame_teg_a_peer_frame_keeps_only_the_fx_pool(monkeypatch):
     _refused(PEER_REG, "GET", FEES)
     _refused(PEER_REG, "POST", "/api/v1/admin/treasury/transfer")
     _refused(PEER_REG, "POST", RESERVE)          # the right path with the wrong method is another route
+
+
+def test_a_peer_frame_this_teg_does_not_name_gets_no_fx_route(monkeypatch):
+    """V0682 82-S1 (D32 B): every trusted frame was an FX peer; now only a frame TEG_FX_PEERS names."""
+    monkeypatch.setenv("TEG_OWN_SPIFFE_ID", FRAME_TEG)
+    for peers in (None, "", "sandbox-r.theprotocol.cloud=100", f"{B}", f"{B}=-1"):
+        if peers is None:
+            monkeypatch.delenv("TEG_FX_PEERS", raising=False)
+        else:
+            monkeypatch.setenv("TEG_FX_PEERS", peers)
+        for method, path in (("GET", RESERVE), ("POST", MOVE), ("GET", RESERVE + "/")):
+            detail = _refused(PEER_REG, method, path)
+            assert "not an FX peer" in detail and B in detail, (peers, detail)
+    monkeypatch.setenv("TEG_FX_PEERS", f"sandbox-r.theprotocol.cloud=5, {B.upper()}=0")
+    assert _call(PEER_REG, "GET", RESERVE) == ("mtls", PEER_REG), "named with a cap of 0: it may read the reserve"
+    assert _call(FRAME_REG, "POST", MOVE) == ("mtls", FRAME_REG), "the own frame is no peer"
 
 
 def test_on_a_frame_teg_its_own_operators_get_no_admin_route(monkeypatch):
@@ -112,6 +131,7 @@ def test_on_an_operator_teg_only_that_operator_is_its_own(monkeypatch):
     _refused(FRAME_REG, "GET", TREASURY)         # its parent frame: same domain, another owner
     _refused(OTHER_OP_REG, "GET", TREASURY)      # a sibling operator
     _refused(PEER_REG, "GET", TREASURY)          # a peer frame
+    monkeypatch.setenv("TEG_FX_PEERS", f"{B}=100")   # V0682 82-S1: and the FX pool only when this TEG names it
     assert _call(PEER_REG, "GET", RESERVE) == ("mtls", PEER_REG)
 
 

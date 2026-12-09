@@ -1,0 +1,155 @@
+/**
+ * V0683 83-PC: where THIS device's signing key stands, read from the registry's own row for it.
+ *
+ * The browser remembers which credential it holds (usePocketLock's `pocketCredentialId`); only the registry knows whether
+ * that credential answers a confirmation: a row of this account carrying the same credential id, enrolled and not
+ * revoked (`webauthn_enrolled` in GET /devices/mine). A key the browser holds and the registry has not recorded (an
+ * enrolment still waiting for another device's approval, a revoked row) signs nothing, so a screen asks the registry's
+ * row, never the browser alone. Both readers, Pocket's Approvals and the confirm a room asks for
+ * (composables/useThisDeviceApproval), ask these functions.
+ */
+
+export type DeviceKeyState =
+  | 'enrolled'       // the registry honours this device's key: it signs here
+  | 'unregistered'   // this browser holds a key the registry has not recorded (or revoked): it signs nothing yet
+  | 'none'           // this browser holds no key
+  | 'unsupported'    // this browser cannot hold one
+  | 'unknown'        // the account's devices could not be read: not known, never "no key"
+
+export interface DeviceRow {
+  id?: number
+  webauthn_credential_id?: string | null
+  webauthn_enrolled?: boolean | null
+  label?: string | null
+  platform?: string | null
+  /** 'phone' or 'desk', as the registry recorded it when the key was enrolled */
+  form?: string | null
+  webauthn_enrolled_at?: string | null
+  created_at?: string | null
+  /** when this key last signed a confirmation (the registry's record; a push refresh does not move it) */
+  last_signed_at?: string | null
+  /** V0683 83-DW: a removal of this row that waits (GET /devices/mine), or null */
+  removal?: WaitingRemoval | null
+}
+
+/** V0683 83-DW: a removal no enrolled device confirmed (a code confirmed it, or an account recovery asked it) waits a day
+ *  before it takes effect; until then any of the account's enrolled devices cancels it. The registry's public fields. */
+export interface WaitingRemoval {
+  id: string
+  /** 'revoke_key': the key stops confirming; 'delete': the device is removed with it */
+  kind?: string | null
+  /** how it was asked: 'totp' (a code), 'none' (an account with no second factor), 'admin' (account recovery) */
+  via?: string | null
+  requested_at?: string | null
+  due_at?: string | null
+}
+
+/** One waiting removal and the devices it removes (one request can mark several rows: an account recovery marks all). */
+export interface RemovalGroup {
+  id: string
+  kind: string | null
+  via: string | null
+  requestedAt: string | null
+  dueAt: string | null
+  devices: { id: number | null; name: string | null }[]
+}
+
+/** The account's waiting removals, soonest first, from one read of its devices. */
+export function waitingRemovals(devices: DeviceRow[] | null): RemovalGroup[] {
+  const byId = new Map<string, RemovalGroup>()
+  for (const d of devices || []) {
+    const r = d?.removal
+    if (!r || typeof r.id !== 'string' || !r.id) continue
+    const g = byId.get(r.id) ?? { id: r.id, kind: r.kind ?? null, via: r.via ?? null,
+                                  requestedAt: r.requested_at ?? null, dueAt: r.due_at ?? null, devices: [] }
+    g.devices.push({ id: typeof d.id === 'number' ? d.id : null,
+                     name: d.label && d.label !== UNNAMED_LABEL ? d.label : null })
+    byId.set(r.id, g)
+  }
+  return [...byId.values()].sort((a, b) => String(a.dueAt || '').localeCompare(String(b.dueAt || '')))
+}
+
+/** V0683 83-DW: the code a new device shows while it waits for an enrolled device's approval. That device's person
+ *  types it where they approve, and the registry compares it with its own (device_enrollment.match_code): six
+ *  characters without look-alikes, from sha256 over a label of their own and the credential id, so the approval's
+ *  reference (another hash of the same id, below) does not give it away. Null where the browser cannot hash. */
+const MATCH_CODE_LABEL = 'device-match-code\u0000'
+const MATCH_CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'
+export async function matchCode(credentialId: string): Promise<string | null> {
+  try {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256',
+      new TextEncoder().encode(MATCH_CODE_LABEL + credentialId)))
+    const chars = Array.from(digest.slice(0, 6)).map((b) => MATCH_CODE_ALPHABET[b % MATCH_CODE_ALPHABET.length]).join('')
+    return `${chars.slice(0, 3)}-${chars.slice(3)}`
+  } catch {
+    return null
+  }
+}
+
+/** Whether a typed code has the six characters a code has (spaces, dashes and case are the person's own). */
+export function typedCodeComplete(typed: string | null | undefined): boolean {
+  return Array.from(String(typed || '').toUpperCase()).filter((c) => MATCH_CODE_ALPHABET.includes(c)).length === 6
+}
+
+/** One of the account's OTHER enrolled devices, as a device that waits for its approval is told about it. */
+export interface Approver {
+  id: number | null
+  /** the row's label; null where it has none, or only the name every unnamed key once shared */
+  name: string | null
+  /** what the registry recorded, else what a phone's push platform says; null where it is not known */
+  form: 'phone' | 'desk' | null
+  enrolledAt: string | null
+  lastUsedAt: string | null
+}
+
+const UNNAMED_LABEL = 'This device'
+
+/** The devices that can approve this device's key: the account's enrolled devices other than this one. */
+export function approversFor(localCredentialId: string | null, devices: DeviceRow[] | null): Approver[] {
+  if (!devices) return []
+  return devices
+    .filter((d) => !!d && !!d.webauthn_enrolled && !!d.webauthn_credential_id
+      && d.webauthn_credential_id !== localCredentialId)
+    .map((d) => ({
+      id: typeof d.id === 'number' ? d.id : null,
+      name: d.label && d.label !== UNNAMED_LABEL ? d.label : null,
+      form: d.form === 'phone' || d.form === 'desk' ? d.form
+        : d.platform === 'android' || d.platform === 'ios' ? 'phone' : null,
+      enrolledAt: d.webauthn_enrolled_at || d.created_at || null,
+      lastUsedAt: d.last_signed_at || null,
+    }))
+}
+
+/** `devices` is null when the list could not be read. */
+export function deviceKeyState(localCredentialId: string | null, devices: DeviceRow[] | null,
+                               supported: boolean): DeviceKeyState {
+  if (!localCredentialId) return supported ? 'none' : 'unsupported'
+  if (devices === null) return 'unknown'
+  return devices.some((d) => !!d && d.webauthn_credential_id === localCredentialId && !!d.webauthn_enrolled)
+    ? 'enrolled' : 'unregistered'
+}
+
+/** The registry's row for this device's key, enrolled and live, or null. */
+export function enrolledRowFor<T extends DeviceRow>(localCredentialId: string | null, devices: T[] | null): T | null {
+  if (!localCredentialId || !devices) return null
+  return devices.find((d) => !!d && d.webauthn_credential_id === localCredentialId && !!d.webauthn_enrolled) ?? null
+}
+
+/** A new device's approval names the key it would add: `device_add:<registration>:<tail>`, the tail being the first 24
+ *  hex characters of sha256 over the credential id (the registry's device_enrollment.confirm_action_ref). Null where
+ *  the browser cannot hash. */
+export async function deviceAddTail(credentialId: string): Promise<string | null> {
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(credentialId))
+    return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 24)
+  } catch {
+    return null
+  }
+}
+
+/** Is this pending challenge the approval of THIS device's own key? It cannot be answered here (the device is not
+ *  enrolled yet): another enrolled device approves it. */
+export function isOwnDeviceAdd(c: { action_type?: string | null; action_ref?: string | null },
+                               ownTail: string | null | undefined): boolean {
+  return !!ownTail && c.action_type === 'device_add' && String(c.action_ref || '').endsWith(`:${ownTail}`)
+}

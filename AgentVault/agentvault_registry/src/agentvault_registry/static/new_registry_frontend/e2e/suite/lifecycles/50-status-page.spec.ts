@@ -59,11 +59,13 @@ test('status_page_reads_the_rail', async ({ page, steps, api, a11y }) => {
   await steps.check('every-component-row-is-the-rails', 'ui:public', async () => {
     let unscraped = 0
     let links = 0
+    let nohistory = 0
     await holds(async (r) => {
       const comps: any[] = r.components || []
       expect(comps.length, 'the rail names components').toBeGreaterThan(0)
       unscraped = 0
       links = 0
+      nohistory = 0
       for (const c of comps) {
         const row = page.getByTestId(`status-comp-${c.key}`)
         await expect(row, `${c.key} has a row`).toHaveCount(1)
@@ -74,7 +76,15 @@ test('status_page_reads_the_rail', async ({ page, steps, api, a11y }) => {
         expect(await label.evaluate((el) => el.tagName.toLowerCase()), `${c.key}: a link only where it is up and public`).toBe(isLink ? 'a' : 'span')
         if (isLink) { links += 1; await expect(label).toHaveAttribute('href', String(c.public_url)) }
         const bar = row.locator('.st-bar')
-        await expect(bar.locator('.st-cell'), `${c.key}: one cell per day of the window`).toHaveCount((c.days || []).length)
+        if (!c.days_known) {
+          // V0679 79-ST: a component with no measured day draws no cells and says so in words (status.noHistory), not ninety grey cells
+          nohistory += 1
+          await expect(bar.locator('.st-cell'), `${c.key}: no measured day, no cells`).toHaveCount(0)
+          await expect(page.getByTestId(`status-nohistory-${c.key}`), `${c.key}: no measured day, and the page says so`).toBeVisible()
+        } else {
+          await expect(bar.locator('.st-cell'), `${c.key}: one cell per day of the window`).toHaveCount((c.days || []).length)
+          await expect(page.getByTestId(`status-nohistory-${c.key}`), `${c.key}: measured days, no "no history"`).toHaveCount(0)
+        }
         if (!c.job) {
           unscraped += 1
           await expect(bar, `${c.key}: nothing scrapes it, and the bar says so`).toHaveAttribute('title', /no history/i)
@@ -87,7 +97,7 @@ test('status_page_reads_the_rail', async ({ page, steps, api, a11y }) => {
       await expect(page.getByTestId('status-group-operator').locator('.st-row')).toHaveCount(comps.length - core)
     })
     return `${(s.components || []).length} rows as the rail has them; ${links} public links; `
-      + `${unscraped} with nothing scraping them, each saying so`
+      + `${unscraped} with nothing scraping them, each saying so; ${nohistory} with no measured day, each saying so in words`
   })
 
   await steps.check('the-fleet-figure-is-the-mean-of-the-measured', 'ui:public', async () => {

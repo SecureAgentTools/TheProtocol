@@ -14,7 +14,7 @@
           <span class="afo-chip-dot"></span>
           {{ t('adminFiatOpsView.hero.chip') }}
         </div>
-        <h1 class="afo-h1">{{ tp('adminFiatOpsView.hero.h1a', 'EUR → {unit} ', { unit }) }}<span class="afo-accent">{{ t('adminFiatOpsView.hero.h1Accent') }}</span>{{ tp('adminFiatOpsView.hero.h1b', ' Console', { unit }) }}</h1>
+        <h1 data-tour="fiat-ops-hero" class="afo-h1">{{ tp('adminFiatOpsView.hero.h1a', 'EUR → {unit} ', { unit }) }}<span class="afo-accent">{{ t('adminFiatOpsView.hero.h1Accent') }}</span>{{ tp('adminFiatOpsView.hero.h1b', ' Console', { unit }) }}</h1>
         <p class="afo-lead">{{ t('adminFiatOpsView.hero.lead') }}</p>
       </div>
     </section>

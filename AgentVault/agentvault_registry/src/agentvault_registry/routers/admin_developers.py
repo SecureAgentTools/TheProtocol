@@ -513,10 +513,11 @@ async def reinstate_developer(
     dev.suspended_by = None
     dev.suspended_reason = None
 
-    # Phase 6 cascade: reinstate suspended agents owned by this developer.
-    # Only touches agents currently in "suspended" state — agents suspended by
-    # another flow (e.g., individual offense) stay as-is.
+    # Phase 6 cascade: reinstate the agents this developer's suspension suspended. V0682 82-S2 (F20): only those (the
+    # cascade's record). An agent suspended on its own (by an administrator or the enforcement policy), or before the
+    # reason was recorded, stays suspended, and the message says how many.
     cascade_summary: List[dict] = []
+    kept_suspended = 0
     try:
         from agentvault_registry.services.coordinated_suspension import (
             cascade_reinstate_developer_agents,
@@ -537,6 +538,11 @@ async def reinstate_developer(
         logger.error(
             f"[AdminDevelopers] Cascade-reinstate failed for developer {developer_id}: {exc}"
         )
+    try:
+        from agentvault_registry.services.coordinated_suspension import count_kept_suspensions
+        kept_suspended = await count_kept_suspensions(db, developer_id)
+    except Exception as exc:  # noqa: BLE001 — the count is for the message; the reinstatement stands without it
+        logger.warning(f"[AdminDevelopers] kept-suspension count failed for developer {developer_id}: {exc}")
 
     # V0667: the repository account's restore leg rides this transaction (services/repo_accounts); a developer with
     # no linked account queues nothing, and a failure to queue is logged and never blocks the act
@@ -555,6 +561,7 @@ async def reinstate_developer(
             "prior_reason": prior_reason,
             "cascade_count": len(cascade_summary),
             "cascade_results": cascade_summary[:50],
+            "kept_suspended": kept_suspended,
         },
     )
 
@@ -583,6 +590,8 @@ async def reinstate_developer(
         status="active",
         message=(
             f"Developer {dev.email} reinstated. Cascaded {len(cascade_summary)} owned agents."
+            + (f" {kept_suspended} kept suspended: suspended on their own (by an administrator or the enforcement "
+               f"policy, or before the registry recorded why); reinstate each on its own." if kept_suspended else "")
         ),
     )
 

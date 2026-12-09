@@ -167,7 +167,8 @@ def env(monkeypatch):
     db = sqlite_db(models.Developer, models.Organization, models.OrganizationLogo, models.OrganizationMember,
                    models.Agent, models.AgentCard, models.Conversation, models.ConversationParticipant,
                    models.ChatMessage, models.ChatBoardRevision, models.ChatBlock, models.ChatCardUpdate, models.ChatReaction,
-                   models.DeveloperPref)
+                   models.DeveloperPref,
+                   models.ChatFederationOutbox)                # the page reads which of the reader's lines still wait in it
 
     async def _owners(db_, dids):                           # the same lookup over the agents rows, portably
         rows = db.sync.execute(sa_text("SELECT did, creator_developer_id FROM agents")).all()

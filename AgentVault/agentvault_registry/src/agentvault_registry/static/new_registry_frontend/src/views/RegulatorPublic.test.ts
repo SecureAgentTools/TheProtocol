@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import V from '@/services/regulator/regulator.vectors.json'
 
@@ -29,6 +29,12 @@ const BINDING = { payload: { kind: 'tp.regulator.binding.v1', trust_domain: 'san
 /** the page ends its reads in WebCrypto calls, which finish after the microtask queue: wait for it to leave its loading state */
 const settled = async (w: ReturnType<typeof mount>) => { await vi.waitFor(() => expect(w.find('[data-testid="rgp-loading"]').exists()).toBe(false)); await flushPromises() }
 const mountIt = async () => { const w = mount(RegulatorPublic, { global: { stubs: { Icon: true } } }); await settled(w); return w }
+/** V0681 80-LC3: the clock inside the vector certificate's dates, set BEFORE the page mounts. Vue skips a handler for an event stamped
+ *  no later than the moment the handler was attached, and test-utils stamps a triggered event with Date.now() + 1: with the clock faked
+ *  after the mount, every click was ignored once the real time passed the faked one (2026-12-01T12:00Z), and the verdict never came. */
+const atCertificateTime = () => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-01T12:00:00Z')) }
+
+afterEach(() => { vi.useRealTimers() })   // a failed test never leaves the next one on a faked clock
 
 beforeEach(() => {
   h.licence.mockReset().mockResolvedValue(LICENCE)
@@ -117,10 +123,10 @@ describe('the public Regulator page', () => {
       await w.find('[data-testid="rg-run"]').trigger('click')
       await vi.waitFor(() => { expect(w.find('[data-testid="rg-run"]').attributes('disabled')).toBeUndefined(); expect(w.find('[data-testid="rg-verdict"]').exists()).toBe(true) })
     }
+    atCertificateTime()
     const ok = await mountIt()
     await vi.waitFor(() => expect(ok.find('[data-testid="rg-chain"]').exists()).toBe(true))
     await pasteGood(ok)
-    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-01T12:00:00Z'))
     await ok.find('[data-testid="rg-run"]').trigger('click')
     await vi.waitFor(() => expect(ok.find('[data-testid="rg-verdict"]').attributes('data-verdict')).toBe('in_force'))
     h.chain.mockResolvedValue(CHAIN(false, 'the genesis signature on the licence does not verify'))
@@ -128,19 +134,17 @@ describe('the public Regulator page', () => {
     await vi.waitFor(() => expect(bad.find('[data-testid="rg-chain"]').attributes('data-state')).toBe('failed'))
     await pasteGood(bad)
     expect(bad.find('[data-testid="rg-verdict"]').attributes('data-verdict')).toBe('licence_failed')
-    vi.useRealTimers()
   })
 
   it('a licence that could not be checked says so on the claim and keeps a certificate from being "in force"', async () => {
     h.chain.mockResolvedValue(CHAIN(null, 'https://api.genesis-test.theprotocol.cloud could not be reached'))
+    atCertificateTime()
     const w = await mountIt()
     await vi.waitFor(() => expect(w.find('[data-testid="rg-chain"]').attributes('data-state')).toBe('unchecked'))
     expect(w.find('[data-testid="rg-chain"]').text()).toContain('could not be reached')
-    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-01T12:00:00Z'))
     await w.find('[data-testid="rg-paste"]').setValue(V.certificate)
     await w.find('[data-testid="rg-run"]').trigger('click')
     await vi.waitFor(() => expect(w.find('[data-testid="rg-verdict"]').attributes('data-verdict')).toBe('genuine_unchecked'))
-    vi.useRealTimers()
   })
 
   it('shows the page before the genesis answers: the claim, the list and the check are there while the licence is still being verified', async () => {

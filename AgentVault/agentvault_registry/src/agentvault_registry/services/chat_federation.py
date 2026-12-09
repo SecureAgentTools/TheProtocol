@@ -1527,14 +1527,20 @@ def _local_keys_from(participants: List[dict], base: str) -> List[str]:
 
 async def caller_is(db: AsyncSession, peer_identity: Optional[str], registry_url: Optional[str]) -> bool:
     """§TWOAGENT (2026-09-23): is the authenticated CALLER the registry an envelope speaks for? The transport proves
-    which registry is calling; a registry named in the payload is a claim. Both resolve through the peer table."""
+    which registry is calling; a registry named in the payload is a claim. Both resolve through the peer table.
+
+    V0680 80-PT: the two names are compared as peers (services/peer_identity.same_peer), the Guild's home check's question: a
+    frame's row and the fan-out's card-named twin of it are one registry, whichever a lookup answered."""
     from agentvault_registry.services.contract_xframe import resolve_peer_name
+    from agentvault_registry.services.peer_identity import same_peer
     caller = None
     for cand in (peer_identity, (peer_identity or "").rstrip("/")):
         caller = await resolve_peer_name(db, cand)
         if caller:
             break
-    return caller is not None and bool(registry_url) and caller == await resolve_peer_name(db, registry_url)
+    if caller is None or not registry_url:
+        return False
+    return await same_peer(db, caller, await resolve_peer_name(db, registry_url))
 
 
 PACK_TIMER = "pack:host"          # retention_set_by on a copy whose timer is its host's pack window (no migration: the marker is the record)
@@ -1556,6 +1562,31 @@ def _follow_pack_window(conv: Conversation, said: Any) -> None:
         conv.retention_hours = hours
         conv.retention_set_by = PACK_TIMER
         conv.retention_set_at = datetime.datetime.now(datetime.timezone.utc)
+
+
+async def ensure_copy(db: AsyncSession, host: str, remote_ref: str, **fields: Any) -> Tuple[Conversation, bool]:
+    """V0682 82-DP: this registry's one copy of the thread `remote_ref` that `host` hosts, made if there is none; returns
+    (copy, whether this call made it). `fields` are the new copy's columns; an existing copy is returned as it is.
+
+    A resident's join (chat_rooms.join_by_address) and the host's first delivery (receive_delivery) can arrive together,
+    each in its own transaction, and each made a copy when its look found none: the resident then had two copies of one
+    room, the join naming one and the deliveries filling the other. conversations holds one row per (host_registry,
+    remote_ref) (migration 0308), and the copy is inserted with ON CONFLICT DO NOTHING on that key and read back: the
+    second insert waits for the first transaction, and takes its copy once it commits.
+
+    The statement is PostgreSQL's insert; SQLite (the unit tests' database) compiles the same ON CONFLICT (cols) WHERE ...
+    DO NOTHING clause, so no session is asked for its dialect."""
+    from sqlalchemy.dialects.postgresql import insert as _insert
+    new_id = str(uuid.uuid4())
+    await db.execute(_insert(Conversation).values(id=new_id, host_registry=host, remote_ref=remote_ref, **fields)
+                     .on_conflict_do_nothing(index_elements=["host_registry", "remote_ref"],
+                                             index_where=Conversation.remote_ref.isnot(None)))
+    conv = (await db.execute(select(Conversation).where(
+        Conversation.host_registry == host, Conversation.remote_ref == remote_ref)
+        .execution_options(populate_existing=True))).scalars().first()
+    if conv is None:
+        raise cs.ChatError(500, "this registry's copy of the thread could not be made or read")
+    return conv, conv.id == new_id
 
 
 async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str) -> dict:
@@ -1654,27 +1685,18 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
         Conversation.remote_ref == remote_ref))).scalars().first()
     created = False
     if conv is None:
-        conv = Conversation(
+        # V0682 82-DP: a resident's join of this room may be making the copy at this moment; ensure_copy waits for it and
+        # takes its copy rather than make a second one
+        conv, created = await ensure_copy(
+            db, host, remote_ref,
             # V0659 (f): a cross-frame room mirrors as a room (its host's kind); everything else as before, a dm
             kind="room" if c_in.get("kind") == "room" else "dm", title=c_in.get("title"),
             # §TWOAGENT G1 step 2: the thread was started by the sender on the HOST, and that is who an accept here
             # answers (over the wire, never as a local notice).
             created_by_ptype="remote", created_by_id=first_sender_key,
-            host_registry=host, remote_ref=remote_ref,
             # No dm_pair_key: the pair-key column enforces one-thread-per-pair
             # for LOCAL threads, and a mirror's uniqueness is (host, remote_ref).
             dm_pair_key=None)
-        db.add(conv)
-        try:
-            await db.flush()
-            created = True
-        except IntegrityError:
-            await db.rollback()
-            conv = (await db.execute(select(Conversation).where(
-                Conversation.host_registry == host,
-                Conversation.remote_ref == remote_ref))).scalars().first()
-            if conv is None:
-                raise cs.ChatError(500, "mirror create raced and could not recover")
 
     if conv_kind == "room":
         # Batch B P2: the host's head on every delivery (a mirror kept the title it was created with and the topic and rule of

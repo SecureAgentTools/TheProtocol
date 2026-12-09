@@ -3,7 +3,7 @@
     <section class="cs-hero">
       <div class="cs-hero-inner">
         <div class="cs-chip"><span class="cs-chip-dot"></span>{{ tr('consoleSuite.head.badge', 'CONSOLE LIFECYCLE SUITE') }}</div>
-        <h1 class="cs-h1">{{ tr('consoleSuite.head.title1', 'Console') }} <span class="cs-accent">{{ tr('consoleSuite.head.title2', 'Suite') }}</span></h1>
+        <h1 data-tour="cs-hero" class="cs-h1">{{ tr('consoleSuite.head.title1', 'Console') }} <span class="cs-accent">{{ tr('consoleSuite.head.title2', 'Suite') }}</span></h1>
         <p class="cs-lead">
           {{ tr('consoleSuite.hero.lead', 'A browser walks this console the way people use it: it registers, signs in, creates and deletes, reads every page, on a desktop screen and on a phone, and checks what each step shows against what the API holds. Every request, console error and refusal along the way is recorded. It runs only against a sandbox frame, and each run it makes is recorded here.') }}
         </p>

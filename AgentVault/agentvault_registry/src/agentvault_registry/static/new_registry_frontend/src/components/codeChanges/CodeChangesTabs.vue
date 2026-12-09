@@ -1,5 +1,5 @@
 <template>
-  <nav class="cct" :aria-label="t('codeChanges.tabs.aria', 'Code changes')" data-testid="cc-tabs">
+  <nav class="cct" :aria-label="t('codeChanges.tabs.aria', 'Code changes')" data-testid="cc-tabs" data-tour="cc-tabs">
     <RouterLink v-for="x in items" :key="x.name" :to="{ name: x.name }" class="cct-a" :class="{ on: current === x.name }" :aria-current="current === x.name ? 'page' : undefined" :data-testid="`cc-tab-${x.name}`">{{ x.label }}</RouterLink>
   </nav>
 </template>

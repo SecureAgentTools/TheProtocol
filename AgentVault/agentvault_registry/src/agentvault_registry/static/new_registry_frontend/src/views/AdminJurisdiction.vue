@@ -68,7 +68,8 @@
             <td><code>{{ entry.action }}</code>
               <span v-if="displayOnly.includes(entry.action)" class="jur-pill jur-pill--dim" :title="t('juriRegauth.displayOnlyTip', 'Declared and published, but never gated: enforcing the deployment license would freeze the deployment that declares it.')">{{ t('juriRegauth.displayOnly', 'display only') }}</span>
             </td>
-            <td><input v-model.trim="entry.authority" class="jur-input" maxlength="120" @input="dirty = true" /></td>
+            <td><input v-model.trim="entry.authority" class="jur-input" maxlength="120" @input="dirty = true"
+                       :aria-label="tp('juriRegauth.authorityForAria', 'Approving authority for {action}', { action: permissionLabel(entry.action) })" /></td>
             <td>
               <select :aria-label="t('juriRegauth.scopeAria', 'Scope')" v-model="entry.scope" class="jur-input jur-input--sm" @change="dirty = true">
                 <option value="registry">{{ t('juriRegauth.scopeRegistry', 'registry') }}</option>
@@ -94,6 +95,7 @@
           <option v-for="a in addableActions" :key="a" :value="a" :title="permissionTitle(a)">{{ permissionLabel(a) }}</option>
         </select>
         <input v-model.trim="addAuthority" class="jur-input" maxlength="120"
+               :aria-label="t('juriRegauth.addAuthorityAria', 'Approving authority for the new declaration')"
                :placeholder="t('juriRegauth.authorityPh', 'approving authority, e.g. the trade licensing office')" data-testid="juri-add-authority" />
         <button class="jur-btn" :disabled="!addAction || !addAuthority" @click="addEntry" data-testid="juri-add-btn">
           <Icon name="mdi:plus" :size="13" /> {{ t('juriRegauth.declare', 'Declare') }}
@@ -156,6 +158,7 @@
             <tr v-if="revokeTarget === a.id">
               <td colspan="7" class="jur-revoke-row">
                 <input v-model.trim="revokeReason" class="jur-input" maxlength="500"
+                       :aria-label="t('juriRegauth.revokeReasonAria', 'Reason for revoking this authorization')"
                        :placeholder="t('juriRegauth.revokeReasonPh', 'reason (required, lands in the audit trail and the ledger)')" data-testid="juri-revoke-reason" />
                 <button class="jur-btn jur-btn--danger" :disabled="!revokeReason || busy" @click="doRevoke(a.id)" data-testid="juri-revoke-confirm">
                   {{ t('juriRegauth.revokeConfirm', 'Confirm revoke') }}
@@ -325,7 +328,7 @@ import { agentCredentialsStore } from '@/services/agentCredentialsStore'
 import { useAuthStore } from '@/stores/auth'
 import { permissionLabel, permissionTitle } from '@/services/permissionLabel'
 
-const { t } = useI18n()
+const { t, tp } = useI18n()
 
 const summary = ref<ProfileSummary | null>(null)
 const auths = ref<RegulatoryAuthorization[]>([])
@@ -447,9 +450,11 @@ const recForm = reactive({
 
 const DEFAULT_SCOPE: Record<string, 'registry' | 'per_subject'> = {
   'exchange.listing': 'per_subject',
-  'exchange.ipo': 'per_subject',
+  'exchange.launch': 'per_subject',
   'fiat.lane': 'registry',
   'registry.operation': 'registry',
+  'fx.conversion': 'registry',
+  'transfer.cross_registry': 'registry',
 }
 
 const modePillClass = computed(() =>
@@ -484,15 +489,21 @@ function fmtWindow(a: RegulatoryAuthorization): string {
   return `${from} -> ${until}`
 }
 
+// V0680 80-RC: a profile stored under an act's earlier id is shown, and saved, under the act's current id (the server stores it so too)
+const actionAliases = ref<Record<string, string>>({})
+
 function syncEntriesFromProfile() {
   const block = summary.value?.profile?.requires_authorization || {}
-  regEntries.value = Object.entries(block).map(([action, e]) => ({
-    action,
-    authority: e?.authority || '',
-    scope: (e?.scope as any) || DEFAULT_SCOPE[action] || 'registry',
-    mode: (e?.mode as any) || 'shadow',
-    ...(e?.note ? { note: e.note } : {}),
-  })).sort((x, y) => x.action.localeCompare(y.action))
+  regEntries.value = Object.entries(block).map(([stored, e]) => {
+    const action = actionAliases.value[stored] || stored
+    return {
+      action,
+      authority: e?.authority || '',
+      scope: (e?.scope as any) || DEFAULT_SCOPE[action] || 'registry',
+      mode: (e?.mode as any) || 'shadow',
+      ...(e?.note ? { note: e.note } : {}),
+    }
+  }).sort((x, y) => x.action.localeCompare(y.action))
   dirty.value = false
 }
 
@@ -523,6 +534,10 @@ async function loadAuthorizations() {
   auths.value = res.authorizations
   actions.value = res.actions
   displayOnly.value = res.display_only_actions
+  if (res.action_aliases && typeof res.action_aliases === 'object') {
+    actionAliases.value = res.action_aliases
+    if (!dirty.value) syncEntriesFromProfile()     // never over unsaved edits
+  }
 }
 
 function addEntry() {

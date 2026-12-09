@@ -129,9 +129,11 @@ def _get_effective_jwt(ctx: MCPAuthContext) -> str:
     """
     if ctx.raw_token and not ctx.raw_token.startswith("avreg_"):
         return ctx.raw_token
-    # API key auth — mint a short-lived JWT for internal calls
+    # API key auth — mint a short-lived JWT for internal calls. V0683 83-FE: marked as minted from a key
+    # (security.developer_session_claims), so what a key may never do, this session may not either
+    from agentvault_registry.security import developer_session_claims
     return create_access_token(
-        data={"sub": str(ctx.developer_id)},
+        data=developer_session_claims(ctx.developer_id, from_key=True),
         expires_delta=timedelta(minutes=5),
     )
 
@@ -1666,6 +1668,194 @@ async def reinstate_agent_enforcement(auth: MCPAuthContext, agent_did: str, reas
     if not agent_did or not reason:
         return {"error": "agent_did and reason are required"}
     return await _admin_post(auth, f"/api/v1/admin/enforcement/agents/{seg(agent_did)}/reinstate", json_body={"reason": reason})
+
+
+# ── V0682 82-FH: the funds hold (routers/enforcement_admin, services/funds_hold) ─────────────────────────────────────
+# An act on a hold takes the enforcement flag and, with FUNDS_HOLD_PRESENCE on, a person's presence: placing and renewing
+# a current code (totp_code) or the phone, releasing and escalating the phone. Without either, the route answers 428 with
+# a challenge the person approves on the phone; the tool says its id IN the error (the dispatcher keeps only the error),
+# and the same call is sent again with challenge_id.
+
+def _funds_hold_refusal(r: Any) -> Dict[str, Any]:
+    try:
+        body = r.json()
+    except Exception:  # noqa: BLE001
+        body = None
+    if not isinstance(body, dict) or "message" not in body:
+        return {"error": f"HTTP {r.status_code}: {refusal_reason(r)}"}
+    text = f"HTTP {r.status_code}: {body.get('error') or ''}: {body.get('message') or ''}".replace(": : ", ": ")
+    step = body.get("step_up") if isinstance(body.get("step_up"), dict) else None
+    if r.status_code == 428 and step:
+        text += (f" challenge_id={step.get('challenge_id')} (approve it on the phone"
+                 f"{'' if step.get('methods') == ['device'] else ' or send a current totp_code'}, then call again with "
+                 f"challenge_id; it lapses in {step.get('ttl_seconds')} s)")
+        if body.get("reason"):
+            text += f"; {body['reason']}"
+    return {"error": text[:900]}
+
+
+async def _funds_hold_call(auth: MCPAuthContext, method: str, path: str, json_body: Optional[Dict[str, Any]] = None,
+                           params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    require_admin_auth(auth)
+    effective_token = _get_effective_jwt(auth)
+    try:
+        async with httpx.AsyncClient(timeout=HTTPX_TIMEOUT, verify=get_httpx_verify()) as client:
+            r = await client.request(method, f"{REGISTRY_SELF_URL}{path}", params=params,
+                                     json=json_body if method != "GET" else None,
+                                     headers={"Authorization": f"Bearer {effective_token}",
+                                              "Content-Type": "application/json"})
+        if r.status_code in (200, 201):
+            return r.json()
+        return _funds_hold_refusal(r)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"_funds_hold_call({path}) error: {e}", exc_info=True)
+        return {"error": format_tool_exception(e)}
+
+
+async def _forensics_call(auth: MCPAuthContext, method: str, path: str, json_body: Optional[Dict[str, Any]] = None,
+                          params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """V0683 83-SW: one admin call for the findings inbox and the swarm scanner's settings."""
+    require_admin_auth(auth)
+    effective_token = _get_effective_jwt(auth)
+    try:
+        async with httpx.AsyncClient(timeout=HTTPX_TIMEOUT, verify=get_httpx_verify()) as client:
+            r = await client.request(method, f"{REGISTRY_SELF_URL}{path}", params=params,
+                                     json=json_body if method in ("POST", "PUT") else None,
+                                     headers={"Authorization": f"Bearer {effective_token}",
+                                              "Content-Type": "application/json"})
+        if r.status_code in (200, 201):
+            return r.json()
+        return {"status_code": r.status_code, "upstream_error": http_refusal(path, r), "detail": r.text[:300],
+                "path": path}
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"_forensics_call({path}) error: {e}", exc_info=True)
+        return {"error": format_tool_exception(e)}
+
+
+async def get_forensic_findings(auth: MCPAuthContext, status: Optional[str] = None,
+                                detector: Optional[str] = None) -> Dict[str, Any]:
+    """The findings inbox (every scanner's), filtered by state or detector, and both scanners' state. Admin only."""
+    params = {k: v for k, v in (("status", status), ("detector", detector)) if v}
+    return await _forensics_call(auth, "GET", "/api/v1/admin/forensics/findings", params=params or None)
+
+
+async def set_forensic_finding_state(auth: MCPAuthContext, finding_key: str, state: str,
+                                     note: Optional[str] = None) -> Dict[str, Any]:
+    """A person's decision on a finding: acked, resolved, dismissed or open again, with a note. Acts on no account."""
+    if not finding_key or not state:
+        return {"error": "finding_key and state are required"}
+    body: Dict[str, Any] = {"state": state}
+    if note:
+        body["note"] = note
+    return await _forensics_call(auth, "POST", f"/api/v1/admin/forensics/findings/{seg(finding_key)}/state", body)
+
+
+async def get_swarm_scanner_settings(auth: MCPAuthContext) -> Dict[str, Any]:
+    """The swarm scanner's settings in force, its saved versions, the day's reading of small and new, and the accounts
+    it leaves out. Admin only."""
+    config = await _forensics_call(auth, "GET", "/api/v1/admin/forensics/swarm/config")
+    exclusions = await _forensics_call(auth, "GET", "/api/v1/admin/forensics/swarm/exclusions")
+    return {"settings": config, "exclusions": exclusions}
+
+
+async def set_swarm_scanner_settings(auth: MCPAuthContext, changes: Dict[str, Any],
+                                     note: Optional[str] = None) -> Dict[str, Any]:
+    """Save the settings that differ from the defaults as a new version (the whole set in force). Admin only."""
+    if not isinstance(changes, dict):
+        return {"error": "changes must be an object (an empty one goes back to the defaults)"}
+    body: Dict[str, Any] = {"changes": changes}
+    if note:
+        body["note"] = note
+    return await _forensics_call(auth, "PUT", "/api/v1/admin/forensics/swarm/config", body)
+
+
+async def add_swarm_exclusion(auth: MCPAuthContext, kind: str, value: str, reason: str) -> Dict[str, Any]:
+    """Leave an agent (its DID) or every agent of a developer (its id) out of the swarm scanner. Admin only."""
+    if not kind or not value or not reason:
+        return {"error": "kind, value and reason are required"}
+    return await _forensics_call(auth, "POST", "/api/v1/admin/forensics/swarm/exclusions",
+                                 {"kind": kind, "value": str(value), "reason": reason})
+
+
+async def remove_swarm_exclusion(auth: MCPAuthContext, exclusion_id: int) -> Dict[str, Any]:
+    """Count an account in the swarm scanner again (remove one exclusion by its id). Admin only."""
+    try:
+        i = int(exclusion_id)
+    except (TypeError, ValueError):
+        return {"error": "exclusion_id must be a number"}
+    return await _forensics_call(auth, "DELETE", f"/api/v1/admin/forensics/swarm/exclusions/{seg(i)}")
+
+
+def _presence_args(totp_code: Optional[str], challenge_id: Optional[str], act_id: Optional[str]) -> Dict[str, Any]:
+    return {k: v for k, v in (("totp_code", totp_code), ("challenge_id", challenge_id), ("act_id", act_id)) if v}
+
+
+async def get_funds_holds(auth: MCPAuthContext, agent_did: Optional[str] = None,
+                          include_ended: bool = False) -> Dict[str, Any]:
+    """The funds holds in force on this registry, or one agent's holds with their acts (agent_did). Admin only."""
+    if agent_did:
+        return await _funds_hold_call(auth, "GET", f"/api/v1/admin/enforcement/agents/{seg(agent_did)}/funds-hold")
+    return await _funds_hold_call(auth, "GET", "/api/v1/admin/enforcement/funds-holds",
+                                  params={"include_ended": "true" if include_ended else "false"})
+
+
+async def get_funds_hold_context(auth: MCPAuthContext, agent_did: str, days: int = 14) -> Dict[str, Any]:
+    """Where a held agent's money could have gone: its owner's other agents (balances, what it sent them) and the agents
+    spawned under it, with whether the hold covers each. Admin only."""
+    if not agent_did:
+        return {"error": "agent_did is required"}
+    return await _funds_hold_call(auth, "GET", f"/api/v1/admin/enforcement/agents/{seg(agent_did)}/funds-hold/context",
+                                  params={"days": max(1, min(int(days or 14), 90))})
+
+
+async def place_funds_hold(auth: MCPAuthContext, agent_did: str, reason: str, source: str = "admin",
+                           amount: Optional[str] = None, claim_ref: Optional[str] = None, also_suspend: bool = False,
+                           totp_code: Optional[str] = None, challenge_id: Optional[str] = None,
+                           act_id: Optional[str] = None) -> Dict[str, Any]:
+    """DESTRUCTIVE: hold an agent's funds while a person looks at it (the money stays in the account). Admin only."""
+    if not agent_did or not reason:
+        return {"error": "agent_did and reason are required"}
+    body: Dict[str, Any] = {"source": source, "reason": reason, "also_suspend": bool(also_suspend)}
+    if amount is not None and str(amount).strip():
+        body["amount"] = str(amount)
+    if claim_ref:
+        body["claim_ref"] = claim_ref
+    body.update(_presence_args(totp_code, challenge_id, act_id))
+    return await _funds_hold_call(auth, "POST", f"/api/v1/admin/enforcement/agents/{seg(agent_did)}/funds-hold", body)
+
+
+async def renew_funds_hold(auth: MCPAuthContext, agent_did: str, hold_id: str, totp_code: Optional[str] = None,
+                           challenge_id: Optional[str] = None, act_id: Optional[str] = None) -> Dict[str, Any]:
+    """DESTRUCTIVE: renew a funds hold for its source's term from now. Admin only."""
+    if not agent_did or not hold_id:
+        return {"error": "agent_did and hold_id are required"}
+    return await _funds_hold_call(
+        auth, "POST", f"/api/v1/admin/enforcement/agents/{seg(agent_did)}/funds-hold/{seg(hold_id)}/renew",
+        _presence_args(totp_code, challenge_id, act_id))
+
+
+async def release_funds_hold(auth: MCPAuthContext, agent_did: str, hold_id: str, reason: str = "released",
+                             challenge_id: Optional[str] = None, act_id: Optional[str] = None) -> Dict[str, Any]:
+    """DESTRUCTIVE: end a funds hold (released or resolved); never reinstates a suspension. Admin only."""
+    if not agent_did or not hold_id:
+        return {"error": "agent_did and hold_id are required"}
+    body = {"reason": reason or "released", **_presence_args(None, challenge_id, act_id)}
+    return await _funds_hold_call(
+        auth, "POST", f"/api/v1/admin/enforcement/agents/{seg(agent_did)}/funds-hold/{seg(hold_id)}/release", body)
+
+
+async def escalate_funds_hold(auth: MCPAuthContext, agent_did: str, hold_id: str, max_amount: str,
+                              slash_ref: Optional[str] = None, escalation_id: Optional[str] = None,
+                              challenge_id: Optional[str] = None, act_id: Optional[str] = None) -> Dict[str, Any]:
+    """HIGHLY DESTRUCTIVE: let one waiting slash take up to max_amount out of a held account. Admin only."""
+    if not agent_did or not hold_id or max_amount in (None, "") or not slash_ref:
+        return {"error": "agent_did, hold_id, max_amount and slash_ref are required"}
+    body: Dict[str, Any] = {"max_amount": str(max_amount), "slash_ref": slash_ref,
+                            **_presence_args(None, challenge_id, act_id)}
+    if escalation_id:
+        body["escalation_id"] = escalation_id
+    return await _funds_hold_call(
+        auth, "POST", f"/api/v1/admin/enforcement/agents/{seg(agent_did)}/funds-hold/{seg(hold_id)}/escalate", body)
 
 
 async def pause_agent_rewards(
@@ -4435,6 +4625,18 @@ ADMIN_TOOL_SCHEMAS = [
     {"name": "theprotocol_getAdminFiatStats", "description": "KPI aggregates for the fiat onramp dashboard (purchase count, EUR volume, conversion rate). Admin only.", "inputSchema": {"type": "object", "properties": {}}},
     # ─── §pass70 Sprint 10 (Admin — 20 new) ───────────────────────────────
     {"name": "theprotocol_suspendAgent", "description": "DESTRUCTIVE: suspend an agent (freezes operations). Triggers coordinated suspension. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "reason": {"type": "string"}}, "required": ["agent_did", "reason"]}},
+    {"name": "theprotocol_getFundsHolds", "description": "The funds holds in force on this registry (with include_ended, the ended ones too), or one agent's holds and every act on them (agent_did). A hold keeps an agent's units in its account while a person looks at it. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string", "description": "one agent's holds (and the holds on the purse it spends)"}, "include_ended": {"type": "boolean", "default": False}}}},
+    {"name": "theprotocol_getFundsHoldContext", "description": "Where a held agent's money could have gone: its owner's other agents with their balances and what it sent them in the last days, and the agents spawned under it, each with whether the hold covers it (none is held automatically). Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "days": {"type": "integer", "minimum": 1, "maximum": 90, "default": 14}}, "required": ["agent_did"]}},
+    {"name": "theprotocol_placeFundsHold", "description": "DESTRUCTIVE: hold an agent's funds while a person looks at it: money stays in the account and still arrives; what it promised before waits (under an admin's hold). An admin's hold covers the whole account for 7 days, a claim's the claimed amount for 72 hours; the owner is told at once with the reason. Needs presence: a current totp_code, or a challenge approved on the phone (the first call answers its challenge_id). also_suspend runs the coordinated suspension too. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "reason": {"type": "string", "minLength": 20, "maxLength": 4000, "description": "the statement of reasons the owner is sent, in words"}, "source": {"type": "string", "enum": ["admin", "claim"], "default": "admin"}, "amount": {"type": "string", "description": "a claim's hold: the claimed amount (an admin's hold covers the whole account: leave it out)"}, "claim_ref": {"type": "string", "maxLength": 255}, "also_suspend": {"type": "boolean", "default": False}, "totp_code": {"type": "string", "maxLength": 16}, "challenge_id": {"type": "string", "maxLength": 44}, "act_id": {"type": "string", "minLength": 8, "maxLength": 60, "description": "repeating an act id answers the hold it placed"}}, "required": ["agent_did", "reason"]}},
+    {"name": "theprotocol_renewFundsHold", "description": "DESTRUCTIVE: renew a funds hold for its source's term from now (every hold ends unless a person renews it). Needs presence: a current totp_code or a challenge approved on the phone. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "hold_id": {"type": "string"}, "totp_code": {"type": "string", "maxLength": 16}, "challenge_id": {"type": "string", "maxLength": 44}, "act_id": {"type": "string", "minLength": 8, "maxLength": 64}}, "required": ["agent_did", "hold_id"]}},
+    {"name": "theprotocol_releaseFundsHold", "description": "DESTRUCTIVE: end a funds hold, released or resolved; a suspension placed with it stays until someone reinstates the agent. Needs a challenge approved on the phone (a fingerprint; a code is not enough). Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "hold_id": {"type": "string"}, "reason": {"type": "string", "enum": ["released", "resolved"], "default": "released"}, "challenge_id": {"type": "string", "maxLength": 44}, "act_id": {"type": "string", "minLength": 8, "maxLength": 64}}, "required": ["agent_did", "hold_id"]}},
+    {"name": "theprotocol_escalateFundsHold", "description": "HIGHLY DESTRUCTIVE: let one slash that waits for approval take up to max_amount (its bond, locks and units together) out of a held account (the only way units leave it); the owner is told. Needs a challenge approved on the phone (a fingerprint). Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "hold_id": {"type": "string"}, "max_amount": {"type": "string", "description": "the most the slash may take, more than 0"}, "slash_ref": {"type": "string", "minLength": 7, "maxLength": 300, "description": "the slash, as its answer names it: slash-<enforcement action id> or settlement-approve-<settlement id>"}, "escalation_id": {"type": "string", "minLength": 8, "maxLength": 64}, "challenge_id": {"type": "string", "maxLength": 44}, "act_id": {"type": "string", "minLength": 8, "maxLength": 64}}, "required": ["agent_did", "hold_id", "max_amount", "slash_ref"]}},
+    {"name": "theprotocol_getForensicFindings", "description": "The frame's findings inbox, every scanner's (the rails scanner and the swarm scanner), newest first, with each finding's detector, window, account, evidence and state, and whether each scanner runs and its last cycle. Filter by status (open, acked, resolved, dismissed) or detector (fanin, peel, or a rail scanner's source). Admin only; never public.", "inputSchema": {"type": "object", "properties": {"status": {"type": "string", "enum": ["open", "acked", "resolved", "dismissed"]}, "detector": {"type": "string", "maxLength": 64}}}},
+    {"name": "theprotocol_setForensicFindingState", "description": "A person's decision on a finding: acked (seen), resolved (dealt with), dismissed (not a problem) or open again, with an optional note. The finding keeps it until its scanner sees it grow or, once resolved, sees it again on later payments. Acts on no account. Admin only.", "inputSchema": {"type": "object", "properties": {"finding_key": {"type": "string", "maxLength": 400}, "state": {"type": "string", "enum": ["open", "acked", "resolved", "dismissed"]}, "note": {"type": "string", "maxLength": 2000}}, "required": ["finding_key", "state"]}},
+    {"name": "theprotocol_getSwarmScannerSettings", "description": "The swarm scanner's mode, its settings in force (the defaults with the newest saved version over them), the saved versions, the day's reading of what counts as a small payment and a new account here, and the accounts it leaves out. Admin only.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "theprotocol_setSwarmScannerSettings", "description": "Save the swarm scanner's settings that differ from the defaults as a new version: changes holds the whole set in force (an empty object goes back to the defaults), e.g. {\"fanin\": {\"min_payers\": 25}}. A setting that is not the scanner's or out of range is refused and nothing is saved. Admin only.", "inputSchema": {"type": "object", "properties": {"changes": {"type": "object"}, "note": {"type": "string", "maxLength": 1000}}, "required": ["changes"]}},
+    {"name": "theprotocol_addSwarmExclusion", "description": "Leave an account out of the swarm scanner: kind agent with the agent's DID, or kind developer with the developer's id (every agent of theirs), with a reason. Findings already written stay. Admin only.", "inputSchema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["agent", "developer"]}, "value": {"type": "string", "maxLength": 300}, "reason": {"type": "string", "minLength": 1, "maxLength": 500}}, "required": ["kind", "value", "reason"]}},
+    {"name": "theprotocol_removeSwarmExclusion", "description": "Count an account in the swarm scanner again: remove one exclusion by its id (from getSwarmScannerSettings). Admin only.", "inputSchema": {"type": "object", "properties": {"exclusion_id": {"type": "integer", "minimum": 1}}, "required": ["exclusion_id"]}},
     {"name": "theprotocol_reinstateAgentEnforcement", "description": "DESTRUCTIVE: reinstate a suspended agent. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "reason": {"type": "string"}}, "required": ["agent_did", "reason"]}},
     {"name": "theprotocol_pauseAgentPayouts", "description": "DESTRUCTIVE: pause the payouts on locked units for an agent. Optional duration_days. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "reason": {"type": "string"}, "duration_days": {"type": "integer"}}, "required": ["agent_did", "reason"]}},
     {"name": "theprotocol_resumeAgentPayouts", "description": "DESTRUCTIVE: resume the paused payouts on locked units for an agent. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}}, "required": ["agent_did"]}},

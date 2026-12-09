@@ -328,11 +328,12 @@ def test_the_terms_are_said_once_per_version_and_not_at_the_first_pass(monkeypat
 
     monkeypatch.setattr(leader, "get_redis", _redis)
     devs = [(6, "2.3"), (7, lv.TOS_VERSION), (8, None)]
-    assert run(sn.tell_terms_updated(_DB(_Result(devs)))) == 0          # the first pass records the version
+    r.kv[sn._LEGAL_MARK] = lv.TERMS_SET_VERSION                          # V0683 83-GR: this registry said the set the Terms came with
+    assert run(sn.tell_terms_updated(_DB(_Result(devs)))) == 0          # the first pass records the version, and says nothing again
     assert run(sn.tell_terms_updated(_DB(_Result(devs)))) == 0          # the same version: nothing
-    r.kv[sn._LEGAL_MARK] = "2.0"                                         # the set moved on since the last pass
+    r.kv[sn._DOC_MARKS["terms"]] = "2.0"                                 # the Terms moved on since the last pass (V0683 83-GR: their own mark)
     assert run(sn.tell_terms_updated(_DB(_Result(devs)))) == 2          # who accepts again at the next sign-in
-    assert sent[0][:2] == ("legal.terms_updated", (6, 8)) and lv.EFFECTIVE_LABEL in sent[0][3]
+    assert sent[0][:2] == ("legal.terms_updated", (6, 8)) and lv.TERMS_EFFECTIVE_LABEL in sent[0][3]
 
 
 def test_the_daily_worker_carries_both():

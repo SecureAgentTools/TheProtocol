@@ -5,10 +5,12 @@
 -->
 <template>
   <div class="daf" role="group" :aria-label="legend" data-testid="demo-authority-frame">
-    <span class="daf-legend" aria-hidden="true" data-testid="demo-authority-legend">{{ legend }}</span>
-    <div class="daf-body">
-      <slot />
-      <p class="daf-note" data-testid="demo-authority-note">{{ note || defaultNote }}</p>
+    <div class="daf-frame">
+      <span class="daf-legend" aria-hidden="true" data-testid="demo-authority-legend">{{ legend }}</span>
+      <div class="daf-body">
+        <slot />
+        <p class="daf-note" data-testid="demo-authority-note">{{ note || defaultNote }}</p>
+      </div>
     </div>
   </div>
 </template>
@@ -27,10 +29,15 @@ const defaultNote = t('demoAuthority.note', 'A demonstration authority, not a re
 </script>
 
 <style scoped>
-/* a caution frame: amber and near-black stripes as the border, the legend set on the frame itself */
+/* V0680 80-MP: the legend sits on the striped frame's top edge and reaches 11px above it. The root reserves that reach and a clear
+   gap as its own padding: a padding never collapses into the margin above it, and no caller's margin class removes it (a margin-top
+   here was overridden by the modal's .rcm-regholding, and the legend covered the line above the frame). */
 .daf {
+  padding-top: 15px;
+}
+/* a caution frame: amber and near-black stripes as the border, the legend set on the frame itself */
+.daf-frame {
   position: relative;
-  margin-top: 11px;
   padding: 4px;
   border-radius: 9px;
   background: repeating-linear-gradient(-45deg, #f2c230 0 8px, #17140b 8px 16px);

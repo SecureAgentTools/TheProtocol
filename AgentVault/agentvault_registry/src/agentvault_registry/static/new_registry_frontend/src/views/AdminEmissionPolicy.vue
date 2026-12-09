@@ -89,7 +89,7 @@ const peerTypeWord = (p?: string | null) =>
   <div class="ep-page" data-testid="ep-root">
     <header class="ep-head">
       <div>
-        <h1 class="ep-title"><Icon name="mdi:database-search" /> {{ t('emissionPolicy.title', 'Emission policy') }}</h1>
+        <h1 data-tour="ep-hero" class="ep-title"><Icon name="mdi:database-search" /> {{ t('emissionPolicy.title', 'Emission policy') }}</h1>
         <p class="ep-sub">{{ t('emissionPolicy.subtitle', 'Which side may write each event type to the ledger, what the projection counts, and what this frame\'s event store holds: read live from this registry, the rules its TEG applies, and its store.') }}</p>
       </div>
       <div class="ep-head-actions">

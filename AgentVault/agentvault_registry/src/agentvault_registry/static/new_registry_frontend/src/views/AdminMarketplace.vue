@@ -128,7 +128,7 @@ const reasonColors: Record<string, string> = {
     <header class="am-head">
       <div>
         <div class="am-eyebrow">{{ t('adminMarketplaceView.eyebrow') }}</div>
-        <h1 class="am-title">{{ t('adminMarketplaceView.title') }}</h1>
+        <h1 data-tour="mkt-hero" class="am-title">{{ t('adminMarketplaceView.title') }}</h1>
         <p class="am-sub">{{ t('adminMarketplaceView.subtitle') }}</p>
       </div>
       <div class="am-summary">

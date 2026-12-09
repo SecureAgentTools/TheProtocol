@@ -66,6 +66,17 @@ export function usePocketAgent() {
         }))
         .filter((a: any) => a.did)
     } catch { saved = [] }
+    // V0681 80-F2: a credential saved without a name takes the name the account gives that agent (its own list, else the acting agent), or the
+    // picker shows a bare DID beside a known wallet ("did:theproto...83abd7" on Sandbox Gallery)
+    const known = (did: string): string | undefined => {
+      try {
+        const row = (((auth as any).availableAgents || []) as any[]).find((r) => r?.did === did && r?.name)
+        if (row) return String(row.name)
+        const act = (auth as any).activeAgent
+        return act?.did === did && act?.name ? String(act.name) : undefined
+      } catch { return undefined }
+    }
+    saved = saved.map(a => (a.name ? a : { ...a, name: known(a.did) }))
     const seen = new Set(saved.map(a => a.did))
     const owned: CredAgent[] = []
     try {

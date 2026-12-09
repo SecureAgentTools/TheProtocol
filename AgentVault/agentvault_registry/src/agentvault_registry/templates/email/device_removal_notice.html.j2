@@ -1,0 +1,18 @@
+{# V0683 83-DW: a device removal's notice (services/device_removal.py): which device, when, and how it was asked. The
+   mail of a removal that waits carries the button that cancels it: used once, until the removal takes effect.
+   Caller passes headline_text, body_text, rows (label, value), cta_url, cta_label and link_until (the last three only
+   for a removal that waits). #}
+{% extends "_base.html.j2" %}
+{% set theme = "sovereign" %}
+{% set kicker = "// ACCOUNT SECURITY" %}
+{% set headline = headline_text | default('Device removal') %}
+{% block body %}
+<p style="white-space: pre-wrap;">{{ body_text }}</p>
+{% if rows %}
+{% with rows=rows %}{% include '_partials/data_table.html' %}{% endwith %}
+{% endif %}
+{% if cta_url %}
+{% with cta_url=cta_url, cta_label=(cta_label or "CANCEL THIS REMOVAL") %}{% include '_partials/cta_button.html' %}{% endwith %}
+{% with notice="This button cancels the removal once, until " ~ (link_until or "it takes effect") ~ ". It works without signing in, so keep this mail to yourself. If you asked for this removal yourself, you can ignore this mail." %}{% include '_partials/info_box.html' %}{% endwith %}
+{% endif %}
+{% endblock %}

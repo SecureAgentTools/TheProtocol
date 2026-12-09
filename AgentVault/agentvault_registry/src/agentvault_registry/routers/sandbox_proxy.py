@@ -17,13 +17,19 @@ Security:
 Headers from the caller (Authorization, Bootstrap-Token, Content-Type, etc.)
 are forwarded to the sandbox as-is. The sandbox validates them independently.
 """
+import asyncio
+import functools
 import logging
 import os
 import re
+import socket
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Request, Response, HTTPException
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
+from agentvault_registry.core.client_ip import effective_client_ip
+from agentvault_registry.core.registry_environment import registry_environment
 
 logger = logging.getLogger(__name__)
 
@@ -142,9 +148,47 @@ def _is_path_allowed(path: str) -> bool:
     return False
 
 
+# V0681 80-SH: a lane whose target is this registry itself forwards public calls into it from its own address. On a frame that
+# states it is a sandbox (REGISTRY_ENVIRONMENT=sandbox) that is the API tutorials' design: its Registry A is itself. On any
+# other registry (unset reads production) such a lane is refused and not advertised. "Itself" is an address question, asked
+# of the kernel: the target's host resolves to an address this host can bind, so an alias (the template's registry-test) is
+# caught as surely as localhost. A host that does not resolve is not this registry; its dial fails as before.
+@functools.lru_cache(maxsize=16)
+def _targets_self(url: str) -> bool:
+    host = urlparse(url).hostname
+    if not host:
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return False
+    for family, _type, _proto, _canon, sockaddr in infos:
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as s:
+                s.bind((sockaddr[0], 0))
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def _self_lane_refused(url: str) -> bool:
+    """True when this registry must not forward into the target: it is this registry, and this registry is not a sandbox."""
+    return bool(url) and registry_environment() != "sandbox" and _targets_self(url)
+
+
+def _caller_headers(request: Request) -> dict:
+    """V0681 80-SH: the caller's address, carried onward. Without it the target sees the call from this registry's own
+    private address, which reads as internal traffic (core.client_ip.is_internal_request) and hides the caller. The address
+    is the one this registry's edge observed (effective_client_ip); what the caller sent in these headers is never copied."""
+    caller = effective_client_ip(request) or "unknown"
+    return {"X-Forwarded-For": caller, "X-Real-IP": caller}
+
+
 def configured_sandboxes() -> list:
-    """The sandbox registries this registry proxies (`a`, `b`), in order: what registry-config advertises."""
-    return [k for k, url in (("a", SANDBOX_A_URL), ("b", SANDBOX_B_URL)) if url]
+    """The sandbox registries this registry proxies (`a`, `b`), in order: what registry-config advertises. A lane refused
+    because its target is this registry itself (80-SH) is not advertised."""
+    return [k for k, url in (("a", SANDBOX_A_URL), ("b", SANDBOX_B_URL)) if url and not _self_lane_refused(url)]
 
 
 async def _proxy_to_sandbox(
@@ -161,6 +205,13 @@ async def _proxy_to_sandbox(
             status_code=503,
             detail=f"No sandbox registry {letter} is configured on this registry (SANDBOX_{letter}_INTERNAL_URL unset)",
         )
+    letter = (frame or "?").upper()
+    if await asyncio.to_thread(_self_lane_refused, sandbox_url):
+        raise HTTPException(
+            status_code=503,
+            detail=f"Sandbox registry {letter} names this registry itself (SANDBOX_{letter}_INTERNAL_URL), and this registry is "
+                   "not a sandbox: it does not forward into itself",
+        )
     if not _is_path_allowed(path):
         raise HTTPException(
             status_code=403,
@@ -174,6 +225,7 @@ async def _proxy_to_sandbox(
     for key, value in request.headers.items():
         if key.lower() in _FORWARD_HEADERS:
             fwd_headers[key] = value
+    fwd_headers.update(_caller_headers(request))
 
     # Read raw body (works for both JSON and form-urlencoded)
     body = await request.body()
@@ -254,6 +306,7 @@ async def proxy_sandbox_es(path: str, request: Request):
     for key, value in request.headers.items():
         if key.lower() in _FORWARD_HEADERS or key.lower() == "x-internal-key":
             fwd_headers[key] = value
+    fwd_headers.update(_caller_headers(request))
 
     # Forward query params
     query_string = str(request.url.query) if request.url.query else ""

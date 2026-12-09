@@ -37,12 +37,27 @@
             {{ expiredText || t('membership.stepUp.expired', 'This confirmation expired. Vote again to get a new one.') }}
           </div>
           <template v-else>
-            <div v-if="hasDevice" class="suc-phone" data-testid="stepup-phone">
+            <!-- V0683 83-PC: "On your phone" only where this device cannot sign it. The device that holds the enrolled key
+                 is told to confirm right here; elsewhere a caller can name its Approvals screen, which says why this
+                 device cannot sign and what is left (finish enrolling it, or another enrolled device). -->
+            <div v-if="hasDevice && canSignHere" class="suc-phone" data-testid="stepup-here">
+              <Icon name="mdi:fingerprint" />
+              <div>{{ t('membership.stepUp.here', 'This device holds your enrolled key: confirm it here with your fingerprint.') }}</div>
+            </div>
+            <div v-else-if="hasDevice" class="suc-phone" data-testid="stepup-phone">
               <Icon name="mdi:cellphone" />
               <div>
                 <div>{{ t('membership.stepUp.phone', 'On your phone: open Pocket, then Approvals. A notification is on its way.') }}</div>
                 <div class="suc-muted" aria-live="polite">{{ t('membership.stepUp.waiting', 'Waiting for your phone…') }}</div>
+                <a v-if="approvalsDoor" href="#/pocket/approvals" class="suc-door" data-testid="stepup-approvals-door">
+                  {{ t('membership.stepUp.openApprovals', 'Open Approvals') }}</a>
               </div>
+            </div>
+            <!-- V0683 83-DW: a prompt matched to this screen (a device removal's): a device that approves it elsewhere types
+                 this code (this device, when it confirms here, sends it itself) -->
+            <div v-if="hasDevice && matchCode" class="suc-match" data-testid="stepup-match-code">
+              {{ t('membership.stepUp.matchCode', 'If you approve it on another enrolled device, type this code there:') }}
+              <strong class="suc-match__code">{{ matchCode }}</strong>
             </div>
             <button v-if="canSignHere && hasDevice" type="button" class="tp-btn tp-btn--primary suc-sign" :disabled="busy"
                     data-testid="stepup-sign-here" @click="$emit('sign')">
@@ -99,7 +114,9 @@ const props = withDefaults(defineProps<{
   lead?: string
   deniedText?: string
   expiredText?: string
-}>(), { busy: false, error: '', canSignHere: false, title: '', lead: '', deniedText: '', expiredText: '' })
+  /** V0683 83-PC: offer Pocket's Approvals screen on this device while it cannot sign the challenge (a fixed route) */
+  approvalsDoor?: boolean
+}>(), { busy: false, error: '', canSignHere: false, title: '', lead: '', deniedText: '', expiredText: '', approvalsDoor: false })
 
 const emit = defineEmits<{
   (e: 'update:show', v: boolean): void
@@ -122,6 +139,11 @@ useFocusTrap(panel, {
 const lines = computed(() => buildPresentation(props.challenge?.facts || {}, (k, fb) => t(k, fb)))
 const hasDevice = computed(() => !props.challenge || props.challenge.methods.length === 0 || props.challenge.methods.includes('device'))
 const hasTotp = computed(() => !!props.challenge && props.challenge.methods.includes('totp'))
+/** V0683 83-DW: the code a matched prompt shows on the screen that asked it (never sent to the approving device) */
+const matchCode = computed(() => {
+  const c = props.challenge?.facts?.code
+  return typeof c === 'string' ? c : ''
+})
 
 const code = ref('')
 const codeOk = computed(() => /^[0-9]{6,8}$/.test(code.value.trim()))
@@ -196,6 +218,9 @@ useEscapeClose(() => !!(props.show && props.challenge), close)
 .suc-phone { display: flex; gap: 0.6rem; align-items: flex-start; font-size: 0.84rem; line-height: 1.45; margin-bottom: 0.75rem; }
 .suc-phone :deep(svg) { width: 1.3rem; height: 1.3rem; flex: 0 0 auto; color: var(--nc-primary, #00d4ff); }
 .suc-sign { width: 100%; margin-bottom: 0.75rem; }
+.suc-match { margin-top: 0.35rem; }
+.suc-match__code { font-family: ui-monospace, monospace; letter-spacing: 0.12em; font-size: 1.05rem; }
+.suc-door { display: inline-block; margin-top: 0.35rem; color: var(--nc-primary, #00d4ff); text-decoration: underline; }
 .suc-code__row { display: flex; gap: 0.5rem; }
 .suc-code__row .tp-input { flex: 1 1 auto; min-width: 0; font-variant-numeric: tabular-nums; letter-spacing: 0.15em; font-size: 16px; }
 .suc-muted { font-size: 0.75rem; opacity: 0.8; }

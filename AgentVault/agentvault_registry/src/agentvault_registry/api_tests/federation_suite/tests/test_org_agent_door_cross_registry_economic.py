@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional
 
 from agentvault_registry.api_tests.federation_suite import throwaways
 from agentvault_registry.api_tests.federation_suite.decorator import federation_test
+from agentvault_registry.api_tests.fixture_tags import FEDERATION_SUITE as _FIXTURE_TAGS   # V0681 80-FT
 from agentvault_registry.api_tests.federation_suite.rig import AssertionResult, FederationTestRig, PreconditionUnmet
 from agentvault_registry.api_tests.federation_suite.tests.test_contract_spine_economic import _call, _num, _rest
 from agentvault_registry.api_tests.federation_suite.tests.test_guild_lifecycle_economic import _new_agent
@@ -237,7 +238,8 @@ async def _run(rig: FederationTestRig, agents: List[Dict[str, str]]) -> Assertio
     # 1. the agent door and the limit, read by their effect: the first call is the order ABOVE the agent's limit
     _r, refusal = await _call(rig, _A, "guildOrgPost", {
         "org_id": org_a, "idempotency_key": f"fedsuite-k1-cap-{tag}", "title": f"fedsuite k1 over the limit {tag}",
-        "bounty": _BOUNTY, "agent_jwt": boss["jwt"]})
+        "bounty": _BOUNTY, "required_skills": _FIXTURE_TAGS,   # V0681 80-FT: a refusal, tagged so an order it ever posts stays off the board
+        "agent_jwt": boss["jwt"]})
     state["cap_refusal"] = refusal
     if refusal and ("Not Found" in refusal or "404" in refusal or "nknown tool" in refusal or "not found" in refusal.lower()):
         return await _fail(rig, state, "the organization's agent door is not there: guildOrgPost answered %r. Either this registry predates V0669 or "
@@ -249,7 +251,8 @@ async def _run(rig: FederationTestRig, agents: List[Dict[str, str]]) -> Assertio
     # 2. post AS the organization
     posted, pref = await _call(rig, _A, "guildOrgPost", {
         "org_id": org_a, "idempotency_key": f"fedsuite-k1-post-{tag}", "title": f"fedsuite k1 remote firm {tag}", "bounty": _BOUNTY,
-        "spec": "federation suite K1: an organization's order awarded to a firm on another registry", "agent_jwt": boss["jwt"]})
+        "spec": "federation suite K1: an organization's order awarded to a firm on another registry",
+        "required_skills": _FIXTURE_TAGS, "agent_jwt": boss["jwt"]})   # V0681 80-FT: off the board
     oid = (posted or {}).get("order_id") if isinstance(posted, dict) else None
     state["order_id"] = oid
     if pref or not oid:

@@ -59,6 +59,7 @@ class FakeStore:
         self.bond_mode, self.bonded, self.bond_asks = "off", set(), []   # the reputation bond gate, site template_publish
         self.enf_mode, self.enforced, self.enf_asks = "off", set(), []    # the suspension gate (enforcement_propagation)
         self.spend_caps, self.spend_asks = {}, []                          # the buyer's spend policy (V0669 T1b)
+        self.held, self.hold_asks = set(), []                              # a hold on the buyer's funds (V0682 82-FH)
 
     # reads
     async def template(self, tid):
@@ -187,6 +188,13 @@ class FakeStore:
         cap = self.spend_caps.get(did)
         if cap is not None and Decimal(str(amount)) > cap:
             raise wt.LibraryRefusal(403, "spend_policy", f"Agent spend policy violation: denied_max_per_tx: nothing moved")
+
+    async def payout_gate(self, payer, payee):
+        """As DbStore's: services/funds_hold.payout_wait for the deposit paid out, its enforced wait as the library's."""
+        self.hold_asks.append((payer, payee))
+        if payer in self.held and payee != payer:
+            raise wt.LibraryRefusal(423, "funds_hold_waits", f"The funds of {payer} are held: this payout waits for a "
+                                                             f"review, and nothing was moved.")
 
     async def enforcement_gate(self, did):
         """As DbStore's: services/enforcement_propagation.gate at site template_publish, its refusal as the library's."""
@@ -361,6 +369,25 @@ def test_a_purchase_stopped_between_its_legs_finishes_on_the_retry_without_payin
     assert not run(s.purchased(tid, BUYER)), "not a purchase before both legs"
     run(lib(s).purchase(agent(BUYER), tid))
     assert [l[0] for l in s.legs] == ["deposit", "payout"] and run(s.purchased(tid, BUYER))
+
+
+def test_a_held_buyers_purchase_waits_with_its_deposit_and_a_retry_after_the_hold_pays_once():
+    """V0682 82-FH (D4b): the deposit a buyer made before a hold stays set aside; the payout to the author waits while the
+    hold stands (423, the record pending) and the retry after it ends pays the author once."""
+    s = FakeStore()
+    tid = make(s, pricing="purchase", price="5")
+    s.fail_payout_once = True
+    with pytest.raises(RuntimeError):
+        run(lib(s).purchase(agent(BUYER), tid))                   # the deposit took 5, the payout did not run
+    s.held.add(BUYER)                                             # then a hold on the buyer's funds
+    refused(lib(s).purchase(agent(BUYER), tid), 423, "funds_hold_waits")
+    took, paid = s.taken_and_paid(f"wtpl:{tid}:")
+    assert (took, paid) == (Decimal("5"), Decimal("0")) and not run(s.purchased(tid, BUYER))
+    assert s.hold_asks[-1] == (BUYER, OWNER)
+    s.held.discard(BUYER)                                         # the hold ends
+    assert run(lib(s).purchase(agent(BUYER), tid))["ok"] is True
+    took, paid = s.taken_and_paid(f"wtpl:{tid}:")
+    assert took == paid == Decimal("5") and run(s.purchased(tid, BUYER)) and len(s.events) == 1
 
 
 def test_a_declined_purchase_is_402_and_moves_nothing():

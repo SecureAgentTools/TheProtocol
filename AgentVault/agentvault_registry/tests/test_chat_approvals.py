@@ -421,6 +421,8 @@ def test_presence_on_asks_for_a_device_and_refuses_an_authenticator_code(room):
     # The phone answered with TOTP: refused, NOT spent, a fresh challenge minted.
     db.challenge = SimpleNamespace(id=step["challenge_id"], developer_id=OWNER, action_type=ca.ACTION_TYPE,
                                    action_ref=minted[0].action_ref, status="approved", method="totp",
+                                   # a step-up rail's prompt row: its mandate column is there, and empty
+                                   mandate_id=None,
                                    # the step-up rail reads the wall clock for its own 120-second expiry
                                    expires_at=dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2),
                                    challenge_hash="h" * 64,

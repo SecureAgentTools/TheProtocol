@@ -7,7 +7,7 @@ prefix: "Sandbox Alpha" slugifies to `sandbox-alpha` while the frame provisioner
 Store as DOWN (4/7 healthy) for nine days while Prometheus scraped both as up. The provisioner writes the
 prefix into TEG_LAYER_URL (`http://<slug>-teg:8080`) on every frame it builds, so the slug is READ from
 there; the display-name slugify remains the fallback for frames with no such URL (Frame A's `teg-layer`,
-an operator's `teg-layer`, a frame with no TEG named).
+an operator's `teg-layer` or `nginx-teg`, a frame with no TEG named).
 """
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ def frame_slug(env: Optional[Mapping[str, str]] = None) -> str:
     host = (urlparse((e.get("TEG_LAYER_URL") or "").strip()).hostname or "").lower()
     # §MTLSHOPS V0378: T2 puts the TEG on its socket and the registry dials https://<slug>-nginx-teg:8443
     m = re.match(r"^(.+?)(?:-nginx)?-teg$", host)
-    if m:
+    # V0682 82-S4: an operator dials its TEG's terminator by the service name `nginx-teg`, which carries no prefix (the
+    # match would read the frame as "nginx"); like `teg-layer`, the display name decides
+    if m and host != "nginx-teg":
         return m.group(1)
     return slugify(e.get("REGISTRY_NAME") or "")

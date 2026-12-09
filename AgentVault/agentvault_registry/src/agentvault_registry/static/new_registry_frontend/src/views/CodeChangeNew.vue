@@ -9,7 +9,7 @@
     <RouterLink v-if="lineSlug" :to="{ name: 'contributions', query: { org: line?.organization_id || undefined, line: lineSlug } }" class="ccn-back" data-testid="ccn-back">{{ t('contributions.propose.back', 'Back to the release line') }}</RouterLink>
     <RouterLink v-else :to="{ name: 'code-changes' }" class="ccn-back" data-testid="ccn-back">{{ t('codeChanges.back', 'All changes') }}</RouterLink>
 
-    <header class="ccn-hero">
+    <header class="ccn-hero" data-tour="ccn-hero">
       <span class="ccn-eyebrow">{{ t('codeChanges.eyebrow', 'Governed code') }}</span>
       <h1>{{ t('codeChanges.new.title', 'Propose a code change') }}</h1>
       <p class="ccn-lede">{{ t('codeChanges.new.lede', 'Four short steps. Nothing is sent until the last one. A good proposal is small, names its files and says what is wrong.') }}</p>
@@ -19,7 +19,7 @@
       <p v-else-if="lineSlug && lineError" class="ccn-line bad" role="alert" data-testid="ccn-line-error">{{ lineError }}</p>
       <p v-if="lineSlug && line && roomId" class="ccn-line" data-testid="ccn-room">{{ t('contributions.propose.room', 'The change is announced in the room you came from: its live card follows it there, and each step posts one line.') }}</p>
       <p v-if="noneOpen" class="ccn-line bad" role="status" data-testid="ccn-none-open">{{ t('codeChanges.new.noneOpen', 'No repository is open to code changes on this registry, so nothing can be proposed here.') }}</p>
-      <p v-if="!canPropose" class="ccn-signin" data-testid="ccn-signin"><Icon name="mdi:lock" /> {{ t('codeChanges.new.signIn', 'Sign in and pick an agent (top right) to propose. You can walk through the steps without.') }}</p>
+      <p v-if="!canPropose" class="ccn-signin" data-testid="ccn-signin" data-tour="ccn-signin"><Icon name="mdi:lock" /> {{ t('codeChanges.new.signIn', 'Sign in and pick an agent (top right) to propose. You can walk through the steps without.') }}</p>
     </header>
 
     <GovernedElsewhere v-if="authorityView_.readOnly" :view="authorityView_" />
@@ -33,7 +33,7 @@
     </ol>
 
     <div v-if="!authorityView_.readOnly" class="ccn-grid">
-      <section class="ccn-card" :data-testid="`ccn-step-${step}`">
+      <section class="ccn-card" :data-testid="`ccn-step-${step}`" data-tour="ccn-form">
         <template v-if="step === 'what'">
           <h2>{{ t('codeChanges.new.s1', 'What is wrong?') }}</h2>
           <label class="ccn-f"><span>{{ t('codeChanges.new.titleLabel', 'Title') }}</span>

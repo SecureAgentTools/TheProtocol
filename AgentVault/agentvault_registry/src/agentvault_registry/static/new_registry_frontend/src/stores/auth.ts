@@ -14,6 +14,7 @@ import { useLogger } from '@/composables/useLogger'
 import { mintAgentTokenAt, classifyAgentMintFailure, failedForWantOfAnAnswer, type AgentMintFailure } from '@/services/api/peerDirect'
 import { needsMint } from '@/services/sessionHub'
 import { createBackoffRetry } from '@/services/backoffRetry'
+import { isSessionFreePage } from '@/services/sessionFreePages'
 
 const log = useLogger('authStore')
 
@@ -1728,8 +1729,9 @@ export const useAuthStore = defineStore('auth', () => {
     return agentPaths.some(p => path.includes(p))
   }
 
-  // Initialize on store creation
-  initializeAuth()
+  // Initialize on store creation. V0683 83-DX: not on a session-free page (services/sessionFreePages): the tab keeps that
+  // page whatever became of its session, and the router guard restores the session on the way out of it
+  if (!isSessionFreePage()) initializeAuth()
 
   // PUSH LOGIN: the person may stop waiting (the login page's "Stop waiting", or leaving the page): the pause between
   // two polls ends at once then, so the form is back without a two-second lag, and nothing signs in afterwards

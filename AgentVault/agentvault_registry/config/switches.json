@@ -1,0 +1,3811 @@
+{
+ "schema": 1,
+ "about": "The switch manifest (V0682 82-ST): every environment name the registry and the TEG read, declared once as a switch or as plain config, and the database rows that already act as switches. services/switch_manifest.py documents the fields; scripts/switch_scan.py finds the names in the source and backfills a new one; tests/test_switch_manifest_v0682.py compares the two.",
+ "parsers": {
+  "any_true": {
+   "on": [
+    "1",
+    "true",
+    "yes",
+    "on"
+   ],
+   "off": [
+    "0",
+    "false",
+    "no",
+    "off"
+   ],
+   "other": "off",
+   "about": "1, true, yes or on (any case, trimmed) reads on; any other word reads off"
+  },
+  "only_true": {
+   "on": [
+    "true"
+   ],
+   "off": [
+    "false"
+   ],
+   "other": "off",
+   "about": "only true (any case) reads on; any other word, 1, yes and on included, reads off"
+  },
+  "true_1_yes": {
+   "on": [
+    "1",
+    "true",
+    "yes"
+   ],
+   "off": [
+    "0",
+    "false",
+    "no"
+   ],
+   "other": "off",
+   "about": "1, true or yes reads on; any other word, on included, reads off"
+  },
+  "not_off": {
+   "on": [
+    "1",
+    "true",
+    "yes",
+    "on"
+   ],
+   "off": [
+    "0",
+    "false",
+    "no",
+    "off"
+   ],
+   "other": "on",
+   "about": "reads on unless 0, false, no or off"
+  },
+  "settings": {
+   "on": [
+    "1",
+    "true",
+    "t",
+    "y",
+    "yes",
+    "on"
+   ],
+   "off": [
+    "0",
+    "false",
+    "f",
+    "n",
+    "no",
+    "off"
+   ],
+   "other": "boot_fails",
+   "about": "a settings field: these words read on or off; any other stops the registry at boot"
+  }
+ },
+ "switches": [
+  {
+   "name": "A2A_DID_JWT_AUTOGEN",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "ACCOUNT_DELETION_WORKER_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "ADMIN_SIMULATION_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "catalog_key": "simulation",
+   "scope": "frame"
+  },
+  {
+   "name": "AGENT_CARD_PULLSYNC_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "AGENT_DELEGATION_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "enforce"
+   ],
+   "other": "off",
+   "default": "off",
+   "pair": "AGENT_RBAC_MODE",
+   "env_only": true,
+   "env_only_reason": "moves together with AGENT_RBAC_MODE",
+   "note": "Delegation grants and capability tokens (agent_delegation).",
+   "catalog_key": "delegation",
+   "scope": "frame"
+  },
+  {
+   "name": "AGENT_RBAC_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "enforce"
+   ],
+   "other": "off",
+   "default": "off",
+   "pair": "AGENT_DELEGATION_MODE",
+   "env_only": true,
+   "env_only_reason": "moves together with AGENT_DELEGATION_MODE",
+   "note": "Agent roles and spend limits (agent_authz).",
+   "catalog_key": "agent_permissions",
+   "scope": "frame"
+  },
+  {
+   "name": "AGENT_REQUESTS_PRUNE_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": ""
+  },
+  {
+   "name": "AGENT_REQUEST_ROLLUP_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "AGENT_SPAWN_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "sub_agent_wallets",
+   "scope": "operator",
+   "profiles": {
+    "sandbox-parity": "true",
+    "sandbox-membership": "true"
+   }
+  },
+  {
+   "name": "AGENT_XREG_DELEGATION_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "xreg_delegation",
+   "scope": "operator"
+  },
+  {
+   "name": "AGORA_DISTRIBUTIONS_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true",
+   "catalog_key": "agora_distributions",
+   "scope": "frame",
+   "profiles": {
+    "production": "false"
+   }
+  },
+  {
+   "name": "API_TEST_CATEGORY_CONCURRENCY",
+   "component": "registry",
+   "backfilled": true,
+   "default": "1"
+  },
+  {
+   "name": "API_TEST_EXECUTION_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "api_test_harness",
+   "scope": "frame"
+  },
+  {
+   "name": "API_TEST_SUPPORT_TICKET_ID",
+   "component": "registry",
+   "backfilled": true,
+   "default": "1"
+  },
+  {
+   "name": "ARENA_BETTING_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "retired": true
+  },
+  {
+   "name": "ATTESTATION_EXPIRY_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "ATTESTATION_SCHEDULE_CRON_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "AUDITED_BALANCE_ENABLED",
+   "component": "teg",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "AUDIT_GRANTS_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "on"
+   ],
+   "other": "off",
+   "default": "off",
+   "tree": "audit_grants",
+   "depends_on_when": {
+    "on": [
+     "probe:opa_audit_policy"
+    ]
+   },
+   "shows": [
+    "OPA_ENABLED",
+    "OPA_ENFORCE"
+   ],
+   "env_only": true,
+   "env_only_reason": "who may read this frame's audit records",
+   "refusal": "every audit grant route answers 404",
+   "note": "Audit grants (services/audit_grants): a grant's reads pass the policy engine's agentvault/audit/allow.",
+   "posture_key": "audit_grants_enabled"
+  },
+  {
+   "name": "AUDIT_RETENTION_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "AUTO_TALLY_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "BALANCE_RECONCILE_AUTO_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "threshold"
+  },
+  {
+   "name": "BALANCE_RECONCILE_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "BETA_INVITE_REQUIRED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "invite_only",
+   "scope": "operator"
+  },
+  {
+   "name": "BUNDLE_RETENTION_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "BUNDLE_STORAGE_GC_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "CANARY_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "CANARY_JUDGE_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "catalog_key": "canaries",
+   "scope": "frame"
+  },
+  {
+   "name": "CANARY_REBALANCER_CEILING_AVT",
+   "component": "registry",
+   "backfilled": true,
+   "default": "0",
+   "read_via": "knob"
+  },
+  {
+   "name": "CANARY_REBALANCER_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "CANARY_REBALANCER_REMOTE_SENDERS",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "CANARY_REFILL_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "CANARY_RUNNER_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "catalog_key": "canaries",
+   "scope": "frame"
+  },
+  {
+   "name": "CANARY_RUNNER_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "local"
+  },
+  {
+   "name": "CANARY_USE_MTLS",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "CANARY_VALIDATOR_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true",
+   "catalog_key": "canaries",
+   "scope": "frame"
+  },
+  {
+   "name": "CAPABILITY_CIRCUIT_BREAKER_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "profiles": {
+    "production": "true"
+   }
+  },
+  {
+   "name": "CHAT_APPROVALS_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "CHAT_APPROVAL_PLANS",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "on",
+    "production"
+   ],
+   "other": "off",
+   "default": "off",
+   "env_only": true,
+   "env_only_reason": "a staged switch change will be an approval plan: plans must not be switchable from a plan",
+   "note": "Approval plans: off, on (non-production acts) or production (production steps too)."
+  },
+  {
+   "name": "CHAT_APPROVAL_PRESENCE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "production",
+    "all"
+   ],
+   "other": "production",
+   "default": "off",
+   "env_only": true,
+   "env_only_reason": "the fingerprint on approval cards",
+   "states": {
+    "production": "ON",
+    "all": "ON"
+   },
+   "note": "Approval cards that take the approver's presence: none, production acts, or all."
+  },
+  {
+   "name": "CHAT_FEDERATION_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "chat",
+   "scope": "operator",
+   "profiles": {
+    "production": "true",
+    "sandbox-parity": "true",
+    "sandbox-membership": "true"
+   }
+  },
+  {
+   "name": "CHAT_FEDERATION_OUTBOX_POLL",
+   "component": "registry",
+   "backfilled": true,
+   "default": "1"
+  },
+  {
+   "name": "CHAT_NOT_HEARD_NOTICE_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "CHAT_ROOM_MTLS_RULE_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "CHAT_SESSION_INVITES_ENABLED",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "CLOUD_HOSTED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "COCKPIT_DESK_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "",
+   "catalog_key": "operator_desk",
+   "scope": "operator",
+   "profiles": {
+    "production": "true"
+   }
+  },
+  {
+   "name": "CODE_BACKLOG_ENABLED",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "CODE_CHANGES_GOVERNING_REGISTRY",
+   "component": "registry",
+   "backfilled": true,
+   "profiles": {
+    "production": "EU"
+   }
+  },
+  {
+   "name": "CODE_DISTRIBUTIONS_ENABLED",
+   "component": "registry",
+   "type": "bool",
+   "parser": "any_true",
+   "default": "false",
+   "note": "An organization's release lines (services/code_distributions).",
+   "posture_key": "code_distributions_enabled"
+  },
+  {
+   "name": "COMMANDER_AI_BRIDGE_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "COMMANDER_AI_BRIDGE_OWNER_ID",
+   "component": "registry",
+   "type": "text",
+   "env_only": true,
+   "env_only_reason": "whose personal assistant bridge this is",
+   "note": "The one developer the personal assistant bridge serves."
+  },
+  {
+   "name": "COMMONS_ENABLED",
+   "component": "registry",
+   "type": "bool",
+   "parser": "any_true",
+   "default": "false",
+   "read_via": "knob",
+   "note": "Seasons, submissions and ballots (services/commons).",
+   "catalog_key": "commons",
+   "scope": "frame",
+   "profiles": {
+    "production": "true",
+    "sandbox-parity": "true"
+   },
+   "posture_key": "commons_enabled"
+  },
+  {
+   "name": "COMMONS_MAX_BUDGET",
+   "component": "registry",
+   "backfilled": true,
+   "default": "",
+   "read_via": "knob",
+   "profiles": {
+    "production": "100",
+    "sandbox-parity": "100"
+   }
+  },
+  {
+   "name": "COMPLIANCE_PACKS_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "enforce"
+   ],
+   "other": "off",
+   "default": "off",
+   "note": "An organization's compliance packs.",
+   "posture_key": "compliance_packs_mode"
+  },
+  {
+   "name": "COMPUTE_WORKLOADS_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "on"
+   ],
+   "other": "off",
+   "default": "off",
+   "note": "Compute workloads: the agent card extension (services/compute_agent_card: shadow takes a card and logs what on would refuse, on refuses it at create, update and the pull) and the agreed test kind tolerance (agreed and checked under shadow and on; it gates a payout only under on)."
+  },
+  {
+   "name": "CONTRACTS_V2_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "contracts",
+   "scope": "operator",
+   "profiles": {
+    "sandbox-parity": "true",
+    "sandbox-membership": "true"
+   }
+  },
+  {
+   "name": "CONTRACTS_XFRAME_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "off",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "enforce"
+   ],
+   "catalog_key": "cross_frame_contracts",
+   "scope": "operator",
+   "profiles": {
+    "production": "enforce",
+    "sandbox-parity": "enforce",
+    "sandbox-membership": "enforce"
+   }
+  },
+  {
+   "name": "CONTRACT_FEE_BPS",
+   "component": "registry",
+   "backfilled": true,
+   "default": "0"
+  },
+  {
+   "name": "CONTRACT_TEMPLATES_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "contract_templates",
+   "scope": "operator"
+  },
+  {
+   "name": "CROSS_REGISTRY_SETTLEMENT_DELIVERY",
+   "component": "registry",
+   "backfilled": true,
+   "default": "off"
+  },
+  {
+   "name": "CROSS_TEG_ENABLED",
+   "component": "teg",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "CROSS_TEG_INBOUND_RECONCILE_ENABLED",
+   "component": "teg",
+   "backfilled": true
+  },
+  {
+   "name": "CROSS_TEG_OUTFLOW_SWEEP_ENABLED",
+   "component": "teg",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "CROSS_TEG_PARTNER_RULE_MODE",
+   "component": "teg",
+   "type": "mode",
+   "values": [
+    "enforce",
+    "shadow",
+    "off"
+   ],
+   "other": "enforce",
+   "default": "enforce",
+   "env_only": true,
+   "env_only_reason": "a safety gate's own mode: only the env file changes it, never a console or an admin call",
+   "note": "A cross-TEG leg only with a current partner.",
+   "posture_key": "partner_rule_mode"
+  },
+  {
+   "name": "CROSS_TEG_PEER_INBOUND_LIMIT_MODE",
+   "component": "teg",
+   "backfilled": true
+  },
+  {
+   "name": "CROSS_TEG_STALE_SWEEP_ENABLED",
+   "component": "teg",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "CROSS_TEG_SWEEPER_ENABLED",
+   "component": "teg",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "DEBUG",
+   "component": "teg",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "DECLARED_LINKS_ENABLED",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "DIRECTORY_CARD_PING_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": ""
+  },
+  {
+   "name": "DIRECTORY_PUSH_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "DIRECTORY_VIA_PARENT",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "DISCOVERY_VIA_DIRECTORY",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "EIGENTRUST_EPOCH_HOURS",
+   "component": "registry",
+   "backfilled": true,
+   "default": "1"
+  },
+  {
+   "name": "ENABLE_ADMIN_IMPERSONATION",
+   "component": "teg",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "ENABLE_PROJECTION_SNAPSHOTS",
+   "component": "registry",
+   "backfilled": true,
+   "default": ""
+  },
+  {
+   "name": "ENFORCEMENT_PROPAGATION_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "shadow",
+   "read_via": "knob"
+  },
+  {
+   "name": "ENFORCEMENT_SLASH_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "cache",
+   "read_via": "knob"
+  },
+  {
+   "name": "EQUITY_PEG_KEEPER_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": ""
+  },
+  {
+   "name": "ESCROW_RECONCILER_DRY_RUN",
+   "component": "teg",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "ESCROW_RECONCILER_ENABLED",
+   "component": "teg",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "ES_EMIT_OUTBOX_ENABLED",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "EVALS_AGENT_TRIGGER_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "EVALS_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "agent_forge",
+   "scope": "operator"
+  },
+  {
+   "name": "EVENTSTORE_MTLS_REQUIRED",
+   "component": "registry",
+   "type": "bool",
+   "parser": "only_true",
+   "default": "false",
+   "env_only": true,
+   "env_only_reason": "identity at the network edge",
+   "note": "The event store takes only mTLS callers. The store's own /health states it; this registry's copy stands in only when the store does not say."
+  },
+  {
+   "name": "EVENTSTORE_WS_AUTH_MODE",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "EVENT_EMITTER_FAIL_CLOSED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "EVENT_EMITTER_POLICY_MODE",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "EXCHANGE_CB_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "EXCHANGE_CROSSFRAME_VOTE_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "EXCHANGE_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "catalog_key": "agora_exchange",
+   "scope": "operator",
+   "profiles": {
+    "sandbox-parity": "true",
+    "sandbox-membership": "true"
+   }
+  },
+  {
+   "name": "EXCHANGE_EXREF_SWEEP_ENABLED",
+   "component": "teg",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "EXCHANGE_GATEWAY_DEV_ID",
+   "component": "registry",
+   "backfilled": true,
+   "default": "1"
+  },
+  {
+   "name": "EXCHANGE_GATEWAY_EAGER_FEDERATION",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "EXCHANGE_MAKER_REBATE_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": ""
+  },
+  {
+   "name": "EXCHANGE_MARKET_CARD_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "agora_exchange",
+   "scope": "operator"
+  },
+  {
+   "name": "EXCHANGE_MM_DEFAULT_ON",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "EXCHANGE_MM_DEFAULT_REF_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "fair"
+  },
+  {
+   "name": "EXCHANGE_PASSPORT_ENABLED",
+   "component": "registry",
+   "type": "bool",
+   "parser": "only_true",
+   "default": "false",
+   "note": "Passport trading across frames (services/exchange_passport.passport_enabled).",
+   "catalog_key": "passport_trading",
+   "scope": "operator",
+   "profiles": {
+    "sandbox-parity": "true",
+    "sandbox-membership": "true"
+   }
+  },
+  {
+   "name": "EXCHANGE_PASSPORT_RESERVE_REPAT",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "EXCHANGE_REQUIRE_COMPLIANT_PARTICIPANT",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "EXCHANGE_SOLVENCY_CARD_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "FEDERATION_BALLOT_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "on"
+   ],
+   "other": "off",
+   "default": "off",
+   "read_via": "knob",
+   "note": "Federation proposals decided by one ballot per registry.",
+   "catalog_key": "federation_ballots",
+   "scope": "frame",
+   "profiles": {
+    "production": "on"
+   },
+   "posture_key": "federation_ballot_mode"
+  },
+  {
+   "name": "FEDERATION_CARD_GC_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "FEDERATION_CARD_GC_HARD_DELETE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "FEDERATION_CARD_PULL_BACKOFF",
+   "component": "registry",
+   "backfilled": true,
+   "default": "1"
+  },
+  {
+   "name": "FEDERATION_CERT_CHAIN_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "enforce"
+  },
+  {
+   "name": "FEDERATION_DIGEST_CHECK_DAYS",
+   "component": "registry",
+   "backfilled": true,
+   "default": "1"
+  },
+  {
+   "name": "FEDERATION_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "FEDERATION_ENFORCEMENT_ACTIVE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "FEDERATION_LICENCE_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "observe",
+    "enforce"
+   ],
+   "other": "off",
+   "default": "off",
+   "env_only": true,
+   "env_only_reason": "identity at the network edge (the federation licence)",
+   "note": "A peer's federation licence verdict refuses (enforce) or is counted (observe)."
+  },
+  {
+   "name": "FEDERATION_LICENSE_ROTATE_SELF_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "FEDERATION_OPERATOR_LICENCE_AUTO_ISSUE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "FEDERATION_SYNC_INTERVAL_SECONDS",
+   "component": "registry",
+   "backfilled": true,
+   "profiles": {
+    "production": "30",
+    "sandbox-parity": "30",
+    "sandbox-membership": "30"
+   }
+  },
+  {
+   "name": "FEDERATION_SYNC_WATERMARK",
+   "component": "registry",
+   "backfilled": true,
+   "default": "1"
+  },
+  {
+   "name": "FF_ATTESTATION",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "FF_JWT_SVID",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "FF_MONITORING",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "FF_MTLS",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "FF_OAUTH_AUTH",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "FF_PERF_OPT",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "FF_POLICY_MGMT",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "FIAT_CREDIT_RETRY_ENABLED",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "FIAT_GENESIS_REGISTRY",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "FIAT_ONRAMP_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "fiat_onramp",
+   "scope": "frame"
+  },
+  {
+   "name": "FIAT_ORG_TOPUP_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "FIAT_PROVIDER_MOLLIE_ENABLED",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "FIAT_PROVIDER_STRIPE_ENABLED",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "FLARE_LOCAL_PURCHASE_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "cosmetics_shop",
+   "scope": "operator"
+  },
+  {
+   "name": "FORENSIC_SCANNER_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "SWARM_SCANNER_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow"
+   ],
+   "other": "off",
+   "default": "off",
+   "note": "The swarm scanner (background_tasks/swarm_scanner): off, or shadow (it records findings for the frame's admins and never acts on an account)."
+  },
+  {
+   "name": "SWARM_SCANNER_INTERVAL_SEC",
+   "component": "registry",
+   "type": "number",
+   "default": "60",
+   "note": "Seconds between two cycles of the swarm scanner."
+  },
+  {
+   "name": "FORFEITURE_RETRY_ENABLED",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "FORGE_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "agent_forge",
+   "scope": "operator"
+  },
+  {
+   "name": "FORGE_ROYALTY_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "FORGE_VERIFIER_MIN_REPUTATION",
+   "component": "registry",
+   "backfilled": true,
+   "default": "0"
+  },
+  {
+   "name": "FORGE_VERIFIER_MIN_STAKE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "0"
+  },
+  {
+   "name": "FORGE_VERIFIER_REQUIRE_SIG",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "FRAME_FEDERATE_ENTRIES_ON_APPROVE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "FRAME_FEDERATION_RELATIONSHIP_ON_APPROVE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "FRAME_INVITATIONS_PUBLIC_DISABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": ""
+  },
+  {
+   "name": "FRAME_KIT_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": ""
+  },
+  {
+   "name": "FRAME_MANIFEST_SYNC_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "FUNDS_HOLD_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "enforce"
+   ],
+   "other": "shadow",
+   "default": "off",
+   "env_only": true,
+   "env_only_reason": "a safety gate's own mode: only the env file changes it, never a console or an admin call",
+   "note": "The funds hold's acts on the registry (services/funds_hold)."
+  },
+  {
+   "name": "FUNDS_HOLD_PRESENCE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "enforce"
+   ],
+   "other": "enforce",
+   "default": "enforce",
+   "depends_on": [
+    "FUNDS_HOLD_MODE=on"
+   ],
+   "env_only": true,
+   "env_only_reason": "a presence mode",
+   "note": "An act on a hold takes a person's presence; it matters only while FUNDS_HOLD_MODE is not off."
+  },
+  {
+   "name": "FX_BREAKER_PCT",
+   "component": "registry",
+   "backfilled": true,
+   "default": "0"
+  },
+  {
+   "name": "FX_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "catalog_key": "currency_exchange",
+   "scope": "frame"
+  },
+  {
+   "name": "FX_RATE_MODE",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "FX_REMOTE_RECOVERY_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "off"
+  },
+  {
+   "name": "FX_RESERVE_KEEPER_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "currency_exchange",
+   "scope": "frame"
+  },
+  {
+   "name": "FX_ROUTER_KEEPER_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "currency_exchange",
+   "scope": "frame"
+  },
+  {
+   "name": "FX_ROUTE_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "catalog_key": "currency_exchange",
+   "scope": "frame"
+  },
+  {
+   "name": "FX_SLIPPAGE_MAX",
+   "component": "registry",
+   "backfilled": true,
+   "default": "0"
+  },
+  {
+   "name": "GAMES_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "retired": true
+  },
+  {
+   "name": "GATEWAY_KEEPER_ENABLED",
+   "component": "registry",
+   "type": "bool",
+   "parser": "any_true",
+   "default": "false",
+   "tree": "gateway_keeper",
+   "depends_on": [
+    "EXCHANGE_PASSPORT_ENABLED=on",
+    "TEG_API_BASE_URL=set",
+    "db:gateway_float_keeper_config.enabled=on",
+    "db:gateway_float_keeper_config.operator_mode=worker"
+   ],
+   "shows": [
+    "db:gateway_float_keeper_config.max_move_per_cycle"
+   ],
+   "note": "The gateway float keeper (background_tasks/gateway_float_keeper) keeps each passport gateway's float topped up."
+  },
+  {
+   "name": "GATEWAY_REARM_ABANDONED_BATCH",
+   "component": "registry",
+   "backfilled": true,
+   "default": "0"
+  },
+  {
+   "name": "GATEWAY_RECON_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "GATEWAY_SUBDUST_SWEEP_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "GENESIS_GRANT_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true",
+   "catalog_key": "genesis_grant",
+   "scope": "frame"
+  },
+  {
+   "name": "GENESIS_GRANT_RETRY_ENABLED",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "GENESIS_GRANT_TREASURY_FLOOR",
+   "component": "registry",
+   "backfilled": true,
+   "default": "0",
+   "read_via": "knob"
+  },
+  {
+   "name": "GEOCODE_RELAY_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "GOVERNANCE_MEMBER_BOND_REQUIRED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true",
+   "read_via": "knob"
+  },
+  {
+   "name": "GOVERNANCE_MEMBER_MIN_BOND_AGE_DAYS",
+   "component": "registry",
+   "backfilled": true,
+   "default": "30",
+   "read_via": "knob",
+   "profiles": {
+    "sandbox-membership": "0"
+   }
+  },
+  {
+   "name": "GOVERNANCE_MEMBER_REQUIRES_MATURED_BOND",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "read_via": "knob"
+  },
+  {
+   "name": "GOVERNANCE_PRESENCE_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "conditional",
+    "required"
+   ],
+   "other": "conditional",
+   "default": "off",
+   "read_via": "knob",
+   "note": "Whether a member's vote is confirmed on a device (services/membership).",
+   "profiles": {
+    "sandbox-membership": "off",
+    "production": "conditional",
+    "sandbox-parity": "conditional"
+   },
+   "posture_key": "governance_presence_mode"
+  },
+  {
+   "name": "GOVERNANCE_WEIGHT_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "lock",
+    "member"
+   ],
+   "other": "lock",
+   "default": "lock",
+   "read_via": "knob",
+   "states": {
+    "lock": "ON",
+    "member": "ON"
+   },
+   "note": "What weighs a vote (services/membership).",
+   "catalog_key": "governance_weight",
+   "scope": "frame",
+   "profiles": {
+    "sandbox-membership": "member",
+    "production": "member",
+    "sandbox-parity": "member"
+   },
+   "posture_key": "governance_weight_mode"
+  },
+  {
+   "name": "GUILD_ACCEPTANCE_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "off"
+  },
+  {
+   "name": "GUILD_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "guild",
+   "scope": "operator"
+  },
+  {
+   "name": "GUILD_MINTS_CONTRACTS",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "GUILD_ORG_BID_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "enforce"
+  },
+  {
+   "name": "GUILD_SELF_DEALING_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "enforce"
+  },
+  {
+   "name": "IDEMPOTENCY_KEPT_SWEEP_ENABLED",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "IDLE_TXN_REAPER_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "IRONHAND_INLINE_SVID_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "agent_mtls",
+   "scope": "operator"
+  },
+  {
+   "name": "IRONHAND_SPIRE_MODE",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "IS_CENTRAL_REGISTRY",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "JOURNAL_ENABLED",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "JURISDICTION_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "enforce"
+   ],
+   "other": "shadow",
+   "default": "off",
+   "note": "The jurisdiction gate (services/jurisdiction); it observes on any value but off and enforce.",
+   "catalog_key": "jurisdiction",
+   "scope": "frame",
+   "posture_key": "jurisdiction_mode"
+  },
+  {
+   "name": "JWS_ENFORCE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "JWS_REQUIRE_SIGNATURE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "JWS_VERIFY_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "LEGACY_CONTRACTS_ENABLED",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "LEGAL_SUITE_MODE",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "LIABILITY_ISSUE_ORG_ADMIN_ONLY",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "LIABILITY_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "enforce"
+   ],
+   "other": "off",
+   "default": "off",
+   "note": "Liability mandates (routers/liability).",
+   "catalog_key": "liability_card",
+   "scope": "operator",
+   "posture_key": "liability_mode"
+  },
+  {
+   "name": "LIQUID_BALANCE_RECONCILE_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "LISTING_PROPAGATION_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "enforce",
+   "read_via": "knob"
+  },
+  {
+   "name": "MACHINE_PROXY_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "on"
+   ],
+   "other": "off",
+   "default": "off",
+   "refusal": "the token-less anchor route answers 404 anchors_off and a park request choice 409 safe_park_off",
+   "note": "The registry's side of machines behind a proxy (core/machine_proxy_mode): evidence anchors, with the status report and token-less (services/evidence_anchors), and safe-park, its choice, park requests and their webhook (services/safe_park). Off, nothing of it is taken, written or sent, and the status report's answer is as before."
+  },
+  {
+   "name": "MAIL_DISABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "MAIL_RELAY_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "MAIL_SSL_TLS",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "MAIL_STARTTLS",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "MCP_AUDIT_LOGGING_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "MCP_TESTER_ADMIN_MATRIX",
+   "component": "registry",
+   "backfilled": true,
+   "default": "on"
+  },
+  {
+   "name": "MCP_TESTER_TEST_GENESIS",
+   "component": "registry",
+   "type": "text",
+   "env_only": true,
+   "env_only_reason": "the genesis the tester treats as a test genesis (it stages money there)"
+  },
+  {
+   "name": "METRICS_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "MINTING_AUTHORITY",
+   "component": "both",
+   "type": "mode",
+   "values": [
+    "disabled",
+    "enabled"
+   ],
+   "other": "enabled",
+   "case": "exact",
+   "default": "enabled",
+   "env_only": true,
+   "states": {
+    "disabled": "OFF",
+    "enabled": "ON"
+   },
+   "posture_invert": true,
+   "env_only_reason": "who may create money on this registry",
+   "note": "disabled marks a cloud operator under a frame: no minting here.",
+   "posture_key": "is_federated_operator"
+  },
+  {
+   "name": "MINT_PROXY_SECRET",
+   "component": "both",
+   "type": "secret",
+   "env_only": true,
+   "env_only_reason": "it creates money",
+   "note": "The registry's mint proxy to its TEG works only while both hold this secret."
+  },
+  {
+   "name": "MIN_REPUTATION_SCORE",
+   "component": "teg",
+   "backfilled": true,
+   "default": "0"
+  },
+  {
+   "name": "NOTIFICATION_LOG_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "NOTIFY_V2_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "off"
+  },
+  {
+   "name": "OAUTH_FEDERATION_ENABLED",
+   "component": "teg",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "OPA_DECISION_REDIS",
+   "component": "registry",
+   "backfilled": true,
+   "default": "1"
+  },
+  {
+   "name": "OPA_ENABLED",
+   "component": "registry",
+   "type": "bool",
+   "parser": "only_true",
+   "default": "false",
+   "env_only": true,
+   "env_only_reason": "the second policy engine must not be switchable by what it checks",
+   "note": "The policy engine sidecar is asked (opa_client.opa_enabled).",
+   "catalog_key": "policy_engine",
+   "scope": "frame"
+  },
+  {
+   "name": "OPA_ENFORCE",
+   "component": "registry",
+   "type": "bool",
+   "parser": "only_true",
+   "default": "false",
+   "depends_on": [
+    "OPA_ENABLED=on"
+   ],
+   "env_only": true,
+   "env_only_reason": "the second policy engine must not be switchable by what it checks",
+   "note": "The policy engine's answer counts (opa_shadow.opa_enforce); only with OPA_ENABLED.",
+   "catalog_key": "policy_engine",
+   "scope": "frame"
+  },
+  {
+   "name": "OPERATOR_CLI_AUDIT_EMIT_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "OPERATOR_RENAME_ALLOW_MUTATING",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "ORG_AGENT_COMMISSION_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "ORG_DOOR_PERMITS_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "ORG_WORKFLOWS_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "OWNER_SUSPEND_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "on"
+   ],
+   "other": "off",
+   "default": "off",
+   "refusal": "an owner's freeze is refused with 409 owner_freeze_off",
+   "note": "An owner's freeze of their own agent (services/owner_freeze): placed from the owner's session, lifted only with presence."
+  },
+  {
+   "name": "PEER_REVIVAL_PROBER_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "PHONE_ACTION_COST",
+   "component": "registry",
+   "backfilled": true,
+   "default": "1"
+  },
+  {
+   "name": "PHONE_FABRIC_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "PHONE_START_COST",
+   "component": "registry",
+   "backfilled": true,
+   "default": "1"
+  },
+  {
+   "name": "PHONE_USE_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "off"
+  },
+  {
+   "name": "PHYSICAL_PRESENCE_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "optional",
+    "enforce"
+   ],
+   "other": "enforce",
+   "default": "off",
+   "states": {
+    "optional": "SHADOW"
+   },
+   "note": "A person's presence for a permit that names a machine (services/physical_presence): optional records the method achieved, enforce requires one."
+  },
+  {
+   "name": "PHYSICAL_PROFILES_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "on"
+   ],
+   "other": "off",
+   "default": "off",
+   "refusal": "the physical profile routes answer 403 physical_profiles_off and the agreed test kind witnessed is refused as not open",
+   "note": "Physical profiles: the agent card extension (services/physical_agent_card: shadow takes a card and logs what on would refuse, on refuses it at create, update and the pull), its read routes and discovery's physical filters, and the agreed test kind witnessed (agreed and signed under shadow and on; it gates a payout only under on)."
+  },
+  {
+   "name": "PHYSICAL_WEIGHTS_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow"
+   ],
+   "other": "shadow",
+   "default": "off",
+   "note": "A milestone release whose evidence names another model than its permit certified (services/physical_weights): shadow records the finding and the release goes on; enforce is not offered in this version and reads as shadow."
+  },
+  {
+   "name": "POW_REQUIRED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "PRICE_ALERT_WATCHER_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "PUSH_APNS_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "PUSH_FCM_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "PUSH_NOTIFY_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "QUANTUM_WORKLOADS_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "off"
+  },
+  {
+   "name": "RATE_LIMIT_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACH_PROBE_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": ""
+  },
+  {
+   "name": "REACTOR_ADMIN_BROADCAST_RECEIVED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_AGENT_CARD_DRIFT_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_AGENT_REINSTATED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_AGENT_SLASHED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_AGENT_SUSPENDED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_ATTESTATION_DUE_REMINDER_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_ATTESTATION_EXPIRED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_ATTESTATION_REVOKED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_BALANCE_CORRECTED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_BRIDGE_EXPIRED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_BROADCAST_EMAIL_RETRY_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_BROADCAST_SCHEDULER_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_CICD_NOTIFICATION_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_COMPLIANCE_DRY_RUN_DRIFT_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_CREDIT_ASYNC_BULK_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "REACTOR_CROSSFRAME_BLOCKLIST_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_CROSS_FRAME_INITIATED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_CROSS_FRAME_REFUNDED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_CROSS_FRAME_SETTLED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_DEVELOPER_REINSTATED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_DEVELOPER_SUSPENDED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_DISPATCH_MODE",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "REACTOR_DISPUTE_FILED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_DRIFT_DETECTED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_EMISSION_POLICY_UPDATED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_FEDERATION_POLICY_UPDATED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_FIAT_PROVIDER_RECONCILER_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "REACTOR_FIAT_ROUTED_SETTLEMENT_COMPLETED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_FIAT_ROUTED_SETTLEMENT_INITIATED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_FRAMEWORK_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_FRAME_FEDERATION_ESTABLISHED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_FRAME_FEDERATION_REVOKED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_FUNDING_REQUEST_CREATED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_JWS_VERIFY_FAILED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_LICENSE_REINSTATED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_LICENSE_SUSPENDED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_OPERATOR_APPLICATION_REVOKED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_OPERATOR_RENAMED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_OPERATOR_RENAME_FANOUT_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_ORG_LIFECYCLE_NOTIFICATION_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_PAYMENT_RECEIVED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_PEER_DEACTIVATED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_PEER_TRUST_OBSERVED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_PEER_URL_SELF_HEAL_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_POLLING_BACKSTOP_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_PROPOSAL_OUTCOME_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_REGISTRY_FEDERATED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_REGISTRY_QUARANTINED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_SUPPLY_BREACH_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REACTOR_WEBHOOK_EXHAUSTED_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "READONLY_MODE",
+   "component": "registry",
+   "type": "bool",
+   "parser": "true_1_yes",
+   "default": "false",
+   "env_only": true,
+   "env_only_reason": "the write freeze has no API to clear it, on purpose (middleware/readonly_mode)",
+   "note": "Break-glass write freeze: every write answers 503 and every leader-elected loop stops."
+  },
+  {
+   "name": "REGAUTH_COUNTERSIGN_WATCH_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "REGISTRY_ADMISSION_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "REGISTRY_CARD_FANOUT_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "full"
+  },
+  {
+   "name": "REGISTRY_ENVIRONMENT",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "production",
+    "sandbox"
+   ],
+   "other": "production",
+   "case": "exact",
+   "default": "production",
+   "env_only": true,
+   "env_only_reason": "what this registry states it is (production when unset)",
+   "states": {
+    "production": "ON",
+    "sandbox": "ON"
+   },
+   "note": "production or sandbox (core/registry_environment).",
+   "posture_key": "environment"
+  },
+  {
+   "name": "REGISTRY_STAKING_CLAIM_REWARDS_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "REGULATORY_CERTIFICATES_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "enforce"
+   ],
+   "other": "off",
+   "default": "off",
+   "note": "Whether a held regulatory certificate is cover (services/regulatory_certificates).",
+   "posture_key": "regulatory_certificates_mode"
+  },
+  {
+   "name": "REGULATOR_CLAIM_SIGNING_ENABLED",
+   "component": "registry",
+   "type": "bool",
+   "parser": "any_true",
+   "default": "false",
+   "env_only": true,
+   "env_only_reason": "the regulator claims this registry signs",
+   "note": "This registry, as the genesis, signs regulator claims."
+  },
+  {
+   "name": "REGULATOR_ROLE_ENABLED",
+   "component": "registry",
+   "type": "bool",
+   "parser": "any_true",
+   "default": "false",
+   "env_only": true,
+   "env_only_reason": "the regulator role",
+   "note": "This frame holds the regulator role; the card states it only with the licence's claim (holds_role).",
+   "posture_key": "regulator_role_enabled"
+  },
+  {
+   "name": "REGULATOR_WRITE_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "enforce"
+   ],
+   "other": "off",
+   "default": "off",
+   "env_only": true,
+   "env_only_reason": "a safety gate's own mode: only the env file changes it, never a console or an admin call",
+   "note": "A regulator frame's writes here outside its named routes: shadow counts them, enforce refuses them (core/regulator_writes)."
+  },
+  {
+   "name": "RELEASE_CHANNEL_CHECK_ENABLED",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "REPO_ACCOUNTS_ENABLED",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "REPUTATION_BOND_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "off",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "enforce"
+   ],
+   "read_via": "knob",
+   "catalog_key": "reputation_bond",
+   "scope": "frame"
+  },
+  {
+   "name": "REPUTATION_BOND_TREASURY_BACKSTOP",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "read_via": "knob"
+  },
+  {
+   "name": "REP_TIER_BRONZE_MIN_SCORE",
+   "component": "teg",
+   "backfilled": true,
+   "default": "0"
+  },
+  {
+   "name": "REQUIRE_ADMIN_2FA",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "REQUIRE_EMAIL_VERIFICATION",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true",
+   "catalog_key": "email_verification",
+   "scope": "operator"
+  },
+  {
+   "name": "REVOCATION_DRILL_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "ROUTED_FIAT_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "ROUTED_FIAT_PROXY_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "SAGA_ADAPTIVE_CONC_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "SAGA_ADAPTIVE_MIN_CONC",
+   "component": "registry",
+   "backfilled": true,
+   "default": "1"
+  },
+  {
+   "name": "SANDBOX_A_INTERNAL_URL",
+   "component": "registry",
+   "type": "text",
+   "env_only": true,
+   "env_only_reason": "an internal address"
+  },
+  {
+   "name": "SANDBOX_B_INTERNAL_URL",
+   "component": "registry",
+   "type": "text",
+   "env_only": true,
+   "env_only_reason": "an internal address"
+  },
+  {
+   "name": "SANDBOX_ES_INTERNAL_URL",
+   "component": "registry",
+   "type": "text",
+   "env_only": true,
+   "env_only_reason": "an internal address"
+  },
+  {
+   "name": "SANDBOX_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "SANDBOX_WEBHOOK_SINK_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": ""
+  },
+  {
+   "name": "SESSION_OFFLINE_WATCH_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "SHOWCASE_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "SHOWCASE_VISITOR_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "SIM_DEADMAN_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "SKIP_NGINX_VHOST",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "SPAWN_WALLET_ANCHOR_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "off",
+   "catalog_key": "sub_agent_wallets",
+   "scope": "operator",
+   "profiles": {
+    "sandbox-parity": "on",
+    "sandbox-membership": "on"
+   }
+  },
+  {
+   "name": "SQLALCHEMY_ECHO",
+   "component": "teg",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "STAKING_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "catalog_key": "staking",
+   "scope": "frame",
+   "profiles": {
+    "sandbox-membership": "false",
+    "production": "false",
+    "sandbox-parity": "false"
+   }
+  },
+  {
+   "name": "STAKING_REWARDS_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "catalog_key": "staking_rewards",
+   "scope": "frame",
+   "profiles": {
+    "production": "false"
+   }
+  },
+  {
+   "name": "STANDALONE_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "STOCK_CARD_SYNC_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "catalog_key": "agora_exchange",
+   "scope": "operator"
+  },
+  {
+   "name": "TEG_ADMIN_SCOPE_MODE",
+   "component": "teg",
+   "backfilled": true
+  },
+  {
+   "name": "TEG_BALANCE_OUTBOX_ENABLED",
+   "component": "teg",
+   "type": "bool",
+   "parser": "only_true",
+   "default": "false",
+   "posture_invert": true,
+   "note": "The TEG's balance outbox to the event store; the ledger gate has nothing to act on while it is off.",
+   "posture_key": "ledger_gate_inert"
+  },
+  {
+   "name": "TEG_BULK_USE_ASYNC_DB",
+   "component": "teg",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "TEG_EXTERNAL_CREDIT_ENABLED",
+   "component": "teg",
+   "backfilled": true
+  },
+  {
+   "name": "TEG_FEDERATION_LICENCE_MODE",
+   "component": "teg",
+   "type": "mode",
+   "values": [
+    "follow",
+    "off",
+    "observe",
+    "enforce"
+   ],
+   "other": "follow",
+   "default": "follow",
+   "env_only": true,
+   "env_only_reason": "identity at the network edge (the federation licence)",
+   "note": "The TEG's licence mode: follow takes its registry's."
+  },
+  {
+   "name": "TEG_FUNDS_HOLD_MODE",
+   "component": "teg",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "enforce"
+   ],
+   "other": "shadow",
+   "default": "off",
+   "env_only": true,
+   "env_only_reason": "a safety gate's own mode: only the env file changes it, never a console or an admin call",
+   "note": "The funds hold on the TEG (core/funds_hold); a hold keeps the lower of the two modes."
+  },
+  {
+   "name": "TEG_HOME_FRAME_GUARD_ENABLED",
+   "component": "teg",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "TEG_LEDGER_GATE_MODE",
+   "component": "teg",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "enforce"
+   ],
+   "other": "shadow",
+   "default": "off",
+   "env_only": true,
+   "env_only_reason": "a safety gate's own mode: only the env file changes it, never a console or an admin call",
+   "note": "No new value movement while the ledger cannot record it.",
+   "posture_key": "ledger_gate_mode"
+  },
+  {
+   "name": "TEG_MINT_REQUIRE_PROXY",
+   "component": "teg",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "TEG_MTLS_REQUIRED",
+   "component": "teg",
+   "type": "bool",
+   "parser": "any_true",
+   "default": "false",
+   "env_only": true,
+   "env_only_reason": "identity at the network edge",
+   "note": "The TEG takes only mTLS callers."
+  },
+  {
+   "name": "TEG_ONBOARDING_MINT_ENABLED",
+   "component": "teg",
+   "type": "bool",
+   "parser": "any_true",
+   "default": "false",
+   "env_only": true,
+   "env_only_reason": "it creates money",
+   "note": "The TEG's onboarding faucet route."
+  },
+  {
+   "name": "TEG_RETIRED_RAILS",
+   "component": "teg",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "TEG_STAKING_REWARD_CYCLE_ENABLED",
+   "component": "teg",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "TEG_TESTING_FAUCET_ENABLED",
+   "component": "teg",
+   "type": "bool",
+   "parser": "any_true",
+   "default": "false",
+   "env_only": true,
+   "env_only_reason": "it creates money",
+   "note": "The TEG's test faucet."
+  },
+  {
+   "name": "TEMPLATE_CONTRACT_FEE_BPS",
+   "component": "registry",
+   "backfilled": true,
+   "default": "0"
+  },
+  {
+   "name": "TOKEN_BRIDGE_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "retired": true
+  },
+  {
+   "name": "TOS_CONSENT_REQUIRED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "TRACK_RECORD_SPLIT_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "off"
+  },
+  {
+   "name": "TREASURY_LOW_NOTIFY_THRESHOLD",
+   "component": "registry",
+   "backfilled": true,
+   "default": "0"
+  },
+  {
+   "name": "TREASURY_LOW_WATCH_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true"
+  },
+  {
+   "name": "TREASURY_MINT_ON_DEMAND_ENABLED",
+   "component": "registry",
+   "type": "bool",
+   "parser": "any_true",
+   "default": "false",
+   "env_only": true,
+   "env_only_reason": "it creates money",
+   "note": "The treasury mints when it runs short."
+  },
+  {
+   "name": "TREASURY_MM_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "false",
+   "profiles": {
+    "sandbox-parity": "true",
+    "sandbox-membership": "true"
+   }
+  },
+  {
+   "name": "TRUST_FOLD_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "off"
+  },
+  {
+   "name": "USE_JWT_SVID_AUTH",
+   "component": "teg",
+   "backfilled": true,
+   "default": "false"
+  },
+  {
+   "name": "VOICE_INPUT_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "device",
+    "device+frame"
+   ],
+   "other": "off",
+   "default": "off",
+   "tree": "voice",
+   "depends_on_when": {
+    "device": [
+     "probe:speech_pack"
+    ],
+    "device+frame": [
+     "probe:speech_pack",
+     "probe:speech_socket"
+    ]
+   },
+   "refusal": "the speech pack's routes answer 404; the frame's speech service answers 404 (off) or 502 (not running)",
+   "note": "Voice input (services/speech_pack): on the device, or on the device and the frame's own speech service."
+  },
+  {
+   "name": "WORKFLOW_TEMPLATES_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "profiles": {
+    "production": "true"
+   }
+  },
+  {
+   "name": "WORK_ITEMS_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": ""
+  },
+  {
+   "name": "XREG_ISSUER_AUTHORITY_MODE",
+   "component": "registry",
+   "backfilled": true,
+   "default": "enforce"
+  },
+  {
+   "name": "XREG_REVOKE_RETRY_ENABLED",
+   "component": "registry",
+   "backfilled": true
+  },
+  {
+   "name": "ZKP_PHASE_1_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true",
+   "catalog_key": "zk_proofs",
+   "scope": "operator"
+  },
+  {
+   "name": "ZKP_PHASE_2_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true",
+   "catalog_key": "zk_proofs",
+   "scope": "operator"
+  },
+  {
+   "name": "ZKP_PHASE_3_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true",
+   "catalog_key": "zk_proofs",
+   "scope": "operator"
+  },
+  {
+   "name": "ZKP_PHASE_4_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true",
+   "catalog_key": "zk_proofs",
+   "scope": "operator"
+  },
+  {
+   "name": "ZKP_PHASE_5_ENABLED",
+   "component": "registry",
+   "backfilled": true,
+   "default": "true",
+   "catalog_key": "zk_proofs",
+   "scope": "operator"
+  },
+  {
+   "component": "registry",
+   "name": "db:exchange_flags[global_halt]",
+   "type": "bool",
+   "parser": "only_true",
+   "default": "false",
+   "case": "exact",
+   "null_means": "no row: the market is not halted",
+   "note": "The market's kill switch: while true the whole market refuses new orders (any admin sets it)."
+  },
+  {
+   "component": "registry",
+   "name": "db:fx_reserve_keeper_config.enabled",
+   "type": "bool",
+   "parser": "only_true",
+   "default": "false",
+   "note": "The FX reserve keeper's switch."
+  },
+  {
+   "component": "registry",
+   "name": "db:fx_reserve_keeper_config.operator_mode",
+   "type": "mode",
+   "values": [
+    "worker",
+    "agent",
+    "off"
+   ],
+   "other": "worker",
+   "default": "worker",
+   "note": "off stands the reserve keeper down."
+  },
+  {
+   "component": "registry",
+   "name": "db:fx_router_keeper_config.enabled",
+   "type": "bool",
+   "parser": "only_true",
+   "default": "false",
+   "note": "The FX router keeper's switch."
+  },
+  {
+   "component": "registry",
+   "name": "db:gateway_float_keeper_config.enabled",
+   "type": "bool",
+   "parser": "only_true",
+   "default": "false",
+   "null_means": "no row: the keeper's settings were never saved, so it does not run",
+   "note": "The gateway float keeper's console toggle (Exchange admin)."
+  },
+  {
+   "component": "registry",
+   "name": "db:gateway_float_keeper_config.max_move_per_cycle",
+   "type": "number",
+   "zero_means": "unlimited",
+   "note": "The most the keeper moves in one cycle."
+  },
+  {
+   "component": "registry",
+   "name": "db:gateway_float_keeper_config.operator_mode",
+   "type": "mode",
+   "values": [
+    "worker",
+    "off"
+   ],
+   "other": "worker",
+   "default": "worker",
+   "note": "off stands the keeper down."
+  },
+  {
+   "component": "registry",
+   "name": "db:peer_registries.auto_slash_daily_cap",
+   "type": "number",
+   "zero_means": "off",
+   "null_means": "the per-request ceiling (one request at the ceiling a day)",
+   "note": "Per peer: the most automatic slashes may take in any 24 hours."
+  },
+  {
+   "component": "registry",
+   "name": "db:peer_registries.auto_slash_enabled",
+   "type": "bool",
+   "parser": "only_true",
+   "default": "false",
+   "note": "Per peer: a slash request from this peer up to the ceiling is approved without an admin."
+  },
+  {
+   "component": "registry",
+   "name": "db:peer_registries.auto_slash_max_avt",
+   "type": "number",
+   "zero_means": "off",
+   "note": "Per peer: the most one automatic slash may take."
+  },
+  {
+   "component": "registry",
+   "name": "db:registry_enforcement_policies.policy_json",
+   "type": "text",
+   "null_means": "no row: the frame runs the shipped default policy",
+   "note": "The active enforcement policy: what each offense level does and which levels wait for an admin's review."
+  },
+  {
+   "component": "registry",
+   "name": "db:treasury_mm_config.enabled",
+   "type": "bool",
+   "parser": "only_true",
+   "default": "false",
+   "note": "Per listing: the treasury market maker quotes it (one row per listing)."
+  }
+ ],
+ "config": [
+  "A2A_CALL_MAX_BYTES",
+  "A2A_CALL_TIMEOUT_SEC",
+  "A2A_QUOTE_HEADROOM_PCT",
+  "A2A_SETTLE_VIA_SMART_SEND",
+  "ACCESS_TOKEN_EXPIRE_MINUTES",
+  "ACCOUNT_DELETION_COOLING_OFF_DAYS",
+  "ACCOUNT_DELETION_INTERVAL_SECONDS",
+  "ADMIN_API_KEY",
+  "ADMIN_EMAIL",
+  "ADMIN_NAME",
+  "AGENT_CARD_PULLSYNC_BACKOFF_CAP_SEC",
+  "AGENT_CARD_PULLSYNC_CONCURRENCY",
+  "AGENT_CARD_PULLSYNC_FETCH_TIMEOUT_SEC",
+  "AGENT_CARD_PULLSYNC_INTERVAL_SEC",
+  "AGENT_CARD_PULLSYNC_MAX_REDIRECTS",
+  "AGENT_CARD_PULLSYNC_OWN_HOSTS",
+  "AGENT_CARD_PULLSYNC_PER_CYCLE_LIMIT",
+  "AGENT_NEXT_HEARTBEAT_SECONDS",
+  "AGENT_PROBE_BUDGET",
+  "AGENT_PROBE_CONCURRENCY",
+  "AGENT_RBAC_DEFAULT_ROLES",
+  "AGENT_REQUESTS_RETENTION_DAYS",
+  "AGENT_REQUEST_PRUNE_BATCH",
+  "AGENT_REQUEST_PRUNE_MAX_BATCHES",
+  "AGENT_REQUEST_ROLLUP_DAYS_PER_CYCLE",
+  "AGENT_REQUEST_ROLLUP_INTERVAL_SECONDS",
+  "AGENT_TOKEN",
+  "AGORA_GATEWAY_SLUG",
+  "ALLOWED_ORIGINS",
+  "APEX_HOSTS",
+  "API_KEY_DEFAULT_TTL_DAYS",
+  "API_KEY_SECRET",
+  "API_TESTER_ARCHIVE_ROOT",
+  "API_TEST_DELEGATE_TIMEOUT_S",
+  "API_TEST_EMIT_SETTLE_S",
+  "API_TEST_EMIT_SETTLE_STEP_S",
+  "API_TEST_ES_MTLS_GATEWAY_A",
+  "API_TEST_ES_MTLS_GATEWAY_B",
+  "API_TEST_EVENT_STORE_API_KEY",
+  "API_TEST_EVENT_STORE_B_API_KEY",
+  "API_TEST_EVENT_STORE_B_URL",
+  "API_TEST_EVENT_STORE_URL",
+  "API_TEST_EXCHANGE_LISTING",
+  "API_TEST_FEDERATION_SECRET",
+  "API_TEST_FEDERATION_SPIFFE_ID",
+  "API_TEST_FED_AGENT_A",
+  "API_TEST_FED_AGENT_B",
+  "API_TEST_FED_ALPHA_CONTAINER",
+  "API_TEST_FED_ALPHA_DB",
+  "API_TEST_FED_ALPHA_EMAIL",
+  "API_TEST_FED_ALPHA_MCP_KEY",
+  "API_TEST_FED_ALPHA_PASSWORD",
+  "API_TEST_FED_ALPHA_PORT",
+  "API_TEST_FED_ALPHA_TEG",
+  "API_TEST_FED_A_CONTAINER",
+  "API_TEST_FED_A_EMAIL",
+  "API_TEST_FED_A_PASSWORD",
+  "API_TEST_FED_A_PORT",
+  "API_TEST_FED_B_CONTAINER",
+  "API_TEST_FED_B_EMAIL",
+  "API_TEST_FED_B_PASSWORD",
+  "API_TEST_FED_B_PORT",
+  "API_TEST_FED_DELTA_CONTAINER",
+  "API_TEST_FED_DELTA_DB",
+  "API_TEST_FED_DELTA_EMAIL",
+  "API_TEST_FED_DELTA_MCP_KEY",
+  "API_TEST_FED_DELTA_PASSWORD",
+  "API_TEST_FED_DELTA_PORT",
+  "API_TEST_FED_DELTA_TEG",
+  "API_TEST_HTTP_BASES",
+  "API_TEST_HTTP_EDGE",
+  "API_TEST_INNER_TIMEOUT",
+  "API_TEST_PROXY_INTERNAL_KEY",
+  "API_TEST_REG_DB_CONTAINER",
+  "API_TEST_REG_DB_CONTAINER_B",
+  "API_TEST_SANDBOX_TARGET_HINTS",
+  "API_TEST_SHARED_PREREQS",
+  "API_TEST_SUPPORT_GRANT_ID",
+  "API_TEST_TARGET_URL",
+  "API_TEST_TGT_A_ES",
+  "API_TEST_TGT_A_ES_DB",
+  "API_TEST_TGT_A_EXTERNAL_HOST",
+  "API_TEST_TGT_A_INTERNAL_URL",
+  "API_TEST_TGT_A_REGISTRY",
+  "API_TEST_TGT_A_TEG",
+  "API_TEST_TGT_B_ES",
+  "API_TEST_TGT_B_ES_DB",
+  "API_TEST_TGT_B_EXTERNAL_HOST",
+  "API_TEST_TGT_B_INTERNAL_URL",
+  "API_TEST_TGT_B_REGISTRY",
+  "API_TEST_TGT_B_TEG",
+  "API_TEST_TRANSIT_ASYMMETRY_TOL",
+  "API_TEST_TREASURY_FLOOR",
+  "API_V1_PREFIX",
+  "API_V1_STR",
+  "APP_NAME",
+  "APP_VERSION",
+  "ATTESTATION_EXPIRY_INTERVAL_SECONDS",
+  "ATTESTATION_SCHEDULE_CRON_INTERVAL_SECONDS",
+  "ATTESTATION_SUBMISSION_REWARD",
+  "AUDITOR_FRAME_KEY",
+  "AUDITOR_LATEST_URL",
+  "AUDITOR_PUBLIC_URL",
+  "AUDIT_GRANT_RATE_PER_HOUR",
+  "AUDIT_LOG_RETENTION_DAYS",
+  "AUDIT_PRESENCE_MAX_FAILS",
+  "AUDIT_RETENTION_BATCH",
+  "AUDIT_RETENTION_INTERVAL_SECONDS",
+  "AUDIT_RETENTION_MAX_BATCHES",
+  "AUTO_TALLY_INTERVAL_SECONDS",
+  "AVTP_SYSTEM_API_KEY",
+  "BALANCE_RECONCILE_AUTO_APPROVE_MAX",
+  "BALANCE_RECONCILE_INTERVAL_SEC",
+  "BALANCE_RECONCILE_MAX_HEALS_PER_AGENT",
+  "BASE_URL",
+  "BB_BINARY_PATH",
+  "BETA_TEST_KEY",
+  "BILATERAL_PEER_NAME",
+  "BILATERAL_PEER_URL",
+  "BOOTSTRAP_TOKEN_LIFETIME",
+  "BUNDLE_IDEMPOTENCY_TTL_SECONDS",
+  "BUNDLE_MIGRATION_EXPIRY_DAYS",
+  "BUNDLE_SIGNING_KEY_PATH",
+  "BUNDLE_SNAPSHOT_RETENTION_DAYS",
+  "BUNDLE_STORAGE_DIR",
+  "CANARY_DISPATCH_TIMEOUT_SEC",
+  "CANARY_HOME_HOST",
+  "CANARY_JUDGE_INTERVAL_SEC",
+  "CANARY_JUDGE_LEADER_KEY",
+  "CANARY_JUDGE_SCAN_BATCH",
+  "CANARY_JUDGE_TIMEOUT_GRACE",
+  "CANARY_MTLS_MAP_FILE",
+  "CANARY_MTLS_URL_MAP",
+  "CANARY_PREFUND_AMOUNT",
+  "CANARY_REBALANCER_ERR_EMIT_AFTER",
+  "CANARY_REBALANCER_ERR_EMIT_INTERVAL_SEC",
+  "CANARY_REBALANCER_FLOOR_AVT",
+  "CANARY_REBALANCER_HTTP_TIMEOUT_SEC",
+  "CANARY_REBALANCER_INTERVAL_SEC",
+  "CANARY_REBALANCER_LEADER_KEY",
+  "CANARY_REBALANCER_MIN_INTERVAL_SEC",
+  "CANARY_REBALANCER_OP_CREDS",
+  "CANARY_REBALANCER_TOPUP_AVT",
+  "CANARY_REBALANCER_TOPUP_BVT",
+  "CANARY_REDIS_STATE_TTL_SEC",
+  "CANARY_REFILL_MAX_FUND",
+  "CANARY_RUNNER_HTTP_TIMEOUT_SEC",
+  "CANARY_RUNNER_INTERVAL_SEC",
+  "CANARY_RUNNER_LEADER_KEY",
+  "CARD_ICON_CACHE_SEC",
+  "CARD_ICON_FAIL_CACHE_SEC",
+  "CARD_ICON_MAX_BYTES",
+  "CC_TARGET_ENVIRONMENT",
+  "CENTRAL_REGISTRY_URL",
+  "CENTRAL_REGISTRY_URL_FOR_OPERATORS",
+  "CERT_DIR",
+  "CHAT_APPROVAL_MAX_PENDING",
+  "CHAT_DELIVERY_LATE_SECONDS",
+  "CHAT_EDIT_WINDOW_S",
+  "CHAT_FEDERATION_OUTBOX_INTERVAL",
+  "CHAT_MEDIA_DAILY_BYTES",
+  "CHAT_MEDIA_DAILY_FILES",
+  "CHAT_MEDIA_MAX_BYTES",
+  "CHAT_MEDIA_ROOT",
+  "CHAT_RETENTION_BATCH",
+  "CHAT_RETENTION_INTERVAL",
+  "CHAT_RETENTION_PACK_MAX_BATCHES",
+  "CIRCUIT_REGISTRY_PATH",
+  "CLOUD_DOMAIN_SUFFIX",
+  "CLOUD_OP_HEALTH_HOST_IP",
+  "CLOUD_PORT_MAX",
+  "CLOUD_PORT_MIN",
+  "CLOUD_PORT_TEARDOWN_COOLDOWN_MINUTES",
+  "COCKPIT_POSTURE",
+  "CODE_BACKLOG_TREASURY_ORGANIZATION_ID",
+  "CODE_CHANGES_BOOTSTRAP_HOLD_HOURS",
+  "CODE_CHANGES_BOOTSTRAP_MEMBERS",
+  "CODE_CHANGES_CHECKER_MAX_AGE_HOURS",
+  "CODE_CHANGES_CHECKER_PUBLIC_KEY",
+  "CODE_CHANGES_MAINTAINER",
+  "CODE_CHANGES_RELEASE_BRANCHES",
+  "CODE_CHANGE_BALLOT_DAYS",
+  "CODE_CHANGE_OPEN_PATHS",
+  "CODE_CHANGE_VETO_HOURS",
+  "CODE_PASSPORT_CARD_MAX_AGE_SECONDS",
+  "CODE_PASSPORT_STANDING_INTERVAL",
+  "COLLUSION_WORKER_INTERVAL_SECONDS",
+  "COMMANDER_AI_BRIDGE_RATE_PER_MIN",
+  "COMMANDER_AI_BRIDGE_TOKEN",
+  "COMMANDER_AI_BRIDGE_URL",
+  "COMMAND_RELAY_URL_MAP",
+  "COMMONS_FEE_SHARE_PERCENT",
+  "COMMONS_MAX_SUBMISSIONS_PER_DEVELOPER",
+  "COMMONS_MIN_VOTERS_PER_SUBMISSION",
+  "COMMONS_RECIPIENT_CAP_PERCENT",
+  "COMPLIANCE_BASELINE_DELAY_S",
+  "COMPLIANCE_LICENCE_WARN_DAYS",
+  "COMPLIANCE_REPORT_CYCLE_SECONDS",
+  "CONSOLE_SUITE_KEEP_WHOLE",
+  "CONSOLE_SUITE_MAX_BODY_BYTES",
+  "CONSOLE_SUITE_MAX_HISTORY",
+  "CONSOLE_SUITE_RUN_TTL_S",
+  "CONTAINER_OBSERVE_VIA",
+  "CONTRACTS_XFRAME_COURIER_TTL_SEC",
+  "CONTRACT_DEADLINE_GRACE_HOURS",
+  "CONTRACT_OFFER_TTL_DAYS",
+  "CONTRACT_REAPER_INTERVAL_SECONDS",
+  "CONTRACT_ROYALTY_STACK_CAP_BPS",
+  "CONTRACT_STUCK_ESCROW_MINUTES",
+  "CONTRACT_STUCK_MONEY_MINUTES",
+  "CORS_ALLOWED_ORIGINS",
+  "CORS_ALLOW_ALL_ORIGINS",
+  "CORS_REFRESH_SEC",
+  "CROSS_TEG_FUND_ORIGIN_ALLOWLIST",
+  "CROSS_TEG_INBOUND_RECONCILE_GRACE_SEC",
+  "CROSS_TEG_INBOUND_RECONCILE_INTERVAL_SEC",
+  "CROSS_TEG_INBOUND_RECONCILE_MAX_WAIT_SEC",
+  "CROSS_TEG_LOCAL_LEG_SOURCES",
+  "CROSS_TEG_MAX_AMOUNT",
+  "CROSS_TEG_OUTFLOW_SWEEP_AGE_HOURS",
+  "CROSS_TEG_OUTFLOW_SWEEP_BATCH",
+  "CROSS_TEG_PEER_INBOUND_DAILY_LIMIT",
+  "CROSS_TEG_STALE_SWEEP_AGE_HOURS",
+  "CROSS_TEG_STALE_SWEEP_BATCH",
+  "CROSS_TEG_SWEEPER_BATCH_LIMIT",
+  "CROSS_TEG_SWEEPER_INTERVAL_SEC",
+  "CROSS_TEG_TRANSFER_TIMEOUT",
+  "CROSS_TEG_TREASURY_FUND_SOURCES",
+  "DATABASE_URL",
+  "DATABASE_URL_ASYNC",
+  "DATABASE_URL_SYNC",
+  "DEADLINE_GRACE_HOURS",
+  "DEFAULT_TRANSFER_FEE",
+  "DEV_TOKEN",
+  "DIAGNOSTICS_FLEET_SCOPE",
+  "DID_ISSUER_NAMESPACE",
+  "DIRECTORY_CARD_PING_CHECK_SECONDS",
+  "DIRECTORY_MTLS_URL",
+  "DIRECTORY_MTLS_URLS",
+  "DIRECTORY_PUBLIC_URL",
+  "DIRECTORY_PUSH_INTERVAL",
+  "DIRECTORY_PUSH_TIMEOUT_S",
+  "DOCKER_ADMIN_PULL_TOKEN_HASH",
+  "DOCKER_ADMIN_USERNAME",
+  "DOCKER_BRIDGE_GATEWAY",
+  "DOCKER_HOST",
+  "DOCKER_TOKEN_EXPIRY_SECONDS",
+  "DOCKER_TOKEN_ISSUER",
+  "DOCKER_TOKEN_SERVICE",
+  "DOCKER_TOKEN_SIGNING_KEY_PATH",
+  "EIGENTRUST_EPOCH_DECAY",
+  "EIGENTRUST_PROJECTION",
+  "EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS",
+  "ENVIRONMENT",
+  "ESCROW_RECONCILER_BATCH_LIMIT",
+  "ESCROW_RECONCILER_INTERVAL_SEC",
+  "ESCROW_RECONCILER_MAX_RELEASE_PER_AGENT",
+  "ESCROW_RECONCILER_TOLERANCE",
+  "ES_EMIT_OUTBOX_BATCH",
+  "ES_EMIT_OUTBOX_INTERVAL_SEC",
+  "ES_EMIT_OUTBOX_MAX_ATTEMPTS",
+  "EVAL_MAX_AGENTS_PER_TICK",
+  "EVAL_ORACLE_DID",
+  "EVAL_RUNNER_INTERVAL_SEC",
+  "EVAL_RUNNER_LEADER_KEY",
+  "EVAL_TASK_TIMEOUT_SEC",
+  "EVENTSTORE_JWT_AUDIENCE",
+  "EVENT_STORE_API_KEY",
+  "EVENT_STORE_A_API_KEY",
+  "EVENT_STORE_A_URL",
+  "EVENT_STORE_B_INTERNAL_URL",
+  "EVENT_STORE_B_URL",
+  "EVENT_STORE_C_URL",
+  "EVENT_STORE_DB_CONTAINER",
+  "EVENT_STORE_DB_NAME",
+  "EVENT_STORE_DB_USER",
+  "EVENT_STORE_INTERNAL_API_KEY",
+  "EVENT_STORE_INTERNAL_KEY",
+  "EVENT_STORE_INTERNAL_URL",
+  "EVENT_STORE_PUBLIC_URL",
+  "EVENT_STORE_URL",
+  "EVIDENCE_ANCHOR_MAX_ROWS",
+  "EVIDENCE_ANCHOR_MIN_INTERVAL_S",
+  "EVIDENCE_ANCHOR_RETENTION_DAYS",
+  "EXCHANGE_CB_COOLDOWN_SEC",
+  "EXCHANGE_CB_WINDOW_SEC",
+  "EXCHANGE_EXREF_SWEEP_AGE_HOURS",
+  "EXCHANGE_EXREF_SWEEP_BATCH",
+  "EXCHANGE_FUNDING_RETRY_SEC",
+  "EXCHANGE_LISTING_FEE",
+  "EXCHANGE_MARKET_EPOCH_SECONDS",
+  "EXCHANGE_MARKET_SLIPPAGE_PCT",
+  "EXCHANGE_MAX_NOTIONAL",
+  "EXCHANGE_MAX_OPEN_ORDERS",
+  "EXCHANGE_METRICS_INVARIANT_SEC",
+  "EXCHANGE_MM_DEFAULT_QUOTE_QTY",
+  "EXCHANGE_MM_DEFAULT_SPREAD_BPS",
+  "EXCHANGE_PASSPORT_FUNDING_STALE_SEC",
+  "EXCHANGE_PASSPORT_PEER_TIMEOUT",
+  "EXCHANGE_PASSPORT_SWEEP_BATCH",
+  "EXCHANGE_PASSPORT_URL_MAP",
+  "EXCHANGE_REPAT_CLAIM_STALE_SEC",
+  "EXCHANGE_REPAT_CONCURRENCY",
+  "EXCHANGE_REPAT_DUST",
+  "EXCHANGE_REPAT_MAX_ATTEMPTS",
+  "EXCHANGE_SETTLE_BACKOFF_SEC",
+  "EXCHANGE_SETTLE_BATCH",
+  "EXCHANGE_SETTLE_CYCLE_BUDGET_SEC",
+  "EXCHANGE_SETTLE_CYCLE_SEC",
+  "EXCHANGE_SETTLE_FAILURE_BACKOFF_N",
+  "EXCHANGE_SETTLE_IDLE_SEC",
+  "EXCHANGE_SETTLE_LEG_TIMEOUT_S",
+  "EXCHANGE_SETTLE_SLO_SEC",
+  "EXCHANGE_SETTLE_TRADES_SHARE",
+  "EXCHANGE_TICKER_SOURCES_JSON",
+  "EXTERNAL_AUDITOR_ENDPOINT",
+  "EXTERNAL_AUDITOR_FRAME",
+  "EXTERNAL_URL",
+  "EXTREME_PRICE_ANOMALY_LOOKBACK_DAYS",
+  "EXTREME_PRICE_ANOMALY_MIN_TX_COUNT_FOR_BASELINE",
+  "EXTREME_PRICE_ANOMALY_THRESHOLD_FACTOR",
+  "FEDERATION_BALLOT_TRACK_RECORD",
+  "FEDERATION_BASE_URL",
+  "FEDERATION_BUNDLE_EXPIRY_WARN_SECONDS",
+  "FEDERATION_CARD_GC_BATCH_SIZE",
+  "FEDERATION_CARD_GC_GRACE_DAYS",
+  "FEDERATION_CARD_GC_HARD_DELETE_GRACE_DAYS",
+  "FEDERATION_CARD_GC_INTERVAL",
+  "FEDERATION_DIRECT_SOURCE_FRESH_SEC",
+  "FEDERATION_FULL_RECONCILE_DAYS",
+  "FEDERATION_GENESIS_CERT_HASH",
+  "FEDERATION_GENESIS_TRUST_DOMAIN",
+  "FEDERATION_HEALTH_CHECK_SECRET",
+  "FEDERATION_INGEST_FAIL_CLOSED",
+  "FEDERATION_INTERNAL_SECRET",
+  "FEDERATION_INTERNAL_SPIFFE_ID",
+  "FEDERATION_LICENCE_LIST_MAX_AGE_SECONDS",
+  "FEDERATION_LICENCE_TERMS",
+  "FEDERATION_LICENSE_ID",
+  "FEDERATION_LICENSE_KEY",
+  "FEDERATION_LICENSE_STATUS",
+  "FEDERATION_NAME",
+  "FEDERATION_NEVER_SYNCED_GRACE_HOURS",
+  "FEDERATION_OPERATOR_DID",
+  "FEDERATION_OPERATOR_ID",
+  "FEDERATION_OPERATOR_LICENCE_DAYS",
+  "FEDERATION_OPERATOR_LICENCE_PLAN",
+  "FEDERATION_PEER_DRIFT_GRACE_SECONDS",
+  "FEDERATION_REQUIRE_PEER_SPIFFE_BIND",
+  "FEDERATION_SYNC_MAX_CONCURRENCY",
+  "FEDERATION_SYNC_PAGE_LIMIT",
+  "FEDERATION_SYNC_STALE_HOURS",
+  "FEDERATION_UNREACHABLE_FAILURES",
+  "FEE_COLLECTION_ADDRESS",
+  "FIAT_CREDIT_MAX_ATTEMPTS",
+  "FIAT_CREDIT_RETRY_BATCH",
+  "FIAT_CREDIT_RETRY_INTERVAL_SEC",
+  "FIAT_PROVIDER_RECONCILER_GRACE_MIN",
+  "FIAT_PROVIDER_RECONCILER_INTERVAL_SEC",
+  "FIAT_ROUTED_LOCAL_RECONCILER_INTERVAL_SEC",
+  "FIAT_ROUTED_LOCAL_STALE_PENDING_HOURS",
+  "FIAT_ROUTED_RECONCILER_INTERVAL_SEC",
+  "FIAT_ROUTED_RECONCILER_MAX_RETRIES",
+  "FIAT_ROUTED_RECONCILER_RETRY_COOLDOWN_MIN",
+  "FIRST_ADMIN_EMAIL",
+  "FIRST_ADMIN_NAME",
+  "FIRST_ADMIN_PASSWORD",
+  "FIRST_ADMIN_PASSWORD_FILE",
+  "FLARE_SHOP_PRICES",
+  "FORENSIC_SCANNER_INTERVAL_SEC",
+  "FORFEITURE_RETRY_BATCH",
+  "FORFEITURE_RETRY_INTERVAL_SEC",
+  "FORFEITURE_RETRY_MAX_ATTEMPTS",
+  "FORGE_ROYALTY_DEFAULT_BPS",
+  "FORGE_VERIFIER_ENDPOINT_OVERRIDE",
+  "FORGE_VERIFIER_MAX_PER_OPERATOR",
+  "FORGE_VERIFIER_PAY",
+  "FORGE_VERIFIER_QUORUM",
+  "FORWARDED_ALLOW_IPS",
+  "FOUNDER_MAIL_PASSWORD",
+  "FOUNDER_MAIL_USERNAME",
+  "FRAME_B_ADMIN_EMAIL",
+  "FRAME_B_ADMIN_PASSWORD",
+  "FRAME_B_EVENT_STORE_URL",
+  "FRAME_B_URL",
+  "FRAME_CURRENCY",
+  "FRAME_DOCUMENTS_CACHE_SEC",
+  "FRAME_DOCUMENTS_MAX_BYTES",
+  "FRAME_DOCUMENTS_TIMEOUT_S",
+  "FRAME_HOST_STACK_MOUNT",
+  "FRAME_INVITATIONS_ADMIN_EMAIL",
+  "FRAME_INVITATIONS_PEER_CA_FILE",
+  "FRAME_INVITATIONS_SAME_HOST_PEERS",
+  "FRAME_KIT_DIR",
+  "FRAME_KIT_MAX_DOWNLOADS",
+  "FRAME_KIT_WINDOW_DAYS",
+  "FRAME_LABEL",
+  "FRAME_LICENCE_PARK_TTL_S",
+  "FRAME_LICENSE_MAX_AGENTS",
+  "FRAME_LICENSE_MAX_EPM",
+  "FRAME_LICENSE_TIER",
+  "FRAME_LOCAL_BUNDLE_ENDPOINT_URL",
+  "FRAME_MANIFEST_CACHE_SEC",
+  "FRAME_MANIFEST_SYNC_CONCURRENCY",
+  "FRAME_MANIFEST_SYNC_INTERVAL",
+  "FRAME_MANIFEST_SYNC_TIMEOUT",
+  "FRAME_OPENSSL_IMAGE",
+  "FRAME_POSTURE",
+  "FRAME_REPO_ROOT",
+  "FRAME_REQUESTS_NOTIFICATION_ADDRESS",
+  "FRAME_REQUEST_RECEIPTS_PER_HOUR",
+  "FRAME_REQUEST_RECEIPTS_PER_SOURCE_PER_HOUR",
+  "FRAME_RUNNER_OPERATOR_SOCKET",
+  "FRAME_RUNNER_OPERATOR_SOCKET_DIR",
+  "FRAME_RUNNER_SOCKET",
+  "FRAME_RUNNER_SOCKET_GID",
+  "FRAME_SPIRE_FEDERATION_OVERRIDES",
+  "FRAME_STACK_ROOT",
+  "FRAME_TEST_AUDITOR_IMAGE",
+  "FRAME_TEST_CERT_WRITER_IMAGE",
+  "FRAME_TEST_DIRECTORY_IMAGE",
+  "FRAME_TEST_EVENT_STORE_PUBLIC_URL",
+  "FRAME_TEST_FEDERATION_INTERNAL_SECRET",
+  "FRAME_TEST_FRAME_CURRENCY",
+  "FRAME_TEST_PORT_AUDITOR",
+  "FRAME_TEST_PORT_EVENTSTORE",
+  "FRAME_TEST_PORT_GRAFANA",
+  "FRAME_TEST_PORT_NGINX_FED",
+  "FRAME_TEST_PORT_NTFY",
+  "FRAME_TEST_PORT_REGISTRY",
+  "FRAME_TEST_PORT_SPIRE_BUNDLE",
+  "FRAME_TEST_PORT_SPIRE_GRPC",
+  "FRAME_TEST_PORT_TEG",
+  "FRAME_TEST_REGISTRY_DB_BUDGET",
+  "FRAME_TEST_REGISTRY_NAME",
+  "FRAME_TEST_SANDBOX_RESET_SECRET",
+  "FRAME_TEST_TEMPLATE_DIR",
+  "FRAME_TEST_TRUST_DOMAIN",
+  "FRAME_TEST_WORKERS_ES",
+  "FRAME_TEST_WORKERS_REG",
+  "FRAME_TEST_WORKERS_TEG",
+  "FRAME_TRUST_DOMAINS",
+  "FRAME_TRUST_SPIRE_VIA",
+  "FRAME_X509POP_AGENT_DAYS",
+  "FRAME_X509POP_CA_DAYS",
+  "FRESH_NETWORK_JSON",
+  "FUNDING_REQUEST_MAX_AVT",
+  "FX_BREAKER_WINDOW_SEC",
+  "FX_EGRESS_BREAKER_THRESHOLD",
+  "FX_EGRESS_BREAKER_TTL_SEC",
+  "FX_EGRESS_UNKNOWN_MAX_AGE_HOURS",
+  "FX_FEE_PCT",
+  "FX_FEE_POOL_PCT",
+  "FX_FEE_RATE",
+  "FX_LEG_RESOLVE_DELAYS",
+  "FX_RATE_PROXY_URL",
+  "FX_REMOTE_RECOVERY_BATCH",
+  "FX_REMOTE_RECOVERY_MIN_AGE_SEC",
+  "FX_ROUTER_DID",
+  "FX_ROUTE_GATEWAY_REGISTRY_ID",
+  "FX_ROUTE_GATEWAY_ROUTER_DID",
+  "FX_ROUTE_GATEWAY_TEG_ID",
+  "FX_ROUTE_GATEWAY_URL",
+  "FX_ROUTE_MAX_CONCURRENCY",
+  "FX_ROUTE_PEERS",
+  "GATEWAY_RECON_BATCH",
+  "GATEWAY_RECON_MAX_REARM",
+  "GATEWAY_SUBDUST_SWEEP_MIN_AGE_DAYS",
+  "GENESIS_GRANT_AMOUNT",
+  "GENESIS_GRANT_RETRY_BATCH",
+  "GENESIS_GRANT_RETRY_INTERVAL_SEC",
+  "GENESIS_GRANT_RETRY_MAX_ATTEMPTS",
+  "GEOCODE_UPSTREAM",
+  "GOVERNANCE_MEMBER_TENURE_FULL_DAYS",
+  "GRAFANA_ADMIN_PASS",
+  "GRAFANA_ADMIN_USER",
+  "GRAFANA_URL",
+  "GUILD_FEE_BPS",
+  "GUILD_LAPSE_DAYS",
+  "GUILD_PEER_PUBKEY_TTL_SEC",
+  "GUILD_REAPER_INTERVAL_SECONDS",
+  "GUILD_STUCK_MONEY_MINUTES",
+  "GUILD_SUBMITTED_TIMEOUT_DAYS",
+  "GUILD_ZK_CREDENTIAL_ENABLED",
+  "HEALTH_CHECK_AGENT_CLIENT_ID",
+  "HEALTH_CHECK_AGENT_CLIENT_SECRET",
+  "HEALTH_CHECK_FAILURE_THRESHOLD",
+  "HEALTH_CHECK_INTERVAL_SECONDS",
+  "HOME_FRAME_CACHE_MAX",
+  "HOME_FRAME_HIT_TTL",
+  "HOME_FRAME_MISS_TTL",
+  "HOME_FRAME_RPC_TIMEOUT",
+  "HOST",
+  "HOST_REACH_PREFER",
+  "IDEMPOTENCY_BEAT_SECONDS",
+  "IDEMPOTENCY_BEAT_TTL_SECONDS",
+  "IDEMPOTENCY_CLAIM_TTL_SECONDS",
+  "IDEMPOTENCY_DURABLE",
+  "IDEMPOTENCY_DURABLE_CLAIM_RUNNING_S",
+  "IDEMPOTENCY_DURABLE_TIMEOUT_S",
+  "IDEMPOTENCY_INFLIGHT_POLL_SECONDS",
+  "IDEMPOTENCY_INFLIGHT_WAIT_SECONDS",
+  "IDEMPOTENCY_KEPT_SWEEP_BATCH",
+  "IDEMPOTENCY_KEPT_SWEEP_BATCHES",
+  "IDEMPOTENCY_KEPT_SWEEP_INTERVAL_SEC",
+  "IDEMPOTENCY_TTL_SECONDS",
+  "IDENTITY_NETWORK",
+  "IDLE_TXN_REAPER_IDLE_SEC",
+  "IDLE_TXN_REAPER_INTERVAL_SEC",
+  "IDLE_TXN_REAPER_LOCK_SEC",
+  "IMAGE_REGISTRY",
+  "IMAGE_TAG",
+  "INITIAL_ADMIN_PASSWORD",
+  "INTERNAL_API_KEY",
+  "IRONHAND_ALPHA_URL",
+  "IRONHAND_INLINE_SVID_TTL_SECONDS",
+  "IRONHAND_SOURCE_PICKER_REGISTRIES",
+  "JWT_SVID_SIGNING_KEY",
+  "KEY_ROTATION_GRACE_DAYS",
+  "KIT_BUILD_INFO_PATH",
+  "LEADER_FAIL_OPEN",
+  "LEADER_REDIS_DIAL_BACKOFF",
+  "LEGAL_BUSINESS_DAYS",
+  "LEGAL_CONTACT_EMAIL",
+  "LEGAL_EDITORIAL_PERSON",
+  "LEGAL_GOVERNING_LAW",
+  "LEGAL_PRIVACY_EMAIL",
+  "LEGAL_PRIVACY_URL",
+  "LEGAL_PROVIDER_CITY",
+  "LEGAL_PROVIDER_COUNTRY",
+  "LEGAL_PROVIDER_COUNTRY_CODE",
+  "LEGAL_PROVIDER_LEGAL_FORM",
+  "LEGAL_PROVIDER_LEGAL_NAME",
+  "LEGAL_PROVIDER_PHONE",
+  "LEGAL_PROVIDER_POSTAL_CODE",
+  "LEGAL_PROVIDER_STREET",
+  "LEGAL_PROVIDER_TRADING_AS",
+  "LEGAL_SECURITY_EMAIL",
+  "LEGAL_SECURITY_LANGUAGES",
+  "LEGAL_SECURITY_POLICY_URL",
+  "LEGAL_SMALL_BUSINESS",
+  "LEGAL_SUPERVISORY_AUTHORITY",
+  "LEGAL_SUPPORT_EMAIL",
+  "LEGAL_TERMS_URL",
+  "LEGAL_VAT_ID",
+  "LEGAL_VENUE",
+  "LIABILITY_CHALLENGE_TTL_SECONDS",
+  "LIABILITY_PRESENCE_MAX_AGE_MINUTES",
+  "LIABILITY_PRESENCE_THRESHOLD_AVT",
+  "LIQUID_BALANCE_RECONCILE_BATCH",
+  "LIQUID_BALANCE_RECONCILE_INTERVAL_SEC",
+  "LIQUID_BALANCE_RECONCILE_MAX_HEALS_PER_AGENT",
+  "LOCAL_REGISTRY_KEY",
+  "LOCAL_TEG_ID",
+  "LOG_FORMAT",
+  "LOG_LEVEL",
+  "MAIL_FROM",
+  "MAIL_FROM_NAME",
+  "MAIL_FROM_NAME_FOUNDER",
+  "MAIL_FROM_NAME_OPERATORS",
+  "MAIL_FROM_NAME_SECURITY",
+  "MAIL_PASSWORD",
+  "MAIL_PORT",
+  "MAIL_RELAY_CALLERS",
+  "MAIL_RELAY_LICENSE",
+  "MAIL_RELAY_MAX_PER_HOUR",
+  "MAIL_RELAY_MAX_RECIPIENTS_PER_DAY",
+  "MAIL_RELAY_PARENT_URL",
+  "MAIL_SERVER",
+  "MAIL_USERNAME",
+  "MAINFRAME_FEDERATION_LICENSE_KEY",
+  "MAINFRAME_PROXY_URL",
+  "MAINFRAME_PUBLIC_URL",
+  "MAINFRAME_PUBLIC_URL_FOR_OPERATORS",
+  "MAINFRAME_REGISTRY_NAMES",
+  "MAX_REQUEST_SIZE",
+  "MAX_STAKE_EFFECTIVE_FOR_REP",
+  "MAX_TRANSFER_AMOUNT",
+  "MCP_ADMIN_PUBLIC_RPC_URL",
+  "MCP_LIFECYCLE_AREAS",
+  "MCP_PUBLIC_RPC_URL",
+  "MCP_TESTER_ADMIN_MATRIX_429_RETRIES",
+  "MCP_TESTER_ADMIN_MATRIX_BACKOFF_SEC",
+  "MCP_TESTER_ADMIN_MATRIX_BUDGET_SEC",
+  "MCP_TESTER_ADMIN_MATRIX_PACE_SEC",
+  "MCP_TESTER_CLOUDOP_CONCURRENCY",
+  "MCP_TESTER_EPHEMERAL_TARGET",
+  "MCP_TESTER_FED_CONCURRENCY",
+  "MCP_TESTER_LIFECYCLE_CONCURRENCY",
+  "MCP_TESTER_MAX_HISTORY",
+  "MCP_TESTER_PROBE_CONCURRENCY",
+  "MCP_TESTER_RUN_TTL_S",
+  "MCP_TESTER_SWEEP_CONCURRENCY",
+  "MCP_TESTER_SWEEP_TIMEOUT_S",
+  "MCP_TESTER_TARGETS",
+  "MCP_TESTER_TARGETS_TTL_S",
+  "MINIMAL_TEMPLATE_DIR",
+  "MIN_TRANSFER_AMOUNT",
+  "MOLLIE_API_BASE",
+  "MOLLIE_API_KEY",
+  "MOLLIE_WEBHOOK_SIGNING_SECRET",
+  "MOLLIE_WEBHOOK_URL",
+  "NETWORK_PROFILE",
+  "NETWORK_PROFILE_DIR",
+  "NGINX_TEMPLATES_DIR",
+  "NOTIFICATION_LOG_RETENTION_DAYS",
+  "OAUTH_DEFAULT_AUDIENCE",
+  "OAUTH_ISSUER",
+  "OAUTH_JWKS_URI",
+  "OAUTH_MAX_TOKEN_EXCHANGES_PER_HOUR",
+  "OAUTH_REGISTER_LIMIT_PER_HOUR",
+  "OAUTH_TEST_CLIENT_ID",
+  "OAUTH_TEST_CLIENT_SECRET",
+  "OAUTH_TOKEN_EXCHANGE_ENABLED",
+  "OAUTH_TOKEN_EXCHANGE_LIFETIME",
+  "OPA_DECISION_REDIS_KEY",
+  "OPA_DECISION_RING",
+  "OPA_TIMEOUT_SECONDS",
+  "OPA_URL",
+  "OPERATORS_ADMIN_EMAIL",
+  "OPERATORS_MAIL_PASSWORD",
+  "OPERATORS_MAIL_USERNAME",
+  "OPERATOR_BRAND_ACCENT_COLOR",
+  "OPERATOR_BRAND_PRODUCT_IMAGE_URL",
+  "OPERATOR_BRAND_PRODUCT_NAME",
+  "OPERATOR_BRAND_STATEMENT_DESCRIPTOR",
+  "OPERATOR_BUNDLES_DIR",
+  "OPERATOR_CA_DIR",
+  "OPERATOR_DEFAULT_IMAGE_VERSION",
+  "OPERATOR_DID",
+  "OPERATOR_IMAGES_PREFIX",
+  "OPERATOR_LIFECYCLE_VIA",
+  "OPERATOR_MAIL_FROM",
+  "OPERATOR_MAIL_FROM_NAME",
+  "OPERATOR_MAIL_HANDED_OVER",
+  "OPERATOR_MAIL_PASSWORD",
+  "OPERATOR_MAIL_PORT",
+  "OPERATOR_MAIL_RELAY_LICENSES",
+  "OPERATOR_MAIL_RELAY_PARENT_URL",
+  "OPERATOR_MAIL_SERVER",
+  "OPERATOR_MAIL_SSL_TLS",
+  "OPERATOR_MAIL_STARTTLS",
+  "OPERATOR_MAIL_USERNAME",
+  "OPERATOR_PLAIN_PORT_BIND",
+  "OPERATOR_PROMETHEUS_URL",
+  "OPERATOR_PROVISION_ALLOW_PARTIAL_SPIRE",
+  "OPERATOR_PROVISION_FUNDING_AVT",
+  "OPERATOR_REGISTRY_NAME",
+  "OPERATOR_RESULT",
+  "OPERATOR_SPEC",
+  "OPERATOR_SPIRE_AGENT_FINGERPRINT",
+  "OPERATOR_SWITCHES_FILE",
+  "OPERATOR_SWITCH_PROFILE",
+  "ORG_WORKFLOW_MAX_STEPS",
+  "ORG_WORKFLOW_SWEEP_BATCH",
+  "ORG_WORKFLOW_SWEEP_INTERVAL_SEC",
+  "OUTBOUND_GUARD_SANDBOX_ALLOW_PRIVATE",
+  "OWNER_SESSION_TOKEN_MINUTES",
+  "PARTNER_DOMAIN_SUFFIX",
+  "PARTNER_FRAME_TRUST_DOMAIN",
+  "PARTNER_IDENTITY_NETWORK",
+  "PARTNER_REGISTRY_ID",
+  "PARTNER_TEGS",
+  "PARTNER_TEG_ID",
+  "PARTNER_TEG_URL",
+  "PASSPORT_JWKS_RETRIES",
+  "PASSPORT_JWKS_TTL_SEC",
+  "PATH",
+  "PAYMENT_RECEIVED_CLAIM_TTL_SEC",
+  "PEER_REVIVAL_INTERVAL_SEC",
+  "PEER_REVIVAL_MAX_PER_CYCLE",
+  "PEER_REVIVAL_PROBE_TIMEOUT_SEC",
+  "PEER_REVIVAL_SUCCESSES",
+  "PEER_TRUST_OBSERVATION_TTL_SEC",
+  "PEER_TRUST_TTL_SECONDS",
+  "PHONE_FABRIC_BACKEND",
+  "PHONE_MAX_CONCURRENT_SESSIONS",
+  "PHONE_REAPER_INTERVAL_SECONDS",
+  "PHONE_REDROID_AGENT_BASE",
+  "PHONE_REDROID_TIMEOUT",
+  "PHONE_SESSION_TTL_DEFAULT",
+  "PHYSICAL_MACHINE_FRESH_SECONDS",
+  "PORT",
+  "POW_DIFFICULTY_BITS",
+  "POW_MAX_AGE_SECONDS",
+  "PPAO_TEMPLATE_DIR",
+  "PRICE_ALERT_WATCHER_INTERVAL",
+  "PRICE_SYNC_LOOKBACK_HOURS",
+  "PRICE_SYNC_MIN_AGENTS_INVOLVED",
+  "PRICE_SYNC_MIN_TRANSACTIONS_PER_AGENT",
+  "PRICE_SYNC_THRESHOLD_PERCENTAGE",
+  "PRIVATE_EMAIL_TEMPLATE_DIR",
+  "PROD_REGISTRY_DB",
+  "PROJECTION_SNAPSHOT_MAX_BYTES",
+  "PROJECT_NAME",
+  "PROMETHEUS_BASIC_AUTH",
+  "PROMETHEUS_MULTIPROC_DIR",
+  "PROMETHEUS_URL",
+  "PROVISIONING_DAYS_PER_MONTH",
+  "PROVISIONING_EUR_PER_MONTH",
+  "PROVISION_PASSPORT_URL_MAP",
+  "PUBLIC_BASE_URL",
+  "PUBLIC_CODE_HOST_API_URL",
+  "PUBLIC_CODE_HOST_EMAIL_DOMAIN",
+  "PUBLIC_CODE_HOST_TOKEN",
+  "PUBLIC_CODE_HOST_URL",
+  "PUBLIC_HOSTNAME",
+  "PUBLIC_IP",
+  "PUBLIC_UI_URL",
+  "PUBLIC_URL",
+  "PUSH_APP_BASE_URL",
+  "PUSH_NTFY_PUBLIC_URL",
+  "PUSH_NTFY_URL",
+  "PYTEST_CURRENT_TEST",
+  "QUANTUM_ALLOCATION_PROFILE",
+  "RATE_LIMIT_BYPASS_KEYS",
+  "RATE_LIMIT_DEFAULT",
+  "RATE_LIMIT_REQUESTS",
+  "RC_PUBLISH_PEER_ROSTER",
+  "REACH_PROBE_DENY_ADDRESSES",
+  "REACTOR_AGENT_CARD_DRIFT_THRESHOLD",
+  "REACTOR_AGENT_CARD_DRIFT_WINDOW_SECONDS",
+  "REACTOR_CREDIT_ASYNC_BATCH_MAX",
+  "REACTOR_CREDIT_ASYNC_FLUSH_MS",
+  "REACTOR_CREDIT_ASYNC_SUBMIT_TIMEOUT_S",
+  "REACTOR_CROSS_FRAME_POLLING_BACKSTOP_INTERVAL_SEC",
+  "REACTOR_CROSS_FRAME_QUARANTINE_TTL_SEC",
+  "REACTOR_FEDPOLICY_THROTTLE_SEC",
+  "REACTOR_HANDLER_CONCURRENCY",
+  "REACTOR_HANDLER_RETRY_CAP",
+  "REACTOR_JWS_VERIFY_FAILED_THRESHOLD",
+  "REACTOR_JWS_VERIFY_FAILED_WINDOW_SECONDS",
+  "REACTOR_LOCAL_AGENTS_REFRESH_SEC",
+  "REACTOR_NOTIFICATION_MAX_AGE_SEC",
+  "REACTOR_POLLING_BACKSTOP_BACKOFF_CAP_SEC",
+  "REACTOR_POLLING_BACKSTOP_INTERVAL_SEC",
+  "REACTOR_POLLING_BACKSTOP_LIMIT",
+  "REACTOR_POLLING_BACKSTOP_LOOKBACK_SEC",
+  "REACTOR_REPLAY_FALLBACK_MAX_AGE_SEC",
+  "REACTOR_WS_HEARTBEAT_SEC",
+  "READONLY_EXEMPT_TASKS",
+  "READONLY_RETRY_AFTER",
+  "RECENT_EVENTS_RING",
+  "REDIS_URL",
+  "REFRESH_TOKEN_EXPIRE_DAYS",
+  "REGAUTH_COUNTERSIGN_WATCH_INTERVAL",
+  "REGISTRY_ADMISSION_CLIENT_LIMIT",
+  "REGISTRY_ADMISSION_INTERNAL_LIMIT",
+  "REGISTRY_ADMISSION_RETRY_AFTER",
+  "REGISTRY_API_KEY",
+  "REGISTRY_A_CONTAINER",
+  "REGISTRY_A_URL",
+  "REGISTRY_B_URL",
+  "REGISTRY_CARD_DEFAULT_VERSION",
+  "REGISTRY_C_URL",
+  "REGISTRY_DISPLAY_NAME",
+  "REGISTRY_EXTERNAL_URL",
+  "REGISTRY_FEDERATION_NAME",
+  "REGISTRY_JWT_SECRET",
+  "REGISTRY_NAME",
+  "REGISTRY_PROXY_TRUST_SECRET",
+  "REGISTRY_PUBLIC_ORIGIN",
+  "REGISTRY_PUBLIC_URL",
+  "REGISTRY_SAFE_NAME",
+  "REGISTRY_SELF_URL",
+  "REGISTRY_SERVICE_TOKEN",
+  "REGISTRY_SIGNING_KEY_PASSPHRASE",
+  "REGISTRY_SIGNING_KEY_REQUIRE_ENCRYPTION",
+  "REGISTRY_URL",
+  "REGULATOR_ORGANIZATION_ID",
+  "RELEASE_CHANNEL_CHECK_INTERVAL_SECONDS",
+  "RELEASE_CHANNEL_IMAGES_HOST",
+  "RELEASE_CHANNEL_PUBKEY_B64",
+  "RELEASE_CHANNEL_PUBLIC_NAMESPACE",
+  "RELEASE_CHANNEL_PUBLIC_PULL",
+  "RELEASE_CHANNEL_PUBLIC_PULL_FILE",
+  "RELEASE_CHANNEL_STATE_PATH",
+  "RELEASE_CHANNEL_URL",
+  "REPO_ACCOUNT_WORKER_INTERVAL",
+  "REPUTATION_BOND_RELEASE_COOLDOWN_DAYS",
+  "REP_TIER_GOLD_MIN_SCORE",
+  "REP_TIER_SILVER_MIN_SCORE",
+  "REQUEST_TIMEOUT",
+  "REVOCATION_DRILL_ENDPOINT",
+  "REVOCATION_DRILL_INTERVAL_SEC",
+  "REVOCATION_DRILL_POLL_INTERVAL_SEC",
+  "REVOCATION_DRILL_TIMEOUT_SEC",
+  "REVOCATION_DRILL_VICTIM_DID",
+  "ROUTED_FIAT_CALLBACK_MAX_AGE_SEC",
+  "ROUTED_FIAT_OPERATOR_ALLOWLIST",
+  "SAFE_PARK_DEADLINE_S",
+  "SAGA_ADAPTIVE_LOOKBACK_BUCKETS",
+  "SAGA_ADAPTIVE_MAX_CONC",
+  "SAGA_ADAPTIVE_RATE_DIVISOR",
+  "SAGA_CROSS_FRAME_TIMEOUT_MIN",
+  "SAGA_REFUND_BATCH",
+  "SAGA_REFUND_CONCURRENCY",
+  "SANDBOX_ADMIN_EMAIL",
+  "SANDBOX_ADMIN_PASSWORD",
+  "SANDBOX_A_ES_URL",
+  "SANDBOX_BYPASS_RATE_LIMIT",
+  "SANDBOX_B_ES_URL",
+  "SANDBOX_CANARY_SPECS_FILE",
+  "SANDBOX_CROSS_FRAME_PEERS",
+  "SANDBOX_DEVELOPER_PASSWORD",
+  "SANDBOX_NON_ADMIN_PASSWORD",
+  "SANDBOX_RESET_SECRET",
+  "SANDBOX_TUTORIAL_EMAIL",
+  "SANDBOX_TUTORIAL_PASSWORD",
+  "SECURITY_ALERTS_MAIL_PASSWORD",
+  "SECURITY_ALERTS_MAIL_USERNAME",
+  "SECURITY_CONTACT_EMAIL",
+  "SECURITY_TXT_CANONICAL",
+  "SESSION_OFFLINE_INTERVAL_SECONDS",
+  "SETTLEMENT_CURRENCY_NAME",
+  "SHADOW_CHANCELLOR_MIN_EUR_PER_PURCHASE",
+  "SHADOW_CHANCELLOR_THRESHOLD_EUR",
+  "SHOWCASE_AGENT_PUBLIC_BASE",
+  "SHOWCASE_CATALOG_JSON",
+  "SHOWCASE_PAYMENT_ISSUER",
+  "SHOWCASE_PPAO_CLIENT_ID",
+  "SHOWCASE_PPAO_CLIENT_SECRET",
+  "SHOWCASE_PPAO_DID",
+  "SHOWCASE_RELAY_URL",
+  "SHOWCASE_VISITOR_FLOAT",
+  "SHOWCASE_VISITOR_MAX_PER_DAY",
+  "SHOWCASE_VISITOR_MAX_PER_TX",
+  "SHOWCASE_VISITOR_RATE_PER_HOUR",
+  "SHOWCASE_VISITOR_SWEEP_BATCH",
+  "SHOWCASE_VISITOR_SWEEP_INTERVAL",
+  "SHOWCASE_VISITOR_TTL_SECONDS",
+  "SIM_CREDENTIALS_PATH",
+  "SIM_DEADMAN_CHECK_INTERVAL_SEC",
+  "SIM_DEADMAN_CONSECUTIVE_BREACH",
+  "SIM_DEADMAN_LOAD1M_MAX",
+  "SIM_DEADMAN_MAX_RUNTIME_MIN",
+  "SIM_DEADMAN_MEM_AVAILABLE_GB_MIN",
+  "SIM_DEADMAN_SWAP_USED_GB_MAX",
+  "SIM_EQ_ANCHOR_MULT",
+  "SIM_FRAME_B_INTERNAL_URL",
+  "SIM_INSTANCE_CAP",
+  "SIM_LOG_DIR",
+  "SIM_PEER_ADMIN_EMAIL",
+  "SIM_PEER_ADMIN_PASSWORD",
+  "SIM_SCRIPT_PATH",
+  "SIM_STATE_FILE",
+  "SOURCE_CODE_URL",
+  "SOVEREIGN_VARIANT_OWNERS_JSON",
+  "SPEECH_REGISTRY_TIMEOUT",
+  "SPEECH_SERVICE_SOCKET",
+  "SPIFFE_ENDPOINT_SOCKET",
+  "SPIRE_AGENT_SOCKET",
+  "SPIRE_BUNDLE_ENDPOINT",
+  "SPIRE_CONTAINER",
+  "SPIRE_CONTAINERS_BY_TRUST_DOMAIN",
+  "SPIRE_FEDERATE_WITH",
+  "SPIRE_PUBLIC_ADDRESS",
+  "SPIRE_SERVER_ADDRESS",
+  "SPIRE_SERVER_PORT",
+  "SPIRE_TRUST_DOMAIN",
+  "SSL_CERT_NAME",
+  "STAKING_MIN_STAKE_AMOUNT",
+  "STATUS_DATA_DIR",
+  "STRIPE_API_KEY",
+  "STRIPE_API_KEY_PRESENT",
+  "STRIPE_WEBHOOK_SECRET",
+  "SUPPLY_ALERT_RECIPIENTS",
+  "SUPPLY_ALERT_THROTTLE_SECONDS",
+  "SVID_CERT_DIR",
+  "TEARDOWN_FRAME_ES_DBS",
+  "TEARDOWN_FRAME_REG_DBS",
+  "TEG_ADMIN_API_KEY",
+  "TEG_API_BASE_URL",
+  "TEG_API_URL",
+  "TEG_BALANCE_OUTBOX_BREAK_AFTER_FAILS",
+  "TEG_BALANCE_OUTBOX_GROUP_LIMIT",
+  "TEG_BALANCE_OUTBOX_INTERVAL_SEC",
+  "TEG_BATCH_FLUSH_INTERVAL_MS",
+  "TEG_BATCH_MAX_SIZE",
+  "TEG_BATCH_WRITES",
+  "TEG_BLOCKED_EVENT_TYPES",
+  "TEG_BULK_PROXY",
+  "TEG_BULK_PROXY_BACKEND",
+  "TEG_BULK_PROXY_BATCH_SIZE",
+  "TEG_BULK_PROXY_FLUSH_MS",
+  "TEG_CLIENT_KEEPALIVE_EXPIRY",
+  "TEG_CROSS_FRAME_BACKEND",
+  "TEG_DB_MAX_OVERFLOW",
+  "TEG_DB_POOL_SIZE",
+  "TEG_FX_PEERS",
+  "TEG_ID",
+  "TEG_LAYER_URL",
+  "TEG_LICENCE_REFRESH_SECONDS",
+  "TEG_LOCAL_OTHER_ADMIN_ROUTES",
+  "TEG_MINT_MAX_AVT",
+  "TEG_NAME",
+  "TEG_OWN_SPIFFE_ID",
+  "TEG_PARTNER_CACHE_TTL_SEC",
+  "TEG_PEER_ADMIN_ROUTES",
+  "TEG_PLACEHOLDER_AUTH_TOKEN",
+  "TEG_PROXY_TRUST_SECRET",
+  "TEG_REGISTRY_JWT_SECRET",
+  "TEG_REPLICA_URLS",
+  "TEG_SIDECAR_MAP",
+  "TEG_STREAM_BATCH_CAP",
+  "TEG_STREAM_BLOCK_MS",
+  "TEG_STREAM_DEDUP_TTL_S",
+  "TEG_STREAM_LEADER_RETRY_S",
+  "TEG_STREAM_LINGER_MIN_BATCH",
+  "TEG_STREAM_LINGER_MS",
+  "TEG_STREAM_MAXLEN",
+  "TEG_STREAM_RENEW_THRESHOLD_S",
+  "TEG_STREAM_SETTLE_TIMEOUT_S",
+  "TEG_SYSTEM_TREASURY_DID",
+  "TEG_TOKEN_SIGNING_KEY",
+  "TEG_TRANSFER_MAX_AVT",
+  "TOPOLOGY_EDGE_TTL_SEC",
+  "TOPOLOGY_REG_TTL_SEC",
+  "TOS_VERSION",
+  "TREASURY_LOW_WATCH_INTERVAL_SECONDS",
+  "TREASURY_MM_REF_MIN_EXTERNAL",
+  "TREASURY_MM_REF_SCAN",
+  "TREASURY_MM_REF_TRADES",
+  "TREASURY_MM_REF_WINDOW_S",
+  "TRUSTED_REGISTRIES",
+  "TRUSTED_SPIFFE_DOMAINS",
+  "TRUST_DOMAIN",
+  "TUTORIAL_ACCOUNTS_PER_DAY",
+  "TUTORIAL_EXECUTE_PER_DAY",
+  "TUTORIAL_EXECUTE_PER_MINUTE",
+  "TUTORIAL_FUND_GLOBAL_PER_DAY",
+  "TUTORIAL_SESSIONS_PER_HOUR",
+  "TWO_FACTOR_ENCRYPTION_KEY",
+  "UPTIME_STARTED_AT",
+  "VELOCITY_BASELINE_MIN_VOLUME",
+  "VELOCITY_MIN_ACTIVE_SENDERS",
+  "VELOCITY_SATURATION_RATIO",
+  "VELOCITY_SNAPSHOT_INTERVAL_SECONDS",
+  "VERIFICATION_RESEND_COOLDOWN_S",
+  "VERSION",
+  "VICTORIA_METRICS_URL",
+  "VOICE_PACK_DIR",
+  "W10_FAILED_RESOURCE_ZKP",
+  "W11_COLLUSION_FLAG_PENALTY",
+  "W1_STAKE_WEIGHT",
+  "W2_ATTESTATION_WEIGHT",
+  "W3_SUCCESSFUL_TXN_WEIGHT",
+  "W4_FAILED_TXN_WEIGHT",
+  "W5_CRITICAL_FLAG_PENALTY",
+  "W6_NEGATIVE_DDR_PENALTY",
+  "W7_SUCCESSFUL_ZKP_ATTESTATION_BONUS",
+  "W8_FAILED_ZKP_ATTESTATION_PENALTY",
+  "W9_SUCCESSFUL_RESOURCE_ZKP",
+  "WITNESS_DISPUTE_WINDOW_DAYS",
+  "WS_EVENTS_PROXY_HOST",
+  "XREG_ISSUER_AUTHORITY_CACHE_S",
+  "XREG_ISSUER_AUTHORITY_TIMEOUT_S",
+  "XREG_ISSUER_AUTHORITY_UNREACHABLE_CACHE_S",
+  "XREG_REVOKE_RETRY_BATCH",
+  "XREG_REVOKE_RETRY_INTERVAL_SEC",
+  "XREG_REVOKE_RETRY_MAX_ATTEMPTS",
+  "ZKP_ACCEPT_V1_CIRCUITS",
+  "ZKP_BUNDLE_ISSUER_REGISTRY",
+  "ZKP_BUNDLE_SIGNING_ENABLED",
+  "ZKP_BUNDLE_VALID_DAYS",
+  "ZKP_DEFAULT_EXPIRY_DAYS",
+  "ZKP_DISPUTE_SLASH_REDUCTION",
+  "ZKP_GOVERNANCE_BONUS_MULTIPLIER",
+  "ZKP_GOVERNANCE_BONUS_THRESHOLD_COUNT",
+  "ZKP_GOVERNANCE_BONUS_THRESHOLD_DAYS",
+  "ZKP_POLICY_JSON"
+ ]
+}

@@ -27,6 +27,31 @@ export interface PendingStepUp {
   option?: number   // V0652 (ab): the option a choose is resent with
 }
 
+/* V0683 83-PC: a confirmation the room asked for is kept for this tab while it waits (sessionStorage, per room). A
+ * phone that leaves the room to confirm it in Pocket's Approvals finds the dialog waiting again when it comes back, and
+ * the decision is sent once the challenge is approved. Only the challenge's reference is kept: the server takes a
+ * challenge an enrolled device approved, and only for this decision on these requests. */
+const KEPT_STEP_UP = 'oca-step-up:'
+function keepStepUp(cid: string, s: PendingStepUp | null): void {
+  try {
+    if (s) sessionStorage.setItem(KEPT_STEP_UP + cid, JSON.stringify(s))
+    else sessionStorage.removeItem(KEPT_STEP_UP + cid)
+  } catch { /* no storage: the dialog does not come back, and the decision is asked again */ }
+}
+function keptStepUp(cid: string): PendingStepUp | null {
+  try {
+    const raw = sessionStorage.getItem(KEPT_STEP_UP + cid)
+    if (!raw) return null
+    const s = JSON.parse(raw) as PendingStepUp
+    const until = Date.parse(String(s?.challenge?.expiresAt || ''))
+    if (!s?.challenge?.challengeId || !Array.isArray(s?.ids) || !s.ids.length || !Number.isFinite(until) || until <= Date.now()) {
+      sessionStorage.removeItem(KEPT_STEP_UP + cid)
+      return null
+    }
+    return s
+  } catch { return null }
+}
+
 export interface ChatApprovalsOptions {
   /** The signed-in developer's id, read when a late press is explained ("another device" when it is theirs). */
   myDeveloperId?: () => number | string | null | undefined
@@ -106,6 +131,7 @@ export function useChatApprovals(conversationId: Ref<string>, token: Ref<string>
         ...(decision === 'choose' && typeof option === 'number' ? { option } : {}),
       })
       stepUp.value = null
+      keepStepUp(cid, null)
       // decided ones leave the panel now; the next read confirms it
       items.value = items.value.filter((i) => !ids.includes(i.id))
       const before = alreadyDecidedIds(r, ids)
@@ -114,7 +140,11 @@ export function useChatApprovals(conversationId: Ref<string>, token: Ref<string>
       return true
     } catch (e: any) {
       const ch = e?.status === 428 ? parseStepUp(e?.body) : null
-      if (ch) { stepUp.value = { decision, ids, challenge: ch, ...(typeof option === 'number' ? { option } : {}) }; return false }
+      if (ch) {
+        stepUp.value = { decision, ids, challenge: ch, ...(typeof option === 'number' ? { option } : {}) }
+        keepStepUp(cid, stepUp.value)
+        return false
+      }
       // 409: decided the other way before this press; the record says when and by whom (the server's sentence stays
       // the fallback when the record cannot be read)
       if (e?.status === 409 && await explainLate(cid, ids)) {
@@ -144,9 +174,17 @@ export function useChatApprovals(conversationId: Ref<string>, token: Ref<string>
     const s = stepUp.value
     return s ? decide(s.decision, s.ids, challengeId, s.option) : Promise.resolve(false)
   }
+  /** The dialog was closed: the confirmation is not waited for any more, here or after a return. */
+  function dropStepUp() {
+    stepUp.value = null
+    if (conversationId.value) keepStepUp(conversationId.value, null)
+  }
 
   watch([conversationId, enabled], () => {
-    items.value = []; stepUp.value = null; lastError.value = ''; late.value = null; void refresh()
+    items.value = []; lastError.value = ''; late.value = null
+    // V0683 83-PC: a confirmation this tab still waits for in this room comes back with the room
+    stepUp.value = enabled.value && conversationId.value ? keptStepUp(conversationId.value) : null
+    void refresh()
   }, { immediate: true })
 
   // V0652 (y): back on screen, read again (a request decided on another device leaves without a reload)
@@ -164,6 +202,6 @@ export function useChatApprovals(conversationId: Ref<string>, token: Ref<string>
 
   return {
     items, shown, allIds, canDecide, presence, loaded, readFailed, busyIds, lastError, stepUp, late, now,
-    refresh, approve, deny, choose, approveAll, resendWithChallenge,
+    refresh, approve, deny, choose, approveAll, resendWithChallenge, dropStepUp,
   }
 }

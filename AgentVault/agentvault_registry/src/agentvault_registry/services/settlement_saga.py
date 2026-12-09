@@ -344,46 +344,15 @@ class SettlementSaga:
         stale_settlements = result.scalars().all()
         
         timed_out_ids = []
+        from . import slash_order
         for settlement in stale_settlements:
             try:
-                previous_state = settlement.saga_state
-                
-                # Transition to TIMED_OUT
-                settlement.saga_state = "TIMED_OUT"
-                settlement.saga_last_step_at = now
-                settlement.status = "EXPIRED"
-                settlement.error_message = (
-                    f"Saga timeout after {SAGA_TIMEOUT_HOURS}h in state {previous_state}"
-                )
-                
-                await db.commit()
-                
-                # Emit timeout event
-                await self.event_emitter.emit(
-                    event_type="SettlementTimeout",
-                    aggregate_id=settlement.complainant_did,
-                    aggregate_type="Settlement",
-                    data={
-                        "settlement_id": settlement.id,
-                        "dispute_id": settlement.dispute_id,
-                        "amount": settlement.requested_amount,
-                        "timed_out_in_state": previous_state,
-                        "defendant_did": settlement.defendant_did,
-                        "defendant_registry": settlement.defendant_registry_url,
-                        "requires_admin_review": True,
-                        "timeout_hours": SAGA_TIMEOUT_HOURS
-                    },
-                    idempotency_key=f"saga_timeout:{settlement.id}"
-                )
-                
-                timed_out_ids.append(settlement.id)
-                
-                logger.warning(
-                    f"[Saga] Settlement {settlement.id} TIMED OUT "
-                    f"(was in {previous_state} for >{SAGA_TIMEOUT_HOURS}h). "
-                    f"Admin review required for dispute {settlement.dispute_id}."
-                )
-                
+                # V0683 83-FE: not while an administrator's decision on it runs (its drain commits between steps)
+                async with slash_order.one_decision(db, f"settlement-{settlement.id}"):
+                    if await self._time_out_one(db, settlement, now):
+                        timed_out_ids.append(settlement.id)
+            except slash_order.DecisionRunning:
+                logger.info(f"[Saga] Settlement {settlement.id}: a decision on it runs now; the next check reads it")
             except Exception as e:
                 logger.error(
                     f"[Saga] Error processing timeout for settlement {settlement.id}: {e}"
@@ -397,6 +366,77 @@ class SettlementSaga:
         
         return timed_out_ids
     
+    async def _time_out_one(self, db: AsyncSession, settlement: CrossRegistrySettlement, now: datetime) -> bool:
+        """One stale settlement, read again under its row lock (a decision may have ended it since the sweep read it):
+        its window starts again while its defendant's funds are held, or it times out. True when it timed out."""
+        settlement = (await db.execute(
+            select(CrossRegistrySettlement).where(CrossRegistrySettlement.id == settlement.id)
+            .with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+        if settlement is None or settlement.status in DECIDED_STATUSES \
+                or settlement.saga_state not in ("INITIATED", "SLASH_REQUESTED") \
+                or settlement.saga_timeout_at is None or settlement.saga_timeout_at >= now:
+            return False
+        # V0683 83-FE: a slash of this registry's agent whose funds a hold placed in enforce covers waits for a
+        # person (services/funds_hold.slash_gate): its window starts again instead of expiring under them
+        from . import funds_hold
+        gate = await funds_hold.slash_gate(db, settlement.defendant_did,
+                                           f"settlement-approve-{settlement.id}", "saga_timeout")
+        if gate is not None and gate.enforced:
+            settlement.saga_timeout_at = now + timedelta(hours=SAGA_TIMEOUT_HOURS)
+            settlement.saga_last_step_at = now
+            await db.commit()
+            logger.info(f"[Saga] Settlement {settlement.id}: its defendant's funds are held; the window "
+                        f"starts again ({SAGA_TIMEOUT_HOURS}h)")
+            return False
+        # V0683 83-FF: an approval that stopped after its slash took something leaves the settlement pending for a
+        # person to approve again; it does not expire as if nothing was taken (nor while the records cannot be read)
+        from . import slash_steps
+        steps = await slash_steps.made_for(db, *slash_steps.settlement_refs(settlement.id))
+        refused = slash_steps.refusal(steps)
+        if refused:
+            settlement.saga_timeout_at = now + timedelta(hours=SAGA_TIMEOUT_HOURS)
+            settlement.saga_last_step_at = now
+            await db.commit()
+            logger.warning(f"[Saga] Settlement {settlement.id} does not expire: {refused} The window starts again "
+                           f"({SAGA_TIMEOUT_HOURS}h)")
+            return False
+        previous_state = settlement.saga_state
+
+        # Transition to TIMED_OUT
+        settlement.saga_state = "TIMED_OUT"
+        settlement.saga_last_step_at = now
+        settlement.status = "EXPIRED"
+        settlement.error_message = (
+            f"Saga timeout after {SAGA_TIMEOUT_HOURS}h in state {previous_state}"
+        )
+
+        await db.commit()
+
+        # Emit timeout event
+        await self.event_emitter.emit(
+            event_type="SettlementTimeout",
+            aggregate_id=settlement.complainant_did,
+            aggregate_type="Settlement",
+            data={
+                "settlement_id": settlement.id,
+                "dispute_id": settlement.dispute_id,
+                "amount": settlement.requested_amount,
+                "timed_out_in_state": previous_state,
+                "defendant_did": settlement.defendant_did,
+                "defendant_registry": settlement.defendant_registry_url,
+                "requires_admin_review": True,
+                "timeout_hours": SAGA_TIMEOUT_HOURS
+            },
+            idempotency_key=f"saga_timeout:{settlement.id}"
+        )
+
+        logger.warning(
+            f"[Saga] Settlement {settlement.id} TIMED OUT "
+            f"(was in {previous_state} for >{SAGA_TIMEOUT_HOURS}h). "
+            f"Admin review required for dispute {settlement.dispute_id}."
+        )
+        return True
+
     async def get_saga_status(
         self,
         db: AsyncSession,

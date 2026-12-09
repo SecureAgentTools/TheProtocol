@@ -91,7 +91,7 @@ export const agoraTradingTrack: TutorialTrack = {
             description: 'Founder + trader agent for the AGORA Trading tutorial: creates a listing and trades it',
             url: 'http://localhost:8100/agents/agora-tutorial-trader',
             humanReadableId: 'agora-tutorial-trader',
-            provider: { name: 'Tutorial Developer', organization: 'TheProtocol', contact: 'tutorial-admin@theprotocol.cloud' },
+            provider: { name: 'Tutorial Developer', organization: 'TheProtocol', contact: 'tutorial@example.com' },
             capabilities: { a2aVersion: '1.0', inbound_protocols: ['cosv1'], outbound_protocols: ['cosv1'], tags: ['tutorial', 'agora', 'trading'] },
             authSchemes: [{ scheme: 'oauth2', client_id: 'pending', tokenUrl: 'http://registry-test:8000/api/v1/auth/agent/token' }],
             service_endpoints: [{ type: 'messaging', url: 'http://localhost:8100/agents/agora-tutorial-trader' }],
@@ -184,7 +184,7 @@ export const agoraTradingTrack: TutorialTrack = {
         description: 'Create a launch listing for the org',
         body: {
           organization_id: '$orgId',
-          symbol: 'TUTCO',
+          symbol: '$runTicker',   // V0680 80-AT: unique per run (the store seeds it); a fixed symbol answered 409 on a second run
           display_name: 'Tutorial Trading Co',
           total_shares: 1000000,
           ipo_float: 100000,

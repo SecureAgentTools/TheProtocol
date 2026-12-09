@@ -930,7 +930,7 @@ class EndpointsRegistry:
                 {"method": "GET", "path": "/admin/reactor/status", "auth": "developer", "description": "Reactor dispatch counter probe (quality gate)"},
             ],
             "flow_blocklist_enforcement": [
-                # Endpoints proxied via docker exec; listed for visibility in api-tester UI
+                # The flow calls the TEG on this registry's own TEG client; listed for visibility in api-tester UI
                 {"method": "POST", "path": "/admin/api-test/test-flow", "auth": "developer", "description": "Flow runs Phase 8 blocklist enforcement E2E (quality gate)"},
             ],
             "flow_reactor_batch_2": [
@@ -947,11 +947,11 @@ class EndpointsRegistry:
                 {"method": "POST", "path": "/admin/api-test/test-flow", "auth": "developer", "description": "Flow emits 7 events on sandboxalpha (default) or all surviving sandbox cloud-ops (quality gate)"},
             ],
             # 2026-04-28 — Phase 12.2: cross-frame blocklist propagation E2E.
-            # Block on mainframe, verify each operator's TEG independently has the
-            # DID via its own /admin/agents/blocklist (decentralized — no
-            # hub-and-spoke shortcut), then unblock and verify each clears.
+            # Suspend on mainframe (the reactor fans the block out to every peer), then
+            # reinstate. V0682: no route on a peer's registry reads its TEG's blocklist,
+            # so each peer's reading says not measured with the reason.
             "flow_cross_frame_blocklist_propagation": [
-                {"method": "POST", "path": "/admin/api-test/test-flow", "auth": "developer", "description": "Flow propagates blocks across all surviving sandbox cloud-ops independently (quality gate)"},
+                {"method": "POST", "path": "/admin/api-test/test-flow", "auth": "developer", "description": "Flow suspends and reinstates an agent; each peer's blocklist reading says not measured, with the reason"},
             ],
             # 2026-04-28 — Phase 12.3: provisioning-aware reactor coverage.
         }

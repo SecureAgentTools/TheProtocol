@@ -103,7 +103,9 @@ def tell_password_changed(developer_id: int, how: str) -> None:
 # ── the daily pass (the account deletion worker's turn, once a day on its leader) ─────────────────────────────────────
 
 API_KEY_NOTICE_DAYS = 14
-_LEGAL_MARK = "registry:legal:noticed_version"
+_LEGAL_MARK = "registry:legal:noticed_version"     # the set last announced, until V0683: read once to seed _DOC_MARKS, never written
+# V0683 83-GR: one mark per document people accept, each holding the version last announced
+_DOC_MARKS = {"terms": "registry:legal:noticed:terms", "operators": "registry:legal:noticed:operators"}
 
 
 async def remind_api_keys(db, now: Optional[datetime] = None) -> int:
@@ -130,35 +132,68 @@ async def remind_api_keys(db, now: Optional[datetime] = None) -> int:
 
 
 async def tell_terms_updated(db) -> int:
-    """legal.terms_updated, once per version of the legal set: every account that accepts the Terms again at its next
-    sign-in hears what changes and when (core/legal_versions.py). The first pass this registry runs records the version
-    it serves and says nothing (that version's change was announced when it was published)."""
+    """legal.terms_updated, once per version of each document people accept (the Terms; the Federation Operator Terms): whoever must accept
+    that document again at the next sign-in hears its version and the day it takes effect (core/legal_versions.py). V0683 83-GR: keyed on
+    each document's own version, never the set's, so a set that changes neither (2.8: the Privacy Policy alone) asks nobody and says
+    nothing. A document's first pass reads the set this registry last announced under the old mark: when that set is the one the document
+    took the version served in, or later, the version was announced and the mark is recorded silently; an older set or none, and it is said
+    now. The mark is set after the notice: a pass that fails before it says it on the next pass, and notify_once keeps it to once."""
+    from sqlalchemy import select
+    from agentvault_registry import models
     from agentvault_registry.background_tasks import push_notify
     from agentvault_registry.background_tasks.leader import get_redis
     from agentvault_registry.core import legal_versions as lv
-    from agentvault_registry.services.legal_acceptance import reconsent_required
+    from agentvault_registry.services.legal_acceptance import OPERATOR_BOUND_STATUSES, reconsent_required
     r = await get_redis()
     if r is None:
         return 0
-    seen = await r.get(_LEGAL_MARK)
-    seen = seen.decode() if isinstance(seen, (bytes, bytearray)) else seen
-    if seen == lv.DOCUMENTS_VERSION:
-        return 0
-    await r.set(_LEGAL_MARK, lv.DOCUMENTS_VERSION)
-    if seen is None:
-        return 0   # the first pass: the version served now was announced when it was published
-    rows = (await db.execute(text(
-        "SELECT id, tos_accepted_version FROM developers WHERE deleted_at IS NULL AND NOT is_suspended"))).all()
-    devs = [int(d) for d, v in rows if reconsent_required(v, lv.TOS_VERSION)]
-    if not devs:
-        return 0
-    await push_notify.notify_once(
-        f"legal.terms_updated:{lv.DOCUMENTS_VERSION}", "legal.terms_updated", devs, ttl_s=400 * 86400,
-        title="The terms change",
-        message=(f"Version {lv.DOCUMENTS_VERSION} of the terms takes effect on {lv.EFFECTIVE_LABEL}. Read what changes; "
-                 "you accept it at your next sign-in."),
-        tags="page_facing_up", click="/ui#/legal")
-    return len(devs)
+    told = 0
+
+    async def _read(key):
+        v = await r.get(key)
+        return v.decode() if isinstance(v, (bytes, bytearray)) else v
+    for doc, version, set_version, label in (
+            ("terms", lv.TOS_VERSION, lv.TERMS_SET_VERSION, lv.TERMS_EFFECTIVE_LABEL),
+            ("operators", lv.OPERATOR_TERMS_SET_VERSION, lv.OPERATOR_TERMS_SET_VERSION, lv.OPERATOR_TERMS_EFFECTIVE_LABEL)):
+        seen = await _read(_DOC_MARKS[doc])
+        if seen == version:
+            continue
+        if seen is None:
+            old = await _read(_LEGAL_MARK)
+            if old and not reconsent_required(old, set_version):
+                await r.set(_DOC_MARKS[doc], version)
+                continue    # the set it came with was announced under the old mark
+        if doc == "terms":
+            rows = (await db.execute(text(
+                "SELECT id, tos_accepted_version FROM developers WHERE deleted_at IS NULL AND NOT is_suspended"))).all()
+            devs = [int(d) for d, v in rows if reconsent_required(v, version)]
+            title = "The terms change"
+            message = (f"Version {version} of the Terms takes effect on {label}. Read what changes; "
+                       "you accept it at your next sign-in.")
+        else:
+            bound: set = set()
+            for m in (models.OperatorApplication, models.FrameRequest):
+                bound |= {int(d) for (d,) in (await db.execute(select(m.developer_id).where(m.status.in_(OPERATOR_BOUND_STATUSES)))).all()
+                          if d is not None}
+            if not bound:
+                await r.set(_DOC_MARKS[doc], version)
+                continue
+            accepted = {int(d) for (d,) in (await db.execute(select(models.LegalAcceptance.developer_id).where(
+                models.LegalAcceptance.document == "operators", models.LegalAcceptance.version == version))).all() if d is not None}
+            live = {int(d) for (d,) in (await db.execute(select(models.Developer.id).where(
+                models.Developer.id.in_(sorted(bound)), models.Developer.deleted_at.is_(None),
+                models.Developer.is_suspended.is_(False)))).all()}
+            devs = sorted(live - accepted)
+            title = "The operator terms change"
+            message = (f"A new version of the Federation Operator Terms takes effect on {label}. Read what changes; "
+                       "you accept it at your next sign-in.")
+        if devs:
+            await push_notify.notify_once(
+                f"legal.terms_updated:{doc}:{version}", "legal.terms_updated", devs, ttl_s=400 * 86400,
+                title=title, message=message, tags="page_facing_up", click="/ui#/legal")
+            told += len(devs)
+        await r.set(_DOC_MARKS[doc], version)
+    return told
 
 
 async def daily_pass(db) -> dict:

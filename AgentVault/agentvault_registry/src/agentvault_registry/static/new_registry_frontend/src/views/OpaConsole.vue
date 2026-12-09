@@ -11,7 +11,7 @@
   <div class="opa-page">
     <header class="opa-head">
       <div class="opa-head-l">
-        <h1 class="opa-title">OPA POLICY CONSOLE</h1>
+        <h1 data-tour="opa-hero" class="opa-title">OPA POLICY CONSOLE</h1>
         <p class="opa-sub">Open Policy Agent · decision evidence and enforce-impact analysis</p>
       </div>
       <div class="opa-head-r">

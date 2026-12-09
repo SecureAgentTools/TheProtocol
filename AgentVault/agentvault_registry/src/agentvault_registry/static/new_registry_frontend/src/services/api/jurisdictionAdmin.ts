@@ -114,6 +114,8 @@ export const jurisdictionAdminService = {
     authorizations: RegulatoryAuthorization[]
     actions: string[]
     display_only_actions: string[]
+    /** V0680 80-RC: an act's earlier id -> its current id (a registry before V0680 sends none) */
+    action_aliases?: Record<string, string>
     mode: string
   }> {
     const { data } = await apiClient.get(`${ADMIN_BASE}/authorizations`, {

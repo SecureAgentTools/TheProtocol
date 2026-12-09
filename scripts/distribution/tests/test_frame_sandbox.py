@@ -274,3 +274,121 @@ def test_the_lane_opens_once_and_a_second_run_recreates_nothing(tmp_path, monkey
     fs.prepare_same_host(a, b, parent, progress)
     assert not [c for c in calls if "up" in c]
     assert sum("open already" in n for n in progress.notes) == 2
+
+
+# ── V0683 83-SM: the tester's second developer is made at standup ────────────────────────────────────────────────────────
+
+DEV_EMAIL = "developer@test.sandbox"
+DEV_PW = "the-sets-developer-password-A1!"
+ADMIN_PW = "the-sets-admin-password-B2!"
+FIXTURES = {"SANDBOX_ADMIN_PASSWORD": ADMIN_PW, "SANDBOX_DEVELOPER_PASSWORD": DEV_PW}
+
+
+class _Registry:
+    """A frame's developers over the calls the standup makes: login, register, the admin's list and force-email-verify."""
+
+    def __init__(self, developers):
+        self.devs = {e: {"id": 10 + i, "password": p, "verified": v} for i, (e, p, v) in enumerate(developers)}
+        self.calls = []
+
+    def http(self, method, url, body=None, headers=None, form=False, timeout=90):
+        path = url.split("127.0.0.1:9", 1)[1][3:] if "127.0.0.1:9" in url else url
+        self.calls.append((method, path.split("?")[0], dict(body or {})))
+        if path.endswith("/auth/login"):
+            d = self.devs.get(body["username"])
+            if d and d["password"] == body["password"] and d["verified"]:
+                return 200, {"access_token": "jwt-" + body["username"]}
+            return 401, {"detail": "Incorrect username or password"}
+        if path.endswith("/auth/register"):
+            if body["email"] in self.devs:
+                return 400, {"detail": "Email already registered"}
+            self.devs[body["email"]] = {"id": 10 + len(self.devs), "password": body["password"], "verified": False}
+            return 201, {"id": self.devs[body["email"]]["id"]}
+        if "/admin/developers?search=" in path:
+            email = path.split("search=")[1].split("&")[0].replace("%40", "@")
+            d = self.devs.get(email)
+            return 200, {"items": [{"id": d["id"], "email": email}] if d else []}
+        if path.endswith("/force-email-verify"):
+            did = int(path.split("/admin/developers/")[1].split("/")[0])
+            for d in self.devs.values():
+                if d["id"] == did:
+                    d["verified"] = True
+            return 200, {"verified": True}
+        raise AssertionError(f"a call this fake does not know: {method} {path}")
+
+
+class _Fr:
+    name = "larchsbx"
+    base = "http://127.0.0.1:9000"
+
+    def token(self):
+        return {"Authorization": "Bearer admin-jwt"}
+
+
+def _stand(monkeypatch, developers):
+    reg = _Registry(developers)
+    monkeypatch.setattr(fs, "http", reg.http)
+    return reg
+
+
+def _ready(monkeypatch, tmp_path, reg):
+    fx = tmp_path / "fixtures.json"
+    fx.write_text(json.dumps(FIXTURES))
+    progress = _Progress()
+    fs.step_ready({"a": _Fr()}, str(fx), progress)
+    return progress
+
+
+def test_a_second_developer_that_logs_in_is_left_alone(monkeypatch, tmp_path):
+    reg = _stand(monkeypatch, [("admin@test.sandbox", ADMIN_PW, True), (DEV_EMAIL, DEV_PW, True)])
+    progress = _ready(monkeypatch, tmp_path, reg)
+    assert not [c for c in reg.calls if c[1].endswith(("/auth/register", "/force-email-verify"))]
+    assert any("second developer logs in" in n for n in progress.notes)
+
+
+def test_a_frame_with_its_admin_and_no_second_developer_gets_one_that_logs_in(monkeypatch, tmp_path):
+    """sbx-beta on 2026-12-05: the admin there, no developer@test.sandbox at all."""
+    reg = _stand(monkeypatch, [("admin@test.sandbox", ADMIN_PW, True)])
+    progress = _ready(monkeypatch, tmp_path, reg)
+    made = reg.devs[DEV_EMAIL]
+    assert made["password"] == DEV_PW and made["verified"] is True, "registered with the set's password, verified by the admin"
+    verify = [c for c in reg.calls if c[1].endswith("/force-email-verify")]
+    assert len(verify) == 1 and f"/admin/developers/{made['id']}/" in verify[0][1]
+    assert any("was made and verified" in n for n in progress.notes)
+    assert DEV_PW not in " ".join(progress.notes), "a password is never a note"
+
+
+def test_an_account_that_was_registered_and_never_verified_is_verified(monkeypatch, tmp_path):
+    reg = _stand(monkeypatch, [("admin@test.sandbox", ADMIN_PW, True), (DEV_EMAIL, DEV_PW, False)])
+    _ready(monkeypatch, tmp_path, reg)
+    assert reg.devs[DEV_EMAIL]["verified"] is True
+
+
+def test_an_account_under_an_older_password_fails_the_standup_and_says_the_way_out(monkeypatch, tmp_path):
+    """sbx-alpha: developer 3 holds the password of an older env. Registering cannot change it, so this fails, loudly."""
+    import pytest
+    reg = _stand(monkeypatch, [("admin@test.sandbox", ADMIN_PW, True), (DEV_EMAIL, "an-older-password-C3!", True)])
+    with pytest.raises(fs.StepFailed) as e:
+        _ready(monkeypatch, tmp_path, reg)
+    text = str(e.value)
+    assert "second developer" in text and "cannot log in" in text and "HTTP 401" in text and "seed heals it" in text
+    assert DEV_PW not in text and "an-older-password-C3!" not in text
+    assert reg.devs[DEV_EMAIL]["password"] == "an-older-password-C3!", "nothing was overwritten"
+
+
+def test_a_set_without_the_developer_password_is_refused_not_guessed(monkeypatch, tmp_path):
+    import pytest
+    reg = _stand(monkeypatch, [("admin@test.sandbox", ADMIN_PW, True)])
+    fx = tmp_path / "fixtures.json"
+    fx.write_text(json.dumps({"SANDBOX_ADMIN_PASSWORD": ADMIN_PW}))
+    with pytest.raises(fs.StepFailed, match="SANDBOX_DEVELOPER_PASSWORD"):
+        fs.step_ready({"a": _Fr()}, str(fx), _Progress())
+    assert DEV_EMAIL not in reg.devs
+
+
+def test_the_admin_still_refuses_first(monkeypatch, tmp_path):
+    import pytest
+    reg = _stand(monkeypatch, [("admin@test.sandbox", "another-admin-password-D4!", True)])
+    with pytest.raises(fs.StepFailed, match="seeded admin cannot log in"):
+        _ready(monkeypatch, tmp_path, reg)
+    assert not [c for c in reg.calls if c[1].endswith("/auth/register")], "no account is made on a frame the suite would refuse"

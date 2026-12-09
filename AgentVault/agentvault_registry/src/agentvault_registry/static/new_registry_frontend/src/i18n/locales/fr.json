@@ -6251,6 +6251,34 @@
     "webhook_failing": {
       "desc": "Signalé avant la désactivation du webhook.",
       "label": "Les envois du webhook échouent"
+    },
+    "agent_funds_held": {
+      "label": "Fonds de l'agent retenus"
+    },
+    "agent_funds_escalated": {
+      "label": "Une sanction peut prélever des fonds retenus"
+    },
+    "agent_funds_released": {
+      "label": "Fin de la retenue des fonds de l'agent"
+    },
+    "enforcement_funds_hold_ending": {
+      "label": "Une retenue de fonds prend fin sous un jour"
+    },
+    "forensic_finding_high": {
+      "label": "Un constat forensique élevé est ouvert"
+    },
+    "enforcement_funds_hold_teg_gone": {
+      "label": "Une retenue de fonds manque au TEG"
+    },
+    "enforcement_slash_decision_stopped": {
+      "label": "Une réduction s'est arrêtée et attend une personne"
+    },
+    "enforcement_slash_decision_conflict": {
+      "label": "Une décision de réduction a croisé une autre décision"
+    },
+    "security_device_removal": {
+      "label": "Une suppression d'appareil sur votre compte",
+      "desc": "Un appareil va être supprimé de votre compte, a été supprimé, ou sa suppression a été annulée. Toujours envoyé, sur tous les canaux."
     }
   },
   "notifications": {
@@ -7411,7 +7439,9 @@
       "unlocks": "Débloque : {what}",
       "waiting": "{n} en attente de décision",
       "whoDecides": "Le propriétaire de l'organisation ou un approbateur désigné décide de ceux-ci.",
-      "why": "Pourquoi"
+      "why": "Pourquoi",
+      "signCancelled": "L'empreinte n'a pas été donnée. Rien n'a été décidé.",
+      "signFailed": "Cet appareil n'a pas pu le confirmer. Rien n'a été décidé."
     },
     "picture": {
       "onHost": "Ce salon conserve ses fichiers sur son hôte : ils ne sont pas copiés sur ce registre."
@@ -8980,9 +9010,9 @@
       "bio": "Bio",
       "bioPlaceholder": "Architecte IA souverain…",
       "company": "Entreprise / organisation",
-      "companyPlaceholder": "TheProtocol",
+      "companyPlaceholder": "Votre entreprise",
       "displayName": "Nom d'affichage",
-      "displayNamePlaceholder": "Commandant",
+      "displayNamePlaceholder": "Votre nom",
       "email": "E-mail",
       "fleetStats": "Stats de flotte",
       "github": "URL GitHub",
@@ -9196,7 +9226,7 @@
     "stats": {
       "activePositions": "positions actives",
       "autoPushDaily": "Push auto quotidien à 00:00 UTC",
-      "portfolioValue": "Valeur du Portfolio",
+      "lockedTotal": "Verrouillé au total",
       "upTo": "Jusqu'à",
       "viewHistory": "Voir l'historique",
       "withLockBonus": "avec bonus de verrouillage"
@@ -10195,6 +10225,7 @@
       "approve": "Approuver",
       "approved": "Approuvé.",
       "changed": "Modifié depuis votre dernière décision",
+      "lineNotShown": "non affiché",
       "code": "code",
       "denied": "Refusé.",
       "deny": "Refuser",
@@ -10224,7 +10255,42 @@
       "deniedWhat": "Refusé : {what}.",
       "keyRefused": "La clé de signature de cet appareil n'a pas été acceptée : rien n'a donc été approuvé. Réactivez la signature sur cet appareil, ou refusez.",
       "notConfirmed": "Votre empreinte n'a pas été confirmée : rien n'a été envoyé. Approuvez à nouveau, ou refusez.",
-      "receiptsUnread": "Vos décisions précédentes n'ont pas pu être lues à l'instant : impossible donc de vérifier si cela a changé depuis la dernière."
+      "receiptsUnread": "Vos décisions précédentes n'ont pas pu être lues à l'instant : impossible donc de vérifier si cela a changé depuis la dernière.",
+      "cannotSign": "Cet appareil ne peut pas signer pour le moment.",
+      "cannotSignCode": "Saisissez plutôt un code de votre application d'authentification.",
+      "cannotSignDevice": "Cette décision demande l'empreinte d'un appareil enregistré : activez la signature sur cet appareil, ou confirmez-la sur un appareil enregistré.",
+      "needDevice": "Cette décision demande l'empreinte d'un appareil enregistré. Activez la signature sur cet appareil, ou confirmez-la sur un appareil enregistré.",
+      "ownDeviceAdd": "Cet appareil attend qu'un de vos appareils enregistrés l'approuve. Ouvrez Approbations sur l'un d'eux (sur un téléphone, Pocket puis Approbations ; sur un poste, le mode Pocket puis Approbations) et saisissez-y le code {code} affiché ici. D'ici là, cet appareil ne peut pas signer.",
+      "formPhone": "téléphone",
+      "formDesk": "ordinateur",
+      "formUnknown": "téléphone ou ordinateur",
+      "unnamedKey": "Une clé sans nom",
+      "enrolledOn": "enregistré le {when}",
+      "lastUsedOn": "dernière utilisation le {when}",
+      "lastUsedNone": "aucune utilisation enregistrée",
+      "ownDeviceAddWayOut": "Si vous ne pouvez accéder à aucun d'eux : ouvrez Pocket Frame et, sous « Push devices », supprimez l'appareil inaccessible avec un code de votre application d'authentification (pas encore d'application sur votre compte ? Activez-la d'abord dans les Paramètres). Une suppression par code attend 24 heures, et vos appareils enregistrés sont prévenus aussitôt et peuvent l'annuler. Une fois qu'elle est faite, appuyez à nouveau ici sur « Finish enrolling this device » : en tant que premier appareil de votre compte, il demande ce code.",
+      "openPocketFrame": "Ouvrir Pocket Frame",
+      "ownDeviceAddNoCode": "Cet appareil attend qu'un de vos appareils enregistrés l'approuve. Ouvrez Approbations sur l'un d'eux (sur un téléphone, Pocket puis Approbations ; sur un poste, le mode Pocket puis Approbations) et saisissez-y le code que cet appareil a affiché en demandant à être ajouté. D'ici là, cet appareil ne peut pas signer.",
+      "enrolWaitCode": "Approuvez ce poste sur l'un de vos appareils enregistrés : ouvrez-y Approbations (sur un téléphone, Pocket puis Approbations) et saisissez le code {code} affiché ici. Ce panneau termine de lui-même.",
+      "enrolWait": "Approuvez ce poste sur l'un de vos appareils enregistrés : ouvrez-y Approbations (sur un téléphone, Pocket puis Approbations). Ce panneau termine de lui-même.",
+      "enrolNeedsCode": "Le premier appareil d'un compte avec connexion à deux facteurs demande un code actuel de votre application d'authentification. Réactivez la signature pour en saisir un.",
+      "enrolTimedOut": "Aucun appareil enregistré n'a approuvé ce poste à temps. Réactivez la signature pour demander à nouveau.",
+      "enrolCodeLabel": "Saisissez un code actuel de votre application d'authentification pour ajouter ce poste comme premier appareil.",
+      "enrolCodeSend": "Envoyer le code",
+      "matchCodeLabel": "Saisissez le code affiché par le nouvel appareil. N'approuvez que si c'est vous qui ajoutez cet appareil.",
+      "matchCodeRemovalLabel": "Saisissez le code affiché sur l'écran où cette suppression a été demandée. N'approuvez que si c'est vous qui l'avez demandée.",
+      "matchCodeRemovalNeeded": "Saisissez le code affiché sur l'écran où cette suppression a été demandée avant de l'approuver.",
+      "matchCodeRemovalWrong": "Ce n'est pas le code affiché sur l'écran où cette suppression a été demandée. Encore {n} essais.",
+      "matchCodeRemovalRefused": "Ce n'était à nouveau pas le code affiché sur l'écran où cette suppression a été demandée : la suppression a été refusée. L'écran qui l'a demandée peut redemander.",
+      "matchCodeRecoveryLabel": "Saisissez le code affiché sur l'écran où cette récupération de compte a été demandée. N'approuvez que si c'est vous qui l'avez demandée.",
+      "matchCodeRecoveryNeeded": "Saisissez le code affiché sur l'écran où cette récupération de compte a été demandée avant de l'approuver.",
+      "matchCodeRecoveryWrong": "Ce n'est pas le code affiché sur l'écran où cette récupération de compte a été demandée. Encore {n} essais.",
+      "matchCodeRecoveryRefused": "Ce n'était à nouveau pas le code affiché sur l'écran où cette récupération de compte a été demandée : la récupération de compte a été refusée. L'écran qui l'a demandée peut redemander.",
+      "notDeniable": "Cette demande ne peut pas être refusée : approuvez-la pour garder l'appareil, ou laissez-la, et elle expire d'elle-même.",
+      "notDeniableRemoval": "Cette demande ne peut pas être refusée : laissez-la, et elle expire d'elle-même. Ne l'approuvez que si c'est vous qui avez demandé cette suppression.",
+      "matchCodeNeeded": "Saisissez le code affiché par le nouvel appareil avant de l'approuver.",
+      "matchCodeWrong": "Ce n'est pas le code affiché par le nouvel appareil. Encore {n} essais.",
+      "matchCodeRefused": "Ce n'était à nouveau pas le code affiché par le nouvel appareil : le nouvel appareil a été refusé. Il peut redemander."
     },
     "decisions": {
       "count": "{n} en attente",
@@ -10414,6 +10480,7 @@
     "shown": {
       "action": "Action",
       "agent": "Agent agissant",
+      "hand": "Via sa main",
       "amount": "Montant",
       "counterparty": "Contrepartie",
       "counterpartyHome": "Registre de la contrepartie",
@@ -10639,6 +10706,7 @@
     "readFailed": "Vos agents n'ont pas pu être lus à l'instant. Ils sont toujours là."
   },
   "tour": {
+    "actingAs": "Vous agissez en tant que {name}",
     "needsAgent": {
       "kicker": "AGIR EN TANT QU’AGENT",
       "title": "Ceci se fait en tant que l’un de vos agents",
@@ -10764,7 +10832,8 @@
       "stable": "stable",
       "hotfix": "correctif",
       "security": "sécurité"
-    }
+    },
+    "fullNote": "Lire la note complète"
   },
   "membership": {
     "stepUp": {
@@ -11980,7 +12049,38 @@
     "sigVerified": "Vérifiée",
     "sigVerifiedAlg": "Vérifiée ({alg})",
     "signature": "Signature",
-    "yes": "Oui"
+    "yes": "Oui",
+    "sections": {
+      "regulatedBy": "Champs de conformité, tels que la carte les publie"
+    },
+    "act": {
+      "declared": "Déclaré réglementé par l'opérateur, en mode {mode}.",
+      "declaredNoMode": "Déclaré réglementé par l'opérateur ; aucun mode n'est indiqué.",
+      "wholeRegistry": "Il est déclaré pour tout le registre.",
+      "perSubject": "Il est déclaré pour chaque sujet.",
+      "scope": "Sa portée déclarée : {scope}.",
+      "frame": "La déclaration nomme le frame régulateur dont le certificat peut le couvrir : {frame}.",
+      "authority": "L'opérateur nomme l'autorité : {authority}. C'est la déclaration de l'opérateur lui-même.",
+      "noAuthority": "L'opérateur ne nomme aucune autorité.",
+      "certificateOne": "1 certificat publié sur cette carte nomme cet acte : voir Certificats réglementaires.",
+      "certificateMany": "{n} certificats publiés sur cette carte nomment cet acte : voir Certificats réglementaires."
+    },
+    "declaredBy": {
+      "operator": "L'opérateur"
+    },
+    "fields": {
+      "compliance_jurisdiction_profile_name": "Profil juridictionnel",
+      "compliance_jurisdiction_profile_version": "Version du profil",
+      "compliance_jurisdiction_profile_features_denied": "Fonctions refusées par le profil",
+      "compliance_jurisdiction_profile_declared_at": "Profil déclaré",
+      "compliance_jurisdiction_profile_declared_by": "Profil déclaré par",
+      "compliance_jurisdiction_profile_profile_hash": "Empreinte du profil",
+      "compliance_regulatory_certificates": "Certificats réglementaires",
+      "compliance_regulators_trust_domain": "Domaine de confiance du frame régulateur",
+      "compliance_regulators_regulator": "Frame régulateur",
+      "compliance_regulators_demonstration": "Régulateur de démonstration",
+      "compliance_regulators_console_url": "Console du frame régulateur"
+    }
   },
   "registryHoverCard": {
     "agents": "Agents",
@@ -11990,7 +12090,9 @@
     "role": "Rôle",
     "software": "Logiciel",
     "statedOnCard": "selon sa carte",
-    "unknown": "inconnu"
+    "unknown": "inconnu",
+    "notPublished": "non publié",
+    "currency": "Devise"
   },
   "registryPlate": {
     "demonstration": "DÉMONSTRATION",
@@ -12045,6 +12147,114 @@
       "title": "Micro",
       "try": "Essayer",
       "tryStop": "Arrêter"
+    }
+  },
+  "topologyHover": {
+    "notPublished": "non publié",
+    "repNone": "Pas encore de confiance d'autres agents",
+    "repTop": "L'agent le plus fiable de ce registre",
+    "repRelative": "Par rapport à l'agent le plus fiable de ce registre, qui détient {max}",
+    "roleServiceMirror": "Service payant · reflété depuis {home}",
+    "roleService": "Service payant",
+    "roleMirror": "Reflété depuis {home}",
+    "roleAgent": "Agent sur {home}",
+    "roleAgentBare": "Agent",
+    "perCall": "par appel",
+    "perRequest": "par requête",
+    "activeMin": "Actif il y a {n} min",
+    "activeH": "Actif il y a {n} h",
+    "activeD": "Actif il y a {n} j",
+    "reachable": "Joignable",
+    "unreachable": "Injoignable",
+    "home": "Origine",
+    "bond": "Caution",
+    "bonded": "Caution déposée : {amount} {currency}",
+    "notBonded": "Sans caution ({status})",
+    "seen": "Vu",
+    "skills": "Compétences",
+    "price": "Prix",
+    "organisation": "Organisation",
+    "location": "Lieu",
+    "locationDeclared": "Déclaré par le propriétaire de l'agent",
+    "settled": "Travail réglé",
+    "settledTitle": "Travail de la Guild que ce registre a réglé et vérifié pour l'agent",
+    "currency": "Devise",
+    "version": "Version",
+    "agents": "Agents",
+    "provenToday": "aujourd'hui",
+    "provenDayAgo": "il y a 1 j",
+    "provenDaysAgo": "il y a {n} j",
+    "badgeAgent": "AGENT",
+    "badgeFederated": "FÉDÉRÉ",
+    "badgeRegistry": "REGISTRE",
+    "copied": "copié",
+    "copyHint": "C pour copier",
+    "proven": "PROUVÉ",
+    "provenVerified": "{n} vérifiés",
+    "provenCross": "{n} entre registres",
+    "provenOpenOne": "1 litige ouvert",
+    "provenOpenMany": "{n} litiges ouverts",
+    "provenLost": "{n} perdus",
+    "provenOnTime": "{x} à temps",
+    "provenSettled": "{x} réglé",
+    "provenClients": "{n} clients",
+    "provenLast": "dernier {when}",
+    "cosmetic": "Cosmétique",
+    "repTitle": "EigenTrust, tel que ce registre le publie : 1000 est son agent le plus fiable, chaque autre score se lit par rapport à lui",
+    "reputation": "Réputation",
+    "total": "Total",
+    "liquid": "Disponible",
+    "locked": "Verrouillé",
+    "txns": "Transactions",
+    "crossCurrency": "multidevise",
+    "status": "Statut",
+    "health": "Santé",
+    "hop": "Saut",
+    "hopLocal": "local",
+    "trust": "Confiance",
+    "globeRank": "Rang sur le globe",
+    "basisEvents": "selon son nombre d'événements au registre des transactions",
+    "basisReputationRank": "selon la réputation, parmi les agents affichés",
+    "orgPerCard": "selon sa carte",
+    "notPublishedLead": "Non publié :"
+  },
+  "deviceRemoval": {
+    "title": "Une suppression d'appareil est en attente",
+    "titleMany": "{n} suppressions d'appareils en attente",
+    "revokeKey": "{names} cesse de confirmer des actions pour vous {when}.",
+    "delete": "{names} est supprimé de votre compte {when}.",
+    "when": "le {date}",
+    "due": "dans quelques minutes",
+    "via": {
+      "totp": "Elle a été demandée avec votre code d'authentification.",
+      "none": "Elle a été demandée sans second facteur (ce compte n'en a pas).",
+      "admin": "Le support l'a demandée, comme récupération de compte.",
+      "other": "Aucun appareil enregistré ne l'a confirmée."
+    },
+    "notYou": "Ce n'est pas vous ? Annulez-la : l'empreinte de l'un de vos appareils enregistrés suffit.",
+    "cancel": "Annuler cette suppression",
+    "unnamed": "un appareil sans nom",
+    "cancelled": "La suppression a été annulée. Vos appareils sont prévenus.",
+    "alreadyDone": "Cette suppression n'était plus en attente : entre-temps, elle a été annulée ou elle a pris effet.",
+    "cancelledPartly": "La suppression a été annulée pour {kept}. Pour {gone}, elle avait déjà pris effet. Vos appareils sont prévenus.",
+    "failed": "La suppression n'a pas pu être annulée : {why}",
+    "failedShort": "La suppression n'a pas pu être annulée.",
+    "stepTitle": "Annuler une suppression d'appareil",
+    "stepLead": "Ici, seule l'empreinte de l'un de vos appareils enregistrés annule une suppression : confirmez-la sur cet appareil, ou dans Approbations sur un autre appareil enregistré. Le lien du courriel d'avis de la suppression l'annule aussi.",
+    "stepExpired": "Cette confirmation a expiré. Appuyez à nouveau sur « Annuler cette suppression ».",
+    "link": {
+      "tagline": "Sécurité du compte",
+      "title": "Annuler la suppression d'un appareil",
+      "lead": "Cette page annule la suppression d'appareil annoncée par son courriel. Le lien fonctionne une fois, jusqu'à ce que la suppression prenne effet, et ne demande aucune connexion.",
+      "missing": "Ce lien est incomplet. Ouvrez de nouveau le bouton du courriel.",
+      "confirm": "Annuler la suppression",
+      "working": "Annulation…",
+      "done": "La suppression a été annulée : {names} reste tel quel. Vos appareils sont prévenus.",
+      "next": "Si vous n'avez pas demandé cette suppression, quelqu'un d'autre peut peut-être se connecter à votre place : définissez un nouveau mot de passe depuis la page de connexion, puis vérifiez vos appareils et votre connexion à deux facteurs.",
+      "spent": "Ce lien n'annule plus rien : la suppression pour laquelle il a été envoyé a été annulée ou a pris effet, ou le lien a déjà servi.",
+      "replaced": "Un courriel plus récent a remplacé ce lien : la suppression est toujours en attente. Utilisez le bouton du courriel le plus récent à son sujet, ou annulez-la sur l'un de vos appareils enregistrés (Pocket, Approbations).",
+      "limited": "Trop de tentatives depuis ce réseau. Attendez une minute, puis appuyez de nouveau sur le bouton.",
+      "signIn": "Aller à la connexion"
     }
   }
 }

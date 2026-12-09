@@ -339,6 +339,23 @@ async def cycle(worker_id: str) -> AsyncIterator[CycleContext]:
 
 
 # --- reading ---------------------------------------------------------------
+async def state(worker_id: str) -> Optional[Dict[str, str]]:
+    """One worker's live stamp (last_outcome, last_cycle_at, last_success_at, last_error, last_stats, ...).
+
+    {} when the worker never stamped; None when the stamps cannot be read, which is unknown and never "fine".
+    Never raises.
+    """
+    try:
+        r = await _redis()
+        if r is None:
+            return None
+        raw = await r.hgetall(f"{STATE_PREFIX}{worker_id}") or {}
+        return {(k.decode() if isinstance(k, bytes) else k): (v.decode() if isinstance(v, bytes) else v)
+                for k, v in raw.items()}
+    except Exception:
+        return None
+
+
 async def snapshot() -> Dict[str, Any]:
     """Roster joined with live stamps. The admin rail's single source."""
     out: Dict[str, Any] = {"workers": [], "roster_size": 0}

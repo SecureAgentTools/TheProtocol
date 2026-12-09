@@ -801,9 +801,11 @@ async def _tester_targets(force: bool = False) -> List["_tt.Target"]:
     from ..core.federation_view import manifest_now
     from ..core.frame_posture import targets_itself
     m = await manifest_now() or {}
-    entries = _tt.candidate_entries(API_TEST_TARGET_URL, m.get("self"), m.get("peers") or [], targets_itself(API_TEST_TARGET_URL))
+    itself = targets_itself(API_TEST_TARGET_URL)
+    entries = _tt.candidate_entries(API_TEST_TARGET_URL, m.get("self"), m.get("peers") or [], itself)
     async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=4.0), follow_redirects=False) as cli:
-        data = await _tt.discover(entries, cli)
+        # V0680 80-MT: a console beside its target (EU's) also lists the sandbox registries in the target's own federation
+        data = await _tt.discover(entries, cli, from_target=not itself)
     _targets_cache.update(ts=now, data=data)
     return data
 
@@ -819,13 +821,14 @@ async def _choose_target(flow_name: str, target_key: Optional[str]) -> "_tt.Targ
     label = _SUPPORTED_FLOWS.get(flow_name, flow_name)
     for attempt in (0, 1):
         targets = await _tester_targets(force=bool(attempt))
+        choosable = _tt.offered(targets)     # V0680 80-MT: a registry read from the target's federation counts for the pair only
         if target_key:
-            t = next((x for x in targets if x.key == key_of(target_key)), None)
+            t = next((x for x in choosable if x.key == key_of(target_key)), None)
         else:
-            t = next((x for x in targets if x.source == "configured"), None)
+            t = next((x for x in choosable if x.source == "configured"), None)
         if t is None:
             if attempt:
-                listed = ", ".join(x.key for x in targets) or "none"
+                listed = ", ".join(x.key for x in choosable) or "none"
                 raise HTTPException(status_code=404, detail=(
                     f"unknown_target: this console lists no target {target_key!r} (it lists: {listed})" if target_key else
                     "no_target: this console has no configured tester target (API_TEST_TARGET_URL), so a run must name one"))
@@ -3109,7 +3112,7 @@ async def list_targets(
     _require_admin(current_developer)
     targets = await _tester_targets(force=refresh)
     rows = []
-    for t in targets:
+    for t in _tt.offered(targets):           # V0680 80-MT: the target's federation counts for the pair's fit below, never as a row
         offers = {}
         for flow in _SUPPORTED_FLOWS:
             ok, why = _tt.fits(_flow_needs(flow), t, targets)

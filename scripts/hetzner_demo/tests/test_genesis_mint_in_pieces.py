@@ -16,6 +16,7 @@ import types
 from decimal import Decimal
 
 import pytest
+from _pinned_source import registry_source
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -110,8 +111,6 @@ def test_the_ceiling_is_the_running_registrys_own_answer_and_a_failed_ask_falls_
 
 
 def test_the_ask_reads_the_knob_and_default_the_registry_validator_reads():
-    if not (REPO / "AgentVault/agentvault_registry/src/agentvault_registry/routers/teg_integration.py").exists():
-        pytest.skip("the registry source is not beside this tree")      # V0669 T5
-    rail_src = (REPO / "AgentVault/agentvault_registry/src/agentvault_registry/routers/teg_integration.py").read_text()
+    rail_src = registry_source("routers/teg_integration.py")             # V0669 T5 / 82-CA: at the stack's pin
     assert 'money_knob("TEG_MINT_MAX_AVT", "100000000")' in rail_src
     assert "money_knob('TEG_MINT_MAX_AVT', '100000000')" in ex._CEILING_PY

@@ -60,6 +60,11 @@
             <div v-else class="ps-route-err">{{ preview.error }}</div>
           </div>
 
+          <!-- V0683 83-PB: a payment to a machine names the machine (its registered name) and the permit or plan it
+               pays under before the confirm, which is the biometric step -->
+          <PayMachineNotice v-if="toDid.startsWith('did:')" :did="toDid" :permit="toDid === payRefDid ? payPermit : ''"
+                            :plan="toDid === payRefDid ? payPlan : ''" />
+
           <!-- §FOREIGNACT — a send from a foreign agent debits THAT registry's
                balance in THAT registry's currency. Say so before the confirm. -->
           <ActingContextNotice strong />
@@ -143,6 +148,7 @@ import { currentOwnCurrency } from '@/composables/useFrameManifest'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import Icon from '@/components/Icon.vue'
 import ActingContextNotice from '@/components/common/ActingContextNotice.vue'
+import PayMachineNotice from '@/components/physical/PayMachineNotice.vue'
 import { useAuthStore } from '@/stores/auth'
 import { usePocketAgent } from '@/composables/usePocketAgent'
 import { isDidLike, isUuidLike } from '@/services/bridge/identity'
@@ -164,7 +170,7 @@ const { t, tp } = useI18n()
 // focus enters on open, Tab cycles inside, and RETURNS to the opener on close.
 const trapEl = ref<HTMLElement | null>(null)
 const props = defineProps<{ open: boolean; mode: 'send' | 'receive'; ccy?: string
-  initialTo?: string; initialAmount?: string; initialMemo?: string }>()
+  initialTo?: string; initialAmount?: string; initialMemo?: string; initialPermit?: string; initialPlan?: string }>()
 useFocusTrap(trapEl, { activeWhen: computed(() => props.open) })
 /* `sent` carries the transaction reference. §OURSTATE-5a needs it: a priced
    first contact is proved by a transfer that already happened, and the proof
@@ -198,6 +204,11 @@ const fromDid = ref('')
 const toDid = ref('')
 const amount = ref('')
 const memo = ref('')
+// V0683 83-PB: the permit or plan a payment request names (a machine's tag or link); shown, never sent
+const payPermit = ref('')
+const payPlan = ref('')
+// the address the request named them for: a recipient typed over it pays under no permit or plan the tag named
+const payRefDid = ref('')
 const lock = usePocketLock()
 const nfc = usePocketNfc()
 const nfcMsg = ref('')
@@ -389,6 +400,9 @@ async function tapToPay() {
     toDid.value = req.to
     if (req.amount) amount.value = req.amount
     if (req.memo) memo.value = req.memo
+    payPermit.value = req.permit || ''
+    payPlan.value = req.plan || ''
+    payRefDid.value = req.to
     nfcMsg.value = t('pocket.send.requestRead', 'Payment request read — review and confirm.')
     try { (navigator as any).vibrate?.(8) } catch {}
   }
@@ -428,6 +442,9 @@ watch(() => props.open, (o) => {
     if (props.initialTo) toDid.value = props.initialTo
     if (props.initialAmount) amount.value = props.initialAmount
     if (props.initialMemo) memo.value = props.initialMemo
+    payPermit.value = props.initialPermit || ''
+    payPlan.value = props.initialPlan || ''
+    payRefDid.value = props.initialTo || ''
     if (props.mode === 'receive') makeQr()
   } else { nfc.stopScan() }
   // §OURSTATE-1 — immediate: a consumer that mounts the sheet ALREADY open

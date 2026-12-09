@@ -57,15 +57,22 @@
         <div class="pa-keystate">
           <Icon :name="deviceKeyEnrolled ? 'mdi:shield-check' : 'mdi:shield-off-outline'"
                 :class="deviceKeyEnrolled ? 'pa-ok' : 'pa-dim'" />
-          <span v-if="deviceKeyEnrolled">This device holds a signing key — approvals are signed, not just tapped.</span>
+          <span v-if="deviceKeyEnrolled" data-testid="pa-key-enrolled">This device holds a signing key — approvals are signed, not just tapped.</span>
+          <!-- V0683 83-PC: the browser holds a key the registry does not honour: it signs nothing until enrolled -->
+          <span v-else-if="keyState === 'unregistered'" data-testid="pa-key-unregistered">This device holds a key the registry
+            has not recorded (or has revoked), so it cannot sign yet. Finish enrolling it: one of your enrolled devices
+            approves it, or, for your account's first device, a code from your authenticator app.</span>
+          <span v-else-if="keyState === 'unknown'" data-testid="pa-key-unknown">Your devices could not be read, so whether
+            this device can sign is not known yet. Reload to read them again.</span>
           <span v-else-if="!keySupported">This browser can't hold a signing key. Confirmations fall back to a code.</span>
           <span v-else>No signing key on this device yet. Without one, a confirmation is only a tap.</span>
         </div>
-        <button v-if="keySupported && !deviceKeyEnrolled" class="pa-btn pa-btn-primary"
-                :disabled="enrolling" @click="enrolKey">
-          <Icon name="mdi:fingerprint" /> {{ enrolling ? 'Enrolling…' : 'Enable fingerprint signing' }}
+        <button v-if="keySupported && (keyState === 'none' || keyState === 'unregistered')" class="pa-btn pa-btn-primary"
+                :disabled="enrolling" data-testid="pa-enrol" @click="enrolKey">
+          <Icon name="mdi:fingerprint" /> {{ enrolling ? 'Enrolling…'
+            : keyState === 'unregistered' ? 'Finish enrolling this device' : 'Enable fingerprint signing' }}
         </button>
-        <button v-else-if="deviceKeyEnrolled" class="pa-btn" :disabled="enrolling" @click="revokeKey">
+        <button v-else-if="deviceKeyEnrolled" class="pa-btn" :disabled="enrolling" data-testid="pa-revoke" @click="revokeKey">
           <Icon name="mdi:key-remove" /> Revoke key
         </button>
       </div>
@@ -77,7 +84,11 @@
            implementation now serves both; what is genuinely per-surface — WHICH
            credential signs — is injected, because the phone signs with the Pocket
            biometric lock's key and the desk with its own. -->
-      <DecisionQueue variant="phone" :sign-with="pocketSign" @count="n => challengeCount = n" />
+      <!-- V0683 83-DW: removals that wait a day (a code confirmed them, or an account recovery asked them): cancelled here -->
+      <WaitingRemovals :removals="removals" @changed="refreshKeyState" />
+      <DecisionQueue variant="phone" :sign-with="pocketSign" :sign-ready="signReady" :sign-blocked="signBlocked"
+                     :own-device-ref="ownDeviceRef" :own-device-code="ownDeviceCode" :approvers="approvers"
+                     @count="n => challengeCount = n" />
 
       <p v-if="confirmMsg" class="pa-confirm-msg">{{ confirmMsg }}</p>
     </section>
@@ -202,7 +213,7 @@
          lists them first and its result says how many it checked. -->
     <ConfirmActionModal
       :show="globalConfirm" title="EMERGENCY — freeze ALL agents?"
-      :message="`This revokes <strong>every live capability permit and delegation grant</strong> on <strong>every agent you own</strong>. Agents keep running but lose ALL delegated authority instantly. There is no undo.`"
+      :message="`This revokes <strong>every live capability permit and delegation grant</strong> on <strong>every agent you own</strong>. Agents keep running but lose ALL delegated authority instantly. Where this registry offers the owner's freeze, each agent is also frozen: its own payments stop too, and lifting it takes your presence. There is no undo.`"
       tone="danger" :requiredMatch="'REVOKE'" reasonPlaceholder="Type REVOKE to confirm"
       confirmText="Freeze everything" busyText="Freezing…" :busy="sweeping"
       warningTitle="⚠ Irreversible" :warning="'Every agent you own is swept. Re-issue grants and tokens afterwards as needed.'"
@@ -210,7 +221,7 @@
 
     <ConfirmActionModal
       :show="panicConfirm" title="PANIC — revoke ALL authority?"
-      :message="`This revokes <strong>every</strong> live capability permit AND delegation grant on <strong>${escapeHtml(selectedName)}</strong>. Use it if this agent or a device is compromised. There is no undo.`"
+      :message="`This revokes <strong>every</strong> live capability permit AND delegation grant on <strong>${escapeHtml(selectedName)}</strong>, and freezes the agent where this registry offers the owner's freeze (lifting it takes your presence). Use it if this agent or a device is compromised. There is no undo.`"
       tone="danger" :requiredMatch="'REVOKE'" reasonPlaceholder="Type REVOKE to confirm"
       confirmText="Revoke everything" busyText="Revoking…" :busy="panicking"
       warningTitle="⚠ Irreversible" :warning="`${liveTokenCount} permit(s) + ${grants.filter(g => !g.revoked).length} grant(s) will be revoked.`"
@@ -226,7 +237,7 @@
 
 <script setup lang="ts">
 import { appLocale } from '@/services/appLocale'
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, unref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PocketChatApprovals from '@/views/pocket/PocketChatApprovals.vue'
@@ -246,6 +257,10 @@ import { useDeviceSigner } from '@/composables/useDeviceSigner'
 import { useThisDeviceApproval } from '@/composables/useThisDeviceApproval'
 import { parseStepUp } from '@/services/membership/membership'
 import DecisionQueue from '@/components/cockpit/DecisionQueue.vue'
+import { approversFor, deviceAddTail, deviceKeyState, enrolledRowFor, matchCode, waitingRemovals, type Approver, type DeviceKeyState, type RemovalGroup } from '@/services/cockpit/deviceKey'   // V0683 83-PC, 83-DW
+import WaitingRemovals from '@/components/cockpit/WaitingRemovals.vue'   // V0683 83-DW
+import type { RemovalAnswer } from '@/services/api/liability'
+import { refusalMessage } from '@/services/api/refusal'   // V0683 83-DW
 
 const lock = usePocketLock()
 const thisDevice = useThisDeviceApproval()
@@ -255,8 +270,18 @@ const signer = useDeviceSigner()
 const keySupported = signer.supported
 const liabilityLive = ref(false)        // false when the registry runs LIABILITY_MODE=off (404)
 const challengeCount = ref(0)   // reported by the shared queue, for the header count
-const deviceKeyEnrolled = ref(false)
-const pushDeviceId = ref<number | null>(null)
+/* V0683 83-PC: where this device's key stands, from the registry's row for it (services/cockpit/deviceKey). The banner,
+ * the buttons and the queue follow it: a key the browser holds and the registry has not recorded (or has revoked) signs
+ * nothing until its enrolment is finished, and revoking reaches only this device's own row. */
+const keyState = ref<DeviceKeyState>('none')
+const deviceKeyEnrolled = computed(() => keyState.value === 'enrolled')
+/** The tail a new device's approval carries for this device's own key: the queue says that one is waited on elsewhere. */
+const ownDeviceRef = ref<string | null>(null)
+/** The account's other enrolled devices: the ones that can approve this device's key, named for the queue's notice. */
+const approvers = ref<Approver[]>([])
+/** V0683 83-DW: the code this device shows while its own approval waits, and the account's removals that wait */
+const ownDeviceCode = ref<string | null>(null)
+const removals = ref<RemovalGroup[]>([])
 const enrolling = ref(false)
 const confirmMsg = ref('')
 
@@ -267,15 +292,14 @@ async function loadConfirmations() {
     // The rows themselves belong to DecisionQueue.
     const [, devices] = await Promise.all([
       liabilityApi.pendingChallenges(),
-      devicePushApi.listMine().catch(() => ({ devices: [], total: 0 })),
+      devicePushApi.listMine().catch(() => null),
     ])
     liabilityLive.value = true
-    pushDeviceId.value = devices.devices?.[0]?.id ?? null
-    // enrolment lives on the SERVER now (the credential is in the phone's keystore, not ours)
-    // Enrolment is a property of THIS DEVICE, not of the account. Reading it from the server's
-    // device list made a second phone believe it was already enrolled, hide the enrol button, and
-    // then fail to sign with a credential it never had. The local credential is the one that signs.
-    deviceKeyEnrolled.value = !!pocketCredentialId()
+    // Enrolment is a property of THIS DEVICE, not of the account: the local credential is the one that signs (reading
+    // "any enrolled row" made a second phone believe it was enrolled). V0683 83-PC: and it signs only where the
+    // registry holds an enrolled row for that same credential. A list that could not be read is "not known", never
+    // "no key".
+    readKeyState(devices ? (devices.devices || []) : null)
   } catch (e: any) {
     // 404 = the feature is dark on this registry; stay quiet rather than showing a broken panel.
     if (e?.response?.status === 404) { liabilityLive.value = false; return }
@@ -284,6 +308,38 @@ async function loadConfirmations() {
     confirmMsg.value = 'Could not load confirmations: ' + (e?.response?.data?.detail || e?.message || 'request failed')
   }
 }
+
+/** V0683 83-PC: the banner, the queue's `signReady` and the own-approval notice, from one read of the account's devices. */
+function readKeyState(devices: any[] | null) {
+  const local = pocketCredentialId()
+  keyState.value = deviceKeyState(local, devices, !!unref(keySupported))
+  approvers.value = approversFor(local, devices)
+  if (devices) removals.value = waitingRemovals(devices)
+  if (!local) { ownDeviceRef.value = null; ownDeviceCode.value = null; return }
+  void deviceAddTail(local).then((tail) => { if (pocketCredentialId() === local) ownDeviceRef.value = tail })
+  void matchCode(local).then((code) => { if (pocketCredentialId() === local) ownDeviceCode.value = code })
+}
+/** V0683 83-PC: the same, from a fresh read of the account's devices (an enrolment that started or ended meanwhile,
+ *  here or on another screen of this app, or another device that approved this one). */
+async function refreshKeyState() {
+  const devs = await devicePushApi.listMine().catch(() => null)
+  readKeyState(devs ? (devs.devices || []) : null)
+}
+/** What the queue is told: true signs here, false cannot (with why), null not known (the signer is asked at the press). */
+const signReady = computed<boolean | null>(() => (keyState.value === 'enrolled' ? true
+  : keyState.value === 'unknown' ? null : false))
+const signBlocked = computed(() => {
+  switch (keyState.value) {
+    case 'unregistered':
+      return 'This device holds a key the registry has not recorded (or has revoked), so it cannot sign yet.'
+    case 'none':
+      return 'This device has no signing key yet.'
+    case 'unsupported':
+      return "This browser can't hold a signing key."
+    default:
+      return ''
+  }
+})
 
 async function enrolKey() {
   // Deliberately NOT gated on a push-device row. The unified endpoint creates its own row when
@@ -317,25 +373,47 @@ async function enrolKey() {
 // D6-850: while an enrolled device is asked to approve this new one, say where to look
 watch(() => lock.serverEnrol?.value, (v) => {
   if (enrolling.value && v?.state === 'waiting_device') confirmMsg.value = v.note
+  // V0683 83-PC: an enrolment makes a NEW key and waits for its approval: read this device's key again now, so the
+  // queue knows the approval it waits for as this device's own (said as a wait, never offered to answer or deny here),
+  // and again when the enrolment ends
+  if (v && v.state !== 'idle') void refreshKeyState()
 })
+// V0683 83-PC: while this device cannot sign, its key may be recorded meanwhile (another device approved it): read it
+// again on the queue's own rhythm and when the screen comes back, rather than only at the next reload. V0683 83-DW: an
+// enrolled device reads the account's devices again too, so a removal asked, cancelled or carried out elsewhere shows
+// while the page is open (Pocket's pages hold no socket to hear it on)
+let keyPoll: ReturnType<typeof setInterval> | null = null
+function keyBack() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+  if (liabilityLive.value) void refreshKeyState()
+}
 
 /** D6-850: a live key goes with the account's second factor. This phone holds an enrolled key, so it confirms the
  *  removal right here (the same consent as Approvals); otherwise the person approves it on another enrolled device. */
 async function revokeWithSecondFactor(target: number): Promise<boolean> {
   try {
-    await liabilityApi.revokeDeviceKey(target)
-    return true
+    return goneNow(await liabilityApi.revokeDeviceKey(target))
   } catch (e: any) {
     const step = e?.response?.status === 428 ? parseStepUp(e?.response?.data) : null
     if (!step) throw e
     if (!(await thisDevice.check())) {
-      confirmMsg.value = 'Confirm the removal in Approvals on an enrolled device (or with a code), then revoke again.'
+      // V0683 83-DW: the approving device types the code this screen shows
+      const code = typeof step.facts?.code === 'string' ? step.facts.code : ''
+      confirmMsg.value = code
+        ? `Confirm the removal in Approvals on an enrolled device, typing the code ${code} there, then revoke again.`
+        : 'Confirm the removal in Approvals on an enrolled device, then revoke again.'
       return false
     }
     await thisDevice.approve(step)
-    await liabilityApi.revokeDeviceKey(target, { challenge_id: step.challengeId })
-    return true
+    return goneNow(await liabilityApi.revokeDeviceKey(target, { challenge_id: step.challengeId }))
   }
+}
+/** V0683 83-DW: a removal the registry made wait (202, scheduled) has not happened: the key signs until it is due. */
+function goneNow(res: RemovalAnswer | undefined): boolean {
+  if (!res?.scheduled) return true
+  confirmMsg.value = 'The key\'s removal waits 24 hours. Your enrolled devices are told and can cancel it; this device signs until then.'
+  void refreshKeyState()
+  return false
 }
 
 async function revokeKey() {
@@ -345,19 +423,25 @@ async function revokeKey() {
     // that would disarm another phone and leave this one signing. A list that could not be read
     // is a failure to report (below), never "No signing key registered for this device" (§FESUITE, V0575).
     const devs = await devicePushApi.listMine()
-    const mine = (devs.devices || []).find((d: any) => d.webauthn_credential_id === pocketCredentialId())
-    const target = mine?.id ?? pushDeviceId.value
-    if (!target) { confirmMsg.value = 'No signing key registered for this device.'; return }
+    const local = pocketCredentialId()
+    const mine = enrolledRowFor(local, devs.devices || [])
+    // V0683 83-PC: only this device's own row, never the account's first one (that is another device's key)
+    const target = mine?.id ?? null
+    if (!target) {
+      readKeyState(devs.devices || [])
+      confirmMsg.value = 'The registry holds no key for this device, so there is nothing to revoke there.'
+      return
+    }
     if (!(await revokeWithSecondFactor(target))) return
     // #PK32 — disable() refuses while the credential vault is sealed under this
     // fingerprint key (dropping the lock then would strand the vault's only key).
     const off = lock.disable()
-    deviceKeyEnrolled.value = false
+    keyState.value = deviceKeyState(pocketCredentialId(), [], !!unref(keySupported))
     confirmMsg.value = off.ok
       ? 'Key revoked. Confirmations fall back to a code.'
       : `Key revoked server-side. ${off.reason}`
   } catch (e: any) {
-    confirmMsg.value = e?.response?.data?.detail || 'Could not revoke the key.'
+    confirmMsg.value = refusalMessage(e, 'Could not revoke the key.')   // V0683 83-DW: in words
   } finally { enrolling.value = false }
 }
 
@@ -374,8 +458,9 @@ async function pocketSign(challengeHashHex: string) {
   // the browser to sign with a key another phone holds — which fails, or opens the
   // passkey picker.
   const local = pocketCredentialId()
-  const signerDev = (devs.devices || []).find(
-    (d: any) => local && d.webauthn_credential_id === local && d.webauthn_enrolled)
+  // V0683 83-PC: what this read found is the banner's and the queue's state too (a key revoked or never recorded)
+  readKeyState(devs.devices || [])
+  const signerDev = enrolledRowFor(local, devs.devices || [])
   if (!signerDev) return null
   const a = await signer.sign(challengeHashHex, (signerDev as any).webauthn_credential_id)
   return { device_id: signerDev.id, ...a }
@@ -599,6 +684,22 @@ async function doRevokeToken() {
   finally { acting.value = false }
 }
 
+// V0683 83-PH: Pocket's freeze also freezes each agent where the registry offers the owner's freeze (OWNER_SUSPEND_MODE),
+// so the agent's own payments stop too, not only what rides a permit or a grant. 'off': the registry does not offer it
+// (asked once per sweep); 'stopped': the registry suspended or revoked it already; a failure counts like a failed revoke.
+type OwnerFreezeOutcome = 'frozen' | 'off' | 'stopped' | 'failed'
+async function ownerFreeze(did: string): Promise<OwnerFreezeOutcome> {
+  try {
+    await agentDelegationApi.ownerFreeze(did, 'Pocket freeze')
+    return 'frozen'
+  } catch (e: any) {
+    const code = e?.response?.data?.code
+    if (e?.response?.status === 409 && code === 'owner_freeze_off') return 'off'
+    if (e?.response?.status === 409 && (code === 'suspended_by_registry' || code === 'agent_revoked')) return 'stopped'
+    return 'failed'
+  }
+}
+
 function askPanic() { panicConfirm.value = true; err.value = '' }
 async function doPanic() {
   if (!selectedDid.value) return
@@ -620,11 +721,15 @@ async function doPanic() {
     const liveGrants = grants.value.filter((x) => !x.revoked)
     let grOk = 0
     for (const g of liveGrants) { try { await agentDelegationApi.revokeGrant(g.id); grOk++ } catch { failed++ } }
+    const frozen = await ownerFreeze(selectedDid.value)
+    if (frozen === 'failed') failed++
     panicConfirm.value = false
+    const froze = frozen === 'frozen' ? ' The agent is frozen.' : ''
     if (failed) {
-      err.value = `Panic INCOMPLETE — ${total} permit(s) + ${grOk} grant(s) revoked, but ${failed} revocation(s) FAILED and may still be live. Retry panic.`
+      err.value = `Panic INCOMPLETE — ${total} permit(s) + ${grOk} grant(s) revoked, but ${failed} step(s) FAILED`
+        + (frozen === 'failed' ? ' (the agent could not be frozen)' : '') + ` and may still be live. Retry panic.`
     } else {
-      flash(`Panic complete — ${total} capability permit(s) + ${grOk} grant(s) revoked.`)
+      flash(`Panic complete — ${total} capability permit(s) + ${grOk} grant(s) revoked.${froze}`)
     }
     await loadForAgent()
   } finally {
@@ -640,7 +745,8 @@ async function doGlobalPanic() {
     if (!okBio) { err.value = 'Biometric confirmation failed — nothing revoked.'; globalConfirm.value = false; return }
   }
   sweeping.value = true; err.value = ''
-  let tok = 0, gr = 0, touched = 0, revokeFails = 0, unreadable = 0
+  let tok = 0, gr = 0, touched = 0, revokeFails = 0, unreadable = 0, frozen = 0, freezeFails = 0
+  let freezeOffered = true
   try {
     // §POCKETBRIDGE2 W1.9 — "freeze ALL agents" must mean ALL: the sweep
     // enumerates the WHOLE fleet by pagination (the picker list is a top-30
@@ -676,17 +782,25 @@ async function doGlobalPanic() {
         for (const t of liveT) { try { const r = await agentDelegationApi.revokeCapability(a.did, t.id); tok += r?.revoked_count ?? 1 } catch { revokeFails++ } }
         for (const x of liveG) { try { await agentDelegationApi.revokeGrant(x.id); gr++ } catch { revokeFails++ } }
       } catch { unreadable++ /* keep sweeping — one broken agent must not stop the freeze, but it IS counted */ }
+      if (freezeOffered) {
+        const f = await ownerFreeze(a.did)
+        if (f === 'off') freezeOffered = false
+        else if (f === 'frozen') frozen++
+        else if (f === 'failed') freezeFails++
+      }
     }
     globalConfirm.value = false
-    if (revokeFails || unreadable) {
+    const froze = frozen ? ` ${frozen} agent(s) frozen.` : ''
+    if (revokeFails || unreadable || freezeFails) {
       err.value = `Freeze INCOMPLETE — ${tok} permit(s) + ${gr} grant(s) revoked across ${roster.length} agent(s), but `
-        + [revokeFails ? `${revokeFails} revocation(s) FAILED` : '', unreadable ? `${unreadable} agent(s) could not be checked` : '']
+        + [revokeFails ? `${revokeFails} revocation(s) FAILED` : '', unreadable ? `${unreadable} agent(s) could not be checked` : '',
+          freezeFails ? `${freezeFails} agent(s) could not be frozen` : '']
           .filter(Boolean).join(' and ')
-        + '. Authority may still be live there — retry the freeze.'
+        + `.${froze} Authority may still be live there — retry the freeze.`
     } else {
-      flash(tok + gr
+      flash((tok + gr
         ? `Emergency freeze complete — ${tok} permit(s) + ${gr} grant(s) revoked across ${touched} of ${roster.length} agent(s).`
-        : `Emergency sweep complete — checked ${roster.length} agent(s); nothing was live.`)
+        : `Emergency sweep complete — checked ${roster.length} agent(s); nothing was live.`) + froze)
     }
     if (selectedDid.value) await loadForAgent()
   } finally {
@@ -706,8 +820,14 @@ watch(() => route.query.panic, () => armFromQuery())
 
 onMounted(async () => {
   loadConfirmations()   // COCKPIT CARD: quiet no-op when the registry runs the feature dark
+  keyPoll = setInterval(keyBack, 20_000)
+  if (typeof window !== 'undefined') window.addEventListener('focus', keyBack)
   await loadAgents()
   armFromQuery()
+})
+onUnmounted(() => {
+  if (keyPoll) { clearInterval(keyPoll); keyPoll = null }
+  if (typeof window !== 'undefined') window.removeEventListener('focus', keyBack)
 })
 </script>
 

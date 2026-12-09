@@ -406,6 +406,7 @@ class sw_db:
         from tests import test_a2a_settle_sweep_asks_first as sw
         self.eng = sa.create_engine("sqlite://", poolclass=StaticPool)
         sw.T.__table__.create(self.eng)
+        sw.hold_table(self.eng)
         self.c = self.eng.connect()
 
         async def _remote(db, did):

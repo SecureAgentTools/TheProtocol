@@ -9,6 +9,9 @@
  * returns a constant.
  */
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { createHash } from 'node:crypto'
 import {
   buildPresentation, canonicalPresentation, presentationHash, RENDER_VERSION,
 } from './presentation'
@@ -39,6 +42,16 @@ describe('presentation hash', () => {
     const avt = { ...V2, currency: 'AVT' }
     expect(await presentationHash(buildPresentation(avt, t), 'en'))
       .not.toBe(await presentationHash(buildPresentation(V2, t), 'en'))
+  })
+
+  it('shows the hand that acts for the agent, and CHANGES when the hand changes (V0683 83-DZ)', async () => {
+    const byHand = { ...V2, acting_hand_did: 'did:theprotocol:hand-1' }
+    const line = buildPresentation(byHand, t).find(l => l.key === 'hand')
+    expect(line).toEqual({ key: 'hand', label: 'Through its hand', value: 'did:theprotocol:hand-1' })
+    expect(buildPresentation(V2, t).some(l => l.key === 'hand')).toBe(false)
+    const other = { ...V2, acting_hand_did: 'did:theprotocol:hand-2' }
+    expect(await presentationHash(buildPresentation(other, t), 'en'))
+      .not.toBe(await presentationHash(buildPresentation(byHand, t), 'en'))
   })
 
   it('CHANGES when the counterparty changes', async () => {
@@ -101,6 +114,47 @@ describe('presentation hash', () => {
 
   it('declares a render version, so a template change is not read as a mismatch', () => {
     expect(RENDER_VERSION).toMatch(/^cockpit-decision\/\d+$/)
+  })
+
+  // A change to any of these lists is a change to what a human is shown: move RENDER_VERSION with it and pin the new
+  // pair here, so two screens that showed different lines are never read as one showing something else.
+  it('moves its render version with the set of lines (V0683 83-DZ: the hand line is /3)', () => {
+    const keys = (f: Record<string, any>) => buildPresentation(f, t).map(l => l.key)
+    const money = { verb: 'contracts.engage', amount: '1', currency: 'ECU', counterparty_did: 'did:theprotocol:cp',
+                    counterparty_home_registry: 'eu.example', action_ref: 'ref-1', agent_did: 'did:theprotocol:a',
+                    acting_hand_did: 'did:theprotocol:h', mandate_id: 'lm-1' }
+    const chat = { action: 'chat.approval', decision: 'approve', titles: ['a'], artifact_sha256: ['ab'], production_impact: true }
+    const vote = { kind: 'governance.vote', proposal_id: 1, proposal_title: 'p', choice: 'for', season_id: 1,
+                   total_points: 3, weight: '2', registry: 'eu.example' }
+    expect({ version: RENDER_VERSION, money: keys(money), chat: keys(chat), vote: keys(vote) }).toEqual({
+      version: 'cockpit-decision/3',
+      money: ['verb', 'amount', 'counterparty', 'counterparty_home', 'action_ref', 'agent', 'hand', 'mandate'],
+      chat: ['verb', 'decision', 'requests', 'artifacts', 'production'],
+      vote: ['proposal', 'choice', 'season', 'points', 'weight', 'registry'],
+    })
+  })
+
+  it("moves its render version with the words of its lines in every bundle (each line's label is hashed)", () => {
+    // every word the renderer puts on a line, read off its own t() calls, as each bundle and the fallback say it
+    const src = readFileSync(resolve(__dirname, 'presentation.ts'), 'utf8')
+    const start = src.indexOf('export function buildPresentation')
+    const end = src.indexOf('\nexport ', start + 1)
+    const body = src.slice(start, end === -1 ? undefined : end)
+    const keys = [...body.matchAll(/t\('(cockpit\.[A-Za-z.]+)',\s*'([^']*)'\)/g)].map(m => [m[1], m[2]] as const)
+    expect(keys.length).toBe(25)
+    // every t( call of the renderer is read: one written another way would otherwise drop out of the pin unseen
+    expect(keys.length).toBe((body.match(/\bt\(/g) ?? []).length)
+    const at = (o: any, path: string) => path.split('.').reduce((v, k) => (v == null ? v : v[k]), o)
+    const words: Record<string, Record<string, string>> = { fallback: Object.fromEntries(keys) }
+    for (const loc of ['en', 'de', 'es', 'fr', 'pt', 'ru', 'ja', 'ko', 'zh']) {
+      const b = JSON.parse(readFileSync(resolve(__dirname, `../../i18n/locales/${loc}.json`), 'utf8'))
+      words[loc] = Object.fromEntries(keys.map(([k]) => [k, String(at(b, k) ?? '')]))
+    }
+    const digest = createHash('sha256').update(JSON.stringify(words)).digest('hex')
+    // a changed word, in any bundle, needs a new RENDER_VERSION with this pin: within one version, a phone on the old
+    // bundle and a desk on the new one would otherwise hash the same facts differently
+    expect({ version: RENDER_VERSION, words: digest }).toEqual({
+      version: 'cockpit-decision/3', words: 'd92b5e93abf26584f404e50ebbaf1bb5f83495368ee265a3149fce23a3c81cd7' })
   })
 })
 

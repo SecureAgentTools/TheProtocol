@@ -3,7 +3,7 @@
        day-one cast. Every name renders through OurStateIdentity (the
        Commander's identity mandate — one mount point, pixel-parity with
        Discover/My Agents). Errors render AS errors, never as empty (§PB2 W1). -->
-  <div ref="ptrEl" class="pk-main os-root" data-testid="os-root">
+  <div ref="ptrEl" class="pk-main os-root" data-testid="os-root" data-tour="ourchat-list">
     <div class="pk-ptr" :style="{ height: ptr.ptrH.value + 'px' }" aria-hidden="true">
       <Icon name="mdi:refresh" :class="{ 'pk-ptr-spin': ptr.ptrArmed.value }" />
     </div>
@@ -99,7 +99,9 @@
 
       <!-- Requests lane: the trust surfaces render ON the request (§6) -->
       <div v-for="c in rows" :key="c.id" class="os-row-wrap">
-        <button class="os-row" :data-testid="`os-row-${c.id}`"
+        <!-- V0680 80-TO: the OurChat tour opens the first room (or, with none, the first conversation) from here -->
+        <button class="os-row" :data-testid="`os-row-${c.id}`" :data-kind="c.kind"
+                :data-tour="c.kind === 'org' || c.kind === 'room' ? 'ourchat-room-row' : 'ourchat-row'"
                 @click="openThread(c)">
           <OurStateIdentity v-if="c.counterparty"
                             :ptype="identityKind(c.counterparty.ptype)"
@@ -176,7 +178,7 @@
       <div v-if="lane === 'active' && unopenedRooms.length" class="os-rooms" data-testid="os-rooms">
         <p class="os-rooms-head">{{ t('ourstate.rooms.section', 'Rooms') }}</p>
         <button v-for="r in unopenedRooms" :key="r.org_id" class="os-row"
-                :data-testid="`os-room-${r.org_id}`" @click="openRoom(r)">
+                :data-testid="`os-room-${r.org_id}`" data-tour="ourchat-room-row" @click="openRoom(r)">
           <OrgRoomAvatar class="os-proto-icon" :org="r.org" />
           <span class="os-row-body">
             <span class="os-row-name">{{ r.org_name }}

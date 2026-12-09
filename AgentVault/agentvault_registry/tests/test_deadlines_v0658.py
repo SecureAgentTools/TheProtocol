@@ -124,11 +124,31 @@ def test_the_lapse_days_are_seven_by_default_and_nonsense_falls_back(monkeypatch
 def test_a_contract_goes_to_dispute_after_the_same_grace(monkeypatch):
     from agentvault_registry.background_tasks import contract_reaper as cr
     from agentvault_registry.services import deadline_grace
+    from agentvault_registry.services import funds_hold
+    from datetime import timedelta
     monkeypatch.setattr(deadline_grace, "grace_hours", lambda: 30)
-    db = _Db([("UPDATE contracts SET status='disputed'", _Result([]))])
+    asked = []
+
+    async def nobody_waits(db, grace=None):
+        asked.append(("waiting_purses", grace))
+        return set()
+
+    async def not_held(db, waiting, payer, payee=None):
+        asked.append(("waits_in", payer, payee))
+        return False
+
+    # V0683 83-FE: the holds are read once (waiting_purses, with the same grace after a hold ends) and each overdue
+    # contract is asked by that read (waits_in): a held client's stays as it is, the others are disputed. Both
+    # statements carry the one grace
+    monkeypatch.setattr(funds_hold, "waiting_purses", nobody_waits)
+    monkeypatch.setattr(funds_hold, "waits_in", not_held)
+    db = _Db([("SELECT id, client_did", _Result([("ctr-1", "did:c", "did:p")])),
+              ("UPDATE contracts SET status='disputed'", _Result([]))])
     asyncio.run(cr._sweep_deadline_disputes(db))
-    sql, params = next((s, p) for s, p in db.calls if "UPDATE contracts SET status='disputed'" in s)
-    assert params.get("grace_h") == 30, (sql, params)
+    assert asked == [("waiting_purses", timedelta(hours=30)), ("waits_in", "did:c", "did:p")], asked
+    for needle in ("SELECT id, client_did", "UPDATE contracts SET status='disputed'"):
+        sql, params = next((s, p) for s, p in db.calls if needle in s)
+        assert params.get("grace_h") == 30, (sql, params)
 
 
 def test_the_guild_reminder_says_the_grace(monkeypatch):

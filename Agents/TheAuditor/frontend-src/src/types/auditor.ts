@@ -249,6 +249,81 @@ export interface FrameConfig {
   currency?: string
   public_only?: boolean
   public_read?: boolean
+  trust_domain?: string | null   // /api/auditor/frames names it; a seam pair is two trust domains
+}
+
+// V0677 77-S5: the seam between two frames (TPSA-SEAM-1.0). GET /api/auditor/seam answers each pair's newest signed row
+// ({id, pair, ts, payload, digest, prev_digest, signature, kid}); `payload` is the exact signed text of a SeamPayload.
+export interface SeamRow {
+  id: number
+  pair: string
+  ts: string
+  payload: string
+  digest: string
+  prev_digest: string | null
+  signature: string
+  kid: string
+}
+
+export interface SeamFrameRead {
+  frame: string
+  tegs: string[]
+  fx_teg: string | null
+  unit: string | null
+  from_seq: number
+  from_read_at: string | null
+  position: number
+  read_at: string | null
+  as_of: string | null
+  ties_from: string | null
+  ties_from_seq: number | null
+  ties_end: string | null
+  ties_end_seq: number | null
+}
+
+export interface SeamFinding {
+  class: string
+  path: string
+  id: string
+  from: string | null
+  to: string | null
+  reason: string | null
+  seq: number
+}
+
+export interface SeamCell { sent: string; refunded: string; credited: string; open: string }
+
+export interface SeamPayload {
+  standard: string
+  kind: string
+  pair: string
+  computed_at: string
+  chain_index: number
+  prev_digest: string | null
+  mode: string
+  deadlines_s: { fx: number; saga: number }
+  frames: SeamFrameRead[]
+  counts: Record<string, number>
+  not_measured_by_reason: Record<string, number>
+  sums: Record<string, Record<string, SeamCell>>
+  invariants: {
+    every_credit_has_a_send: boolean | null
+    one_unit_balances: boolean | null
+    fx_reserves_agree: boolean | null
+    reserves_match_their_moves: Record<string, boolean | null>
+  }
+  findings: SeamFinding[]
+  verdict: string
+}
+
+export interface SeamUnpaired { id: string; tier: string | null; reason: string }
+
+export interface SeamAnswer {
+  mode: string
+  standard: string
+  kid: string | null
+  pairs: SeamRow[]
+  unpaired: SeamUnpaired[]
 }
 
 export interface Maintenance {

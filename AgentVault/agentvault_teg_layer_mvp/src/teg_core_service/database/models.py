@@ -4,6 +4,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from sqlalchemy import Column, DateTime, Numeric, String, Enum as SQLEnum, Index, Integer, UniqueConstraint, Boolean, Text, ForeignKey
+from sqlalchemy import CheckConstraint, text as sa_text  # V0682 82-FH
 from sqlalchemy.orm import declarative_base  # §DEPS: its home since SQLAlchemy 1.4; the ext.declarative alias is deprecated
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -209,6 +210,98 @@ class TEGTransaction(Base):
         Index("idx_receiver_timestamp", "receiver_agent_id", "timestamp"),
         Index("idx_status_timestamp", "status", "timestamp"),
         Index("idx_reputation_signal_status", "reputation_signal_applied", "transaction_type", "status"),
+    )
+
+
+class FxPeerMove(Base):
+    """V0682 82-S1 (D32 B): the peer frame that asked for an FX move on this TEG, by the move's key (fx/move's
+    fxref:<key>). core/fx_peers caps each named peer's moves out of the FX reserve per 24 hours from these rows and the
+    ledger (the amount and the state stay in teg_transactions). One row per key: the last attempt's frame and time."""
+    __tablename__ = "fx_peer_moves"
+
+    idempotency_key = Column(String(128), primary_key=True)
+    peer_trust_domain = Column(String(255), nullable=False)
+    moved_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("ix_fx_peer_moves_peer_moved_at", "peer_trust_domain", "moved_at"),
+    )
+
+
+class TEGFundsHold(Base):
+    """V0682 82-FH: a funds hold on an account of this TEG (core/funds_hold). While it is active (released_at empty) no
+    route and no balance update takes the account's held units elsewhere, beyond what core/funds_hold lets pass. The
+    amount is empty for a hold on the whole account. The registry keeps the act behind each hold (who, why, the presence
+    proof, the statement of reasons); act_id names it, and the place route answers a repeated act from this row."""
+    __tablename__ = "teg_funds_holds"
+
+    hold_id = Column(String(40), primary_key=True)
+    agent_id = Column(String(255), nullable=False)
+    amount = Column(Numeric(precision=36, scale=18), nullable=True)
+    source = Column(String(16), nullable=False)
+    mode = Column(String(8), nullable=False)
+    act_id = Column(String(64), nullable=False, unique=True)
+    placed_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    renewed_at = Column(DateTime(timezone=True), nullable=True)
+    renew_act_id = Column(String(64), nullable=True)
+    released_at = Column(DateTime(timezone=True), nullable=True)
+    release_reason = Column(String(16), nullable=True)
+    release_act_id = Column(String(64), nullable=True)
+    # V0683 83-FE: the registry that placed the hold (empty on holds placed before it was recorded)
+    placed_by = Column(String(64), nullable=True)
+
+    __table_args__ = (
+        Index("ix_teg_funds_holds_active_agent", "agent_id", postgresql_where=sa_text("released_at IS NULL")),
+        Index("ix_teg_funds_holds_placed_by_active", "placed_by", postgresql_where=sa_text("released_at IS NULL")),
+        Index("ix_teg_funds_holds_agent_placed", "agent_id", "placed_at"),
+        CheckConstraint("amount IS NULL OR amount > 0", name="ck_teg_funds_holds_amount"),
+        CheckConstraint("mode IN ('shadow', 'enforce')", name="ck_teg_funds_holds_mode"),
+        CheckConstraint("source IN ('admin', 'claim', 'alarm', 'regulator')", name="ck_teg_funds_holds_source"),
+    )
+
+
+class TEGFundsHoldEscalation(Base):
+    """V0682 82-FH: an escalation of a funds hold, the most a slash may take out of the held account through the drain
+    into the treasury. The database check counts each debit that carries its mark (used_amount), in the debit's own
+    transaction, and refuses one that would pass max_amount. V0683 83-FE: it is for one named slash (slash_ref), and
+    the drain passes only when it names that slash."""
+    __tablename__ = "teg_funds_hold_escalations"
+
+    escalation_id = Column(String(64), primary_key=True)
+    hold_id = Column(String(40), ForeignKey("teg_funds_holds.hold_id"), nullable=False)
+    agent_id = Column(String(255), nullable=False)
+    max_amount = Column(Numeric(precision=36, scale=18), nullable=False)
+    used_amount = Column(Numeric(precision=36, scale=18), nullable=False, default=Decimal("0"), server_default="0")
+    act_id = Column(String(64), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    # V0683 83-FE: the one slash this escalation lets take units (empty on escalations recorded before: they let none)
+    slash_ref = Column(String(200), nullable=True)
+
+    __table_args__ = (
+        Index("ix_teg_funds_hold_escalations_hold", "hold_id"),
+        CheckConstraint("max_amount > 0", name="ck_teg_funds_hold_escalations_max"),
+        CheckConstraint("used_amount >= 0 AND used_amount <= max_amount", name="ck_teg_funds_hold_escalations_used"),
+    )
+
+
+class TEGFundsHoldBackstop(Base):
+    """V0682 82-FH: an update of a held account's balance the database check would refuse, written in shadow (and for a
+    hold placed in shadow): the evidence of which movers still need their route check before enforce."""
+    __tablename__ = "teg_funds_hold_backstop"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    agent_id = Column(String(255), nullable=False)
+    hold_ids = Column(Text, nullable=False)
+    debit = Column(Numeric(precision=36, scale=18), nullable=False)
+    entry_type = Column(String(48), nullable=True)
+    mark = Column(String(80), nullable=True)
+    decision = Column(String(16), nullable=False)
+    at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("ix_teg_funds_hold_backstop_at", "at"),
+        Index("ix_teg_funds_hold_backstop_agent", "agent_id"),
     )
 
 
@@ -552,7 +645,7 @@ class SystemConfig(Base):
     
     id = Column(Integer, primary_key=True)
     key = Column(String(100), unique=True, nullable=False)
-    value = Column(String(500), nullable=True)
+    value = Column(Text, nullable=True)   # V0682 82-S1: text, as 0001 created it (the model said String(500))
     updated_at = Column(
         DateTime(timezone=True),
         server_default=func.now(),

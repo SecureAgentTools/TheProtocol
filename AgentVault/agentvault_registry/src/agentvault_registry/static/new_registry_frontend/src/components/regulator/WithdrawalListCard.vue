@@ -3,7 +3,7 @@
   (services/regulator/certificate.readWithdrawalList): a list that does not verify is shown as unverified and its rows are not shown as facts.
 -->
 <template>
-  <section class="rgw" data-testid="rg-list" :data-state="list ? list.state : 'unavailable'">
+  <section class="rgw" data-testid="rg-list" data-tour="regulator-list" :data-state="list ? list.state : 'unavailable'">
     <p v-if="!list || list.state === 'unavailable'" class="rgw-note" data-testid="rg-list-unavailable">
       {{ t('regulator.list.unavailable', 'The withdrawal list could not be read or checked here, so this page cannot say which certificates are withdrawn.') }}
     </p>

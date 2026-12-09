@@ -252,8 +252,8 @@ async def list_all_peer_registries(
     count_result = await db.execute(count_stmt)
     total_count = count_result.scalar()
     
-    # Get paginated results
-    stmt = stmt.offset(skip).limit(limit)
+    # Get paginated results: ordered by the key before the page (V0680 80-PL: pages that partition the list)
+    stmt = crud_peer_registry.page(stmt, skip, limit)
     result = await db.execute(stmt)
     peer_registries = result.scalars().all()
     

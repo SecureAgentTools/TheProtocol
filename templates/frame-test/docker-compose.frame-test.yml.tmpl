@@ -111,7 +111,9 @@ services:
       POSTGRES_PASSWORD: ${PG_PASS_TEG}
     # §MTLSHOPS T3: TLS only over TCP, as {{REGISTRY_NAME}}-db above
     entrypoint: ["sh", "/opt/data-tls/pg-tls-sync.sh"]
-    command: postgres -c shared_buffers=128MB -c effective_cache_size=512MB -c work_mem=4MB -c ssl=on -c ssl_cert_file=/run/pgtls/server/svid.0.pem -c ssl_key_file=/run/pgtls/server/svid.0.key -c ssl_ca_file=/run/pgtls/server/bundle.0.pem -c ssl_min_protocol_version=TLSv1.2 -c hba_file=/opt/data-tls/pg_hba.conf
+    # V0682 82-S4: the TEG's async engine runs under a 15 s statement timeout, and a TEG stops at boot in production
+    # (ENVIRONMENT unset) when its database does not set one (main.py's engine-invariant check; contract R50).
+    command: postgres -c statement_timeout=15000 -c shared_buffers=128MB -c effective_cache_size=512MB -c work_mem=4MB -c ssl=on -c ssl_cert_file=/run/pgtls/server/svid.0.pem -c ssl_key_file=/run/pgtls/server/svid.0.key -c ssl_ca_file=/run/pgtls/server/bundle.0.pem -c ssl_min_protocol_version=TLSv1.2 -c hba_file=/opt/data-tls/pg_hba.conf
     tmpfs:
       - /run/pgtls:size=1m,mode=0755
     volumes:
@@ -882,6 +884,9 @@ services:
       # the TEG-to-TEG partner rule (enforce | shadow | off; the code default enforce, a frame born here shadow until its
       # trust with its peers is proven). A TEG image without the rule ignores it.
       CROSS_TEG_PARTNER_RULE_MODE: ${FT_TEG_CROSS_TEG_PARTNER_RULE_MODE}
+      # V0682 82-S4: the peer frames that may use this TEG's FX routes, each with a 24-hour cap in this TEG's units
+      # (`<trust domain>=<cap>,...`; a cap of 0 reads the reserve and moves nothing). Empty: no FX peer (contract R50).
+      TEG_FX_PEERS: ${FT_TEG_TEG_FX_PEERS}
       # ── the fresh posture, TEG side (D8 + the profile's TEG knobs) ──
       TEG_ONBOARDING_MINT_ENABLED: ${FT_TEG_TEG_ONBOARDING_MINT_ENABLED}
       TEG_STAKING_REWARD_CYCLE_ENABLED: ${FT_TEG_TEG_STAKING_REWARD_CYCLE_ENABLED}
@@ -977,6 +982,8 @@ services:
       EVENT_STORE_API_KEY: ${EVENT_STORE_INTERNAL_API_KEY}
       REDIS_URL: ${FT_REG_REDIS_URL}
       REGISTRY_NAME: ${FT_REG_REGISTRY_NAME}
+      DB_POOL_SIZE: ${FT_REG_DB_POOL_SIZE}
+      DB_MAX_OVERFLOW: ${FT_REG_DB_MAX_OVERFLOW}
       MINTING_AUTHORITY: ${FT_MINTING_AUTHORITY}
       # §SOVKIT K1 (2026-09-14): no KAFKA_* here. The registry writes over HTTP through the store's mTLS sidecar; the
       # broker is the store's alone (V0371 holds no producer; the env_file's bare KAFKA_ENABLED is false for older images).
@@ -1029,6 +1036,7 @@ services:
       EVENT_STORE_ENABLED: ${FT_REG_EVENT_STORE_ENABLED}
       FEDERATION_ENABLED: ${FT_REG_FEDERATION_ENABLED}
       EXCHANGE_ENABLED: ${FT_REG_EXCHANGE_ENABLED}
+      EXCHANGE_PASSPORT_ENABLED: ${FT_REG_EXCHANGE_PASSPORT_ENABLED}
       ZKP_PHASE_6_ENABLED: ${FT_REG_ZKP_PHASE_6_ENABLED}
       ZKP_PHASE_5_ENABLED: ${FT_REG_ZKP_PHASE_5_ENABLED}
       ZKP_PHASE_4_ENABLED: ${FT_REG_ZKP_PHASE_4_ENABLED}

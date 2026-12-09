@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Tuple, Dict, Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_, func
+from sqlalchemy import select, and_, func, text
 
 from ..models import Agent, EnforcementAction, GlobalTrustVector
 from ..crud.crud_enforcement import (
@@ -51,9 +51,34 @@ try:
 except Exception:  # noqa: BLE001 — metrics never break enforcement
     ENFORCEMENT_CACHE_ONLY_SLASH = None
 
+class _HeldBack(Exception):
+    """V0683 83-FE: a funds hold stopped the slash before anything was taken (services/funds_hold.slash_gate)."""
+
+    def __init__(self, gate: Any):
+        super().__init__(getattr(gate, "message", "the agent's funds are held"))
+        self.gate = gate
+
+
+class _Stopped(Exception):
+    """V0683 83-FF: the decision's lock ended before the decision did: the slash stopped before its next step
+    (services/slash_order.DecisionStopped)."""
+
+
 # V0658 (k): the order a slash drains from (the one default included), its counters and the drain itself live in
 # services/slash_order, the one path every slash takes (a local ruling here, a peer's slash request, an
 # administrator's approval of one).
+
+
+async def tell_admins(type_key: str, title: str, message: str, agent_did: str) -> None:
+    """V0683 83-FF: tells this registry's administrators, urgently, about a slash a person has to decide (never raises:
+    a notice that could not be sent is logged)."""
+    try:
+        from ..background_tasks.push_notify import notify, resolve_audience_developer_ids
+        people = sorted(set(await resolve_audience_developer_ids("admin")))
+        await notify(type_key, people, title=title, message=message[:1000], tags="lock", priority="max",
+                     click=f"/ui/#/admin/enforcement?agent={agent_did}")
+    except Exception as e:  # noqa: BLE001
+        logger.error("[EnforcementEngine] the notice %s was not sent (%s): %s", type_key, type(e).__name__, message)
 
 
 class EnforcementEngine:
@@ -100,7 +125,10 @@ class EnforcementEngine:
         )
         slash_percent: float = level_config.get("slash_percent", 10)
         pause_days: int = level_config.get("pause_days", 0)
-        admin_required: bool = level_config.get("admin_review_required", False)
+        # V0682 82-S2 (D30): a level waits for an administrator unless its policy says review is not required (the flag
+        # set to false: the default policy's levels 1 and 2, which execute on the ruling). A level without the flag, or
+        # a level the policy does not name, executed on the ruling with no review.
+        admin_required: bool = level_config.get("admin_review_required") is not False
 
         # Apply volume tier slash override if any
         if volume_tier:
@@ -172,11 +200,20 @@ class EnforcementEngine:
         if pause_days > 0:
             agent.rewards_paused_until = datetime.now(timezone.utc) + timedelta(days=pause_days)
 
-        # Step 7 — auto-suspend at level 4
+        # Step 7 — auto-suspend at level 4. V0682 82-S2 (F1): through coordinated suspension, as an administrator's
+        # suspension runs (the registry flip, the mTLS revoke, the TEG account and the cross-TEG block); it flipped the
+        # registry only. No administrator acted, so no actor. V0682 82-S2 (F20): recorded as the policy's, also over a
+        # suspension its owner's cascade placed, so the owner's reinstatement keeps it; an agent already suspended for
+        # another reason of its own, or revoked, stays as it is.
         if escalation_level >= 4 and "suspend" in action_types:
-            if agent.enforcement_status not in ("suspended", "revoked"):
-                agent.enforcement_status = "suspended"
-                agent.status = "suspended"
+            from .coordinated_suspension import SOURCE_DEVELOPER, SOURCE_ENFORCEMENT, SOURCE_OWNER, coordinated_agent_suspend
+            # V0683 83-PH: also over an owner's freeze, which the policy's suspension replaces (the owner can then no
+            # longer lift it)
+            held = agent.status == "suspended" and agent.suspension_source not in (SOURCE_DEVELOPER, SOURCE_OWNER)
+            if "revoked" not in (agent.status, agent.enforcement_status) and not held:
+                await coordinated_agent_suspend(
+                    db, agent, reason=f"enforcement level {escalation_level} (dispute {dispute_id})", actor=None,
+                    source=SOURCE_ENFORCEMENT)
 
         # Step 8 — the slash amount and the primary action (the plan's)
         slash_amount = plan["slash_amount"]
@@ -206,7 +243,12 @@ class EnforcementEngine:
 
         # Step 10 — if no admin review required, execute immediately
         if not admin_required:
-            action = await self.execute_enforcement_action(db, action)
+            from . import slash_order
+            try:
+                action = await self.execute_enforcement_action(db, action)
+            except slash_order.DecisionRunning:
+                # V0683 83-FE: an administrator's decision on the new action runs now; it decides it
+                logger.info("[EnforcementEngine] %s is being decided by an administrator now", action.id)
 
         # Emit to EventStore
         try:
@@ -230,6 +272,64 @@ class EnforcementEngine:
 
         return action
 
+    async def _wait_for_hold(self, db: AsyncSession, action: EnforcementAction, gate: Any) -> EnforcementAction:
+        """V0683 83-FE: a slash of a held agent waits for a person (services/funds_hold.slash_gate). What this
+        transaction wrote for the action (an approval's approver) is undone, the action stays pending_approval, and
+        the caller reads why on `action.funds_hold_wait`: an administrator escalates the hold for this slash
+        (slash-<action id>) and approves again, or approves again once the hold ended."""
+        await db.rollback()
+        await db.refresh(action)
+        action.funds_hold_wait = gate.detail()
+        logger.warning("[EnforcementEngine] %s %s of %s WAITS for its funds hold: %s", action.action_type, action.id,
+                       action.agent_did, gate.message)
+        return action
+
+    async def _decision_stopped(self, db: AsyncSession, action: EnforcementAction, words: str) -> EnforcementAction:
+        """V0683 83-FF: the decision's lock ended before the decision did (services/slash_order.one_decision), and the
+        slash stopped before its next step that forfeits or moves units. What it made stays made (services/slash_steps:
+        the next decision makes only the steps not yet made); what this transaction wrote since is undone, and the
+        approval this decision recorded is taken back (a step's commit had saved it), so the action stays
+        pending_approval for a person to decide again. The caller reads why on `action.decision_stopped`."""
+        from sqlalchemy import text
+        await db.rollback()
+        await db.refresh(action)        # the rollback expired it: read it back before any attribute is read
+        if action.status == "pending_approval" and action.approved_by is not None:
+            # a step's commit saved this decision's approval (no other one is recorded on an action still pending:
+            # crud_enforcement refuses a second approval)
+            await db.execute(text("UPDATE enforcement_actions SET approved_by = NULL WHERE id = :i "
+                                  "AND status = 'pending_approval' AND approved_by = :m"),
+                             {"i": action.id, "m": action.approved_by})
+            await db.commit()
+            await db.refresh(action)
+        action.decision_stopped = {"error": "slash_decision_stopped", "message": words,
+                                   "slash_ref": f"slash-{action.id}"}
+        logger.error("[EnforcementEngine] %s %s of %s STOPPED before its next step: %s", action.action_type, action.id,
+                     action.agent_did, words)
+        return action
+
+    async def _decision_conflict(self, db: AsyncSession, action: EnforcementAction,
+                                 now_status: Optional[str]) -> EnforcementAction:
+        """V0683 83-FF: another decision ended the action while this one made its steps (its lock ended during a step):
+        nothing this decision would write is written over it. What this transaction wrote since is undone, the steps it
+        made stay recorded (services/slash_steps), and the administrators are told: a person reads the action and its
+        steps and decides what follows. The caller reads why on `action.decision_conflict`."""
+        from . import slash_steps
+        ref = f"slash-{action.id}"
+        await db.rollback()
+        await db.refresh(action)
+        steps = await slash_steps.made_for(db, ref)
+        took = [] if steps is slash_steps.UNREADABLE else slash_steps.taken(steps)
+        words = (f"Another decision ended this action as {now_status or 'missing'} while this one made its steps"
+                 + (f" ({slash_steps.words(took)})" if took else "") + ". Nothing was written over it: a person reads "
+                 "the action and its steps and decides what follows.")
+        action.decision_conflict = {"error": "slash_decision_conflict", "message": words, "slash_ref": ref,
+                                    "steps_made": None if steps is slash_steps.UNREADABLE else [x.view() for x in steps]}
+        logger.error("[EnforcementEngine] %s %s of %s: CONFLICT at its end (now %s): %s", action.action_type, action.id,
+                     action.agent_did, now_status, words)
+        await tell_admins("enforcement.slash_decision_conflict", "A slash decision met another decision",
+                          f"Enforcement action {action.id} on {action.agent_did}: {words}", action.agent_did)
+        return action
+
     async def execute_enforcement_action(
         self,
         db: AsyncSession,
@@ -246,12 +346,52 @@ class EnforcementEngine:
         For warn:           no balance change, just mark executed
 
         Sets action.status = 'executed', action.executed_at = now().
+
+        V0683 83-FE: a slash runs as one decision at a time (services/slash_order.one_decision, which raises
+        DecisionRunning while another approval, or the rejection, of the same action runs): its drain commits between
+        its steps, which ends the row lock below.
         """
+        if action.action_type in ("slash_liquid", "slash_stake") and action.amount:
+            from . import slash_order
+            unreviewed = action.approved_by is None     # V0683 83-FF: a ruling's own execution, no person deciding it
+            action_id, agent_did = action.id, action.agent_did
+            async with slash_order.one_decision(db, f"enforcement-{action.id}"):
+                done = await self._execute_enforcement_action(db, action)
+            stopped = getattr(done, "decision_stopped", None)
+            if unreviewed and stopped:
+                # V0683 83-FF: no person decided this action, so no person read its stop: the administrators are told
+                # (it waits in their queue, with the steps it made)
+                await tell_admins("enforcement.slash_decision_stopped", "A slash stopped and waits for a person",
+                                  f"Enforcement action {action_id} on {agent_did} ran without review and stopped before "
+                                  f"its end: {stopped['message']} It waits in the enforcement queue.", agent_did)
+            return done
+        return await self._execute_enforcement_action(db, action)
+
+    async def _execute_enforcement_action(self, db: AsyncSession, action: EnforcementAction) -> EnforcementAction:
+        # V0682 82-S2 (F12): an action runs once. Lock its row and re-read it: an action another transaction executed,
+        # rejected or failed while this one waited is returned as it stands, not run again (the approval route holds the
+        # same lock from its approval on; the ruling's own execution of a level without review takes it here).
+        locked = (await db.execute(
+            select(EnforcementAction).where(EnforcementAction.id == action.id)
+            .with_for_update().execution_options(populate_existing=True)
+        )).scalar_one_or_none()
+        if locked is None or locked.status != "pending_approval":
+            return locked if locked is not None else action
+        action = locked
+
         agent = await self._get_agent(db, action.agent_did)
         if not agent:
             action.status = "failed"
             await db.commit()
             return action
+
+        if action.action_type in ("slash_liquid", "slash_stake") and action.amount:
+            # V0683 83-FE: a funds hold over the agent: the slash waits for a person, in every slash mode, and takes
+            # nothing (not the bond, not the locks, not the units)
+            from . import funds_hold
+            gate = await funds_hold.slash_gate(db, action.agent_did, f"slash-{action.id}", "enforcement")
+            if gate is not None and gate.waits:
+                return await self._wait_for_hold(db, action, gate)
 
         try:
             # §REPBOND (2026-09-05) — the per-registry SLASH WATERFALL (policy
@@ -301,7 +441,8 @@ class EnforcementEngine:
                 )
 
             elif action.action_type == "slash_stake" and action.amount:
-                from .force_unstake import get_force_unstake_service, ForceUnstakeError
+                from .force_unstake import get_force_unstake_service, ForceUnstakeError, FundsHeldError
+                from .slash_order import DecisionStopped
                 svc = get_force_unstake_service()
                 try:
                     await svc.force_unstake_for_slash(
@@ -311,6 +452,10 @@ class EnforcementEngine:
                         enforcement_action_id=action.id,
                         reason=f"Enforcement level {action.escalation_level} dispute slash",
                     )
+                except DecisionStopped as e:
+                    raise _Stopped(str(e))
+                except FundsHeldError as e:
+                    raise _HeldBack(e.gate)
                 except ForceUnstakeError as e:
                     logger.warning(
                         f"[EnforcementEngine] Force-unstake failed, falling back to liquid: {e}"
@@ -341,20 +486,40 @@ class EnforcementEngine:
                 agent.rewards_paused_until = None
 
             elif action.action_type == "suspend":
-                agent.enforcement_status = "suspended"
-                agent.status = "suspended"
+                # V0682 82-S2 (F1): coordinated, as every suspension; a revoked agent stays revoked
+                if "revoked" not in (agent.status, agent.enforcement_status):
+                    from .coordinated_suspension import SOURCE_ENFORCEMENT, coordinated_agent_suspend
+                    await coordinated_agent_suspend(db, agent, reason=f"enforcement action {action.id}", actor=None,
+                                                    source=SOURCE_ENFORCEMENT)
 
             elif action.action_type == "reinstate":
-                agent.enforcement_status = "active"
-                agent.status = "active"
+                if "revoked" not in (agent.status, agent.enforcement_status):
+                    from .coordinated_suspension import coordinated_agent_reinstate
+                    await coordinated_agent_reinstate(db, agent, actor=None)
                 agent.rewards_paused_until = None
 
             # warn: no balance change
+
+            # V0683 83-FF: the end is written only on the action this decision still decides: its row read again under
+            # its lock (a slash's drain committed between its steps, which ended the lock taken above) must still be
+            # pending, and the decision must still hold its lock (services/slash_order.one_decision); otherwise nothing
+            # is overwritten
+            now_status = (await db.execute(text("SELECT status FROM enforcement_actions WHERE id = :i FOR UPDATE"),
+                                           {"i": action.id})).scalar()
+            if now_status != "pending_approval":
+                return await self._decision_conflict(db, action, now_status)
+            from .slash_order import STOPPED_WORDS, decision_holds
+            if not await decision_holds(db):
+                raise _Stopped(STOPPED_WORDS)
 
             action.status = "executed"
             action.executed_at = datetime.now(timezone.utc)
             await db.commit()
 
+        except _HeldBack as held:
+            return await self._wait_for_hold(db, action, held.gate)
+        except _Stopped as stopped:
+            return await self._decision_stopped(db, action, str(stopped))
         except Exception as e:
             logger.error(f"[EnforcementEngine] Execute failed: {e}", exc_info=True)
             action.status = "failed"
@@ -465,6 +630,12 @@ class EnforcementEngine:
             reference_id=f"slash-{action.id}", actor="enforcement_engine",
             why=f"enforcement {action.action_type} L{action.escalation_level}", mode=mode,
             enforcement_action_id=action.id)
+        if drained.waited is not None:
+            # V0683 83-FE: a funds hold came in after the action's own check: nothing was taken, the action waits
+            raise _HeldBack(drained.waited)
+        if drained.stopped:
+            # V0683 83-FF: the decision's lock ended: what it made stays made, a person decides the slash again
+            raise _Stopped(drained.stopped)
         requested, shortfall, plan = drained.requested, drained.shortfall, drained.plan()
         verb = "TOOK" if mode == "enforce" else "WOULD TAKE"
         logger.log(

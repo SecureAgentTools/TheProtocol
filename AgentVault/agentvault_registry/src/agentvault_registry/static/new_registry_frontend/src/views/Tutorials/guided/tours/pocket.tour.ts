@@ -57,7 +57,7 @@ export const pocketTour: GuidedTour = {
     },
     {
       id: 'tabbar', title: 'Getting around', anchor: 'pk-tabbar', placement: 'top',
-      body: "Six tabs, thumb-reachable: **Home**, **Trade**, **Payments**, **Agents**, **Approvals**, **More**. Let's walk the rest.",
+      body: "Six tabs, thumb-reachable: **Home**, **Trade**, **Payments**, **Agents**, **OurChat**, **More**; **Approvals** is a door under **More**. Let's walk the rest.",
     },
     {
       id: 'trade', title: 'Trade: the AGORA market', anchor: 'pk-trade', placement: 'bottom', route: '/pocket/trade',
@@ -98,7 +98,7 @@ export const pocketTour: GuidedTour = {
     },
     {
       id: 'outro', title: "That's Pocket", placement: 'center',
-      body: "Balance and today's flow up top, markets and work in the middle, the assistant one tab away, the leash and the **EMERGENCY freeze** under Approvals.\n\nReplay this any time from **More → App tour**. Welcome aboard.",
+      body: "Balance and today's flow up top, markets and work in the middle, the assistant one tab away, the leash and the **EMERGENCY freeze** under **More → Approvals**.\n\nReplay this any time from **More → App tour**. Welcome aboard.",
     },
   ],
 }

@@ -24,13 +24,16 @@ the reason), and ``ok`` only when no check failed. It never raises: a document i
 
   agreement         a theprotocol.acceptance/1 as a registry records it: its members, a kind of the closed list, the one kind of checker
                     of that kind, on_pass gate, verdict_within_hours 1 to 720, and the binding the registry wrote; a hash_match commits
-                    {delivery_digest} and a schema test is {schema} (77-A2's params)
+                    {delivery_digest}, a schema test is {schema} (77-A2's params) and a tolerance test names numeric-tolerance/v1.0's
+                    parameters (theprotocol.compute.tolerance)
   agreement_digest  the verdict names this agreement's digest (and the registry recorded that digest, when it is given)
   binding           the agreement binds this work: its rail, its reference, its milestone and its spec's digest (needs ``work``)
   delivery          the verdict names this delivery's digest
   verdict           a theprotocol.acceptance-verdict/1: an outcome passed, failed or could_not_check, and an evidence digest; a hash_match
                     outcome is recomputed from the delivery (passed exactly when its digest is the one the agreement commits); a schema
-                    outcome is not (it needs the registry's JSON Schema subset and step bound): the registry's record decides it
+                    outcome is not (it needs the registry's JSON Schema subset and step bound): the registry's record decides it; a
+                    tolerance verdict that passes or fails names the committed opening as its evidence, and with the opening given
+                    (``opening=``) its outcome is recomputed from the delivery, exactly as the registry computed it
   checker           the verdict names the agreed checker
   independent       the checker is neither party of the work (needs the parties in ``work``; the registry's related-party rule, one
                     developer or one organization, at the agreement and at the verdict, is not repeated offline)
@@ -41,11 +44,12 @@ the reason), and ``ok`` only when no check failed. It never raises: a document i
 
 Command line:
     python -m theprotocol.registry.acceptance --agreement TEST.json (--order ORDER.json | --delivery DELIVERY.json) --key KEY.json
-        [--verdict VERDICT.json]
+        [--verdict VERDICT.json] [--opening OPENING.json]
 TEST.json is the registry's read of the work's test (GET /api/v1/acceptance/{rail}/{ref}) or a bare agreement; ORDER.json the order as a
 party reads it (GET /api/v1/guild/orders/{id}: the deliverable, the binding's work and the parties) and DELIVERY.json a bare deliverable;
 KEY.json the checker's key (an attestor's GET /api/v1/agents/{did}/public-key answer, a JWK or a list of them). Without --verdict the
-verdict is the read's for this delivery (the first one recorded, as the registry counts it). Whether a verdict is the one the registry
+verdict is the read's for this delivery (the first one recorded, as the registry counts it). OPENING.json is a tolerance test's
+opening, which the poster keeps (the registry records only its digest). Whether a verdict is the one the registry
 recorded is read from TEST.json's verdicts only: a verdict_digest a --verdict file carries (a recorded {verdict, verdict_digest}) is never
 taken for the registry's record. It reads only those files, prints one line
 per check and the verdict, and exits 0 when the verdict is valid and says passed, 3 when it is valid and says failed or could_not_check,
@@ -59,6 +63,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
+from ..compute import tolerance
 from ..quantum.receipts import ReceiptError, _b64url, _jwk_bytes, _unb64url, canonical, digest_of, same_key
 from ._needs import MISSING, cryptography_missing
 
@@ -66,8 +71,8 @@ AGREEMENT_TYPE = "theprotocol.acceptance/1"
 VERDICT_TYPE = "theprotocol.acceptance-verdict/1"
 VERDICT_PREFIX = b"theprotocol.acceptance-verdict/1\n"
 RAILS = ("guild_work_order", "contract_milestone")
-KINDS = ("schema", "hash_match", "ci", "attested")
-CHECKER_OF_KIND = {"schema": "registry", "hash_match": "registry", "ci": "host_checker", "attested": "agent"}
+KINDS = ("schema", "hash_match", "ci", "attested", "tolerance")
+CHECKER_OF_KIND = {"schema": "registry", "hash_match": "registry", "ci": "host_checker", "attested": "agent", "tolerance": "registry"}
 SIGNED_CHECKERS = ("agent", "host_checker")           # the registry's own verdict (a kind it recomputes) carries no signature
 OUTCOMES = ("passed", "failed", "could_not_check")
 MAX_VERDICT_HOURS = 720
@@ -182,6 +187,8 @@ def _agreement_problems(a: Any) -> List[str]:
         out.append("a hash_match test commits {delivery_digest: sha256:<hex>} and nothing else")
     elif kind == "schema" and not (set(params) == {"schema"} and isinstance(params["schema"], dict)):
         out.append("a schema test is {schema: an object} and nothing else")
+    elif kind == "tolerance":
+        out.extend(f"a tolerance test's {p}" for p in tolerance.params_problems(params))
     checker = a.get("checker")
     want = CHECKER_OF_KIND.get(kind)
     if want and not (isinstance(checker, dict) and checker.get("kind") == want
@@ -215,6 +222,25 @@ def recomputed_outcome(agreement: Any, delivery_digest: Optional[str]) -> Tuple[
     if delivery_digest == committed:
         return "passed", "the delivery's digest is the one the agreement commits"
     return "failed", "the delivery's digest is not the one the agreement commits"
+
+
+def tolerance_outcome(agreement: Any, delivery: Any, opening: Any) -> Tuple[Optional[str], str]:
+    """(the outcome, why) of a tolerance test on a delivery, computed with the opening the poster showed, as the registry
+    computes it (theprotocol.compute.tolerance, its bytes). (None, why) where it cannot be: the agreement is not a tolerance
+    test, or the opening is not the one it commits."""
+    if not isinstance(agreement, dict) or agreement.get("kind") != "tolerance":
+        return None, "not a tolerance test"
+    params = agreement.get("params") if isinstance(agreement.get("params"), dict) else {}
+    try:
+        if tolerance.params_problems(params):
+            return None, "the agreement's parameters are not a tolerance test's"
+        wrong = tolerance.opening_problems(params, opening)
+        if wrong:
+            return None, "the opening given: " + "; ".join(wrong)
+        outcome, reason, _counts = tolerance.outcome(params, opening, delivery)
+    except Exception as e:  # noqa: BLE001: never an exception out of a check
+        return None, f"the opening or the delivery cannot be read: {type(e).__name__}"
+    return outcome, reason
 
 
 def _digest(doc: Any) -> Tuple[Optional[str], str]:
@@ -273,9 +299,12 @@ def _parties(work: Mapping[str, Any]) -> List[str]:
 # ── the check ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def verify_acceptance(agreement: Any, delivery: Any, verdict: Any, *, checker_keys: Any = None, work: Optional[Mapping[str, Any]] = None,
-                      agreement_digest: Optional[str] = None, verdict_digest: Optional[str] = None) -> AcceptanceReport:
+                      agreement_digest: Optional[str] = None, verdict_digest: Optional[str] = None,
+                      opening: Any = None) -> AcceptanceReport:
     """Check an agreed test's verdict on a delivery offline (the module's text names each check). `work` is the work as its registry holds
-    it: rail, ref, seq, title and spec (an order) or terms (a milestone), and the parties (work_of_order builds it from an order's read)."""
+    it: rail, ref, seq, title and spec (an order) or terms (a milestone), and the parties (work_of_order builds it from an order's read).
+    `opening`: a tolerance test's opening, to recompute its verdict's outcome (an opening that is not the committed one fails the
+    verdict check: the recompute asked for cannot be made)."""
     checks: List[Check] = []
 
     def chk(cid: str, ok: Optional[bool], detail: str = "") -> None:
@@ -348,9 +377,23 @@ def verify_acceptance(agreement: Any, delivery: Any, verdict: Any, *, checker_ke
         if not (isinstance(v.get("evidence_digest"), str) and v["evidence_digest"].startswith("sha256:")):
             vp.append("evidence_digest is sha256:<hex> of what the checker examined")
     truth, because = recomputed_outcome(a, dd) if not problems else (None, "")
+    if kind == "tolerance" and not problems and v:
+        committed = a["params"].get("opening_digest")
+        if v.get("outcome") in ("passed", "failed") and v.get("evidence_digest") != committed:
+            vp.append(f"a tolerance verdict that passes or fails names the committed opening {_short(committed)} as its evidence, "
+                      f"not {_short(v.get('evidence_digest'))}")
+        if opening is not None:
+            got, why_got = tolerance_outcome(a, delivery, opening)
+            if got is None:
+                vp.append(f"not recomputed: {why_got}")
+            elif v.get("outcome") in ("passed", "failed"):
+                truth, because = got, why_got
+            else:
+                because = f"with the opening it gives {got}; the registry checks one delivery per opening"
     if truth and v.get("outcome") in OUTCOMES and v.get("outcome") != truth:
         vp.append(f"its outcome is {v.get('outcome')}, and the agreed test recomputed on this delivery gives {truth} ({because})")
-    chk("verdict", not vp, "; ".join(vp) if vp else str(v.get("outcome")) + (f", recomputed: {because}" if truth else ""))
+    chk("verdict", not vp, "; ".join(vp) if vp else str(v.get("outcome")) + (f", recomputed: {because}" if truth else
+                                                                         (f" ({because})" if because else "")))
 
     named = v.get("checker")
     chk("checker", bool(agreed) and named == agreed, "" if (agreed and named == agreed) else f"the verdict names {named}, the agreement {agreed}")
@@ -454,6 +497,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--verdict", help="the verdict (else the read's verdict for this delivery)")
     ap.add_argument("--key", action="append", default=[], help="the agreed checker's public key: an attestor's "
                                                                 "GET /api/v1/agents/{did}/public-key answer, a JWK or a list of JWKs")
+    ap.add_argument("--opening", help="a tolerance test's opening, which the poster keeps: its outcome is recomputed here")
     a = ap.parse_args(sys.argv[1:] if argv is None else argv)
     if cryptography_missing():
         print(MISSING)
@@ -471,6 +515,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             work, delivery = None, _load(a.delivery)
         keys = [k for path in a.key for k in _keys(_load(path))]
+        opening = _load(a.opening) if a.opening else None
     except (OSError, ValueError) as e:
         print(f"NOT VALID: {e}")
         return 1
@@ -497,7 +542,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         verdict, verdict_digest = recorded_verdict, recorded_vd
     try:
         report = verify_acceptance(agreement, delivery, verdict, checker_keys=keys, work=work, agreement_digest=recorded_digest,
-                                   verdict_digest=verdict_digest)
+                                   verdict_digest=verdict_digest, opening=opening)
     except Exception as e:  # noqa: BLE001: verify_acceptance never raises; should it, the line says so, never a traceback
         print(f"NOT VALID: the documents could not be checked ({type(e).__name__})")
         return 1

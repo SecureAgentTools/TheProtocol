@@ -1,7 +1,7 @@
 <!--
   V0664 C3 (order gwo_4110e12c11a69a93de878829) — TheProtocol Proxy. Public, no sign-in, no request: what the proxy is (bridge a
   system you keep, or migrate off it), how to install it and its first commands, the connector catalog (every source, action and
-  sink the SDK ships, each with its fields), and the eight recipes with their blueprints and run commands. Everything on this page
+  sink the SDK ships, each with its fields), and the recipes with their blueprints and run commands. Everything on this page
   is generated from the SDK (src/data/proxy/*.generated.json), never written a second time. The contract:
   sessionlogs2026/DESIGN_2026-11-14_PROXY_MIGRATE_CONSOLES.md, C3.
 -->
@@ -16,7 +16,7 @@
       </div>
     </header>
 
-    <section class="px-paths" :aria-label="t('proxy.pathsAria', 'Bridge or migrate')">
+    <section class="px-paths" data-tour="proxy-paths" :aria-label="t('proxy.pathsAria', 'Bridge or migrate')">
       <article class="px-path" data-testid="px-path-bridge">
         <h2>{{ t('proxy.bridgeTitle', 'Bridge a system that stays') }}</h2>
         <p>{{ t('proxy.bridgeBody', 'The system keeps running as it is. The proxy reads its exports, webhooks, tables, topics or SFTP folders and acts on TheProtocol as its own agent, each record exactly once.') }}</p>
@@ -29,13 +29,13 @@
       </article>
     </section>
 
-    <ul class="px-promises" :aria-label="t('proxy.promisesAria', 'What the proxy promises')">
+    <ul class="px-promises" data-tour="proxy-promises" :aria-label="t('proxy.promisesAria', 'What the proxy promises')">
       <li><strong>{{ t('proxy.p1Title', 'Once') }}</strong><span>{{ t('proxy.p1Body', 'A crash, a restart or a repeated delivery never sends a record twice.') }}</span></li>
       <li><strong>{{ t('proxy.p2Title', 'No secret in the file') }}</strong><span>{{ t('proxy.p2Body', 'A credential is named as env:NAME or file:/path; the spec never holds it.') }}</span></li>
       <li><strong>{{ t('proxy.p3Title', 'Least authority') }}</strong><span>{{ t('proxy.p3Body', 'Its agent holds only the permissions its mappings need.') }}</span></li>
     </ul>
 
-    <section class="px-install" data-testid="px-install">
+    <section class="px-install" data-testid="px-install" data-tour="proxy-install">
       <h2>{{ t('proxy.installTitle', 'Install and run') }}</h2>
       <p>{{ t('proxy.installBody', 'From PyPI: theprotocol-sdk carries the proxy since 0.8.0. The proxy runs as its own agent: create it in the console and keep its client_id and client_secret where the spec can name them.') }}</p>
       <pre class="px-code" data-testid="px-install-code" tabindex="0" role="region" :aria-label="t('proxy.installAria', 'Install and run: the commands')">{{ INSTALL.join('\n') }}</pre>
@@ -43,7 +43,7 @@
       <p class="px-fine">{{ t('proxy.runNote', 'A dry run maps every record and prints what it would send, sending nothing. --once stops when every source has finished; a receiver (a webhook, MQTT, TheProtocol\'s events) never finishes.') }}</p>
     </section>
 
-    <section class="px-catalog" data-testid="px-catalog">
+    <section class="px-catalog" data-testid="px-catalog" data-tour="proxy-catalog">
       <div class="px-section-head">
         <h2>{{ t('proxy.catalogTitle', 'The connectors') }}</h2>
         <span class="px-fine">{{ tp('proxy.catalogFrom', 'From theprotocol-sdk {v}', { v: SDK_VERSION }) }}</span>
@@ -80,17 +80,17 @@
       </div>
     </section>
 
-    <section class="px-recipes" data-testid="px-recipes">
+    <section class="px-recipes" data-testid="px-recipes" data-tour="proxy-recipes">
       <div class="px-section-head">
-        <h2>{{ t('proxy.recipesTitle', 'Eight recipes') }}</h2>
+        <h2>{{ t('proxy.recipesTitle', 'Nine recipes') }}</h2>
         <a :href="safeExternalUrl(PROXY_RECIPES_URL)" target="_blank" rel="noopener" class="px-fine px-link">{{ t('proxy.recipesRepo', 'The recipes in the repository') }}</a>
       </div>
-      <p class="px-fine">{{ t('proxy.recipesBody', 'A ready spec for eight of the blueprints, each with a fake of the system it connects, run end to end on the sandbox before it shipped.') }}</p>
+      <p class="px-fine">{{ t('proxy.recipesBody', 'A ready spec for nine of the blueprints, each with a fake of the system it connects, run end to end on the sandbox before it shipped.') }}</p>
       <ul class="px-recipe-list">
         <li v-for="r in RECIPES" :key="r.id" class="px-recipe" :data-testid="`px-recipe-${r.id}`">
           <header>
             <h3>{{ r.name }}</h3>
-            <RouterLink :to="{ name: 'blueprint-detail', params: { id: r.id } }" class="px-link" :data-testid="`px-recipe-bp-${r.id}`">{{ t('proxy.blueprint', 'Its blueprint') }}</RouterLink>
+            <RouterLink :to="{ name: 'blueprint-detail', params: { id: recipeBlueprintId(r.id) } }" class="px-link" :data-testid="`px-recipe-bp-${r.id}`">{{ t('proxy.blueprint', 'Its blueprint') }}</RouterLink>
           </header>
           <p class="px-recipe-sum">{{ r.summary }}</p>
           <dl class="px-recipe-table">
@@ -124,7 +124,7 @@ import { ref } from 'vue'
 import Icon from '@/components/Icon.vue'
 import ProxyTabs from '@/components/proxy/ProxyTabs.vue'
 import { useI18n } from '@/composables/useI18n'
-import { PROXY_DOCS_URL, PROXY_RECIPES_URL } from '@/data/blueprints/proxy'
+import { PROXY_DOCS_URL, PROXY_RECIPES_URL, recipeBlueprintId } from '@/data/blueprints/proxy'
 import { safeExternalUrl } from '@/utils/safeUrl'
 import { RECIPES, ROLES, SDK_VERSION, fieldsOf, pluginsOf, type Role } from '@/services/proxy/spec'
 import { inline } from '@/services/proxy/text'

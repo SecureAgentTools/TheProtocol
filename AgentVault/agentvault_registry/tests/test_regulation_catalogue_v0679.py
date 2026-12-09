@@ -52,6 +52,8 @@ def test_the_catalogue_is_plain_data_a_page_can_read():
     from agentvault_registry.services.regulatory_auth import regulation_catalogue
     cat = regulation_catalogue()
     assert set(cat) == {"actions", "domains"}
-    assert all(set(a) == {"action", "display_only", "default_scope"} for a in cat["actions"])
+    # V0680 80-RC: an act that had another id lists it under `aliases` (tests/test_regulated_act_launch_v0680.py)
+    assert all(set(a) - {"aliases"} == {"action", "display_only", "default_scope"} for a in cat["actions"])
+    assert all(all(isinstance(x, str) for x in a["aliases"]) for a in cat["actions"] if "aliases" in a)
     assert all(set(d) == {"domain", "acting"} for d in cat["domains"])
     assert all(isinstance(a["display_only"], bool) for a in cat["actions"])

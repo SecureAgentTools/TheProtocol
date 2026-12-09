@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_
+from sqlalchemy import select, and_, func
 
 from ..models import RegistryEnforcementPolicy, EnforcementAction, ReputationBond
 
@@ -412,16 +412,52 @@ async def get_pending_enforcement_actions(
     page: int = 1,
     per_page: int = 20
 ) -> List[EnforcementAction]:
-    """Return paginated list of actions with status='pending_approval'."""
+    """Return paginated list of actions with status='pending_approval', newest first. V0682 82-SM: the id breaks a
+    tie between actions filed at the same moment, so the pages partition the queue (no action on two pages, none on
+    neither)."""
     offset = (page - 1) * per_page
     stmt = select(EnforcementAction).where(
         EnforcementAction.status == 'pending_approval'
     )
     if action_type:
         stmt = stmt.where(EnforcementAction.action_type == action_type)
-    stmt = stmt.order_by(EnforcementAction.created_at.desc()).offset(offset).limit(per_page)
+    stmt = stmt.order_by(EnforcementAction.created_at.desc(), EnforcementAction.id.desc()).offset(offset).limit(per_page)
     result = await db.execute(stmt)
     return list(result.scalars().all())
+
+
+async def count_pending_enforcement_actions(db: AsyncSession, action_type: Optional[str] = None) -> int:
+    """V0682 82-SM: how many actions wait in the queue (status='pending_approval'), under the list's own filter."""
+    stmt = select(func.count()).select_from(EnforcementAction).where(EnforcementAction.status == 'pending_approval')
+    if action_type:
+        stmt = stmt.where(EnforcementAction.action_type == action_type)
+    return int((await db.execute(stmt)).scalar() or 0)
+
+
+class EnforcementActionDecided(Exception):
+    """V0682 82-S2 (F12): the action is no longer open to a decision (an administrator approved it, or it was executed,
+    rejected or failed)."""
+
+    def __init__(self, action: EnforcementAction):
+        self.action = action
+        state = "approved" if action.status == "pending_approval" else action.status
+        super().__init__(f"enforcement action {action.id} is already {state}")
+
+
+async def _lock_undecided(db: AsyncSession, action_id: str) -> Optional[EnforcementAction]:
+    """V0682 82-S2 (F12): lock the action's row (SELECT ... FOR UPDATE, re-read) and return it while it is pending and
+    no administrator approved it; raise EnforcementActionDecided otherwise; None when there is no such action. Two
+    decisions on one action are serialised by the lock, and the second finds the first's outcome."""
+    result = await db.execute(
+        select(EnforcementAction).where(EnforcementAction.id == action_id)
+        .with_for_update().execution_options(populate_existing=True)
+    )
+    action = result.scalar_one_or_none()
+    if action is None:
+        return None
+    if action.status != 'pending_approval' or action.approved_by is not None:
+        raise EnforcementActionDecided(action)
+    return action
 
 
 async def approve_enforcement_action(
@@ -429,14 +465,18 @@ async def approve_enforcement_action(
     action_id: str,
     approved_by: str
 ) -> Optional[EnforcementAction]:
-    """Mark action as approved. Caller must then call engine.execute_enforcement_action()."""
-    action = await get_enforcement_action_by_id(db, action_id)
-    if not action or action.status != 'pending_approval':
+    """Record the approver of a pending action, under its row lock, and DO NOT commit: the caller executes the action in
+    the same transaction (engine.execute_enforcement_action commits), so the lock holds until the action ran.
+
+    V0682 82-S2 (F12): this read the action with no lock, committed the approval and left the execution to a second
+    step, so two administrators approving at once both passed and the action ran twice, and an approved action not yet
+    executed could be approved, and run, again. Raises EnforcementActionDecided for an action no longer open; None when
+    there is no such action."""
+    action = await _lock_undecided(db, action_id)
+    if action is None:
         return None
     action.approved_by = approved_by
-    # Keep status as pending_approval until execute_enforcement_action sets it to 'executed'
-    await db.commit()
-    await db.refresh(action)
+    # status stays pending_approval until execute_enforcement_action sets it to 'executed', in this transaction
     return action
 
 
@@ -445,9 +485,11 @@ async def reject_enforcement_action(
     action_id: str,
     rejected_reason: str
 ) -> Optional[EnforcementAction]:
-    """Reject a pending enforcement action."""
-    action = await get_enforcement_action_by_id(db, action_id)
-    if not action or action.status != 'pending_approval':
+    """Reject a pending enforcement action, under its row lock (V0682 82-S2 F12: an action an administrator approved is
+    not rejected after the fact). Raises EnforcementActionDecided for an action no longer open; None when there is no
+    such action."""
+    action = await _lock_undecided(db, action_id)
+    if action is None:
         return None
     action.status = 'rejected'
     action.rejected_reason = rejected_reason

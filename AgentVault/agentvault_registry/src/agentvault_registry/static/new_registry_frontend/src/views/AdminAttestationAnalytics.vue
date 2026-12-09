@@ -13,7 +13,7 @@
     <section class="aa-hero">
       <div class="aa-hero-inner">
         <div class="aa-chip"><span class="aa-chip-dot"></span>{{ t('adminAttestationAnalyticsView.hero.chip') }}</div>
-        <h1 class="aa-h1">{{ t('adminAttestationAnalyticsView.hero.h1a') }}<span class="aa-accent">{{ t('adminAttestationAnalyticsView.hero.h1Accent') }}</span></h1>
+        <h1 data-tour="att-analytics-hero" class="aa-h1">{{ t('adminAttestationAnalyticsView.hero.h1a') }}<span class="aa-accent">{{ t('adminAttestationAnalyticsView.hero.h1Accent') }}</span></h1>
         <p class="aa-lead">{{ t('adminAttestationAnalyticsView.hero.lead') }}</p>
 
         <div class="aa-toolbar">

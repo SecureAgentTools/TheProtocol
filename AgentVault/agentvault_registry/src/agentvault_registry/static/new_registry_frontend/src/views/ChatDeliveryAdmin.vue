@@ -8,7 +8,7 @@
 <template>
   <div class="cdp">
     <header class="cdp-head">
-      <h1 class="cdp-title">{{ t('chatDelivery.title', 'Chat delivery') }}</h1>
+      <h1 data-tour="cdp-hero" class="cdp-title">{{ t('chatDelivery.title', 'Chat delivery') }}</h1>
       <p class="cdp-lede">{{ t('chatDelivery.lede', 'What waits in the cross-registry chat outbox, per peer. A row that reached its last attempt waits for a person.') }}</p>
       <button type="button" class="cdp-btn" :disabled="loading" data-testid="cdp-refresh" @click="load">{{ t('chatDelivery.refresh', 'Refresh') }}</button>
     </header>

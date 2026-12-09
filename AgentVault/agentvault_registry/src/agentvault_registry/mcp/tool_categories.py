@@ -942,6 +942,20 @@ ADMIN_TOOL_CATEGORIES: Dict[str, str] = {
     "supportListTickets": "fleet-ops",
     "supportReplyTicket": "fleet-ops",
     "suspendAgent": "enforcement-security",
+    "getFundsHolds": "enforcement-security",            # V0682 82-FH
+    "getFundsHoldContext": "enforcement-security",
+    "placeFundsHold": "enforcement-security",
+    "renewFundsHold": "enforcement-security",
+    "releaseFundsHold": "enforcement-security",
+    "escalateFundsHold": "enforcement-security",
+    "getForensicFindings": "enforcement-security",      # V0683 83-SW
+    "setForensicFindingState": "enforcement-security",
+    "getSwarmScannerSettings": "enforcement-security",
+    "setSwarmScannerSettings": "enforcement-security",
+    "addSwarmExclusion": "enforcement-security",
+    "removeSwarmExclusion": "enforcement-security",
+    "adminForensicOutflow": "enforcement-security",     # V0683 83-TR
+    "adminForensicMadeWhole": "enforcement-security",
     "suspendDeveloper": "enforcement-security",
     "suspendFederationLicense": "enforcement-security",
     "suspendOperator": "enforcement-security",

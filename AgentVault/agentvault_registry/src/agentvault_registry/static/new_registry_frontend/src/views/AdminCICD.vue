@@ -8,7 +8,7 @@
       <div class="ac-hero">
         <div>
           <div class="ac-chip-hero"><span class="ac-chip-dot"></span>ADMINISTRATION · CI/CD</div>
-          <h1 class="ac-h1">{{ t('adminCicdView.title') }}</h1>
+          <h1 data-tour="cicd-admin-hero" class="ac-h1">{{ t('adminCicdView.title') }}</h1>
           <p class="ac-lead">{{ t('adminCicdView.subtitle') }}</p>
         </div>
         <div class="ac-hero-actions">

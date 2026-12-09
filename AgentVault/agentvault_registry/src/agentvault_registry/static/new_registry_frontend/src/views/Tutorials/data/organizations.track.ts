@@ -84,7 +84,7 @@ export const organizationsTrack: TutorialTrack = {
             description: 'Agent assigned to a team in the Organizations tutorial',
             url: 'http://localhost:8100/agents/org-tutorial-agent',
             humanReadableId: 'org-tutorial-agent',
-            provider: { name: 'Tutorial Developer', organization: 'TheProtocol', contact: 'tutorial-admin@theprotocol.cloud' },
+            provider: { name: 'Tutorial Developer', organization: 'TheProtocol', contact: 'tutorial@example.com' },
             capabilities: { a2aVersion: '1.0', inbound_protocols: ['cosv1'], outbound_protocols: ['cosv1'], tags: ['tutorial', 'organizations'] },
             authSchemes: [{ scheme: 'oauth2', client_id: 'pending', tokenUrl: 'http://registry-test:8000/api/v1/auth/agent/token' }],
             service_endpoints: [{ type: 'messaging', url: 'http://localhost:8100/agents/org-tutorial-agent' }],

@@ -22,12 +22,12 @@
           <span>{{ tp('regulator.issued.issuedAt', 'issued {at}', { at: when(c.issued_at) }) }}</span>
           <span>{{ tp('regulator.issued.expiresAt', 'expires {at}', { at: when(c.expires_at) }) }}</span>
         </div>
-        <p class="rgi-delivery" :data-delivery="deliveryOf(c)" data-testid="rg-cert-delivery">
+        <p class="rgi-delivery" :data-delivery="deliveryOf(c)" data-testid="rg-cert-delivery" data-tour="regulator-delivery">
           <template v-if="deliveryOf(c) === 'delivered'">{{ tp('regulator.issued.delivered', 'delivered {at}', { at: when(c.delivered_at) }) }}</template>
           <template v-else-if="deliveryOf(c) === 'failed'">{{ tp('regulator.issued.failed', 'not delivered: {error}', { error: c.delivery_error || '' }) }}</template>
           <template v-else>{{ t('regulator.issued.waiting', 'not delivered yet') }}</template>
         </p>
-        <p v-if="c.withdrawn_at" class="rgi-withdrawn" data-testid="rg-cert-withdrawn">
+        <p v-if="c.withdrawn_at" class="rgi-withdrawn" data-testid="rg-cert-withdrawn" data-tour="regulator-cert-withdrawn">
           {{ tp('regulator.issued.withdrawnAt', 'withdrawn {at}: {reason}', { at: when(c.withdrawn_at), reason: c.withdrawn_reason || '—' }) }}
         </p>
         <div class="rgi-actions">
@@ -37,7 +37,7 @@
           <button v-if="canDeliverAgain(c, now)" type="button" class="rgi-btn" :disabled="busyHash !== null" data-testid="rg-deliver" @click="emit('deliver', c.hash)">
             <Icon name="mdi:send" :size="13" /> {{ busyHash === c.hash ? t('regulator.issued.delivering', 'Delivering…') : t('regulator.issued.deliver', 'Deliver again') }}
           </button>
-          <button v-if="canWithdraw(c)" type="button" class="rgi-btn rgi-btn--danger" :disabled="busyHash !== null" data-testid="rg-withdraw" @click="ask = c">
+          <button v-if="canWithdraw(c)" type="button" class="rgi-btn rgi-btn--danger" :disabled="busyHash !== null" data-testid="rg-withdraw" data-tour="regulator-withdraw" @click="ask = c">
             <Icon name="mdi:cancel" :size="13" /> {{ t('regulator.issued.withdraw', 'Withdraw') }}
           </button>
         </div>

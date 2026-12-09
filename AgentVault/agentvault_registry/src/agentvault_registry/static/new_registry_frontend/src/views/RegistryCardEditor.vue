@@ -379,7 +379,7 @@ onMounted(() => {
     <section class="rce-hero">
       <div class="rce-hero-inner">
         <div class="rce-chip"><span class="rce-chip-dot"></span>{{ card?.registry_card_version ? tp('registryCardEditorView.hero.chip', 'REGISTRY CARD v{version}', { version: card.registry_card_version }) : t('registryCardEditorView.hero.chipNoVersion', 'REGISTRY CARD') }}</div>
-        <h1 class="rce-h1">
+        <h1 data-tour="rce-hero" class="rce-h1">
           <!-- the space sits outside the span: a whitespace-only first child is dropped by Vue's whitespace condensing, and the
                heading read "Self-describingfederation peer card" (the camera, 2026-10-13) -->
           {{ t('registryCardEditorView.hero.title') }} <span class="rce-accent">{{ t('registryCardEditorView.hero.titleAccent') }}</span> {{ t('registryCardEditorView.hero.titleSuffix') }}

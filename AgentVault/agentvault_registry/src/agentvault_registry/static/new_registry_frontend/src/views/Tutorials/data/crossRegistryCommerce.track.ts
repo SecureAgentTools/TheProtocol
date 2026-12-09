@@ -1,14 +1,15 @@
 import type { TutorialTrack } from '../types/tutorial.types'
-import { SANDBOX_TUTORIAL_LOGIN } from './sandboxLogin'
+import { SANDBOX_TUTORIAL_LOGIN, SANDBOX_B_BASE } from './sandboxLogin'
 
 /**
  * Track 8: Cross-Registry Commerce — Cross-registry agent discovery + token transfer
  *
- * 13 steps:
+ * 14 steps:
  * AUTH (1-2): Developer JWT (Reg A) → Developer JWT (Reg B)
  * ONBOARD SENDER (3-6): Bootstrap → Create Agent → Get Token → Fund (Registry A)
- * ONBOARD RECEIVER (7-10): Bootstrap → Create Agent → Get Token → Fund (Registry B)
- * COMMERCE (11-13): Balance before → Cross-registry transfer → Balance after
+ * ONBOARD RECEIVER (7-9): Bootstrap → Create Agent → Fund (Registry B)
+ * COMMERCE (10-14): Balance before → Registry A knows the receiver → Cross-registry transfer → Balance after → History
+ *   (V0680 80-AT: the receiver's card reaches Registry A by its federation sync; until it has, the transfer answers 400)
  *
  * Both agents are onboarded via proper API flow — no fake pre-seeded agents.
  * The sender lives on Registry A, the receiver on Registry B.
@@ -85,7 +86,7 @@ Same credentials work on both registries because the tutorial admin account is s
           ...SANDBOX_TUTORIAL_LOGIN
         },
         authType: 'none',
-        targetBase: '/sandbox-b',
+        targetBase: SANDBOX_B_BASE,
         formEncoded: true
       },
       captures: [
@@ -165,7 +166,7 @@ Same credentials work on both registries because the tutorial admin account is s
             provider: {
               name: 'Tutorial Developer',
               organization: 'TheProtocol',
-              contact: 'tutorial-admin@theprotocol.cloud'
+              contact: 'tutorial@example.com'
             },
             capabilities: {
               a2aVersion: '1.0',
@@ -288,7 +289,7 @@ The receiver agent will live on a completely different registry with its own dat
         },
         authType: 'developer',
         authTokenRef: '$sandboxDevTokenB',
-        targetBase: '/sandbox-b'
+        targetBase: SANDBOX_B_BASE
       },
       captures: [
         { key: 'receiverBootstrapToken', responsePath: 'bootstrap_token', displayLabel: 'Receiver Bootstrap Token', sensitive: true }
@@ -326,7 +327,7 @@ This is a **direct call** to Registry B — the agent lives entirely on the peer
             provider: {
               name: 'Tutorial Developer',
               organization: 'TheProtocol',
-              contact: 'tutorial-admin@theprotocol.cloud'
+              contact: 'tutorial@example.com'
             },
             capabilities: {
               a2aVersion: '1.0',
@@ -349,7 +350,7 @@ This is a **direct call** to Registry B — the agent lives entirely on the peer
         },
         authType: 'bootstrap',
         authTokenRef: '$receiverBootstrapToken',
-        targetBase: '/sandbox-b'
+        targetBase: SANDBOX_B_BASE
       },
       captures: [
         { key: 'receiverDid', responsePath: 'agent_did', displayLabel: 'Receiver DID' },
@@ -386,7 +387,7 @@ This is a **direct call** to Registry B — the agent lives entirely on the peer
         ],
         authType: 'developer',
         authTokenRef: '$sandboxDevTokenB',
-        targetBase: '/sandbox-b'
+        targetBase: SANDBOX_B_BASE
       },
       validation: {
         successStatusCodes: [200, 201]
@@ -396,7 +397,7 @@ This is a **direct call** to Registry B — the agent lives entirely on the peer
     },
 
     // ═══════════════════════════════════════════════════════
-    // COMMERCE — Steps 10-13: The actual cross-registry transfer
+    // COMMERCE — Steps 10-14: The actual cross-registry transfer
     // ═══════════════════════════════════════════════════════
 
     // ─── Step 10: Check Balance Before ───
@@ -423,10 +424,36 @@ This is a **direct call** to Registry B — the agent lives entirely on the peer
       notes: 'Record this balance — after the transfer, we\'ll verify the deduction.'
     },
 
-    // ─── Step 11: Cross-Registry Transfer ───
+    // ─── Step 11: Registry A Knows the Receiver ───
+    {
+      id: 'xrc-receiver-on-a',
+      stepNumber: 11,
+      title: 'Registry A Knows the Receiver',
+      subtitle: 'Wait for the receiver\'s card to cross the federation',
+      explanation: `A cross-registry transfer finds its receiver's home from the receiver's **agent card**, as Registry A holds it: a peer's cards reach Registry A by its federation sync, which pulls them on a cycle. The receiver was created on Registry B moments ago, so ask Registry A for it first.
+
+A **200** means its card has arrived and the transfer can find Registry B. While the answer is **404** it has not arrived yet, so the step asks again every 5 seconds, for up to 90 seconds, and shows each ask. (Without this step the transfer answers 400: "Cannot resolve registry for receiver".)`,
+      apiCall: {
+        method: 'GET',
+        path: '/agents/by-did/$receiverDid',
+        description: 'Ask Registry A for the receiver created on Registry B',
+        pathParams: { did: '$receiverDid' },
+        authType: 'developer',
+        authTokenRef: '$sandboxDevToken',
+        // V0682 82-TW: the card arrives with Registry A's next federation sync (25 to 40 s in the V0681 walk)
+        retryWhile: { statusCodes: [404], everySeconds: 5, upToSeconds: 90 }
+      },
+      validation: {
+        successStatusCodes: [200],
+        failureMessage: "Registry A had not received the receiver's card after 90 seconds. Press Execute to ask again."
+      },
+      requiresStepId: 'xrc-balance-before'
+    },
+
+    // ─── Step 12: Cross-Registry Transfer ───
     {
       id: 'xrc-transfer',
-      stepNumber: 11,
+      stepNumber: 12,
       title: 'Cross-Registry Transfer',
       subtitle: 'Send units across the registry boundary',
       explanation: `The main event: sending units from an agent on **Registry A** to an agent on **Registry B**. This uses the **2PC (two-phase commit) protocol**:
@@ -455,19 +482,19 @@ This is the **Sovereign Settlement Protocol** in action — trustless, atomic va
         authTokenRef: '$senderAgentToken'
       },
       captures: [
-        { key: 'crossRegTxId', responsePath: 'transaction_id', displayLabel: 'Cross-Registry Transaction ID' }
+        { key: 'crossRegTxId', responsePath: 'transfer_id', displayLabel: 'Cross-Registry Transfer ID' }   // V0680 80-AT: the answer names it transfer_id
       ],
       validation: {
         successStatusCodes: [200, 201]
       },
-      requiresStepId: 'xrc-balance-before',
+      requiresStepId: 'xrc-receiver-on-a',
       notes: '50 units transferred across the registry boundary! The 2PC protocol ensures atomicity — either both sides commit or neither does.'
     },
 
-    // ─── Step 12: Check Balance After ───
+    // ─── Step 13: Check Balance After ───
     {
       id: 'xrc-balance-after',
-      stepNumber: 12,
+      stepNumber: 13,
       title: 'Check Balance (After)',
       subtitle: 'Verify the transfer deducted correctly',
       explanation: `Check the sender's balance again. It should be reduced by **50 units** (plus any transaction fee).
@@ -490,10 +517,10 @@ The difference between the before and after balances proves the cross-registry t
       notes: 'Compare with Step 10. The balance should be ~50 units lower plus any applicable transaction fee.'
     },
 
-    // ─── Step 13: View Transaction History ───
+    // ─── Step 14: View Transaction History ───
     {
       id: 'xrc-tx-history',
-      stepNumber: 13,
+      stepNumber: 14,
       title: 'View Transaction History',
       subtitle: 'See the cross-registry transfer in the ledger',
       explanation: `The final step — viewing the sender's transaction history to see the cross-registry transfer recorded in the ledger.

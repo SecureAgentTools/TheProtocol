@@ -57,7 +57,7 @@ def _dump(**over):
 
 def test_the_page_names_every_way_to_choose_what_is_listed():
     page = gen.mcp_page(_dump())
-    for needle in ("?mode=gateway", "?toolsets=a,b", "?profile=<preset>", "X-MCP-Profile", "?tier=mine", "X-MCP-Tier", "?schemas=compact", "X-MCP-Schemas", "listToolsets"):
+    for needle in ("?mode=gateway", "?mode=learned", "?toolsets=a,b", "?profile=<preset>", "X-MCP-Profile", "?tier=mine", "X-MCP-Tier", "?schemas=compact", "X-MCP-Schemas", "listToolsets"):
         assert needle in page, needle
     assert "an unknown name is an error" in page and "`core` is always listed" in page
 

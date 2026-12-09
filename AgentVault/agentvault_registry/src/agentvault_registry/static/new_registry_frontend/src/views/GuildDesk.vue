@@ -96,7 +96,7 @@
           <p>{{ error }}</p>
           <button type="button" class="wd-f" data-testid="wd-retry" @click="load()">{{ t('guildDesk.retry', 'Try again') }}</button>
         </div>
-        <div v-else-if="!items.length" class="wd-note wd-empty" data-testid="wd-empty">
+        <div v-else-if="!items.length" class="wd-note wd-empty" data-testid="wd-empty" data-tour="wd-empty">
           <p>{{ hasFilters ? t('guildDesk.emptyFiltered', 'No work matches these filters.') : emptyWords }}</p>
           <button v-if="hasFilters" type="button" class="wd-link" data-testid="wd-empty-clear" @click="clearFilters">{{ t('guildDesk.filters.clear', 'Clear the filters') }}</button>
           <RouterLink v-else-if="emptyDoor" :to="emptyDoor.to" class="wd-link" data-testid="wd-empty-door">{{ emptyDoor.label }}</RouterLink>
@@ -115,7 +115,7 @@
           </thead>
           <tbody>
             <tr v-for="it in items" :key="it.key" class="wd-row" :class="{ on: selected?.key === it.key }" tabindex="0"
-              :aria-selected="selected?.key === it.key ? 'true' : 'false'" :data-testid="`wd-row-${it.key}`" @click="select(it)" @keydown.enter.prevent="select(it)">
+              :aria-selected="selected?.key === it.key ? 'true' : 'false'" :data-testid="`wd-row-${it.key}`" :data-tour="it.test ? 'wd-row-test' : 'wd-row'" @click="select(it)" @keydown.enter.prevent="select(it)">
               <td class="wd-title"><span class="wd-ttext" :title="it.title">{{ it.title }}</span>
                 <span v-if="it.kind === 'contract'" class="wd-tag">{{ t('guildDesk.kind.contract', 'Contract') }}</span>
                 <span v-if="it.replica" class="wd-tag">{{ t('guildDesk.replica', 'Held elsewhere') }}</span></td>
@@ -480,7 +480,10 @@ const DueCell = defineComponent({
 .wd-shape[data-phase="unknown"] { border-style: dashed; }
 .wd-mark { margin-left: 6px; color: var(--accent); font-size: 11px; }
 .wd-more { margin-top: 10px; }
-.wd-pane { position: sticky; top: 12px; display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 6px; }
+/* V0681 80-F5: the pane's one column never grows past the pane: one line wider than it (the state line would not wrap) widened the column, and
+   every section, the parties included, ran past the screen's edge at 1440 */
+.wd-pane { position: sticky; top: 12px; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 6px; }
+.wd-pane .wd-state { flex-wrap: wrap; white-space: normal; }
 .wd.narrow .wd-pane { position: static; }
 /* V0679 79-GP (B7): on a phone a row is a card: the title, the party, then amount, state and deadline on one line, never a table wider than the
    screen */

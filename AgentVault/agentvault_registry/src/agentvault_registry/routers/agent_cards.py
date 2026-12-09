@@ -7,6 +7,8 @@ import os
 from agentvault_registry.services import reputation_bond as _rb
 from agentvault_registry.services import enforcement_propagation as _ep  # §ENFPROP
 from agentvault_registry.services import quantum_agent_card as _qac  # V0660 (a): the quantum workload extension
+from agentvault_registry.services import physical_agent_card as _pac  # V0683 83-PB: the physical profile extension
+from agentvault_registry.services import compute_agent_card as _cac  # V0683 83-PB: the compute workload extension
 import re
 import time
 from typing import Optional, List, Dict, Any, Tuple, Annotated
@@ -374,14 +376,12 @@ async def _list_focused_subset(
     # peer name -> (currency, trust_domain) from cached signed registry cards.
     # Built FIRST so foreign_only can filter the query directly by foreign-peer
     # origin (precise + complete; avoids burying foreign cards behind a blind limit).
+    # V0680 80-PT: ONE map (services/peer_identity.currency_map): keyed by lower name, a frame row answering to its card's name too
+    # (its cards' origin), never a name another trust domain also answers to.
     peer_ccy_map: Dict[str, tuple] = {}
     try:
-        for p in (await db.execute(select(models.PeerRegistry).where(models.PeerRegistry.status == "ACTIVE"))).scalars().all():
-            c = getattr(p, "cached_registry_card", None)
-            if isinstance(c, dict) and isinstance(c.get("fees"), dict):
-                s = c["fees"].get("settlement_currency")
-                if isinstance(s, str) and s.strip() and p.name and p.name not in peer_ccy_map:
-                    peer_ccy_map[p.name] = (s.strip().upper(), getattr(p, "trust_domain", None))
+        from ..services.peer_identity import currency_map as _pid_currency_map
+        peer_ccy_map = await _pid_currency_map(db)
     except Exception:
         peer_ccy_map = {}
     foreign_origins = [name for name, (ccy, _td) in peer_ccy_map.items() if ccy and ccy != local_ccy]
@@ -430,7 +430,7 @@ async def _list_focused_subset(
         if _he_is_native(cd):                       # ONE rule (services/home_extensions.is_native)
             return local_ccy, local_td, "Local"
         origin = fm.get("origin_registry_name") or fm.get("source_registry") or ""
-        r = peer_ccy_map.get(origin) or peer_ccy_map.get(fm.get("source_registry") or "")
+        r = peer_ccy_map.get(origin.lower()) or peer_ccy_map.get((fm.get("source_registry") or "").lower())
         if r:
             return r[0], r[1], origin
         fees = cd.get("fees") if isinstance(cd.get("fees"), dict) else {}
@@ -778,10 +778,14 @@ async def list_agent_cards(
                     # Extract the slug from the peer name (e.g., "Registry B" → "registry-b")
                     slug = p.name.lower().replace(' ', '-')  # e.g., "registry-b"
                     peer_name_slugs[slug] = p.name
-                    # B8: peer's home-frame currency from its signed registry card.
-                    _pccy = _peer_card_ccy(getattr(p, "cached_registry_card", None))
-                    if _pccy and p.name and p.name not in _peer_ccy_map:
-                        _peer_ccy_map[p.name] = (_pccy, getattr(p, "trust_domain", None))
+                # B8: each peer's home-frame currency from its signed registry card. V0680 80-PT: ONE map
+                # (services/peer_identity.currency_map), keyed by lower name: a frame row named by the stack's slug answers to its
+                # card's name, which its cards carry as their origin.
+                try:
+                    from ..services.peer_identity import currency_map as _pid_currency_map
+                    _peer_ccy_map = await _pid_currency_map(db)
+                except Exception:
+                    _peer_ccy_map = {}
                 logger.info(f"[FEDERATION] Built SVID mapping for {len(active_peers)} peers: {list(svid_to_peer_name.values())} slugs: {list(peer_name_slugs.keys())}")
                 
                 # Add local results with correct origin_registry_name
@@ -936,7 +940,7 @@ async def list_agent_cards(
                             d['settlement_currency'] = _local_ccy
                             d['trust_domain'] = _local_td
                         else:
-                            _r = _peer_ccy_map.get(_org)
+                            _r = _peer_ccy_map.get(_org.lower())
                             if _r:
                                 d['settlement_currency'] = _r[0]
                                 if _r[1]:
@@ -1311,32 +1315,58 @@ def _render_discover_cte(template: str) -> str:
 _DISCOVER_SLIM_CTE = _render_discover_cte(_DISCOVER_SLIM_CTE_TEMPLATE)
 
 
-def _quantum_cte_template(template: str) -> str:
-    """V0660 (a): the discover CTE that also carries each card's quantum workload extension (s.quantum_ext) and the
-    quantum filters (services/quantum_agent_card.SQL_FILTERS), built from the same template with two asserted edits.
-    It runs only where the frame serves the extension (QUANTUM_WORKLOADS_MODE shadow or on); under off the page is
-    read with _DISCOVER_SLIM_CTE, byte for byte the statement it was before."""
+# V0683 83-PB: the card extensions discovery indexes, each under its own frame switch: (key, module, its facets CTE). Each
+# module states served(), sql_extension(), SQL_FILTERS (reading s.<key>_ext), SQL_FACETS (reading <key>_ext from base),
+# discover_filters(), facets() and facets_block().
+_DISCOVER_EXTENSIONS = (("quantum", _qac, "qfacet"), ("physical", _pac, "pfacet"), ("compute", _cac, "cfacet"))
+
+
+def _extension_cte_template(template: str, keys: tuple = ("quantum",)) -> str:
+    """V0660 (a), widened by V0683 83-PB: the discover CTE that also carries each served extension of each card
+    (s.<key>_ext) and that extension's filters, built from the same template with two asserted edits. It runs only where
+    the frame serves an extension; where it serves none the page is read with _DISCOVER_SLIM_CTE, byte for byte the
+    statement it was before, and where it serves the quantum one alone with the statement V0660 built."""
+    mods = [(k, m) for k, m, _f in _DISCOVER_EXTENSIONS if k in keys]
     anchor = "        @@PAY_EXT@@ AS pay_ext\n    FROM agent_cards c"
     if template.count(anchor) != 1:
-        raise RuntimeError("the discover CTE template lost its pay_ext anchor; the quantum variant cannot be built")
-    out = template.replace(anchor, "        @@PAY_EXT@@ AS pay_ext,\n        " + _qac.sql_extension("c")
-                           + " AS quantum_ext\n    FROM agent_cards c")
+        raise RuntimeError("the discover CTE template lost its pay_ext anchor; the extension variant cannot be built")
+    cols = "".join(",\n        " + m.sql_extension("c") + f" AS {k}_ext" for k, m in mods)
+    out = template.replace(anchor, "        @@PAY_EXT@@ AS pay_ext" + cols + "\n    FROM agent_cards c")
     head, sep, tail = out.rpartition("\n)\n")
     if not sep or tail.strip():
-        raise RuntimeError("the discover CTE template no longer ends with its base CTE; the quantum filters cannot be added")
-    return head + _qac.SQL_FILTERS + "\n)\n"
+        raise RuntimeError("the discover CTE template no longer ends with its base CTE; the extension filters cannot be added")
+    return head + "".join(m.SQL_FILTERS for _k, m in mods) + "\n)\n"
+
+
+def _quantum_cte_template(template: str) -> str:
+    return _extension_cte_template(template, ("quantum",))
 
 
 _DISCOVER_SLIM_CTE_QUANTUM = _render_discover_cte(_quantum_cte_template(_DISCOVER_SLIM_CTE_TEMPLATE))
+_DISCOVER_CTE_BY_KEYS: Dict[tuple, str] = {(): _DISCOVER_SLIM_CTE, ("quantum",): _DISCOVER_SLIM_CTE_QUANTUM}
+
+
+def _discover_cte_for(keys: tuple) -> str:
+    """The discover CTE for the extensions this frame serves now (built once per set)."""
+    if keys not in _DISCOVER_CTE_BY_KEYS:
+        _DISCOVER_CTE_BY_KEYS[keys] = _render_discover_cte(_extension_cte_template(_DISCOVER_SLIM_CTE_TEMPLATE, keys))
+    return _DISCOVER_CTE_BY_KEYS[keys]
 # Documented in the OpenAPI schema only where the frame serves the extension (read when this module loads: a flip
 # takes effect on recreate, like every switch the schema follows).
 _QUANTUM_DOCUMENTED = _qac.served()
+_PHYSICAL_DOCUMENTED = _pac.served()
+_COMPUTE_DOCUMENTED = _cac.served()
 
 
 # The columns the page projection carries where the frame serves the quantum extension (the payload reads both; a
 # column the payload reads and the projection does not carry is a 500, tests/test_discover_projection_carries_...).
 _DISCOVER_QUANTUM_COLUMNS = ("quantum_ext,\n                   (SELECT j FROM qfacet) AS quantum_facets_json,\n"
                              "                   ")
+_DISCOVER_EXTENSION_COLUMNS = {   # V0683 83-PB: the same, per served extension
+    "quantum": _DISCOVER_QUANTUM_COLUMNS,
+    "physical": "physical_ext,\n                   (SELECT j FROM pfacet) AS physical_facets_json,\n                   ",
+    "compute": "compute_ext,\n                   (SELECT j FROM cfacet) AS compute_facets_json,\n                   ",
+}
 
 
 def _empty_page_total(facet_rows: Any, origin_list: list) -> int:
@@ -1517,6 +1547,35 @@ async def discover_agent_cards(
                                                 description="A backend under this jurisdiction code (DE, US-CA, EU)."),
     quantum_rung: Optional[str] = Query(None, include_in_schema=_QUANTUM_DOCUMENTED,
                                         description="A verification rung the agent offers: 1, 2 or 3."),
+    # V0683 83-PB: the physical profile's filters (PHYSICAL_PROFILES_MODE shadow or on) and the compute workload's
+    # (COMPUTE_WORKLOADS_MODE shadow or on), read and documented the same way. Every value they filter on is declared.
+    physical_only: Optional[str] = Query(None, include_in_schema=_PHYSICAL_DOCUMENTED,
+                                         description="true: only agents whose card carries the physical profile extension."),
+    physical_kinematic_class: Optional[str] = Query(None, include_in_schema=_PHYSICAL_DOCUMENTED,
+                                                    description="A machine of this kind as declared (amr, agv, forklift, "
+                                                                "arm, mobile_manipulator, humanoid, legged, aerial, conveyor, "
+                                                                "crane, other)."),
+    physical_site: Optional[str] = Query(None, include_in_schema=_PHYSICAL_DOCUMENTED,
+                                         description="A machine at this site, as declared."),
+    physical_zone: Optional[str] = Query(None, include_in_schema=_PHYSICAL_DOCUMENTED,
+                                         description="A machine declared for this zone."),
+    physical_jurisdiction: Optional[str] = Query(None, include_in_schema=_PHYSICAL_DOCUMENTED,
+                                                 description="A machine under this jurisdiction code (DE, US-CA), as declared."),
+    physical_min_payload_kg: Optional[str] = Query(None, include_in_schema=_PHYSICAL_DOCUMENTED,
+                                                   description="A machine declaring at least this payload in kilograms."),
+    physical_safe_park: Optional[str] = Query(None, include_in_schema=_PHYSICAL_DOCUMENTED,
+                                              description="true: a machine that declares it parks on request."),
+    physical_anchored: Optional[str] = Query(None, include_in_schema=_PHYSICAL_DOCUMENTED,
+                                             description="true: a machine whose evidence was anchored here in the last 24 hours."),
+    compute_only: Optional[str] = Query(None, include_in_schema=_COMPUTE_DOCUMENTED,
+                                        description="true: only agents whose card carries the compute workload extension."),
+    compute_role: Optional[str] = Query(None, include_in_schema=_COMPUTE_DOCUMENTED,
+                                        description="provider, verifier, router or meter."),
+    compute_hardware_class: Optional[str] = Query(None, include_in_schema=_COMPUTE_DOCUMENTED,
+                                                  description="A backend of this hardware class (gpu, npu, photonic, "
+                                                              "analog, fpga, cpu, qpu)."),
+    compute_format: Optional[str] = Query(None, include_in_schema=_COMPUTE_DOCUMENTED,
+                                          description="The number format the agent serves in (fp32, bf16, int8, ...)."),
 ):
     t_start = time.monotonic()
     # §DISCREFINE: discovery stays PUBLIC — the optional dependency never 401s, it
@@ -1586,22 +1645,36 @@ async def discover_agent_cards(
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="; ".join(_q_problems))
         applied_filters.update(_q_applied)
         base_params.update(_q_binds)
+    # V0683 83-PB: the physical and compute filter groups, the same way, each only where its switch serves it
+    _ext_raw = {"physical": {"physical_only": physical_only, "physical_kinematic_class": physical_kinematic_class,
+                             "physical_site": physical_site, "physical_zone": physical_zone,
+                             "physical_jurisdiction": physical_jurisdiction,
+                             "physical_min_payload_kg": physical_min_payload_kg, "physical_safe_park": physical_safe_park,
+                             "physical_anchored": physical_anchored},
+                "compute": {"compute_only": compute_only, "compute_role": compute_role,
+                            "compute_hardware_class": compute_hardware_class, "compute_format": compute_format}}
+    _served = tuple(k for k, m, _f in _DISCOVER_EXTENSIONS if (_q_served if k == "quantum" else m.served()))
+    for _k, _m, _f in _DISCOVER_EXTENSIONS:
+        if _k == "quantum" or _k not in _served:
+            continue
+        _e_binds, _e_applied, _e_problems = _m.discover_filters({n: _quantum_param(v) for n, v in _ext_raw[_k].items()})
+        if _e_problems:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="; ".join(_e_problems))
+        applied_filters.update(_e_applied)
+        base_params.update(_e_binds)
 
     # Peer name → (settlement currency, trust domain) from the cached signed
     # registry cards — enriches federated items whose card_data lacks the fees
     # block, and defines the foreign_only origin set (same source of truth as
     # the legacy _list_focused_subset).
     _local_ccy = (os.environ.get("FRAME_CURRENCY", "AVT") or "AVT").strip().upper() or "AVT"
+    # keyed LOWER — peer_registries stores display case while origin stamps drift (the §PEERFIX class); every lookup below lowers
+    # too. V0680 80-PT: ONE map (services/peer_identity.currency_map): a frame row named by the stack's slug answers to its card's
+    # name, which its cards carry as their origin (Sandbox Gallery counted 57 foreign cards of 3261 once the card-named twin was gone).
     peer_ccy_map: Dict[str, tuple] = {}
     try:
-        for p in (await db.execute(select(models.PeerRegistry).where(models.PeerRegistry.status == "ACTIVE"))).scalars().all():
-            c = getattr(p, "cached_registry_card", None)
-            if isinstance(c, dict) and isinstance(c.get("fees"), dict):
-                s = c["fees"].get("settlement_currency")
-                # keyed LOWER — peer_registries stores display case while origin
-                # stamps drift (the §PEERFIX class); every lookup below lowers too.
-                if isinstance(s, str) and s.strip() and p.name and p.name.lower() not in peer_ccy_map:
-                    peer_ccy_map[p.name.lower()] = (s.strip().upper(), getattr(p, "trust_domain", None))
+        from ..services.peer_identity import currency_map as _pid_currency_map
+        peer_ccy_map = await _pid_currency_map(db)
     except Exception:
         peer_ccy_map = {}
     foreign_origins = [name for name, (ccy, _td) in peer_ccy_map.items() if ccy and ccy != _local_ccy]
@@ -1610,8 +1683,9 @@ async def discover_agent_cards(
     if foreign_only:
         if not foreign_origins:
             _facets_none = {"total": 0, "live_24h": 0, "paid": 0, "free": 0, "origins": [], "tags": []}
-            if _q_served:
-                _facets_none["quantum"] = _qac.facets_block(None)
+            for _k, _m, _f in _DISCOVER_EXTENSIONS:
+                if _k in _served:
+                    _facets_none[_k] = _m.facets_block(None)
             return {"items": [], "total": 0, "has_more": False,
                     "facets": _facets_none,
                     "applied_filters": applied_filters,
@@ -1675,9 +1749,10 @@ async def discover_agent_cards(
         # V0660 (a): where the frame serves the quantum extension, the page carries each card's extension and the
         # quantum facets of the population (one statement, one snapshot); under off all three are empty strings and
         # the statement is the one before V0660, byte for byte.
-        _slim_cte = _DISCOVER_SLIM_CTE_QUANTUM if _q_served else _DISCOVER_SLIM_CTE
-        _q_cte = f", qfacet AS ({_qac.SQL_FACETS})" if _q_served else ""
-        _q_cols = _DISCOVER_QUANTUM_COLUMNS if _q_served else ""
+        # V0683 83-PB: and so for each extension the frame serves (physical, compute), each with its facets CTE.
+        _slim_cte = _discover_cte_for(_served)
+        _q_cte = "".join(f", {_f} AS ({_m.SQL_FACETS})" for _k, _m, _f in _DISCOVER_EXTENSIONS if _k in _served)
+        _q_cols = "".join(_DISCOVER_EXTENSION_COLUMNS[_k] for _k in _served)
         page_sql = text(
             _slim_cte
             + f"""
@@ -1729,12 +1804,16 @@ async def discover_agent_cards(
         })).mappings().all()
 
         quantum_facets_raw = None
+        ext_facets_raw: Dict[str, Any] = {}
         if page_rows:
             # the facets over the origin-UNfiltered set and the top tags, from the page's own snapshot
             facet_rows = _json_list(page_rows[0]["facets_json"])
             tag_rows = _json_list(page_rows[0]["tags_json"])
             if _q_served:
                 quantum_facets_raw = page_rows[0]["quantum_facets_json"]
+            for _k in _served:
+                if _k != "quantum":
+                    ext_facets_raw[_k] = page_rows[0][f"{_k}_facets_json"]
         else:
             # an empty page carries no row: the facets and the tags in two statements of their own, as before V0614
             facet_rows = (await db.execute(text(_slim_cte + _DISCOVER_FACET_SELECT + "    ORDER BY count DESC\n"),
@@ -1744,6 +1823,10 @@ async def discover_agent_cards(
             if _q_served:
                 _qrow = (await db.execute(text(_slim_cte + _qac.SQL_FACETS), dict(base_params))).mappings().first()
                 quantum_facets_raw = _qrow["j"] if _qrow else None
+            for _k, _m, _f in _DISCOVER_EXTENSIONS:
+                if _k != "quantum" and _k in _served:
+                    _erow = (await db.execute(text(_slim_cte + _m.SQL_FACETS), dict(base_params))).mappings().first()
+                    ext_facets_raw[_k] = _erow["j"] if _erow else None
     except Exception:
         logger.exception("discover_agent_cards query failed")
         raise HTTPException(
@@ -1922,6 +2005,12 @@ async def discover_agent_cards(
             # V0660 (a): what the card's quantum workload extension says, as the index reads it (null when none)
             _qe = _jsonb(r["quantum_ext"])
             items[-1]["quantum"] = _qac.facets(_qe.get("params")) if isinstance(_qe, dict) else None
+        if "physical" in _served:   # V0683 83-PB: the physical profile as the index reads it (every value declared)
+            _pe = _jsonb(r["physical_ext"])
+            items[-1]["physical"] = _pac.facets(_pe.get("params")) if isinstance(_pe, dict) else None
+        if "compute" in _served:   # V0683 83-PB: the compute workload as the index reads it
+            _ce = _jsonb(r["compute_ext"])
+            items[-1]["compute"] = _cac.facets(_ce.get("params")) if isinstance(_ce, dict) else None
 
     # a page inside the population: its window total; a page past the last row has no row to carry one, so it answers
     # the population its own facets counted (it used to answer 0 beside the real facets.total)
@@ -1949,6 +2038,9 @@ async def discover_agent_cards(
     }
     if _q_served:
         facets_out["quantum"] = _qac.facets_block(quantum_facets_raw)   # V0660 (a)
+    for _k, _m, _f in _DISCOVER_EXTENSIONS:   # V0683 83-PB
+        if _k != "quantum" and _k in _served:
+            facets_out[_k] = _m.facets_block(ext_facets_raw.get(_k))
     return {
         "items": items,
         "total": total,

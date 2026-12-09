@@ -1,0 +1,21 @@
+{% extends "_base.txt.j2" %}
+{% set kicker = "ACCOUNT SECURITY" %}
+{% set headline = headline_text | default('Device removal') %}
+{% block body %}
+{# a text part is not HTML: its values go as they are (the environment escapes every .j2) #}
+{% autoescape false %}
+{{ body_text }}
+{% if rows %}
+{% for label, value in rows %}
+  {{ label }}: {{ value }}
+{% endfor %}
+{% endif %}
+{% if cta_url %}
+Cancel this removal (once, until {{ link_until or "it takes effect" }}; it works without signing in, so keep this mail to yourself):
+
+{{ cta_url }}
+
+If you asked for this removal yourself, you can ignore this mail.
+{% endif %}
+{% endautoescape %}
+{% endblock %}

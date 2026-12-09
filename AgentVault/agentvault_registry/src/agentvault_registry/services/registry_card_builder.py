@@ -1262,7 +1262,8 @@ def _exchange_card_block() -> Dict[str, Any]:
     instead of probing /api/v1/exchange/listings for a 404. Spec addendum:
     PRODUCTION_DOCS/SPECS/Registry_Card_v0.4.md (§exchange)."""
     enabled = (os.getenv("EXCHANGE_ENABLED", "false") or "false").strip().lower() in ("1", "true", "yes", "on")
-    passport = (os.getenv("EXCHANGE_PASSPORT_ENABLED", "false") or "false").strip().lower() in ("1", "true", "yes", "on")
+    from agentvault_registry.services.exchange_passport import passport_enabled
+    passport = passport_enabled()   # V0682 82-S4 (F9): the venue's own reading, so the card never claims a relay the venue refuses
     if not enabled:
         # passport_enabled still published when dark: a HOME registry can relay
         # its agents to foreign venues without hosting a venue itself.
@@ -1311,9 +1312,10 @@ def _exchange_etag_fingerprint() -> str:
     showing passport=OFF on peers after the canary→triangle-wide promotion).
     Activates on the next registry image roll (env-only flips already flip each
     frame's OWN served card + env-direct /admin/exchange/overview immediately)."""
+    from agentvault_registry.services.exchange_passport import passport_enabled
     return "|".join([
         (os.getenv("EXCHANGE_ENABLED", "") or ""),
-        (os.getenv("EXCHANGE_PASSPORT_ENABLED", "") or ""),
+        "true" if passport_enabled() else "",   # the published value's reading (V0682 82-S4 F9); "true" keeps today's tag
         (os.getenv("FRAME_CURRENCY", "") or ""),
     ])
 
@@ -1900,9 +1902,11 @@ async def build_registry_card(
             if isinstance(_req, dict) and _req:
                 # §DOCSFIX CB-412: an entry without a scope publishes the scope the gate applies to it
                 # (regulatory_auth.declared_scope), not 'registry' whatever the action
-                from .regulatory_auth import declared_scope as _declared_scope
+                from .regulatory_auth import declared_scope as _declared_scope, card_action as _card_action
+                # V0680 80-RC: each act under the id the card's shapes were published with (0.6 to 0.8 are frozen: exchange.ipo for the
+                # launch act, however the profile stores it)
                 _jp["regulated_actions"] = {
-                    a: {"authority": (e or {}).get("authority"),
+                    _card_action(a): {"authority": (e or {}).get("authority"),
                         "scope": _declared_scope(a, e or {}),
                         "mode": (e or {}).get("mode", "shadow"),
                         # V0671 71-RG3: the regulator frame whose live certificate covers it, when the entry names one

@@ -680,6 +680,9 @@ async def test_a_message_on_a_topic_no_filter_names_is_acknowledged_and_passed_o
     assert _ids(got) == ["seq-0"] and _data(got) == [{"i": 1}]
     assert [mid for _, mid in broker.acks] == [1, 2], "the message passed over is acknowledged, in its order"
     assert any("other/x" in r.getMessage() for r in caplog.records), "a message passed over must be named"
+    # V0683 83-PH: and told to the core as a source refusal (the evidence records it when the spec says so)
+    assert ctx.refusals == [{"why": "a message on a topic no filter of this source names: acknowledged and passed over",
+                             "topic": "other/x"}]
 
 
 async def test_committed_knows_the_record_in_hand_by_its_id_and_names_one_it_does_not_hold(caplog):

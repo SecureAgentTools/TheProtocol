@@ -8,6 +8,7 @@ import asyncio
 import time
 import os
 import re
+import json
 from agentvault_registry.core.observability_urls import prometheus_url
 from agentvault_registry.services.active_alerts import read_active_alerts  # §ALERTS: vmalert's state, via VictoriaMetrics
 import uuid
@@ -148,8 +149,10 @@ async def generate_test_tokens(
     from agentvault_registry.security import create_access_token
     
     # Generate developer token
+    # V0683 83-FE: asked with an API key (or a session minted from one), the token is marked as minted from a key
+    from agentvault_registry.security import developer_session_claims
     developer_token = create_access_token(
-        data={"sub": str(current_developer.id)},
+        data=developer_session_claims(current_developer.id),
         expires_delta=timedelta(minutes=30)
     )
     
@@ -295,8 +298,9 @@ async def authenticated_health_check(
         tokens["developer"] = current_token
     else:
         # Generate a fresh developer token
+        from agentvault_registry.security import developer_session_claims
         developer_token = create_access_token(
-            data={"sub": str(current_developer.id)},
+            data=developer_session_claims(current_developer.id),
             expires_delta=timedelta(minutes=5)
         )
         tokens["developer"] = developer_token
@@ -903,9 +907,9 @@ async def get_combined_health(
         # Build tokens if auth tests are requested
         tokens = None
         if include_auth_tests:
-            from agentvault_registry.security import create_access_token
+            from agentvault_registry.security import create_access_token, developer_session_claims
             developer_token = create_access_token(
-                data={"sub": str(current_developer.id)},
+                data=developer_session_claims(current_developer.id),
                 expires_delta=timedelta(minutes=5)
             )
             tokens = {
@@ -1317,6 +1321,27 @@ async def get_events_by_aggregate(
 # ── Ledger Forensics proxies (2026-06-19) — frame-aware passthrough to the ES
 #    /api/v1/forensics/* read API (search / txid trace / detector scan). Same
 #    admin_platform gate + X-Internal-Key proxy pattern as /events/search above.
+
+# V0682 82-SM: the store answers forensic search, trace and scan only to its own frame's services, so a registry whose
+# store is its parent frame's (an operator) is refused with 403 and the store's sentence. That refusal is named here in
+# one sentence with `refused`, never answered as an empty result; any other failure keeps its status.
+STORE_OWN_FRAME_ONLY = "Forensic search, trace and scan answer only this frame's own services"
+FORENSICS_REFUSED = ("This registry's event store answers forensic search, trace and scan only to its own frame's "
+                     "services, so an operator's forensics run on its parent frame's console.")
+
+
+def _forensics_failure(r: httpx.Response, *, with_text: bool) -> Dict[str, Any]:
+    """The error fields of a forensic read the store did not answer with 200."""
+    if r.status_code == 403:
+        try:
+            body = r.json()
+        except ValueError:
+            body = None
+        detail = body.get("detail") if isinstance(body, dict) else None
+        if isinstance(detail, str) and detail.startswith(STORE_OWN_FRAME_ONLY):
+            return {"error": FORENSICS_REFUSED, "refused": True}
+    return {"error": f"eventstore {r.status_code}: {r.text[:200]}" if with_text else f"eventstore {r.status_code}"}
+
 @router.get("/forensics/search", summary="Ledger Forensics — time-windowed payload search (frame-aware)")
 async def forensics_search(
     start: Optional[str] = None,
@@ -1358,7 +1383,7 @@ async def forensics_search(
                 d = r.json()
                 d["frame"] = frame.upper()
                 return d
-            return {"events": [], "count": 0, "frame": _reported_frame(frame), "error": f"eventstore {r.status_code}: {r.text[:200]}"}
+            return {"events": [], "count": 0, "frame": _reported_frame(frame), **_forensics_failure(r, with_text=True)}
     except Exception as e:
         logger.error(f"forensics search (frame={frame}) failed: {e}")
         return {"events": [], "count": 0, "frame": _reported_frame(frame), "error": str(e)}
@@ -1380,14 +1405,14 @@ async def forensics_trace(
     try:
         async with httpx.AsyncClient(timeout=20.0, verify=get_httpx_verify()) as client:
             r = await client.get(
-                f"{event_store_url}/api/v1/forensics/trace/{transaction_id}",
+                f"{event_store_url}/api/v1/forensics/trace/{seg(transaction_id)}",
                 headers={"X-Internal-Key": internal_key},
             )
             if r.status_code == 200:
                 d = r.json()
                 d["frame"] = frame.upper()
                 return d
-            return {"events": [], "count": 0, "frame": _reported_frame(frame), "error": f"eventstore {r.status_code}"}
+            return {"events": [], "count": 0, "frame": _reported_frame(frame), **_forensics_failure(r, with_text=False)}
     except Exception as e:
         logger.error(f"forensics trace (frame={frame}) failed: {e}")
         return {"events": [], "count": 0, "frame": _reported_frame(frame), "error": str(e)}
@@ -1422,7 +1447,7 @@ async def forensics_scan(
                 d = r.json()
                 d["frame"] = frame.upper()
                 return d
-            return {"findings": [], "frame": _reported_frame(frame), "error": f"eventstore {r.status_code}"}
+            return {"findings": [], "frame": _reported_frame(frame), **_forensics_failure(r, with_text=False)}
     except Exception as e:
         logger.error(f"forensics scan (frame={frame}) failed: {e}")
         return {"findings": [], "frame": _reported_frame(frame), "error": str(e)}
@@ -1519,41 +1544,96 @@ async def forensics_inventory(
     }
 
 
+async def _forensic_scanner_state() -> Dict[str, Any]:
+    """Whether the scanner runs, and what its last cycle stamped in the worker vitals (V0682 82-S3, F8)."""
+    from ..background_tasks.forensic_scanner import ForensicScanner, scanner_enabled
+    return {"enabled": scanner_enabled(), **(await _worker_vitals(ForensicScanner.worker_id))}
+
+
+async def _worker_vitals(worker_id: str) -> Dict[str, Any]:
+    from ..background_tasks import vitals
+    st = await vitals.state(worker_id)
+    return {
+        "vitals_read": st is not None,
+        "last_outcome": (st or {}).get("last_outcome") or None,
+        "last_cycle_at": (st or {}).get("last_cycle_at") or None,
+        "last_success_at": (st or {}).get("last_success_at") or None,
+        "last_error": (st or {}).get("last_error") or None,
+    }
+
+
+async def _swarm_scanner_state() -> Dict[str, Any]:
+    """V0683 83-SW: the swarm scanner's mode and what its last cycle stamped in the worker vitals."""
+    from ..background_tasks.swarm_scanner import SwarmScanner, scanner_mode
+    mode = scanner_mode()
+    return {"mode": mode, "enabled": mode != "off", **(await _worker_vitals(SwarmScanner.worker_id))}
+
+
 @router.get("/forensics/findings", summary="Ledger Forensics — Open Findings inbox (scanner)")
 async def forensics_findings(
     status: Optional[str] = None,
+    detector: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
     _admin: models.Developer = Security(security.require_admin_flag("admin_platform")),
 ) -> Dict[str, Any]:
-    """Read the forensic_scanner's Open Findings inbox. Degrades to empty +
-    scanner_inactive=true when the table doesn't exist (worker never enabled)."""
+    """Read the forensic_scanner's Open Findings inbox, with the scanner's own state beside it.
+
+    V0682 82-S3 (F8): the table comes from migration 0306, so an empty inbox says nothing about the scanner by itself.
+    The answer carries whether the scanner is switched on (scanner_inactive when it is not) and what its last cycle
+    stamped in the worker vitals (scanner_failing when that cycle could not read everything it checks, with the
+    reason). A read of the table that fails answers 503: it is a failed read, never a scanner that is off.
+    """
     from sqlalchemy import text as _text
+    scanner = await _forensic_scanner_state()
+    swarm = await _swarm_scanner_state()
     try:
+        # V0683 83-SW: a pattern finding's detector, window, subject and evidence, and a person's decision on it
         sql = ("SELECT finding_key, source, severity, title, detail, count, amount, currency, frame, "
-               "status, first_seen, last_seen, acked_at, acked_by FROM forensic_findings")
+               "status, first_seen, last_seen, acked_at, acked_by, detector, detector_version, window_seconds, "
+               "first_payment_at, subject, evidence, note, resolved_at, resolved_by, alerted_at FROM forensic_findings")
         params: Dict[str, Any] = {}
-        if status in ("open", "acked"):
-            sql += " WHERE status = :st"
+        where: List[str] = []
+        if status in ("open", "acked", "resolved", "dismissed"):
+            where.append("status = :st")
             params["st"] = status
+        if detector:
+            where.append("coalesce(detector, source) = :det")
+            params["det"] = detector
+        if where:
+            sql += " WHERE " + " AND ".join(where)
         sql += (" ORDER BY (severity='critical') DESC, (severity='high') DESC, "
                 "(severity='warn') DESC, last_seen DESC LIMIT 500")
         rows = (await db.execute(_text(sql), params)).mappings().all()
         out: List[Dict[str, Any]] = []
         for r in rows:
             d = dict(r)
-            for k in ("first_seen", "last_seen", "acked_at"):
+            for k in ("first_seen", "last_seen", "acked_at", "first_payment_at", "resolved_at", "alerted_at"):
                 if d.get(k) is not None:
                     d[k] = d[k].isoformat()
             if d.get("amount") is not None:
                 d["amount"] = float(d["amount"])
+            if isinstance(d.get("evidence"), str):
+                try:
+                    d["evidence"] = json.loads(d["evidence"])
+                except ValueError:
+                    pass
             out.append(d)
-        return {"findings": out, "count": len(out)}
     except Exception as e:
         try:
             await db.rollback()
         except Exception:
             pass
-        return {"findings": [], "count": 0, "scanner_inactive": True, "detail": str(e)[:140]}
+        logger.warning(f"forensics findings could not be read: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=503, detail=f"the findings could not be read ({type(e).__name__})")
+    return {
+        "findings": out,
+        "count": len(out),
+        "scanner": scanner,
+        "scanner_inactive": not scanner["enabled"],
+        "scanner_failing": bool(scanner["enabled"] and scanner["last_outcome"] == "error"),
+        "swarm": swarm,
+        "swarm_failing": bool(swarm["enabled"] and swarm["last_outcome"] == "error"),
+    }
 
 
 @router.post("/forensics/findings/{finding_key:path}/ack", summary="Acknowledge a forensic finding")
@@ -1576,6 +1656,163 @@ async def forensics_findings_ack(
         except Exception:
             pass
         raise HTTPException(status_code=400, detail=f"ack failed: {str(e)[:140]}")
+
+
+@router.post("/forensics/findings/{finding_key:path}/state", summary="Set a forensic finding's state")
+async def forensics_findings_state(
+    finding_key: str,
+    body: Dict[str, Any] = Body(...),
+    db: AsyncSession = Depends(get_db),
+    _admin: models.Developer = Security(security.require_admin_flag("admin_platform")),
+) -> Dict[str, Any]:
+    """A person's decision on a finding: acked (seen), resolved (dealt with), dismissed (not a problem) or open again,
+    with an optional note. A finding keeps the decision until its scanner sees it grow, or, once resolved, sees it
+    again on payments all made after the resolution. Nothing is done to any account."""
+    from ..services import forensic_findings
+    state = str((body or {}).get("state") or "").strip().lower()
+    note = (body or {}).get("note")
+    if state not in forensic_findings.SETTABLE:
+        raise HTTPException(status_code=422, detail=f"state must be one of {', '.join(forensic_findings.SETTABLE)}")
+    if note is not None and (not isinstance(note, str) or len(note) > 2000):
+        raise HTTPException(status_code=422, detail="note must be text of at most 2000 characters")
+    actor = getattr(_admin, "email", None) or "admin"
+    try:
+        row = await forensic_findings.set_state(db, finding_key, state, actor, note)
+        await db.commit()
+    except Exception as e:
+        await db.rollback()
+        logger.warning(f"forensic finding state could not be written: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=503, detail=f"the state could not be written ({type(e).__name__})")
+    if row is None:
+        raise HTTPException(status_code=404, detail="no finding has that key")
+    return row
+
+
+def _swarm_exclusion_row(r: Any) -> Dict[str, Any]:
+    d = dict(r)
+    if d.get("created_at") is not None:
+        d["created_at"] = d["created_at"].isoformat()
+    return d
+
+
+@router.get("/forensics/swarm/exclusions", summary="Accounts the swarm scanner leaves out")
+async def swarm_exclusions_list(
+    db: AsyncSession = Depends(get_db),
+    _admin: models.Developer = Security(security.require_admin_flag("admin_platform")),
+) -> Dict[str, Any]:
+    """The accounts the swarm scanner leaves out, each an agent (by DID) or every agent of a developer (by id), with the
+    reason and who added it. The frame's system accounts and canaries are always left out and are not listed."""
+    from sqlalchemy import text as _text
+    rows = (await db.execute(_text(
+        "SELECT id, kind, value, reason, created_at, created_by FROM swarm_exclusions ORDER BY id"))).mappings().all()
+    return {"exclusions": [_swarm_exclusion_row(r) for r in rows], "count": len(rows),
+            "always_left_out": ["the frame's system accounts (any account that is not a DID, the treasury, TEG system "
+                                "accounts)", "canary agents"]}
+
+
+@router.post("/forensics/swarm/exclusions", summary="Leave an account out of the swarm scanner")
+async def swarm_exclusions_add(
+    body: Dict[str, Any] = Body(...),
+    db: AsyncSession = Depends(get_db),
+    _admin: models.Developer = Security(security.require_admin_flag("admin_platform")),
+) -> Dict[str, Any]:
+    """Leave an agent (kind agent, value its DID) or every agent of a developer (kind developer, value the developer's
+    id) out of the swarm scanner, with a reason. Its findings already written stay in the inbox."""
+    from sqlalchemy import text as _text
+    kind = str((body or {}).get("kind") or "").strip().lower()
+    value = str((body or {}).get("value") or "").strip()
+    reason = str((body or {}).get("reason") or "").strip()
+    if kind not in ("agent", "developer"):
+        raise HTTPException(status_code=422, detail="kind must be agent or developer")
+    if kind == "agent" and not (value.startswith("did:") and len(value) <= 300):
+        raise HTTPException(status_code=422, detail="an agent is named by its DID")
+    if kind == "developer" and not (value.isdigit() and len(value) <= 18):
+        raise HTTPException(status_code=422, detail="a developer is named by its id")
+    if not reason or len(reason) > 500:
+        raise HTTPException(status_code=422, detail="a reason of at most 500 characters is required")
+    actor = getattr(_admin, "email", None) or "admin"
+    row = (await db.execute(_text(
+        "INSERT INTO swarm_exclusions (kind, value, reason, created_by) VALUES (:k, :v, :r, :a) "
+        "ON CONFLICT (kind, value) DO NOTHING RETURNING id, kind, value, reason, created_at, created_by"),
+        {"k": kind, "v": value, "r": reason, "a": actor})).mappings().first()
+    await db.commit()
+    if row is None:
+        raise HTTPException(status_code=409, detail="that account is already left out")
+    return _swarm_exclusion_row(row)
+
+
+@router.delete("/forensics/swarm/exclusions/{exclusion_id}", summary="Count an account in the swarm scanner again")
+async def swarm_exclusions_remove(
+    exclusion_id: int,
+    db: AsyncSession = Depends(get_db),
+    _admin: models.Developer = Security(security.require_admin_flag("admin_platform")),
+) -> Dict[str, Any]:
+    """Remove one exclusion: the scanner counts the account again from its next cycle."""
+    from sqlalchemy import text as _text
+    row = (await db.execute(_text(
+        "DELETE FROM swarm_exclusions WHERE id = :i RETURNING id, kind, value, reason, created_at, created_by"),
+        {"i": exclusion_id})).mappings().first()
+    await db.commit()
+    if row is None:
+        raise HTTPException(status_code=404, detail="no exclusion has that id")
+    logger.info(f"swarm exclusion {exclusion_id} ({row['kind']}) removed by developer {getattr(_admin, 'id', None)}")
+    return {"removed": _swarm_exclusion_row(row)}
+
+
+@router.get("/forensics/swarm/config", summary="The swarm scanner's settings")
+async def swarm_config_get(
+    db: AsyncSession = Depends(get_db),
+    _admin: models.Developer = Security(security.require_admin_flag("admin_platform")),
+) -> Dict[str, Any]:
+    """The swarm scanner's settings in force (the defaults with the newest saved version over them), the defaults, the
+    saved versions, and the newest daily reading of what counts as a small payment and a new account here."""
+    from sqlalchemy import text as _text
+    from ..background_tasks.swarm_scanner import load_config, scanner_mode
+    from ..services import swarm_detect
+    in_force, version = await load_config(db)
+    versions = (await db.execute(_text(
+        "SELECT version, config, note, created_at, created_by FROM swarm_config ORDER BY version DESC LIMIT 20"
+    ))).mappings().all()
+    cal = (await db.execute(_text(
+        "SELECT day, small_amount, new_hours, basis, computed_at FROM swarm_calibration ORDER BY day DESC LIMIT 1"
+    ))).mappings().first()
+
+    def _j(v: Any) -> Any:
+        return json.loads(v) if isinstance(v, str) else v
+    return {
+        "mode": scanner_mode(), "version": version, "config": in_force, "defaults": swarm_detect.DEFAULTS,
+        "versions": [{**dict(v), "config": _j(v["config"]), "created_at": v["created_at"].isoformat()} for v in versions],
+        "calibration": None if cal is None else {
+            "day": cal["day"].isoformat(), "small_amount": str(cal["small_amount"]), "new_hours": float(cal["new_hours"]),
+            "basis": _j(cal["basis"]), "computed_at": cal["computed_at"].isoformat()},
+    }
+
+
+@router.put("/forensics/swarm/config", summary="Save a new version of the swarm scanner's settings")
+async def swarm_config_put(
+    body: Dict[str, Any] = Body(...),
+    db: AsyncSession = Depends(get_db),
+    _admin: models.Developer = Security(security.require_admin_flag("admin_platform")),
+) -> Dict[str, Any]:
+    """Save the settings that differ from the defaults (`changes`, the whole set: a version holds every change in force)
+    with an optional note, as a new version; the scanner reads it from its next cycle. A setting that is not one of the
+    scanner's, or out of its range, is refused and nothing is saved."""
+    from sqlalchemy import text as _text
+    from ..services import swarm_detect
+    changes = (body or {}).get("changes")
+    note = (body or {}).get("note")
+    try:
+        clean = swarm_detect.validate_changes(changes if changes is not None else {})
+    except swarm_detect.ConfigError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    if note is not None and (not isinstance(note, str) or len(note) > 1000):
+        raise HTTPException(status_code=422, detail="note must be text of at most 1000 characters")
+    actor = getattr(_admin, "email", None) or "admin"
+    version = (await db.execute(_text(
+        "INSERT INTO swarm_config (config, note, created_by) VALUES (CAST(:c AS jsonb), :n, :a) RETURNING version"),
+        {"c": json.dumps(clean), "n": note, "a": actor})).scalar()
+    await db.commit()
+    return {"version": version, "changes": clean, "config": swarm_detect.merged_config(clean)}
 
 
 @router.get("/eventstore-balances", summary="EventStore Agent Balance Projections")
@@ -3778,6 +4015,22 @@ async def get_effective_emission_policy(
     services/emission_policy_view.py says what each column is derived from."""
     from ..services.emission_policy_view import build_view
     return await build_view(db, include_drift=include_drift)
+
+
+@router.get("/switches", summary="The switch tree: what each switch reads on this registry, and whether what it turns on works")
+async def get_switch_tree(
+    include_peers: bool = True,
+    current_developer: models.Developer = Security(security.require_admin_flag("admin_platform")),
+    db: AsyncSession = Depends(get_db),
+):
+    """V0682 82-ST: read-only, nothing here changes a setting. Every switch config/switches.json declares, read the way
+    its own reader reads it, with ON, OFF, SHADOW, BLOCKED (switched on, something it needs is missing) or UNKNOWN; the
+    worked examples (the gateway float keeper, voice input, audit grants) with each input they need; the switches only
+    an env file changes; the database rows that act as switches (each peer's automatic slash settings, the enforcement
+    policy's review levels); what the registry card states beside this reading; and (include_peers) what each peer
+    frame and operator states in its public configuration. services/switch_tree.py says how each column is read."""
+    from ..services.switch_tree import build_view
+    return await build_view(db, include_peers=include_peers)
 
 
 @router.put("/event-emission-policies/{event_type}", summary="Update event emission policy")

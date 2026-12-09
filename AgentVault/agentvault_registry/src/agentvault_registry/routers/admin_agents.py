@@ -38,6 +38,8 @@ from agentvault_registry import models, schemas, security
 from agentvault_registry.database import get_db
 from agentvault_registry.event_emitter import get_event_emitter
 from agentvault_registry.services.coordinated_suspension import (
+    SOURCE_DEVELOPER,
+    SOURCE_OWNER,
     coordinated_agent_suspend,
     coordinated_agent_reinstate,
 )
@@ -1009,10 +1011,19 @@ async def bulk_suspend_agents(
                 failed += 1
                 continue
 
-            if agent.status == "suspended" or getattr(agent, "enforcement_status", None) == "suspended":
+            if "revoked" in (agent.status, getattr(agent, "enforcement_status", None)):
+                # V0682 82-S2 (F20): a suspension would replace the revocation, and a reinstatement then make it active
+                results.append(schemas.AgentBulkActionResult(did=did, status="skipped", reason="revoked"))
+                skipped += 1
+                continue
+            # V0683 83-PH: an owner's freeze is replaced like the cascade (the owner can then no longer lift it)
+            if ((agent.status == "suspended" or getattr(agent, "enforcement_status", None) == "suspended")
+                    and getattr(agent, "suspension_source", None) not in (SOURCE_DEVELOPER, SOURCE_OWNER)):
                 results.append(schemas.AgentBulkActionResult(did=did, status="skipped", reason="already suspended"))
                 skipped += 1
                 continue
+            # V0682 82-S2 (F20): an agent suspended only by its owner's suspension is suspended here on its own too
+            # (recorded as an administrator's), so the owner's reinstatement keeps it
 
             csr = await coordinated_agent_suspend(
                 db, agent, reason=body.reason, actor=admin, soft=soft,

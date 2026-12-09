@@ -44,7 +44,9 @@ class _Client:
         self.resp = resp
         self.calls = []
 
-    async def post(self, url, json=None, headers=None):
+    async def post(self, url, json=None, headers=None, content=None):
+        if json is None and content is not None:   # V0680 79-RB: a settlement sends its exact bytes (content=), with its marker
+            import json as _j; json = _j.loads(content)
         self.calls.append((url, json, dict(headers or {})))
         return self.resp
 

@@ -6,6 +6,7 @@
       terminal: HAM-CTA                          # anything else is a constant
       lines: [$.payload.a, $.payload.b]          # lists and objects are mapped inside
     when: {path: $.payload.status, equals: OUT}  # the record is taken only when it holds (also: in, exists)
+    when: {all: [{path: $.meta.event_type, equals: contract.agreed}, {path: $.payload.provider_did, exists: true}]}
 
 A field can also be a VALUE NODE (V0664, Migrate a system): a dict whose keys are all in VALUE_KEYS and that has `path` (a string
 starting with $) or `concat` (a list), which reads a value and transforms it, pure, no eval:
@@ -382,9 +383,15 @@ def apply(fields: Mapping[str, Any], rec: Record) -> Dict[str, Any]:
 
 
 def takes(when: Mapping[str, Any] | None, rec: Record) -> bool:
-    """Whether the mapping takes this record."""
+    """Whether the mapping takes this record. V0683 83-PH: `{all: [cond, ...]}` takes it when every condition holds."""
     if not when:
         return True
+    if "all" in when:
+        conds = when["all"]
+        if (not isinstance(conds, list) or not conds or set(when) != {"all"}
+                or not all(isinstance(c, Mapping) and c for c in conds)):
+            raise ValueError("when.all is a non-empty list of conditions, alone in its when")
+        return all(takes(c, rec) for c in conds)
     v = lookup(_record_doc(rec), str(when.get("path", "$")))
     if "exists" in when:
         return (v is not _MISSING) == bool(when["exists"])

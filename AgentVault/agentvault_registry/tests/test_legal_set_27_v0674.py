@@ -50,11 +50,11 @@ def _version(text: str, page: str) -> str:
 
 
 def test_the_versions_are_the_set_27_in_both_places_and_the_untouched_pages_stay():
+    """V0683 moved the set to 2.8 (the Privacy Policy 2.6 alone; tests/test_legal_set_28_v0683.py pins the set, the Privacy Policy and the dates).
+    What set 2.7 fixed of its other pages stays true."""
     from agentvault_registry.config import settings
-    assert lv.DOCUMENTS_VERSION == "2.7" and _const(EN, "LEGAL_DOCUMENTS_VERSION") == "2.7"
     assert lv.TOS_VERSION == settings.TOS_VERSION == "2.6"
     assert (_version(EN, "terms"), _version(DE, "terms")) == ("2.6", "2.6")
-    assert (_version(EN, "privacy"), _version(DE, "privacy")) == ("2.5", "2.5")
     assert (_version(EN, "disclaimer"), _version(DE, "disclaimer")) == ("2.4", "2.4")
     assert _version(EN, "operators") == "1.3"
     assert lv.OPERATOR_TERMS_SET_VERSION == "2.7"                      # the Operator Terms changed (§ 4.4, § 4.11): operators accept them again
@@ -69,24 +69,22 @@ def test_the_versions_are_the_set_27_in_both_places_and_the_untouched_pages_stay
 
 
 def test_one_pair_of_dates_thirty_days_apart_in_step_and_in_both_languages():
-    pub, eff = dt.date.fromisoformat(lv.PUBLISHED), dt.date.fromisoformat(lv.EFFECTIVE)
+    """V0683 (set 2.8) keeps set 2.7's pair under its own names: the Terms and the Operator Terms take effect on EFFECTIVE_27 (served as their own day,
+    core/legal_versions.TERMS_EFFECTIVE), and the pages 2.7 changed and 2.8 did not keep PUBLISHED_27."""
+    pub, eff = dt.date(2026, 11, 26), dt.date(2026, 12, 26)
     assert eff - pub == dt.timedelta(days=30)
     label = lambda d: f"{d.day} {d.strftime('%B')} {d.year}"          # noqa: E731
-    assert lv.EFFECTIVE_LABEL == label(eff)
-    assert _const(EN, "LEGAL_PUBLISHED") == label(pub) and _const(EN, "EFFECTIVE_27") == label(eff)
-    assert re.search(r"export const LEGAL_EFFECTIVE = EFFECTIVE_27\b", EN)
+    assert lv.TERMS_EFFECTIVE == eff.isoformat() and lv.TERMS_EFFECTIVE_LABEL == label(eff)
+    assert _const(EN, "PUBLISHED_27") == label(pub) and _const(EN, "EFFECTIVE_27") == label(eff)
     for page in ("terms", "operators"):
         assert re.search(r"effectiveDate: EFFECTIVE_27\b", _page(EN, page)), page
-    for page in ("privacy", "disclaimer"):
-        assert re.search(r"effectiveDate: LEGAL_PUBLISHED\b", _page(EN, page)), page
-    for page in ("cookies", "license"):                                          # wording changed in set 2.7 (74-LW), not accepted documents: effective on publication
-        assert re.search(r"effectiveDate: LEGAL_PUBLISHED\b", _page(EN, page)), page
+    for page in ("disclaimer", "cookies", "license"):                          # wording changed in set 2.7 (74-LW), not accepted documents: effective on publication
+        assert re.search(r"effectiveDate: PUBLISHED_27\b", _page(EN, page)), page
     assert re.search(r"effectiveDate: PUBLISHED_27_DE\b", _page(DE, "cookies"))
     assert _const(DE, "EFFECTIVE_27_DE") == f"{eff.day}. {MONTHS_DE[eff.month - 1]} {eff.year}"
     assert _const(DE, "PUBLISHED_27_DE") == f"{pub.day}. {MONTHS_DE[pub.month - 1]} {pub.year}"
     assert re.search(r"effectiveDate: EFFECTIVE_27_DE\b", _page(DE, "terms"))
-    for page in ("privacy", "disclaimer"):
-        assert re.search(r"effectiveDate: PUBLISHED_27_DE\b", _page(DE, page)), page
+    assert re.search(r"effectiveDate: PUBLISHED_27_DE\b", _page(DE, "disclaimer"))
 
 
 def test_operator_terms_411_says_what_the_draft_says():
@@ -134,7 +132,7 @@ def test_the_change_log_lists_2_7_first_with_its_dates_through_the_pair():
     assert changes.index("number: '2.7'") < changes.index("number: '2.6'")
     m = re.search(r"number: '2\.7',\s*title: `([^`]+)`(.*?)\n      \},", changes, re.S)
     assert m and "Terms of Service 2.6" in m.group(1) and "Federation Operator Terms 1.3" in m.group(1)
-    assert "${LEGAL_PUBLISHED}" in m.group(1) and "${EFFECTIVE_27}" in m.group(1)
+    assert "${PUBLISHED_27}" in m.group(1) and "${EFFECTIVE_27}" in m.group(1)
     for ref in ("§ 4.11", "§ 4.4", "§ 5.13", "Risk Notice § 9"):
         assert ref in m.group(2), ref
     # 74-LW: the two pages that kept a published version number but changed wording are in the log with their new versions

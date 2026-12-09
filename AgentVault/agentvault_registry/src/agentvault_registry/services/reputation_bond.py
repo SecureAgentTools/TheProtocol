@@ -1265,16 +1265,54 @@ async def _tell_bond(agent_did: str, funder_did: Optional[str], once_key: str, t
     push_notify.spawn_notice(_go())
 
 
+def _refuse_while_held(agent: Agent, act: str) -> None:
+    """V0682 82-S2 (F5): a suspended or revoked agent's bond stays bonded. The bond is the collateral the enforcement
+    policy slashes, and its release and unlock paid it out of the treasury's escrow without asking, so an agent under
+    suspension, or its owner through the owner's door, could take it out before the slash that would have reached it.
+    Asked first, before anything is stamped or paid; either status field holds it."""
+    for state in (agent.status, getattr(agent, "enforcement_status", None)):
+        if state in ("suspended", "revoked"):
+            raise HTTPException(http_status.HTTP_409_CONFLICT,
+                                detail=f"The agent is {state}: its bond is not {act} while it is {state}. The bond "
+                                       "is the collateral the enforcement policy may still need.")
+
+
+async def _wait_while_witnessing(db: AsyncSession, agent: Agent, act: str) -> None:
+    """V0683 83-PB: a bond whose holder signed a verdict as a witness waits to leave while that verdict is inside its dispute
+    window (services/acceptance_witness.release_waits_until), so a witness cannot take its collateral out before a false
+    verdict is found. Asked before anything is stamped or paid (409, with the time it may leave)."""
+    from . import acceptance_witness as _aw
+    until = await _aw.release_waits_until(db, agent.did)
+    if until is not None:
+        raise HTTPException(http_status.HTTP_409_CONFLICT, detail={
+            "message": f"The bond is not {act} yet: the agent signed a verdict as a witness, and its bond answers for "
+                       f"that verdict for {_aw.window_days()} days after it.",
+            "release_after": until.isoformat()})
+
+
+async def _wait_while_funds_held(db: AsyncSession, agent: Agent, bond: "ReputationBond", act: str) -> None:
+    """V0682 82-FH (D4b): a bond paid back to anyone but the agent itself waits while the agent's funds are held (423,
+    funds_hold_waits; asked before anything is stamped or paid). Paid to the agent itself it goes through and stays held
+    there; a treasury-backstopped bond pays nobody."""
+    if bond.funded_by == "treasury":
+        return
+    from . import funds_hold as _fh
+    await _fh.payout_gate(db, agent.did, bond.funder_did or agent.did, f"bond_{act}")
+
+
 async def release(db: AsyncSession, agent: Agent, *, actor: str,
                   policy: Optional[Dict[str, Any]] = None) -> ReputationBond:
     """Pay a MATURED bond back to its funder after the cooldown (treasury → funder through
     the blessed treasury helper, fee-free, Δ=0). A treasury-backstopped bond is released
-    without a payout — it was never the agent's money."""
+    without a payout — it was never the agent's money. Refused while the agent is suspended or revoked (V0682 F5)."""
+    _refuse_while_held(agent, "released")
     policy = policy if policy is not None else await policy_json(db)
     bond = await load_bond(db, agent.did)
     if bond is None or bond.status not in BONDED:
         raise HTTPException(http_status.HTTP_409_CONFLICT,
                             detail="No locked or matured bond to release for this agent.")
+    await _wait_while_funds_held(db, agent, bond, "release")
+    await _wait_while_witnessing(db, agent, "released")
     act = (await activity_batch(db, [agent.did])).get(agent.did) or _NO_ACTIVITY
     progress = progress_for(act, bond.locked_at, maturity_thresholds(policy))
     await stamp_matured(db, bond, progress, agent=agent)
@@ -1346,13 +1384,18 @@ async def unlock(db: AsyncSession, agent: Agent, *, actor: str,
     the idempotency ref persisted BEFORE the payout so a retry after a lost commit reuses it rather
     than paying twice. `amount` then holds the remainder, so the slash waterfall reaches exactly
     the collateral still at risk and no reader of `amount` changes.
+
+    Refused while the agent is suspended or revoked (V0682 82-S2 F5, _refuse_while_held).
     """
+    _refuse_while_held(agent, "unlocked")
     policy = policy if policy is not None else await policy_json(db)
     th = maturity_thresholds(policy)
     bond = await load_bond(db, agent.did)
     if bond is None or bond.status not in BONDED:
         raise HTTPException(http_status.HTTP_409_CONFLICT,
                             detail="No locked or matured bond to unlock for this agent.")
+    await _wait_while_funds_held(db, agent, bond, "unlock")
+    await _wait_while_witnessing(db, agent, "unlocked")
     act = (await activity_batch(db, [agent.did])).get(agent.did) or _NO_ACTIVITY
     progress = progress_for(act, bond.locked_at, th)
     await stamp_matured(db, bond, progress, agent=agent)
@@ -1424,16 +1467,32 @@ async def unlock(db: AsyncSession, agent: Agent, *, actor: str,
 
 
 async def forfeit(db: AsyncSession, agent: Agent, *, amount: Optional[Decimal], reason: str,
-                  ref: str, actor: str) -> Decimal:
+                  ref: str, actor: str, slash_ref: Optional[str] = None) -> Decimal:
     """Bookkeeping: the treasury already holds the escrow, so a forfeiture moves nothing —
     it records how much of the bond the treasury KEEPS. Partial forfeits shrink the bond
-    and leave it locked; a full one closes it. Returns the amount absorbed."""
-    bond = await load_bond(db, agent.did)
+    and leave it locked; a full one closes it. Returns the amount absorbed.
+    V0683 83-FF: once per `ref` (the slash step's key): the bond's row is locked, and the forfeit is recorded under
+    `ref` with the bond's new amount, in one transaction (services/slash_steps), so a forfeit asked again under the
+    same ref, at the same moment or later, absorbs nothing. `slash_ref`: the slash the step serves (`ref` when none is
+    named)."""
+    from . import slash_steps
+    once = slash_steps.kept(db) and bool(ref)
+    if once:
+        bond = (await db.execute(select(ReputationBond).where(ReputationBond.agent_did == agent.did)
+                                 .with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+    else:
+        bond = await load_bond(db, agent.did)
     if bond is None or bond.status not in BONDED:
         return Decimal(0)
     held = Decimal(str(bond.amount or 0))
     absorbed = held if amount is None else min(held, Decimal(str(amount)))
     if absorbed <= 0:
+        return Decimal(0)
+    if once and not await slash_steps.claim(
+            db, ref, slash_ref or ref, agent.did, "bond", amount=absorbed,
+            planned=held if amount is None else Decimal(str(amount)), done=True,
+            detail={"bond_id": bond.id, "reason": (reason or "")[:200], "actor": actor}):
+        logger.warning("[REPBOND] %s: the forfeit under %s was made before: nothing is absorbed again", agent.did, ref)
         return Decimal(0)
     now = datetime.now(timezone.utc)
     remaining = held - absorbed

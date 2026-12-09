@@ -870,6 +870,8 @@ async def require_device_presence(db: AsyncSession, developer: Any, *, decision:
         ch = await db.get(models.LiabilityChallenge, challenge_id)
         if ch is None or ch.developer_id != developer.id:
             reason = "challenge not found"
+        elif not stepup.is_step_up_prompt(ch):          # V0683 83-DY: a mandate's confirmation never decides a request
+            reason = stepup.NOT_A_STEP_UP
         elif ch.action_type != ACTION_TYPE or (ch.action_ref or "") != action_ref:
             reason = "the challenge was minted for a different decision"
         elif ch.status == "approved" and ch.method != "webauthn_uv":

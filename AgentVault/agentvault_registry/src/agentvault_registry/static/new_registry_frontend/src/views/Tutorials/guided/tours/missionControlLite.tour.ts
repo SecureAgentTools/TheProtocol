@@ -58,9 +58,9 @@ export const missionControlLiteTour: GuidedTour = {
     },
     {
       id: 'exact', title: 'This is the more accurate of the two views', anchor: 'bridge-board-summary,bridge-board', placement: 'bottom',
-      body: 'The stage is **bounded**: it draws at most 240 individual stars, because geometry is ' +
-        'not free. On a fleet of several thousand agents that is a few percent of it, spread so ' +
-        'every registry is represented.\n\nThese numbers are **exact**. Every agent you own, ' +
+      body: 'The stage is **bounded**: it draws at most 1,000 individual stars, because geometry is ' +
+        'not free. On a fleet of many thousand agents that is a share of it, spread so every ' +
+        'registry you own agents on gets a floor and the rest in proportion.\n\nThese numbers are **exact**. Every agent you own, ' +
         'counted, on every registry you are signed in to. The line above says so rather than ' +
         'letting you assume the prettier view was the more truthful one.',
     },

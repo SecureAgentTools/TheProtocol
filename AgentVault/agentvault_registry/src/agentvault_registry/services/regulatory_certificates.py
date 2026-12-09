@@ -112,6 +112,11 @@ def validate_facts(f: Any, *, own_td: str, own_licence_hash: str, role: Dict[str
     if reg.get("binding_sha256") != ((role.get("binding") or {}).get("sha256")):
         raise CertRefusal(409, "binding", "the facts name the authority's binding this registry's licence records")
     acts = f.get("permitted_actions")
+    # V0680 80-RC: a new certificate names an act by its current id; an older one, signed under an earlier id, stays readable
+    from .regulatory_auth import ACTION_ALIASES
+    old = [a for a in acts if isinstance(a, str) and a in ACTION_ALIASES] if isinstance(acts, list) else []
+    if old:
+        raise CertRefusal(422, "permitted_actions", "; ".join(f"{a} is named {ACTION_ALIASES[a]} since V0680" for a in old))
     if not isinstance(acts, list) or not acts or len(set(acts)) != len(acts) or not set(acts) <= set(REG_ACTIONS):
         raise CertRefusal(422, "permitted_actions", f"the permitted actions are one or more of REGAUTH's: {', '.join(REG_ACTIONS)}")
     jur, dom = str(f.get("jurisdiction") or ""), str(f.get("domain") or "")
@@ -848,11 +853,13 @@ async def card_regulators(db: Any, certificates: Optional[List[str]] = None) -> 
 
 def held_view(r: Any) -> Dict[str, Any]:
     from ..core.provider_facts import provider_facts
+    from .regulatory_auth import canonical_action
     p = r.payload or {}
     country = provider_facts().country_code
     jur = str(p.get("jurisdiction") or "")
     return {"hash": r.hash, "regulator": r.issuer_name or r.issuer_trust_domain, "jurisdiction": jur, "domain": p.get("domain"),
-            "permitted_actions": p.get("permitted_actions") or [], "expires_at": _aware(r.expires_at).isoformat(),
+            # V0680 80-RC: each act under its current id (a certificate signed under an earlier id permits the same act)
+            "permitted_actions": [canonical_action(a) for a in (p.get("permitted_actions") or [])], "expires_at": _aware(r.expires_at).isoformat(),
             "withdrawn_at": _aware(r.withdrawn_at).isoformat() if r.withdrawn_at else None, "withdrawn_reason": getattr(r, "withdrawn_reason", None),
             "state": held_state(r), "co_hosted": bool(p.get("co_hosted")),
             "demonstration": p.get("demonstration") is True,

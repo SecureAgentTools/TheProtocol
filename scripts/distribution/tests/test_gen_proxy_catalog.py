@@ -101,12 +101,12 @@ def test_the_vectors_file_the_console_gets_is_the_one_the_sdk_tests_read(av):
     assert len(got["cases"]) >= 80
 
 
-# ── C3 (gwo_4110e12c11a69a93de878829): the eight recipes, so the proxy console shows each with its run commands ──────────
+# ── C3 (gwo_4110e12c11a69a93de878829): the recipes, so the proxy console shows each with its run commands ──────────
 # src/data/proxy/recipes.generated.json: every recipe under theprotocol-sdk/proxy/recipes/ (its README's title line and
 # five sections, the command block of "Try it locally", the row of the recipes table, proxy.yaml as its file text).
 
 RECIPES = STACK / "theprotocol-sdk" / "proxy" / "recipes"
-IDS = ["bazaar", "dynamo", "hansa", "keystone", "lyceum", "meridian", "scrivener", "trunk"]
+IDS = ["bazaar", "dynamo", "foundry_line", "hansa", "keystone", "lyceum", "meridian", "scrivener", "trunk"]
 
 
 def test_write_makes_the_recipes_file_from_the_sdks_recipes(av):
@@ -184,3 +184,18 @@ def test_a_readme_that_lost_a_part_is_refused_naming_it(tmp_path, broken, named)
     with pytest.raises(G.Unmade) as e:
         G.read_recipe(_recipe(tmp_path, broken))
     assert "demo" in str(e.value) and named in str(e.value)
+
+
+def test_a_recipe_whose_id_carries_an_underscore_is_read_with_its_row(tmp_path, monkeypatch):
+    """V0683 83-PH: a recipe named in two words (foundry_line): its title's name is its id in capitals, underscore kept."""
+    d = tmp_path / "recipes" / "two_words"
+    d.mkdir(parents=True)
+    (d / "README.md").write_text(GOOD.replace("# DEMO: a demo bridge", "# TWO_WORDS: a two-word bridge"), encoding="utf-8")
+    (d / "proxy.yaml").write_text("version: 1\n", encoding="utf-8")
+    (tmp_path / "recipes" / "README.md").write_text(
+        "| recipe | the legacy system | source | on TheProtocol | out to the legacy side |\n|---|---|---|---|---|\n"
+        "| [two_words](two_words/) | a fleet | MQTT | milestone evidence | the route |\n", encoding="utf-8")
+    monkeypatch.setattr(G, "RECIPES", tmp_path / "recipes")
+    r = G.read_recipe(d)
+    assert (r["id"], r["name"], r["summary"]) == ("two_words", "TWO_WORDS", "a two-word bridge")
+    assert G.recipes_table()["two_words"]["source"] == "MQTT"

@@ -20,6 +20,8 @@ export interface PushDevice {
   /** §POCKETPAIR: registered with a paired API key (removing the device revokes it), and whether that key still works. */
   paired_key?: boolean
   paired_key_active?: boolean
+  /** V0683 83-DW: a removal of this device that waits (a code confirmed it, or an account recovery asked it), or null */
+  removal?: { id: string; kind?: string | null; via?: string | null; requested_at?: string | null; due_at?: string | null } | null
 }
 
 export interface DeviceRegisterBody {
@@ -54,7 +56,9 @@ class DevicePushApi {
 
   /** D6-850: a device that holds a signing key goes with the account's second factor (a 428 step_up_required names the
    *  challenge; the proof rides the second call, in the BODY: a query string lands in the access log). */
-  async remove(deviceId: number, proof?: { challenge_id?: string; totp_code?: string }): Promise<{ ok: boolean; id: number; paired_key_revoked?: boolean }> {
+  /** V0683 83-DW: confirmed by a code (not an enrolled device) a device that holds a key waits a day before it goes:
+   *  202, `scheduled` with the waiting `removal`; the account's enrolled devices are told and can cancel it. */
+  async remove(deviceId: number, proof?: { challenge_id?: string; totp_code?: string }): Promise<{ ok: boolean; id: number; paired_key_revoked?: boolean; scheduled?: boolean; removal?: PushDevice['removal'] }> {
     const { data } = await apiClient.delete(`/devices/${deviceId}`, proof ? { data: proof } : undefined)
     return data
   }

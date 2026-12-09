@@ -734,12 +734,17 @@ async def purchase_template(tid: str, agent: models.Agent = Depends(get_current_
             status.HTTP_502_BAD_GATEWAY,
             detail=f"The ledger did not confirm the deposit ({e.message}): the purchase is recorded at {price} and a "
                    f"retry finishes it, the deposit moving once")
+    # V0682 82-FH (D4b): what the buyer set aside is paid out only while no hold on the buyer's funds stands
+    # (services/funds_hold); a hold leaves the purchase recorded with its deposit, and a retry after it finishes it
+    from agentvault_registry.services import funds_hold
+    await funds_hold.payout_gate(db, agent.did, t["owner_agent_did"], "template_purchase")
     try:
         await escrow.escrow_payout(db, t["owner_agent_did"], price, f"ctpl:{tid}:{agent.did}:out",
                                    reason="contract_settle")
     except Exception as e:  # noqa: BLE001 — the record stays pending; the retry re-drives the payout under its key
-        await db.rollback()
+        # logged before the rollback, which expires the agent the request loaded in this session
         logger.warning("[CTPL] %s payout to the author for %s not confirmed: %s", tid, agent.did, e)
+        await db.rollback()
         raise refusal_from_error(e) or HTTPException(
             status.HTTP_502_BAD_GATEWAY,
             detail=f"The payout to the template's author is not confirmed: the purchase is recorded at {price} and a "

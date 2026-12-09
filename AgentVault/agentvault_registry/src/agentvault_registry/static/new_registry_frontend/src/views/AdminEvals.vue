@@ -139,7 +139,7 @@ onMounted(load)
   <div class="ae-wrap">
     <header class="ae-head">
       <div>
-        <h1 class="ae-title"><Icon icon="mdi:clipboard-check-multiple-outline" class="ae-title-icon" /> {{ t('adminEvalsView.title', 'Agent Evals') }}</h1>
+        <h1 data-tour="evals-hero" class="ae-title"><Icon icon="mdi:clipboard-check-multiple-outline" class="ae-title-icon" /> {{ t('adminEvalsView.title', 'Agent Evals') }}</h1>
         <p class="ae-sub">{{ t('adminEvalsView.sub', 'Scored task batteries for registered agents · results fold into reputation') }} · <code>/admin/evals</code></p>
       </div>
       <button class="ae-btn ae-btn--ghost" :disabled="loading" @click="load">

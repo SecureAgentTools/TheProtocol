@@ -468,7 +468,7 @@ function bodyPreview(body: string, max = 120) {
           <Icon name="mdi:bullhorn" class="adb-eyebrow-icon" />
           {{ t('adminBroadcastsView.header.eyebrow') }}
         </div>
-        <h1 class="adb-h1">{{ t('adminBroadcastsView.header.title') }}</h1>
+        <h1 data-tour="broadcasts-hero" class="adb-h1">{{ t('adminBroadcastsView.header.title') }}</h1>
         <p class="adb-sub">
           {{ t('adminBroadcastsView.header.subtitle') }}
         </p>

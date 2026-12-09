@@ -7,7 +7,8 @@ import card06 from '@/services/registryCard/__fixtures__/card_v06.json'
 import card07 from '@/services/registryCard/__fixtures__/card_v07_double.json'
 
 function paths(w: ReturnType<typeof mount>): string[] {
-  return w.findAll('[data-testid="rcv-field"]').map(r => r.attributes('data-path') as string)
+  // V0681 80-RF: a declared act's row shows its fields (data-covers)
+  return w.findAll('[data-testid="rcv-field"]').flatMap(r => (r.attributes('data-covers') || r.attributes('data-path') as string).split(' '))
 }
 
 describe('RegistryCardView', () => {

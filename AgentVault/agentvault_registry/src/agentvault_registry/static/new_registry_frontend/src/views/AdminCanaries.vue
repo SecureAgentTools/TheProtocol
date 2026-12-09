@@ -656,7 +656,7 @@ const toggleLogCollapsed = () => {
   <section class="cn-hero">
     <div class="cn-hero-inner">
       <div class="cn-chip-hero"><span class="cn-chip-dot"></span>{{ t('adminCanariesView.hero.chip') }}</div>
-      <h1 class="cn-h1">
+      <h1 data-tour="canaries-hero" class="cn-h1">
         {{ t('adminCanariesView.hero.h1a') }}<span class="cn-accent">{{ t('adminCanariesView.hero.h1Accent') }}</span>{{ t('adminCanariesView.hero.h1b') }}
         <button
           class="cn-info-btn"

@@ -6,7 +6,7 @@ routes, for the grantee (a developer credential), and the `auditor-readonly` pre
     listAuditGrants        GET /api/v1/audit-grants                       the grants about me and the grants I hold
     getAuditGrant          GET /api/v1/audit-grants/{grant_id}            one grant with every read served under it (the read log)
     listAuditGrantReads    GET /api/v1/audit/{grant_id}                   the reads the grant's scope serves
-    getAuditGrantRead      GET /api/v1/audit/{grant_id}/{read_name}       one read, logged before it is served
+    getAuditGrantRead      GET /api/v1/audit/{grant_id}/{read_name}       one read, logged before it is served; a ledger read takes `params` (V0683 83-GR)
 
 Issuing and revoking a grant are the audited side's writes and are no tool here. Every rule is the registry's: a refusal's sentence (not live, not the grantee, out of scope, over the
 hourly cap, the issuer no longer holds the authority) reaches the caller inside `error`; where AUDIT_GRANTS_MODE is off every route answers 404 and the tools are not listed
@@ -14,7 +14,7 @@ hourly cap, the issuer no longer holds the authority) reaches the caller inside 
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from .auth_bridge import MCPAuthContext
 from .tools_agent import _chat_request
@@ -34,10 +34,10 @@ def _read_choices() -> str:
     return "; ".join(f"{scope}: {', '.join(sorted(reads))}" for scope, reads in sorted(ag.READS.items()))
 
 
-async def _get(auth: MCPAuthContext, path: str, op_name: str) -> Dict[str, Any]:
+async def _get(auth: MCPAuthContext, path: str, op_name: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """A GET of the audit routes with the caller's credential (the shared request helper: an anonymous caller is refused before any request). Not OurChat: the audit tools
     reach it through here, so the chat tools' tier census (tests/test_mcp_chat_wrong_tier_v0652.py, which finds a chat tool by its own call of the helper) does not take them."""
-    return await _chat_request(auth, "GET", path, op_name=op_name)
+    return await _chat_request(auth, "GET", path, params=params, op_name=op_name)
 
 
 async def list_audit_grants(auth: MCPAuthContext) -> Dict[str, Any]:
@@ -59,13 +59,17 @@ async def list_audit_grant_reads(auth: MCPAuthContext, grant_id: str) -> Dict[st
     return await _get(auth, f"/api/v1/audit/{seg(grant_id)}", "listAuditGrantReads")
 
 
-async def get_audit_grant_read(auth: MCPAuthContext, grant_id: str, read_name: str) -> Dict[str, Any]:
-    """One read under an audit grant. It is logged before it is served (a read that cannot be logged is not served) and the audited side sees it."""
+async def get_audit_grant_read(auth: MCPAuthContext, grant_id: str, read_name: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """One read under an audit grant. It is logged before it is served (a read that cannot be logged is not served) and the audited side sees it.
+    A ledger read takes its question in `params` (the registry checks it and logs it with the read)."""
     if not str(grant_id or "").strip():
         return {"error": "grant_id is required"}
     if not str(read_name or "").strip():
         return {"error": "read_name is required (listAuditGrantReads names the grant's reads)"}
-    return await _get(auth, f"/api/v1/audit/{seg(grant_id)}/{seg(read_name)}", "getAuditGrantRead")
+    if params is not None and not isinstance(params, dict):
+        return {"error": "params is an object of named values"}
+    query = {str(k): str(v) for k, v in (params or {}).items() if v is not None}
+    return await _get(auth, f"/api/v1/audit/{seg(grant_id)}/{seg(read_name)}", "getAuditGrantRead", params=query)
 
 
 def build_tool_schemas() -> List[Dict[str, Any]]:
@@ -94,7 +98,12 @@ def build_tool_schemas() -> List[Dict[str, Any]]:
                            f"passwords, keys or tokens. Reads by scope: {_read_choices()}. Only the grantee. Needs a developer credential.",
             "inputSchema": {"type": "object", "properties": {
                 "grant_id": _GRANT_ID,
-                "read_name": {"type": "string", "enum": _read_names(), "description": "Which read of the grant's scope (listAuditGrantReads names the ones this grant serves)"}},
+                "read_name": {"type": "string", "enum": _read_names(), "description": "Which read of the grant's scope (listAuditGrantReads names the ones this grant serves)"},
+                "params": {"type": "object", "additionalProperties": {"type": ["string", "integer"]},
+                           "description": "The question of a ledger read, and only of one. ledger_search: start, end (ISO 8601, at most 31 days apart; "
+                                          "default the last day), event_type (comma-separated), transaction_id, party (one of the grant's accounts), "
+                                          "limit (1 to 200), offset, order (asc or desc). ledger_trace: transaction_id. ledger_findings: start, end "
+                                          "(at most 7 days apart). Parties outside the grant read as \"outside party N\"."}},
                 "required": ["grant_id", "read_name"]},
         },
     ]

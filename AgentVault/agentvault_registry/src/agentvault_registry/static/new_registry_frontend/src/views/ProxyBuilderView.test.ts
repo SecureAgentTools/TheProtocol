@@ -233,3 +233,17 @@ describe('the proxy spec builder', () => {
     codeBoxesReachable(w)
   })
 })
+
+// V0681 80-F2 proxy 7 (gwo_04aab06be9d3a1446055510f): the Registry field starts at the registry this console runs beside, never at the flagship's
+// API from another frame (on Sandbox Gallery it read https://api.theprotocol.cloud and the generated proxy.yaml carried it). RED before.
+describe('the proxy builder\'s Registry field', () => {
+  it('starts at this console\'s own registry', async () => {
+    const { FLAGSHIP_API_ORIGIN } = await import('@/services/frameHost')
+    const { consoleRegistry } = await import('@/services/proxy/spec')
+    const w = mount(ProxyBuilderView, { global: { stubs } })
+    await flushPromises()
+    const v = (w.find('[data-testid=pb-registry]').element as HTMLInputElement).value
+    expect(v).toBe(consoleRegistry())
+    expect(v).not.toBe(FLAGSHIP_API_ORIGIN)
+  })
+})

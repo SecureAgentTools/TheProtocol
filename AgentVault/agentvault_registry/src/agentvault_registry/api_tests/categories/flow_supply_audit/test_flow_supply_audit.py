@@ -25,7 +25,7 @@ from agentvault_registry.api_tests.base import APITestBase
 from agentvault_registry.api_tests.multiframe_helpers import (
     SANDBOX_TARGET, get_target,
     login_admin, onboard_agent, get_agent_jwt, mint_to_agent,
-    query_event_count, query_supply_audit, http_in_container,
+    query_event_count, query_supply_audit, http_in_container, audit_unread_reason,
 )
 
 logger = logging.getLogger(__name__)
@@ -79,7 +79,8 @@ class TestFlowSupplyAudit(APITestBase):
             "healthy": baseline["delta"] is not None,
             "statusCode": 200,
             "responseData": {**baseline, "note": "baseline drift is informational; post-run drift must equal baseline (no new drift introduced)"},
-            "error": None if baseline["delta"] is not None else "supply_summary unreachable",
+            # V0683 83-SM: a read that was not made is said as such (not "unreachable"; no Docker socket is no store down)
+            "error": None if baseline["delta"] is not None else audit_unread_reason(baseline),
             "timestamp": datetime.now(timezone.utc).isoformat(),
         })
         if baseline["delta"] is None:
@@ -202,8 +203,9 @@ class TestFlowSupplyAudit(APITestBase):
                 "note": "Calls the official GET /api/v1/projections/supply-audit (the same endpoint auditor.theprotocol.cloud surfaces). delta_issued/circ may be 0 if sandbox supply_summary trigger doesn't fire on TEG admin mints — but the invariant (delta==0) is the meaningful safety check.",
             },
             "error": None if all_pass else (
-                f"AUDIT FAILED: post_delta=0={invariant_holds} no_new_drift={no_new_drift} "
-                f"events≥{successful}={events_correct}"
+                audit_unread_reason(post)     # V0683 83-SM: the post-run audit was not read: not a failed audit
+                or f"AUDIT FAILED: post_delta=0={invariant_holds} no_new_drift={no_new_drift} "
+                   f"events≥{successful}={events_correct}"
             ),
             "timestamp": datetime.now(timezone.utc).isoformat(),
         })

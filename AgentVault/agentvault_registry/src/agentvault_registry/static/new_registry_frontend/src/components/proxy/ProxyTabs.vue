@@ -1,6 +1,6 @@
 <template>
   <nav class="pt" :aria-label="t('proxy.tabs.aria', 'TheProtocol Proxy')" data-testid="proxy-tabs">
-    <RouterLink v-for="x in items" :key="x.name" :to="{ name: x.name }" class="pt-a" :class="{ on: current === x.name }" :aria-current="current === x.name ? 'page' : undefined" :data-testid="`proxy-tab-${x.name}`">{{ x.label }}</RouterLink>
+    <RouterLink v-for="x in items" :key="x.name" :to="{ name: x.name }" class="pt-a" :class="{ on: current === x.name }" :aria-current="current === x.name ? 'page' : undefined" :data-testid="`proxy-tab-${x.name}`" :data-tour="x.name === 'proxy-mine' ? 'proxy-tab-mine' : undefined">{{ x.label }}</RouterLink>
   </nav>
 </template>
 

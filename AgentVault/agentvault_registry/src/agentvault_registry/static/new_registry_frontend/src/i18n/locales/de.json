@@ -1062,7 +1062,9 @@
       "unlocks": "Schaltet frei: {what}",
       "waiting": "{n} warten auf eine Entscheidung",
       "whoDecides": "Der Owner der Organisation oder eine benannte genehmigende Person entscheidet darüber.",
-      "why": "Warum"
+      "why": "Warum",
+      "signCancelled": "Der Fingerabdruck wurde nicht gegeben. Es wurde nichts entschieden.",
+      "signFailed": "Dieses Gerät konnte es nicht bestätigen. Es wurde nichts entschieden."
     },
     "picture": {
       "onHost": "Dieser Raum behält seine Dateien auf seinem Host: Sie werden nicht auf diese Registry kopiert."
@@ -2743,7 +2745,11 @@
     "roles": "ROLLEN",
     "upgradeFlare": "Seine Flare aufwerten",
     "viewPublic": "So sieht ihn das Netzwerk",
-    "notYours": "Dieser Agent gehört einem anderen Entwickler: du siehst seine öffentliche Karte. Bearbeiten und die Seiten seines Besitzers bleiben bei ihm."
+    "notYours": "Dieser Agent gehört einem anderen Entwickler: du siehst seine öffentliche Karte. Bearbeiten und die Seiten seines Besitzers bleiben bei ihm.",
+    "fundsHold": {
+      "title": "Das Guthaben dieses Agenten wird zurückgehalten",
+      "titleTrial": "Guthaben zurückgehalten, im Probebetrieb"
+    }
   },
   "agentAccess": {
     "denials": {
@@ -3125,6 +3131,7 @@
       "approve": "Genehmigen",
       "approved": "Genehmigt.",
       "changed": "Seit deiner letzten Entscheidung geändert",
+      "lineNotShown": "nicht angezeigt",
       "code": "Code",
       "denied": "Abgelehnt.",
       "deny": "Ablehnen",
@@ -3154,7 +3161,42 @@
       "deniedWhat": "Abgelehnt: {what}.",
       "keyRefused": "Der Signaturschlüssel dieses Geräts wurde nicht akzeptiert, daher wurde nichts genehmigt. Aktivieren Sie die Signatur auf diesem Gerät erneut oder lehnen Sie ab.",
       "notConfirmed": "Ihr Fingerabdruck wurde nicht bestätigt, daher wurde nichts gesendet. Genehmigen Sie erneut oder lehnen Sie ab.",
-      "receiptsUnread": "Ihre früheren Entscheidungen konnten gerade nicht gelesen werden, daher lässt sich nicht prüfen, ob sich seit Ihrer letzten etwas geändert hat."
+      "receiptsUnread": "Ihre früheren Entscheidungen konnten gerade nicht gelesen werden, daher lässt sich nicht prüfen, ob sich seit Ihrer letzten etwas geändert hat.",
+      "cannotSign": "Dieses Gerät kann gerade nicht signieren.",
+      "cannotSignCode": "Gib stattdessen einen Code aus deiner Authenticator-App ein.",
+      "cannotSignDevice": "Diese Entscheidung braucht den Fingerabdruck eines eingerichteten Geräts: aktiviere das Signieren auf diesem Gerät oder bestätige sie auf einem eingerichteten Gerät.",
+      "needDevice": "Diese Entscheidung braucht den Fingerabdruck eines eingerichteten Geräts. Aktiviere das Signieren auf diesem Gerät oder bestätige sie auf einem eingerichteten Gerät.",
+      "ownDeviceAdd": "Dieses Gerät wartet darauf, dass eines deiner eingerichteten Geräte es freigibt. Öffne auf einem davon Freigaben (auf einem Telefon Pocket, dann Freigaben; an einem Desk den Pocket-Modus, dann Freigaben) und gib dort den Code {code} ein, der hier angezeigt wird. Bis dahin kann dieses Gerät nicht signieren.",
+      "formPhone": "Telefon",
+      "formDesk": "Desktop",
+      "formUnknown": "Telefon oder Desktop",
+      "unnamedKey": "Ein Schlüssel ohne Namen",
+      "enrolledOn": "eingerichtet am {when}",
+      "lastUsedOn": "zuletzt verwendet am {when}",
+      "lastUsedNone": "keine Verwendung erfasst",
+      "ownDeviceAddWayOut": "Wenn du keines davon erreichst: Öffne Pocket Frame und entferne unter „Push devices“ das Gerät, das du nicht erreichst, mit einem Code aus deiner Authenticator-App (noch keine App für dein Konto? Schalte sie zuerst in den Einstellungen ein). Eine Entfernung per Code wartet 24 Stunden; deine eingerichteten Geräte erfahren sofort davon und können sie abbrechen. Sobald sie abgeschlossen ist, tippe hier erneut auf „Finish enrolling this device“: Als erstes Gerät deines Kontos fragt es nach diesem Code.",
+      "openPocketFrame": "Pocket Frame öffnen",
+      "ownDeviceAddNoCode": "Dieses Gerät wartet darauf, dass eines deiner eingerichteten Geräte es freigibt. Öffne auf einem davon Freigaben (auf einem Telefon Pocket, dann Freigaben; an einem Desk den Pocket-Modus, dann Freigaben) und gib dort den Code ein, den dieses Gerät angezeigt hat, als es um Aufnahme bat. Bis dahin kann dieses Gerät nicht signieren.",
+      "enrolWaitCode": "Gib diesen Desk auf einem deiner eingerichteten Geräte frei: Öffne dort Freigaben (auf einem Telefon Pocket, dann Freigaben) und gib den Code {code} ein, der hier angezeigt wird. Dieser Bereich schließt den Vorgang selbst ab.",
+      "enrolWait": "Gib diesen Desk auf einem deiner eingerichteten Geräte frei: Öffne dort Freigaben (auf einem Telefon Pocket, dann Freigaben). Dieser Bereich schließt den Vorgang selbst ab.",
+      "enrolNeedsCode": "Das erste Gerät eines Kontos mit Zwei-Faktor-Anmeldung braucht einen aktuellen Code aus deiner Authenticator-App. Aktiviere das Signieren erneut, um einen einzugeben.",
+      "enrolTimedOut": "Kein eingerichtetes Gerät hat diesen Desk rechtzeitig freigegeben. Aktiviere das Signieren erneut, um noch einmal zu fragen.",
+      "enrolCodeLabel": "Gib einen aktuellen Code aus deiner Authenticator-App ein, um diesen Desk als dein erstes Gerät hinzuzufügen.",
+      "enrolCodeSend": "Code senden",
+      "matchCodeLabel": "Gib den Code ein, den das neue Gerät anzeigt. Gib es nur frei, wenn du dieses Gerät selbst hinzufügst.",
+      "matchCodeRemovalLabel": "Gib den Code ein, den der Bildschirm anzeigt, auf dem diese Entfernung angefragt wurde. Gib sie nur frei, wenn du sie selbst angefragt hast.",
+      "matchCodeRemovalNeeded": "Gib den Code ein, den der Bildschirm anzeigt, auf dem diese Entfernung angefragt wurde, bevor du sie freigibst.",
+      "matchCodeRemovalWrong": "Das ist nicht der Code, den der Bildschirm anzeigt, auf dem diese Entfernung angefragt wurde. Noch {n} Versuche.",
+      "matchCodeRemovalRefused": "Das war erneut nicht der Code, den der Bildschirm anzeigt, auf dem diese Entfernung angefragt wurde: Die Entfernung wurde abgelehnt. Der Bildschirm, der sie angefragt hat, kann erneut fragen.",
+      "matchCodeRecoveryLabel": "Gib den Code ein, den der Bildschirm anzeigt, auf dem diese Kontowiederherstellung angefragt wurde. Gib sie nur frei, wenn du sie selbst angefragt hast.",
+      "matchCodeRecoveryNeeded": "Gib den Code ein, den der Bildschirm anzeigt, auf dem diese Kontowiederherstellung angefragt wurde, bevor du sie freigibst.",
+      "matchCodeRecoveryWrong": "Das ist nicht der Code, den der Bildschirm anzeigt, auf dem diese Kontowiederherstellung angefragt wurde. Noch {n} Versuche.",
+      "matchCodeRecoveryRefused": "Das war erneut nicht der Code, den der Bildschirm anzeigt, auf dem diese Kontowiederherstellung angefragt wurde: Die Kontowiederherstellung wurde abgelehnt. Der Bildschirm, der sie angefragt hat, kann erneut fragen.",
+      "notDeniable": "Diese Anfrage kann nicht abgelehnt werden: Gib sie frei, um das Gerät zu behalten, oder lass sie liegen, dann läuft sie von selbst ab.",
+      "notDeniableRemoval": "Diese Anfrage kann nicht abgelehnt werden: Lass sie liegen, dann läuft sie von selbst ab. Gib sie nur frei, wenn du diese Entfernung selbst angefragt hast.",
+      "matchCodeNeeded": "Gib den Code ein, den das neue Gerät anzeigt, bevor du es freigibst.",
+      "matchCodeWrong": "Das ist nicht der Code, den das neue Gerät anzeigt. Noch {n} Versuche.",
+      "matchCodeRefused": "Das war erneut nicht der Code, den das neue Gerät anzeigt: Das neue Gerät wurde abgelehnt. Es kann erneut fragen."
     },
     "decisions": {
       "empty": "Es wartet nichts auf dich.",
@@ -3370,6 +3412,7 @@
     "shown": {
       "action": "Handlung",
       "agent": "Handelnder Agent",
+      "hand": "Über seine Hand",
       "amount": "Betrag",
       "counterparty": "Gegenpartei",
       "counterpartyHome": "Heimat der Gegenpartei",
@@ -5017,9 +5060,9 @@
       "bio": "Kurzprofil",
       "bioPlaceholder": "Souveräne KI-Architektin …",
       "company": "Firma / Organisation",
-      "companyPlaceholder": "TheProtocol",
+      "companyPlaceholder": "Dein Unternehmen",
       "displayName": "Anzeigename",
-      "displayNamePlaceholder": "Commander",
+      "displayNamePlaceholder": "Dein Name",
       "email": "E-Mail",
       "fleetStats": "Flottenzahlen",
       "github": "GitHub-URL",
@@ -5769,7 +5812,7 @@
       "autoPushDaily": "Automatisch täglich um 00:00 UTC",
       "baseApy": "Basis-Auszahlungssatz",
       "lastReward": "Zuletzt erhaltene Auszahlung",
-      "portfolioValue": "Portfoliowert",
+      "lockedTotal": "Insgesamt gesperrt",
       "stakedPrincipal": "Gesperrte Einheiten",
       "totalStaked": "Gesamt gesperrt",
       "upTo": "Bis zu",
@@ -8425,7 +8468,7 @@
       "h1Accent": "Erhaltung",
       "h1a": "Angebots",
       "h1b": "s-Konsole",
-      "lead": "In sich schlüssige Angebotsprüfung, Zustand der Schatzkammer, Gebührenflüsse und Herkunft jeder Ausgabe — alles aus dem unveränderlichen EventStore. Frame-bewusst. Nach Zeiträumen abgegrenzt. Erstklassige Quelle der Wahrheit für jede Prüfung der Einheiten und Bücher eines Frames."
+      "lead": "In sich schlüssige Angebotsprüfung, Zustand der Schatzkammer, Gebührenflüsse und Herkunft jeder Ausgabe, alles aus dem unveränderlichen EventStore. Frame-bewusst. Nach Zeiträumen abgegrenzt. Die Quelle der Wahrheit für jede Prüfung der Einheiten und Bücher eines Frames."
     },
     "legend": {
       "fees": "Gebühren",
@@ -11001,6 +11044,34 @@
     "webhook_failing": {
       "desc": "Wird gemeldet, bevor der Webhook abgeschaltet wird.",
       "label": "Webhook-Zustellungen schlagen fehl"
+    },
+    "agent_funds_held": {
+      "label": "Guthaben des Agenten zurückgehalten"
+    },
+    "agent_funds_escalated": {
+      "label": "Eine Kürzung darf zurückgehaltenes Guthaben nehmen"
+    },
+    "agent_funds_released": {
+      "label": "Zurückhaltung des Guthabens beendet"
+    },
+    "enforcement_funds_hold_ending": {
+      "label": "Eine Zurückhaltung von Guthaben endet binnen eines Tages"
+    },
+    "forensic_finding_high": {
+      "label": "Ein hoher forensischer Befund ist offen"
+    },
+    "enforcement_funds_hold_teg_gone": {
+      "label": "Eine Zurückhaltung von Guthaben fehlt beim TEG"
+    },
+    "enforcement_slash_decision_stopped": {
+      "label": "Eine Kürzung hielt an und wartet auf eine Person"
+    },
+    "enforcement_slash_decision_conflict": {
+      "label": "Eine Kürzungsentscheidung traf auf eine andere Entscheidung"
+    },
+    "security_device_removal": {
+      "label": "Eine Geräteentfernung in deinem Konto",
+      "desc": "Ein Gerät soll aus deinem Konto entfernt werden, wurde entfernt, oder seine Entfernung wurde abgebrochen. Wird immer gesendet, auf jedem Kanal."
     }
   },
   "operatorDocsView": {
@@ -11368,6 +11439,7 @@
     "readFailed": "Ihre Agenten konnten gerade nicht gelesen werden. Sie sind weiterhin vorhanden."
   },
   "tour": {
+    "actingAs": "Du handelst als {name}",
     "needsAgent": {
       "kicker": "ALS AGENT HANDELN",
       "title": "Das geschieht als einer deiner Agenten",
@@ -12299,7 +12371,8 @@
       "release": "Release",
       "published": "Veröffentlicht",
       "image": "Image"
-    }
+    },
+    "fullNote": "Die ganze Notiz lesen"
   },
   "theatre": {
     "notOnThisFrame": "nicht auf diesem Frame",
@@ -12358,7 +12431,10 @@
   "juriRegauth": {
     "addActionAria": "Zu erklärende Aktion",
     "scopeAria": "Geltungsbereich",
-    "modeAria": "Modus"
+    "modeAria": "Modus",
+    "authorityForAria": "Genehmigende Behörde für {action}",
+    "addAuthorityAria": "Genehmigende Behörde für die neue Erklärung",
+    "revokeReasonAria": "Grund für den Widerruf dieser Genehmigung"
   },
   "membership": {
     "vote": {
@@ -12389,8 +12465,10 @@
       "expiresIn": "Läuft in {s} s ab",
       "confirmCode": "Mit Code bestätigen",
       "waiting": "Warte auf dein Telefon …",
+      "matchCode": "Wenn du es auf einem anderen eingerichteten Gerät freigibst, gib dort diesen Code ein:",
       "signHere": "Mit diesem Gerät bestätigen",
-      "phone": "Auf deinem Telefon: Pocket öffnen, dann Freigaben. Eine Benachrichtigung ist unterwegs."
+      "phone": "Auf deinem Telefon: Pocket öffnen, dann Freigaben. Eine Benachrichtigung ist unterwegs.",
+      "here": "Dieses Gerät hält deinen eingerichteten Schlüssel: bestätige hier mit deinem Fingerabdruck."
     },
     "next": {
       "resolve_agent": "Der Agent mit deiner Kaution ist gesperrt. Nötig ist eine Kaution auf einem aktiven Agenten.",
@@ -13030,7 +13108,25 @@
     "nameKey": "Schlüssel benennen",
     "openingOf": "von",
     "openingsSub": "Eine Öffnung zeigt, was ein attestiertes Commitment enthält, versiegelt an einen Schlüssel, den du benennst. Du benennst den Schlüssel und fragst dann mit der ID der Attestierung an; der geprüfte Agent liefert die Öffnung.",
-    "openingsTitle": "Öffnungen"
+    "openingsTitle": "Öffnungen",
+    "fromNamed": "von {name}",
+    "fromUnnamed": "von einem Konto ohne öffentlichen Namen",
+    "askTitle": "Die Frage",
+    "qFrom": "Von",
+    "qUntil": "Bis",
+    "eventTypesPh": "Ereignistypen, durch Kommas getrennt (leer: alle Typen)",
+    "partyPh": "Eines der Konten der Freigabe (seine DID), falls gewünscht",
+    "txPh": "Eine Transaktions-ID",
+    "perPage": "Pro Seite",
+    "newestFirst": "Neueste zuerst",
+    "oldestFirst": "Älteste zuerst",
+    "qOrder": "Reihenfolge",
+    "outsideNote": "Beteiligte außerhalb der Freigabe erscheinen als „outside party 1, 2 …“, mit derselben Nummer innerhalb einer Antwort. Die Frage wird neben dem Lesezugriff ins Protokoll geschrieben.",
+    "ask": "Lesen",
+    "qTx": "eine Transaktions-ID",
+    "qWindow": "ein Zeitraum von höchstens {days} Tagen, Beginn vor Ende",
+    "qLimit": "1 bis {max} pro Seite",
+    "question": "gefragt:"
   },
   "orgDirectory": {
     "memberOne": "1 Mitglied",
@@ -14278,7 +14374,38 @@
     "sigVerified": "Verifiziert",
     "sigVerifiedAlg": "Verifiziert ({alg})",
     "signature": "Signatur",
-    "yes": "Ja"
+    "yes": "Ja",
+    "sections": {
+      "regulatedBy": "Compliance-Felder, wie die Karte sie veröffentlicht"
+    },
+    "act": {
+      "declared": "Vom Betreiber als reguliert erklärt, im Modus {mode}.",
+      "declaredNoMode": "Vom Betreiber als reguliert erklärt; kein Modus angegeben.",
+      "wholeRegistry": "Erklärt für die ganze Registry.",
+      "perSubject": "Erklärt für jedes Subjekt einzeln.",
+      "scope": "Erklärter Geltungsbereich: {scope}.",
+      "frame": "Die Erklärung nennt den Regulator-Frame, dessen Zertifikat sie abdecken kann: {frame}.",
+      "authority": "Der Betreiber nennt als Behörde: {authority}. Das ist die eigene Angabe des Betreibers.",
+      "noAuthority": "Der Betreiber nennt keine Behörde.",
+      "certificateOne": "1 auf dieser Karte veröffentlichtes Zertifikat nennt diese Handlung: siehe Regulatorische Zertifikate.",
+      "certificateMany": "{n} auf dieser Karte veröffentlichte Zertifikate nennen diese Handlung: siehe Regulatorische Zertifikate."
+    },
+    "declaredBy": {
+      "operator": "Der Betreiber"
+    },
+    "fields": {
+      "compliance_jurisdiction_profile_name": "Jurisdiktionsprofil",
+      "compliance_jurisdiction_profile_version": "Profilversion",
+      "compliance_jurisdiction_profile_features_denied": "Vom Profil verweigerte Funktionen",
+      "compliance_jurisdiction_profile_declared_at": "Profil erklärt am",
+      "compliance_jurisdiction_profile_declared_by": "Profil erklärt von",
+      "compliance_jurisdiction_profile_profile_hash": "Profil-Hash",
+      "compliance_regulatory_certificates": "Regulatorische Zertifikate",
+      "compliance_regulators_trust_domain": "Trust Domain des Regulator-Frames",
+      "compliance_regulators_regulator": "Regulator-Frame",
+      "compliance_regulators_demonstration": "Demonstrations-Regulator",
+      "compliance_regulators_console_url": "Konsole des Regulator-Frames"
+    }
   },
   "registryHoverCard": {
     "agents": "Agenten",
@@ -14288,7 +14415,9 @@
     "role": "Rolle",
     "software": "Software",
     "statedOnCard": "laut eigener Card",
-    "unknown": "unbekannt"
+    "unknown": "unbekannt",
+    "notPublished": "nicht veröffentlicht",
+    "currency": "Währung"
   },
   "registryPlate": {
     "demonstration": "DEMONSTRATION",
@@ -14388,6 +14517,114 @@
       "settled": "Abgerechnet",
       "myWork": "Meine Arbeit",
       "all": "Alle"
+    }
+  },
+  "topologyHover": {
+    "notPublished": "nicht veröffentlicht",
+    "repNone": "Noch kein Vertrauen von anderen Agenten",
+    "repTop": "Der vertrauenswürdigste Agent dieser Registry",
+    "repRelative": "Im Verhältnis zum vertrauenswürdigsten Agenten dieser Registry, der {max} hält",
+    "roleServiceMirror": "Bezahlter Dienst · gespiegelt von {home}",
+    "roleService": "Bezahlter Dienst",
+    "roleMirror": "Gespiegelt von {home}",
+    "roleAgent": "Agent auf {home}",
+    "roleAgentBare": "Agent",
+    "perCall": "pro Aufruf",
+    "perRequest": "pro Anfrage",
+    "activeMin": "Aktiv vor {n} Min.",
+    "activeH": "Aktiv vor {n} Std.",
+    "activeD": "Aktiv vor {n} T.",
+    "reachable": "Erreichbar",
+    "unreachable": "Nicht erreichbar",
+    "home": "Heimat",
+    "bond": "Kaution",
+    "bonded": "Kaution hinterlegt: {amount} {currency}",
+    "notBonded": "Keine Kaution ({status})",
+    "seen": "Gesehen",
+    "skills": "Fähigkeiten",
+    "price": "Preis",
+    "organisation": "Organisation",
+    "location": "Standort",
+    "locationDeclared": "Vom Eigentümer des Agenten angegeben",
+    "settled": "Abgewickelte Arbeit",
+    "settledTitle": "Guild-Arbeit, die diese Registry für den Agenten abgewickelt und geprüft hat",
+    "currency": "Währung",
+    "version": "Version",
+    "agents": "Agenten",
+    "provenToday": "heute",
+    "provenDayAgo": "vor 1 T.",
+    "provenDaysAgo": "vor {n} T.",
+    "badgeAgent": "AGENT",
+    "badgeFederated": "FÖDERIERT",
+    "badgeRegistry": "REGISTRY",
+    "copied": "kopiert",
+    "copyHint": "C zum Kopieren",
+    "proven": "NACHGEWIESEN",
+    "provenVerified": "{n} geprüft",
+    "provenCross": "{n} registryübergreifend",
+    "provenOpenOne": "1 offener Streitfall",
+    "provenOpenMany": "{n} offene Streitfälle",
+    "provenLost": "{n} verloren",
+    "provenOnTime": "{x} pünktlich",
+    "provenSettled": "{x} abgewickelt",
+    "provenClients": "{n} Auftraggeber",
+    "provenLast": "zuletzt {when}",
+    "cosmetic": "Kosmetisch",
+    "repTitle": "EigenTrust, wie diese Registry es veröffentlicht: 1000 ist ihr vertrauenswürdigster Agent, jeder andere Wert wird daran gemessen",
+    "reputation": "Reputation",
+    "total": "Gesamt",
+    "liquid": "Verfügbar",
+    "locked": "Gesperrt",
+    "txns": "Transaktionen",
+    "crossCurrency": "währungsübergreifend",
+    "status": "Status",
+    "health": "Zustand",
+    "hop": "Hop",
+    "hopLocal": "lokal",
+    "trust": "Vertrauen",
+    "globeRank": "Globus-Rang",
+    "basisEvents": "nach seiner Zahl der Ledger-Ereignisse",
+    "basisReputationRank": "nach Reputation, unter den gezeigten Agenten",
+    "orgPerCard": "laut seiner Karte",
+    "notPublishedLead": "Nicht veröffentlicht:"
+  },
+  "deviceRemoval": {
+    "title": "Eine Geräteentfernung wartet",
+    "titleMany": "{n} Geräteentfernungen warten",
+    "revokeKey": "{names} bestätigt {when} keine Aktionen mehr für dich.",
+    "delete": "{names} wird {when} aus deinem Konto entfernt.",
+    "when": "am {date}",
+    "due": "in wenigen Minuten",
+    "via": {
+      "totp": "Sie wurde mit deinem Authenticator-Code angefordert.",
+      "none": "Sie wurde ohne zweiten Faktor angefordert (dieses Konto hat keinen).",
+      "admin": "Der Support hat sie als Kontowiederherstellung angefordert.",
+      "other": "Kein eingerichtetes Gerät hat sie bestätigt."
+    },
+    "notYou": "Warst du das nicht? Brich sie ab: Der Fingerabdruck eines deiner eingerichteten Geräte genügt.",
+    "cancel": "Diese Entfernung abbrechen",
+    "unnamed": "ein Gerät ohne Namen",
+    "cancelled": "Die Entfernung wurde abgebrochen. Deine Geräte werden benachrichtigt.",
+    "alreadyDone": "Diese Entfernung wartete nicht mehr: Sie wurde inzwischen abgebrochen oder ist wirksam geworden.",
+    "cancelledPartly": "Die Entfernung wurde für {kept} abgebrochen. Für {gone} war sie bereits wirksam geworden. Deine Geräte werden benachrichtigt.",
+    "failed": "Die Entfernung konnte nicht abgebrochen werden: {why}",
+    "failedShort": "Die Entfernung konnte nicht abgebrochen werden.",
+    "stepTitle": "Eine Geräteentfernung abbrechen",
+    "stepLead": "Hier bricht nur der Fingerabdruck eines deiner eingerichteten Geräte eine Entfernung ab: Bestätige es auf diesem Gerät oder unter Freigaben auf einem anderen eingerichteten Gerät. Der Link in der Benachrichtigungsmail der Entfernung bricht sie ebenfalls ab.",
+    "stepExpired": "Diese Bestätigung ist abgelaufen. Tippe erneut auf „Diese Entfernung abbrechen“.",
+    "link": {
+      "tagline": "Kontosicherheit",
+      "title": "Eine Geräteentfernung abbrechen",
+      "lead": "Diese Seite bricht die Geräteentfernung ab, die ihre Mail angekündigt hat. Der Link funktioniert einmal, bis die Entfernung wirksam wird, und braucht keine Anmeldung.",
+      "missing": "Dieser Link ist unvollständig. Öffne die Schaltfläche in der Mail erneut.",
+      "confirm": "Entfernung abbrechen",
+      "working": "Wird abgebrochen …",
+      "done": "Die Entfernung wurde abgebrochen: {names} bleibt, wie es war. Deine Geräte werden benachrichtigt.",
+      "next": "Wenn du diese Entfernung nicht angefragt hast, kann sich vielleicht jemand anderes als du anmelden: Setze auf der Anmeldeseite ein neues Passwort und prüfe dann deine Geräte und deine Zwei-Faktor-Anmeldung.",
+      "spent": "Dieser Link bricht nichts mehr ab: Die Entfernung, für die er gesendet wurde, wurde abgebrochen oder ist wirksam geworden, oder der Link wurde schon benutzt.",
+      "replaced": "Eine neuere Mail hat diesen Link ersetzt: Die Entfernung wartet weiterhin. Nutze die Schaltfläche in der neuesten Mail dazu oder brich sie auf einem deiner eingerichteten Geräte ab (Pocket, Freigaben).",
+      "limited": "Zu viele Versuche aus diesem Netz. Warte eine Minute und nutze die Schaltfläche dann erneut.",
+      "signIn": "Zur Anmeldung"
     }
   }
 }

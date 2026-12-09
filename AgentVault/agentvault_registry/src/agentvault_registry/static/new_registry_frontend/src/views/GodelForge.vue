@@ -89,7 +89,7 @@
                 : `${n.fullName} — bundle ${n.key}${n.royalty ? ` — royalty ${n.royalty} bps` : ''}` }}</title>
               <circle :r="n.type === 'agent' ? 16 : 13"
                       :class="[n.type === 'agent' ? 'node-agent' : 'node-bundle', n.kin ? 'node-kin' : '']" />
-              <text class="node-label" y="30">{{ n.label }}</text>
+              <text class="node-label" y="30"><tspan v-for="(ln, li) in n.lines" :key="li" x="0" :dy="li ? '1.2em' : 0">{{ ln }}</tspan></text>
               <text v-if="n.score !== null && n.score !== undefined" class="node-score" y="4">{{ n.score.toFixed(2) }}</text>
               <text v-else-if="n.royalty" class="node-score" y="4">{{ n.royalty }}b</text>
             </g>
@@ -124,6 +124,7 @@
 </template>
 
 <script setup lang="ts">
+import { forgeNodeLines } from '@/services/forgeNodeLabel'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getForgeStatus, getLineage, type ForgeLineage, type ForgeStatus } from '@/services/api/forge'
@@ -202,7 +203,8 @@ const layout = computed(() => {
     const k = keyOf(n)
     return {
       key: k, type: n.type, x: pos[k].x, y: pos[k].y,
-      label: (n.name || k).slice(0, 20),
+      // V0681 80-F2: two lines broken between words, never a cut inside one; the tooltip keeps the whole name
+      lines: forgeNodeLines(n.name || k),
       fullName: n.name || k,
       kin: !!n.kin,
       score: n.type === 'agent' ? (n.eval_score ?? null) : null,

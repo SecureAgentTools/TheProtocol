@@ -26,7 +26,8 @@ def test_versions_are_one_copy():
     assert la.reconsent_required("2.4", lv.TOS_VERSION) is True   # every 2.4 account is asked again at its next login
     assert la.reconsent_required("2.3", lv.TOS_VERSION) is True   # every 2.3 account is asked again at its next login
     # the Operator Terms changed in set 2.7 (§ 4.4, § 4.11): an operator who accepted them at 2.4 is asked again; they did not change in set 2.5 or 2.6
-    assert lv.DOCUMENTS_VERSION == "2.7" and lv.OPERATOR_TERMS_SET_VERSION == "2.7"
+    # set 2.8 (V0683) changed the Privacy Policy alone: the set moved, the Operator Terms did not (nobody is asked again)
+    assert lv.DOCUMENTS_VERSION == "2.8" and lv.OPERATOR_TERMS_SET_VERSION == "2.7"
     assert la.reconsent_required("2.4", lv.OPERATOR_TERMS_SET_VERSION) is True
     assert lv.ACCEPTABLE_DOCUMENTS["operators"] == lv.OPERATOR_TERMS_SET_VERSION
     assert la.reconsent_required("2.2", lv.TOS_VERSION) is True   # every 2.2 account is asked again at its next login

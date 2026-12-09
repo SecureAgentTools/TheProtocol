@@ -15,7 +15,7 @@
 <template>
   <section v-if="enabled && (side || shown.length || readFailed || focusGone || late)" ref="rootEl" class="oca"
            :class="{ 'oca--side': side, 'oca--strip': stripView && shown.length }" :data-view="compact ? view : 'list'"
-           data-testid="ost-approvals" aria-live="polite">
+           data-testid="ost-approvals" data-tour="ourchat-approvals" aria-live="polite">
     <ReadFailedNotice v-if="readFailed" dense :retry="refresh" data-testid="oca-read-failed"
                       :text="t('ourstate.approvals.readFailed', 'Approval requests could not be read just now.')" />
     <template v-else>
@@ -105,13 +105,14 @@
       </ul>
       <p v-if="lastError" class="oca-error" role="alert" data-testid="oca-error">{{ lastError }}</p>
     </template>
-    <StepUpConfirm :show="!!stepUp" :challenge="stepUp?.challenge || null" :busy="busyIds.size > 0"
+    <StepUpConfirm :show="!!stepUp" :challenge="stepUp?.challenge || null" :busy="busyIds.size > 0 || signing"
+                   :error="signError" :can-sign-here="device.canSign.value" :approvals-door="inPocket && device.known.value"
                    :title="t('ourstate.approvals.confirmTitle', 'Confirm this decision')"
                    :lead="t('ourstate.approvals.confirmLead', 'This room asks for a confirmation on your phone before an approval counts.')"
                    :denied-text="t('ourstate.approvals.confirmDenied', 'You declined on your phone. Nothing was decided.')"
                    :expired-text="t('ourstate.approvals.confirmExpired', 'This confirmation expired. Press Approve again for a new one.')"
                    @update:show="onStepUpShow"
-                   @approved="resendWithChallenge" />
+                   @approved="resendWithChallenge" @sign="signHere" />
   </section>
 </template>
 
@@ -123,6 +124,7 @@ import ApprovalPlanSteps from '@/components/ourstate/ApprovalPlanSteps.vue'   //
 import { isPlan } from '@/services/chat/approvalPlans'
 import StepUpConfirm from '@/components/membership/StepUpConfirm.vue'
 import { useChatApprovals } from '@/composables/useChatApprovals'
+import { useThisDeviceApproval } from '@/composables/useThisDeviceApproval'   // V0683 83-PC
 import { askedByMember, didTail, isChoice, isExpired, leftParts, secondsLeft, shortSha, type ApprovalItem } from '@/services/chat/approvals'
 import { pinMore, pinStart, pinnedFirst, type PinView } from '@/services/chat/approvalsPin'
 import { timeLabel } from '@/services/chat/messageText'
@@ -144,13 +146,15 @@ const props = withDefaults(defineProps<{
   compact?: boolean
   /** V0653 (al): the thread's pane is phone-width (sidePanel.narrowPane): the compact view starts as the strip. */
   narrow?: boolean
-}>(), { enabled: true, focusId: '', placement: 'pinned', compact: false, narrow: false })
+  /** V0683 83-PC: the thread renders in Pocket: a confirmation this device cannot sign offers Pocket's Approvals. */
+  inPocket?: boolean
+}>(), { enabled: true, focusId: '', placement: 'pinned', compact: false, narrow: false, inPocket: false })
 const emit = defineEmits<{ (e: 'count', n: number | null): void; (e: 'late'): void }>()
 
 const { t, tp } = useI18n()
 const {
   shown, allIds, canDecide, loaded, readFailed, busyIds, lastError, stepUp, late, now,
-  refresh, approve, deny, choose, approveAll, resendWithChallenge,
+  refresh, approve, deny, choose, approveAll, resendWithChallenge, dropStepUp,
 } = useChatApprovals(toRef(props, 'conversationId'), toRef(props, 'token'), toRef(props, 'enabled'), {
   // read at the press: "another device" when the decider is the signed-in developer
   myDeveloperId: () => { try { return (useAuthStore() as any).user?.id ?? null } catch { return null } },
@@ -222,7 +226,36 @@ function leftText(a: ApprovalItem): string {
   return tp('ourstate.approvals.leftSeconds', '{s} s left', { s: sec })
 }
 
-function onStepUpShow(v: boolean) { if (!v) stepUp.value = null }
+function onStepUpShow(v: boolean) { if (!v) { dropStepUp(); signError.value = '' } }
+
+/* V0683 83-PC: a room's confirmation on the phone that holds the key. In Pocket (the phone's room, where an approval's
+ * notification opens) the same consent as Pocket's Approvals (composables/useThisDeviceApproval): where THIS device
+ * holds an enrolled key the registry honours, the dialog signs the challenge right here and the decision is sent again
+ * with it; where it cannot, it offers Pocket's Approvals, which says why. The desk's room never asks whether this device can
+ * sign, so it waits for the phone as before. */
+const device = useThisDeviceApproval()
+const signing = ref(false)
+const signError = ref('')
+watch(stepUp, (v) => { signError.value = ''; if (v && props.inPocket) void device.check().catch(() => false) }, { immediate: true })
+async function signHere() {
+  const s = stepUp.value
+  if (!s || signing.value) return
+  signing.value = true
+  signError.value = ''
+  try {
+    await device.approve(s.challenge)
+  } catch (e: any) {
+    // a fingerprint not given sends nothing; a refusal says why. Either way nothing was decided
+    signError.value = e?.name === 'NotAllowedError'
+      ? t('ourstate.approvals.signCancelled', 'The fingerprint was not given. Nothing was decided.')
+      : String(e?.response?.data?.detail || e?.message || t('ourstate.approvals.signFailed', 'This device could not confirm it. Nothing was decided.'))
+    signing.value = false
+    return
+  }
+  try {
+    await resendWithChallenge(s.challenge.challengeId)
+  } finally { signing.value = false }
+}
 
 /** The thread calls refresh when an approval card arrives (a request posted, or one decided elsewhere), and openList
  *  from the side panel's WAITING ON YOU. */

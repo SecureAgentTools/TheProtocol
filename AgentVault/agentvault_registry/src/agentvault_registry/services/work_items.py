@@ -326,6 +326,12 @@ def statement(*, scope: str, applied: Mapping[str, Any], served: Mapping[str, bo
         where.append(f"(({_mine_payer()}) OR {_mine_provider()})")
     elif scope == "board":
         where.append("w.kind = 'order' AND w.status = 'open'")
+        if not applied.get("_ref"):
+            # V0682 82-BF: the board's list leaves out the test suites' orders by the Guild board's own rule (one predicate, one marker,
+            # both in routers/guild.py); an order still opens by its reference, as it does on the Guild
+            from agentvault_registry.routers.guild import FIXTURE_TAG_PREFIX, no_fixture_tag_sql
+            params["fx"] = FIXTURE_TAG_PREFIX
+            where.append("EXISTS (SELECT 1 FROM guild_work_orders f WHERE f.id = w.order_id AND " + no_fixture_tag_sql("f") + ")")
     if applied.get("role") == "payer":
         where.append(f"({_mine_payer()})")
     elif applied.get("role") == "provider":

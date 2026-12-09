@@ -16,14 +16,14 @@ interface ProxyResponse {
 class TutorialApiService {
   private readonly PROXY_ENDPOINT = '/admin/tutorial/execute'
   private readonly HEALTH_ENDPOINT = '/admin/tutorial/health'
-  private readonly SANDBOX_DISPLAY_BASE = 'http://registry-test:8000'
+  private readonly SESSION_ENDPOINT = '/admin/tutorial/session'
 
   /**
    * Execute a tutorial API call through the dedicated sandbox proxy.
    *
    * IMPORTANT: The production developer JWT authenticates the user to ACCESS
    * this endpoint (handled automatically by apiClient's interceptor).
-   * The auth_token parameter is the SANDBOX token forwarded to registry-test.
+   * auth_token is a session marker or a placeholder: the console puts the real credential in on its server (V0681 80-LC).
    * These are two completely different auth contexts.
    */
   async executeStep(
@@ -31,7 +31,8 @@ class TutorialApiService {
     resolvedBody: any | null,
     resolvedPath: string,
     sandboxAuthToken: string | null,
-    sandboxAuthType: string
+    sandboxAuthType: string,
+    registry: 'a' | 'b' = 'a'
   ): Promise<{
     statusCode: number
     body: any
@@ -41,12 +42,14 @@ class TutorialApiService {
     const startTime = Date.now()
 
     try {
+      // V0681 80-LC: auth_token is a marker (session:a, session:b) or a placeholder the console handed out, never a credential
       const response = await apiClient.post(this.PROXY_ENDPOINT, {
         method: apiCall.method,
         path: resolvedPath,
         body: resolvedBody,
         auth_token: sandboxAuthToken,
-        auth_type: sandboxAuthType
+        auth_type: sandboxAuthType,
+        registry
       }, {
         timeout: 30000
       })
@@ -69,12 +72,38 @@ class TutorialApiService {
     }
   }
 
+  /** V0681 80-LC: the address shown is the sandbox's own public one, as its card states it (a name until the session says) */
+  buildDisplayUrl(path: string, facts?: { name?: string | null; public_url?: string | null }): string {
+    const base = facts?.public_url || `https://${(facts?.name || 'the tutorial sandbox').replace(/\s+/g, '-').toLowerCase()}`
+    return `${base}/api/v1${path}`
+  }
+
+  /** what a session step's request line says: no call leaves the page for the sandbox, the console signs in for you */
+  sessionDisplay(registry: 'a' | 'b', facts?: { name?: string | null }, role?: 'worker'): string {
+    const where = facts?.name || (registry === 'b' ? 'the second sandbox' : 'the sandbox')
+    if (role) return `${this.SESSION_ENDPOINT}?role=${role} (this console signs you in to ${where} with a second account of your own, for the ${role})`
+    return `${this.SESSION_ENDPOINT} (this console signs you in to ${where} with an account of your own)`
+  }
+
   /**
-   * Build the display URL shown to the user (informational only).
-   * Shows what the sandbox endpoint URL looks like.
+   * V0681 80-LC: this person's sandbox session for `registry`, started on the console's server only when it is not already
+   * open (the console allows a few a hour). Answers the sandboxes' labels, never a token. V0682 82-TW: with a role, the
+   * person's second account for it (the Guild's worker) on Sandbox A, opened after the person's own session.
    */
-  buildDisplayUrl(path: string): string {
-    return `${this.SANDBOX_DISPLAY_BASE}/api/v1${path}`
+  async ensureSession(registry: 'a' | 'b', role?: 'worker'): Promise<{ ok: boolean; status: number; body: any; error?: string; facts: Record<string, { name?: string | null; public_url?: string | null }> }> {
+    const facts = (d: any) => Object.fromEntries((d?.sandboxes || []).map((x: any) => [x.registry, { name: x.name, public_url: x.public_url }]))
+    try {
+      const cur = await apiClient.get(this.SESSION_ENDPOINT)
+      const has = (d: any) => role ? !!d?.roles?.[role]?.ready : (d?.sandboxes || []).some((x: any) => x.registry === registry)
+      if (cur.data?.ready && has(cur.data)) return { ok: true, status: 200, body: cur.data, facts: facts(cur.data) }
+      const made = role
+        ? await apiClient.post(this.SESSION_ENDPOINT, {}, { params: { role } })
+        : await apiClient.post(this.SESSION_ENDPOINT, {})
+      if (made.data?.ready && has(made.data)) return { ok: true, status: 200, body: made.data, facts: facts(made.data) }
+      return { ok: false, status: 503, body: made.data, error: role ? `The ${role}'s sandbox session did not open` : registry === 'b' ? 'This console has no second sandbox to sign you in to' : 'The sandbox session did not open', facts: facts(made.data) }
+    } catch (err: any) {
+      return { ok: false, status: err.response?.status || 0, body: err.response?.data || null, error: err.response?.data?.detail || err.message, facts: {} }
+    }
   }
 
   /**
@@ -106,95 +135,13 @@ class TutorialApiService {
     return headers
   }
 
+  /** V0681 80-LC: the page holds no token: a session marker or a placeholder is what it shows */
   private maskToken(token?: string): string {
     if (!token) return '<pending>'
-    if (token.length <= 20) return token
-    return `${token.substring(0, 10)}...${token.substring(token.length - 6)}`
-  }
-
-  /**
-   * Execute a DIRECT API call to a specific registry (bypasses proxy).
-   * Used for dual-registry scenarios (e.g., Track 4 Federation calls to registry-test-b).
-   *
-   * This does NOT go through apiClient (no production JWT interceptor).
-   * The sandbox auth token is sent directly as a Bearer/Bootstrap-Token header.
-   */
-  async executeDirectCall(
-    method: string,
-    targetBase: string,
-    resolvedPath: string,
-    resolvedBody: any | null,
-    sandboxAuthToken: string | null,
-    sandboxAuthType: string,
-    formEncoded: boolean = false
-  ): Promise<{
-    statusCode: number
-    body: any
-    timeMs: number
-    error?: string
-  }> {
-    const startTime = Date.now()
-    const url = `${targetBase}/api/v1${resolvedPath}`
-
-    const headers: Record<string, string> = {}
-    if (formEncoded) {
-      headers['Content-Type'] = 'application/x-www-form-urlencoded'
-    } else {
-      headers['Content-Type'] = 'application/json'
-    }
-
-    // Set auth header
-    if ((sandboxAuthType === 'developer' || sandboxAuthType === 'admin' || sandboxAuthType === 'agent') && sandboxAuthToken) {
-      headers['Authorization'] = `Bearer ${sandboxAuthToken}`
-    } else if (sandboxAuthType === 'bootstrap' && sandboxAuthToken) {
-      headers['Bootstrap-Token'] = sandboxAuthToken
-    }
-
-    try {
-      const fetchOptions: RequestInit = {
-        method: method.toUpperCase(),
-        headers
-      }
-
-      if (method.toUpperCase() !== 'GET' && method.toUpperCase() !== 'DELETE') {
-        if (formEncoded && resolvedBody) {
-          fetchOptions.body = new URLSearchParams(resolvedBody as Record<string, string>).toString()
-        } else if (resolvedBody !== null && resolvedBody !== undefined) {
-          fetchOptions.body = JSON.stringify(resolvedBody)
-        }
-      }
-
-      const response = await fetch(url, fetchOptions)
-      const elapsed = Date.now() - startTime
-
-      let responseBody: any
-      try {
-        responseBody = await response.json()
-      } catch {
-        responseBody = await response.text().catch(() => null)
-      }
-
-      return {
-        statusCode: response.status,
-        body: responseBody,
-        timeMs: elapsed,
-        error: undefined
-      }
-    } catch (err: any) {
-      return {
-        statusCode: 0,
-        body: null,
-        timeMs: Date.now() - startTime,
-        error: err.message || 'Direct call failed'
-      }
-    }
-  }
-
-  /**
-   * Build the display URL for a direct call (shows targetBase instead of default sandbox).
-   */
-  buildDirectDisplayUrl(targetBase: string, path: string): string {
-    return `${targetBase}/api/v1${path}`
+    if (token === 'session:a' || token === 'session:b') return 'your sandbox session (held by the console)'
+    if (token === 'session:a:worker') return 'the worker\'s sandbox session (held by the console)'
+    if (token.startsWith('‹held for you #')) return token
+    return 'held by the console'
   }
 
   /**

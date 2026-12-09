@@ -158,7 +158,7 @@ def complete(block: Optional[Dict[str, Any]], fill: Any) -> Optional[Dict[str, A
 
 def closed_kind(kind: Any) -> Optional[str]:
     """None when an agreement of this kind may be named today; else services/acceptance's own sentence, which names the part that opens it."""
-    if isinstance(kind, str) and kind in acc.KINDS_OPEN:
+    if isinstance(kind, str) and kind in acc.kinds_open():
         return None
     if not isinstance(kind, str):
         return f"kind: one of {', '.join(acc.KINDS)}"

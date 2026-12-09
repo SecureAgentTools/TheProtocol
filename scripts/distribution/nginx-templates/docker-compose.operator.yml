@@ -88,6 +88,8 @@ services:
       - svid-certs:/certs:ro
       # §pass51 — Bundles feature storage volume (paris pattern)
       - ./bundle-storage:/app/bundle-storage
+      # V0682 82-S4: its cross-TEG location reaches the TEG's unix socket (the TEG has no TCP listener)
+      - sock-teg:/sock/teg
     environment:
       CERT_DIR: /certs
       RELOAD_SEC: "300"
@@ -121,11 +123,12 @@ services:
       - ./nginx/nginx-teg.conf:/etc/nginx/templates/nginx-teg.conf:ro
       - ./nginx/nginx-entrypoint.sh:/opt/nginx-entrypoint.sh:ro
       - svid-certs:/certs:ro
+      # V0682 82-S4: the TEG's unix socket; this proxy and nginx-federation are the TEG's only doors
+      - sock-teg:/sock/teg
     environment:
       CERT_DIR: /certs
       RELOAD_SEC: "300"
       SERVICE_NAME: ${REGISTRY_NAME:-operator}-nginx-teg
-      TEG_UPSTREAM_HOST: ${REGISTRY_NAME:-operator}-teg
     entrypoint: ["/bin/sh", "/opt/nginx-entrypoint.sh"]
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8080/health"]
@@ -174,7 +177,8 @@ services:
       <<: *common-env
       DATABASE_URL: postgresql+asyncpg://registry:${PG_PASS_REGISTRY}@pgbouncer:6432/agentvault_registry
       DATABASE_URL_SYNC: postgresql://registry:${PG_PASS_REGISTRY}@pgbouncer:6432/agentvault_registry
-      TEG_LAYER_URL: http://teg-layer:8080
+      # V0682 82-S4: the TEG has no TCP listener; the registry reaches it through nginx-teg (the name its certificate carries)
+      TEG_LAYER_URL: https://nginx-teg:8443
       # §2026-06-16 TEG-mTLS Phase 3 — admin/treasury/bulk dials via nginx-teg mTLS sidecar.
       TEG_API_BASE_URL: https://nginx-teg:8443
       EVENT_STORE_URL: https://events.theprotocol.cloud
@@ -308,16 +312,12 @@ services:
       options:
         max-size: "50m"
         max-file: "5"
-    # §pass66 (2026-05-22) — `ports:` placeholder added so cloud_provisioner's
-    # literal `"127.0.0.1:12080:8080" → "<bind>:<teg_port>:8080"` replace can find a match.
-    # Previously the template had no placeholder, and the regex-based ports-
-    # block injection fallback didn't match the modern template layout (which
-    # has `command:` after `container_name:`, not `restart: unless-stopped`).
-    # Result: TEG was unreachable from host (Prometheus scrape failed silently
-    # since 2026-04-30). Operator-internal traffic worked via Docker DNS so
-    # the gap was invisible to functional probes.
-    ports:
-      - "127.0.0.1:12080:8080"
+    # V0682 82-S4: no `ports:`. The TEG binds a unix socket (GUNICORN_BIND below), as a frame's TEG does since
+    # §MTLSHOPS T2: no network member reaches it, only its two terminators, which share the socket's volume. nginx-teg
+    # carries the registry's calls with the registry's certificate and serves /metrics to the host's Prometheus on its
+    # plain health listener; nginx-federation carries the cross-TEG calls with the caller's certificate. The TEG stays
+    # on operator-net for its own outbound calls (its database through pgbouncer, Redis, the registry, the store).
+    # The provisioner publishes no TEG port for a TEG on a socket (core/operator_compose.teg_binds_socket).
     # V0657 (c): the metrics directory is a tmpfs of its own, as the registry's above (same reasons, same size).
     tmpfs:
       - /tmp/prom_multiproc:size=128m,mode=1777
@@ -365,6 +365,9 @@ services:
       FEDERATION_LICENSE_KEY: ${FEDERATION_LICENSE_KEY:-}
       FEDERATION_OPERATOR_ID: ${FEDERATION_OPERATOR_ID:-}
       UVICORN_WORKERS: 8
+      # V0682 82-S4: gunicorn binds the socket (gunicorn_conf.py reads GUNICORN_BIND; it removes a stale socket file
+      # at start and unlinks it at stop)
+      GUNICORN_BIND: unix:/sock/teg/teg.sock
       PROMETHEUS_MULTIPROC_DIR: /tmp/prom_multiproc
       # §pass66 (2026-05-22) — TEG-internal BatchWriter (paris pattern). Without
       # these the bulk path on the registry side has no receiver counterpart.
@@ -378,6 +381,7 @@ services:
       TEG_PROXY_TRUST_SECRET: ${TEG_PROXY_TRUST_SECRET}
     volumes:
       - svid-certs:/certs:ro
+      - sock-teg:/sock/teg
     # §OPDIST (2026-09-16): the TEG dials pgbouncer (DATABASE_URL, pgbouncer:6432/teg_layer) and redis, so it waits for
     # both. Without it a slower pgbouncer (jelgava's db waiting on its TLS certificate) left the TEG crash-looping on
     # "could not translate host name pgbouncer" until compose gave up. registry stays out: it depends on the TEG (a cycle).
@@ -389,7 +393,8 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      # V0682 82-S4: over the socket (the image carries curl)
+      test: ["CMD", "curl", "-fs", "-o", "/dev/null", "--unix-socket", "/sock/teg/teg.sock", "http://localhost/health"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -428,6 +433,9 @@ services:
     image: postgres:18.6-alpine
     container_name: ${REGISTRY_NAME:-operator}-teg-db
     restart: unless-stopped
+    # V0682 82-S4: the TEG's async engine runs under a 15 s statement timeout, and a TEG stops at boot in production
+    # (ENVIRONMENT unset) when its database does not set one (main.py's engine-invariant check).
+    command: postgres -c statement_timeout=15000
     environment:
       POSTGRES_DB: teg_layer
       POSTGRES_USER: teg
@@ -500,6 +508,14 @@ volumes:
   spire-agent-socket:
   spire-agent-data:
   svid-certs:
+  # V0682 82-S4: the TEG's unix socket, a tmpfs shared with nginx-teg and nginx-federation alone (mode 1777, as the frame
+  # template's: the TEG's uid 1000 binds it and nginx's user connects; a recreated TEG rebinds and its proxies recover)
+  sock-teg:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "mode=1777"
 
 networks:
   operator-net:

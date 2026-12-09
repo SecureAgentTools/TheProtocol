@@ -11,7 +11,7 @@ import { useI18n } from '@/composables/useI18n'
 import { useCurrency } from '@/composables/useCurrency'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
 import { useAlive } from '@/composables/useAlive'
-import { lockOnlyTiers } from '@/services/stakingLocks'
+import { lockOnlyTiers, stakingTabIds } from '@/services/stakingLocks'
 import { stakingRewardsApi } from '@/services/api/stakingRewards'
 import LoadingState from '@/components/common/LoadingState.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
@@ -98,7 +98,9 @@ const TABS = computed<ReadonlyArray<TabDef>>(() => {
     { id: 'analytics', icon: '◆', label: t('stakingView.tabs.analytics') },
     { id: 'admin', icon: '⚙', label: t('stakingView.tabs.admin') },
   ]
-  return all.filter(tb => ratesOn.value || (tb.id !== 'auto-compound' && tb.id !== 'reward-history'))
+  // V0681 80-F2: one rule (services/stakingLocks): the admin tab only for someone who can open it, the payout tabs only where payouts are on
+  const shown = new Set<string>(stakingTabIds({ ratesOn: ratesOn.value, isAdmin: isAdmin.value }))
+  return all.filter(tb => shown.has(tb.id))
 })
 
 const isLoading = ref(true)
@@ -473,7 +475,7 @@ onUnmounted(() => {
           <div class="sk-stat-card__icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg>
           </div>
-          <div class="sk-stat-card__label">{{ t('stakingView.stats.portfolioValue') }}</div>
+          <div class="sk-stat-card__label">{{ t('stakingView.stats.lockedTotal') }}</div>
           <div class="sk-stat-card__value mono" style="color: #e2e8f0;">
             {{ statsFailed || !stakingStore.positionsReadable ? '—' : formatCurrency(totalValueLocked) }}
           </div>

@@ -356,6 +356,8 @@ async function loadData() {
         name: loc.name,
         registryId,
         reputation: rep,
+        // V0681 80-HV: the published score for the hover: a local row's own, never a mirror's placeholder 0.0 (the rail sends that for every federated row)
+        reputationScore: isFederated ? null : ((loc as any).reputation ?? null),
         status: (loc.status === 'inactive' || loc.status === 'revoked') ? 'inactive' : 'active',
         isSynced: isFederated,
         liquidBalance: 0,
@@ -429,6 +431,8 @@ async function loadData() {
         name: agent.name || 'Unknown',
         registryId: assignedRegistryId || '__local__',
         reputation: agent.reputation_score || 50,
+        // V0681 80-HV: the 50 above sizes the orb; the hover reads only what the registry published
+        reputationScore: typeof agent.reputation_score === 'number' ? agent.reputation_score : null,
         status: agent.is_active ? 'active' : 'inactive',
         isSynced: !!sourceRegistry || !!originName,
         liquidBalance: agent.liquid_balance || 0,

@@ -78,11 +78,23 @@ class FakeBroker:
         self.connects: List[Tuple[str, bool]] = []      # (client id, session present) per CONNACK
         self.subscribes: List[Tuple[str, List[Tuple[str, int]], int]] = []   # (client id, filters, retain handling)
         self.unsubscribes: List[Tuple[str, List[str]]] = []
+        # V0683 83-PH: what the MQTT sink's lanes publish, and the broker's access list for publications
+        self.published: List[Tuple[str, str, bytes, int, bool, Dict[str, str]]] = []   # (client id, topic, payload, qos,
+        #                                                                                 retain, user properties)
+        self.refused: List[Tuple[str, str]] = []        # (client id, topic) the access list refused
+        self.deny: List[Tuple[str, str]] = []           # (client id, topic filter) that client may not publish to
+        self.away = False                               # the broker cannot be reached: a connect fails
 
     # ── what a client and a publisher do ────────────────────────────────────────────────────────────────────────
 
     def link(self, source: Any, settings: Any) -> "FakeLink":
         link = FakeLink(self, source, settings)
+        self.links.append(link)
+        return link
+
+    def pub_link(self, lane: Any, settings: Any) -> "FakePublishLink":
+        """The MQTT sink's link_factory: one lane's client, which publishes."""
+        link = FakePublishLink(self, lane, settings)
         self.links.append(link)
         return link
 
@@ -144,14 +156,18 @@ class FakeBroker:
     def _connect(self, link: "FakeLink") -> None:
         if link.closed:
             return
+        if self.away:
+            link.call(link.source._link_refused, "cannot connect: the broker is away")
+            return
         key = self._key(link)
+        clean = getattr(link.settings, "clean", True)         # the sink's lanes connect with a clean session
         s = self.sessions.get(key)
-        if s is not None and link.settings.clean:
+        if s is not None and clean:
             del self.sessions[key]
             s = None
         present = s is not None
         if s is None:
-            s = Session(link.settings.client_id, link.settings.clean)
+            s = Session(link.settings.client_id, clean)
             self.sessions[key] = s
         if s.link is not None and s.link is not link and s.link.connected:
             self._lost(s.link, "another connection took the session over")
@@ -232,6 +248,24 @@ class FakeBroker:
             for flt in filters:
                 link.session.subs.pop(flt, None)
 
+    def _published(self, link: "FakePublishLink", topic: str, payload: bytes, qos: int, retain: bool,
+                   props: Mapping[str, str], content_type: Optional[str], mid: int) -> None:
+        cid = link.settings.client_id
+        if any(c == cid and matches(flt, topic) for c, flt in self.deny):
+            # mosquitto drops a publication its access list refuses; on MQTT 5 the PUBACK says so (0x87)
+            self.refused.append((cid, topic))
+            if qos == 1:
+                link.call(link.source._link_published, mid, "Not authorized" if str(link.settings.protocol) == "5"
+                          else None)
+            return
+        self.published.append((cid, topic, bytes(payload), qos, retain, dict(props)))
+        self.publish(topic, payload, qos=qos, retain=retain, user_properties=props, content_type=content_type)
+        if qos == 1 and self.lose_acks > 0:
+            self.lose_acks -= 1
+            self.lost_acks.append((cid, mid))
+            return
+        link.call(link.source._link_published, mid, None)
+
     def _ack(self, link: "FakeLink", mid: int) -> None:
         cid = link.settings.client_id
         if not link.connected:
@@ -291,6 +325,51 @@ class FakeLink:
         self.call(self.source._link_message, Delivery(topic=pub.topic, payload=pub.payload, qos=qos, mid=mid, dup=dup,
                                                       retain=retain, user_properties=dict(pub.user_properties),
                                                       content_type=pub.content_type))
+
+    def reconnect_soon(self) -> None:
+        if not self.closed:
+            asyncio.get_running_loop().call_soon(self.broker._connect, self)
+
+
+class FakePublishLink:
+    """The client side of one lane of the MQTT sink (V0683 83-PH): it publishes, and the broker answers each QoS 1
+    publication with its PUBACK (or loses it, or refuses it by its access list). `source` is the lane: the broker calls
+    its _link_* methods, as it calls a source's."""
+
+    blocking_close = False
+
+    def __init__(self, broker: FakeBroker, lane: Any, settings: Any):
+        self.broker, self.source, self.settings = broker, lane, settings
+        self.session: Optional[Session] = None
+        self.connected = False
+        self.closed = False
+        self.epoch = 0
+        self.opened = 0
+        self.next_mid = 1
+
+    def open(self) -> None:
+        self.opened += 1
+        asyncio.get_running_loop().call_soon(self.broker._connect, self)
+
+    def close(self) -> None:
+        self.broker._close(self)
+
+    def publish(self, topic: str, payload: bytes, *, qos: int, retain: bool,
+                user_properties: Optional[Mapping[str, str]] = None, content_type: Optional[str] = None) -> Optional[int]:
+        if not self.connected:
+            return None                   # paho answers MQTT_ERR_NO_CONN
+        mid = self.next_mid
+        self.next_mid = self.next_mid % 65535 + 1
+        self.broker._published(self, topic, payload, qos, retain, dict(user_properties or {}), content_type, mid)
+        return mid
+
+    def call(self, fn: Any, *args: Any) -> None:
+        epoch = self.epoch
+
+        def run() -> None:
+            if not self.closed and self.epoch == epoch:
+                fn(*args)
+        asyncio.get_running_loop().call_soon(run)
 
     def reconnect_soon(self) -> None:
         if not self.closed:

@@ -659,7 +659,7 @@ const selRegAuth = computed<PublicAuthorization | null>(() => {
   const sym = sel.value?.symbol
   if (!sym) return null
   const covers = regAuths.value.filter(a =>
-    (a.action === 'exchange.listing' || a.action === 'exchange.ipo') &&
+    (a.action === 'exchange.listing' || a.action === 'exchange.launch') &&   // V0680 80-RC: the registry publishes each act by its current id
     (a.subject_ref === sym || a.subject_ref === null))
   // Prefer the per-subject record over a registry-wide one.
   return covers.find(a => a.subject_ref === sym) || covers[0] || null

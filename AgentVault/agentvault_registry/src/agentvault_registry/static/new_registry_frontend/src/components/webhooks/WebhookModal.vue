@@ -151,7 +151,7 @@
                 </button>
               </template>
               <template v-else>
-                <button @click="$emit('close')" type="button" class="nc-btn nc-btn-ghost">
+                <button @click="$emit('close')" type="button" class="nc-btn nc-btn-ghost" data-tour="wh-cancel">
                   CANCEL
                 </button>
                 <button

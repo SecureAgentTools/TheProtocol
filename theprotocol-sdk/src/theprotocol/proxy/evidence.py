@@ -18,6 +18,14 @@ names every file (its lines, its SHA-256, its last hash), the chain's head, the 
 signed card with its keys when asked for; the proxy signs it (Ed25519). `tp-proxy verify DIR` checks all of it without
 a network: the signature, every file, every line, the chain, the card's signature as of the time it was fetched, and
 with --webhook-secret every delivery's HMAC. A delivery repeated with the same key appends nothing.
+
+V0683 83-PH, anchors. `EvidenceSink.anchor()` signs the chain's head {seq, hash, the manifest's SHA-256, the key id, when,
+the proxy's measured clock offset} with the export's key, in the registry's format (theprotocol-evidence-anchor/1);
+the runtime sends it to the registry (`service.anchors`), which keeps it with its own receive time. `tp-proxy verify DIR
+--anchors FILE` (the listing GET /api/v1/agents/me/evidence-anchors answers, or the owner's
+GET /api/v1/agents/{did}/evidence-anchors) then requires every anchored head in the chain at its seq, every anchor's
+signature under its key, and the manifest signed by a key the registry pinned at an anchor (the first anchor pins one;
+a new key is pinned only by an anchor sent with the agent's token).
 """
 from __future__ import annotations
 
@@ -34,6 +42,11 @@ from .plugins import Event, Outcome, PluginError, Retry, Sink
 
 FORMAT = "theprotocol-proxy-evidence/1"
 MANIFEST = "manifest.json"
+# V0683 83-PH: an evidence anchor, as the registry keeps it (services/evidence_anchors): the fields signed, in canonical
+# JSON, and the optional ones signed when present
+ANCHOR_FORMAT = "theprotocol-evidence-anchor/1"
+ANCHOR_SIGNED = ("format", "agent_did", "seq", "hash", "manifest_sha256", "key_id", "written_at", "offset_ms")
+ANCHOR_SIGNED_OPTIONAL = ("machine", "park")
 
 
 def canonical(obj: Any) -> str:
@@ -113,6 +126,42 @@ def sign_manifest(doc: Dict[str, Any], pem: str) -> Dict[str, Any]:
     return {**body, "signature": _b64(sig)}
 
 
+def key_id_of(public_key_b64: str) -> str:
+    """The first 16 hex characters of the SHA-256 of the raw public key (the manifest's and the registry's key id)."""
+    return hashlib.sha256(base64.b64decode(public_key_b64)).hexdigest()[:16]
+
+
+def anchor_signature_ok(anchor: Mapping[str, Any], public_key_b64: Any) -> bool:
+    """Whether an evidence anchor's `sig` verifies under the key: over the canonical JSON of the signed fields only."""
+    _, _, Pub = _crypto()
+    from cryptography.exceptions import InvalidSignature
+    try:
+        body = {k: anchor[k] for k in ANCHOR_SIGNED + ANCHOR_SIGNED_OPTIONAL if k in anchor}
+        Pub.from_public_bytes(base64.b64decode(str(public_key_b64))).verify(
+            base64.b64decode(str(anchor["sig"])), canonical(body).encode("utf-8"))
+        return True
+    except (KeyError, ValueError, TypeError, InvalidSignature):
+        return False
+
+
+def make_anchor(pem: str, *, agent_did: str, seq: int, head_hash: str, manifest_sha256: str, written_at: str,
+                offset_ms: Optional[int] = None, machine: Optional[Mapping[str, Any]] = None,
+                park: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """An evidence anchor in the registry's format (theprotocol-evidence-anchor/1): the signed fields, `sig` (Ed25519
+    over their canonical JSON) and `public_key` (which the registry pins at the first anchor). `written_at` is
+    YYYY-MM-DDTHH:MM:SSZ."""
+    pub = public_key_of(pem)
+    body: Dict[str, Any] = {"format": ANCHOR_FORMAT, "agent_did": agent_did, "seq": int(seq), "hash": head_hash,
+                            "manifest_sha256": manifest_sha256, "key_id": key_id_of(pub), "written_at": written_at,
+                            "offset_ms": offset_ms}
+    if machine is not None:
+        body["machine"] = dict(machine)
+    if park is not None:
+        body["park"] = dict(park)
+    sig = _load_private(pem).sign(canonical(body).encode("utf-8"))
+    return {**body, "sig": _b64(sig), "public_key": pub}
+
+
 def manifest_signature_ok(doc: Mapping[str, Any]) -> bool:
     _, _, Pub = _crypto()
     from cryptography.exceptions import InvalidSignature
@@ -154,6 +203,8 @@ class EvidenceSink(Sink):
             "dir": {"type": "string", "minLength": 1},
             "signing_key": {"type": "string", "x-secret": True},
             "registry_card": {"type": "boolean"},
+            # V0683 83-PH: the room kept free on the evidence's disk; under it the evidence counts as not writable
+            "min_free_mb": {"type": "integer", "minimum": 0},
             "mirror": {"type": "object", "required": ["type"], "properties": {
                 "type": {"enum": ["sftp", "s3"]},
                 "host": {"type": "string"}, "port": {"type": "integer"}, "username": {"type": "string"},
@@ -238,6 +289,26 @@ class EvidenceSink(Sink):
         await self._mirror()
         return Outcome.done(kept, "in the evidence")
 
+    def writable(self) -> Optional[str]:
+        """None while a line can be written here; otherwise why not (the folder cannot be written, or its disk has less
+        room than min_free_mb, default 16). A small file written, synced and removed is the proof."""
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            if hasattr(os, "statvfs"):
+                st = os.statvfs(self.dir)
+                free, want = st.f_bavail * st.f_frsize, int(self.config.get("min_free_mb", 16)) * 1024 * 1024
+                if free < want:
+                    return f"{free} bytes free for {self.dir}, under the {want} the evidence keeps in reserve"
+            probe = self.dir / ".tp-proxy-writable"
+            with open(probe, "w", encoding="utf-8") as f:
+                f.write("ok\n")
+                f.flush()
+                os.fsync(f.fileno())
+            probe.unlink()
+        except OSError as e:
+            return f"{self.dir} cannot be written: {e.strerror or e}"
+        return None
+
     def manifest(self) -> Dict[str, Any]:
         files, head = [], {"seq": 0, "hash": ""}
         for path in sorted(self.dir.glob("evidence-*.jsonl")):
@@ -252,11 +323,31 @@ class EvidenceSink(Sink):
         pub = public_key_of(self._pem or "")
         doc: Dict[str, Any] = {"format": FORMAT, "proxy": self.ctx.proxy_name, "agent_did": self.ctx.agent_did,
                                "registry_url": self.ctx.registry_url, "files": files, "head": head,
-                               "public_key": pub, "key_id": hashlib.sha256(base64.b64decode(pub)).hexdigest()[:16],
+                               "public_key": pub, "key_id": key_id_of(pub),
                                "written_at": datetime.now(timezone.utc).isoformat()}
         if self._registry:
             doc["registry"] = self._registry
         return sign_manifest(doc, self._pem or "")
+
+    async def anchor(self, *, offset_ms: Optional[int] = None, machine: Optional[Mapping[str, Any]] = None,
+                     park: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, Any]]:
+        """The chain's head as an evidence anchor for the registry (V0683 83-PH), signed with this export's key; None
+        before the first line (or in a dry run). `machine` {state, read_at} and `park` {outcome, at} are the status
+        report's own fields, signed with it for a registry that takes the anchor without a token."""
+        if self.ctx.dry_run or not self._pem:
+            return None
+        head = await self.ctx.state.get("head") or {}
+        if not head.get("seq"):
+            return None
+        try:
+            manifest_sha256 = hashlib.sha256((self.dir / MANIFEST).read_bytes()).hexdigest()
+        except OSError:
+            self._write_manifest()
+            manifest_sha256 = hashlib.sha256((self.dir / MANIFEST).read_bytes()).hexdigest()
+        return make_anchor(self._pem, agent_did=str(self.ctx.agent_did), seq=int(head["seq"]), head_hash=str(head["hash"]),
+                           manifest_sha256=manifest_sha256,
+                           written_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), offset_ms=offset_ms,
+                           machine=machine, park=park)
 
     def _write_manifest(self) -> None:
         _atomic_write(self.dir / MANIFEST, json.dumps(self.manifest(), indent=1, sort_keys=True, ensure_ascii=False))
@@ -334,8 +425,69 @@ def _s3_put(m: Mapping[str, Any], ctx: Any, base: Path, names: List[str]) -> Non
 
 # ── checking, offline ────────────────────────────────────────────────────────────────────────────────────────────────
 
-def verify(path: str, *, public_key: Optional[str] = None, webhook_secret: Optional[str] = None) -> Tuple[List[str], Dict[str, Any]]:
-    """Check an export with no network. Answers (problems, summary); no problems means it holds."""
+def _after(when: Any, than: Any) -> bool:
+    """Whether the time `when` is after `than` (ISO 8601 texts); False when either cannot be read."""
+    try:
+        w = datetime.fromisoformat(str(when).replace("Z", "+00:00"))
+        t = datetime.fromisoformat(str(than).replace("Z", "+00:00"))
+        return w.astimezone(timezone.utc) > t.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return False
+
+
+def check_anchors(listing: Any, manifest: Mapping[str, Any], chain: Mapping[int, str]) -> Tuple[List[str], Dict[str, Any]]:
+    """V0683 83-PH: an export against the registry's anchors for its agent (the listing of
+    GET /api/v1/agents/me/evidence-anchors). Every anchor's signature verifies under its key; every anchored head is the
+    chain's line at that seq (a chain cut short or rewritten after an anchor fails); the manifest is signed by a key the
+    registry pinned at an anchor, and not after its owner or an administrator retired it."""
+    if not (isinstance(listing, Mapping) and isinstance(listing.get("anchors"), list)
+            and isinstance(listing.get("keys"), list)):
+        return ["anchors: not an anchor listing (agent_did, keys, anchors: what GET /api/v1/agents/me/evidence-anchors "
+                "answers)"], {}
+    problems: List[str] = []
+    did = listing.get("agent_did")
+    if manifest.get("agent_did") and did != manifest.get("agent_did"):
+        problems.append(f"anchors: they are {did}'s, the export is {manifest.get('agent_did')}'s")
+    keys = [k for k in listing["keys"] if isinstance(k, Mapping)]
+    by_id = {str(k.get("key_id")): k for k in keys}
+    checked = 0
+    for a in listing["anchors"]:
+        if not isinstance(a, Mapping):
+            problems.append("anchors: an entry that is not an anchor")
+            continue
+        where = f"anchors: seq {a.get('seq')} under key {a.get('key_id')}"
+        k = by_id.get(str(a.get("key_id")))
+        if k is None:
+            problems.append(f"{where}: its key is not in the listing")
+            continue
+        if a.get("agent_did") != did or not anchor_signature_ok(a, k.get("public_key")):
+            problems.append(f"{where}: its signature does not verify under that key")
+            continue
+        got = chain.get(a.get("seq")) if isinstance(a.get("seq"), int) else None
+        if got is None:
+            problems.append(f"{where}: the chain has no line at that seq (it was cut short after the anchor)")
+        elif got != a.get("hash"):
+            problems.append(f"{where}: the chain's line at that seq is not the anchored one (it was rewritten)")
+        else:
+            checked += 1
+    mk = str(manifest.get("key_id"))
+    if keys:
+        km = by_id.get(mk)
+        if km is None:
+            problems.append(f"{MANIFEST}: signed by key {mk}, which no anchor pinned (the registry holds "
+                            f"{', '.join(str(k.get('key_id')) for k in keys)})")
+        elif km.get("retired_by") not in (None, "rotated") and _after(manifest.get("written_at"), km.get("retired_at")):
+            problems.append(f"{MANIFEST}: signed by key {mk} at {manifest.get('written_at')}, after it was retired "
+                            f"({km.get('retired_by')}, {km.get('retired_at')})")
+    pinned = sorted(keys, key=lambda k: str(k.get("pinned_at") or ""))
+    return problems, {"anchors": len(listing["anchors"]), "checked": checked,
+                      "keys": [str(k.get("key_id")) for k in pinned]}
+
+
+def verify(path: str, *, public_key: Optional[str] = None, webhook_secret: Optional[str] = None,
+           anchors: Any = None) -> Tuple[List[str], Dict[str, Any]]:
+    """Check an export with no network. Answers (problems, summary); no problems means it holds. With `anchors` (the
+    registry's listing for the export's agent), every anchored head must be in the chain (check_anchors)."""
     base = Path(path)
     problems: List[str] = []
     try:
@@ -349,6 +501,7 @@ def verify(path: str, *, public_key: Optional[str] = None, webhook_secret: Optio
     if public_key and man.get("public_key") != public_key:
         problems.append(f"{MANIFEST}: signed by {man.get('key_id')}, not by the key you named")
     prev, seq, count, delivered, checked = "", 0, 0, 0, 0
+    chain: Dict[int, str] = {}
     listed = [f.get("name") for f in man.get("files", [])]
     on_disk = sorted(p.name for p in base.glob("evidence-*.jsonl"))
     for extra in sorted(set(on_disk) - set(listed)):
@@ -381,6 +534,7 @@ def verify(path: str, *, public_key: Optional[str] = None, webhook_secret: Optio
             if e.get("seq") != seq + 1:
                 problems.append(f"{where}: seq {e.get('seq')} after {seq}")
             prev, seq, count = e.get("hash", ""), int(e.get("seq") or 0), count + 1
+            chain.setdefault(seq, prev)
             led = ((e.get("event") or {}).get("ledger") or {})
             if webhook_secret is not None and led.get("signed_body") is not None:
                 delivered += 1
@@ -406,4 +560,18 @@ def verify(path: str, *, public_key: Optional[str] = None, webhook_secret: Optio
     summary = {"lines": count, "files": len(listed), "head": head, "key_id": man.get("key_id"),
                "agent_did": man.get("agent_did"), "registry_card": card_ok,
                "webhook_signatures": {"checked": checked, "of": delivered} if webhook_secret is not None else None}
+    if anchors is not None:
+        found, summary["anchors"] = check_anchors(anchors, man, chain)
+        problems.extend(found)
+        if summary["anchors"]:
+            try:
+                now_sha = hashlib.sha256((base / MANIFEST).read_bytes()).hexdigest()
+            except OSError:
+                now_sha = None
+            newest = next((x for x in anchors.get("anchors") or [] if isinstance(x, Mapping)
+                           and x.get("key_id") == man.get("key_id")), None)
+            # the export exactly as the newest anchor under its key saw it (False: lines were added since, or it changed)
+            summary["anchors"]["manifest_as_anchored"] = bool(newest and newest.get("manifest_sha256") == now_sha)
+            if not summary["anchors"]["anchors"]:
+                summary["anchors"]["note"] = "the registry holds no anchor for this agent: nothing outside the export pins it"
     return problems, summary

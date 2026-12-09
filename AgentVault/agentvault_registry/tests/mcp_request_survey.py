@@ -383,8 +383,7 @@ async def validate(method: str, url: str, headers: Dict[str, str], content: byte
     # request answers 200 (listAgentCards sent `offset` to a route reading `skip`: page 2 was page 1, found by the
     # pagination partition probe). A handler that takes the raw Request may read it itself: reported apart, not gated.
     declared = {(getattr(qp, "alias", None) or qp.name) for qp in flat.query_params}
-    takes_request = any(getattr(prm.annotation, "__name__", "") == "Request"
-                        for prm in inspect.signature(route.endpoint).parameters.values())
+    takes_request = _takes_raw_request(route.endpoint)
     for qk in sorted({k for k, _ in parse_qsl(parts.query, keep_blank_values=True)} - declared):
         out.append(("UNDECLARED_RAW" if takes_request else "UNDECLARED",
                     f"{method} {path} ?{qk} is no parameter of {where} (it reads {sorted(declared)[:10]})"))
@@ -428,6 +427,18 @@ async def _validate_captured(req: httpx.Request) -> List[Tuple[str, str]]:
     return [("PASSTHROUGH" if passthrough and k in ("MISSING", "TYPE") else k, d) for k, d in found]
 
 
+def _takes_raw_request(endpoint) -> bool:
+    """Whether a handler takes the raw Request (and may read the query itself). V0683 83-GR: a router written with postponed
+    annotations (`from __future__ import annotations`, 95 of them) carries the annotation as the string "Request", which has no
+    __name__: the class or its name both count."""
+    for prm in inspect.signature(endpoint).parameters.values():
+        ann = prm.annotation
+        name = ann if isinstance(ann, str) else getattr(ann, "__name__", "")
+        if name.rsplit(".", 1)[-1] == "Request":
+            return True
+    return False
+
+
 async def controls() -> Dict[str, List[Tuple[str, str]]]:
     """Hand-built requests with a known answer: the instrument must find what they carry, and nothing in the good one."""
     base = "http://localhost:8000"
@@ -441,6 +452,8 @@ async def controls() -> Dict[str, List[Tuple[str, str]]]:
                                              {**dev, "content-type": "application/json"}, b'{"developer_id": 1}'),
         "page_too_large": await validate("GET", f"{base}/api/v1/admin/collusion/rings?limit=999999", dev, b""),
         "undeclared_query": await validate("GET", f"{base}/api/v1/admin/collusion/rings?limit=5&phase6_no_such=1", dev, b""),
+        # V0683 83-GR: the same key at a handler that takes the raw Request in a router with postponed annotations (an audit read)
+        "undeclared_raw_query": await validate("GET", f"{base}/api/v1/audit/1/account?phase6_no_such=1", dev, b""),
         "undeclared_body": await validate("POST", f"{base}/api/v1/admin/fiat/flare/grant", {**dev, "content-type": "application/json"},
                                           b'{"developer_id": 1, "flare_tier": "phase6", "phase6_no_such": 1}'),
         "good": await validate("GET", f"{base}/api/v1/admin/collusion/rings?limit=5", dev, b""),

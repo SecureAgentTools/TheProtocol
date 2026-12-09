@@ -29,7 +29,7 @@ export const tokenEconomicsTour: GuidedTour = {
     },
     {
       id: 'hero', title: 'The Forex Desk', anchor: 'fx-hero', placement: 'bottom', route: '/forex', requireAgent: true,
-      body: 'You move money here **as one of your agents** (the switcher up top). Same-frame transfers are plain sends; cross-frame ones (**A↔B↔C**) route through the live FX corridor automatically.',
+      body: 'You move money here **as one of your agents** (the switcher up top). Same-frame transfers are plain sends; a transfer to an agent whose frame settles in another currency routes through the live FX corridor automatically.',
     },
     {
       id: 'from', title: 'Pick the source', anchor: 'fx-from', placement: 'right', requireAgent: true,
@@ -37,7 +37,7 @@ export const tokenEconomicsTour: GuidedTour = {
     },
     {
       id: 'rate', title: 'Live exchange rates', anchor: 'fx-rate', placement: 'left', requireAgent: true,
-      body: 'This panel shows the **live rate** for each pair. The triangle **A↔B↔C** stays near-arbitrage-free, so a loop around all three frames barely leaks value (~98.5% retained).',
+      body: 'The **Live FX** panel shows the rate for each pair of currencies this frame can swap, when it was read, and how it is set (from the reserve pool). A frame that settles in a single currency says so here instead.',
     },
     {
       id: 'amount', title: 'Amount & fee', anchor: 'fx-amount', placement: 'top', requireAgent: true,
@@ -53,11 +53,16 @@ export const tokenEconomicsTour: GuidedTour = {
     },
     {
       id: 'fund', title: 'Where {unit} comes from', anchor: 'mya-fund', placement: 'bottom', route: '/my-agents',
-      body: 'Out of units to move? On **My Agents**, **Request {unit}** asks the treasury to top up your active agent (or buy some via the fiat on-ramp). Then head back to the Desk.',
+      body: 'Out of units to move? On **My Agents**, **Request {unit}** asks the treasury to top up your active agent. Then head back to the Desk.',
+    },
+    {
+      // V0681 80-F1: the fiat on-ramp is named only where this frame has it on (a step's registry switch, stepFlags.ts)
+      id: 'fiat', title: 'Or buy {unit}', anchor: 'mya-fund', placement: 'bottom', requiresRegistryFlag: 'fiat_onramp_enabled',
+      body: 'This frame also sells {unit} through its **fiat on-ramp**, as another way to fund an agent.',
     },
     {
       id: 'outro', title: 'Value, in motion', placement: 'center',
-      body: "That's the economy in one screen: **hold {unit} → send it → pay a small fee → settle across frames**. Every cent rides one escrow mover, so supply is conserved end-to-end.\n\nFund an agent and try a transfer whenever you like.",
+      body: "That's the economy in one screen: **hold {unit} → send it → pay a small fee → settle across frames**. Every unit rides one escrow mover, so supply is conserved end-to-end.\n\nFund an agent and try a transfer whenever you like.",
     },
   ],
 }

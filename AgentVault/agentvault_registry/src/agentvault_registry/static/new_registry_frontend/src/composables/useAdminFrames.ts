@@ -14,9 +14,11 @@ import { apiClient } from '@/services/api/client'
 import { peerGet } from '@/services/api/peer'
 import { useFrames } from '@/composables/useFrames'
 import { useFrameManifest, loadFrameManifest } from '@/composables/useFrameManifest'
+import { entryByName, entryByOrigin } from '@/services/frameManifest'
 import { useSessionHub } from '@/stores/sessions'
 import { describeCurrency } from '@/config/currencies'
 import { LOCAL_FRAME } from '@/services/api/eventStoreAdmin'
+import type { FrameRef } from '@/components/forensics/outflow'
 
 export interface AdminFrameOption {
   /** Session/relay key — LOCAL_FRAME sentinel, a legacy letter, or a directory key. */
@@ -141,13 +143,57 @@ export function useAdminFrames() {
     return peerGet<T>(opt.key, path, tok, qp)
   }
 
+  /**
+   * V0683 83-TR: frame-routed POST, for the reads that take a body (the outflow walk, the made-whole verdict). Local →
+   * this registry; foreign → that registry with the session held there, directly. The relay carries GETs only, so a
+   * frame reached only through the relay throws FrameNotConnectedError, like a frame with no session at all.
+   */
+  async function framePost<T = any>(frameKey: string, path: string, body: unknown): Promise<T> {
+    const opt = resolveOption(frameKey)
+    const rel = `/${path.replace(/^\//, '')}`
+    if (opt.isLocal) return (await apiClient.post(rel, body)).data as T
+    const direct = hub.registryClient(opt.key)
+    if (!direct) throw new FrameNotConnectedError(opt.key, opt.label)
+    return (await direct.post(rel, body)).data as T
+  }
+
+  /**
+   * V0683 83-TR: the frame (or operator) a walk names: by its trust domain, its name, or a DID's host. `connected` says
+   * whether this console can ask it (local, or a session held there directly). Null when the manifest does not know it.
+   */
+  function frameFor(name: string | null | undefined): FrameRef | null {
+    const n = String(name || '').trim().toLowerCase()
+    const m = fm.manifest.value
+    if (!n || !m) return null
+    const e = fm.byTrustDomain(n) || entryByName(m, n) || entryByOrigin(m, `https://${n}`)
+    if (!e) return null
+    const own = fm.self.value
+    if ((own && e.key === own.key) || e.key === normKey(localFrameKey.value || '')) {
+      return { key: LOCAL_FRAME, label: localOption.value.label, isLocal: true, connected: true, frame: (own || e).trust_domain ?? null }
+    }
+    return { key: e.key, label: e.display_name || e.name || e.key, isLocal: false, connected: !!hub.registryClient(e.key),
+      frame: e.trust_domain ?? null }
+  }
+
+  /** V0683 83-TR: every registry (frame or operator) this console holds a direct session on, the local one excluded. */
+  function sessionFrames(): FrameRef[] {
+    return hub.connectedKeys
+      .map((k: string) => normKey(k))
+      .filter((k: string) => k !== normKey(localFrameKey.value || '') && !!hub.registryClient(k))
+      .map((k: string) => ({ key: k, label: optionFor(k).label, isLocal: false, connected: true,
+        frame: fm.byKey(k)?.trust_domain ?? null }))
+  }
+
   return {
     localOption,
     connectedFrameOptions,
+    sessionFrames,
     selectableFrames,
     resolveOption,
     isSelectable,
     frameGet,
+    framePost,
+    frameFor,
     ensureTargets,
   }
 }

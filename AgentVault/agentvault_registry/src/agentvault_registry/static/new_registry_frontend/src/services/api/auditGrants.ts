@@ -20,6 +20,10 @@ export interface AuditGrant {
   purpose: string
   reference: string | null
   granted_by_developer_id: number
+  /** V0681 80-F2: the grantor's display name, else the name on its account; null where nobody is named (never an e-mail address) */
+  granted_by_name?: string | null
+  /** V0681 80-F2: the organization or account the grant covers, by name; null where nobody is named */
+  scope_name?: string | null
   created_at: string
   expires_at: string
   revoked_at: string | null
@@ -28,6 +32,8 @@ export interface AuditGrant {
   last_read_at: string | null
   state: GrantState
   reads_available: { name: string; reads: string }[]
+  /** V0683 83-GR: the list of reads the grant was opened with (1 before the ledger reads existed) */
+  reads_version?: number
 }
 
 export interface AuditRead {
@@ -36,6 +42,71 @@ export interface AuditRead {
   rows_returned: number
   reader_developer_id: number | null
   read_at: string
+  /** V0683 83-GR: the question the read asked, as the server checked it (none for a read that takes none) */
+  question?: Record<string, unknown> | null
+}
+
+// V0683 83-GR: the reads that take a question (services/audit_ledger.QUESTIONS) and the keys each takes. The server checks every key and bound
+// again; this only shapes the form and names what is missing or too wide before anything is sent.
+export const LEDGER_READS: Readonly<Record<string, readonly string[]>> = {
+  ledger_search: ['start', 'end', 'event_type', 'transaction_id', 'party', 'limit', 'offset', 'order'],
+  ledger_trace: ['transaction_id'],
+  ledger_findings: ['start', 'end'],
+}
+export const LEDGER_WINDOW_DAYS: Readonly<Record<string, number>> = { ledger_search: 31, ledger_findings: 7 }
+export const LEDGER_LIMIT_MAX = 200
+
+export interface LedgerForm {
+  start?: string
+  end?: string
+  event_type?: string
+  transaction_id?: string
+  party?: string
+  limit?: string | number
+  order?: string
+}
+
+const _instant = (v: string): string | null => {
+  const t = new Date(v)
+  return Number.isNaN(t.getTime()) ? null : t.toISOString()
+}
+
+/** The question a ledger read asks: its own keys only, empty fields left out, a date and time as an instant. */
+export function ledgerQuestion(read: string, form: LedgerForm): Record<string, string> {
+  const keys = LEDGER_READS[read] || []
+  const out: Record<string, string> = {}
+  for (const k of keys) {
+    const raw = (form as Record<string, unknown>)[k]
+    const v = raw === undefined || raw === null ? '' : String(raw).trim()
+    if (!v) continue
+    out[k] = k === 'start' || k === 'end' ? (_instant(v) ?? v) : v
+  }
+  return out
+}
+
+/** What a ledger read's form lacks or exceeds: 'transaction' (the trace names one), 'window' (start after end, or wider than the read's bound),
+ *  'limit' (1 to 200). An empty list is a form the server can be asked. */
+export function questionProblems(read: string, form: LedgerForm, now: Date = new Date()): string[] {
+  const out: string[] = []
+  const q = ledgerQuestion(read, form)
+  if (read === 'ledger_trace' && !q.transaction_id) out.push('transaction')
+  const days = LEDGER_WINDOW_DAYS[read]
+  if (days) {
+    const end = q.end ? new Date(q.end) : now
+    const start = q.start ? new Date(q.start) : new Date(end.getTime() - 86400000)
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start >= end || end.getTime() - start.getTime() > days * 86400000) out.push('window')
+  }
+  if (q.limit !== undefined) {
+    const n = Number(q.limit)
+    if (!Number.isInteger(n) || n < 1 || n > LEDGER_LIMIT_MAX) out.push('limit')
+  }
+  return out
+}
+
+/** A logged question in one line: each key and its value, in the order the server wrote them. */
+export function questionWords(q: Record<string, unknown> | null | undefined): string {
+  if (!q) return ''
+  return Object.entries(q).map(([k, v]) => `${k} ${Array.isArray(v) ? v.join(',') : String(v)}`).join(' · ')
 }
 
 export interface IssueBody {
@@ -81,8 +152,10 @@ export const auditGrantsApi = {
   async revoke(id: string, reason?: string): Promise<AuditGrant> {
     return (await apiClient.post(`/audit-grants/${encodeURIComponent(id)}/revoke`, { reason: reason || null })).data
   },
-  async read(id: string, name: string): Promise<{ grant_id: string; read: string; served_at: string; data: unknown }> {
-    return (await apiClient.get(`/audit/${encodeURIComponent(id)}/${encodeURIComponent(name)}`)).data
+  /** V0683 83-GR: a ledger read takes its question as query parameters (the server refuses a key the read does not take) */
+  async read(id: string, name: string, params?: Record<string, string>): Promise<{ grant_id: string; read: string; served_at: string; data: unknown }> {
+    const url = `/audit/${encodeURIComponent(id)}/${encodeURIComponent(name)}`
+    return (await (params && Object.keys(params).length ? apiClient.get(url, { params }) : apiClient.get(url))).data
   },
   /** V0674 74-RF2: name the X25519 key (32 bytes, base64) the openings asked under this grant are sealed to (the grantee) */
   async setOpeningKey(grantId: string, key: string): Promise<{ grant_id: string; opening_key: string }> {

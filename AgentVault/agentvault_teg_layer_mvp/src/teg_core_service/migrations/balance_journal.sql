@@ -42,6 +42,16 @@ CREATE INDEX IF NOT EXISTS ix_blj_agent      ON balance_ledger_journal(agent_id)
 CREATE INDEX IF NOT EXISTS ix_blj_unemitted  ON balance_ledger_journal(id) WHERE emitted_at IS NULL;
 CREATE INDEX IF NOT EXISTS ix_blj_changed    ON balance_ledger_journal(changed_at);
 CREATE INDEX IF NOT EXISTS ix_blj_txid       ON balance_ledger_journal(txid);
+-- V0683 83-TR: one account's balance over a window (the forensic journal read). On an existing journal alembic 0013
+-- builds it CONCURRENTLY before startup (or the release's step does, forensic_journal_index.sql). Here it is built only
+-- on an EMPTY journal (a new TEG): a plain build on a journal with rows would hold every balance change until it ends,
+-- and run into the database's statement timeout.
+DO $$
+BEGIN
+    IF to_regclass('ix_blj_agent_changed') IS NULL AND NOT EXISTS (SELECT 1 FROM balance_ledger_journal) THEN
+        CREATE INDEX ix_blj_agent_changed ON balance_ledger_journal(agent_id, changed_at);
+    END IF;
+END $$;
 
 CREATE OR REPLACE FUNCTION teg_journal_balance_change() RETURNS TRIGGER AS $$
 DECLARE

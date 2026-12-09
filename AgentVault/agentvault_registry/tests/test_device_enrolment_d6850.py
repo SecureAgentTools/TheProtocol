@@ -517,10 +517,26 @@ def test_a_dead_push_subscription_keeps_the_signing_credential():
     assert kept is True and not db.wrote("DELETE FROM device_push_registrations")
 
 
-def test_the_maintainers_recovery_route_revokes_every_key():
+def test_the_maintainers_recovery_route_marks_every_key(monkeypatch):
+    """V0683 83-DW: the route takes the admin's own enrolled device and no longer revokes at once: every live key of the
+    account is marked to go 24 hours later (tests/test_device_matching_removal_v0683.py holds the wait's rules)."""
+    from agentvault_registry.services import device_removal as dr
+
+    async def _log(*a, **k):
+        return None
+    monkeypatch.setattr(dr, "log_liability_action", _log)
+    monkeypatch.setattr(dr, "announce", lambda *a, **k: None)
+    with_device(monkeypatch)
     db = FakeDB()
-    db.on("SET key_revoked_at = now() WHERE developer_id = :d", lambda s, p: [(3,), (5,)])
+    db.on("SELECT id, label FROM device_push_registrations WHERE developer_id = :d", lambda s, p: [(3, None), (5, None)])
+    db.on("'{removal}'", lambda s, p: [(3,), (5,)])
     admin = types.SimpleNamespace(id=1, is_admin=True)
-    answer = run(L.admin_revoke_device_keys(42, L.DeviceKeysRecoveryIn(reason="verified by phone call, ticket 99"),
+    reason = "verified by phone call, ticket 99"
+    first = run(L.admin_revoke_device_keys(42, L.DeviceKeysRecoveryIn(reason=reason), admin=admin, db=db))
+    assert status_of(first) == 428
+    ch = db.challenges("device_keys.recovery")[0]
+    ch.status, ch.method = "approved", "webauthn_uv"
+    answer = run(L.admin_revoke_device_keys(42, L.DeviceKeysRecoveryIn(reason=reason, challenge_id=ch.id),
                                             admin=admin, db=db))
-    assert answer["revoked_devices"] == [3, 5]
+    assert status_of(answer) == 202 and body_of(answer)["devices"] == [3, 5]
+    assert not db.wrote("SET key_revoked_at = now()")

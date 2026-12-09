@@ -28,11 +28,14 @@ from agentvault_registry.config import settings
 from agentvault_registry.database import get_db
 from agentvault_registry.security import get_current_agent, get_current_developer, admin_credential, require_admin_flag
 from agentvault_registry.services import device_enrollment as de
+from agentvault_registry.services import device_removal as dr
 # §RATEFIX: THE shared, Redis-backed limiter — a router-local Limiter() would give
 # every gunicorn worker its own private budget and multiply the cap by 32.
 from agentvault_registry.middleware.rate_limiter import shared_limiter as limiter
+from agentvault_registry.core.client_ip import effective_client_ip
 from agentvault_registry.services import consent_posture as cp
 from agentvault_registry.services import liability as liab
+from agentvault_registry.services import stepup
 from agentvault_registry.services.admin_audit import log_liability_action
 
 logger = logging.getLogger(__name__)
@@ -275,6 +278,9 @@ class ChallengeApproveIn(BaseModel):
     authenticator_data: Optional[str] = None
     client_data_json: Optional[str] = None
     signature: Optional[str] = None
+    # V0683 83-DW: a new device's approval takes the code that device shows, typed here (the approving screen never
+    # receives it)
+    match_code: Optional[str] = Field(default=None, max_length=16)
 
 
 class KeyEnrollIn(BaseModel):
@@ -297,6 +303,22 @@ KeyRevokeIn = de.StepUpProofIn
 class DeviceKeysRecoveryIn(BaseModel):
     reason: str = Field(..., min_length=8, max_length=500,
                         description="How the person was verified out of band (kept in the audit trail)")
+    # V0683 83-DW: the challenge the admin's own enrolled device approved (the first call answers 428 naming it)
+    challenge_id: Optional[str] = Field(default=None, max_length=64)
+
+
+class RemovalCancelIn(BaseModel):
+    """The challenge an enrolled device of the account approved (the first call answers 428 naming it)."""
+    challenge_id: Optional[str] = Field(default=None, max_length=64)
+
+
+LINK_CANCEL_LIMIT = "5/minute"   # V0683 83-DX: the mail link's route, per address (one press is the honest use)
+
+
+class RemovalLinkCancelIn(BaseModel):
+    """The token of the link a waiting removal's notice mail carries (in the body: a query string lands in the access
+    log)."""
+    token: str = Field(..., min_length=20, max_length=128)
 
 
 def _host_of(url: Any) -> Optional[str]:
@@ -777,12 +799,35 @@ async def tighten_ceiling(mid: str, body: Optional[CeilingIn] = None,
     return {"mandate_id": mid, "ceiling": new, "removed": new is None}
 
 
+def _refuse_a_step_up_shape(body: "ChallengeCreateIn") -> None:
+    """V0683 83-DY: a mandate's confirmation, for a verb a mandate's scope can carry (services.liability.CHALLENGE_VERBS).
+    A step-up prompt is made only by the rail of the act it confirms (services.stepup.STEP_UP_ACTIONS: refused here by
+    name), and a caller's facts never carry the lines such a prompt shows (services.stepup.STEP_UP_FACT_KEYS). Checked
+    before anything is read or written."""
+    if body.action_type in stepup.STEP_UP_ACTIONS:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail={
+            "error": "step_up_action_type",
+            "message": f"'{body.action_type}' is confirmed through its own act, which asks for the confirmation itself: "
+                       "it is not a mandate's confirmation, and this route does not make one for it."})
+    if body.action_type not in liab.CHALLENGE_VERBS:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail={
+            "error": "not_a_mandate_verb",
+            "message": "A mandate's confirmation is made for a permission a mandate's scope can carry.",
+            "verbs": sorted(liab.CHALLENGE_VERBS)})
+    keys = sorted(set(body.facts or {}) & stepup.STEP_UP_FACT_KEYS)
+    if keys:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail={
+            "error": "step_up_fact_keys", "keys": keys,
+            "message": "These facts are written only by the act a confirmation is for: leave them out."})
+
+
 @router.post("/api/v1/liability/challenges", status_code=status.HTTP_201_CREATED,
              summary="Create a presence challenge for a high-value action")
 async def create_challenge(body: ChallengeCreateIn,
                            dev: models.Developer = Depends(get_current_developer),
                            db: AsyncSession = Depends(get_db)):
     _require_enabled()
+    _refuse_a_step_up_shape(body)
     m = await _load_mandate(db, body.mandate_id)
     if m.developer_id != dev.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Not your mandate")
@@ -996,8 +1041,15 @@ async def pending_challenges(dev: models.Developer = Depends(get_current_develop
     # each resolution costs an org lookup and a list is usually one or two mandates.
     _by_mandate: dict = {}
     out = []
+    # The account's factors, read once for the list: what each row can be answered with (`methods`) depends on them.
+    factors = await stepup.available_factors(db, dev) if rows else {"totp": False, "device": False, "any": False}
     for r in rows:
         d = dict(r)
+        if d.get("action_type") in de.MATCHED_ACTIONS:
+            # V0683 83-DW: the code is the asking side's to show (the new device, or the screen that asked a removal) and
+            # the approving person's to type; no list carries it
+            d["facts"] = {k: v for k, v in dict(d.get("facts") or {}).items() if k != "code"}
+            d["match_code_required"] = True
         d["facts_digest"] = liab.facts_comparable_digest(d.get("facts") or {})
         mid = d.get("mandate_id")
         if mid not in _by_mandate:
@@ -1016,6 +1068,14 @@ async def pending_challenges(dev: models.Developer = Depends(get_current_develop
         # posture does not bind it, and reporting a floor for it would make a surface
         # disable a button the server would have accepted.
         d["read_floor_ms"] = int(pb.get("read_floor_ms") or 0) if mid else 0
+        # What this row can be answered with, a label like the posture: the enrolled device always, the account's code
+        # only where the decision takes one (a mandate's posture and its method floor; for a step-up, every decision but
+        # the device-only ones the step-up rail lists). A phone shows a code field only where a code can succeed.
+        code_allowed = True
+        if mid:
+            code_allowed = (d.get("action_type") != CEILING_RAISE_VERB and cp.method_allowed(
+                pb, "totp", has_webauthn_credential=bool(factors.get("device")))[0])
+        d["methods"] = stepup.offered_methods(d.get("action_type"), factors, code_allowed=code_allowed)
         out.append(d)
     return {"challenges": out, "count": len(out)}
 
@@ -1191,6 +1251,12 @@ async def approve_challenge(chid: str, body: ChallengeApproveIn, request: Reques
                     if sign_count:
                         await db.execute(text("UPDATE device_push_registrations SET webauthn_sign_count=:c WHERE id=:i"),
                                          {"c": sign_count, "i": drow.id})
+                    # V0683 83-PC: when this key last signed, so a device waiting for an approval can be told which of
+                    # the account's enrolled devices are in use (kept apart from last_seen_at, which a push refresh moves)
+                    await db.execute(text(
+                        "UPDATE device_push_registrations SET prefs = jsonb_set(COALESCE(prefs, '{}'::jsonb), "
+                        "'{last_signed_at}', to_jsonb(to_char(now() AT TIME ZONE 'UTC', "
+                        "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))) WHERE id=:i"), {"i": drow.id})
             else:
                 deny_reason = reason
     # Legacy raw-ES256 path (pre-WebAuthn devices). Kept so an enrolled device is not stranded,
@@ -1202,7 +1268,21 @@ async def approve_challenge(chid: str, body: ChallengeApproveIn, request: Reques
                 and liab.verify_es256_signature(drow.pubkey_jwk, ch.challenge_hash, body.signature)):
             method, device_id = "enclave", drow.id
     if method is None and body.totp_code:
-        if liab.verify_totp_for_dev(dev, body.totp_code):
+        if ch.action_type in stepup.DEVICE_ONLY_ACTIONS:
+            # V0683 83-DW: the decision behind this prompt takes an enrolled device's fingerprint alone, so a code is
+            # refused here before it is read and the challenge keeps waiting for a device (a code spends neither the
+            # prompt nor a new device's code tries). A failed signature sent alongside ends in the 401 below, as before.
+            if not body.signature:
+                await log_liability_action(db, action="challenge_refused", actor_type="dev", actor_id=str(dev.id),
+                                           target_type="liability_challenge", target_id=chid, outcome="refused",
+                                           severity="warning", details={"reason": "code_on_a_device_prompt",
+                                                                        "action_type": ch.action_type})
+                await db.commit()
+                raise HTTPException(status.HTTP_403_FORBIDDEN, detail={
+                    "error": "device_required",
+                    "message": "This prompt is approved with the fingerprint of one of your enrolled devices, never "
+                               "with a code. It still waits for one."})
+        elif liab.verify_totp_for_dev(dev, body.totp_code):
             method = "totp"
     if method is None:
         await liab.append_evidence(db, ch.mandate_id, "challenge_denied",
@@ -1255,6 +1335,17 @@ async def approve_challenge(chid: str, body: ChallengeApproveIn, request: Reques
         logger.info("[POSTURE] method floor: chid=%s posture=%s offered=%s floor=%s code=%s",
                     chid, posture_name, method, m_floor, m_code)
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail=detail)
+
+    if ch.action_type in de.MATCHED_ACTIONS:
+        # V0683 83-DW: a new device is approved with the code it shows, and a device removal with the code the screen
+        # that asked it shows, typed here. Checked once presence is proven, so only a person holding an enrolled device
+        # spends a try; the last wrong try refuses the prompt.
+        try:
+            await de.check_typed_code(db, dev, ch, body.match_code)
+        except HTTPException as refused:
+            if isinstance(refused.detail, dict) and refused.detail.get("error") == "match_code_refused":
+                asyncio.create_task(_cue(dev.id, "liability.resolved", {"challenge_id": chid, "status": "denied"}))
+            raise
 
     claimed = await db.execute(text(
         "UPDATE liability_challenges SET status='approved', method=:me, device_id=:dv, "
@@ -1318,6 +1409,15 @@ class ChallengeDenyIn(BaseModel):
                                   pattern="^(wrong_amount|wrong_counterparty|not_now|never)$")
 
 
+# V0683 83-DW/83-DX: the prompts no session declines, and what the refusal says
+NOT_DENIABLE = {
+    dr.CANCEL_ACTION: "This prompt cannot be declined. Approve it on an enrolled device to keep the device, or leave it: "
+                      "it expires on its own.",
+    de.REMOVE_ACTION: "This prompt cannot be declined. Leave it, and it expires on its own; approve it on an enrolled "
+                      "device only if you asked this removal yourself.",
+}
+
+
 @router.post("/api/v1/liability/challenges/{chid}/deny", summary="Deny a pending confirm")
 async def deny_challenge(chid: str, body: Optional[ChallengeDenyIn] = None,
                          dev: models.Developer = Depends(get_current_developer),
@@ -1328,6 +1428,16 @@ async def deny_challenge(chid: str, body: Optional[ChallengeDenyIn] = None,
     ch = await db.get(models.LiabilityChallenge, chid)
     if not ch or ch.developer_id != dev.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Challenge not found")
+    if ch.action_type in stepup.DEVICE_ONLY_ACTIONS:
+        # V0683 83-DX: what these prompts decide takes an enrolled device and never an API key, and so does declining
+        # one (a session still declines the others: an owner says no to a new device they did not add)
+        de.refuse_api_key("A prompt only an enrolled device answers is declined")
+    if ch.action_type in NOT_DENIABLE:
+        # V0683 83-DW: the prompt that cancels a waiting device removal, and (83-DX) the prompt of a device removal, are
+        # approved on an enrolled device or left to expire; it is the devices' decision, so no session declines them (a
+        # decline of a removal's prompt would stop the removal its owner asked from a lost or stolen device).
+        raise HTTPException(status.HTTP_409_CONFLICT, detail={
+            "error": "not_deniable", "message": NOT_DENIABLE[ch.action_type]})
     claimed = await db.execute(text("UPDATE liability_challenges SET status='denied', resolved_at=now() "
                                     "WHERE id=:c AND status='pending'"), {"c": chid})
     if getattr(claimed, "rowcount", 0) == 0:
@@ -1668,6 +1778,8 @@ async def webauthn_register_self(body: WebAuthnRegisterIn, request: Request,
                 await de.announce_device_challenge(dev.id, step_up["step_up"]["challenge_id"])
             return JSONResponse(status_code=428, content=step_up)
         approval = "enrolled_device"
+    elif (waits := await dr.first_device_refusal(db, dev.id)) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=waits)
     elif de.has_code_factor(dev):
         approved, step_up = await de.first_device_code(
             db, dev, registration=registration, credential_id=cred_id, rp_id=bound_to, totp_code=body.totp_code)
@@ -1687,25 +1799,37 @@ async def webauthn_register_self(body: WebAuthnRegisterIn, request: Request,
     # A REVOKED credential is already retired, so reusing its row destroys nothing — that lets a
     # phone whose key was revoked re-enrol back onto its own push row instead of leaving a dead
     # row behind and starting a second one.
+    # V0683 83-DW: a row whose removal waits (services.device_removal) takes no NEW credential: the removal, when due,
+    # would take that credential with the old one. The new credential gets a row of its own, and the removal goes on as
+    # it was asked; the same credential enrolled again stays on its row, removal and all.
     row = (await db.execute(text(
         "SELECT id FROM device_push_registrations WHERE developer_id=:d AND enabled "
-        "AND (webauthn_credential_id IS NULL OR webauthn_credential_id = :c "
-        "     OR key_revoked_at IS NOT NULL) "
+        "AND (webauthn_credential_id = :c "
+        "     OR ((webauthn_credential_id IS NULL OR key_revoked_at IS NOT NULL) AND (prefs -> 'removal') IS NULL)) "
         "ORDER BY (webauthn_credential_id = :c) DESC, (rail='webpush') DESC, id LIMIT 1"),
         {"d": dev.id, "c": cred_id})).first()
+    # V0683 83-PC: the row says which device holds the key ("Chrome on Android", a phone), from the browser's own agent
+    # in a fixed vocabulary, so a device waiting for an approval can be told which enrolled devices can give it. A row
+    # that already has a name keeps it.
+    ua_label, ua_form = de.describe_user_agent((getattr(request, "headers", None) or {}).get("user-agent"))
     if row:
         device_id = row[0]
         await db.execute(text(
             "UPDATE device_push_registrations SET webauthn_credential_id=:c, webauthn_public_key=:k, "
-            "webauthn_sign_count=0, webauthn_enrolled_at=now(), key_revoked_at=NULL WHERE id=:i"),
-            {"c": cred_id, "k": cose_key, "i": device_id})
+            "webauthn_sign_count=0, webauthn_enrolled_at=now(), key_revoked_at=NULL, "
+            "label=COALESCE(label, :label), "
+            "prefs=CASE WHEN CAST(:form AS TEXT) IS NULL THEN prefs "
+            "ELSE jsonb_set(COALESCE(prefs, '{}'::jsonb), '{form}', to_jsonb(CAST(:form AS TEXT))) END "
+            "WHERE id=:i"),
+            {"c": cred_id, "k": cose_key, "i": device_id, "label": ua_label if ua_form else None, "form": ua_form})
     else:
         import secrets as _s
         device_id = (await db.execute(text(
             "INSERT INTO device_push_registrations (developer_id, platform, rail, target, label, enabled, "
-            "webauthn_credential_id, webauthn_public_key, webauthn_sign_count, webauthn_enrolled_at) "
-            "VALUES (:d,'web','local',:t,'This device',true,:c,:k,0,now()) RETURNING id"),
-            {"d": dev.id, "t": f"device:{_s.token_hex(8)}", "c": cred_id, "k": cose_key})).scalar()
+            "webauthn_credential_id, webauthn_public_key, webauthn_sign_count, webauthn_enrolled_at, prefs) "
+            "VALUES (:d,'web','local',:t,:label,true,:c,:k,0,now(),CAST(:prefs AS JSONB)) RETURNING id"),
+            {"d": dev.id, "t": f"device:{_s.token_hex(8)}", "c": cred_id, "k": cose_key, "label": ua_label,
+             "prefs": json.dumps({"form": ua_form} if ua_form else {})})).scalar()
     await log_liability_action(db, action="device_webauthn_enrolled", actor_type="dev",
                                actor_id=str(dev.id), target_type="device", target_id=str(device_id),
                                details={"user_verification": "required", "unified": True,
@@ -1741,20 +1865,32 @@ async def revoke_device_key(device_id: int, body: Optional[KeyRevokeIn] = None,
     """D6-850: signed in only, and a LIVE key goes only with the account's second factor (an enrolled device or a
     code: 428 step_up_required names the challenge to approve, then send this again with challenge_id or totp_code).
     Otherwise a removal would be the way back to an account with no device. Lost every factor: the maintainer's
-    recovery route (POST /api/v1/admin/developers/{developer_id}/device-keys/revoke)."""
+    recovery route (POST /api/v1/admin/developers/{developer_id}/device-keys/revoke). V0683 83-DW: confirmed by an
+    enrolled device, the key goes at once; confirmed by a code (or asked with no factor to give), the removal waits 24
+    hours (202), announced at once and cancellable by any enrolled device (POST
+    /api/v1/liability/device-removals/{removal_id}/cancel)."""
     _require_enabled_for_device_keys()
     de.refuse_api_key("A device's key is removed")
     drow = await db.get(models.DevicePushRegistration, device_id)
     if not drow or drow.developer_id != dev.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Device not found")
     if de.holds_live_credential(drow):
-        ok, step_up = await de.removal_step_up(db, dev, drow, totp_code=getattr(body, "totp_code", None),
-                                               challenge_id=getattr(body, "challenge_id", None))
+        ok, step_up, how = await de.removal_step_up(db, dev, drow, totp_code=getattr(body, "totp_code", None),
+                                                    challenge_id=getattr(body, "challenge_id", None))
         if not ok:
             await db.commit()   # the challenge must outlive this refusal: the phone looks it up
             return JSONResponse(status_code=428, content=step_up)
-    await db.execute(text("UPDATE device_push_registrations SET key_revoked_at = now() WHERE id = :i"),
-                     {"i": device_id})
+        if how != "device":
+            # V0683 83-DW: confirmed by a code (or by no factor at all), so it waits and the account hears of it now
+            removal = await dr.schedule(db, dev.id, [device_id], kind="revoke_key", via=how, actor_id=dev.id)
+            await db.commit()
+            if removal["devices"]:
+                dr.announce_waiting(dev.id, removal, [drow.label])
+            return JSONResponse(status_code=202, content={
+                "ok": True, "device_id": device_id, "key_revoked": False, "scheduled": True,
+                "removal": dr.public(removal)})
+    await db.execute(text("UPDATE device_push_registrations SET key_revoked_at = now(), prefs = prefs - 'removal' "
+                          "WHERE id = :i"), {"i": device_id})
     await log_liability_action(db, action="device_key_revoked", actor_type="dev",
                              actor_id=str(dev.id), target_type="device", target_id=str(device_id),
                              severity="warning")
@@ -1763,27 +1899,161 @@ async def revoke_device_key(device_id: int, body: Optional[KeyRevokeIn] = None,
 
 
 @router.post("/api/v1/admin/developers/{developer_id}/device-keys/revoke",
-             summary="Account recovery: revoke every device key of a developer (admin)")
+             summary="Account recovery: every device key of a developer goes 24 hours later (admin)")
 async def admin_revoke_device_keys(developer_id: int, body: DeviceKeysRecoveryIn,
                                    admin: models.Developer = Security(require_admin_flag("admin_support")),
                                    db: AsyncSession = Depends(get_db)):
     """D6-850: the maintainer's account recovery path, for a person who lost every enrolled device and holds no code
     to approve a removal with. After it the account holds no device, and the person enrols afresh (signed in). Kept
-    in the liability audit trail with the stated out-of-band verification."""
+    in the liability audit trail with the stated out-of-band verification.
+
+    V0683 83-DW: it takes the admin's own presence, signed in (never an API key) and with the fingerprint of one of the
+    admin's own enrolled devices (the first call answers 428 naming the challenge; send it again with challenge_id once
+    approved). And it never removes at once: every live key of the account goes 24 hours later (services.device_removal,
+    202), the account hears of it at once on every channel, any of its enrolled devices can cancel it meanwhile, and no
+    first device is enrolled on it until it is complete."""
+    de.refuse_api_key("An account recovery is made")
+    # V0683 83-DX: the prompt is matched like a device removal's: its code (`code`, in this answer and stripped from
+    # the pending list) is typed on the approving device; asking again answers with the prompt already waiting.
+    # V0683 83-DY: and the prompts an admin receives for it are capped per hour, like a device removal's.
+    async def _cap() -> None:
+        await de.prompt_cap(db, admin, dr.RECOVERY_ACTION)
+    ok, step_up, minted = await stepup.require_device(
+        db, admin, action_type=dr.RECOVERY_ACTION, action_ref=f"recovery:{int(developer_id)}",
+        facts={"action": "Remove every device key of another account (account recovery)",
+               "account": int(developer_id), "reason": body.reason, "code": de.new_match_code(),
+               "consequence": "Its device keys go 24 hours from now unless one of its devices cancels it. Approve only "
+                              "if you asked this recovery yourself: type the code the screen that asked it shows."},
+        challenge_id=body.challenge_id,
+        no_device="An account recovery takes the fingerprint of one of your own enrolled devices, and your account "
+                  "holds none. Enrol one in Pocket first.",
+        before_mint=_cap)
+    if not ok:
+        await db.commit()   # the challenge must outlive this refusal: the phone looks it up
+        if minted:
+            from agentvault_registry.services.governance_presence import announce_challenge
+            await announce_challenge(int(admin.id), step_up["challenge_id"], action_type=dr.RECOVERY_ACTION,
+                                     title="Confirm an account recovery",
+                                     message="Approve it only if you are recovering this account yourself.")
+        code = ((step_up or {}).get("facts") or {}).get("code") or ""
+        return JSONResponse(status_code=428, content={
+            "error": "step_up_required",
+            "message": f"Confirm this account recovery on one of your enrolled devices (Pocket, Approvals) and type the "
+                       f"code {code} shown here, then send it again with challenge_id.",
+            "step_up": step_up})
     rows = (await db.execute(text(
-        "UPDATE device_push_registrations SET key_revoked_at = now() WHERE developer_id = :d AND key_revoked_at IS "
-        "NULL AND (webauthn_public_key IS NOT NULL OR pubkey_jwk IS NOT NULL) RETURNING id"),
-        {"d": developer_id})).fetchall()
-    revoked = [int(r[0]) for r in rows]
-    await log_liability_action(db, action="device_keys_revoked_by_admin", actor_type="dev",
-                               actor_id=str(admin.id), target_type="developer", target_id=str(developer_id),
-                               severity="warning", details={"devices": revoked, "reason": body.reason})
+        "SELECT id, label FROM device_push_registrations WHERE developer_id = :d "
+        f"AND {de.LIVE_CREDENTIAL_SQL} ORDER BY id"), {"d": int(developer_id)})).fetchall()
+    if not rows:
+        await db.commit()   # the approval is spent: a recovery that finds nothing to remove is still an answer
+        return {"ok": True, "developer_id": developer_id, "scheduled": False, "removal": None, "devices": []}
+    # V0683 83-DY: the reason kept is the one the admin's device approved (the step-up prompt's facts), not this request's
+    approved = await db.get(models.LiabilityChallenge, body.challenge_id)
+    reason = ((approved.facts or {}).get("reason")
+              if approved is not None and stepup.is_step_up_prompt(approved) else None)
+    removal = await dr.schedule(db, int(developer_id), [int(r[0]) for r in rows], kind="revoke_key", via="admin",
+                                actor_id=int(admin.id), reason=reason)
     await db.commit()
-    if revoked:
-        de.tell_the_account(developer_id, title="Support revoked your device keys",
-                            message=f"{len(revoked)} device key(s) revoked during account recovery. Enrol this "
-                                    "device again in Pocket, Approvals.")
-    return {"ok": True, "developer_id": developer_id, "revoked_devices": revoked}
+    if removal["devices"]:
+        dr.announce_waiting(int(developer_id), removal, [r[1] for r in rows if int(r[0]) in removal["devices"]])
+    return JSONResponse(status_code=202, content={
+        "ok": True, "developer_id": developer_id, "scheduled": True, "removal": dr.public(removal),
+        "devices": removal["devices"], "waiting_already": removal["waiting_already"]})
+
+
+@router.post("/api/v1/liability/device-removals/{removal_id}/cancel",
+             summary="Cancel a device removal that waits (an enrolled device's fingerprint)")
+async def cancel_device_removal(removal_id: str, body: Optional[RemovalCancelIn] = None,
+                                dev: models.Developer = Depends(get_current_developer),
+                                db: AsyncSession = Depends(get_db)):
+    """V0683 83-DW: a device removal no enrolled device confirmed (one confirmed by a code, or the maintainer's account
+    recovery) waits 24 hours, and any of the account's enrolled devices cancels it meanwhile: signed in (never an API
+    key) and with the fingerprint of one of them (the first call answers 428 naming the challenge Pocket's Approvals
+    shows; send this again with challenge_id once it is approved). Never a code: a code is what the removal it cancels
+    may have been made with."""
+    _require_enabled_for_device_keys()
+    de.refuse_api_key("A device removal is cancelled")
+    rows = [r for r in await dr.waiting_for(db, dev.id) if r.get("id") == removal_id]
+    if not rows:
+        raise HTTPException(status.HTTP_404_NOT_FOUND,
+                            detail="No device removal of yours waits under this id (it is complete or cancelled).")
+    if not any(dr.still_waits(r) for r in rows):
+        # V0683 83-DY: its time has come, so there is nothing left to cancel (the worker carries it out within a minute,
+        # as the mail's link has it): no device is asked
+        return {"ok": True, "removal_id": removal_id, "cancelled": False, "devices": [], "kept": [],
+                "no_longer_waiting": [dr.label_of(r) for r in rows]}
+    ok, step_up, minted = await stepup.require_device(
+        db, dev, action_type=dr.CANCEL_ACTION, action_ref=f"removal:{removal_id}",
+        facts={"action": "Cancel a device removal",
+               "devices": ", ".join(str(r.get("label") or f"device {r['device_id']}") for r in rows),
+               "due_at": rows[0].get("due_at"),
+               "consequence": "The device keeps confirming actions for you."},
+        challenge_id=getattr(body, "challenge_id", None),
+        no_device="Cancelling a device removal takes the fingerprint of one of your enrolled devices, and this "
+                  "account holds none.")
+    if not ok:
+        await db.commit()   # the challenge must outlive this refusal: the phone looks it up
+        if minted:
+            from agentvault_registry.services.governance_presence import announce_challenge
+            await announce_challenge(int(dev.id), step_up["challenge_id"], action_type=dr.CANCEL_ACTION,
+                                     title="Cancel a device removal?",
+                                     message="Approve it to keep the device.")
+        return JSONResponse(status_code=428, content={
+            "error": "step_up_required",
+            "message": "Confirm this with the fingerprint of one of your enrolled devices (Pocket, Approvals).",
+            "step_up": step_up})
+    cancelled = await dr.cancel(db, dev.id, removal_id)
+    # V0683 83-DX: a cancel that meets the worker at the removal's time keeps what still waited; the answer and the
+    # notice name the devices it kept, and the ones that were no longer waiting (the worker took them at their time)
+    kept_ids = {c["device_id"] for c in cancelled}
+    gone = [r for r in rows if r["device_id"] not in kept_ids]
+    await log_liability_action(db, action="device_removal_cancelled", actor_type="dev", actor_id=str(dev.id),
+                               target_type="developer", target_id=str(dev.id), severity="warning",
+                               details={"removal_id": removal_id, "devices": [c["device_id"] for c in cancelled],
+                                        "no_longer_waiting": [r["device_id"] for r in gone]})
+    await db.commit()
+    if cancelled:
+        dr.announce_cancelled(dev.id, removal_id, [c.get("label") for c in cancelled],
+                              gone=[r.get("label") for r in gone] if gone else None)
+    return {"ok": True, "removal_id": removal_id, "cancelled": bool(cancelled),
+            "devices": [c["device_id"] for c in cancelled],
+            "kept": [dr.label_of(c) for c in cancelled], "no_longer_waiting": [dr.label_of(r) for r in gone]}
+
+
+@router.post("/api/v1/liability/device-removals/cancel-with-link",
+             summary="Cancel a device removal that waits, with the link of its notice mail (no session)")
+@limiter.limit(LINK_CANCEL_LIMIT)
+async def cancel_device_removal_with_link(request: Request, response: Response, body: RemovalLinkCancelIn,
+                                          db: AsyncSession = Depends(get_db)):
+    """V0683 83-DW: the mail that announces a waiting device removal carries a link that cancels that removal without a
+    session: whoever made the removal may also have changed the password (which ends every session, the phone's too) or
+    set up two-factor sign-in again, so the account's own device may no longer be able to sign in to cancel it. The link
+    is used once, cancels only the removal it was sent for, and only until that removal is due; the registry keeps only
+    its hash. The account hears of the cancel on every channel. One answer for a link that is unknown, used or past its
+    time; a link a newer mail about the same removal replaced answers so (`removal_link_replaced`) while the removal
+    waits. Held to LINK_CANCEL_LIMIT per address; the audit row names the address it came from."""
+    _require_enabled_for_device_keys()
+    found = await dr.cancel_with_link(db, body.token)
+    if not found:
+        if await dr.link_replaced(db, body.token):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail={
+                "error": "removal_link_replaced",
+                "message": "This link was replaced by a newer mail: the removal it was sent for still waits. Use the "
+                           "button in the newest mail about it, or cancel the removal on one of your enrolled devices "
+                           "(Pocket, Approvals)."})
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail={
+            "error": "removal_link_spent",
+            "message": "This link cancels nothing now: the removal it was sent for was cancelled or is complete, or "
+                       "the link was used already."})
+    dev_id, removal_id = found[0]["developer_id"], found[0]["removal_id"]
+    labels = [f.get("label") for f in found]
+    await log_liability_action(db, action="device_removal_cancelled", actor_type="mail_link", actor_id=str(dev_id),
+                               target_type="developer", target_id=str(dev_id), severity="warning",
+                               details={"removal_id": removal_id, "devices": [f["device_id"] for f in found],
+                                        "via": "mail_link", "client": effective_client_ip(request)})
+    await db.commit()
+    dr.announce_cancelled(dev_id, removal_id, labels, how="link")
+    return {"ok": True, "cancelled": True, "devices": [str(x) if x else dr.UNNAMED for x in labels]}
 
 
 # ═══════════════════════════════════════════════════════════════════════════

@@ -60,12 +60,28 @@ PAYER = "did:theprotocol:eu.theprotocol.cloud:payer-0000"
 PAYEE = "did:theprotocol:asia.theprotocol.cloud:payee-0000"
 
 
+@pytest.fixture(autouse=True)
+def _no_funds_holds(monkeypatch):
+    # V0683 83-FF: a payout asks the funds holds in every mode; the stand-in session holds no hold table, and no hold
+    # binds anyone here (the holds' own tests: test_funds_hold_*_db.py)
+    from tests._doubles import no_funds_holds
+    no_funds_holds(monkeypatch)
+
+
 def _run(coro):
     loop = asyncio.new_event_loop()
     try:
         return loop.run_until_complete(coro)
     finally:
         loop.close()
+
+
+def hold_table(eng) -> None:
+    """V0683 83-FE: the sweep's keeper reads the funds holds in every mode of the switch; an empty table (no hold binds
+    anyone here, so it keeps nothing). Every test that runs the sweep over SQLite stands it up."""
+    with eng.begin() as c:
+        c.exec_driver_sql("CREATE TABLE agent_funds_holds (id INTEGER PRIMARY KEY, purse_did TEXT, mode TEXT, "
+                          "released_at TIMESTAMP, teg_released_at TIMESTAMP)")
 
 
 # ── an async session over SQLite, so the sweep's own SQL decides ───────────────────────────────────────────────────
@@ -94,6 +110,7 @@ LOCAL = set()   # payees on this registry (the test's agents table); every other
 def conn(monkeypatch):
     eng = sa.create_engine("sqlite://", poolclass=StaticPool)
     T.__table__.create(eng)
+    hold_table(eng)
     c = eng.connect()
     LOCAL.clear()
 
@@ -260,7 +277,9 @@ class _Client:
         self.body = body
         self.calls = []
 
-    async def post(self, url, json=None, headers=None):
+    async def post(self, url, json=None, headers=None, content=None):
+        if json is None and content is not None:   # V0680 79-RB: a settlement sends its exact bytes (content=), with its marker
+            import json as _j; json = _j.loads(content)
         self.calls.append((url, dict(headers or {})))
         return _Resp(self.body)
 

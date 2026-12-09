@@ -159,7 +159,7 @@ def test_the_status_and_its_migration():
         for n in ast.parse(f.read_text()).body:
             if isinstance(n, ast.Assign) and any(getattr(x, "id", "") == "revision" for x in n.targets):
                 revs.add(n.value.value)
-    assert revs - downs == {"0009_dispute_withdrawn"}, revs - downs   # one head, this one
+    assert len(revs - downs) == 1 and "0009_dispute_withdrawn" in downs, revs - downs   # one head; V0682's 0010 follows this one
 
 
 def test_the_ledger_gate_knows_the_route_moves_no_value():

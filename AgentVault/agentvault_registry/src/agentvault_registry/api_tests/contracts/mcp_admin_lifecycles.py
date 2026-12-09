@@ -314,6 +314,7 @@ async def lifecycle_admin_dashboard_reads(rpc: RpcCall, parse: ParseResult,
         "theprotocol_getEnforcementPolicy",
         "theprotocol_getEnforcementPolicyDefaults",
         "theprotocol_getSlashOrder",               # V0658 (k): the slash order section
+        "theprotocol_getFundsHolds",               # V0682 82-FH: the funds holds in force
         "theprotocol_getEventStoreStats",
         "theprotocol_getEventStoreRecent",
         "theprotocol_getEventStoreBalances",
@@ -637,6 +638,15 @@ async def lifecycle_admin_destructive_safe(rpc: RpcCall, parse: ParseResult,
                                             "confirm_email": "phase6@phase6.invalid"}),
         ("theprotocol_stopSimulation", {}),
         ("theprotocol_suspendAgent", {"agent_did": fake_did, "reason": "phase-6 sweep"}),
+        # V0682 82-FH: the funds hold, each against a nonexistent agent or hold (refused before presence)
+        ("theprotocol_getFundsHoldContext", {"agent_did": fake_did}),
+        ("theprotocol_placeFundsHold", {"agent_did": fake_did,
+                                        "reason": "phase-6 sweep probe of an agent that does not exist"}),
+        ("theprotocol_renewFundsHold", {"agent_did": fake_did, "hold_id": "phase6-no-such-hold"}),
+        ("theprotocol_releaseFundsHold", {"agent_did": fake_did, "hold_id": "phase6-no-such-hold"}),
+        # V0683 83-FE: an escalation names the slash it lets take (refused at the missing hold, before the slash is read)
+        ("theprotocol_escalateFundsHold", {"agent_did": fake_did, "hold_id": "phase6-no-such-hold", "max_amount": "1",
+                                           "slash_ref": "slash-phase6-no-such-action"}),
         ("theprotocol_suspendDeveloper", {"developer_id": fake_dev, "reason": "phase-6 sweep"}),
         ("theprotocol_suspendFederationLicense", {"license_id": "phase6-no-such", "reason": "phase-6 sweep"}),
         ("theprotocol_suspendOperator", {"application_id": "phase6-no-such-app", "reason": "phase-6 sweep"}),
@@ -1022,6 +1032,12 @@ async def lifecycle_admin_scratch_listing(rpc: RpcCall, parse: ParseResult,
         fv["scratch_listing_delisted"] = True
 
 
+# V0681 80-LC3: the track's first step (the runner's session step asks this, and the registry starts this person's sandbox
+# session) and one anonymous read step of a track (the Federation track's GET /federation/info, in routers/tutorial_paths.json)
+TUTORIAL_SESSION_STEP = {"method": "POST", "endpoint": "/api/v1/admin/tutorial/session"}
+TUTORIAL_READ_STEP = {"method": "GET", "path": "/federation/info", "auth_type": "none"}
+
+
 async def lifecycle_admin_tutorial_proxy(rpc: RpcCall, parse: ParseResult,
                                          bag: Any, outcomes: Dict[str, dict]) -> None:
     """§MCPTEST30 (2026-10-01): executeTutorial on a real call. It was swept with {tutorial_id: <nonexistent>} under
@@ -1030,29 +1046,49 @@ async def lifecycle_admin_tutorial_proxy(rpc: RpcCall, parse: ParseResult,
     success (`"error": null` in the body) reached the client as `Error: None`. Now one anonymous READ through the
     tutorial proxy (nothing is written anywhere), measured on what the sandbox answered. A registry with no tutorial
     sandbox (the cloud operators) answers 503 and says so: measured as that designed refusal, never as a pass of the
-    proxy itself."""
+    proxy itself.
+
+    V0681 80-LC3: since 80-LC the route runs a person's own sandbox session and only the tutorial's own steps (409 without
+    a session, 403 for a path no track names), and the pair proof read the 409. So the lifecycle does what a track does:
+    first the track's first step, the session (TUTORIAL_SESSION_STEP through adminRequest), then one anonymous read step
+    of a track (TUTORIAL_READ_STEP). A session the registry refuses is the named failure; the tool and the route are
+    unchanged (their 409 is an honest refusal)."""
     from agentvault_registry.api_tests.contracts.mcp_lifecycles import _make_outcome
     tool = "theprotocol_executeTutorial"
-    args = {"method": "GET", "path": "/public/registry-config", "auth_type": "none"}
+    session_fail = None
+    _, s_body, s_code = await rpc("theprotocol_adminRequest", dict(TUTORIAL_SESSION_STEP), jwt=bag.developer_jwt, timeout=60)
+    s = parse(s_body)
+    s = s if isinstance(s, dict) else {}
+    s_status = s.get("status_code")
+    s_resp = s.get("response") if isinstance(s.get("response"), dict) else {}
+    s_said = str(s_resp.get("detail") or s.get("_text") or s.get("error") or "")[:160]
+    if not (s_status == 200 and s_resp.get("ready") is True) and "No tutorial sandbox is configured" not in s_said:
+        session_fail = (f"the track's first step (POST /admin/tutorial/session, the sandbox session) answered "
+                        f"{s_status or s_code}: {s_said or 'not ready'}")
+    args = dict(TUTORIAL_READ_STEP)
     t0 = time.time()
     ok, body, code = await rpc(tool, args, jwt=bag.developer_jwt, timeout=40)
     ms = int((time.time() - t0) * 1000)
     inner = parse(body)
     text = inner.get("_text") if isinstance(inner, dict) else None
-    if isinstance(text, str) and "No tutorial sandbox is configured" in text:
+    if isinstance(text, str) and "No tutorial sandbox is configured" in text and session_fail is None:
         outcomes[tool] = _make_outcome(tool, "admin", True, "503", ms, None, inner, expect_status="error_5xx")
         outcomes[tool]["args_used"] = args
         return
     fail = None
-    if isinstance(text, str) and text.startswith("Error:"):
+    if session_fail:
+        fail = f"{session_fail}; then '{tool}' answered {code}"
+    elif isinstance(text, str) and "Start your sandbox session first" in text:
+        fail = f"step '{tool}' answered {code} with the session the first step started: {text[:200]}"
+    elif isinstance(text, str) and text.startswith("Error:"):
         fail = f"step '{tool}' wrapper-error: {text[:200]}"
     elif not ok or not isinstance(inner, dict):
         fail = f"step '{tool}' failed: HTTP {code}"
     else:
         sc, resp = inner.get("status_code"), inner.get("response")
         if sc != 200 or not isinstance(resp, dict) or not resp:
-            fail = (f"BUG-FIND: executeTutorial answered 2xx but the proxied anonymous read of /public/registry-config "
-                    f"reads status_code={sc!r} with a {type(resp).__name__} body (want 200 and the sandbox's JSON config)")
+            fail = (f"BUG-FIND: executeTutorial answered 2xx but the proxied anonymous read of {args['path']} "
+                    f"reads status_code={sc!r} with a {type(resp).__name__} body (want 200 and the sandbox's JSON)")
     outcomes[tool] = _make_outcome(tool, "admin", fail is None, code, ms, fail,
                                    inner if isinstance(inner, dict) else {}, expect_status="success")
     outcomes[tool]["args_used"] = args

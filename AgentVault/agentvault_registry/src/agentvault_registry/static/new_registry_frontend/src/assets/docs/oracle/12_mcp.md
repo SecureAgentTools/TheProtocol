@@ -156,7 +156,7 @@ Tools that change or remove state carry `destructiveHint: true`, and many of the
 
 ## Toolsets and the Gateway: Load Only What You Need
 
-A full `tools/list` takes a large part of a model's context window, and models pick tools less accurately when the right one is buried in hundreds of schemas. Five opt-in mechanisms change what is **listed**, never what is allowed. Connect without parameters and you get the full catalog.
+A full `tools/list` takes a large part of a model's context window, and models pick tools less accurately when the right one is buried in hundreds of schemas. Six opt-in mechanisms change what is **listed**, never what is allowed. Connect without parameters and you get the full catalog.
 
 ### Toolset buckets (`?toolsets=`)
 
@@ -200,11 +200,22 @@ The flow an agent follows: `searchTools`, then `describeTools`, then `invokeTool
 
 ### Stored toolset selection
 
-`enableToolset` and `disableToolset` store a bucket selection for your credential for 24 hours, and it shapes your default `tools/list`. An explicit `?toolsets=` on a request overrides it, and `core` is always included. When the answer to the call travels as an event stream (`POST /mcp` with `Accept: text/event-stream`, or `POST /mcp/sse`; the same on the admin server), a successful change sends `notifications/tools/list_changed` in that stream before the answer. A plain JSON answer has no room for a notification: there, run `tools/list` again after changing the selection.
+`enableToolset` and `disableToolset` store a bucket selection for your credential for 24 hours, and it shapes your default `tools/list`. An explicit `?toolsets=` on a request overrides it, and `core` is always included. In learned mode (below) it adds to the groups your account learned. When the answer to the call travels as an event stream (`POST /mcp` with `Accept: text/event-stream`, or `POST /mcp/sse`; the same on the admin server), a successful change sends `notifications/tools/list_changed` in that stream before the answer. A plain JSON answer has no room for a notification: there, run `tools/list` again after changing the selection.
+
+### Learned mode (`?mode=learned`)
+
+Connect with `?mode=learned` (or the `X-MCP-Mode: learned` header) and `tools/list` lists the gateway listing, the groups your account loaded or used before, and your session's stored selection, so a session starts with the tools its account works with. A group is learned when you load it with `enableToolset` or call one of its tools through `invokeTool`; a search, a description or a listing records nothing. Calling a tool of a learned group directly keeps that group's last use fresh (at most once a day). `disableToolset` removes the groups it names, and an empty list removes them all. A group unused for 60 days is no longer listed. A call made with an agent's token counts for the developer account that owns the agent; one account's groups never list for another. Groups named with `?toolsets=` add to the learned ones. Each group lists on its own here: a learned read-only preset (`scout-readonly`, `auditor-readonly`) adds the tools it reads and narrows no other group.
+
+Without a credential the learned listing is the gateway listing. While learning is on, a credential the registry does not take is refused (HTTP 401, `-32001`) instead of being listed as if nothing were learned; with learning off, the mode asks nothing of the credential. `GET /mcp/tools?mode=learned` names the learned groups (`learned_toolsets`) and how they were found (`learned_status`): `read`, `anonymous` (no credential), `off` (the registry's operator turned learning off: nothing is recorded or read) or `failed` (the registry could not read them, and the listing goes on without them). The registry keeps one row per account and group: the first and last use and a count, never a tool name, an argument or an answer.
+
+```json
+// .mcp.json: start with what this account used before
+"url": "https://eu.theprotocol.cloud/mcp?mode=learned"
+```
 
 ### Listing only, never authorization
 
-Buckets and gateway mode change what is listed, never what is allowed. `invokeTool` is unwrapped before dispatch, so the tool it names passes the same tier check it would face if called directly, and its audit row names that tool. `invokeTool` cannot invoke itself, and Tier 2 tools still take `agent_jwt` through it.
+Buckets, gateway mode and learned mode change what is listed, never what is allowed. `invokeTool` is unwrapped before dispatch, so the tool it names passes the same tier check it would face if called directly, and its audit row names that tool. `invokeTool` cannot invoke itself, and Tier 2 tools still take `agent_jwt` through it.
 
 ## Tool Metadata: Titles, Annotations and Structured Results
 
@@ -268,9 +279,9 @@ Both servers implement MCP protocol version **2025-11-25**.
 
 When the registry switches MCP audit logging on (`MCP_AUDIT_LOGGING_ENABLED=true`; off by default), every `tools/call` against the public or the admin server writes a row to `security_audit_logs`:
 
-- **Actor**: `developer`, `admin`, `agent` or `anonymous`, with `actor_id` (developer id or agent DID) and `actor_ip`.
+- **Actor**: `developer`, `admin`, `agent` or `anonymous`, with `actor_id` (developer id or agent DID) and `actor_ip`. A valid key the admin server refuses (it is not an administrator's) is recorded under its own account, a task-augmented call included; `anonymous` is a call with no valid credential.
 - **Target**: `target_type=mcp_tool`, `target_id=<tool name>` (for example `theprotocol_transferTokens`).
-- **Outcome**: `success`, `failure` (an authentication or authorization refusal) or `error` (an exception).
+- **Outcome**: `success`, `failure` (an authentication or authorization refusal, or a tool that answered with an error: `isError`, an `error` message, or an upstream refusal such as an HTTP 403) or `error` (an exception). A failed answer's row carries its own words as `error_message` and `details.error`, and the upstream status it names as `details.upstream_status`; its severity is `warning`, or `error` when the upstream status is 500 or above. Rows written before this rule keep their `success` outcome; their `details.result_summary.isError` still says the answer was an error.
 - **Details**: the tier (`0`, `1`, `2`, `3` or `admin`), whether it was the admin server, the arguments and a result summary (both sanitized), `latency_ms`, the OPA shadow decision where one ran ([chapter 08](/docs/08)), and a `request_id`.
 
 The sanitizer replaces the value of any argument whose name contains a credential word (`jwt`, `secret`, `password`, `token`, `api_key`, `private_key`, `authorization`, `bearer`, `session`, `refresh`, `recovery_key`, `backup_code`, `totp`, `license_key` and a few more) with a length marker, and redacts credential-shaped strings (JWTs, `avreg_`, `apt_`, `att_` and `whsec_` keys, private keys) wherever they appear. Strings are cut at 500 characters, lists at 5 items, and the whole `details` object at 4 KB. The events are recorded as `mcp_tool_invoked` (success and refusals) and `mcp_tool_failed` (exceptions).
@@ -453,6 +464,10 @@ For clients that only speak stdio, every registry serves a small Node.js bridge:
 |---|---|---|
 | `THEPROTOCOL_API_URL` | `https://api.theprotocol.cloud` (the EU frame) | base URL of the registry |
 | `THEPROTOCOL_API_KEY` | none | your developer API key (`avreg_...`), issued on that registry |
+| `THEPROTOCOL_API_KEY_FILE` | none | a file whose first line is your key (keep it mode 600), read instead of `THEPROTOCOL_API_KEY` and read again when the registry answers `401`, so a rotated key is taken without a restart |
+| `THEPROTOCOL_AGENT_CREDENTIAL_FILE` | none | an agent's credential file (JSON with `client_id` and `client_secret`): each agent-tier tool of the allowed groups then carries that agent's own short-lived token as its `agent_jwt`, issued to it, renewed before it ends and issued again after a `401`; a token you pass yourself is left as it is |
+| `THEPROTOCOL_AGENT_TOOLSETS` | `guild,chat,organizations` | the allowed groups for the agent's token, comma-separated |
+| `THEPROTOCOL_LIST_QUERY` | none | the listing to ask for, for example `mode=learned` (below) |
 | `THEPROTOCOL_MCP_PATH` | `/mcp/rpc` | `/mcp/admin/rpc` for the admin server |
 | `THEPROTOCOL_REGISTRY` | `A` | a label that only shapes the default server name |
 | `THEPROTOCOL_SERVER_NAME` | derived from the label | the name the bridge reports |
@@ -472,7 +487,9 @@ For clients that only speak stdio, every registry serves a small Node.js bridge:
 }
 ```
 
-Know its limits before you rely on it: on the default path it lists a fixed set of 16 public tools rather than the server's catalog (on any other path, such as `/mcp/admin/rpc`, it loads the server's list from the matching `/tools` URL); it forwards no resources or prompts; a tool's `agent_jwt` argument becomes the call's bearer; each request times out after 30 seconds. For the full catalog, connect directly over HTTP as above.
+Know its limits before you rely on it: it lists what the matching `/tools` URL answers for your key (`/mcp/tools` on the default path, `/mcp/admin/tools` for `/mcp/admin/rpc`) and falls back to a fixed set of 17 public tools only when the registry does not answer; it forwards no resources or prompts; a tool's `agent_jwt` argument becomes the call's bearer; each request times out after 30 seconds.
+
+With `THEPROTOCOL_LIST_QUERY` set, the bridge asks for that listing instead: one query, such as `mode=learned` (see Learned mode above) or `toolsets=guild,chat`, or several joined by a vertical bar, such as `mode=gateway|toolsets=guild,chat`, listed together. After a successful `enableToolset` or `disableToolset` it then fetches the list again and tells the client (`notifications/tools/list_changed`). Every setting in the table above that is not set changes nothing, and no credential reaches the bridge's log: the key, the agent's secret and its tokens are never written, and text shaped like a key or a token is masked in every line it writes.
 
 ## Bridge Names and Per-Registry Keys
 

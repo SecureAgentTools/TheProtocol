@@ -26,14 +26,26 @@ CALLBACK = "https://origin.example.test/api/v1/federation/disputes/slash-confirm
 ADMIN = SimpleNamespace(email="admin@example.test")
 
 
+@pytest.fixture(autouse=True)
+def _no_funds_holds(monkeypatch):
+    from tests._doubles import no_funds_holds
+    no_funds_holds(monkeypatch)
+
+
 class _Db:
     """execute answers the queued results in order (the settlement, then the defendant)."""
     def __init__(self, *rows):
         self.rows, self.commits, self.statements = list(rows), 0, []
 
-    async def execute(self, stmt):
+    async def execute(self, stmt, *a, **k):
         self.statements.append(stmt)
+        sql = " ".join(str(stmt).split())
+        if sql.startswith("SELECT status FROM cross_registry_settlements ") and sql.endswith(" FOR UPDATE"):
+            # the approval re-reads its settlement's status before it writes: the settlement read first
+            return SimpleNamespace(scalar=lambda: self.settlement.status)
         row = self.rows.pop(0) if self.rows else None
+        if not hasattr(self, "settlement"):
+            self.settlement = row
         return SimpleNamespace(scalar_one_or_none=lambda: row,
                                scalars=lambda: SimpleNamespace(all=lambda: [] if row is None else [row]))
 

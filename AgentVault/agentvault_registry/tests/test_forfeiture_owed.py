@@ -40,6 +40,12 @@ SENTENCE_DETAIL = f"{lu.MARKER} {lu.SENTENCE}"
 SRC = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def _no_funds_holds(monkeypatch):
+    from tests._doubles import no_funds_holds
+    no_funds_holds(monkeypatch)
+
+
 @pytest.mark.parametrize("raise_,why", [
     (lambda: _escrow.EscrowError(503, SENTENCE_DETAIL, headers={"Retry-After": "30"}), "ledger_unavailable"),
     (lambda: _escrow.EscrowError(403, "mTLS identity required"), "teg_refused"),

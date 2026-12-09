@@ -170,6 +170,8 @@ exit code 1: a line that was changed (its own hash no longer matches, nor the ma
 (`evidence-*.jsonl`) missing or one the manifest does not name, a file with more or fewer lines than the manifest says, or a manifest signed
 by a key other than the one you named.
 
+Pin the signer with `--key`, and keep its public key apart from the export. Without `--key`, `verify` checks the manifest with the key the manifest itself carries, so an export re-signed with any key holds: it then proves that nothing changed since the export was signed, not who signed it.
+
 ## The Built-In Parts
 
 | kind | type | what it does |

@@ -1,7 +1,7 @@
 import type { BlueprintDeep } from '../types'
 
 // CIVITAS deep architecture (§18) — a city frame, visible escrow, and
-// enforcement that no single identity can execute.
+// enforcement that waits for an admin's decision after the ruling.
 
 export const deep: BlueprintDeep = {
   intro:
@@ -14,8 +14,8 @@ export const deep: BlueprintDeep = {
       { id: 'ze', label: 'CITY BACK OFFICE', sub: 'the ERP and the tender platform', x: 30, y: 625, w: 440, h: 100, kind: 'external' },
     ],
     nodes: [
-      { id: 'officer', label: 'officer', sub: 'cannot execute', kind: 'human', x: 110, y: 135 },
-      { id: 'queue', label: 'two-man queue', sub: 'approval = execution', kind: 'gate', x: 370, y: 115 },
+      { id: 'officer', label: 'officer', sub: 'rules disputes', kind: 'human', x: 110, y: 135 },
+      { id: 'queue', label: 'pending queue', sub: 'approval = execution', kind: 'gate', x: 370, y: 115 },
       { id: 'escrow', label: 'award escrow', sub: 'council-visible', kind: 'teg', x: 370, y: 255 },
       { id: 'es', label: 'audit trail', sub: 'citizen-readable', kind: 'ledger', x: 110, y: 255 },
       { id: 'procurement', label: 'procurement-desk', sub: 'awards, funds', kind: 'agent', x: 200, y: 375 },
@@ -43,8 +43,8 @@ export const deep: BlueprintDeep = {
       { id: 'e-vemit', from: 'vendor', to: 'v-es', dashed: true },
       { id: 'e-fed', from: 'region', to: 'relay', label: 'signed cards', dashed: true, curve: -18, labelT: 0.41 },
       { id: 'e-erp', from: 'es', to: 'erp', label: 'evidence export', dashed: true, labelT: 0.37, curve: 33 },
-      { id: 'e-file', from: 'officer', to: 'queue', label: 'files, alone', dashed: true, labelT: 0.4 },
-      { id: 'e-exec', from: 'queue', to: 'escrow', label: 'second approval', dashed: true, labelT: 0.7 },
+      { id: 'e-file', from: 'officer', to: 'queue', label: 'ruling files', dashed: true, labelT: 0.4 },
+      { id: 'e-exec', from: 'queue', to: 'escrow', label: 'admin approves', dashed: true, labelT: 0.7 },
     ],
     script: [
       { edge: 'e-award', dwellMs: 1300, caption: 'A resurfacing contract awards on a Tuesday. The tender ran where tenders run; the award lands here.' },
@@ -57,10 +57,10 @@ export const deep: BlueprintDeep = {
       { edge: 'e-release', dwellMs: 1300, caption: 'The contract spine, and only it, releases the milestone.' },
       { edge: 'e-pay', dwellMs: 1400, caption: 'Payment crosses registries with an idempotency key.' },
       { edge: 'e-payout', dwellMs: 1300, caption: 'The vendor’s own TEG credits it, under its own law.' },
-      { edge: 'e-file', dwellMs: 1400, caption: 'In November, an officer moves to debar a supplier. The action files. It does not execute.' },
-      { edge: 'e-exec', dwellMs: 1500, caption: 'A second identity approves, and the approval is the execution. No public money moves on one officer’s word.' },
+      { edge: 'e-file', dwellMs: 1400, caption: 'In November, an officer rules against a supplier. At a level held for review, the action files. It does not execute.' },
+      { edge: 'e-exec', dwellMs: 1500, caption: 'One admin decides it after the ruling, and the approval is the execution, under that admin’s name.' },
     ],
-    traceLabel: 'One road contract: award to release, and no officer alone.',
+    traceLabel: 'One road contract: award to release, and enforcement on the record.',
   },
   plan: [
     {
@@ -76,7 +76,7 @@ export const deep: BlueprintDeep = {
       name: 'Pilot',
       headline: 'One budget line, visible from day one.',
       runs: 'A single-VM frame in the city datacenter. One budget line flows through it.',
-      agents: 'procurement-desk, one vendor agent, inspection-3. Two officers hold enforcement between them.',
+      agents: 'procurement-desk, one vendor agent, inspection-3. An officer holds enforcement, every decision on the record.',
       integrates: 'Tender results in via the SDK; the ERP receives evidence exports beside its own records.',
       notYet: 'One contract class. The public declaration is drafted, not yet published.',
       proof: 'A pilot contract runs award to final release with every release visible to the council the day it happens.',
@@ -85,7 +85,7 @@ export const deep: BlueprintDeep = {
       name: 'Production',
       headline: 'The city’s frame, the city’s law, in public.',
       runs: 'A sovereign frame on municipal hardware: registry, TEG, EventStore, identity fabric.',
-      agents: 'The full cast. Enforcement is two-man across the board; the declaration of what this deployment will never run is signed into the registry card.',
+      agents: 'The full cast. Enforcement held for review waits for an admin’s decision; the declaration of what this deployment will never run is signed into the registry card.',
       integrates: 'The ERP and the tender platform, continuously. Procurement law stays with the lawyers.',
       notYet: 'Regional federation. The neighbouring frames are known but not yet peered.',
       proof: 'The signed declaration is public and fetchable, and a deliberate test drift between config and declaration is detected by a peer within a day.',
@@ -116,7 +116,7 @@ export const deep: BlueprintDeep = {
   TEG-->>ES: release event, citizen-readable
   TEG->>XT: pay vendor (idempotency key)
   XT->>Ven: their TEG credits, exactly once
-  Note over ES: enforcement, if any, files to a two-man queue first`,
+  Note over ES: enforcement held for review files to the pending queue first`,
   sizing: [
     { level: 'L1', what: 'Vendors join tenders with accounts and agents only', containers: '0 of theirs' },
     { level: 'L2', what: 'A vendor or inspectorate runs its agents against a hosted seat', containers: 'agents only' },

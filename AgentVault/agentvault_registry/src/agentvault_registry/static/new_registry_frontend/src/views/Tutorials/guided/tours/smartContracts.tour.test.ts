@@ -14,7 +14,11 @@ describe('the contract tours walk the work desk', () => {
   it('every anchor is a data-tour on the desk, its pane or the templates view', () => {
     const all = [...anchors(smartContractsTour), ...anchors(contractTemplatesTour)]
     expect(all.length).toBeGreaterThan(8)                                           // a loop over nothing passes
-    for (const a of all) expect(sources, a).toContain(`data-tour="${a}"`)
+    for (const a of all) {
+      // V0681 80-F1: the row a step opens carries a bound anchor (wd-row, or wd-row-test for a row with an agreed test), as the Guild's
+      if (a === 'wd-row') expect(sources, a).toContain(`:data-tour="it.test ? 'wd-row-test' : 'wd-row'"`)
+      else expect(sources, a).toContain(`data-tour="${a}"`)
+    }
   })
   it('every route a step opens is the Contracts tab, never the retired page', () => {
     const routes = [...smartContractsTour.steps, ...contractTemplatesTour.steps].map((s) => s.route).filter(Boolean)

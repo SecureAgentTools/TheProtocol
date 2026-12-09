@@ -283,7 +283,9 @@ def held(monkeypatch, door):
         async def __aexit__(self, *a):
             return False
 
-        async def post(self, url, json=None, headers=None):
+        async def post(self, url, json=None, headers=None, content=None):
+            if json is None and content is not None:   # V0680 79-RB: a settlement sends its exact bytes (content=), with its marker
+                import json as _j; json = _j.loads(content)
             h.posts.append((url, json, headers))
             await asyncio.sleep(h.delay)
             return h.answer or _Resp(200, {"status": "completed"})

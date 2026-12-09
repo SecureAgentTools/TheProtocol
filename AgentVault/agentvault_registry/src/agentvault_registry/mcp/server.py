@@ -46,7 +46,7 @@ from .auth_bridge import (
 # 2026-07-14 tool-loading work (L0 buckets + L1 gateway) — see
 # STRATEGY_2026-07-14_MCP_TOOL_LOADING.md. Categories/gateway affect LISTING
 # only; tier auth + audit below are untouched.
-from . import mcp_tasks, prompts, resources, tools_gateway
+from . import learned_toolsets, mcp_tasks, prompts, resources, tools_gateway
 from .tool_categories import (
     PUBLIC_BUCKETS,
     PUBLIC_CORE_TOOLS,
@@ -1590,8 +1590,8 @@ def _resolve_tool_visibility(request: Request):
     mode = (q.get("mode") or request.headers.get("x-mcp-mode") or "full").strip().lower()
     raw_toolsets = q.get("toolsets") or request.headers.get("x-mcp-toolsets")
     problems: List[str] = []
-    if mode not in ("full", "gateway"):
-        problems.append(f"unknown mode '{mode}' (valid: full, gateway)")
+    if mode not in ("full", "gateway", "learned"):
+        problems.append(f"unknown mode '{mode}' (valid: full, gateway, learned)")
         mode = "full"
     selected, unknown = parse_toolsets(raw_toolsets, is_admin=False)
     if unknown:
@@ -1642,13 +1642,21 @@ async def _caller_kind(token: Optional[str]) -> str:
 
 
 async def _handle_tools_list(mode: str = "full", selected=None, *, caller: Optional[str] = None,
-                             compact: bool = False) -> Dict[str, Any]:
+                             compact: bool = False, learned=None) -> Dict[str, Any]:
     """Return live tool schemas, optionally bucket-filtered and/or reduced to
     the gateway listing (core tools + meta-tools). Default = full catalog,
     byte-identical to the pre-2026-07-14 behavior for existing tools.
     V0669 C6: `caller` (anonymous, agent or developer; set by ?tier=mine) keeps only the tools that caller's credential
-    can call; `compact` lists each schema as tool_compact.compact_schema shapes it."""
-    visible = filter_listed(filter_schemas(ALL_TOOL_SCHEMAS, selected))   # W3: the registry's switches decide the listing
+    can call; `compact` lists each schema as tool_compact.compact_schema shapes it.
+    V0683 83-SB: mode learned is the gateway listing (the core group holds the core tools and the six gateway tools) plus
+    the groups learned for the caller's account (`learned`, mcp/learned_toolsets) plus any group the request names. Each
+    group lists on its own: a read-only preset among them adds the tools it reads and narrows no other group."""
+    if mode == "learned":
+        groups = set(learned or ()) | set(selected or ()) | {"core"}
+        keep = {s.get("name") for group in groups for s in filter_schemas(ALL_TOOL_SCHEMAS, {group})}
+        visible = filter_listed([s for s in ALL_TOOL_SCHEMAS if s.get("name") in keep])
+    else:
+        visible = filter_listed(filter_schemas(ALL_TOOL_SCHEMAS, selected))   # W3: the registry's switches decide the listing
     if mode == "gateway":
         visible = [
             s for s in visible
@@ -2068,12 +2076,17 @@ async def handle_rpc(request: Request) -> JSONResponse:
                 return _jsonrpc_error(request_id, -32602, "Invalid params: " + "; ".join(problems))
             # L2: no explicit filter on the request → apply the session's
             # stored toolset selection (enableToolset/disableToolset).
+            # V0683 83-SB: a learned listing adds the account's learned groups to the session's own selection, which
+            # still lists what this session enabled while recording is off or the store did not answer.
+            learned = None
+            if mode == "learned":
+                learned, _found = await learned_toolsets.listing(token)
             if selected is None and token:
                 selected = await tools_gateway.get_session_selection(
                     mcp_tasks.ctx_hash(token), is_admin=False
                 )
             caller = await _caller_kind(token) if tier_mine else None
-            result = await _handle_tools_list(mode, selected, caller=caller, compact=compact)
+            result = await _handle_tools_list(mode, selected, caller=caller, compact=compact, learned=learned)
             # Spec cursor support: full list by default (client-compat), a
             # provided cursor pages at 100/page.
             cursor = (params or {}).get("cursor")
@@ -2101,7 +2114,8 @@ async def handle_rpc(request: Request) -> JSONResponse:
             # Gateway invokeTool unwraps BEFORE dispatch: the inner tool then
             # flows through the normal tier-auth + audit path under its own
             # name (the audit row records the inner tool, which is the truth).
-            if tool_name == tools_gateway.INVOKE_TOOL:
+            via_invoke = tool_name == tools_gateway.INVOKE_TOOL   # V0683 83-SB: a use through invokeTool is learned
+            if via_invoke:
                 try:
                     tool_name, arguments = tools_gateway.unwrap_invoke(arguments, TOOL_DISPATCH)
                 except ValueError as ve:
@@ -2115,6 +2129,9 @@ async def handle_rpc(request: Request) -> JSONResponse:
                     mcp_tasks.ctx_hash(token), arguments.get("toolsets"),
                     is_admin=False, enable=(tool_name == tools_gateway.ENABLE_TOOLSET_TOOL),
                 )
+                if not is_failure(sel_result):   # V0683 83-SB: the account's learned listing follows the selection
+                    await learned_toolsets.note_selection_bounded(token, arguments.get("toolsets"),
+                                                                  enable=(tool_name == tools_gateway.ENABLE_TOOLSET_TOOL))
                 return _jsonrpc_success(request_id, _tool_result_payload(sel_result))
 
             if tool_name not in TOOL_DISPATCH:
@@ -2153,7 +2170,7 @@ async def handle_rpc(request: Request) -> JSONResponse:
                 rec = await mcp_tasks.create_task(mcp_tasks.ctx_hash(token), ttl_ms, tool_name)
 
                 async def _bg_call(tool_name=tool_name, arguments=arguments, token=token,
-                                   actor_ip=actor_ip, ua=ua, req_id=req_id):
+                                   actor_ip=actor_ip, ua=ua, req_id=req_id, via_invoke=via_invoke):
                     bg_t0 = time.perf_counter()
                     bg_ctx: Any = None
                     try:
@@ -2177,6 +2194,8 @@ async def handle_rpc(request: Request) -> JSONResponse:
                         actor_ip=actor_ip, user_agent=ua, request_id=req_id,
                         is_admin_server=False,
                     )
+                    if outcome == "success":   # V0683 83-SB: the use is recorded after the audit row, outside the outcome
+                        await learned_toolsets.note_call_bounded(token, tool_name, bg_ctx, via_invoke=via_invoke)
                     return payload
 
                 mcp_tasks.spawn(rec["taskId"], _bg_call)
@@ -2204,7 +2223,6 @@ async def handle_rpc(request: Request) -> JSONResponse:
                     request_id=req_id,
                     is_admin_server=False,
                 )
-                return _jsonrpc_success(request_id, result)
             except MCPAuthError as auth_err:
                 latency_ms = (time.perf_counter() - t0) * 1000.0
                 await emit_mcp_audit(
@@ -2268,6 +2286,11 @@ async def handle_rpc(request: Request) -> JSONResponse:
                     is_admin_server=False,
                 )
                 raise
+            # V0683 83-SB: the call ran and its audit row is written; its use is recorded after it, outside the outcome:
+            # through invokeTool the tool's group is learned, a direct call keeps a learned group fresh (waited for at most
+            # learned_toolsets.NOTE_WAIT_S, so the recording never holds the answer longer)
+            await learned_toolsets.note_call_bounded(token, tool_name, auth_ctx_for_audit, via_invoke=via_invoke)
+            return _jsonrpc_success(request_id, result)
 
         else:
             return _jsonrpc_error(request_id, -32601, f"Method not found: '{method}'")
@@ -2405,11 +2428,16 @@ async def list_tools_http(request: Request) -> Dict[str, Any]:
     problems = problems + shape_problems
     if problems:
         return {"error": "; ".join(problems)}
+    learned, learned_status = None, None
     try:
         caller = await _caller_kind(_extract_token(request)) if tier_mine else None
+        if mode == "learned":   # V0683 83-SB: the caller's account's learned groups, and how they were found
+            learned, learned_status = await learned_toolsets.listing(_extract_token(request))
     except MCPAuthUnavailable as unavailable:
         return {"error": str(unavailable)}
-    listed = (await _handle_tools_list(mode, selected, caller=caller, compact=compact))["tools"]
+    except MCPAuthError as refused:
+        return JSONResponse(status_code=401, content={"error": str(refused)})
+    listed = (await _handle_tools_list(mode, selected, caller=caller, compact=compact, learned=learned))["tools"]
     # D6-727: grouped by the credential each tool needs (the tier sets the dispatch checks), not by the module that
     # defines its schema: submitDispute is defined beside the developer tools and needs an agent token.
     tiers: Dict[str, List[str]] = {"tier0_utility": [], "tier1_public": [], "tier2_agent": [], "tier3_developer": [],
@@ -2425,6 +2453,7 @@ async def list_tools_http(request: Request) -> Dict[str, Any]:
         "listed_tools": len(listed),
         "mode": mode,
         "toolsets": sorted(selected) if selected is not None else None,
+        **({"learned_toolsets": sorted(learned), "learned_status": learned_status} if mode == "learned" else {}),
         "buckets": PUBLIC_BUCKETS,
         "tiers": tiers,
         "tools": [dict(t, category=get_category(t.get("name", ""))) for t in listed],

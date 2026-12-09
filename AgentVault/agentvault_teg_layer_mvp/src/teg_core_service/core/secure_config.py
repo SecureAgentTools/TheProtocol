@@ -16,6 +16,8 @@ from typing import Optional, Literal, List, Dict, Any
 from pydantic import AliasChoices, Field, field_validator, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .environment import environment_from
+
 
 class AuditorRuleCodes:
     """Auditor rule code constants"""
@@ -102,8 +104,8 @@ class Settings(BaseSettings):
     )
     
     environment: Literal["development", "staging", "production"] = Field(
-        default="development",
-        description="Deployment environment"
+        default="production",
+        description="Deployment environment: unset or empty means production (core/environment.py)"
     )
     
     debug: bool = Field(
@@ -119,8 +121,9 @@ class Settings(BaseSettings):
     )
     
     cors_allowed_origins: list[str] = Field(
-        default=["*"],
-        description="CORS allowed origins. Must be explicitly configured in production.",
+        default_factory=list,
+        description="CORS allowed origins. None by default: no browser calls a TEG (the registry, the peer TEGs "
+                    "and the store do, through its proxy). A wildcard is refused in production.",
         examples=[["https://app.agentvault.com", "https://admin.agentvault.com"]]
     )
     
@@ -430,6 +433,11 @@ class Settings(BaseSettings):
                 raise ValueError(f"Gold tier score ({v}) must be > silver tier score ({silver})")
         return v
     
+    @field_validator('environment', mode='before')
+    @classmethod
+    def _environment_unset_is_production(cls, v):
+        return environment_from(v)
+
     @field_validator('environment')
     def validate_debug_in_production(cls, v, info):
         """Ensure debug is disabled in production"""

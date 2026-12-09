@@ -2,9 +2,11 @@
 
 - GET /api/v1/gates answers how each gate is set, read by the function the gate decides with;
 - it is a reader: the ledger gate lets it through in enforce with an unhealthy ledger, and it needs no database;
-- it says nothing else: three keys, no reading of the ledger, no partner, no address.
+- it says nothing else: its closed key list, no reading of the ledger, no partner, no address.
 
 RED control: run against the tree before the change: core/gates.py does not exist and the route answers 404.
+V0683 83-ST: the statement also carries the five settings of core/gates.SETTING_KEYS (tests/test_gates_settings_v0683.py); the three
+gates of this file are its first three keys, unchanged.
 """
 from __future__ import annotations
 
@@ -36,7 +38,8 @@ def test_the_route_states_each_gate_as_it_is_set(client, monkeypatch, mode, iner
     monkeypatch.setenv("CROSS_TEG_PARTNER_RULE_MODE", partner)
     r = client.get("/api/v1/gates")
     assert r.status_code == 200
-    assert r.json() == {"ledger_gate_mode": mode, "ledger_gate_inert": inert, "partner_rule_mode": partner}
+    from teg_core_service.core.gates import GATE_KEYS
+    assert {k: r.json()[k] for k in GATE_KEYS} == {"ledger_gate_mode": mode, "ledger_gate_inert": inert, "partner_rule_mode": partner}
 
 
 def test_the_gates_read_their_settings_the_way_they_decide(client, monkeypatch):
@@ -44,8 +47,9 @@ def test_the_gates_read_their_settings_the_way_they_decide(client, monkeypatch):
     # what the gate does, never the raw setting
     lg.configure(mode="sometimes", inert=False)
     monkeypatch.setenv("CROSS_TEG_PARTNER_RULE_MODE", "sometimes")
-    assert client.get("/api/v1/gates").json() == {"ledger_gate_mode": "shadow", "ledger_gate_inert": False,
-                                                  "partner_rule_mode": "enforce"}
+    body = client.get("/api/v1/gates").json()
+    assert {k: body[k] for k in ("ledger_gate_mode", "ledger_gate_inert", "partner_rule_mode")} == {
+        "ledger_gate_mode": "shadow", "ledger_gate_inert": False, "partner_rule_mode": "enforce"}
     monkeypatch.delenv("CROSS_TEG_PARTNER_RULE_MODE")
     assert client.get("/api/v1/gates").json()["partner_rule_mode"] == "enforce"
 
@@ -62,7 +66,7 @@ def test_it_is_a_reader_the_ledger_gate_passes_with_an_unhealthy_ledger(client, 
 
 
 def test_it_says_nothing_but_how_the_gates_are_set(client):
-    from teg_core_service.core.gates import GATE_KEYS
+    from teg_core_service.core.gates import GATE_KEYS, STATEMENT_KEYS
     body = client.get("/api/v1/gates").json()
-    assert tuple(body) == GATE_KEYS == ("ledger_gate_mode", "ledger_gate_inert", "partner_rule_mode")
+    assert tuple(body) == STATEMENT_KEYS and STATEMENT_KEYS[:3] == GATE_KEYS == ("ledger_gate_mode", "ledger_gate_inert", "partner_rule_mode")
     assert body["ledger_gate_mode"] in lg.MODES and isinstance(body["ledger_gate_inert"], bool)

@@ -55,6 +55,9 @@ DELEGATION_DEFAULT_EVENTS = {
     # V0651 (y2): an approval request in a room, to the people who may decide it (registries not on the v2 notices
     # decide by this set; the v2 resolver reads the catalog's default, which is on).
     "chat.approval_requested",
+    # V0683 83-DW: a device removal that waits, so the account's devices hear of it on registries not on the v2 notices
+    # too (services.device_removal; it mails the account itself)
+    "security.device_removal",
 }
 
 
@@ -398,6 +401,8 @@ async def _deliver_non_device_channels(entry, dev_ids: list, ctxs: dict, mode: s
     for dev_id in dev_ids:
         ctx = ctxs.get(dev_id) or np.DevCtx(dev_id=dev_id)
         for channel, bucket in (("inapp", want_inapp), ("email", want_email)):
+            if channel == "email" and getattr(entry, "mail_by_emitter", False):
+                continue   # V0683 83-DW: its emitter mails it (with what only the emitter holds); never a second mail
             send, reason, _thr = np.decide(entry, channel, ctx=ctx, device_prefs=None, amount=amount)
             if send:
                 bucket.append(dev_id)

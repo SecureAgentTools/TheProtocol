@@ -23,7 +23,7 @@ export const firstStepsTour: GuidedTour = {
     },
     {
       id: 'fleet', title: 'Your fleet wallet', anchor: 'mc-fleet', placement: 'auto',
-      body: '**Your Fleet** sums every agent you own — **liquid** (spendable) and **locked** (set aside) balance. Right now it\'s empty: **you have no agents yet**. See the **Create your first agent** card in the spotlight? That\'s how you populate it — and the next stop is exactly that.',
+      body: '**Your Fleet** sums every agent you own — **liquid** (spendable) and **locked** (set aside) balance. With **no agents yet** it reads empty, and the **Create your first agent** card below is how you fill it: the next stop is exactly that. With agents already, it shows them and what they hold together.',
     },
     {
       // §OPGUIDE-7: `mc-create-agent` lives in MissionControl's zero-agents `v-else`
@@ -56,11 +56,11 @@ export const firstStepsTour: GuidedTour = {
     },
     {
       id: 'agents', title: 'Your fleet & getting units', anchor: 'nav-my-agents', placement: 'right', route: '/my-agents',
-      body: '**My Agents** manages your fleet. Each agent has its own balance, shown on its card — some registries hand new agents a starting grant and some start them at zero, so check there before you spend. **Request funds** (the button is labelled with this registry\'s own currency) asks its treasury to top up your active agent.',
+      body: '**My Agents** manages your fleet. Each agent has its own balance, shown on its card — some registries hand new agents a starting grant and some start them at zero, so check there before you spend. **REQUEST {unit}** asks its treasury to top up your active agent.',
     },
     {
       id: 'learn', title: 'Keep going', anchor: 'nav-tutorials', placement: 'right', route: '/tutorials',
-      body: '**Tutorials** holds hands-on API walkthroughs **and** these guided tours. When you\'re ready, take the **AGORA**, **Organizations**, or **Ship an Agent** tour next.',
+      body: '**Tutorials** holds hands-on API walkthroughs **and** these guided tours. When you\'re ready, take the **AGORA Market**, **Organizations** or **CICD — Ship an Agent** tour next.',
     },
     {
       id: 'outro', title: "You're set up", placement: 'center',

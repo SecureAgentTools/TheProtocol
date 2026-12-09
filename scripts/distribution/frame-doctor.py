@@ -238,7 +238,8 @@ def checks(a):
     elif compose_version_problem(out):
         problems.append(compose_version_problem(out))
     # the export tree
-    for rel in ("scripts/hetzner_demo/standup_driver.py", "templates/frame-test/docker-compose.frame-test.yml.tmpl",
+    for rel in ("scripts/hetzner_demo/standup_driver.py", "scripts/hetzner_demo/pinned_agentvault.py",
+                "templates/frame-test/docker-compose.frame-test.yml.tmpl",
                 "templates/frame-test/frame-test.env.tmpl", "templates/frame-test/kit",
                 "AgentVault/agentvault_registry/src/agentvault_registry/services/frame_test_provisioner.py",
                 "nginx/nginx-entrypoint.sh", "scripts/distribution/nginx-templates"):

@@ -11,30 +11,40 @@ import { pocketCredentialId } from '@/composables/usePocketLock'
 import { devicePushApi } from '@/services/api/devicePush'
 import { liabilityApi } from '@/services/api/liability'
 import type { StepUpChallenge } from '@/services/membership/membership'
+import { enrolledRowFor } from '@/services/cockpit/deviceKey'   // V0683 83-PC: one predicate with Pocket's Approvals
 
 export function useThisDeviceApproval() {
   const signer = useDeviceSigner()
   const canSign = ref(false)
+  /** V0683 83-PC: whether the answer is known: false while the account's devices are being read, or when they could not
+   *  be (then this device may well hold an enrolled key, so nothing should send the person elsewhere to sign). */
+  const known = ref(false)
   let device: { id: number; credentialId: string } | null = null
 
   async function check(): Promise<boolean> {
     device = null
     canSign.value = false
+    known.value = false
     const local = pocketCredentialId()
-    if (!local || !signer.supported) return false
-    const devs = await devicePushApi.listMine().catch(() => ({ devices: [] as any[] }))
-    const d = (devs.devices || []).find((x: any) => x?.webauthn_credential_id === local && x?.webauthn_enrolled)
+    if (!local || !signer.supported) { known.value = true; return false }
+    const devs = await devicePushApi.listMine().catch(() => null)
+    if (!devs) return false
+    const d: any = enrolledRowFor(local, devs.devices || [])
     if (d) device = { id: d.id, credentialId: d.webauthn_credential_id }
     canSign.value = !!device
+    known.value = true
     return canSign.value
   }
 
-  /** Sign and approve; throws when this device cannot, or when the person cancels the prompt. */
+  /** Sign and approve; throws when this device cannot, or when the person cancels the prompt. V0683 83-DW: a prompt
+   *  that carries a code to the screen that asked it (a device removal's) is answered here with that code: this
+   *  device is the one that asked, and the one that signs. */
   async function approve(ch: StepUpChallenge): Promise<void> {
     if (!device) throw new Error('This device cannot confirm here. Use Pocket, Approvals, or a code.')
     const assertion = await signer.sign(ch.challengeHash, device.credentialId)
-    await liabilityApi.approveChallenge(ch.challengeId, { device_id: device.id, ...assertion })
+    const code = typeof ch.facts?.code === 'string' ? ch.facts.code : ''
+    await liabilityApi.approveChallenge(ch.challengeId, { device_id: device.id, ...assertion, ...(code ? { match_code: code } : {}) })
   }
 
-  return { canSign, check, approve }
+  return { canSign, known, check, approve }
 }

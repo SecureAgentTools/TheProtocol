@@ -43,6 +43,7 @@ from ..models.v1_compat import (
 )
 from ..exceptions import AgentServerError, TaskNotFoundError
 from .caller_errors import caller_message   # V0653 (am) item 2: the caller gets no exception text
+from .ready import ReadyHook, ReadyThenPay  # V0683 83-PB: ready before payment
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +108,8 @@ def create_a2a_router(
     task_store: Optional[BaseTaskStore] = None,
     dependencies: Optional[list] = None,
     payment_required: Optional[bool] = None,
+    ready: Optional[ReadyHook] = None,
+    payment_verifier: Any = None,
 ) -> APIRouter:
     """
     Create a FastAPI router that exposes an A2A agent via JSON-RPC 2.0.
@@ -123,6 +126,16 @@ def create_a2a_router(
     token when one is sent without requiring it, pass your own
     `PaymentVerifier(..., required=False)` in `dependencies` with
     payment_required=False.
+
+    payment_verifier: a PaymentVerifier the router uses in place of the one it
+    builds from the environment (for example one that refuses a token used
+    before, kept in a durable store: PaymentVerifier(seen_store=...)).
+
+    ready: a hook asked before the payment token (theprotocol.agent.ready):
+    after authentication and before the payment verifier, so a caller is never
+    charged while the agent cannot take work. Not ready answers 503 with
+    Retry-After and the token is not sent to the registry. Without it the
+    dependencies run as they always did.
 
     Example::
 
@@ -149,6 +162,8 @@ def create_a2a_router(
 
     # Build dependencies list
     all_deps = list(dependencies or [])
+    _verifier = payment_verifier
+    _paid = []    # the payment dependency, placed below: before the authenticator, or after it behind the ready hook
 
     # Auto-inject PaymentVerifier if REGISTRY_URL is configured
     _registry_url = os.environ.get("REGISTRY_URL", "")
@@ -157,7 +172,9 @@ def create_a2a_router(
     if _pay_required is None:
         _pay_required = os.environ.get("PAYMENT_REQUIRED", "true").lower() != "false"
 
-    if _registry_url and _agent_did and _pay_required is not False:
+    if _verifier is not None:
+        _paid.append(_verifier)
+    elif _registry_url and _agent_did and _pay_required is not False:
         try:
             from ..payment.verifier import PaymentVerifier
             _trusted_raw = os.environ.get("TRUSTED_REGISTRIES", "")
@@ -168,7 +185,7 @@ def create_a2a_router(
                 required=bool(_pay_required),
                 trusted_registries=_trusted,
             )
-            all_deps.append(Depends(_verifier))
+            _paid.append(_verifier)
             logger.info(
                 f"[A2A Router] PaymentVerifier auto-injected "
                 f"(registry={_registry_url}, did={_agent_did[:30]}, required={_pay_required})"
@@ -180,6 +197,9 @@ def create_a2a_router(
     elif _registry_url and not _agent_did:
         logger.warning("[A2A Router] REGISTRY_URL set but AGENT_DID missing — payment verification disabled")
 
+    if ready is None:
+        all_deps.extend(Depends(v) for v in _paid)
+
     # f052: Auto-inject A2AAuthenticator if SPIRE socket is available (IRONHAND)
     _spiffe_socket = os.environ.get("SPIFFE_ENDPOINT_SOCKET", "")
     _enable_mtls = os.environ.get("ENABLE_MTLS", "").lower() == "true"
@@ -187,7 +207,8 @@ def create_a2a_router(
         try:
             from ..payment.authenticator import A2AAuthenticator
             _authenticator = A2AAuthenticator(
-                payment_verifier=_verifier if "_verifier" in dir() else None,
+                # with a ready hook the payment is asked for after it, never by the authenticator first
+                payment_verifier=_verifier if ready is None else None,
                 required=False,
             )
             all_deps.append(Depends(_authenticator))
@@ -199,6 +220,9 @@ def create_a2a_router(
             logger.warning("[A2A Router] A2AAuthenticator import failed — mTLS module not installed")
         except Exception as e:
             logger.warning(f"[A2A Router] A2AAuthenticator setup failed: {e}")
+
+    if ready is not None:
+        all_deps.append(Depends(ReadyThenPay(ready, _paid[0] if _paid else None)))
 
     router = APIRouter(prefix=prefix, tags=tags, dependencies=all_deps)
 

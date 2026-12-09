@@ -280,8 +280,17 @@ async def _resolve_peer_name(db: AsyncSession, value: Optional[str], *, licence_
                      "THEN 0 ELSE 1 END, name")
 
     row = (await db.execute(text(
-        "SELECT name FROM peer_registries WHERE LOWER(name) = LOWER(:v) "
+        "SELECT name, status FROM peer_registries WHERE LOWER(name) = LOWER(:v) "
         + _ACTIVE_FIRST + " LIMIT 1"), {"v": v})).first()
+    if row and str(row[1] or "").upper() == "ACTIVE":
+        return row[0]
+    # V0681 80-PP: a name a peer publishes about itself (its card's registry name, as a contract's home names it) is the peer's
+    # ACTIVE row even where the row is named by a slug (sbx-alpha's 'sandbox-g' for 'Sandbox Gallery'; EU's 'rosa' for 'Rosa
+    # Regulator', whose card-named twin is inactive). Asked BEFORE the inactive row of that name, which answered here alone before.
+    from agentvault_registry.services.peer_identity import peer_for_name
+    peer = await peer_for_name(db, v)
+    if peer is not None:
+        return peer.name
     if row:
         return row[0]
 

@@ -12,8 +12,10 @@ sign-in. So adding one is held to the standard of what it unlocks:
      this registration and this credential. A code is not a device.
 
 Removing a live credential takes the account's second factor (stepup.require: an enrolled device or a code), so a
-removal cannot be the way back to "no device yet". When every factor is lost, the maintainer's account recovery path
-revokes the keys (routers.liability, the admin route) and the person enrols afresh.
+removal cannot be the way back to "no device yet". V0683 83-DW: only a removal confirmed on one of the account's enrolled
+devices happens at once; one confirmed by a code alone (or asked with no factor to give) waits, as does the maintainer's
+account recovery path (routers.liability, the admin route), announced at once and cancellable by any enrolled device
+(services.device_removal). A new device's approval takes the code that device shows, typed on the approving one.
 
 The registration challenge rides `liability_challenges` (mig 0132/0154) under its own action type and status
 (`issued`, then `consumed` or `expired`), so it never appears among the presence challenges a person approves.
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import hashlib
+import hmac
 import logging
 import secrets
 from typing import Any, Dict, Optional, Tuple
@@ -40,10 +43,14 @@ logger = logging.getLogger(__name__)
 REGISTER_ACTION = "device_register"      # the registration challenge (status issued -> consumed | expired)
 CONFIRM_ACTION = "device_add"            # the step-up that approves a new device (an enrolled one, or a first one's code)
 REMOVE_ACTION = "device_key_remove"      # removing a live device credential
+RECOVERY_ACTION = "device_keys.recovery"  # the maintainer's account recovery (services.device_removal.RECOVERY_ACTION)
+# V0683 83-DW: approved with the code the asking screen shows; V0683 83-DX: the account recovery's prompt too
+MATCHED_ACTIONS = (CONFIRM_ACTION, REMOVE_ACTION, RECOVERY_ACTION)
 REGISTRATION_TTL_SECONDS = 600           # the ceremony plus the walk to an enrolled device
 KEEP_ISSUED = 5                          # unused registration challenges kept per account
 DEVICE_METHODS = ("webauthn_uv",)        # what may approve a new device
-PROMPTS_PER_HOUR = 3                     # new-device prompts an account receives in an hour (then 429): no tired yes
+PROMPTS_PER_HOUR = 3                     # prompts of one kind an account receives in an hour (then 429): no tired yes
+MATCH_CODE_TRIES = 3                     # wrong codes one approval takes; the last one refuses the new device
 _CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"   # no 0/O, 1/I/L
 
 
@@ -54,12 +61,56 @@ class StepUpProofIn(BaseModel):
     challenge_id: Optional[str] = Field(None, max_length=64)
 
 
+# V0683 83-PC: which device holds a new key, read from the browser's User-Agent in a fixed vocabulary (the header itself is
+# never stored or shown): the row's label ("Chrome on Android") and its form, a phone or a desk. A screen that waits for
+# another device to approve this one names the enrolled devices by them. Order matters: Android and iOS agents also say
+# "Linux" or "Mac OS X", and Edge and Opera also say "Chrome/".
+_UA_SYSTEMS = (("Android", "Android", "phone"), ("iPhone", "iPhone", "phone"), ("iPad", "iPad", "phone"),
+               ("CrOS", "ChromeOS", "desk"), ("Windows", "Windows", "desk"), ("Macintosh", "macOS", "desk"),
+               ("Mac OS X", "macOS", "desk"), ("Linux", "Linux", "desk"))
+_UA_BROWSERS = (("Edg/", "Edge"), ("EdgA/", "Edge"), ("EdgiOS/", "Edge"), ("OPR/", "Opera"), ("SamsungBrowser/", "Samsung Internet"),
+                ("Firefox/", "Firefox"), ("FxiOS/", "Firefox"), ("CriOS/", "Chrome"), ("Chrome/", "Chrome"),
+                ("Safari/", "Safari"))
+UNNAMED_DEVICE_LABEL = "This device"
+
+
+def describe_user_agent(user_agent: Optional[str]) -> Tuple[str, Optional[str]]:
+    """(label, form) for a key's device row: "<browser> on <system>" and "phone" or "desk"; the unnamed label and no form
+    where the agent names no system this list knows."""
+    ua = str(user_agent or "")[:512]
+    for needle, system, form in _UA_SYSTEMS:
+        if needle in ua:
+            browser = next((name for mark, name in _UA_BROWSERS if mark in ua), "A browser")
+            return f"{browser} on {system}", form
+    return UNNAMED_DEVICE_LABEL, None
+
+
+_MATCH_CODE_LABEL = b"device-match-code\x00"
+
+
 def match_code(credential_id: str) -> str:
-    """Six characters both screens show (the new device's waiting note, the enrolled phone's facts), so the person
-    approves the device in front of them and not another one asking at the same time."""
-    digest = hashlib.sha256(credential_id.encode()).digest()
+    """Six characters the NEW device shows and the person types on an enrolled one (V0683 83-DW, number matching), so the
+    approval names the device in front of them and a reflex approval cannot pass. Derived from the credential id under a
+    label of its own: the approval's action_ref carries a hash of the same id with no label (confirm_action_ref), and the
+    code must not be computable from anything an approving device is sent. The console computes the same code on the new
+    device (services/cockpit/deviceKey.ts, matchCode)."""
+    digest = hashlib.sha256(_MATCH_CODE_LABEL + credential_id.encode()).digest()
     chars = "".join(_CODE_ALPHABET[b % len(_CODE_ALPHABET)] for b in digest[:6])
     return f"{chars[:3]}-{chars[3:]}"
+
+
+def new_match_code() -> str:
+    """Six characters a device removal's prompt carries (V0683 83-DW, number matching as for a new device): shown on the
+    screen that asked the removal, typed on the approving device, and never sent to it. Random for each prompt."""
+    chars = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(6))
+    return f"{chars[:3]}-{chars[3:]}"
+
+
+def typed_code_matches(expected: Optional[str], typed: Optional[str]) -> bool:
+    """A typed code against the stored one, case and separators aside, in constant time."""
+    want = "".join(c for c in str(expected or "").upper() if c in _CODE_ALPHABET)
+    got = "".join(c for c in str(typed or "").upper() if c in _CODE_ALPHABET)
+    return bool(want) and hmac.compare_digest(want, got)
 
 
 def _now() -> _dt.datetime:
@@ -115,7 +166,8 @@ async def find_registration_challenge(db: AsyncSession, dev: Any, echoed_b64u: O
         return None
     row = (await db.execute(text(
         "SELECT id, developer_id, challenge_hash, action_ref, expires_at, status FROM liability_challenges "
-        "WHERE developer_id = :d AND action_type = :a AND challenge_hash = :h AND status = 'issued' LIMIT 1"),
+        "WHERE developer_id = :d AND action_type = :a AND challenge_hash = :h AND status = 'issued' "
+        "AND mandate_id IS NULL LIMIT 1"),                     # V0683 83-DY: is_step_up_prompt, in the query
         {"d": dev.id, "a": REGISTER_ACTION, "h": hex_hash})).first()
     if row is None or (getattr(row, "action_ref", None) or "") != scope:
         return None
@@ -129,7 +181,8 @@ async def spend_registration_challenge(db: AsyncSession, ch: Any) -> bool:
     """Single use, by a guarded UPDATE: two racing registrations cannot both spend it."""
     res = await db.execute(text(
         "UPDATE liability_challenges SET status = 'consumed', resolved_at = now() "
-        "WHERE id = :c AND status = 'issued' RETURNING id"), {"c": ch.id})
+        "WHERE id = :c AND status = 'issued' AND mandate_id IS NULL RETURNING id"),   # V0683 83-DY: is_step_up_prompt
+        {"c": ch.id})
     return res.first() is not None
 
 
@@ -164,8 +217,9 @@ def _step_up_body(ch: Any, reason: str, *, methods: Tuple[str, ...] = ("device",
     return {
         "error": "step_up_required",
         "message": ("Enter a current code from your authenticator app to add this first device." if by_code else
-                    "Approve this new device on one of your enrolled devices (Pocket, Approvals); check that it shows "
-                    f"the code {(ch.facts or {}).get('code', '')}. This device finishes the enrolment once it is "
+                    "Approve this new device on one of your enrolled devices: open Approvals there (on a phone, "
+                    "Pocket, Approvals; on a desk, Pocket mode, then Approvals) and type the code "
+                    f"{(ch.facts or {}).get('code', '')} shown here. This device finishes the enrolment once it is "
                     "approved."),
         "step_up": {
             "reason": reason,
@@ -176,22 +230,27 @@ def _step_up_body(ch: Any, reason: str, *, methods: Tuple[str, ...] = ("device",
             "ttl_seconds": stepup.CHALLENGE_TTL_SECONDS,
             "methods": list(methods),
             "how": ("Send this enrolment again with totp_code." if by_code else
-                    "Approve it with the fingerprint of an enrolled device, then send this enrolment again with "
-                    "confirm_challenge_id."),
+                    "Approve it with the fingerprint of an enrolled device and the code this device shows, then send "
+                    "this enrolment again with confirm_challenge_id."),
         },
     }
 
 
-async def prompt_cap(db: AsyncSession, dev: Any) -> None:
-    """429 once this account received PROMPTS_PER_HOUR new-device prompts in the last hour: someone holding a stolen
-    session must not be able to ask again and again until a tired person taps approve."""
+_CAP_WORDS = {CONFIRM_ACTION: "approve {n} new devices", REMOVE_ACTION: "confirm {n} device removals",
+              RECOVERY_ACTION: "confirm {n} account recoveries"}   # V0683 83-DY: the recovery's prompt is capped too
+
+
+async def prompt_cap(db: AsyncSession, dev: Any, action_type: str = CONFIRM_ACTION) -> None:
+    """429 once this account received PROMPTS_PER_HOUR prompts of this kind in the last hour (a new device's, a device
+    removal's, or an account recovery's): someone holding a stolen session must not be able to ask again and again until a tired person
+    taps approve."""
     n = (await db.execute(text(
         "SELECT count(*) FROM liability_challenges WHERE developer_id = :d AND action_type = :a "
-        "AND created_at > now() - interval '1 hour'"), {"d": dev.id, "a": CONFIRM_ACTION})).scalar() or 0
+        "AND created_at > now() - interval '1 hour'"), {"d": dev.id, "a": action_type})).scalar() or 0
     if int(n) >= PROMPTS_PER_HOUR:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, headers={"Retry-After": "3600"},
-                            detail=f"This account was asked to approve {PROMPTS_PER_HOUR} new devices in the last "
-                                   "hour; try again later.")
+                            detail=f"This account was asked to {_CAP_WORDS[action_type].format(n=PROMPTS_PER_HOUR)} in "
+                                   "the last hour; try again later.")
 
 
 async def refuse_after_denial(db: AsyncSession, registration: Any) -> None:
@@ -202,18 +261,79 @@ async def refuse_after_denial(db: AsyncSession, registration: Any) -> None:
         {"c": registration.id})
     await db.commit()
     raise HTTPException(status.HTTP_403_FORBIDDEN,
-                        detail="An enrolled device declined this new device. Nothing was added.")
+                        detail="An enrolled device declined this new device, or the code typed there did not match. "
+                               "Nothing was added.")
 
 
 def _device_facts(credential_id: str, rp_id: str) -> Dict[str, Any]:
+    # `code` stays on the server and goes to the NEW device only (its 428); the pending list leaves it out
     return {
         "action": "Add a new device to your account",
         "code": match_code(credential_id),
         "site": rp_id,
         "asked_at": _now().strftime("%Y-%m-%d %H:%M UTC"),
-        "consequence": "Approve only if you are adding this device yourself and it shows the same code: it will "
-                       "confirm actions as you.",
+        "consequence": "Approve only if you are adding this device yourself: type the code it shows. It will confirm "
+                       "actions as you.",
     }
+
+
+async def _code_misses(challenge_id: str) -> Optional[int]:
+    """Counts one wrong code against this approval (Redis, kept a little past the challenge's life); None when it
+    cannot be counted."""
+    try:
+        from agentvault_registry.background_tasks.leader import get_redis
+        r = await get_redis()
+        if r is None:
+            return None
+        key = f"cockpit:codemiss:{challenge_id}"
+        n = await r.incr(key)
+        await r.expire(key, 2 * stepup.CHALLENGE_TTL_SECONDS)
+        return int(n)
+    except Exception:  # noqa: BLE001 — not counted: the caller takes it as the last try
+        logger.warning("[DEVICE-ENROL] a wrong code for %s was not counted", challenge_id, exc_info=True)
+        return None
+
+
+# where the code an approval takes is shown, what the approval does, and what a refusal ends
+_CODE_WORDS = {
+    CONFIRM_ACTION: ("the new device shows", "adds a device", "the new device was refused. It can ask again."),
+    REMOVE_ACTION: ("the screen that asked this removal shows", "removes a device",
+                    "this removal was refused. The screen that asked it can ask again."),
+    RECOVERY_ACTION: ("the screen that asked this account recovery shows", "removes an account's device keys",
+                      "this account recovery was refused. The screen that asked it can ask again."),
+}
+
+
+async def check_typed_code(db: AsyncSession, dev: Any, ch: Any, typed: Optional[str]) -> None:
+    """V0683 83-DW: a new device's approval takes the code that device shows, and a device removal's the code the
+    screen that asked it shows, typed on the approving device, which is never sent it. No code at all is asked for again
+    (403) and counts nothing. A wrong code is recorded like a denied attempt; the MATCH_CODE_TRIES-th refuses the prompt
+    (the challenge is denied, so the asking side's next try ends there), and a wrong code that cannot be counted is the
+    last try. Returns only when the code matches."""
+    source, does, refused = _CODE_WORDS.get(getattr(ch, "action_type", None), _CODE_WORDS[CONFIRM_ACTION])
+    if typed_code_matches((ch.facts or {}).get("code"), typed):
+        return
+    if not str(typed or "").strip():
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail={
+            "error": "match_code_required",
+            "message": f"Type the code {source}: this approval {does} only with it."})
+    misses = await _code_misses(ch.id)
+    left = max(0, MATCH_CODE_TRIES - misses) if misses is not None else 0
+    from agentvault_registry.services.admin_audit import log_liability_action
+    await log_liability_action(db, action="challenge_denied", actor_type="dev", actor_id=str(dev.id),
+                               target_type="liability_challenge", target_id=ch.id, outcome="denied",
+                               severity="warning", details={"reason": "code_mismatch", "tries_left": left})
+    if left > 0:
+        await db.commit()
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail={
+            "error": "match_code_mismatch", "tries_left": left,
+            "message": f"That is not the code {source}. {left} {'try' if left == 1 else 'tries'} left."})
+    await db.execute(text("UPDATE liability_challenges SET status='denied', resolved_at=now() "
+                          "WHERE id=:c AND status='pending'"), {"c": ch.id})
+    await db.commit()
+    raise HTTPException(status.HTTP_403_FORBIDDEN, detail={
+        "error": "match_code_refused", "tries_left": 0,
+        "message": f"That is not the code {source}, again: {refused}"})
 
 
 async def device_approval(db: AsyncSession, dev: Any, *, registration: Any, credential_id: str, rp_id: str,
@@ -229,6 +349,8 @@ async def device_approval(db: AsyncSession, dev: Any, *, registration: Any, cred
         ch = await db.get(models.LiabilityChallenge, confirm_challenge_id)
         if ch is None or ch.developer_id != dev.id:
             reason = "challenge not found"
+        elif not stepup.is_step_up_prompt(ch):          # V0683 83-DY: a mandate's confirmation never adds a device
+            reason = stepup.NOT_A_STEP_UP
         elif ch.action_type != CONFIRM_ACTION or (ch.action_ref or "") != action_ref:
             reason = "the challenge was minted for a different device"
         elif ch.status == "denied":
@@ -293,7 +415,7 @@ async def announce_device_challenge(dev_id: int, challenge_id: str) -> None:
     from agentvault_registry.services.governance_presence import announce_challenge
     await announce_challenge(int(dev_id), challenge_id, action_type=CONFIRM_ACTION,
                              title="A new device asks to be added",
-                             message="Approve it only if you are adding a device yourself.")
+                             message="Approve it only if you are adding a device yourself, with the code it shows.")
 
 
 # ── removal ─────────────────────────────────────────────────────────────────────────────────────
@@ -305,24 +427,38 @@ def holds_live_credential(row: Any) -> bool:
 
 
 async def removal_step_up(db: AsyncSession, dev: Any, row: Any, *, totp_code: Optional[str],
-                          challenge_id: Optional[str]) -> Tuple[bool, Optional[Dict[str, Any]]]:
+                          challenge_id: Optional[str]) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
     """The account's second factor before a live credential goes (stepup.require: an enrolled device or a code; an
-    account with no factor at all has nothing a removal could reopen)."""
-    ok, payload = await stepup.require(
+    account with no factor at all has nothing a removal could reopen). Returns (approved, 428 body, how): `how` is
+    'device' only for an enrolled device's fingerprint (`webauthn_uv`), and only such a removal happens at once; a code,
+    a challenge answered with one, or an account with no factor to give is anything else, and that removal waits
+    (V0683 83-DW, services.device_removal)."""
+    # V0683 83-DW: the prompt is matched like a new device's: its code (`code`, shown here and stripped from the pending
+    # list) is typed on the approving device. Asking again answers with the prompt already waiting, and the prompts an
+    # account receives are capped per hour.
+    async def _cap() -> None:
+        await prompt_cap(db, dev, REMOVE_ACTION)
+    ok, payload, how = await stepup.require_how(
         db, dev, action_type=REMOVE_ACTION, action_ref=f"device:{row.id}",
         facts={
             "action": "Remove a device's signing key",
             "device": getattr(row, "label", None) or f"device {row.id}",
-            "consequence": "That device stops confirming actions for you.",
+            "code": new_match_code(),
+            "consequence": "That device stops confirming actions for you. Approve only if you asked this removal "
+                           "yourself: type the code the screen that asked it shows.",
+            "when": "At once when an enrolled device confirms it; 24 hours after a code confirms it.",
         },
-        totp_code=totp_code, challenge_id=challenge_id)
+        totp_code=totp_code, challenge_id=challenge_id, reuse_pending=True, before_mint=_cap)
     if ok:
-        return True, None
+        return True, None, ("device" if how == "webauthn_uv" else (how or "none"))
+    code = ((payload or {}).get("facts") or {}).get("code") or ""
     return False, {
         "error": "step_up_required",
-        "message": "Confirm this on an enrolled device (Pocket, Approvals), or send a current authenticator code.",
+        "message": (f"Confirm this on an enrolled device (Pocket, Approvals) and type the code {code} shown here: it is "
+                    "removed at once. Or send a current authenticator code: the removal then waits 24 hours, and your "
+                    "enrolled devices are told at once and can cancel it."),
         "step_up": payload,
-    }
+    }, None
 
 
 def local_target() -> str:

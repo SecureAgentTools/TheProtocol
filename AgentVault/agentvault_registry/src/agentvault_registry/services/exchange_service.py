@@ -3363,6 +3363,20 @@ async def _settle_from_store(db: AsyncSession) -> int:
     return paid
 
 
+def _gateway_bearer(gw: Agent, reason: str) -> str:
+    """The token a repatriation pass sends with, AS the exchange gateway, for 10 minutes. L3: the act claim records that
+    it acts on the platform's behalf (attribution, not extra authority). V0682 82-S2 (D34): minted through
+    agent_token_claims, so it carries the gateway's credential version like every agent token."""
+    from datetime import timedelta as _td
+
+    from agentvault_registry.security import agent_token_claims, create_access_token
+
+    return create_access_token(
+        agent_token_claims(gw, act={"sub": "service:exchange-gateway", "reason": reason}),
+        expires_delta=_td(minutes=10),
+    )
+
+
 async def repatriate_gateway_credits(db: AsyncSession, batch: int = 20) -> int:
     """Batch I: drain pending foreign credits home — gateway agent sends via
     /teg/send (smart send: local / cross-registry / auto-FX picked at the edge),
@@ -3399,17 +3413,7 @@ async def repatriate_gateway_credits(db: AsyncSession, batch: int = 20) -> int:
     gw = (await db.execute(select(Agent).where(Agent.did == GATEWAY_DID))).scalar_one_or_none()
     if gw is None:
         return done
-    from datetime import timedelta as _td
-
-    from agentvault_registry.security import create_access_token
-
-    jwt = create_access_token(
-        # L3 — the registry mints AS the gateway to repatriate; the act claim records
-        # that this token acts on the platform's behalf (attribution, not extra authority).
-        {"sub": GATEWAY_DID, "type": "agent", "agent_id": str(gw.id),
-         "act": {"sub": "service:exchange-gateway", "reason": "repatriation"}},
-        expires_delta=_td(minutes=10),
-    )
+    jwt = _gateway_bearer(gw, "repatriation")
     # §REPATLANE: the claim is committed BEFORE any send, so a send whose answer is never applied (a crash, a recreate,
     # an error below) is found by _settle_from_store once it is stale instead of being sent again. The claim's tx_ref
     # carries this pass's nonce: every write below lands only on this pass's own claim.
@@ -3532,15 +3536,7 @@ async def repatriate_gateway_credits_aggregated(db: AsyncSession, bucket_batch: 
     gw = (await db.execute(select(Agent).where(Agent.did == GATEWAY_DID))).scalar_one_or_none()
     if gw is None:
         return done
-    from datetime import timedelta as _td
-
-    from agentvault_registry.security import create_access_token
-
-    jwt = create_access_token(
-        {"sub": GATEWAY_DID, "type": "agent", "agent_id": str(gw.id),
-         "act": {"sub": "service:exchange-gateway", "reason": "repatriation-agg"}},
-        expires_delta=_td(minutes=10),
-    )
+    jwt = _gateway_bearer(gw, "repatriation-agg")
     nonce = payout_outcome.claim_nonce()
     # a bundle's rows return to 'pending' with no attempt; a row attempted before keeps a RETRY_PREFIX mark
     _RELEASE = "status='pending', tx_ref=CASE WHEN attempts > 0 OR rearm_count > 0 THEN :tr ELSE NULL END"

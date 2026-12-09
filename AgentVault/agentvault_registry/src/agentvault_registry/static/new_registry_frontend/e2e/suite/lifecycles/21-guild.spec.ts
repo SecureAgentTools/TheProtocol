@@ -15,8 +15,19 @@ import { agentBalance, seedSession } from '../support/accounts'
 import { bondFrom, partyWith, seedVault, stillFrame, waitActing } from '../support/commerce'
 import { uniqueName } from '../support/env'
 import { openRoute, toast } from '../support/ui'
+import { cancelIfOpen } from '../support/guildFixture'
 
 const BOUNTY = 5
+
+// V0681 80-FT: these two lifecycles post through the console's form and test the board itself (they find, choose, award and cancel
+// the order there), so their orders carry no fixture tag: the suite's one named exception (support/guildFixture.ts). An order a
+// failed run leaves open is cancelled after the test, so a failed run leaves nothing open on the board.
+let leftOpen: (() => Promise<string>) | null = null
+test.afterEach(async () => {
+  const cleanup = leftOpen
+  leftOpen = null
+  if (cleanup) test.info().annotations.push({ type: 'cleanup', description: await cleanup() })
+})
 
 test('guild_post_bid_award_deliver_pay', async ({ page, context, steps, api, a11y, openAs }) => {
   test.setTimeout(7 * 60_000)
@@ -26,6 +37,7 @@ test('guild_post_bid_award_deliver_pay', async ({ page, context, steps, api, a11
   const [W, U] = provider.agents
   const title = uniqueName('task')
   let oid = ''
+  leftOpen = () => cancelIfOpen(api, { oid, title, devToken: poster.dev.token, agentToken: P.token })
   let pBefore = 0
   let uBefore = 0
 
@@ -172,6 +184,7 @@ test('guild_post_and_cancel_refunds', async ({ page, context, steps, api, a11y }
   const [P] = poster.agents
   const title = uniqueName('task')
   let oid = ''
+  leftOpen = () => cancelIfOpen(api, { oid, title, devToken: poster.dev.token, agentToken: P.token })
   let before = 0
   const order = async () => {
     if (!oid) {

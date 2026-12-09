@@ -361,7 +361,12 @@ def agent_credential_version(agent: Any) -> Optional[str]:
 def agent_token_claims(agent: Any, **extra: Any) -> dict:
     """The claims of an agent token minted from the agent's own credential (POST /auth/agent/token, and an act token
     minted for an authenticated agent): sub = the DID, type = agent, agent_id, and `cv` (agent_credential_version), which
-    ends the token the moment the credential is reset or rotated (agent_token_refusal)."""
+    ends the token the moment the credential is reset or rotated (agent_token_refusal).
+
+    V0682 82-S2 (D34): the ONE place agent claims are made, but for the owner session token (bound to its owner's session
+    instead): the registry's own mints as an agent (the A2A purse settlement, the canary hub, the exchange gateway's
+    repatriation) take them here too, so every token minted from an agent's row ends with a reset of its credential.
+    tests/test_agent_tokens_carry_the_credential_version_v0682.py refuses agent claims built anywhere else."""
     claims = {"sub": agent.did, "type": "agent", "agent_id": str(agent.id)}
     cv = agent_credential_version(agent)
     if cv:
@@ -376,8 +381,8 @@ async def agent_token_refusal(db: AsyncSession, claims: Any, agent: Any) -> Opti
 
     - D6-281: a token minted from the agent's credential carries `cv`; once the credential is reset or rotated it no
       longer matches, and the token ends with the next request instead of living to its expiry. A token without `cv`
-      is not asked: an owner session token (bound to its owner's session instead), a token the registry mints for its
-      own internal call, and a token issued before this check existed (until it expires).
+      is not asked: an owner session token (bound to its owner's session instead), and a token issued before V0682 by
+      the registry's own internal mints, which carry it since (agent_token_claims), until it expires.
     - an owner session token whose session ended (owner_token_refusal)."""
     if isinstance(claims, dict) and claims.get("cv") is not None:
         current = agent_credential_version(agent) if agent is not None else None
@@ -523,6 +528,32 @@ def presented_api_key_scopes() -> Optional[List[str]]:
 def presented_api_key_id() -> Optional[int]:
     """§POCKETPAIR: the id of the API key that authenticated this request, or None (a JWT, or an unresolved row)."""
     return _PRESENTED_KEY_ID.get()
+
+
+# V0683 83-FE: a developer session minted from an API key (the admin MCP bridge's, a test token asked with a key) carries
+# the claim via=api_key; the developer verifiers publish it here, per request, so an act that a key may never take (an
+# act on a funds hold) refuses such a session as it refuses the key.
+SESSION_VIA_KEY = "api_key"
+_SESSION_FROM_KEY: "contextvars.ContextVar[bool]" = contextvars.ContextVar("session_from_api_key", default=False)
+
+
+def session_from_api_key() -> bool:
+    """Whether this request's developer session was minted from an API key (its `via` claim)."""
+    return bool(_SESSION_FROM_KEY.get())
+
+
+def _note_session_origin(payload: Any) -> None:
+    _SESSION_FROM_KEY.set(isinstance(payload, dict) and payload.get("via") == SESSION_VIA_KEY)
+
+
+def developer_session_claims(developer_id: Any, *, from_key: bool = False) -> dict:
+    """The claims of a developer session minted inside a request: marked via=api_key when it is minted from an API key
+    (`from_key`), or when this request itself came with a key or with a session minted from one."""
+    claims: dict = {"sub": str(developer_id)}
+    if from_key or presented_api_key_scopes() is not None or presented_api_key_id() is not None \
+            or session_from_api_key():
+        claims["via"] = SESSION_VIA_KEY
+    return claims
 
 
 async def presented_key_scopes(db: AsyncSession, plain_key: str) -> Tuple[List[str], Optional[int]]:
@@ -822,6 +853,7 @@ async def verify_access_token_required(
         # RA4 + D6-731: only a developer ACCESS token passes (an integer sub, no `type`, no `purpose`): never a refresh
         # token, a password-set token or the 2FA login's partial token (access_token_subject says why).
         developer_id = access_token_subject(payload)
+        _note_session_origin(payload)
         if developer_id is None:
             logger.warning(
                 f"JWT verification failed: not a developer access token "
@@ -911,6 +943,7 @@ async def verify_access_token_optional_claims(
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         # D6-731: the same claims rule as the required verifier (access_token_subject)
         developer_id = access_token_subject(payload)
+        _note_session_origin(payload)
         if developer_id is None:
             logger.debug("Optional JWT verification failed: not a developer access token.")
             return None
@@ -1897,10 +1930,9 @@ async def admit_agent(db: AsyncSession, agent_info: dict) -> models.Agent:
 
     if is_blocked:
         logger.warning(f"Authenticated agent DID {agent_did} is blocked (status: {agent_status})")
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Agent account is {agent_status}"
-        )
+        # V0683 83-PH: typed by the state (errors/agent_suspended, errors/agent_revoked), never only in the text
+        from agentvault_registry.core.typed_refusal import agent_state
+        raise agent_state(agent_status, f"Agent account is {agent_status}")
 
     if not effective_allow:
         # Reached only when OPA enforce-mode denies a request Python would allow.
@@ -2153,6 +2185,7 @@ async def get_current_developer_unified(
                     # D6-731: the required verifier's rules, not a weaker copy: a developer ACCESS token only (no refresh,
                     # password-set or 2FA partial token) whose token_version is current.
                     developer_id = access_token_subject(payload)
+                    _note_session_origin(payload)
                     try:
                         _current = developer_id is not None and await token_version_current(
                             db, developer_id, payload.get("tv"))

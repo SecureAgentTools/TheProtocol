@@ -78,6 +78,8 @@ export interface LiabilityChallenge {
   challenge_hash: string
   created_at: string
   expires_at: string
+  /** the ways the registry takes this prompt (a device; a code where the action allows one) */
+  methods?: string[]
 }
 
 export interface DelegatableInfo {
@@ -184,6 +186,14 @@ export interface Intent {
   signable: false
 }
 
+/** V0683 83-DW: a device removal's answer: done at once, or waiting a day (`scheduled`, with the removal). */
+export interface RemovalAnswer {
+  ok: boolean
+  scheduled?: boolean
+  removal?: { id: string; kind?: string | null; via?: string | null; requested_at?: string | null; due_at?: string | null } | null
+  [k: string]: unknown
+}
+
 export const liabilityApi = {
   delegatable: () => askIfLiabilityRuns(() =>
     apiClient.get<DelegatableInfo>('/liability/delegatable').then(r => r.data)),
@@ -211,9 +221,10 @@ export const liabilityApi = {
   pendingChallenges: () =>
     apiClient.get<{ challenges: LiabilityChallenge[]; count: number }>('/liability/challenges/pending').then(r => r.data),
 
+  /** V0683 83-DW: a new device's approval carries `match_code`, the code that device shows, typed by the person. */
   approveChallenge: (id: string, body: { totp_code?: string; device_id?: number; signature?: string;
                                          credential_id?: string; authenticator_data?: string;
-                                         client_data_json?: string }) =>
+                                         client_data_json?: string; match_code?: string }) =>
     apiClient.post(`/liability/challenges/${id}/approve`, body).then(r => r.data),
 
   /** §SHOWN — the deny taxonomy. The vocabulary is CLOSED server-side; a free-text
@@ -270,9 +281,12 @@ export const liabilityApi = {
   webauthnSelfOptions: () =>
     apiClient.get<Record<string, any>>('/liability/webauthn/options').then(r => r.data),
 
-  webauthnSelfRegister: (body: { attestation_object: string; client_data_json: string; confirm_challenge_id?: string }) =>
+  // V0683 83-DW: `config` lets an enrolment declare the registry's 428 (the step it waits on) an answer, not an alarm
+  webauthnSelfRegister: (body: { attestation_object: string; client_data_json: string; confirm_challenge_id?: string;
+                                 totp_code?: string },
+                         config?: { expectedStatuses?: number[] }) =>
     apiClient.post<{ ok: boolean; device_id: number; credential_id: string; approval?: string }>(
-      '/liability/webauthn/register', body).then(r => r.data),
+      '/liability/webauthn/register', body, config).then(r => r.data),
 
   // WEBAUTHN — the biometric-enforced signer. Enrollment goes through
   // usePocketLock.enroll() (POST /liability/webauthn/register on the SESSION,
@@ -281,7 +295,26 @@ export const liabilityApi = {
   // removed with it (§POCKETBRIDGE P0). Revocation is still a live rail.
   // D6-850: a live key goes with the account's second factor: a 428 step_up_required names the challenge, and the
   // proof (an approved challenge_id, or a totp_code) rides the second call.
+  // V0683 83-DW: confirmed on an enrolled device the key goes at once; confirmed by a code it waits a day (202,
+  // `scheduled` with the waiting `removal`), and the account's enrolled devices are told and can cancel it.
   revokeDeviceKey: (deviceId: number, proof?: { challenge_id?: string; totp_code?: string }) =>
-    (proof ? apiClient.post(`/liability/devices/${deviceId}/revoke-key`, proof)
-           : apiClient.post(`/liability/devices/${deviceId}/revoke-key`)).then(r => r.data),
+    (proof ? apiClient.post<RemovalAnswer>(`/liability/devices/${deviceId}/revoke-key`, proof)
+           : apiClient.post<RemovalAnswer>(`/liability/devices/${deviceId}/revoke-key`)).then(r => r.data),
+
+  /** V0683 83-DW: ends a waiting removal. Only an enrolled device's fingerprint does it: the first call answers 428
+   *  step_up_required (a challenge for an enrolled device), the second carries the approved challenge's id. */
+  cancelDeviceRemoval: (removalId: string, proof?: { challenge_id?: string }) =>
+    // V0683 83-DX: `kept` names the devices the cancel kept, `no_longer_waiting` the ones the removal had already taken
+    apiClient.post<{ ok: boolean; removal_id: string; cancelled: boolean; devices: number[]; kept: string[];
+      no_longer_waiting: string[] }>(
+      `/liability/device-removals/${encodeURIComponent(removalId)}/cancel`, proof ?? {},
+      { expectedStatuses: [428] }).then(r => r.data),
+
+  /** V0683 83-DW: ends the waiting removal a notice mail's link was sent for, with no session. The token rides the body
+   *  (a query string lands in the access log); 404 removal_link_spent once the link cancels nothing (the page says so). */
+  cancelDeviceRemovalWithLink: (token: string) =>
+    apiClient.post<{ ok: boolean; cancelled: boolean; devices: string[] }>(
+      '/liability/device-removals/cancel-with-link', { token },
+      // V0683 83-DY: the page says a 429 in its own sentence
+      { expectedStatuses: [404, 429], quietRateLimit: true }).then(r => r.data),
 }

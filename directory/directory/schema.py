@@ -7,6 +7,7 @@ import time
 from typing import List, Optional
 
 import strawberry
+from strawberry.scalars import JSON
 from strawberry.types import Info
 
 from .board import row_figures
@@ -135,6 +136,13 @@ class QuantumWorkload:
                                                                 "per_gate_shot (the amount is in the payment extension)")
 
 
+@strawberry.type(description="V0674 74-X5: the settled Guild work a firm's AGENTS did (jobs) and posted (commissioned) as themselves, not as the "
+                               "firm, as its home registry states it. Kept apart from the firm's own count and never added into it.")
+class MemberWork:
+    jobs: int
+    commissioned: int
+
+
 @strawberry.type(description="An organization a registry lists (its GET /api/v1/organizations/public/listed): only those that "
                                "chose to be listed. Its logo and page are on its home registry.")
 class Organization:
@@ -148,6 +156,13 @@ class Organization:
     member_count: Optional[int]
     agent_count: Optional[int]
     settled_work: Optional[int]
+    member_work: Optional[MemberWork] = strawberry.field(
+        description="The work its agents did and posted as themselves, as its home states it. Null = the home does not state it "
+                    "(a registry before V0658, or a read that failed): never zero.")
+    open_books: Optional[bool] = strawberry.field(
+        description="Whether its public work-record feed is on, as its home states it. Null = not stated (never 'closed').")
+    open_books_feed: Optional[str] = strawberry.field(
+        description="Where that feed is, on its home registry (rebuilt from the registry's own address). Null unless the books are open.")
     source: str = strawberry.field(description="The registry it was read from: its home.")
 
     @strawberry.field(description="The organization's home registry.")
@@ -229,6 +244,20 @@ class Registry:
     last_full_at: Optional[float] = strawberry.field(description="When this registry was last read in FULL — the only pass that can notice a card went away.", default=None)
     membership: Optional[MembershipFigures] = strawberry.field(description="Its members, counts only; null until this Directory has checked it.", default=None)
     commons: Optional[CommonsFigures] = strawberry.field(description="Its commons seasons; null until this Directory has checked it.", default=None)
+    # V0671 71-X1: the card as this Directory stored it (never answered in this form: `card` below parses it)
+    stored_card: strawberry.Private[Optional[str]] = None
+
+    @strawberry.field(description="The registry's signed card exactly as this Directory stored it, or null when it never fetched one (or what it "
+                                  "holds does not parse: a whole card or none, never a part). The index can omit a card, never vouch for one: "
+                                  "verify it yourself against the key at the origin the card's signed identity names.")
+    def card(self) -> Optional[JSON]:
+        if not self.stored_card:
+            return None
+        try:
+            value = json.loads(self.stored_card)
+        except ValueError:
+            return None
+        return value if isinstance(value, dict) else None
 
     @strawberry.field
     def listings(self, info: Info) -> List[Listing]:
@@ -347,7 +376,7 @@ def _registry(r) -> Registry:
                     organizations_indexed=int(r.get("organizations_indexed") or 0),
                     cards_cursor=r.get("cards_cursor"), last_full_at=r.get("last_full_at"),
                     hop_depth=(int(r["hop_depth"]) if r.get("hop_depth") is not None else None), currency=r.get("currency"),
-                    membership=_membership_figures(r), commons=_commons_figures(r))
+                    membership=_membership_figures(r), commons=_commons_figures(r), stored_card=r.get("card_json"))
 
 
 def _listing(l) -> Listing:
@@ -361,7 +390,11 @@ def _listing(l) -> Listing:
 def _organization(o) -> Organization:
     return Organization(id=o.get("org_id") or o["id"], slug=o.get("slug"), name=o.get("name") or "", description=o.get("description"),
                         website=o.get("website"), logo=o.get("logo"), page=o.get("page"), member_count=o.get("member_count"),
-                        agent_count=o.get("agent_count"), settled_work=o.get("settled_work"), source=o["source"])
+                        agent_count=o.get("agent_count"), settled_work=o.get("settled_work"),
+                        member_work=(MemberWork(jobs=o["member_jobs"], commissioned=o["member_commissioned"])
+                                     if o.get("member_jobs") is not None and o.get("member_commissioned") is not None else None),
+                        open_books=(bool(o["open_books"]) if o.get("open_books") is not None else None),
+                        open_books_feed=o.get("feed") if o.get("open_books") else None, source=o["source"])
 
 
 def _agent_org(raw: Optional[str]) -> Optional[AgentOrg]:

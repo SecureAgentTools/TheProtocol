@@ -26,7 +26,7 @@
         <span class="csm-lbl">{{ kind === 'room' ? t('ourstate.settings.thisRoom', 'This room')
           : kind === 'support' ? t('ourstate.settings.thisTicket', 'This ticket') : t('ourstate.settings.thisChat', 'This chat') }}</span>
         <template v-if="kind === 'room' && room">
-          <button class="csm-row" role="menuitem" data-csm-row data-testid="ost-room-members" @click="pick('members')">
+          <button class="csm-row" role="menuitem" data-csm-row data-testid="ost-room-members" data-tour="ourchat-room-members" @click="pick('members')">
             <Icon name="mdi:account-group" class="csm-ic" />
             <span class="csm-tx">{{ t('ourstate.rooms.members', 'Members') }}<small>{{ t('ourstate.settings.membersSub', 'Who has opened the room') }}</small></span>
             <span v-if="room.opened != null" class="csm-val">{{ room.opened }}</span><span class="csm-chev" aria-hidden="true">›</span>

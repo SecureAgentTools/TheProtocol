@@ -125,6 +125,9 @@
         </div>
       </transition>
 
+      <!-- V0683 83-DW: removals that wait a day (a code confirmed them): what goes when, and the cancel -->
+      <WaitingRemovals :removals="removals" @changed="load" />
+
       <!-- device list -->
       <div v-if="loading" class="pf-devlist">
         <div v-for="n in 2" :key="n" class="pf-dev pf-skel"><span class="pf-skel-ico"></span><span class="pf-skel-line"></span></div>
@@ -134,7 +137,8 @@
           <Icon :name="d.platform === 'web' ? 'mdi:devices' : 'mdi:cellphone'" class="pf-dev-ico" />
           <div class="pf-dev-body">
             <div class="pf-dev-title">{{ d.label || '(unlabeled)' }} <span class="pf-tag">{{ d.rail }}</span>
-              <span v-if="d.paired_key" class="pf-tag" :data-paired="d.paired_key_active ? 'active' : 'revoked'">{{ d.paired_key_active ? 'paired key' : 'key revoked' }}</span></div>
+              <span v-if="d.paired_key" class="pf-tag" :data-paired="d.paired_key_active ? 'active' : 'revoked'">{{ d.paired_key_active ? 'paired key' : 'key revoked' }}</span>
+              <span v-if="d.removal" class="pf-tag pf-tag-wait" data-testid="pf-removal-wait">removal waits</span></div>
             <div class="pf-mono pf-muted pf-dev-target">{{ d.target }}</div>
           </div>
           <button class="pf-btn pf-btn-icon pf-btn-danger" title="Remove device" @click="askRemove(d)"><Icon name="mdi:trash-can-outline" /></button>
@@ -150,6 +154,7 @@
     </section>
 
     <transition name="pf-fade"><p v-if="err" class="pf-err"><Icon name="mdi:alert-octagon" /> {{ err }}</p></transition>
+    <transition name="pf-fade"><p v-if="info" class="pf-info" role="status" data-testid="pf-info"><Icon name="mdi:timer-sand" /> {{ info }}</p></transition>
 
     <ConfirmActionModal
       :show="!!removeTarget"
@@ -162,6 +167,18 @@
       @confirm="confirmRemove"
       @close="removeTarget = null"
     />
+    <!-- V0683 83-DW: a device that holds a key goes with a confirmation, asked in the console's own dialog: an enrolled
+         device's fingerprint (this one where it can sign, else Approvals on another) removes it at once; a current
+         authenticator code removes it after a day, announced to the account's devices, which can cancel it -->
+    <StepUpConfirm v-if="removeStep" :show="true" :challenge="removeStep.challenge" :busy="removing || removeSigning"
+                   :error="removeStepError" :can-sign-here="removeDevice.canSign.value"
+                   :approvals-door="!removeDevice.canSign.value"
+                   title="Confirm removing this device"
+                   lead="This device holds a signing key. With the fingerprint of an enrolled device it is removed at once. With a current code from your authenticator app the removal waits 24 hours: your enrolled devices are told at once and can cancel it."
+                   denied-text="The removal was refused: the code typed on the approving device did not match the one shown here. Nothing was removed."
+                   expired-text="This confirmation expired. Press Remove device again."
+                   @update:show="(v: boolean) => { if (!v) removeStep = null }"
+                   @approved="removeStepApproved" @code="removeStepCode" @sign="removeStepSign" />
   </div>
 </template>
 
@@ -172,8 +189,13 @@ import Icon from '@/components/Icon.vue'
 import { useFrames } from '@/composables/useFrames'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import ConfirmActionModal from '@/components/common/ConfirmActionModal.vue'
+import StepUpConfirm from '@/components/membership/StepUpConfirm.vue'   // V0683 83-DW
+import { refusalMessage } from '@/services/api/refusal'   // V0683 83-DW
+import WaitingRemovals from '@/components/cockpit/WaitingRemovals.vue'   // V0683 83-DW
+import { waitingRemovals } from '@/services/cockpit/deviceKey'
+import { useThisDeviceApproval } from '@/composables/useThisDeviceApproval'
 import { devicePushApi, randomNtfyTopic, type PushDevice } from '@/services/api/devicePush'
-import { parseStepUp } from '@/services/membership/membership'
+import { parseStepUp, type StepUpChallenge } from '@/services/membership/membership'
 import { developerApi } from '@/services/api/developer'
 import { appLocale } from '@/services/appLocale'
 
@@ -360,23 +382,83 @@ const removeMessage = computed(() => {
 // registry answers 428 and names a challenge); once it is approved in Approvals on an enrolled device, the next press
 // sends that challenge along.
 const removeChallenge = ref<{ deviceId: number; challengeId: string } | null>(null)
+// V0683 83-PC: where the registry also takes the account's code (its 428 lists the method), the code is taken here. A
+// device whose enrolled key is out of reach is removed with the code alone, and the device in hand can then enrol as the
+// account's first one once that removal is complete. V0683 83-DW: asked in the console's own dialog (StepUpConfirm), not
+// the browser's prompt; a removal by code waits a day, announced to the account's devices, and is said as such.
+const removeStep = ref<{ deviceId: number; challenge: StepUpChallenge } | null>(null)
+const removeStepError = ref('')
+const removeSigning = ref(false)
+const removeDevice = useThisDeviceApproval()
+/** what a removal that waits does next: said as information, never as an error */
+const info = ref('')
+const removals = computed(() => waitingRemovals(devices.value as any[]))
+function waitText(due: string | null | undefined): string {
+  const at = due ? new Date(due) : null
+  const when = at && !Number.isNaN(at.getTime())
+    ? at.toLocaleString(appLocale(), { dateStyle: 'medium', timeStyle: 'short' }) : ''
+  return `The device is removed in 24 hours${when ? ` (${when})` : ''}. Your enrolled devices are told now, and any of them can cancel it.`
+}
+function detailText(e: any): string {
+  return refusalMessage(e)   // V0683 83-DW: a refusal in words, never its encoded object
+}
+async function removeWith(id: number, proof?: { challenge_id?: string; totp_code?: string }) {
+  const res = await devicePushApi.remove(id, proof)
+  removeChallenge.value = null
+  removeTarget.value = null
+  removeStep.value = null
+  info.value = res?.scheduled ? waitText(res.removal?.due_at) : ''
+  await load()
+}
+async function removeStepApproved(challengeId: string) {
+  const s = removeStep.value
+  if (!s || removing.value) return
+  removing.value = true; removeStepError.value = ''
+  try { await removeWith(s.deviceId, { challenge_id: challengeId }) }
+  catch (e: any) { removeStepError.value = detailText(e) || 'Remove failed' }
+  finally { removing.value = false }
+}
+async function removeStepCode(code: string) {
+  const s = removeStep.value
+  if (!s || removing.value) return
+  removing.value = true; removeStepError.value = ''
+  try { await removeWith(s.deviceId, { totp_code: code }) }
+  catch (e: any) {
+    removeStepError.value = e?.response?.status === 428
+      ? 'That code was not accepted. Enter a current one.' : (detailText(e) || 'Remove failed')
+  } finally { removing.value = false }
+}
+async function removeStepSign() {
+  const s = removeStep.value
+  if (!s || removeSigning.value) return
+  removeSigning.value = true; removeStepError.value = ''
+  try {
+    await removeDevice.approve(s.challenge)
+  } catch (e: any) {
+    removeStepError.value = detailText(e) || 'Your fingerprint was not confirmed, so nothing was removed.'
+    removeSigning.value = false
+    return
+  }
+  removeSigning.value = false
+  await removeStepApproved(s.challenge.challengeId)
+}
 async function confirmRemove() {
   if (!removeTarget.value) return
   removing.value = true
   const id = removeTarget.value.id
   try {
     const held = removeChallenge.value?.deviceId === id ? removeChallenge.value.challengeId : null
-    await devicePushApi.remove(id, held ? { challenge_id: held } : undefined)
-    removeChallenge.value = null
-    removeTarget.value = null
-    await load()
+    await removeWith(id, held ? { challenge_id: held } : undefined)
   } catch (e: any) {
     const step = e?.response?.status === 428 ? parseStepUp(e?.response?.data) : null
     if (step) {
       removeChallenge.value = { deviceId: id, challengeId: step.challengeId }
-      err.value = 'This device holds a signing key. Approve its removal in Approvals on an enrolled device, then press Remove again.'
+      removeTarget.value = null
+      removeStepError.value = ''
+      await removeDevice.check()
+      removeStep.value = { deviceId: id, challenge: step }
     } else {
-      err.value = e?.response?.data?.detail || e?.message || 'Remove failed'
+      err.value = refusalMessage(e, 'Remove failed')
     }
   } finally {
     removing.value = false
@@ -434,7 +516,9 @@ onMounted(() => { load(); wpRefresh() })   // wpRefresh: reflect this device's r
 .pf-qr { background: #fff; border-radius: 12px; padding: 6px; flex: 0 0 auto; }
 .pf-qr-sm { margin-top: 0.6rem; }
 .pf-pair-side { flex: 1 1 190px; min-width: 0; display: flex; flex-direction: column; gap: 0.5rem; }
-.pf-warn, .pf-err { color: #ffcc66; font-size: 0.85rem; display: flex; align-items: center; gap: 0.4rem; }
+.pf-warn, .pf-info { display: flex; gap: 0.45rem; align-items: flex-start; margin: 0; font-size: 0.85rem; line-height: 1.45; }
+.pf-tag-wait { border-color: rgba(255,170,0,0.5); color: #ffb84d; }
+.pf-err { color: #ffcc66; font-size: 0.85rem; display: flex; align-items: center; gap: 0.4rem; }
 .pf-warn :deep(svg), .pf-err :deep(svg) { width: 1rem; height: 1rem; flex: 0 0 auto; }
 .pf-err { color: #ff6b6b; }
 .pf-details { font-size: 0.8rem; opacity: 0.8; }

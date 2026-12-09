@@ -11,7 +11,9 @@
     tp-proxy pause [proxy.yaml] [M]      stop sending (all, or one mapping); records are still taken in
     tp-proxy resume [proxy.yaml] [M]     send again (a mapping's resume also closes its breaker)
     tp-proxy verify DIR                  check an evidence export offline (--key: the signer you expect;
-                                         --webhook-secret REF: the registry's signature on every delivery too)
+                                         without it, any key that signed the manifest holds; --webhook-secret
+                                         REF: the registry's signature on every delivery too; --anchors FILE or
+                                         --anchors-from SPEC: the registry's anchors, every anchored head in the chain)
     tp-proxy keygen PATH                 a new Ed25519 key for the evidence export (PEM, 0600); prints its public key
 
 The spec defaults to ./proxy.yaml (or TP_PROXY_SPEC). Exit codes: 0 done, 1 failed, 2 the spec is refused, 3 the
@@ -286,6 +288,60 @@ def cmd_dead(a) -> int:
     return 0
 
 
+def _reads(node: Any) -> List[str]:
+    """The record paths a field (or a group of fields) of a mapping reads."""
+    from .mapping import is_value_node
+    if isinstance(node, str):
+        return [node]
+    if is_value_node(node):
+        if "path" in node:
+            return [node["path"]]
+        return [p for part in node.get("concat") or [] for p in _reads(part)]
+    if isinstance(node, dict):
+        return [p for v in node.values() for p in _reads(v)]
+    if isinstance(node, list):
+        return [p for v in node for p in _reads(v)]
+    return []
+
+
+def cmd_personal(a) -> int:
+    """V0683 83-PH: the fields of a spec marked as identifying a person, with what each reads and its purpose: what leaves
+    the box about people, for the site to show (a works council, a data protection officer). Reads only the spec."""
+    spec = _read(_spec_path(a.spec), plugins=False)
+    rows = []
+    for m in spec.mappings:
+        for name, why in m.personal.items():
+            node: Any = m.fields
+            for part in name.split("."):
+                node = node[part]
+            rows.append({"mapping": m.name, "to": m.action, "field": name, "reads": _reads(node), "purpose": why})
+    _out({"spec": spec.name, "personal": rows, "count": len(rows),
+          "note": "only the fields a mapping names leave the box; these are the ones the spec marks as about a person"})
+    return 0
+
+
+def cmd_ring(a) -> int:
+    """V0683 83-PH: what a summarized mapping keeps on the box; with --summary, that summary's window proven against the
+    ring (its messages' hashes and the root they make, `holds` when every message is still there and unchanged)."""
+    from .summarize import prove
+    spec = _read(_spec_path(a.spec), plugins=False)
+    names = [m.name for m in spec.mappings if m.summarize]
+    if a.mapping and a.mapping not in names:
+        raise SpecError([f"--mapping: {a.mapping!r} is not a summarized mapping of this spec ({', '.join(names) or 'none'})"])
+    ob = _outbox(spec)
+    try:
+        if a.summary:
+            if not a.mapping:
+                raise SpecError(["--summary needs --mapping"])
+            doc = prove(ob, a.mapping, a.summary)
+            _out(doc)
+            return 0 if doc["holds"] else 1
+        _out({"ring": {n: {"rows": ob.ring_count(n)} for n in names if not a.mapping or n == a.mapping}})
+        return 0
+    finally:
+        ob.close()
+
+
 def cmd_replay(a) -> int:
     if not (a.all or a.mapping or a.key):
         raise SpecError(["replay what: --all, --mapping M or --key K"])
@@ -321,11 +377,48 @@ def cmd_switch(a, on: bool) -> int:
     return 0
 
 
-def cmd_verify(a) -> int:
+async def fetch_anchors(spec: Spec, *, transport: Optional[httpx.AsyncBaseTransport] = None) -> Any:
+    """V0683 83-PH: the registry's evidence anchors for the spec's agent, read with the agent's own token
+    (GET /api/v1/agents/me/evidence-anchors). Raises PluginError when the registry does not list them."""
+    from .plugins import Refused, Retry
+    from .registry import RegistryClient
+    did = str(spec.value(spec.identity["agent_did"]))
+    ident = Identity(spec.registry, did, str(spec.value(spec.identity["client_id"])),
+                     str(spec.value(spec.identity["client_secret"])), transport=transport)
+    client = RegistryClient(ident, transport=transport)
+    try:
+        r = await client.call("GET", "/api/v1/agents/me/evidence-anchors")
+    except (Refused, Retry) as e:
+        raise PluginError(f"the anchors could not be read from {spec.registry}: {e.detail}") from None
+    finally:
+        await client.aclose()
+    if r.status_code != 200:
+        raise PluginError(f"the anchors could not be read from {spec.registry}: HTTP {r.status_code}")
+    try:
+        return r.json()
+    except ValueError:
+        raise PluginError(f"the anchors from {spec.registry} are not JSON") from None
+
+
+def cmd_verify(a, transport=None) -> int:
     from .evidence import verify
     from .spec import resolve
     secret = resolve(a.webhook_secret, base=Path.cwd()) if a.webhook_secret else None
-    problems, summary = verify(a.dir, public_key=a.key, webhook_secret=secret)
+    anchors = None
+    if a.anchors and a.anchors_from:
+        raise SpecError(["verify: --anchors (a file) or --anchors-from (a spec to read them with), not both"])
+    if a.anchors:
+        try:
+            anchors = json.loads(Path(a.anchors).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise PluginError(f"{a.anchors}: the anchors cannot be read ({e})") from None
+    elif a.anchors_from:
+        spec = _read(a.anchors_from, plugins=False)
+        if not spec.identity or not spec.registry:
+            raise SpecError([f"{a.anchors_from}: --anchors-from reads the anchors as the spec's agent, which this spec "
+                             f"does not name"])
+        anchors = asyncio.run(fetch_anchors(spec, transport=transport))
+    problems, summary = verify(a.dir, public_key=a.key, webhook_secret=secret, anchors=anchors)
     _out({"holds": not problems, "problems": problems, **summary})
     return 0 if not problems else EXIT_FAILED
 
@@ -402,6 +495,12 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("spec", nargs="?")
     s.add_argument("--mapping")
     s.add_argument("--limit", type=int, default=1000)
+    s = sub.add_parser("personal", help="the fields marked as identifying a person, with their purpose")
+    s.add_argument("spec", nargs="?")
+    s = sub.add_parser("ring", help="the raw messages a summarized mapping keeps on the box; prove a summary's window")
+    s.add_argument("spec", nargs="?")
+    s.add_argument("--mapping")
+    s.add_argument("--summary", help="a summary's record id (summary:FIRST-LAST): its window read back and its root made again")
     s = sub.add_parser("replay", help="send dead letters again")
     s.add_argument("spec", nargs="?")
     s.add_argument("--mapping")
@@ -409,8 +508,13 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--all", action="store_true")
     s = sub.add_parser("verify", help="check an evidence export offline")
     s.add_argument("dir")
-    s.add_argument("--key", help="the signer's public key (base64) you expect")
+    s.add_argument("--key", help="the signer's public key (base64) you expect; without it, any key that signed the "
+                                 "manifest holds")
     s.add_argument("--webhook-secret", help="a reference (env:NAME, file:/path) to the registry webhook's secret")
+    s.add_argument("--anchors", help="a file holding the registry's evidence anchors for the agent (what "
+                                     "GET /api/v1/agents/me/evidence-anchors answers): every anchored head must be "
+                                     "in the chain, and the manifest signed by a key an anchor pinned")
+    s.add_argument("--anchors-from", help="a spec whose agent reads the anchors from its registry (the same check)")
     s = sub.add_parser("quantum-card", help="print the quantum workload card extension for this spec's backend")
     s.add_argument("spec", nargs="?")
     s.add_argument("--section", help="which quantum section to read, when the spec has several")
@@ -454,10 +558,14 @@ def main(argv: Optional[List[str]] = None, *, transport: Optional[httpx.AsyncBas
             return cmd_dead(a)
         if a.cmd == "replay":
             return cmd_replay(a)
+        if a.cmd == "personal":
+            return cmd_personal(a)
+        if a.cmd == "ring":
+            return cmd_ring(a)
         if a.cmd in ("pause", "resume"):
             return cmd_switch(a, a.cmd == "pause")
         if a.cmd == "verify":
-            return cmd_verify(a)
+            return cmd_verify(a, transport)
         if a.cmd == "keygen":
             return cmd_keygen(a)
         if a.cmd == "quantum-card":

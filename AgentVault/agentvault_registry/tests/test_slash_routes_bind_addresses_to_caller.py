@@ -44,6 +44,12 @@ OWN_ID = f"spiffe://{OWN}/service/registry"
 LICENCE_ID = "spiffe://theprotocol.cloud/service/registry-did:theprotocol:cloud:somebody"
 
 
+@pytest.fixture(autouse=True)
+def _no_funds_holds(monkeypatch):
+    from tests._doubles import no_funds_holds
+    no_funds_holds(monkeypatch)
+
+
 def _row(name, url, td, kind, *, auto=True):
     return types.SimpleNamespace(id=hash(name) % 1000, name=name, base_url=url, trust_domain=td, peer_type=kind,
                                  spiffe_id=None, status="ACTIVE", auto_slash_enabled=auto,

@@ -47,7 +47,7 @@ from . import quantum_receipts as qr
 
 logger = logging.getLogger(__name__)
 
-REGISTRY_KINDS = ("schema", "hash_match")
+REGISTRY_KINDS = ("schema", "hash_match", "tolerance")   # V0683 83-PH: tolerance waits for its opening
 DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema"
 MAX_SCHEMA_BYTES = 16_000        # the schema's canonical JSON; the whole agreement stays under acceptance.MAX_AGREEMENT_BYTES
 MAX_SCHEMA_DEPTH = 32            # subschemas inside subschemas
@@ -109,6 +109,9 @@ def params_problems(kind: str, params: Any) -> List[str]:
         if set(params) != {"schema"}:
             return ["params: {schema: <a JSON Schema object>} and nothing else"]
         return schema_problems(params["schema"])
+    if kind == "tolerance":   # V0683 83-PH: services/numeric_tolerance's parameters
+        from . import acceptance_tolerance as tol
+        return tol.params_problems(params)
     return [f"params: {kind} is not a kind the registry checks"]
 
 
@@ -416,7 +419,14 @@ async def verdict_now(db, rail: str, ref: str, seq: Optional[int] = None) -> Opt
             if standing is not None:
                 return standing
             agreed = agreement["agreement"]
-            outcome, reason = await asyncio.to_thread(verdict_of, agreed, deliverable_of(rail, row), current)
+            if agreed.get("kind") == "tolerance":   # V0683 83-PH: its outcome needs the poster's opening
+                from . import acceptance_tolerance as tol
+                found = tol.without_opening(agreed, verdicts)
+                if found is None:
+                    return None
+                outcome, reason = found
+            else:
+                outcome, reason = await asyncio.to_thread(verdict_of, agreed, deliverable_of(rail, row), current)
             await acc.record_registry_verdict(db, rail=rail, ref=ref, seq=seq, outcome=outcome, evidence_digest=current, reason=reason)
             _a, verdicts = await acc.recorded(db, rail, ref, seq)
             mine = acc.verdict_for(verdicts, current)

@@ -244,11 +244,21 @@ async def smart_send(
         headers["X-Capability-Token"] = _cap
     if idempotency_key:
         headers["Idempotency-Key"] = idempotency_key
+    # V0680 79-RB: a settlement of an earlier commitment keeps its marker through this hop. It is checked against THIS request's own key and
+    # body, then made again over the inner request's exact body (services/regulated_transfers); a request without one is forwarded as before
+    from ..services import regulated_transfers as _rt
+    _inner_body = None
+    if await _rt.request_settles(request, idempotency_key):
+        _inner_body, _marked = _rt.settlement_request(dec.body, idempotency_key)
+        headers.update(_marked)
 
     t0 = time.time()
     try:
         client = _get_send_client()
-        resp = await client.post(f"{_SELF_BASE}{dec.endpoint}", json=dec.body, headers=headers)
+        if _inner_body is not None:
+            resp = await client.post(f"{_SELF_BASE}{dec.endpoint}", content=_inner_body, headers=headers)
+        else:
+            resp = await client.post(f"{_SELF_BASE}{dec.endpoint}", json=dec.body, headers=headers)
     except Exception as e:
         logger.error(f"[SMART-SEND] dispatch error ({dec.method} {dec.endpoint}): {e}")
         # §REPATLANE (V0603): a connection never made reached nothing, and the answer says so; any other failure here

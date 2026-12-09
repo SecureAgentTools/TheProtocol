@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+from datetime import timedelta
 from decimal import Decimal
 
 from sqlalchemy import text
@@ -21,6 +22,9 @@ _task = None
 _stop = False
 _INTERVAL = int(os.getenv("GUILD_REAPER_INTERVAL_SECONDS", "60"))
 DEFAULT_LAPSE_DAYS = 7
+# V0683 83-FE: how many pages (of their batch size) the stuck and the abandoned sweeps read past orders that wait
+STUCK_PAGES = 20
+ABANDONED_PAGES = 20
 
 
 def lapse_days() -> int:
@@ -212,14 +216,37 @@ async def _sweep_stuck_money_states(db) -> int:
     retry exactly-once too. Δ-neutral by construction."""
     stuck_min = int(os.getenv("GUILD_STUCK_MONEY_MINUTES", "30"))
     recovered = 0
-    rows = (await db.execute(text(
-        "SELECT o.id, o.status, o.poster_did, o.worker_did, o.payee_did, o.bounty, o.fee_bps, "
-        "       o.worker_home_registry, o.resolved_worker_amt "
-        "FROM guild_work_orders o "
-        "WHERE o.status IN ('settling','resolving') "
-        "AND COALESCE((SELECT MAX(e.created_at) FROM guild_order_events e WHERE e.order_id=o.id), o.created_at) "
-        "    <= now() - (:m * interval '1 minute') LIMIT 10"
-    ), {"m": stuck_min})).mappings().all()
+    # V0683 83-FE: a local settle whose poster's funds are held waits (it is driven again once the hold ends). Those
+    # orders are passed over in the query and the sweep pages on, so they never fill its batch; the holds are read once
+    # per sweep, quietly, and while they cannot be read no local settle is driven again.
+    from agentvault_registry.services import funds_hold as _fh
+    waiting = await _fh.waiting_purses(db)
+
+    async def _waits(o) -> bool:
+        if o["status"] != "settling" or o["worker_home_registry"]:
+            return False
+        return waiting is None or await _fh.waits_in(db, waiting, o["poster_did"], o["payee_did"] or o["worker_did"])
+
+    rows = []
+    after = ""
+    for _ in range(STUCK_PAGES):
+        page = (await db.execute(text(
+            "SELECT o.id, o.status, o.poster_did, o.worker_did, o.payee_did, o.bounty, o.fee_bps, "
+            "       o.worker_home_registry, o.resolved_worker_amt "
+            "FROM guild_work_orders o "
+            "WHERE o.status IN ('settling','resolving') "
+            "AND COALESCE((SELECT MAX(e.created_at) FROM guild_order_events e WHERE e.order_id=o.id), o.created_at) "
+            "    <= now() - (:m * interval '1 minute') "
+            "AND NOT (o.status = 'settling' AND COALESCE(o.worker_home_registry, '') = '' AND o.poster_did = ANY(:w) "
+            "         AND COALESCE(o.payee_did, o.worker_did) IS DISTINCT FROM o.poster_did) "
+            "AND o.id > :after ORDER BY o.id LIMIT 10"
+        ), {"m": stuck_min, "w": sorted(waiting or ()), "after": after})).mappings().all()
+        for o in page:
+            if not await _waits(o):
+                rows.append(o)
+        if len(page) < 10 or len(rows) >= 10:
+            break
+        after = page[-1]["id"]
     for o in rows:
         oid = o["id"]
         try:
@@ -268,6 +295,9 @@ async def _sweep_stuck_money_states(db) -> int:
             fee = (bounty * D(_order_fee_bps(dict(o))) / D(10000)).quantize(D("0.0000000001"))
             payout = bounty - fee
             payee = o["payee_did"] or o["worker_did"]
+            # V0682 82-FH: a stuck payout of the poster's bounty waits while the poster's funds are held (re-driven after)
+            if waiting is None or await _fh.waits_in(db, waiting, o["poster_did"], payee):
+                continue
             await _payout_with_royalty(db, payee, payout, oid)
             await db.execute(text(
                 "UPDATE guild_work_orders SET status='settled', fee_charged=:f, settled_at=now() "
@@ -311,23 +341,43 @@ async def _sweep_abandoned_submitted(db) -> int:
     # GUILD_ACCEPTANCE_MODE=off nothing of it counts, as before
     from agentvault_registry.services import acceptance as _acc
     _waiting = f" AND NOT {_acc.REAPER_WAITING_SQL}" if _acc.mode() != "off" else ""
-    rows = (await db.execute(text(
-        "SELECT id, poster_did, worker_did FROM guild_work_orders "
-        "WHERE status='submitted' AND submitted_at IS NOT NULL "
-        "AND submitted_at <= now() - (:d * interval '1 day') "
-        "AND NOT EXISTS (SELECT 1 FROM code_changes c WHERE c.order_id = guild_work_orders.id "
-        f"AND c.state IN ({_cc_states})){_waiting} LIMIT 20"
-    ), {"d": days})).mappings().all()
-    for o in rows:
-        try:
-            if await _flag_disputed(db, o["id"], o["poster_did"], o["worker_did"],
-                                    {"reason": "submitted_timeout", "days": days},
-                                    from_status="submitted"):
-                swept += 1
-                logger.info("[GUILD-REAPER] abandoned 'submitted' %s → disputed (poster silent %sd)", o["id"], days)
-        except Exception as e:  # noqa: BLE001
-            await db.rollback()
-            logger.warning("[GUILD-REAPER] submitted-timeout sweep failed %s: %s", o["id"], e)
+    # V0683 83-FE: a poster whose funds are held cannot pay, so it is not silent: no dispute while the hold stands, nor
+    # within the deadline grace after it ends (an eval bounty's settle is made again then, services/funds_hold
+    # .redrive_waiting). Their orders are passed over in the query and the sweep pages on (oldest first), so they never
+    # fill its batch; the holds are read once per sweep, and an unreadable read disputes nothing.
+    from agentvault_registry.services import funds_hold as _fh
+    from agentvault_registry.services.deadline_grace import grace_hours
+    waiting = await _fh.waiting_purses(db, grace=timedelta(hours=grace_hours()))
+    if waiting is None:
+        return 0
+    after = None
+    for _ in range(ABANDONED_PAGES):
+        rows = (await db.execute(text(
+            "SELECT id, poster_did, worker_did, submitted_at FROM guild_work_orders "
+            "WHERE status='submitted' AND submitted_at IS NOT NULL "
+            "AND submitted_at <= now() - (:d * interval '1 day') "
+            "AND NOT EXISTS (SELECT 1 FROM code_changes c WHERE c.order_id = guild_work_orders.id "
+            f"AND c.state IN ({_cc_states})){_waiting} "
+            "AND NOT (poster_did = ANY(:w) AND worker_did IS DISTINCT FROM poster_did) "
+            "AND (CAST(:at AS timestamptz) IS NULL OR (submitted_at, id) > (CAST(:at AS timestamptz), :aid)) "
+            "ORDER BY submitted_at, id LIMIT 20"
+        ), {"d": days, "w": sorted(waiting), "at": after[0] if after else None,
+            "aid": after[1] if after else ""})).mappings().all()
+        for o in rows:
+            try:
+                if await _fh.waits_in(db, waiting, o["poster_did"], o["worker_did"]):
+                    continue
+                if await _flag_disputed(db, o["id"], o["poster_did"], o["worker_did"],
+                                        {"reason": "submitted_timeout", "days": days},
+                                        from_status="submitted"):
+                    swept += 1
+                    logger.info("[GUILD-REAPER] abandoned 'submitted' %s → disputed (poster silent %sd)", o["id"], days)
+            except Exception as e:  # noqa: BLE001
+                await db.rollback()
+                logger.warning("[GUILD-REAPER] submitted-timeout sweep failed %s: %s", o["id"], e)
+        if len(rows) < 20 or swept >= 20:
+            break
+        after = (rows[-1]["submitted_at"], rows[-1]["id"])
     return swept
 
 

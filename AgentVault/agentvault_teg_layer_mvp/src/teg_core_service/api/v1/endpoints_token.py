@@ -1,4 +1,5 @@
 """Token-related API endpoints"""
+from contextvars import ContextVar
 from decimal import Decimal
 from datetime import datetime, timezone
 from typing import Annotated, Optional
@@ -10,6 +11,8 @@ from starlette.status import HTTP_400_BAD_REQUEST, HTTP_404_NOT_FOUND
 from ...api.auth import get_current_agent, verify_admin_key
 from ...core.config import get_settings
 from ...core.error_handling import TEGException, ErrorCode, insufficient_balance_error, transaction_not_found_error, validation_error
+from ...core.suspension import debit_refusal, refuse_if_suspended  # V0682 82-S1
+from ...core import funds_hold as _funds_hold  # V0682 82-FH
 from ...database.db_session import get_db
 from ...database.crud import AgentCRUD, TransferService, TransactionCRUD, ReputationService, SystemConfigCRUD, ReputationSignalAlreadyApplied
 from ...database.models import TransactionStatus
@@ -111,46 +114,15 @@ async def transfer_tokens(
             except Exception:
                 pass  # If parsing fails, continue with new transfer
     
-    # Check if sender is suspended
-    is_suspended, suspension_data = AgentCRUD.is_agent_suspended(db, sender_id)
-    if is_suspended:
-        suspension_reason = suspension_data.get("reason", "Unknown reason") if suspension_data else "Unknown reason"
-        raise TEGException(
-            status_code=403,
-            error_code=ErrorCode.AUTH_AGENT_SUSPENDED,
-            message=f"Your account is suspended and cannot perform transfers",
-            detail=f"Reason: {suspension_reason}"
-        )
-    
-    # Validate amount meets minimum
-    if request.amount < Decimal(str(settings.min_transfer_amount)):
-        raise validation_error(
-            "amount", 
-            str(request.amount), 
-            f"Must be at least {settings.min_transfer_amount}"
-        )
-    
-    # Validate amount doesn't exceed maximum (if set)
-    if settings.max_transfer_amount and request.amount > Decimal(str(settings.max_transfer_amount)):
-        raise validation_error(
-            "amount", 
-            str(request.amount), 
-            f"Must not exceed {settings.max_transfer_amount}"
-        )
-    
-    # Prevent self-transfer
-    if sender_id == request.receiver_agent_id:
-        raise TEGException(
-            status_code=HTTP_400_BAD_REQUEST,
-            error_code=ErrorCode.BIZ_SELF_TRANSFER,
-            message="Cannot transfer units to yourself"
-        )
-
     # Durable idempotency claim (teg_idempotency_records) — upgrades the legacy
     # SystemConfig check-then-act above (kept as a read-only fallback for records
     # written pre-upgrade). Sender-scoped so one agent can never replay another's
     # cached result; claimed BEFORE any money moves; concurrent same-key → 409.
-    from .endpoints_treasury import _idem_claim, _idem_complete, _idem_fail
+    # V0682 82-SM: claimed BEFORE the checks below, so a transfer that completed answers a retry under its key with
+    # its stored result whatever the account's state is now (a suspension or a hold placed after it completed does not
+    # turn the retry of a finished transfer into a refusal). A check that refuses after the claim frees the key:
+    # nothing moved, and the same key goes through once the refusal no longer applies.
+    from .endpoints_treasury import _idem_claim, _idem_complete, _idem_fail, _idem_release
     _idem_scoped = None
     if idempotency_key:
         _idem_scoped = f"xfer:{sender_id}:{idempotency_key}"
@@ -163,6 +135,42 @@ async def transfer_tokens(
                            "amount": str(request.amount)})
     if _cached is not None:
         return TokenTransferResponse(**_cached)
+
+    try:
+        # Check if sender is suspended (V0682 82-S1: core/suspension, which fails closed and writes nothing)
+        refuse_if_suspended(db, sender_id, "/api/v1/token/transfer")
+        # V0682 82-FH: a held sender's units stay in its account (core/funds_hold); the debit counts the fee
+        _funds_hold.refuse_if_held(
+            db, sender_id, "/api/v1/token/transfer",
+            debit=lambda: request.amount + (request.fee_amount if request.fee_amount is not None
+                                            else SystemConfigCRUD.get_transfer_fee(db)))
+
+        # Validate amount meets minimum
+        if request.amount < Decimal(str(settings.min_transfer_amount)):
+            raise validation_error(
+                "amount",
+                str(request.amount),
+                f"Must be at least {settings.min_transfer_amount}"
+            )
+
+        # Validate amount doesn't exceed maximum (if set)
+        if settings.max_transfer_amount and request.amount > Decimal(str(settings.max_transfer_amount)):
+            raise validation_error(
+                "amount",
+                str(request.amount),
+                f"Must not exceed {settings.max_transfer_amount}"
+            )
+
+        # Prevent self-transfer
+        if sender_id == request.receiver_agent_id:
+            raise TEGException(
+                status_code=HTTP_400_BAD_REQUEST,
+                error_code=ErrorCode.BIZ_SELF_TRANSFER,
+                message="Cannot transfer units to yourself"
+            )
+    except Exception as _refused:
+        _idem_release(db, _idem_scoped, {"error": str(_refused)[:200]})
+        raise
 
     # --- Phase 1 scaling: batch writer path ---
     from ...database.batch_writer import get_batch_writer
@@ -209,6 +217,13 @@ async def transfer_tokens(
                 error_code=ErrorCode.BIZ_TRANSFER_FAILED,
                 message=str(e)
             )
+        except Exception as e:
+            # V0682 82-FH: the funds hold's database check refused this item's debit (core/funds_hold); nothing moved
+            if not _funds_hold.is_backstop_refusal(e):
+                raise
+            if not _moved:
+                _idem_fail(db, _idem_scoped, {"error": "agent_funds_held"})
+            raise _funds_hold.backstop_refusal(sender_id, e) from e
 
     try:
         # Execute transfer with transaction safety
@@ -257,7 +272,10 @@ async def transfer_tokens(
             error_code=ErrorCode.VALIDATION_INVALID_INPUT,
             message=str(e)
         )
-    except TEGException:
+    except TEGException as e:
+        # V0682 82-FH: the funds hold's database check refused the debit (nothing moved): free the key for a retry
+        if not _moved and e.error_code == ErrorCode.BIZ_FUNDS_HELD:
+            _idem_fail(db, _idem_scoped, {"error": "agent_funds_held"})
         raise
     except Exception as e:
         if not _moved:
@@ -297,6 +315,11 @@ async def transfer_to_system(
     
     The transfer is atomic - either completes fully or rolls back.
     """
+    # V0682 82-S1: a suspended sender moves nothing (core/suspension)
+    refuse_if_suspended(db, sender_id, "/api/v1/token/transfer/to-system")
+    # V0682 82-FH: nor does a held one (core/funds_hold)
+    _funds_hold.refuse_if_held(db, sender_id, "/api/v1/token/transfer/to-system", debit=request.amount)
+
     # Validate system account type
     if request.system_account_type != "treasury":
         raise TEGException(
@@ -346,6 +369,8 @@ async def transfer_to_system(
             timestamp=transaction.timestamp
         )
         
+    except TEGException:
+        raise   # V0682 82-FH: a 423 from the funds hold's database check stays a 423
     except ValueError as e:
         if "Insufficient balance" in str(e):
             raise TEGException(
@@ -796,6 +821,7 @@ async def bulk_transfer_tokens(
     # (rejected before locking), 'ok' (committed), 'post_failed' (rejected
     # at integrity/balance check after locking).
     entries: list[dict] = []
+    _held_debits: dict = {}   # V0682 82-FH: each sender's debits so far in this batch
     for item in request.transfers:
         entry: dict = {"item": item, "status": "pending"}
         try:
@@ -810,15 +836,18 @@ async def bulk_transfer_tokens(
             if _max_amount is not None and amount > _max_amount:
                 raise ValueError(f"Amount {amount} exceeds maximum {_max_amount}")
 
-            try:
-                _is_susp, _susp_data = AgentCRUD.is_agent_suspended(
-                    db, item.sender_agent_id
-                )
-            except Exception:
-                _is_susp, _susp_data = False, None
-            if _is_susp:
-                _reason = (_susp_data or {}).get("reason", "unknown") if _susp_data else "unknown"
-                raise ValueError(f"Sender suspended: {_reason}")
+            # V0682 82-S1: core/suspension; a check that cannot read the sender fails the item (it never reads
+            # "not suspended").
+            _why = debit_refusal(db, item.sender_agent_id, "/api/v1/token/transfer/bulk")
+            if _why:
+                raise ValueError(_why)
+            # V0682 82-FH: core/funds_hold, counting the sender's earlier items of this batch
+            _earlier = _held_debits.get(item.sender_agent_id, Decimal("0"))
+            _why = _funds_hold.held_refusal(db, item.sender_agent_id, "/api/v1/token/transfer/bulk",
+                                            debit=_earlier + total_deduction)
+            if _why:
+                raise ValueError(_why)
+            _held_debits[item.sender_agent_id] = _earlier + total_deduction
 
             entry["amount"] = amount
             entry["fee_amount"] = fee_amount
@@ -961,6 +990,8 @@ async def bulk_transfer_tokens(
             db.execute(sa_insert(TEGTransaction.__table__).values(tx_inserts))
         except Exception as _exc:
             db.rollback()
+            if not _BULK_CHECKED_AGAIN.get() and _funds_hold.is_backstop_refusal(_exc):
+                return await _check_again(request, is_admin, db, _exc)
             catastrophic_error = str(_exc)
             _bulk_logger.error(
                 "[BulkTransfer] multi-row INSERT failed: %s — rolling back batch",
@@ -973,6 +1004,8 @@ async def bulk_transfer_tokens(
             db.commit()
         except Exception as _exc:
             db.rollback()
+            if not _BULK_CHECKED_AGAIN.get() and _funds_hold.is_backstop_refusal(_exc):
+                return await _check_again(request, is_admin, db, _exc)
             catastrophic_error = str(_exc)
             _bulk_logger.error(
                 "[BulkTransfer] commit failed: %s — rolling back batch", _exc,
@@ -1027,3 +1060,21 @@ async def bulk_transfer_tokens(
         failed=failed,
         results=results,
     )
+
+
+# V0683 83-FE: set while a batch is checked a second time (_check_again), so it is checked again at most once
+_BULK_CHECKED_AGAIN: ContextVar[bool] = ContextVar("teg_bulk_checked_again", default=False)
+
+
+async def _check_again(request: BulkTransferRequest, is_admin: bool, db: Session, exc: Exception):
+    """V0683 83-FE: the database check refused a held sender's debit at the commit, so a funds hold landed after that
+    sender's item was checked. Nothing of the batch moved (rolled back); check every item again, once: the held sender's
+    items fail with the hold's refusal and the rest of the batch moves."""
+    import logging
+    logging.getLogger(__name__).warning(
+        "[BulkTransfer] a funds hold landed during the batch (%s); checking the batch again", str(exc)[:200])
+    token = _BULK_CHECKED_AGAIN.set(True)
+    try:
+        return await bulk_transfer_tokens(request, is_admin, db)
+    finally:
+        _BULK_CHECKED_AGAIN.reset(token)

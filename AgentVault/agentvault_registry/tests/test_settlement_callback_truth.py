@@ -106,7 +106,7 @@ def test_a_settlement_not_pending_is_answered_as_before(monkeypatch):
 
 
 def test_approve_says_it_too():
-    src = inspect.getsource(fd.approve_settlement)
+    src = inspect.getsource(fd._approve_settlement)   # V0683 83-FE: the route runs it as one decision at a time
     assert '"origin_notified": told' in src and "_tell_origin(settlement, confirmation" in src
     assert '"origin_not_notified: "' in src
     assert "client.post(" not in src          # one way to call the origin back, the helper's

@@ -803,6 +803,34 @@ async def active_key_jwk(db) -> Optional[Dict[str, Any]]:
     return dict(row.public_jwk) if row is not None else None
 
 
+async def stated_genesis(db: Any = None) -> Tuple[Optional[str], Optional[str]]:
+    """V0681 80-OG: the genesis this registry's /public/registry-config states, the anchor a console checks a regulator's licence
+    against (the console's services/regulator/licenceAnchor.readGenesisAnchor: the card's Verify door, its plates, the regulator pages).
+    The network this registry is configured with (FEDERATION_GENESIS_TRUST_DOMAIN, FEDERATION_GENESIS_CERT_HASH) when set; else, on a
+    cloud operator (OPERATOR_DID), the root it already follows: the genesis certificate its parent handed over, which install_from_parent
+    verified and stored as `root` (its trust domain, and its hash as the pin). A READ for the console only: configured(), the licence sync
+    worker and every verdict keep reading the env (genesis_trust_domain), so nothing on the server starts judging peers. (None, None) when
+    neither names one, or the table cannot be read."""
+    gtd = genesis_trust_domain()
+    if gtd:
+        return gtd, (genesis_cert_pin() or None)
+    if not (os.getenv("OPERATOR_DID") or "").strip():
+        return None, None
+    try:
+        if db is not None:
+            root = await get_cert(db, "root")
+        else:
+            from ..database import get_db_context
+            async with get_db_context() as own:
+                root = await get_cert(own, "root")
+    except Exception as e:  # noqa: BLE001 - the public config must answer; no anchor is stated then, as before
+        logger.warning("[FEDLICENCE] the root this operator follows could not be read for the public config (%s)", e)
+        return None, None
+    if root is None or str(getattr(root, "type", "") or "") != "genesis":
+        return None, None
+    return (normalize_trust_domain(getattr(root, "sub_trust_domain", "")) or None), (str(getattr(root, "hash", "") or "").lower() or None)
+
+
 def configured() -> bool:
     """A network is configured here (a genesis trust domain named, or licensing switched on). Without it and without a
     held licence, the CARD carries no licence block at all: a frame on an image that knows licences, in a network that

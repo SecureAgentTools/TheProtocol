@@ -74,6 +74,15 @@ def page_at(public_url: Optional[str], slug: Optional[str]) -> Optional[str]:
     return f"{origin}/ui/#/firms?org={quote(slug, safe='')}"
 
 
+def feed_at(public_url: Optional[str], org_id: str) -> Optional[str]:
+    """V0674 74-X5: the organization's public work-record feed on its registry's own address (the registry says only WHETHER its books
+    are open; where they are is rebuilt here from the address this Directory reads the registry at, never taken from the feed)."""
+    origin = origin_of(public_url)
+    if not origin or not org_id:
+        return None
+    return f"{origin}/api/v1/organizations/{quote(str(org_id), safe='')}/public-feed"
+
+
 def home(name: str, public_url: Optional[str]) -> Dict[str, Optional[str]]:
     origin = origin_of(public_url)
     return {"name": name, "origin": origin, "console": f"{origin}/ui" if origin else None}
@@ -90,10 +99,24 @@ def org_row(item: Dict[str, Any], source: str, public_url: Optional[str]) -> Opt
     def _n(k: str) -> Optional[int]:
         v = item.get(k)
         return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
+
+    def _whole(v: Any) -> Optional[int]:
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+    # V0674 74-X5: the work the firm's AGENTS did and posted as themselves (V0658's `member_work`) and whether its books are open
+    # (`open_books`), each kept as its home stated it. Both halves of the work or neither (a half is not a statement), a boolean or
+    # nothing: what the registry does not state stays None here ("not stated"), never zero and never a closed book.
+    mw = item.get("member_work") if isinstance(item.get("member_work"), dict) else {}
+    jobs, commissioned = _whole(mw.get("jobs")), _whole(mw.get("commissioned"))
+    if jobs is None or commissioned is None:
+        jobs = commissioned = None
+    books = item.get("open_books")
+    books = (1 if books else 0) if isinstance(books, bool) else None
     return {"id": f"{source}:{oid}", "org_id": oid, "source": source, "slug": slug, "name": name,
             "description": _str(item.get("description"), 1000), "website": web(item.get("website")),
             "logo": logo_at(public_url, oid, item.get("logo")), "page": page_at(public_url, slug),
-            "member_count": _n("member_count"), "agent_count": _n("agent_count"), "settled_work": _n("settled_work")}
+            "member_count": _n("member_count"), "agent_count": _n("agent_count"), "settled_work": _n("settled_work"),
+            "member_jobs": jobs, "member_commissioned": commissioned,
+            "open_books": books, "feed": feed_at(public_url, oid) if books == 1 else None}
 
 
 def org_mark_from_card(cd: Any, source: str, public_url: Optional[str]) -> Optional[Dict[str, Any]]:

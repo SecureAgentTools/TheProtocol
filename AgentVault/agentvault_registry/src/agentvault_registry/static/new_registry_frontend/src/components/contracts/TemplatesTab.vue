@@ -59,7 +59,7 @@
             <span v-if="t.verified" class="tpl-chip tpl-chip--verified">verified</span>
           </div>
           <div class="tpl-actions">
-            <button class="tpl-btn tpl-btn--ghost" @click="openDetail(t)">Details</button>
+            <button class="tpl-btn tpl-btn--ghost" data-tour="tpl-details" @click="openDetail(t)">Details</button>
             <button class="tpl-btn tpl-btn--primary" :disabled="busy === t.id" @click="useTemplate(t)">
               {{ busy === t.id ? 'Working…' : useLabel(t) }}
             </button>
@@ -86,7 +86,7 @@
                (which carries none) as an empty table: a template with versions drawn as one without -->
           <ReadFailedNotice v-if="detailFailed" dense data-testid="tpl-detail-unread" :retry="retryDetail"
             text="This template's versions could not be read just now." />
-          <table v-else class="tpl-vtable">
+          <table v-else class="tpl-vtable" data-tour="tpl-versions">
             <thead><tr><th>v</th><th>changelog</th><th>state</th><th>content hash</th><th></th></tr></thead>
             <tbody>
               <tr v-for="v in detail.versions || []" :key="v.id">
@@ -168,7 +168,7 @@
           </div>
           <p v-if="createHint" class="tpl-err" data-tour="tpl-create-hint">{{ createHint }}</p>
           <div class="tpl-actions">
-            <button class="tpl-btn tpl-btn--ghost" @click="showCreate = false">Cancel</button>
+            <button class="tpl-btn tpl-btn--ghost" data-tour="tpl-create-cancel" @click="showCreate = false">Cancel</button>
             <button class="tpl-btn tpl-btn--primary" data-tour="tpl-create-submit"
                     :disabled="!createValid || busy === '__create'" @click="submitCreate">
               {{ busy === '__create' ? 'Creating…' : 'Create draft' }}

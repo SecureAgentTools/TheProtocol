@@ -1,37 +1,30 @@
 """Cross-Frame Blocklist Propagation Flow (Phase 12.2 — 2026-04-28).
 
 Tests Phase 10 #4 (federation_blocklist proxy + reactor cross-frame fanout)
-end-to-end across Sandbox-B (peer registry, fully modernized) and the three
-sandbox operators (alpha + beta + gamma — sovereign nodes still on older
-operator image).
+from the registry the flow runs in: suspending an agent there fires the
+AgentSuspended reactor, which calls every ACTIVE peer's federation blocklist
+route; reinstating it fires the unblock the same way.
 
-The test respects decentralized architecture — each peer's state is queried
-INDEPENDENTLY via docker exec into that peer's own container, never inferred
-from the mainframe's view. There is no hub-and-spoke shortcut.
-
-What "fully validated" looks like across peer types today (sandbox):
-  • Sandbox-B (peer registry, modernized): block on mainframe → cross-frame
-    fanout proxies → Sandbox-B's federation_blocklist receives → its local
-    TEG Redis SET gets the DID. Sovereign-state check via direct query of
-    Sandbox-B's own TEG.
-  • Sandbox operators (alpha/beta/gamma, on `:reactor-sandbox-2026-04-27`
-    image which predates Phase 10 #4): block on mainframe → cross-frame
-    fanout proxies → operator's federation_blocklist endpoint returns 404
-    (endpoint does not exist in the older image yet). The HTTP call IS
-    delivered (visible in operator registry access logs). Once operators are
-    rebuilt + pushed (the deferred image-rebuild work), the call will
-    succeed and operators' TEG SETs will populate.
+V0682 82-SM: each peer's state is read only through what the flow can reach
+from inside its registry, and today nothing there reads it:
+  • no route on a peer's registry (Sandbox-B's or an operator's) reads its
+    TEG's blocklist: the peer's federation blocklist route takes block and
+    unblock only;
+  • the fan-out's result for each peer is written only to this registry's log.
+So the fan-out row and each peer's row say NOT MEASURED with that reason,
+never healthy. Peers are named by their labels (Sandbox-B, the sandbox
+operators' labels), never by a container or host name; the flow runs no
+docker exec and reads no container log. Outside its target registry it calls
+nothing and says why.
 
 Sequence:
   1.  Onboard a fresh agent on mainframe (Sandbox A).
   2.  Suspend agent → AgentSuspendedReactor fires cross-frame fanout.
-  3.  Verify mainframe reactor logs show a fanout attempt to all peers.
-  4.  Verify Sandbox-B's TEG Redis SET independently has the DID
-      (sovereign-state check via Sandbox-B's own /admin/agents/blocklist).
-  5.  For each operator: verify the federation_blocklist HTTP call arrived
-      at the operator's registry (delivery confirmed via operator access log).
-  6.  Reinstate.
-  7.  Verify Sandbox-B's TEG cleared.
+  3.  The fan-out's per-peer result: not measured (above).
+  4.  Sandbox-B's blocklist holds the DID: not measured (above).
+  5.  Each sandbox operator's blocklist holds the DID: not measured (above).
+  8.  Reinstate.
+  9.  Sandbox-B's blocklist cleared: not measured (above).
 
 Sandbox-only.
 """
@@ -40,20 +33,29 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import subprocess
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 
+from agentvault_registry.api_tests import http_road
 from agentvault_registry.api_tests.base import APITestBase
 from agentvault_registry.api_tests.multiframe_helpers import (
-    SANDBOX_TARGET, get_target,
+    get_target,
     SANDBOX_OPERATOR_TARGETS,
     login_admin, onboard_agent,
     exec_in_container,
 )
 
 logger = logging.getLogger(__name__)
+
+SANDBOX_B = "Sandbox-B"
+FANOUT_UNREAD = ("the fan-out's result for each peer is written only to this registry's log, which the flow "
+                 "cannot read from inside the registry")
+
+
+def _peer_unread(label: str, action: str) -> str:
+    return (f"no route on {label}'s registry reads its TEG's blocklist (its federation blocklist route takes block "
+            f"and unblock only), so whether the {action} arrived there cannot be read from inside this registry")
 
 
 class TestFlowCrossFrameBlocklistPropagation(APITestBase):
@@ -90,6 +92,16 @@ class TestFlowCrossFrameBlocklistPropagation(APITestBase):
         results: List[Dict[str, Any]] = []
         ts = int(time.time()) % 100000
 
+        # The flow suspends and reinstates on the registry it runs in, so it measures only when that registry is its
+        # target.
+        base, how = http_road.registry_base(target.a_registry_container)
+        if base != http_road.LOCAL:
+            reason = (f"this flow suspends an agent on the registry it runs in, and its target registry "
+                      f"{target.a_registry_container} is not this one ({how}), so nothing was called")
+            results.append(self._not_measured_step(1, "Suspend on the target registry", "/admin/agents/bulk/suspend",
+                                                   reason))
+            return self._summarize(results, False)
+
         # ── Step 0: admin login on mainframe ────────────────────────────
         ok_a, dev_jwt, det = await login_admin(target, "a")
         if not ok_a:
@@ -113,9 +125,6 @@ class TestFlowCrossFrameBlocklistPropagation(APITestBase):
         if not ok:
             return self._summarize(results, False)
         agent_did = agent_info["did"]
-
-        # Mark the time so log scans below filter to this run.
-        flow_start = datetime.now(timezone.utc)
 
         # ── Step 2: suspend agent (triggers cross-frame fanout) ────────
         suspend_body = {
@@ -155,83 +164,25 @@ class TestFlowCrossFrameBlocklistPropagation(APITestBase):
         if not suspend_ok:
             return self._summarize(results, False)
 
-        # Reactor fanout is async — give the AgentSuspendedReactor + cross-frame
-        # walk + each peer's HTTP receive time to complete. 5s is generous.
+        # Reactor fanout is async: the wait lets the block reach the peers before the reinstate below sends them the
+        # unblock, so no peer takes the unblock first and keeps the agent blocked.
         await asyncio.sleep(5)
 
-        # ── Step 3: mainframe reactor fanout fired ─────────────────────
-        # Look for the [ReactorHelper:AgentSuspended] cross-frame block fanout
-        # log line. This proves the helper executed; the per-peer outcome is
-        # checked in subsequent steps.
-        fanout_fired, fanout_detail = await self._mainframe_fanout_fired(
-            target.a_registry_container, agent_did,
-        )
-        results.append({
-            "step": 3, "name": "Mainframe AgentSuspended reactor cross-frame fanout fired",
-            "path": "(docker logs)", "method": "GET",
-            "authRequired": "host",
-            "healthy": fanout_fired,
-            "statusCode": 200 if fanout_fired else 500,
-            "responseData": {"detail": fanout_detail},
-            "error": None if fanout_fired else f"fanout helper did not fire: {fanout_detail}",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        })
+        # ── Step 3: the fan-out's per-peer result ──────────────────────
+        results.append(self._not_measured_step(
+            3, "Mainframe AgentSuspended reactor cross-frame fanout: each peer's result",
+            "/api/v1/federation/admin/agents/{did}/block", FANOUT_UNREAD))
 
-        # ── Step 4: Sandbox-B sovereign delivery + state check ─────────
-        # Pass conditions (either):
-        #   (a) DID is in Sandbox-B's TEG blocklist (full propagation OK), OR
-        #   (b) Sandbox-B's access log shows the federation_blocklist call
-        #       arrived for THIS DID (delivery confirmed; admin rate limiter
-        #       may have throttled the in-process forward to local TEG —
-        #       sandbox runs accumulate quickly).
-        # Both prove the architecture; (a) is the strict happy path.
-        sb_present, sb_state_detail = await self._sandbox_b_blocklist_contains(agent_did)
-        sb_received, sb_log_detail = await self._operator_received_call(
-            target.b_registry_container, agent_did, "block",
-        )
-        sb_pass = sb_present or sb_received
-        if sb_present:
-            mode = "full_propagation"
-        elif sb_received:
-            mode = "delivery_only_(rate_limited)"
-        else:
-            mode = "no_signal"
-        results.append({
-            "step": 4, "name": "Sandbox-B sovereign delivery + state check",
-            "path": "/cross-teg/admin/agents/blocklist", "method": "GET",
-            "authRequired": "admin",
-            "healthy": sb_pass,
-            "statusCode": 200 if sb_pass else 500,
-            "responseData": {
-                "peer": "Sandbox-B",
-                "mode": mode,
-                "state": sb_state_detail,
-                "delivery": sb_log_detail[-160:] if sb_log_detail else "",
-            },
-            "error": None if sb_pass else f"no signal on Sandbox-B: state={sb_state_detail}",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        })
+        # ── Step 4: Sandbox-B's blocklist holds the DID ────────────────
+        results.append(self._not_measured_step(
+            4, f"{SANDBOX_B} blocklist holds the suspended agent",
+            "/api/v1/federation/admin/agents/{did}/block", _peer_unread(SANDBOX_B, "block")))
 
-        # ── Step 5/6/7: each operator received the federation_blocklist call ──
-        # Sovereign delivery check — assert the HTTP call ARRIVED at each
-        # operator's registry. The operator's image may pre-date Phase 10 #4
-        # (returning 404), but call DELIVERY is what proves cross-frame routing.
-        for idx, (op_name, op_target) in enumerate(SANDBOX_OPERATOR_TARGETS.items(), start=5):
-            delivered, detail = await self._operator_received_call(
-                op_target.registry_container, agent_did, "block",
-            )
-            results.append({
-                "step": idx,
-                "name": f"Operator {op_name} federation_blocklist call delivered",
-                "path": "/api/v1/federation/admin/agents/{did}/block",
-                "method": "POST",
-                "authRequired": "internal",
-                "healthy": delivered,
-                "statusCode": 200 if delivered else 500,
-                "responseData": {"operator": op_name, "detail": detail},
-                "error": None if delivered else f"call not visible in {op_name} access logs: {detail}",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            })
+        # ── Step 5/6: each sandbox operator's blocklist holds the DID ──
+        for idx, op_label in enumerate(SANDBOX_OPERATOR_TARGETS, start=5):
+            results.append(self._not_measured_step(
+                idx, f"Operator {op_label} blocklist holds the suspended agent",
+                "/api/v1/federation/admin/agents/{did}/block", _peer_unread(op_label, "block")))
 
         # ── Step 8: reinstate on mainframe ─────────────────────────────
         reinstate_body = {
@@ -267,129 +218,27 @@ class TestFlowCrossFrameBlocklistPropagation(APITestBase):
             "timestamp": datetime.now(timezone.utc).isoformat(),
         })
 
-        await asyncio.sleep(5)
-
-        # ── Step 9: Sandbox-B unblock delivery + state check ───────────
-        # Symmetric to step 4: either DID has cleared OR unblock call was
-        # delivered (rate limiter may have absorbed it). Same architectural
-        # signal — sovereign state queried independently.
-        sb_absent, sb_clear_detail = await self._sandbox_b_blocklist_absent(agent_did)
-        sb_unblock_received, sb_unblock_log = await self._operator_received_call(
-            target.b_registry_container, agent_did, "unblock",
-        )
-        sb_clear_pass = sb_absent or sb_unblock_received
-        if sb_absent:
-            mode = "full_clear"
-        elif sb_unblock_received:
-            mode = "delivery_only_(rate_limited)"
-        else:
-            mode = "no_signal"
-        results.append({
-            "step": 9, "name": "Sandbox-B unblock delivery + state check",
-            "path": "/cross-teg/admin/agents/blocklist", "method": "GET",
-            "authRequired": "admin",
-            "healthy": sb_clear_pass,
-            "statusCode": 200 if sb_clear_pass else 500,
-            "responseData": {
-                "peer": "Sandbox-B",
-                "mode": mode,
-                "state": sb_clear_detail,
-                "delivery": sb_unblock_log[-160:] if sb_unblock_log else "",
-            },
-            "error": None if sb_clear_pass else f"no clear signal: state={sb_clear_detail}",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        })
+        # ── Step 9: Sandbox-B's blocklist cleared ──────────────────────
+        results.append(self._not_measured_step(
+            9, f"{SANDBOX_B} blocklist cleared after the reinstate",
+            "/api/v1/federation/admin/agents/{did}/unblock", _peer_unread(SANDBOX_B, "unblock")))
 
         return self._summarize(results, True)
-
-    async def _mainframe_fanout_fired(
-        self, mainframe_registry_container: str, agent_did: str
-    ) -> Tuple[bool, str]:
-        """Look for the [ReactorHelper:AgentSuspended] cross-frame fanout log
-        line on mainframe. Uses the docker SDK (same as exec_in_container) so
-        the test works inside the registry-test container."""
-        try:
-            import docker
-            client = docker.DockerClient(base_url="unix://var/run/docker.sock")
-            c = client.containers.get(mainframe_registry_container)
-            from datetime import timedelta
-            since_time = datetime.now(timezone.utc) - timedelta(minutes=2)
-            output = c.logs(since=since_time, tail=20000).decode(errors="replace")
-            short = agent_did[:30]
-            # Most-recent first — scan the tail for the freshest matching line
-            matched_line = None
-            for line in reversed(output.splitlines()):
-                if "AgentSuspended" in line and "cross-frame" in line and "fanout" in line:
-                    if short[:20] in line:
-                        matched_line = line
-                        break
-            if matched_line:
-                return True, matched_line[-220:]
-            return False, "no cross-frame fanout log line found for this agent"
-        except Exception as e:
-            return False, f"docker logs failed: {type(e).__name__}: {e}"
-
-    async def _sandbox_b_blocklist_contains(self, agent_did: str) -> Tuple[bool, str]:
-        """Query Sandbox-B's TEG via docker exec into Sandbox-B's own
-        registry container. Sovereign — Sandbox-B is queried directly,
-        independent of mainframe state."""
-        # ⚠ The container name is NOT a literal. This flow already held
-        # `get_target("sandbox")` twenty lines up and still hardcoded the name
-        # in three places — the same class that made a fresh tier answer
-        # `APIError 409` and read as an EMPTY run rather than a broken one.
-        # `target` is out of scope in this helper, so resolve it here.
-        rc, out = await asyncio.to_thread(
-            exec_in_container, get_target("sandbox").b_registry_container, [
-                "sh", "-c",
-                'curl -sS -H "Authorization: Bearer $TEG_ADMIN_API_KEY" '
-                'http://teg-layer-test-b:8080/api/v1/cross-teg/admin/agents/blocklist',
-            ], 15,
-        )
-        if rc != 0:
-            return False, f"rc={rc}"
-        try:
-            data = json.loads(out.strip())
-        except Exception:
-            return False, f"unparseable: {out[:120]}"
-        agents = data.get("agents", [])
-        backend = data.get("backend", "?")
-        size = data.get("size", "?")
-        present = agent_did in agents
-        return present, f"size={size} backend={backend} did_present={present}"
-
-    async def _sandbox_b_blocklist_absent(self, agent_did: str) -> Tuple[bool, str]:
-        present, detail = await self._sandbox_b_blocklist_contains(agent_did)
-        return (not present), detail
-
-    async def _operator_received_call(
-        self, op_registry_container: str, agent_did: str, action: str
-    ) -> Tuple[bool, str]:
-        """Verify the federation_blocklist HTTP call arrived at this operator's
-        registry. Looks for an access-log entry with the agent DID + action.
-        Operators on stale image return 404 — that's still proof of delivery,
-        which is what this step asserts."""
-        try:
-            import docker
-            client = docker.DockerClient(base_url="unix://var/run/docker.sock")
-            c = client.containers.get(op_registry_container)
-            from datetime import timedelta
-            since_time = datetime.now(timezone.utc) - timedelta(minutes=2)
-            output = c.logs(since=since_time, tail=20000).decode(errors="replace")
-            short = agent_did[:30].replace(":", "%3A")  # url-encoded form
-            short_raw = agent_did[:30]
-            for line in reversed(output.splitlines()):
-                if "federation/admin/agents" in line and action in line:
-                    if short in line or short_raw in line:
-                        return True, line[-200:]
-            return False, f"no matching access log for {short_raw}/{action}"
-        except Exception as e:
-            return False, f"docker logs failed: {type(e).__name__}: {e}"
 
     def _fail_step(self, step, name, detail):
         return {
             "step": step, "name": name, "path": "/auth/login", "method": "POST",
             "healthy": False, "statusCode": 500,
             "responseData": {"detail": detail}, "error": detail,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+
+    def _not_measured_step(self, step, name, path, reason):
+        return {
+            "step": step, "name": name, "path": path, "method": "POST",
+            "healthy": False, "statusCode": None,
+            "responseData": {"skipped": True, "reason": reason}, "error": None,
+            "not_measured": True, "not_measured_reason": reason, "unmeasured": True,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 
@@ -401,6 +250,7 @@ class TestFlowCrossFrameBlocklistPropagation(APITestBase):
             "success": flow_success and ok == total,
             "total_steps": total,
             "successful_steps": ok,
+            "not_measured_steps": sum(1 for r in results if r.get("not_measured")),
             "results": results,
             "flow_values": dict(self.flow_values),
         }

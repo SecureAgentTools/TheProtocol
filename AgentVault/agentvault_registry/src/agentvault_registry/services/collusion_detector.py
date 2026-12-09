@@ -160,33 +160,37 @@ class CollusionDetector:
     ) -> Optional[str]:
         """
         Write an AuditorFlagLog row for the detected ring.
-        Skips if an identical ring (same anchor node) was already flagged today.
+        Skips if the same ring (the same members, by its sorted key) was already flagged today.
         """
         from ..models import AuditorFlagLog
 
-        nodes_key = ",".join(sorted(nodes))
+        # V0682 82-S3 (F7): the members come from a set, whose order is not fixed, so the ring is named by its sorted
+        # members: the duplicate check reads the sorted key and the anchor is the first member in sorted order. Keyed on
+        # the anchor of an unsorted list, the same ring in another order was flagged twice and a different ring that
+        # began with the same member was not flagged.
+        members = sorted(nodes)
+        nodes_key = ",".join(members)
         now_utc = datetime.now(timezone.utc)
         today_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
 
-        # De-dup: check if same ring anchor already flagged today
         existing = await db.execute(
             select(AuditorFlagLog.id).where(
                 AuditorFlagLog.flag_type == "CollusionRingDetected",
                 AuditorFlagLog.created_at >= today_start,
-                AuditorFlagLog.flagged_agent_did == nodes[0],
-            )
+                AuditorFlagLog.details["nodes_key"].as_string() == nodes_key,
+            ).limit(1)
         )
-        if existing.scalar_one_or_none():
+        if existing.first() is not None:
             return None  # already flagged today
 
         flag_id = str(uuid.uuid4())
         flag = AuditorFlagLog(
-            flagged_agent_did=nodes[0],  # lead node as anchor
+            flagged_agent_did=members[0],  # the ring's first member in sorted order
             flag_type="CollusionRingDetected",
             severity="HIGH",
             details={
-                "ring_members": nodes,
-                "ring_size": len(nodes),
+                "ring_members": members,
+                "ring_size": len(members),
                 "collusion_score": round(score, 4),
                 "threshold": COLLUSION_SCORE_THRESHOLD,
                 "detection_method": "Tarjan_SCC",

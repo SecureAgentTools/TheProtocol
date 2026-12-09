@@ -22,6 +22,7 @@ import type { MapRegistry, MapAgent, NetworkStats } from '@/components/GalacticM
 // labels from AgentWorld, they have the avatar already"). Reuses TopologyHoverLabel +
 // lazy UserAvatar so the hovered agent's avatar shows in GalacticMap too.
 import TopologyHoverLabel from '@/components/TopologyHoverLabel.vue'
+import { useMeasuredHeight } from '@/composables/useMeasuredHeight'
 import { defineAsyncComponent } from 'vue'
 const UserAvatar = defineAsyncComponent(() => import('@/components/common/UserAvatar.vue'))
 import AgentDetailModal from '@/components/AgentDetailModal.vue'
@@ -162,11 +163,14 @@ const hoveredAgent = ref<Agent | null>(null)
 // ─── Hover tooltip (AgentWorld parity — avatar + rich label) ───────────────────
 const hoverPos = ref({ x: 0, y: 0 })
 function onMapMouseMove(e: MouseEvent) { hoverPos.value = { x: e.clientX, y: e.clientY } }
+// V0681 80-HV: each hover box's measured height (the agent card now says what is published and is taller than the old 240 px guess)
+const { el: gmAgentTipEl, height: gmAgentTipH } = useMeasuredHeight(240)
+const { el: gmRegTipEl, height: gmRegTipH } = useMeasuredHeight(240)
 const tooltipStyle = computed<Record<string, string>>(() => {
   const x = hoverPos.value.x, y = hoverPos.value.y
   const vw = (typeof window !== 'undefined' ? window.innerWidth : 1600)
   const vh = (typeof window !== 'undefined' ? window.innerHeight : 900)
-  const TW = 320, TH = 240, M = 16
+  const TW = 320, TH = hoveredRegistry.value ? gmRegTipH.value : gmAgentTipH.value, M = 16
   const s: Record<string, string> = {}
   if (x + M + TW > vw) s.right = Math.max(8, vw - x + M) + 'px'; else s.left = (x + M) + 'px'
   if (y - 10 + TH > vh) s.bottom = Math.max(8, vh - y - 10) + 'px'; else s.top = Math.max(8, y - 10) + 'px'
@@ -239,11 +243,9 @@ const galacticAgentEntity = computed<Record<string, unknown> | null>(() => {
   }
   const liquid = numOrNull(prof0.liquid_balance) ?? numOrNull((a as any).liquid_balance) ?? numOrNull((a as any).liquidBalance)
   const staked = numOrNull(prof0.staked_balance) ?? numOrNull((a as any).staked_balance) ?? numOrNull((a as any).stakedBalance)
-  // `TopologyHoverLabel` renders reputation as a PERCENT (it clamps to 0..100).
-  // The registry stores `reputation_score` on a 0..1 scale, so a raw hand-off
-  // would paint every agent's meter at 1%.
-  const repRaw = numOrNull(prof0.reputation_score) ?? numOrNull(a.reputation)
-  const rep = repRaw === null ? null : (repRaw <= 1 ? repRaw * 100 : repRaw)
+  // V0681 80-HV: `reputation_score` is the registry's 0-1000 EigenTrust projection (1000 = its most trusted agent), and the card
+  // draws it on that scale. The old hand-off read it as 0..1 and multiplied anything at or below 1 by 100, so a score of 1 drew full.
+  const rep = numOrNull(prof0.reputation_score) ?? numOrNull(a.reputation)
   return {
     type: 'agent', name: a.name, did: a.did,
     reputation: a.reputation, status: a.status, capabilities: a.capabilities,
@@ -253,8 +255,10 @@ const galacticAgentEntity = computed<Record<string, unknown> | null>(() => {
     spiffeId: (fm.spiffe_id as string) || null,
     // ── the AgentWorld half ──
     reputation: rep,
-    tierLabel: rep === null ? null : agentTierLabel(rep),
-    tierClass: rep === null ? null : agentTierClass(rep),
+    // no tier: one derived from the score would only restate the bar, on thresholds made for a percent (80-HV)
+    tierLabel: null,
+    // the public profile the avatar already fetched: the card reads home, bond, skills, price, organisation and settled work off it
+    profile: prof || null,
     liquidBalance: liquid,
     stakedBalance: staked,
     balance: (liquid === null && staked === null) ? null : (liquid || 0) + (staked || 0),
@@ -293,22 +297,8 @@ async function _loadHoverTrackRecord(did: string): Promise<void> {
   } catch { /* no band rather than a wrong one */ }
 }
 
-/** The same reputation bands AgentWorld labels agents with, so a hovered agent
- *  reads identically on the globe and on the bridge. */
-function agentTierLabel(rep: number): string {
-  if (rep >= 0.8) return 'EXEMPLARY'
-  if (rep >= 0.6) return 'TRUSTED'
-  if (rep >= 0.4) return 'ESTABLISHED'
-  if (rep >= 0.2) return 'EMERGING'
-  return 'UNPROVEN'
-}
-function agentTierClass(rep: number): string {
-  if (rep >= 0.8) return 'tier-exemplary'
-  if (rep >= 0.6) return 'tier-trusted'
-  if (rep >= 0.4) return 'tier-established'
-  if (rep >= 0.2) return 'tier-emerging'
-  return 'tier-unproven'
-}
+// V0681 80-HV: agentTierLabel and agentTierClass removed: their 0..1 thresholds were fed a score times 100, so every agent above
+// 0 read EXEMPLARY; the card now draws the registry's 0-1000 score itself.
 // ─── Registry hover (AgentWorld parity — rich RegistryHoverCard) ───────────────
 const hoveredRegistry = ref<MapRegistry | null>(null)
 function handleCanvasRegistryHover(reg: MapRegistry | null) {
@@ -2573,7 +2563,7 @@ defineExpose({
           <!-- Hover tooltip (AgentWorld parity: avatar + rich label via shared TopologyHoverLabel) -->
           <Teleport to="body">
             <!-- Agent hover (shared TopologyHoverLabel + lazy avatar) -->
-            <div v-if="hoveredAgent && !hoveredRegistry && !showAgentModal && !showRegCard" class="gm-hover-tooltip" :style="tooltipStyle">
+            <div v-if="hoveredAgent && !hoveredRegistry && !showAgentModal && !showRegCard" ref="gmAgentTipEl" class="gm-hover-tooltip" :style="tooltipStyle">
               <TopologyHoverLabel v-if="galacticAgentEntity" :entity="galacticAgentEntity" :local-currency="localCurrency">
                 <template #avatar>
                   <UserAvatar
@@ -2591,7 +2581,7 @@ defineExpose({
             <!-- Registry hover (rich AgentWorld-parity card; on-click opens the
                  full SovereignRegistryCard). Chrome-less wrapper — the card
                  carries its own chrome. -->
-            <div v-if="hoveredRegistry && !showAgentModal && !showRegCard" class="gm-reg-tooltip" :style="tooltipStyle">
+            <div v-if="hoveredRegistry && !showAgentModal && !showRegCard" ref="gmRegTipEl" class="gm-reg-tooltip" :style="tooltipStyle">
               <RegistryHoverCard v-if="galacticRegistryData" :registry="galacticRegistryData" :currency="hoveredRegCurrency" />
             </div>
           </Teleport>

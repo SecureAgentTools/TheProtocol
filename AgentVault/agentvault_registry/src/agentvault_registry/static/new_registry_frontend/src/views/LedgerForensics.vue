@@ -10,7 +10,7 @@
           <h1 class="lf-h1">Ledger Forensics</h1>
           <p class="lf-lead">
             Find exactly where funds are stuck, trace any aggregate's money path, and govern event
-            emission — without reading 88M events by hand.
+            emission, without reading the ledger's events by hand.
           </p>
         </div>
         <div class="lf-hero-actions">
@@ -60,15 +60,18 @@
         <PolicyTab v-else-if="activeTab === 'policy'" />
       </div>
 
-      <!-- Roadmap footer — what's live vs. the next backend layer -->
+      <!-- V0683: what this page reads today, the two scanners' switches, and what is still next -->
       <div class="lf-footnote">
         <Icon name="mdi:information" class="lf-foot-ico" />
         <span>
           Live: AGORA + supply invariants, gateway-keeper, registry-rail <strong>Inventory</strong>,
-          time-ranged <strong>Query</strong>, txid <strong>Trace</strong>, and the <strong>Findings</strong> inbox
-          (scanner default-OFF — enable <code>FORENSIC_SCANNER_ENABLED</code> per frame). Next layer: the full
-          anchor→3-DB <strong>made-whole verdict</strong> (registry + TEG row status, both frames) and a GIN index
-          for arbitrary payload-containment search.
+          time-ranged <strong>Query</strong>, txid <strong>Trace</strong> with the outflow walk across frames and the
+          <strong>made-whole verdict</strong> (each frame reads its own TEG, ledger and registry rows; a side that could
+          not be read makes the verdict undecidable and is named), and the <strong>Findings</strong> inbox. Two scanners
+          feed the inbox, both off by default and set per frame: <code>FORENSIC_SCANNER_ENABLED=true</code> runs the
+          stuck-rail inventory and the ledger's detectors; <code>SWARM_SCANNER_MODE=shadow</code> records patterns
+          across many accounts for this frame's admins and acts on no account. Next: a GIN index for arbitrary
+          payload-containment search.
         </span>
       </div>
     </div>

@@ -11,7 +11,7 @@
       <h1 class="rga-h1">{{ t('regulator.admin.title', 'Regulator') }}</h1>
       <p class="rga-sub">
         {{ t('regulator.admin.sub', 'This frame certifies other frames for the acts a state authority permits. Here you see its claim, issue a certificate through the two-person approval, deliver it and withdraw it.') }}
-        <router-link class="rga-link" to="/regulator" data-testid="rga-public-link">{{ t('regulator.admin.publicLink', 'The public page, where anyone can check a certificate') }}</router-link>
+        <router-link class="rga-link" to="/regulator" data-testid="rga-public-link" data-tour="regulator-public-link">{{ t('regulator.admin.publicLink', 'The public page, where anyone can check a certificate') }}</router-link>
       </p>
     </header>
 

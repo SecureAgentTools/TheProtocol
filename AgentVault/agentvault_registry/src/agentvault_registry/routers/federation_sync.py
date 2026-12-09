@@ -1559,44 +1559,27 @@ async def trigger_sync(
     logger.info(f"[SyncTrigger] Manual sync: {success}/{len(active_peers)} peers synced")
 
     # Cascade: notify peers to also sync (depth-1, non-blocking)
+    # V0679 79-SY: over the federation lane (exchange_passport.peer_request: the peer's mTLS address and this registry's SVID, which the
+    # receiver takes as its mode 1), never this host's internal secret. The hand-built dial it replaces went to this host's address with no
+    # TLS server name, which the edge refuses (every dial failed); with a name it would have reached each peer's public vhost, which sets
+    # X-Real-IP (so the internal lane is refused there) and asks no client certificate: 401 at every peer, with this registry's
+    # X-Federation-Secret on every request.
     cascade_sent = 0
     if cascade:
-        import httpx as _httpx
+        from ..services.exchange_passport import PassportError, peer_request
         for peer in active_peers:
             try:
-                # Build mTLS or internal-secret headers for the peer
-                base = peer.base_url.rstrip('/')
-
-                # Use same DNS bypass as federation_helper
-                from urllib.parse import urlparse as _up
-                from .agent_locations import _needs_dns_bypass, _get_host_public_ip
-                parsed = _up(base)
-                cascade_url = f"{base}/api/v1/federation/sync/trigger"
-
-                if parsed.hostname and _needs_dns_bypass(parsed.hostname):
-                    host_ip = _get_host_public_ip()
-                    if host_ip:
-                        cascade_url = f"https://{host_ip}/api/v1/federation/sync/trigger"
-                        headers = {"Host": parsed.hostname}
-                    else:
-                        headers = {}
+                status_code, _out = await peer_request(db, peer.name, "POST", "/api/v1/federation/sync/trigger", {"cascade": False},
+                                                       internal_secret=False)
+                if status_code in (200, 201, 429):
+                    cascade_sent += 1
+                    logger.info(f"[SyncTrigger] Cascade → {peer.name}: {status_code}")
                 else:
-                    headers = {}
-
-                # Add federation auth
-                fed_secret = os.environ.get("FEDERATION_INTERNAL_SECRET", "")
-                if fed_secret:
-                    headers["X-Federation-Secret"] = fed_secret
-                    headers["X-Federation-SPIFFE-ID"] = our_spiffe
-
-                async with _httpx.AsyncClient(timeout=10, verify=False) as client:
-                    r = await client.post(cascade_url, json={"cascade": False},
-                                          headers=headers)
-                    if r.status_code in (200, 201, 429):
-                        cascade_sent += 1
-                        logger.info(f"[SyncTrigger] Cascade → {peer.name}: {r.status_code}")
-            except Exception as e:
-                logger.warning(f"[SyncTrigger] Cascade → {peer.name} failed: {e}")
+                    logger.warning(f"[SyncTrigger] Cascade → {peer.name} answered {status_code}")
+            except PassportError as e:
+                logger.warning(f"[SyncTrigger] Cascade → {peer.name} not sent: {e}")
+            except Exception as e:  # noqa: BLE001 -- one peer's failure never stops the others
+                logger.warning(f"[SyncTrigger] Cascade → {peer.name} failed: {type(e).__name__}")
 
     return {
         "status": "completed",

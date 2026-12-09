@@ -15,12 +15,13 @@ import uuid
 import httpx
 from ..es_ssl_helper import get_httpx_verify  # noqa: F401 (V0658 (k): the TEG moves are services/slash_order's now)
 from datetime import datetime, timezone
-from typing import Dict, Any, Tuple
+from decimal import Decimal
+from typing import Dict, Any, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, status, Security
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from agentvault_registry.database import get_db
@@ -231,6 +232,34 @@ def _partial_words(drained, moved: int, requested) -> str:
     return words
 
 
+# --- V0682 82-S2 (#37): the most one peer's requests may take automatically in any 24 hours ---
+
+AUTO_SLASH_WINDOW = timedelta(hours=24)
+
+
+def _daily_cap(peer) -> Decimal:
+    """What one peer's slash requests may take automatically in any 24 hours: the peer's own daily cap, or its ceiling
+    per request when it has none (one request at the ceiling a day). 0 takes nothing automatically."""
+    cap = getattr(peer, "auto_slash_daily_cap", None)
+    if cap is None:
+        cap = peer.auto_slash_max_avt or 0
+    return max(Decimal(str(cap)), Decimal(0))
+
+
+async def _auto_slashed_last_24h(db: AsyncSession, peer) -> Decimal:
+    """What this peer's requests asked for in the settlements auto-slash took (auto_approved) in the last 24 hours,
+    whatever each one drained: an amount approved automatically is counted once it is approved."""
+    since = datetime.now(timezone.utc) - AUTO_SLASH_WINDOW
+    rows = (await db.execute(
+        select(CrossRegistrySettlement.requested_amount).where(
+            CrossRegistrySettlement.origin_registry_url == peer.base_url,
+            CrossRegistrySettlement.auto_approved.is_(True),
+            CrossRegistrySettlement.requested_at >= since,
+        )
+    )).all()
+    return sum((Decimal(str(r[0] or 0)) for r in rows), Decimal(0))
+
+
 # --- Endpoint 1: Receive Slash Request (defendant's home registry) ---
 
 @router.post("/slash-request", response_model=Dict[str, Any])
@@ -333,12 +362,14 @@ async def receive_slash_request(
             detail="Slash amount must be positive"
         )
     
-    # Step 2b: OWL25 Phase 3 — Check auto-slash threshold for this peer
+    # Step 2b: OWL25 Phase 3 — Check auto-slash threshold for this peer. V0682 82-S2 (#37): the row is locked until
+    # this request's settlement is recorded, so two requests from one peer count the daily cap one after the other
+    # (every read below until that commit is of this database: no outside call holds the lock).
     peer_result = await db.execute(
         select(PeerRegistry).where(
             PeerRegistry.base_url == request.origin_registry_url,
             PeerRegistry.status == "ACTIVE"
-        )
+        ).with_for_update()
     )
     origin_peer = peer_result.scalar_one_or_none()
 
@@ -370,13 +401,25 @@ async def receive_slash_request(
     _bind_slash_request_to_caller(request, federation_identity, origin_peer)
 
     auto_approved = False
+    cap_words = None   # V0682 82-S2 (#37): why a request inside the ceiling waits (the peer's daily cap)
     if origin_peer and origin_peer.auto_slash_enabled:
         if request.amount <= origin_peer.auto_slash_max_avt:
-            auto_approved = True
-            logger.info(
-                f"Auto-slash APPROVED for peer '{origin_peer.name}': "
-                f"{request.amount} AVT <= threshold {origin_peer.auto_slash_max_avt} AVT"
-            )
+            cap = _daily_cap(origin_peer)
+            taken = await _auto_slashed_last_24h(db, origin_peer)
+            if taken + Decimal(request.amount) <= cap:
+                auto_approved = True
+                logger.info(
+                    f"Auto-slash APPROVED for peer '{origin_peer.name}': "
+                    f"{request.amount} AVT <= threshold {origin_peer.auto_slash_max_avt} AVT "
+                    f"({taken} of its daily cap {cap} taken in the last 24 hours)"
+                )
+            else:
+                cap_words = (
+                    f"Peer '{origin_peer.name}' auto-slash daily cap: {cap} {frame_currency()} in any 24 hours; "
+                    f"taken automatically in the last 24 hours: {taken} {frame_currency()}; "
+                    f"requested: {request.amount} {frame_currency()}."
+                )
+                logger.info(f"Auto-slash HELD for peer '{origin_peer.name}' by its daily cap: {cap_words}")
         else:
             logger.info(
                 f"Auto-slash DENIED for peer '{origin_peer.name}': "
@@ -396,6 +439,17 @@ async def receive_slash_request(
             f"Requires admin approval (no peer config found)."
         )
     
+    # V0683 83-FE: a funds hold over the defendant: the request waits for an administrator whatever the auto-slash
+    # settings say, and nothing is taken before a person decides (services/funds_hold.slash_gate)
+    hold_words = None
+    if auto_approved:
+        from agentvault_registry.services import funds_hold
+        _gate = await funds_hold.slash_gate(db, request.defendant_did, None, "federation_auto")
+        if _gate is not None and _gate.waits:
+            auto_approved = False
+            hold_words = _gate.message
+            logger.info(f"Auto-slash HELD for settlement {request.settlement_id}: {hold_words}")
+
     # Step 3: Create local settlement record for tracking
     initial_status = "SLASHING" if auto_approved else "PENDING_ADMIN_APPROVAL"
     settlement = CrossRegistrySettlement(
@@ -412,6 +466,9 @@ async def receive_slash_request(
         ruling=request.ruling,
         # S2 (2026-05-06): evidence_hash column dropped via migration 0030.
         callback_url=request.callback_url,
+        # V0682 82-S2 (#37): the daily cap counts the requests auto-slash took, from this moment
+        auto_approved=auto_approved,
+        requested_at=datetime.now(timezone.utc),
         # TITANIUM VAULT D3: Saga state tracking
         saga_state="INITIATED",
         saga_timeout_at=datetime.now(timezone.utc) + timedelta(hours=SAGA_TIMEOUT_HOURS),
@@ -436,6 +493,8 @@ async def receive_slash_request(
         peer_name = origin_peer.name if origin_peer else "unknown"
         threshold = origin_peer.auto_slash_max_avt if origin_peer else 0
         settlement.error_message = (
+            f"Awaiting admin approval. {hold_words}" if hold_words else
+            f"Awaiting admin approval. {cap_words}" if cap_words else
             f"Awaiting admin approval. Peer '{peer_name}' auto-slash threshold: "
             f"{threshold} {frame_currency()}, requested: {request.amount} {frame_currency()}."
         )
@@ -454,6 +513,10 @@ async def receive_slash_request(
             "slash_tx_id": "",
             "defendant_new_balance": defendant.liquid_balance,
             "message": (
+                # V0683 83-FE: a hold is this registry's own matter: the peer reads that a person decides
+                f"Slash request for {request.amount} {frame_currency()} requires admin approval." if hold_words else
+                f"Slash request for {request.amount} {frame_currency()} requires admin approval. {cap_words}"
+                if cap_words else
                 f"Slash request for {request.amount} {frame_currency()} requires admin approval. "
                 f"Auto-slash threshold for this peer is {threshold} {frame_currency()}."
             )
@@ -471,6 +534,24 @@ async def receive_slash_request(
         liquid_key=f"dispute-slash-{request.settlement_id}", reason="dispute_slash",
         reference_id=f"dispute-{request.dispute_id}", actor="federation_slash_request",
         why=f"dispute {request.dispute_id} slash requested by {request.origin_registry_url}")
+    if drained.waited is not None:
+        # V0683 83-FE: a funds hold came in after the request's own check: nothing was taken; an administrator decides
+        settlement.status = "PENDING_ADMIN_APPROVAL"
+        settlement.auto_approved = False
+        settlement.error_message = f"Awaiting admin approval. {drained.waited.message}"
+        await db.commit()
+        logger.info(f"Settlement {request.settlement_id} parked as PENDING_ADMIN_APPROVAL: {drained.waited.message}")
+        return {
+            "settlement_id": request.settlement_id,
+            "status": "pending_admin_approval",
+            "slash_type": "awaiting_approval",
+            "requested_amount": request.amount,
+            "slashed_amount": 0,
+            "shortfall": request.amount,
+            "slash_tx_id": "",
+            "defendant_new_balance": defendant.liquid_balance,
+            "message": f"Slash request for {request.amount} {frame_currency()} requires admin approval.",
+        }
     actual_slash, slash_type, teg_error, unconfirmed = _slash_outcome(drained, request.amount)
     if slash_type == "partial":
         logger.warning(
@@ -931,11 +1012,13 @@ async def list_settlements(
         "total_minted_avt": sum(s.minted_amount or 0 for s in settlements),
     }
     
+    from agentvault_registry.services import slash_steps
+    steps = await slash_steps.made_for(db, *[r for s in settlements for r in slash_steps.settlement_refs(s.id)])
     return {
         "count": len(settlements),
         "stats": stats,
         "settlements": [
-            _serialize_settlement(s) for s in settlements
+            _serialize_settlement(s, steps) for s in settlements
         ]
     }
 
@@ -960,11 +1043,23 @@ async def get_settlement(
             detail=f"Settlement {settlement_id} not found"
         )
     
-    return {"settlement": _serialize_settlement(settlement)}
+    from agentvault_registry.services import slash_steps
+    steps = await slash_steps.made_for(db, *slash_steps.settlement_refs(settlement.id))
+    return {"settlement": _serialize_settlement(settlement, steps)}
 
 
-def _serialize_settlement(s: CrossRegistrySettlement) -> Dict[str, Any]:
-    """Serialize a settlement to a dict."""
+def _steps_of(steps: Any, settlement_id: str) -> Any:
+    """The steps of one settlement among made_for's answer (None: their records could not be read)."""
+    from agentvault_registry.services import slash_steps
+    if steps is slash_steps.UNREADABLE:
+        return None
+    refs = slash_steps.settlement_refs(settlement_id)
+    return [x.view() for x in steps if x.slash_ref in refs]
+
+
+def _serialize_settlement(s: CrossRegistrySettlement, steps: Any = None) -> Dict[str, Any]:
+    """Serialize a settlement to a dict. V0683 83-FF: with `steps` (slash_steps.made_for's answer), the steps its slash
+    made (`steps_made`, null when their records could not be read)."""
     is_partial = (
         s.slashed_amount is not None
         and s.requested_amount is not None
@@ -999,6 +1094,7 @@ def _serialize_settlement(s: CrossRegistrySettlement) -> Dict[str, Any]:
             s.saga_timeout_at.isoformat()
             if getattr(s, 'saga_timeout_at', None) else None
         ),
+        "steps_made": [] if steps is None else _steps_of(steps, s.id),
     }
 
 
@@ -1056,6 +1152,19 @@ async def approve_settlement(
     S4: SELECT FOR UPDATE prevents the race where approve + reject fire
     concurrently. S15: optional `reason` body field is persisted in event metadata.
     """
+    from agentvault_registry.services import slash_order
+    try:
+        async with slash_order.one_decision(db, f"settlement-{settlement_id}"):
+            return await _approve_settlement(settlement_id, body, current_admin, db)
+    except slash_order.DecisionRunning:
+        # V0683 83-FE: one decision on a settlement at a time: its drain commits between steps, so the row lock alone
+        # does not keep a second approval, a rejection or the timeout out while it runs
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="Another decision on this settlement is running now; read the settlement again")
+
+
+async def _approve_settlement(settlement_id: str, body: SettlementApproveBody | None, current_admin: Developer,
+                              db: AsyncSession) -> Dict[str, Any]:
     admin_reason = (body.reason if body else None) or ""
 
     # S4: lock the settlement row
@@ -1089,11 +1198,49 @@ async def approve_settlement(
     # approval the administrator retries moves nothing twice. S6 FIX (2026-05-06): TEG is source of truth, no DB write
     # stands in for a move.
     from agentvault_registry.services import slash_order
+    admin_id = getattr(current_admin, 'id', '') or ''     # V0683 83-FF: read before a stopped decision's rollback
+    defendant_did = settlement.defendant_did
     drained = await slash_order.drain(
         db, defendant, settlement.requested_amount, ref=f"settlement-approve-{settlement.id}",
         reason="dispute_slash", reference_id=f"dispute-{settlement.dispute_id}",
-        actor=f"admin:{getattr(current_admin, 'id', '') or ''}",
+        actor=f"admin:{admin_id}",
         why=f"dispute {settlement.dispute_id} slash approved by an administrator")
+    if drained.waited is not None:
+        # V0683 83-FE: the defendant's funds are held: nothing was taken and the settlement stays pending. An
+        # administrator escalates the hold for this slash (settlement-approve-<id>) and approves again, or approves
+        # again once the hold ended.
+        settlement.error_message = (f"Approval waits for a funds hold: {drained.waited.message} Attempted by admin "
+                                    f"{getattr(current_admin, 'id', '')}, reason={admin_reason or '(none)'}")[:2000]
+        await db.commit()
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=423, content={**drained.waited.detail(), "settlement_id": settlement_id,
+                                                      "status": "PENDING_ADMIN_APPROVAL"})
+    stopped = drained.stopped
+    if not stopped:
+        # V0683 83-FF: the end is written only on a settlement this decision still decides: its row read again under
+        # its lock (a step's commit ended the lock taken above) must still be pending, and the decision must still
+        # hold its lock; otherwise nothing is written over it and the origin is told nothing
+        now_status = (await db.execute(text("SELECT status FROM cross_registry_settlements WHERE id = :i FOR UPDATE"),
+                                       {"i": settlement_id})).scalar()
+        if now_status != "PENDING_ADMIN_APPROVAL":
+            return await _settlement_conflict(db, settlement_id, defendant_did, now_status)
+        if not await slash_order.decision_holds(db):
+            stopped = slash_order.STOPPED_WORDS
+    if stopped:
+        # V0683 83-FF: the decision's lock ended and the slash stopped before its next step: what it made stays made
+        # (an approval asked again makes only the steps not yet made), the settlement stays pending and its origin is
+        # told nothing yet
+        await db.rollback()
+        await db.execute(text("UPDATE cross_registry_settlements SET error_message = :m WHERE id = :i "
+                              "AND status = 'PENDING_ADMIN_APPROVAL'"),
+                         {"i": settlement_id, "m": (f"Approval stopped before its next step: {stopped} "
+                                                    f"Attempted by admin {admin_id}, "
+                                                    f"reason={admin_reason or '(none)'}")[:2000]})
+        await db.commit()
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=409, content={
+            "error": "slash_decision_stopped", "message": stopped, "settlement_id": settlement_id,
+            "status": "PENDING_ADMIN_APPROVAL", "slash_ref": f"settlement-approve-{settlement_id}"})
     actual_slash, slash_type, _teg_error, _unconfirmed = _slash_outcome(drained, settlement.requested_amount)
     if slash_type == "unconfirmed":
         # nothing moved and the TEG did not confirm a move: bail out with a clear error, the admin can retry
@@ -1166,6 +1313,28 @@ async def approve_settlement(
     }
 
 
+async def _settlement_conflict(db: AsyncSession, settlement_id: str, defendant_did: str, now_status: Optional[str]):
+    """V0683 83-FF: another decision ended the settlement while this approval made its steps: nothing is written over
+    it and its origin is told nothing more; the steps made stay recorded, and the administrators are told (a person
+    reads the settlement and its steps and decides what follows)."""
+    from fastapi.responses import JSONResponse
+    from agentvault_registry.services import slash_steps
+    from agentvault_registry.services.enforcement_engine import tell_admins
+    await db.rollback()
+    steps = await slash_steps.made_for(db, *slash_steps.settlement_refs(settlement_id))
+    took = [] if steps is slash_steps.UNREADABLE else slash_steps.taken(steps)
+    words = (f"Another decision ended this settlement as {now_status or 'missing'} while this approval made its steps"
+             + (f" ({slash_steps.words(took)})" if took else "") + ". Nothing was written over it and its origin was "
+             "told nothing more: a person reads the settlement and its steps and decides what follows.")
+    logger.error(f"Settlement {settlement_id}: CONFLICT at its end (now {now_status}): {words}")
+    await tell_admins("enforcement.slash_decision_conflict", "A slash decision met another decision",
+                      f"Settlement {settlement_id} on {defendant_did}: {words}", defendant_did)
+    return JSONResponse(status_code=409, content={
+        "error": "slash_decision_conflict", "message": words, "settlement_id": settlement_id, "status": now_status,
+        "slash_ref": f"settlement-approve-{settlement_id}",
+        "steps_made": None if steps is slash_steps.UNREADABLE else [x.view() for x in steps]})
+
+
 @router.post("/settlements/{settlement_id}/reject", response_model=Dict[str, Any])
 async def reject_settlement(
     settlement_id: str,
@@ -1178,6 +1347,18 @@ async def reject_settlement(
     S4: SELECT FOR UPDATE prevents the race where approve + reject fire
     concurrently. S15: optional `reason` body field is persisted.
     """
+    from agentvault_registry.services import slash_order
+    try:
+        async with slash_order.one_decision(db, f"settlement-{settlement_id}"):
+            return await _reject_settlement(settlement_id, body, current_admin, db)
+    except slash_order.DecisionRunning:
+        # V0683 83-FE: an approval of this settlement runs now
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="Another decision on this settlement is running now; read the settlement again")
+
+
+async def _reject_settlement(settlement_id: str, body: SettlementApproveBody | None, current_admin: Developer,
+                             db: AsyncSession) -> Dict[str, Any]:
     admin_reason = (body.reason if body else None) or ""
 
     # S4: lock the settlement row
@@ -1192,6 +1373,17 @@ async def reject_settlement(
     if settlement.status != "PENDING_ADMIN_APPROVAL":
         return {"settlement_id": settlement_id, "status": settlement.status,
                 "message": f"Settlement is not pending approval (current: {settlement.status})"}
+    # V0683 83-FF: a settlement whose approval stopped after it took something is not closed as if nothing was taken
+    from agentvault_registry.services import slash_steps
+    steps = await slash_steps.made_for(db, *slash_steps.settlement_refs(settlement_id))
+    refused = slash_steps.refusal(steps)
+    if refused:
+        await db.rollback()
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=409, content={
+            "error": "slash_steps_made", "message": refused, "settlement_id": settlement_id,
+            "status": "PENDING_ADMIN_APPROVAL", "slash_ref": f"settlement-approve-{settlement_id}",
+            "steps_made": None if steps is slash_steps.UNREADABLE else [x.view() for x in steps]})
 
     settlement.status = "REJECTED"
     settlement.error_message = (
@@ -1361,6 +1553,9 @@ async def _refuse_close_if_a_peer_may_have_slashed(settlement) -> None:
 class PeerSlashConfigUpdate(BaseModel):
     auto_slash_enabled: bool
     auto_slash_max_avt: int = 0
+    # V0682 82-S2 (#37): at most this much automatically in any 24 hours; null = the ceiling above; a body that does not
+    # name it leaves the peer's cap as it is
+    auto_slash_daily_cap: Optional[int] = None
 
 
 @router.get("/peer-slash-config", response_model=Dict[str, Any])
@@ -1374,25 +1569,27 @@ async def list_peer_slash_config(
         select(PeerRegistry).where(PeerRegistry.status == "ACTIVE")
     )
     peers = list(result.scalars().all())
-    
-    return {
-        "peers": [
-            {
-                "id": p.id,
-                "name": p.name,
-                "base_url": p.base_url,
-                "status": p.status,
-                "auto_slash_enabled": p.auto_slash_enabled,
-                "auto_slash_max_avt": p.auto_slash_max_avt,
-                # SF-5A: Bayesian trust metrics
-                "bayesian_discount": p.bayesian_discount,
-                "total_interactions": p.total_interactions,
-                "disputes_lost_with": p.disputes_lost_with,
-                "last_interaction_at": p.last_interaction_at.isoformat() if p.last_interaction_at else None,
-            }
-            for p in peers
-        ]
-    }
+    out = []
+    for p in peers:
+        out.append({
+            "id": p.id,
+            "name": p.name,
+            "base_url": p.base_url,
+            "status": p.status,
+            "auto_slash_enabled": p.auto_slash_enabled,
+            "auto_slash_max_avt": p.auto_slash_max_avt,
+            # V0682 82-S2 (#37): the peer's own cap (null: the ceiling), the cap in force, and what its requests took
+            # automatically in the last 24 hours
+            "auto_slash_daily_cap": getattr(p, "auto_slash_daily_cap", None),
+            "auto_slash_daily_cap_in_force": _daily_cap(p),
+            "auto_slashed_last_24h": await _auto_slashed_last_24h(db, p),
+            # SF-5A: Bayesian trust metrics
+            "bayesian_discount": p.bayesian_discount,
+            "total_interactions": p.total_interactions,
+            "disputes_lost_with": p.disputes_lost_with,
+            "last_interaction_at": p.last_interaction_at.isoformat() if p.last_interaction_at else None,
+        })
+    return {"peers": out}
 
 
 @router.put("/peer-slash-config/{peer_id}", response_model=Dict[str, Any])
@@ -1413,6 +1610,7 @@ async def update_peer_slash_config(
     
     old_enabled = peer.auto_slash_enabled
     old_max = peer.auto_slash_max_avt
+    old_cap = getattr(peer, "auto_slash_daily_cap", None)
     # One key per update, made once here so the emitter's own retries stay deduplicated. A key made of the resulting
     # config (§BATCH7) recorded a later update back to an earlier config as a duplicate of the first and the store
     # dropped it: enable, disable, enable left two events, and every repeat of the same update left none.
@@ -1420,6 +1618,9 @@ async def update_peer_slash_config(
 
     peer.auto_slash_enabled = config.auto_slash_enabled
     peer.auto_slash_max_avt = max(config.auto_slash_max_avt, 0)
+    if "auto_slash_daily_cap" in config.model_fields_set:   # V0682 82-S2 (#37): named in the body, else kept
+        cap = config.auto_slash_daily_cap
+        peer.auto_slash_daily_cap = None if cap is None else max(cap, 0)
     await db.commit()
 
     logger.info(
@@ -1448,6 +1649,9 @@ async def update_peer_slash_config(
                 "auto_slash_enabled_after": config.auto_slash_enabled,
                 "auto_slash_max_avt_before": str(old_max) if old_max is not None else None,
                 "auto_slash_max_avt_after": str(peer.auto_slash_max_avt) if peer.auto_slash_max_avt is not None else None,
+                "auto_slash_daily_cap_before": str(old_cap) if old_cap is not None else None,
+                "auto_slash_daily_cap_after": (str(peer.auto_slash_daily_cap)
+                                               if getattr(peer, "auto_slash_daily_cap", None) is not None else None),
                 "updated_by_email": current_admin.email,
             },
             idempotency_key=f"peerslash-{peer.id}-{update_ref}",  # §BATCH7: one per update (above)
@@ -1460,6 +1664,8 @@ async def update_peer_slash_config(
         "name": peer.name,
         "auto_slash_enabled": peer.auto_slash_enabled,
         "auto_slash_max_avt": peer.auto_slash_max_avt,
+        "auto_slash_daily_cap": getattr(peer, "auto_slash_daily_cap", None),
+        "auto_slash_daily_cap_in_force": _daily_cap(peer),
         "updated_by": current_admin.email,
         "message": f"Auto-slash config updated for '{peer.name}'"
     }

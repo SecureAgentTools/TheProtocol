@@ -20,7 +20,7 @@
     <div class="lft-hint">
       Reconstructs the money path from EventStore events. <b>by transaction_id</b> stitches every leg of a
       transfer / order / saga (xfer · fee · settle · refund · reverse) via the backend trace proxy.
-      <span class="lft-hint-blocked">The cross-DB “is the money home?” verdict (registry + TEG row status, both frames) is the next layer.</span>
+      <span class="lft-hint-blocked">Where the money went after it, and whether its sender was made whole, is the walk below.</span>
     </div>
 
     <!-- Empty / initial -->
@@ -97,6 +97,8 @@
       </div>
     </div>
 
+    <!-- V0682 82-SM: a refusal is an answer, said in its one sentence (no retry, no "No events for") -->
+    <div v-else-if="store.traceRefused && !store.loadingTrace" class="lft-blank" data-testid="lft-refused">{{ store.traceRefused }}</div>
     <ReadFailedNotice v-else-if="store.traceFailed && !store.loadingTrace" :retry="retryTrace" data-testid="lft-unread" />
     <div v-else-if="store.traceAnchor && !store.loadingTrace" class="lft-blank">
       <Icon name="mdi:magnify" class="lft-blank-ico" />
@@ -115,6 +117,9 @@
     </div>
 
     <div v-if="store.error" class="lft-error">{{ store.error }}</div>
+
+    <!-- V0683 83-TR: the outflow walk across frames and the made-whole verdict -->
+    <OutflowTree :anchor="store.traceAnchor" />
   </div>
 </template>
 
@@ -125,6 +130,7 @@ import dayjs from 'dayjs'
 import Icon from '@/components/Icon.vue'
 import JsonViewer from '@/components/common/JsonViewer.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import OutflowTree from './OutflowTree.vue'
 import { useForensicsStore } from '@/stores/forensics'
 import { useAdminFrames } from '@/composables/useAdminFrames'
 import type { EventStoreEvent, FrameId } from '@/services/api/eventStoreAdmin'

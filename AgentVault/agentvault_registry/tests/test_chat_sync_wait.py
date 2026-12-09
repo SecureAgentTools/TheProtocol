@@ -301,12 +301,21 @@ async def test_a_wake_that_brings_nothing_for_the_caller_keeps_it_waiting(env):
 
 async def test_more_waits_than_the_cap_are_refused_with_a_sentence(env, monkeypatch):
     # BASE: both calls answer 200 at once
+    # V0683 83-WC: this test failed now and then on a loaded runner (200 where it expects 429; 2026-12-06 05:05Z and 22:42Z). The
+    # first call waited ONE second, so a stall past that second between the two calls left its slot free before the second call
+    # came. The first call now waits the route's whole bound (25 s), no stall a runner can have reaches its end, and the test ends
+    # it itself once the second call's answer is read: a message and a wake, as the file's other tests do (no sleep, no timing).
     monkeypatch.setattr(cs, "SYNC_WAITERS_PER_PRINCIPAL", 1)
     cursor = await _start(env)
-    task = await _waiting(env, wait=1, cursor=cursor)
+    task = await _waiting(env, wait=25, cursor=cursor)
     r = await _get(env.app, wait=1, cursor=cursor)
     assert r.status_code == 429 and "waiting sync calls" in r.json()["detail"], r.text
-    assert (await asyncio.wait_for(task, 3.0)).status_code == 200
+    assert not task.done(), "the first call ended before the test ended it"
+    m = _post(env.db, 1)
+    await WS.manager.wake_chat({KEY})
+    first = await asyncio.wait_for(task, 3.0)
+    assert first.status_code == 200 and first.json()["woken"] is True, first.text
+    assert [x["id"] for x in first.json()["messages"]] == [m.id]
 
 
 async def test_a_cancelled_wait_leaves_no_waiter(env):

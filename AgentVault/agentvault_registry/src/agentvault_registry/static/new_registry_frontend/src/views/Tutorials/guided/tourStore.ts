@@ -7,6 +7,9 @@ import router from '@/router'
 import { useAuthStore } from '@/stores/auth'
 import { getTour } from './tourRegistry'
 import type { GuidedTour, TourStep } from './tour.types'
+import { registryConfigWithin } from '@/composables/useRegistryConfig'
+import { frameLockReason } from './frameLock'
+import { stepOffered } from './stepFlags'
 
 const RESUME_KEY = 'theprotocol_guided_tour_resume'
 
@@ -33,10 +36,13 @@ function anchorSelector(tok: string): string {
 export function findAnchor(sel: string): HTMLElement | null {
   for (const tok of sel.split(',')) {
     if (!tok.trim()) continue
-    const el = document.querySelector(anchorSelector(tok)) as HTMLElement | null
-    // offsetParent is null for display:none AND for position:fixed elements, so fall
-    // back to a box check — a fixed toolbar/bottom-bar anchor is perfectly spotlightable.
-    if (el && (el.offsetParent !== null || el.getBoundingClientRect().width > 0)) return el
+    // V0681 80-F2: every element of a name, not only its first: a page often carries the first one hidden (a card whose row is not shown),
+    // and taking only that one sent the step to the NEXT name although a shown element of this one was on screen.
+    for (const el of Array.from(document.querySelectorAll(anchorSelector(tok))) as HTMLElement[]) {
+      // offsetParent is null for display:none AND for position:fixed elements, so fall
+      // back to a box check — a fixed toolbar/bottom-bar anchor is perfectly spotlightable.
+      if (el.offsetParent !== null || el.getBoundingClientRect().width > 0) return el
+    }
   }
   return null
 }
@@ -127,6 +133,14 @@ export const useGuidedTourStore = defineStore('guidedTour', () => {
     needsAgent.value = false
     anchorMissing.value = false
     isPreparing.value = true
+
+    // V0681 80-F1: a step behind a registry switch this frame has off is skipped the way the person was going (stepFlags.ts); the
+    // frame's config is read first, so the decision is about the frame, never about timing
+    if (step.requiresRegistryFlag) {
+      const cfg = await registryConfigWithin()
+      if (seq !== _enterSeq) return
+      if (!stepOffered(step, cfg as Record<string, unknown>) && _skipOptional(i)) return
+    }
 
     // 1. Route if needed.
     if (step.route && router.currentRoute.value.path !== step.route) {
@@ -233,9 +247,12 @@ export const useGuidedTourStore = defineStore('guidedTour', () => {
    *  lock. `is_admin` is a superuser bypass; `requireFlag` is an RBAC flag
    *  string (e.g. 'admin_enforcement'). Server enforces independently — UX. */
   function _isLockedForUser(t: GuidedTour): boolean {
-    const u = useAuthStore().user as unknown as Record<string, unknown> | null
+    const auth = useAuthStore()
+    const u = auth.user as unknown as Record<string, unknown> | null
     const isAdmin = u?.is_admin === true
-    if (t.requireAdmin && !isAdmin) return true
+    // V0680 80-R1: `requireAdmin` asks what TutorialHub.isLocked asks, auth.isAdmin (any admin flag, admin_regulator included), so an
+    // official holding only the regulator flag starts the tour the hub shows open; `is_admin` stays the superuser bypass
+    if (t.requireAdmin && !isAdmin && !auth.isAdmin) return true
     if (t.requireFlag && !isAdmin) {
       const bare = t.requireFlag.replace(/^admin_/, '')
       if (!u?.[`admin_${bare}`]) return true
@@ -259,6 +276,15 @@ export const useGuidedTourStore = defineStore('guidedTour', () => {
       const auth = useAuthStore()
       if (!auth.user && auth.isAuthenticated) {
         await auth.refreshProfile().catch(() => { /* fall through to the guard below */ })
+      }
+    }
+    // V0681 80-RT: a tour that walks a frame's role starts only where the frame states it, by the hub's rule (frameLock.ts). The config
+    // is read first: a refusal is a decision about the frame, never about timing.
+    if (t.requiresRegulatorFrame) {
+      const reason = frameLockReason(t, await registryConfigWithin())
+      if (reason) {
+        console.warn(`[guidedTour] "${tourId}" is not offered on this frame (${reason}) — not starting.`)
+        return
       }
     }
     // HARD GUARD: refuse to start a tour this user can't access (closes the

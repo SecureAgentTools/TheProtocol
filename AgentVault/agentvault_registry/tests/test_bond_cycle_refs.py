@@ -29,6 +29,14 @@ from agentvault_registry.services import reputation_bond as rb  # noqa: E402
 DID = "did:theprotocol:bondrace"
 
 
+@pytest.fixture(autouse=True)
+def _no_funds_holds(monkeypatch):
+    # V0683 83-FF: a payout asks the funds holds in every mode; the stand-in session holds no hold table, and no hold
+    # binds anyone here (the holds' own tests: test_funds_hold_*_db.py)
+    from tests._doubles import no_funds_holds
+    no_funds_holds(monkeypatch)
+
+
 def _row(**kw):
     base = dict(id="b1", agent_did=DID, amount=Decimal("250"), status="matured",
                 locked_at=datetime.now(timezone.utc) - timedelta(days=45),
@@ -52,8 +60,9 @@ class _DB:
         return None
 
 
+# an Agent row always carries `status` (V0682 82-S2 F5: a release or an unlock asks it first)
 def _agent():
-    return SimpleNamespace(did=DID, reputation_bond_amount=Decimal("250"), reputation_bond_status="matured")
+    return SimpleNamespace(did=DID, status="active", reputation_bond_amount=Decimal("250"), reputation_bond_status="matured")
 
 
 def _wire(monkeypatch, row, racers, refs):
@@ -95,6 +104,8 @@ def _wire(monkeypatch, row, racers, refs):
     monkeypatch.setattr(rb, "bond_amount", lambda policy=None: Decimal("250"))
     monkeypatch.setattr(esc, "escrow_payout", payout)
     monkeypatch.setattr(esc, "escrow_deposit", deposit_leg)
+    from agentvault_registry.services import acceptance_witness as aw
+    monkeypatch.setattr(aw, "release_waits_until", noop)   # V0683 83-PB: these agents signed no witness verdict
     return loaded
 
 
@@ -132,7 +143,7 @@ def test_two_rebond_deposits_at_once_charge_under_one_key(monkeypatch):
                  release_ref="repbond-release-x", partial_released_at=datetime.now(timezone.utc) - timedelta(days=3),
                  partial_released_amount=Decimal("150"), partial_release_ref="repbond-unlock-x",
                  partial_release_teg_transaction_id="tx-old")
-    agent = SimpleNamespace(did=DID, reputation_bond_amount=Decimal("0"), reputation_bond_status="released")
+    agent = SimpleNamespace(did=DID, status="active", reputation_bond_amount=Decimal("0"), reputation_bond_status="released")
     refs, loaded = _twice(lambda: rb.deposit(_DB(), agent, funder_did=DID, funded_by="self", actor="test", policy={}),
                           monkeypatch, ended)
     assert len(refs) == 2 and len(set(refs)) == 1, f"two keys for one re-bond: the funder is charged twice ({refs})"
@@ -146,7 +157,7 @@ def test_a_rebond_clears_the_ended_cycles_unlock(monkeypatch):
                  partial_release_teg_transaction_id="tx-old")
     refs = []
     loaded = _wire(monkeypatch, ended, 1, refs)
-    agent = SimpleNamespace(did=DID, reputation_bond_amount=Decimal("0"), reputation_bond_status="released")
+    agent = SimpleNamespace(did=DID, status="active", reputation_bond_amount=Decimal("0"), reputation_bond_status="released")
     loop = asyncio.new_event_loop()
     try:
         bond = loop.run_until_complete(rb.deposit(_DB(), agent, funder_did=DID, funded_by="self", actor="test",

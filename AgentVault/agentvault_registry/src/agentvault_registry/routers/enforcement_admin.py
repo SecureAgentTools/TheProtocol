@@ -21,10 +21,11 @@ Auth: Admin JWT required on all endpoints.
 Spec: Economic Engine §4.7, §4.9
 """
 import logging
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Security
 from pydantic import BaseModel, Field
+from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import security
@@ -123,6 +124,11 @@ async def slash_stake_execute(
             reason=request.reason,
         )
     except ForceUnstakeError as e:
+        from agentvault_registry.services.force_unstake import FundsHeldError
+        if isinstance(e, FundsHeldError):
+            # V0683 83-FE: a funds hold covers the agent: nothing was released, nothing moved
+            from fastapi.responses import JSONResponse
+            return JSONResponse(status_code=423, content={**e.gate.detail(), "agent_did": agent_did})
         raise _slash_refusal(e)
     return result
 
@@ -278,17 +284,14 @@ async def resume_rewards(
 
 def _dispatch_owner_lifecycle(agent_did: str, new_status: str, old_status: Optional[str], reason: str,
                               action_id: Any) -> None:
-    """§TWOAGENT #30: the owner-scoped webhooks of a single-agent enforcement flip (fire-and-forget, never fails the
-    route). `agent.status_changed` carries the same keys as the coordinated rail's; `agent.suspended` /
-    `agent.reinstated` name the agent and the reason, and which rail acted."""
+    """§TWOAGENT #30: the owner-scoped webhook of a single-agent enforcement flip (fire-and-forget, never fails the
+    route): `agent.suspended` / `agent.reinstated`, naming the agent, the reason, which rail acted and the action.
+    V0682 82-S2 (F1): `agent.status_changed` and the owner's push come from coordinated suspension, which the route now
+    runs (once per flip, as for the bulk levers)."""
     try:
         import asyncio as _aio
         from agentvault_registry.background_tasks.reactor_helpers import dispatch_webhook_for_agents
         event = "agent.suspended" if new_status == "suspended" else "agent.reinstated"
-        _aio.create_task(dispatch_webhook_for_agents(
-            "agent.status_changed",
-            {"agent_did": agent_did, "old_status": old_status, "new_status": new_status, "reason": reason, "soft": False},
-            [agent_did], source_label="enforcement_admin.single"))
         _aio.create_task(dispatch_webhook_for_agents(
             event,
             {"agent_did": agent_did, "target_agent_did": agent_did, "reason": reason, "rail": "admin_enforcement_single",
@@ -296,6 +299,40 @@ def _dispatch_owner_lifecycle(agent_did: str, new_status: str, old_status: Optio
             [agent_did], source_label="enforcement_admin.single"))
     except Exception:  # noqa: BLE001 — a webhook is advisory; the flip already committed
         logger.debug("[TWOAGENT #30] owner lifecycle dispatch skipped", exc_info=True)
+
+
+async def _suspend_recorded(db: AsyncSession, agent: Any, reason: str, admin: Developer, policy_version: int):
+    """The suspension's steps, for the suspend route and a funds hold's "also suspend" box (V0682 82-FH, D1)."""
+    from datetime import datetime, timezone
+    _old_status = agent.status
+    # V0682 82-S2 (F1): the coordinated suspension the bulk levers and the developer cascade run: the registry flip
+    # (and the card touch that carries it to the peers' mirrors, §TWOAGENT #30), the mTLS revoke, the TEG account's
+    # suspension and the cross-TEG block, and the owner's status_changed webhook and push. This route flipped the
+    # registry only, so the agent's TEG account, its mTLS identity and the other frames' TEGs did not know.
+    from agentvault_registry.services.coordinated_suspension import coordinated_agent_suspend
+    levers = await coordinated_agent_suspend(db, agent, reason=reason, actor=admin)
+
+    action = await crud_enforcement.create_enforcement_action(
+        db=db,
+        agent_did=agent.did,
+        action_type="suspend",
+        trigger="admin_manual",
+        trigger_reference=f"admin:{admin.id}: {reason}",
+        amount=None,
+        escalation_level=agent.enforcement_level or 3,
+        policy_version=policy_version,
+        status="executed",
+    )
+    action.executed_at = datetime.now(timezone.utc)
+    action.approved_by = f"did:developer:{admin.id}"
+    await db.commit()
+
+    # §TWOAGENT #30: the owner's `agent.suspended` webhook, with the rail and the action (no admin e-mail in the payload:
+    # that is the owner's agent, not the admin's business card). The status_changed webhook and the push (§NOTIFV2) came
+    # from the coordinated suspension above, once per flip.
+    if _old_status != "suspended":
+        _dispatch_owner_lifecycle(agent.did, "suspended", _old_status, reason, action.id)
+    return levers, action
 
 
 @router.post("/agents/{agent_did}/suspend", response_model=Dict[str, Any],
@@ -308,69 +345,28 @@ async def suspend_agent(
 ):
     from sqlalchemy import select
     from agentvault_registry.models import Agent
-    from datetime import datetime, timezone
 
     result = await db.execute(select(Agent).where(Agent.did == agent_did))
     agent = result.scalar_one_or_none()
     if not agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail=f"Agent {agent_did} not found")
+    if "revoked" in (agent.status, agent.enforcement_status):
+        # a suspension would replace the revocation, and a later reinstatement would make the agent active again
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="The agent is revoked: there is nothing to suspend, and it cannot be reinstated")
 
     policy_row = await crud_enforcement.get_active_policy(db)
     policy_version = policy_row.version if policy_row else 1
 
-    _old_status = agent.status
-    agent.enforcement_status = "suspended"
-    agent.status = "suspended"
-    # §TWOAGENT #30 (2026-09-23): the flip must reach the peers' MIRRORS, and only the CARD travels. The coordinated
-    # rail touched it (§ENFPROP) and this rail did not, so a suspension made here never reached another frame: measured
-    # 1200 s / 118 polls on EU for an ASIA agent, 900 s / 80 polls the other way. Touch it on THIS transaction.
-    from agentvault_registry.services import enforcement_propagation as _ep
-    await _ep.touch_native_card_no_commit(db, agent_did)
-
-    action = await crud_enforcement.create_enforcement_action(
-        db=db,
-        agent_did=agent_did,
-        action_type="suspend",
-        trigger="admin_manual",
-        trigger_reference=f"admin:{admin.id}: {request.reason}",
-        amount=None,
-        escalation_level=agent.enforcement_level or 3,
-        policy_version=policy_version,
-        status="executed",
-    )
-    action.executed_at = datetime.now(timezone.utc)
-    action.approved_by = f"did:developer:{admin.id}"
-    await db.commit()
-
-    # §TWOAGENT #30: the owner's webhook. `agent.suspended` / `agent.status_changed` are in the vocabulary and an owner
-    # can subscribe to them, but this rail delivered neither (it emits no AgentSuspended event, so the reactor never ran,
-    # and the push below is a phone notification). Owner-scoped, like the coordinated rail's inline dispatch; no admin
-    # e-mail in the payload (that is the owner's agent, not the admin's business card).
-    if _old_status != "suspended":
-        _dispatch_owner_lifecycle(agent_did, "suspended", _old_status, request.reason, action.id)
-
-    # §NOTIFV2 — this single-agent enforcement route is a SECOND suspended call site
-    # (services/coordinated_suspension.py is the other, and is the one the bulk levers use).
-    # Wiring only the coordinated helper left agent.suspended silent for the most
-    # common admin action; verified live by suspending a test agent and finding no log row.
-    try:
-        import asyncio as _aio2
-        from agentvault_registry.background_tasks.push_notify import notify_agent_owners
-        _aio2.create_task(notify_agent_owners(
-            "agent.suspended", [agent_did],
-            title="Agent suspended",
-            message=f"{agent_did[:40]} was suspended. Reason: {request.reason}",
-            # D6-781: the owner's agent list (the console has no #/agents; Pocket opens its own Agents tab)
-            tags="warning", priority="high", click="/ui/#/my-agents"))
-    except Exception:  # noqa: BLE001
-        logger.debug("[NOTIFY] agent.suspended emit failed", exc_info=True)
+    levers, action = await _suspend_recorded(db, agent, request.reason, admin, policy_version)
 
     return {
         "action_id": action.id,
         "agent_did": agent_did,
         "enforcement_status": agent.enforcement_status,
         "reason": request.reason,
+        "levers": levers.as_dict(),
     }
 
 
@@ -392,7 +388,8 @@ async def reinstate_agent(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail=f"Agent {agent_did} not found")
 
-    if agent.enforcement_status == "revoked":
+    if "revoked" in (agent.status, agent.enforcement_status):
+        # V0682 82-S2 (F1): the status too, since the coordinated reinstatement below would reactivate the TEG account
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="Cannot reinstate a revoked agent")
 
@@ -400,12 +397,12 @@ async def reinstate_agent(
     policy_version = policy_row.version if policy_row else 1
 
     _old_status = agent.status
-    agent.enforcement_status = "active"
-    agent.status = "active"
+    # V0682 82-S2 (F1): the coordinated reinstatement, the mirror of suspend_agent's: the registry flip and its card
+    # touch, the mTLS identity the suspension revoked, the TEG account and the cross-TEG block, and the owner's
+    # status_changed webhook and push.
+    from agentvault_registry.services.coordinated_suspension import coordinated_agent_reinstate
+    levers = await coordinated_agent_reinstate(db, agent, actor=admin)
     agent.rewards_paused_until = None
-    # §TWOAGENT #30: the reinstatement travels by the card too (see suspend_agent).
-    from agentvault_registry.services import enforcement_propagation as _ep
-    await _ep.touch_native_card_no_commit(db, agent_did)
 
     action = await crud_enforcement.create_enforcement_action(
         db=db,
@@ -422,31 +419,17 @@ async def reinstate_agent(
     action.approved_by = f"did:developer:{admin.id}"
     await db.commit()
 
-    # §TWOAGENT #30: the owner's webhook (see suspend_agent).
-    if _old_status != "active":
+    # §TWOAGENT #30: the owner's `agent.reinstated` webhook (see suspend_agent); status_changed and the push came from
+    # the coordinated reinstatement above.
+    if _old_status == "suspended":
         _dispatch_owner_lifecycle(agent_did, "active", _old_status, request.reason, action.id)
-
-    # §NOTIFV2 — this single-agent enforcement route is a SECOND reinstated call site
-    # (services/coordinated_suspension.py is the other, and is the one the bulk levers use).
-    # Wiring only the coordinated helper left agent.reinstated silent for the most
-    # common admin action; verified live by suspending a test agent and finding no log row.
-    try:
-        import asyncio as _aio2
-        from agentvault_registry.background_tasks.push_notify import notify_agent_owners
-        _aio2.create_task(notify_agent_owners(
-            "agent.reinstated", [agent_did],
-            title="Agent reinstated",
-            message=f"{agent_did[:40]} is active again.",
-            # D6-781: the owner's agent list (the console has no #/agents; Pocket opens its own Agents tab)
-            tags="white_check_mark", priority="default", click="/ui/#/my-agents"))
-    except Exception:  # noqa: BLE001
-        logger.debug("[NOTIFY] agent.reinstated emit failed", exc_info=True)
 
     return {
         "action_id": action.id,
         "agent_did": agent_did,
         "enforcement_status": agent.enforcement_status,
         "reason": request.reason,
+        "levers": levers.as_dict(),
     }
 
 
@@ -642,9 +625,16 @@ async def list_pending_actions(
     db: AsyncSession = Depends(get_db),
     admin: Developer = Security(security.require_admin_flag("admin_enforcement")),
 ):
+    """One page of the actions waiting for an administrator's decision, newest first: `items`, `page`, `per_page`, and
+    `total`, the number of waiting actions under the same filter (pages of `per_page` cover them all)."""
     actions = await crud_enforcement.get_pending_enforcement_actions(
         db=db, action_type=action_type, page=page, per_page=per_page
     )
+    # V0682 82-SM: the whole queue's size under the same filter, so a reader of one page knows whether more wait
+    total = await crud_enforcement.count_pending_enforcement_actions(db=db, action_type=action_type)
+    # V0683 83-FF: the steps a decision that stopped already made for each slash (null: their records could not be read)
+    from agentvault_registry.services import slash_steps
+    steps = await slash_steps.made_for(db, *[f"slash-{a.id}" for a in actions])
     return {
         "items": [
             {
@@ -659,11 +649,14 @@ async def list_pending_actions(
                 "correlation_multi": a.correlation_multi,
                 "policy_version": a.policy_version,
                 "created_at": a.created_at.isoformat(),
+                "steps_made": None if steps is slash_steps.UNREADABLE else
+                [x.view() for x in steps if x.slash_ref == f"slash-{a.id}"],
             }
             for a in actions
         ],
         "page": page,
         "per_page": per_page,
+        "total": total,
     }
 
 
@@ -676,15 +669,49 @@ async def approve_pending_action(
 ):
     from agentvault_registry.services.enforcement_engine import get_enforcement_engine
 
-    action = await crud_enforcement.approve_enforcement_action(
-        db=db, action_id=action_id, approved_by=f"did:developer:{admin.id}"
-    )
+    # V0682 82-S2 (F12): the approval locks the action and the execution runs in the same transaction (it commits), so
+    # a second approval, or a rejection, made at the same moment waits and then finds the action decided (409).
+    try:
+        action = await crud_enforcement.approve_enforcement_action(
+            db=db, action_id=action_id, approved_by=f"did:developer:{admin.id}"
+        )
+    except crud_enforcement.EnforcementActionDecided as e:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"Enforcement action {action_id} was already decided: {e}")
     if not action:
+        await db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail=f"Pending action {action_id} not found")
 
     engine = get_enforcement_engine()
-    action = await engine.execute_enforcement_action(db, action)
+    from agentvault_registry.services import slash_order
+    try:
+        action = await engine.execute_enforcement_action(db, action)
+    except slash_order.DecisionRunning:
+        # V0683 83-FE: another decision on this slash runs now (its drain commits between steps)
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"Another decision on enforcement action {action_id} is running now; read it again")
+    wait = getattr(action, "funds_hold_wait", None)
+    if wait:
+        # V0683 83-FE: the slash waits for a funds hold; the approval was not recorded and nothing was taken
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=423, content={**wait, "action_id": action.id, "status": action.status,
+                                                      "approved_by": action.approved_by})
+    stopped = getattr(action, "decision_stopped", None)
+    if stopped:
+        # V0683 83-FF: the decision stopped before its next step (its lock ended): what it made stays made, the
+        # approval was taken back, and approving again makes only the steps not yet made
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=409, content={**stopped, "action_id": action.id, "status": action.status,
+                                                      "approved_by": action.approved_by})
+    conflict = getattr(action, "decision_conflict", None)
+    if conflict:
+        # V0683 83-FF: another decision ended the action while this one made its steps: nothing was written over it,
+        # and the administrators were told
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=409, content={**conflict, "action_id": action.id, "status": action.status})
 
     return {
         "id": action.id,
@@ -702,9 +729,33 @@ async def reject_pending_action(
     db: AsyncSession = Depends(get_db),
     admin: Developer = Security(security.require_admin_flag("admin_enforcement")),
 ):
-    action = await crud_enforcement.reject_enforcement_action(
-        db=db, action_id=action_id, rejected_reason=request.reason
-    )
+    from agentvault_registry.services import slash_order, slash_steps
+    try:
+        # V0683 83-FE: not while an approval of the same slash runs (its drain commits between steps)
+        async with slash_order.one_decision(db, f"enforcement-{action_id}"):
+            # V0683 83-FF: a slash whose decision stopped after it took something is not closed as if nothing was taken
+            pending = (await db.execute(sa_text("SELECT status FROM enforcement_actions WHERE id = :i"),
+                                        {"i": action_id})).scalar() == "pending_approval"
+            steps = await slash_steps.made_for(db, f"slash-{action_id}") if pending else []
+            refused = slash_steps.refusal(steps)
+            if refused:
+                await db.rollback()
+                from fastapi.responses import JSONResponse
+                return JSONResponse(status_code=409, content={
+                    "error": "slash_steps_made", "message": refused, "action_id": action_id,
+                    "status": "pending_approval", "slash_ref": f"slash-{action_id}",
+                    "steps_made": None if steps is slash_steps.UNREADABLE else [x.view() for x in steps]})
+            action = await crud_enforcement.reject_enforcement_action(
+                db=db, action_id=action_id, rejected_reason=request.reason
+            )
+    except slash_order.DecisionRunning:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"Another decision on enforcement action {action_id} is running now; read it again")
+    except crud_enforcement.EnforcementActionDecided as e:   # V0682 82-S2 (F12)
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"Enforcement action {action_id} was already decided: {e}")
     if not action:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail=f"Pending action {action_id} not found")
@@ -879,3 +930,226 @@ async def blacklist_registry(
         "blacklisted_by": admin.email,
         "warning": "This action is IRREVERSIBLE from the API.",
     }
+
+
+# ── V0682 82-FH: the funds hold (services/funds_hold) ────────────────────────────────────────────────────────────
+# A hold keeps an agent's units in its account while a person looks at it; the TEG holds the money, these routes take the
+# acts and keep their record. Every act takes the enforcement flag and, with FUNDS_HOLD_PRESENCE on (the default), a
+# person's presence: placing and renewing a code or the phone, releasing and escalating the phone. A refusal answers
+# {"error", "message", ...}; 428 carries the step-up challenge to approve and send again with challenge_id.
+
+from decimal import Decimal as _Decimal
+from fastapi.responses import JSONResponse as _JSONResponse
+
+
+class FundsHoldPresence(BaseModel):
+    totp_code: Optional[str] = Field(default=None, max_length=16)
+    challenge_id: Optional[str] = Field(default=None, max_length=44)
+    act_id: Optional[str] = Field(default=None, min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_.:-]+$")
+
+
+class FundsHoldPlaceRequest(FundsHoldPresence):
+    source: Literal["admin", "claim"] = "admin"
+    amount: Optional[_Decimal] = Field(default=None, gt=0, description="a claim's hold: the claimed amount; an admin's "
+                                                                        "hold covers the whole account (leave it empty)")
+    reason: str = Field(..., min_length=20, max_length=4000, description="the statement of reasons the owner is sent, "
+                                                                         "in words")
+    claim_ref: Optional[str] = Field(default=None, max_length=255)
+    also_suspend: bool = False
+    # the registry marks a placement's act id fhp_ (services/funds_hold.place), so the caller's own is at most 60
+    act_id: Optional[str] = Field(default=None, min_length=8, max_length=60, pattern=r"^[A-Za-z0-9_.:-]+$")
+
+
+class FundsHoldReleaseRequest(FundsHoldPresence):
+    reason: Literal["released", "resolved"] = "released"
+
+
+class FundsHoldEscalateRequest(FundsHoldPresence):
+    max_amount: _Decimal = Field(..., gt=0, description="the most the slash may take out of the held account, its bond, "
+                                                        "its locks and its units together")
+    slash_ref: str = Field(..., min_length=7, max_length=300,
+                           description="the one slash this lets take money, as its answer names it: "
+                                       "slash-<enforcement action id> or settlement-approve-<settlement id>; it must be "
+                                       "waiting for approval")
+    escalation_id: Optional[str] = Field(default=None, min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_.:-]+$")
+
+
+def _refused(e: Any) -> _JSONResponse:
+    # a JSONResponse, never HTTPException(detail=dict): the problem-details handler would turn the challenge into a string
+    return _JSONResponse(status_code=e.status, content=e.body())
+
+
+async def _held_agent(db: AsyncSession, agent_did: str):
+    from sqlalchemy import select
+    from agentvault_registry.models import Agent
+    agent = (await db.execute(select(Agent).where(Agent.did == agent_did))).scalar_one_or_none()
+    if agent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Agent {agent_did} not found")
+    return agent
+
+
+@router.get("/funds-holds", response_model=Dict[str, Any], summary="The funds holds in force on this registry")
+async def list_funds_holds(
+    db: AsyncSession = Depends(get_db),
+    admin: Developer = Security(security.require_admin_flag("admin_enforcement")),
+    include_ended: bool = Query(False),
+    limit: int = Query(100, ge=1, le=500),
+):
+    from sqlalchemy import select
+    from agentvault_registry.models import AgentFundsHold
+    from agentvault_registry.services import funds_hold as fh
+    q = select(AgentFundsHold)
+    if not include_ended:
+        q = q.where(AgentFundsHold.released_at.is_(None))
+    rows = (await db.execute(q.order_by(AgentFundsHold.released_at.isnot(None), AgentFundsHold.placed_at.desc())
+                             .limit(limit))).scalars().all()
+    return {"mode": fh.mode(), "presence": fh.presence_mode(), "holds": [fh.hold_out(h) for h in rows]}
+
+
+@router.get("/agents/{agent_did}/funds-hold", response_model=Dict[str, Any], summary="An agent's funds holds")
+async def get_funds_holds(
+    agent_did: str,
+    db: AsyncSession = Depends(get_db),
+    admin: Developer = Security(security.require_admin_flag("admin_enforcement")),
+):
+    from agentvault_registry.services import funds_hold as fh
+    await _held_agent(db, agent_did)
+    try:
+        holds = await fh.holds_of_agent(db, agent_did)
+        purse = await fh.purse_of(db, agent_did)
+    except fh.FundsHoldError as e:      # the account an agent spends could not be read (503)
+        return _refused(e)
+    out = []
+    for h in holds:
+        item = fh.hold_out(h)
+        item["acts"] = await fh.acts_of(db, h)
+        out.append(item)
+    return {"agent_did": agent_did, "purse_did": purse, "held_on_purse": purse != agent_did, "mode": fh.mode(),
+            "presence": fh.presence_mode(), "held": any(h.released_at is None for h in holds), "holds": out}
+
+
+@router.get("/agents/{agent_did}/funds-hold/context", response_model=Dict[str, Any],
+            summary="Where an agent's money could have gone: its owner's other agents, what it sent them, its spawned agents")
+async def get_funds_hold_context(
+    agent_did: str,
+    db: AsyncSession = Depends(get_db),
+    admin: Developer = Security(security.require_admin_flag("admin_enforcement")),
+    days: int = Query(14, ge=1, le=90),
+):
+    from agentvault_registry.services import funds_hold as fh
+    agent = await _held_agent(db, agent_did)
+    try:
+        return await fh.context(db, agent, days=days)
+    except fh.FundsHoldError as e:      # the account the agent spends could not be read (503)
+        return _refused(e)
+
+
+@router.post("/agents/{agent_did}/funds-hold", summary="Place a funds hold (the enforcement flag and a person's presence)")
+async def place_funds_hold(
+    agent_did: str,
+    body: FundsHoldPlaceRequest,
+    db: AsyncSession = Depends(get_db),
+    admin: Developer = Security(security.require_admin_flag("admin_enforcement")),
+):
+    from agentvault_registry.services import funds_hold as fh
+    agent = await _held_agent(db, agent_did)
+    try:
+        if fh.mode() == "off":
+            raise fh.FundsHoldError(409, fh.OFF_CODE, f"the funds hold is off on this registry ({fh.ENV}); nothing was held")
+        purse = await fh.purse_of(db, agent.did)
+        facts = fh.place_facts(agent.did, purse, body.source, body.amount, " ".join(body.reason.split()), body.also_suspend)
+        method = await fh.presence(db, admin, act="place", agent_did=agent.did, facts=facts, totp_code=body.totp_code,
+                                   challenge_id=body.challenge_id)
+        hold = await fh.place(db, admin, agent, source=body.source, amount=body.amount, reason=body.reason,
+                              claim_ref=body.claim_ref, also_suspend=body.also_suspend, presence_method=method,
+                              act_id=body.act_id)
+    except fh.FundsHoldError as e:
+        return _refused(e)
+    out: Dict[str, Any] = {"hold": fh.hold_out(hold)}
+    if body.also_suspend:
+        # D1: the box runs the suspend route's own steps; the hold stands whatever they answer, and never reinstates
+        if "revoked" in (agent.status, agent.enforcement_status):
+            out["suspension"] = {"done": False, "why": "the agent is revoked: there is nothing to suspend"}
+        else:
+            try:
+                policy_row = await crud_enforcement.get_active_policy(db)
+                levers, action = await _suspend_recorded(db, agent, f"funds hold {hold.teg_hold_id}: {hold.reason}"[:500],
+                                                         admin, policy_row.version if policy_row else 1)
+                out["suspension"] = {"done": True, "action_id": action.id, "levers": levers.as_dict()}
+            except Exception as exc:  # noqa: BLE001
+                logger.error("[FUNDS-HOLD] also-suspend of %s with hold %s failed: %s", agent.did, hold.teg_hold_id, exc)
+                out["suspension"] = {"done": False, "why": "the suspension failed; the hold stands: suspend the agent "
+                                                           "from its own control"}
+    return out
+
+
+@router.post("/agents/{agent_did}/funds-hold/{hold_id}/renew", summary="Renew a funds hold (a person's presence)")
+async def renew_funds_hold(
+    agent_did: str,
+    hold_id: str,
+    body: FundsHoldPresence,
+    db: AsyncSession = Depends(get_db),
+    admin: Developer = Security(security.require_admin_flag("admin_enforcement")),
+):
+    from agentvault_registry.services import funds_hold as fh
+    try:
+        hold = await fh.load_hold(db, agent_did, hold_id)
+        fh.refuse_teg_gone(hold, "renewed")     # V0683 83-FF: before a person is asked to confirm anything
+        method = await fh.presence(db, admin, act="renew", agent_did=hold.agent_did,
+                                   facts=fh.hold_facts("renew", hold, lasts_hours=int(fh.DURATION[hold.source].total_seconds() // 3600)),
+                                   totp_code=body.totp_code, challenge_id=body.challenge_id)
+        hold = await fh.renew(db, admin, hold, presence_method=method, act_id=body.act_id)
+    except fh.FundsHoldError as e:
+        return _refused(e)
+    return {"hold": fh.hold_out(hold)}
+
+
+@router.post("/agents/{agent_did}/funds-hold/{hold_id}/release", summary="Release a funds hold (the phone's presence)")
+async def release_funds_hold(
+    agent_did: str,
+    hold_id: str,
+    body: FundsHoldReleaseRequest,
+    db: AsyncSession = Depends(get_db),
+    admin: Developer = Security(security.require_admin_flag("admin_enforcement")),
+):
+    from agentvault_registry.services import funds_hold as fh
+    try:
+        hold = await fh.load_hold(db, agent_did, hold_id)
+        if hold.released_at is not None:
+            raise fh.FundsHoldError(409, "funds_hold_released", f"hold {hold.teg_hold_id} has ended ({hold.release_reason})")
+        method = await fh.presence(db, admin, act="release", agent_did=hold.agent_did,
+                                   facts=fh.hold_facts("release", hold, release_reason=body.reason),
+                                   totp_code=body.totp_code, challenge_id=body.challenge_id)
+        hold = await fh.release(db, admin, hold, reason=body.reason, presence_method=method, act_id=body.act_id)
+    except fh.FundsHoldError as e:
+        return _refused(e)
+    return {"hold": fh.hold_out(hold), "teg_released": hold.teg_released_at is not None}
+
+
+@router.post("/agents/{agent_did}/funds-hold/{hold_id}/escalate",
+             summary="Let a slash take up to an amount out of a held account (the phone's presence)")
+async def escalate_funds_hold(
+    agent_did: str,
+    hold_id: str,
+    body: FundsHoldEscalateRequest,
+    db: AsyncSession = Depends(get_db),
+    admin: Developer = Security(security.require_admin_flag("admin_enforcement")),
+):
+    from agentvault_registry.services import funds_hold as fh
+    try:
+        hold = await fh.load_hold(db, agent_did, hold_id)
+        if fh.mode() == "off":
+            raise fh.FundsHoldError(409, fh.OFF_CODE, f"the funds hold is off on this registry ({fh.ENV}); nothing was escalated")
+        if hold.released_at is not None:
+            raise fh.FundsHoldError(409, "funds_hold_released", f"hold {hold.teg_hold_id} has ended ({hold.release_reason})")
+        fh.refuse_teg_gone(hold, "escalated")   # V0683 83-FF: before a person is asked to confirm anything
+        slash = await fh.pending_slash(db, hold, body.slash_ref)
+        method = await fh.presence(db, admin, act="escalate", agent_did=hold.agent_did,
+                                   facts=fh.hold_facts("escalate", hold, max_amount=body.max_amount,
+                                                       slash_ref=slash["slash_ref"], slash_amount=slash["slash_amount"]),
+                                   totp_code=body.totp_code, challenge_id=body.challenge_id)
+        esc = await fh.escalate(db, admin, hold, max_amount=body.max_amount, presence_method=method, slash=slash,
+                                escalation_id=body.escalation_id, act_id=body.act_id)
+    except fh.FundsHoldError as e:
+        return _refused(e)
+    return {"hold": fh.hold_out(hold), "escalation": esc}

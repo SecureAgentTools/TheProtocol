@@ -1489,7 +1489,7 @@ class RequestBodies:
             },
             "/liability/challenges": {
                 "mandate_id": "__SWEEP_MANDATE__",
-                "action_type": "contract.release",
+                "action_type": "contracts.engage",
             },
             "/liability/mandates/{mid}/ceiling": {"scope": "a2a.pay", "max_per_tx": "1.0", "currency": "AVT"},
             "/liability/mandates/{mid}/revoke": {"reason": "apitest: the sweep's own mandate"},

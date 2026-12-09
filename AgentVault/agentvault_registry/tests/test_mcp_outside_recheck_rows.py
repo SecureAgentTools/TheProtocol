@@ -153,3 +153,18 @@ def _leave_a_current_event_loop():
         asyncio.get_event_loop()
     except RuntimeError:
         asyncio.set_event_loop(asyncio.new_event_loop())
+
+
+class _Unmade(_Target):
+    """V0682 82-SM: a transport that makes no read (no status came back) and says why."""
+
+    async def b64(self, path: str) -> Tuple[str, str]:
+        self.reads.append(path)
+        return "", "not read: the bytes are read inside sbx-beta-registry, which needs docker exec, and this registry holds no Docker socket"
+
+
+def test_a_download_the_transport_could_not_make_says_why():
+    row = _run(_Unmade(_v0650(), SERVED))[D.MANIFEST]
+    assert "could be downloaded inside the target" in str(row.get("skip_reason")), row
+    assert "holds no Docker socket" in str(row.get("skip_reason")), row
+    assert str(row.get("skip_reason")).count("holds no Docker socket") == 1, "one reason, said once"

@@ -144,6 +144,9 @@ ANNOTATION_OVERRIDES: Dict[str, Dict[str, bool]] = {
     "unlockReputationBond": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     # §MEMBERSHIP phase B (2026-10-02): the commons' admin steps that cannot be undone, and the one that moves money
     "adminCommonsPaySeason":        {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    # V0683 83-TR: read-only for money and for every account; each call adds its own query record
+    "adminForensicOutflow":   {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    "adminForensicMadeWhole": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     "adminCommonsCloseSeason":      {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     "adminCommonsStrikeSubmission": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     "adminCommonsWriteOffAward":    {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},

@@ -28,9 +28,10 @@ import { NotMeasuredHere } from '../support/steps'
 import { seedSession } from '../support/accounts'
 import { partyWith, seedVault, waitActing, type Party } from '../support/commerce'
 import { makeOwned, type Owned } from '../support/hygiene'
-import { OUT_DIR, uniqueName } from '../support/env'
+import { OUT_DIR, TARGET_RELEASE, uniqueName } from '../support/env'
 import { openRoute, pageNow, readsLanded, recordToasts } from '../support/ui'
 import { EXPECTED_REFUSALS, rawKeys, sideScroll } from '../support/pages'
+import { FIXTURE_TAGS, FIXTURE_MARKER_IN, boardLeavesFixturesOut } from '../support/guildFixture'
 import type { Capture } from '../support/capture'
 import { layoutReading, stillForAPicture, type Look } from '../support/layout'
 
@@ -105,6 +106,36 @@ async function deskOpensTradable(page: Page): Promise<string> {
   return `the desk opened on ${st || 'no listing'}; ${(await fold.count()) ? 'its rail folds the delisted ones' : 'no delisted fold here'}`
 }
 
+/** V0681 80-LC3: the phone board (views/GuildBoard, the Guild's board below the desk's 1,100 px) renders /guild/orders, the list that
+ *  leaves a tagged order out. The page is narrowed to a phone's width on the Guild's address; the board's own open read is waited for,
+ *  its first open order is on screen (or the board says it has none), and ours is not, on the read or on the screen. The page gets
+ *  its width back after, whatever happened. */
+async function phoneBoardLeavesOut(page: Page, orderId: string): Promise<string> {
+  const wide = page.viewportSize()
+  const boardRead = page.waitForResponse((r) => {
+    if (r.request().method() !== 'GET' || !r.url().includes('/guild/orders?')) return false
+    const q = new URL(r.url()).searchParams
+    return q.get('status_filter') === 'open' && q.get('limit') === '100'   // GuildBoard.loadBoard's read (guildApi.board(st, 100))
+  }, { timeout: 30_000 })
+  await page.setViewportSize({ width: 412, height: 915 })   // the phone project's Pixel 7
+  try {
+    const r = await boardRead
+    expect(r.status(), "the phone board's read answers").toBe(200)
+    const open = (((await r.json())?.orders || []) as any[]).filter((o) => o.status === 'open')
+    expect(open.some((o) => String(o.id) === orderId), "the phone board's read leaves our order out").toBe(false)
+    if (open.length) {
+      await expect(page.locator(`[data-testid="gld-open-${open[0].id}"]`), 'the phone board shows its read').toBeVisible({ timeout: 30_000 })
+    } else {
+      await expect(page.locator('li.gld-empty').filter({ hasNotText: /Loading|Polling/ }), 'the phone board says it has none')
+        .toBeVisible({ timeout: 30_000 })
+    }
+    await expect(page.locator(`[data-testid="gld-open-${orderId}"]`), 'our tagged order is not on the phone board').toHaveCount(0)
+    return `${open.length} open on its read, ours not among them`
+  } finally {
+    if (wide) await page.setViewportSize(wide)
+  }
+}
+
 /** The refusals a walked page earns by design (support/pages.ts EXPECTED_REFUSALS: /agora asks for a solvency card the
  *  venue may not serve), allowed only for the routes this walk opens; anything else refused is still a finding. */
 function allowExpected(capture: Capture, visits: Visit[]): void {
@@ -147,21 +178,26 @@ async function walk(page: Page, steps: any, a11y: any, v: Visit): Promise<void> 
 }
 
 /** A member with two agents, keys in the browser, one of everything a developer owns and a Guild order of their own. */
-async function seededMember(api: any, context: any, kind: string): Promise<{ party: Party; owned: Owned; order: { id: string; title: string } | null }> {
+async function seededMember(api: any, context: any, kind: string): Promise<{ party: Party; owned: Owned; order: { id: string; title: string } | null; orderSaid: string }> {
   const party = await partyWith(api, kind, 2)
   const owned = await makeOwned(api, party.dev)
   const title = uniqueName('views order')
   const o = await api.json('POST', '/api/v1/guild/orders', { token: party.agents[0].token,
-    body: { title, spec: 'Summarise the attached note in three sentences.', bounty: 1, stake_required: 0, deadline_seconds: 86_400 } })
-  const order = o.status < 300 && (o.body?.id || o.body?.order?.id) ? { id: String(o.body.id || o.body.order.id), title } : null
+    body: { title, spec: 'Summarise the attached note in three sentences.', bounty: 1, stake_required: 0, deadline_seconds: 86_400,
+      required_skills: FIXTURE_TAGS } })   // V0681 80-FT: off the public board
+  // V0681 80-FT: the route answers order_id. Reading only id, the walk took every posted order for a refusal (each run since at least
+  // 2026-11-27 said "the post was refused" while its order stood open on the board), so its own-order check never ran.
+  const oid = o.body?.order_id || o.body?.id || o.body?.order?.id
+  const order = o.status < 300 && oid ? { id: String(oid), title } : null
+  const orderSaid = `HTTP ${o.status}${o.status < 300 && !oid ? ' with no order_id' : ''}: ${JSON.stringify(o.body ?? null).slice(0, 160)}`
   await seedSession(context, party.dev.token)
   await seedVault(context, party, party.agents[0].did)
-  return { party, owned, order }
+  return { party, owned, order, orderSaid }
 }
 
 test('views_a_member_works_in', async ({ page, context, steps, api, a11y, capture }) => {
   test.setTimeout(15 * 60_000)
-  const { party, owned, order } = await seededMember(api, context, 'viewswork')
+  const { party, owned, order, orderSaid } = await seededMember(api, context, 'viewswork')
   await recordToasts(page)
   await openRoute(page, '/my-agents')
   await waitActing(page, party.agents[0].did).catch(() => { /* the views that need an agent say so in their own step */ })
@@ -183,10 +219,43 @@ test('views_a_member_works_in', async ({ page, context, steps, api, a11y, captur
     } },
     { route: '/onboarding', label: 'onboarding' },
     { route: '/guild', label: 'guild', also: async (p) => {
-      if (!order) return 'no order of our own (the post was refused), the board only'
-      await expect(p.getByText(order.title).first(), 'our order is on the board').toBeVisible({ timeout: 30_000 })
+      if (!order) {
+        if (orderSaid.startsWith('HTTP 2')) throw new Error(`the post answered ${orderSaid}: an order with no id the walk can read`)
+        return `no order of our own (the post answered ${orderSaid}), the board only`
+      }
+      // V0681 80-FT: the suite's order carries the fixture tag (support/guildFixture.ts), so the board leaves it out and its owner finds
+      // it on My orders. The board's list (/guild/orders) is read below its limit, so an absence is an absence and not a row cut off. A
+      // registry from before the marker shows the order like any other: there the absence is not measured, and the row says so.
+      // V0681 80-LC3: two boards render that word. The phone board (views/GuildBoard, below 1,100 px) renders /guild/orders, the list
+      // that leaves the order out, and is checked below. The desk's board (from 1,100 px, this page) reads /work-items?scope=board, whose
+      // server read has no fixture filter in V0681 (services/work_items.py, its board branch): what it shows is recorded, not judged,
+      // until the filter is there too.
+      let board: string
+      const marked = boardLeavesFixturesOut(TARGET_RELEASE)
+      if (marked) {
+        const read = await api.json('GET', '/api/v1/guild/orders?status_filter=open&limit=200', { token: party.dev.token })
+        const listed = read.body?.orders || []
+        expect(read.status, 'the board list answers').toBe(200)
+        expect(listed.length, 'the board list is read below its limit').toBeLessThan(200)
+        expect(listed.some((o: any) => o.id === order.id), "the board's list leaves our order out").toBe(false)
+        await expect(p.locator('[data-testid="wd-read-at"]'), 'the desk has read its board').toBeVisible({ timeout: 30_000 })
+        await expect(p.locator('.wd-work'), 'and no read is in flight').toHaveAttribute('aria-busy', 'false', { timeout: 30_000 })
+        const onDesk = await p.locator(`[data-testid="wd-row-order:${order.id}"]`).count()
+        board = `off the board's list (${listed.length} open listed); the desk's board (/work-items, no fixture filter on the server ` +
+          `yet) ${onDesk ? 'shows it' : 'does not show it'}, not measured`
+      } else {
+        board = `on a board that predates the fixture marker (${TARGET_RELEASE ? `V0${TARGET_RELEASE}` : 'an unread release'}, before ` +
+          `V0${FIXTURE_MARKER_IN}): its leaving the order out is not measured here`
+      }
+      const own = await api.json('GET', `/api/v1/guild/orders/${encodeURIComponent(order.id)}`, { token: party.dev.token })
+      expect(own.body?.order?.status, 'our order opens by its id, open').toBe('open')
       const post = await dialogEscapes(p, '[data-tour="guild-post"]', 'Post a task', 'guild-post')
-      return `our own order is on the board; ${post}`
+      if (marked) board += `; the phone board: ${await phoneBoardLeavesOut(p, order.id)}`
+      await openRoute(p, '/guild/my-orders')
+      await expect(p.locator(`[data-testid="wd-row-order:${order.id}"]`), 'our order is on My orders').toBeVisible({ timeout: 30_000 })
+      // the walk sweeps what it posted: an open order of every run would stand on the board, escrowed, until its deadline
+      const c = await api.json('POST', `/api/v1/guild/orders/${encodeURIComponent(order.id)}/cancel`, { token: party.agents[0].token, body: {} })
+      return `our own order is ${board}, and on My orders; ${post}; cancelled after (HTTP ${c.status})`
     } },
     // V0677 77-W4: contracts are the work desk's Contracts tab (the legacy page is retired); its Templates view opens on the tab
     { route: '/guild/contracts', label: 'contracts', also: async (p) => {

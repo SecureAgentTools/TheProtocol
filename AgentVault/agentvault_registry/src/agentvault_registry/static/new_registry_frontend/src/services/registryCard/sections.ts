@@ -13,6 +13,9 @@
  * still shows, under "Other fields".
  */
 
+import { cardCertificates } from '@/services/regulatory'
+import { actCanonical } from './regulation'
+
 export type FieldOrigin = 'derived' | 'operator' | 'signature'
 export type FieldKind = 'text' | 'mono' | 'link' | 'date' | 'yesno' | 'empty'
 
@@ -25,6 +28,8 @@ export interface CardField {
   full?: string
   kind: FieldKind
   origin: FieldOrigin
+  /** V0681 80-RF: the card's leaves this one row shows, where it shows more than its own (a declared act's fields) */
+  covers?: string[]
 }
 
 export interface CardSection {
@@ -50,7 +55,8 @@ interface SectionDef { key: string, title: string, open: boolean, prefixes: stri
 export const SECTION_DEFS: SectionDef[] = [
   { key: 'identity', title: 'Identity', open: true, prefixes: ['registry_card_version', 'identity'] },
   { key: 'operator', title: 'Operator', open: true, prefixes: ['operator', 'description', 'tags'] },
-  { key: 'regulatedBy', title: 'Regulated by', open: true, prefixes: ['compliance'] },
+  // V0681 80-RF: the card's compliance fields as published; who regulates an act is the jurisdiction section's (and each act's row says it)
+  { key: 'regulatedBy', title: 'Compliance fields, as the card publishes them', open: true, prefixes: ['compliance'] },
   { key: 'money', title: 'Money', open: true, prefixes: ['fees.settlement_currency', 'fees.intra_registry', 'fees.cross_registry', 'fees.hosting', 'fees.fee_collector_address', 'fees.fee_waterfall_policy', 'fees.economic_disclosure', 'economic', 'auditor'] },
   { key: 'federation', title: 'Federation', open: true, prefixes: ['federation'] },
   { key: 'posture', title: 'Posture', open: false, prefixes: ['posture'] },
@@ -132,6 +138,76 @@ const LABELS: Record<string, string> = {
   'posture.ledger_gate_inert': 'Ledger gate has nothing to act on',
   'posture.partner_rule_mode': 'Cross-ledger partner rule',
   'compliance.regulatory_certificates': 'Regulatory certificates',
+  // V0681 80-RF: the jurisdiction profile's own fields read as the profile's, declared by the operator
+  'compliance.jurisdiction_profile.name': 'Jurisdiction profile',
+  'compliance.jurisdiction_profile.version': 'Profile version',
+  'compliance.jurisdiction_profile.features_denied': 'Features the profile denies',
+  'compliance.jurisdiction_profile.declared_at': 'Profile declared',
+  'compliance.jurisdiction_profile.declared_by': 'Profile declared by',
+  'compliance.jurisdiction_profile.profile_hash': 'Profile hash',
+  // V0681 80-RF: compliance.regulators (card 0.8) names each certificate issuer's FRAME (its peer name), never the authority a certificate names
+  'compliance.regulators.trust_domain': 'Regulator frame\'s trust domain',
+  'compliance.regulators.regulator': 'Regulator frame',
+  'compliance.regulators.demonstration': 'Demonstration regulator',
+  'compliance.regulators.console_url': 'Regulator frame\'s console',
+}
+
+/**
+ * V0681 80-RF: a declared regulated act is one row, never its fields bare. The list once printed "Authority: None held", "Scope: registry"
+ * and "Mode: enforce" above "Regulatory certificates: 1", whose certificate names that act: at a glance, no authority holds anything. The row
+ * names the act in words (its id on hover), says the operator's declaration in the sentences the jurisdiction section uses
+ * (services/registryCard/regulation.lineStatements), and counts the live certificates on the card that name the act. Every field of the
+ * declaration is in the row, so the list still shows every leaf once (CardField.covers).
+ */
+const DECLARED = 'compliance.jurisdiction_profile.regulated_actions'
+const ACT_KNOWN = new Set(['authority', 'scope', 'mode', 'authority_frame'])
+
+type Translate = (key: string, fallback: string) => string
+const fill = (tr: Translate, key: string, fallback: string, params: Record<string, string>) =>
+  tr(key, fallback).replace(/\{(\w+)\}/g, (m, n) => (Object.prototype.hasOwnProperty.call(params, n) ? params[n] : m))
+
+function declaredActs(card: Record<string, unknown>): Record<string, Record<string, unknown>> {
+  const ra = (card as any)?.compliance?.jurisdiction_profile?.regulated_actions
+  const out: Record<string, Record<string, unknown>> = {}
+  if (isPlainObject(ra)) for (const [k, v] of Object.entries(ra)) if (isPlainObject(v) && Object.keys(v).length) out[k] = v
+  return out
+}
+
+/** The declared act a leaf belongs to (the longest act key whose path holds it: an act's id has dots of its own), or null */
+function actOf(path: string, acts: string[]): string | null {
+  let best: string | null = null
+  for (const k of acts) {
+    const at = `${DECLARED}.${k}`
+    if ((path.startsWith(at + '.') || path.startsWith(at + '[')) && (best === null || k.length > best.length)) best = k
+  }
+  return best
+}
+
+function actRow(id: string, d: Record<string, unknown>, tr: Translate, fmt: Formatters, naming: number): { label: string, value: string, full: string } {
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
+  const say = (key: string, fallback: string, params: Record<string, string>) => (fmt.tp ? fmt.tp(key, fallback, params) : fill(tr, key, fallback, params))
+  const words = fmt.act?.(id) || id
+  const label = words === id ? id : words.charAt(0).toUpperCase() + words.slice(1)
+  const mode = str(d.mode)
+  const scope = str(d.scope)
+  const parts: string[] = [mode
+    ? say('registryCardView.act.declared', 'Declared regulated by the operator, in {mode} mode.', { mode })
+    : tr('registryCardView.act.declaredNoMode', 'Declared regulated by the operator; no mode is stated.')]
+  if (scope === 'registry') parts.push(tr('registryCardView.act.wholeRegistry', 'It is declared for the whole registry.'))
+  else if (scope === 'per_subject') parts.push(tr('registryCardView.act.perSubject', 'It is declared for each subject.'))
+  else if (scope) parts.push(say('registryCardView.act.scope', 'Its declared scope: {scope}.', { scope }))
+  const frame = str(d.authority_frame)
+  if (frame) parts.push(say('registryCardView.act.frame', 'The declaration names the regulator frame whose certificate may cover it: {frame}.', { frame }))
+  const authority = str(d.authority)
+  if (authority) parts.push(say('registryCardView.act.authority', 'The operator names the authority as: {authority}. That is the operator\'s own statement.', { authority }))
+  else if ('authority' in d) parts.push(tr('registryCardView.act.noAuthority', 'The operator names no authority.'))
+  if (naming === 1) parts.push(tr('registryCardView.act.certificateOne', '1 certificate published on this card names this act: see Regulatory certificates.'))
+  else if (naming > 1) parts.push(say('registryCardView.act.certificateMany', '{n} certificates published on this card name this act: see Regulatory certificates.', { n: String(naming) }))
+  for (const [k, v] of Object.entries(d)) {
+    if (ACT_KNOWN.has(k)) continue
+    parts.push(`${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`)
+  }
+  return { label, value: parts.join(' '), full: `${id}: ${JSON.stringify(d)}` }
 }
 
 const LONG = 72
@@ -188,6 +264,12 @@ export interface Formatters {
   no: string
   empty: string
   date: (iso: string) => string
+  /** V0680 80-MP: a regulated act's words for its API id (the console's regulatedAct label map), null for any other text; a value
+   *  that is exactly an act's id is drawn in its words, the id kept as its full text (on hover). */
+  act?: (id: string) => string | null
+  /** V0681 80-RF: a sentence with values, resolved and filled in one pass (the console's tp: vue-i18n renders a {slot} empty when the bundle
+   *  holds the key and the params do not ride through t() itself); without it the English fallback is filled in here */
+  tp?: (key: string, fallback: string, params: Record<string, string>) => string
 }
 
 export const PLAIN_FORMATTERS: Formatters = {
@@ -205,10 +287,15 @@ function format(path: string, v: unknown, f: Formatters): { value: string, full?
   if (typeof v === 'boolean') return { value: v ? f.yes : f.no, kind: 'yesno' }
   if (Array.isArray(v)) {
     const parts = v.filter(x => x !== null && x !== undefined && x !== '').map(x => String(x))
-    return parts.length ? { value: parts.join(', '), kind: 'text' } : { value: f.empty, kind: 'empty' }
+    if (!parts.length) return { value: f.empty, kind: 'empty' }
+    const words = parts.map(x => f.act?.(x) || null)
+    if (words.some(Boolean)) return { value: parts.map((x, i) => words[i] || x).join(', '), full: parts.join(', '), kind: 'text' }
+    return { value: parts.join(', '), kind: 'text' }
   }
   if (isPlainObject(v)) return { value: f.empty, kind: 'empty' }
   const s = String(v)
+  const act = f.act?.(s)
+  if (act) return { value: act, full: s, kind: 'text' }
   if (/^https?:\/\//i.test(s)) return { value: s, kind: 'link' }
   if (ISO.test(s)) return { value: f.date(s), full: s, kind: 'date' }
   if (s.length > LONG) return { value: s.slice(0, LONG - 1) + '…', full: s, kind: 'mono' }
@@ -228,9 +315,21 @@ export function cardSections(
   card: unknown,
   translate: (key: string, fallback: string) => string = (_k, fb) => fb,
   fmt: Formatters = PLAIN_FORMATTERS,
+  now: number = Date.now(),
 ): CardSections {
   const c = isPlainObject(card) ? card : {}
   const leaves = cardLeaves(c)
+  // V0681 80-RF: a declared act's leaves become its one row, placed where its first leaf stood
+  const acts = declaredActs(c)
+  const actIds = Object.keys(acts)
+  const covers: Record<string, string[]> = {}
+  for (const [path] of leaves) {
+    const a = actOf(path, actIds)
+    if (a !== null) (covers[a] = covers[a] || []).push(path)
+  }
+  const canon = actCanonical()
+  const live = cardCertificates(c, now).certificates.filter((x) => x.state === 'live')
+  const emitted = new Set<string>()
   const sections: CardSection[] = SECTION_DEFS.map(d => ({
     key: d.key,
     titleKey: `registryCardView.sections.${d.key}`,
@@ -240,11 +339,26 @@ export function cardSections(
   }))
   const other: CardField[] = []
   for (const [path, v] of leaves) {
+    const act = actOf(path, actIds)
+    if (act !== null) {
+      if (emitted.has(act)) continue
+      emitted.add(act)
+      const at = `${DECLARED}.${act}`
+      const naming = live.filter((x) => x.permittedActions.some((y) => canon(y) === canon(act))).length
+      const row: CardField = { path: at, labelKey: fieldLabelKey(DECLARED), ...actRow(act, acts[act], translate, fmt, naming),
+        kind: 'text', origin: fieldOrigin(at), covers: covers[act] }
+      sections[SECTION_DEFS.findIndex(d => d.key === 'regulatedBy')].fields.push(row)
+      continue
+    }
     const labelKey = fieldLabelKey(path)
     const indexed = /\[(\d+)\]/.exec(path)
     const base = LABELS[path.replace(/\[\d+\]/g, '')] ?? humanize(path)
     const label = translate(labelKey, base) + (indexed ? ` ${Number(indexed[1]) + 1}` : '')
     const field: CardField = { path, labelKey, label, ...format(path, v, fmt), origin: fieldOrigin(path) }
+    // V0681 80-RF: who declared the profile, in words (the card says `operator`)
+    if (path === 'compliance.jurisdiction_profile.declared_by' && v === 'operator') {
+      Object.assign(field, { value: translate('registryCardView.declaredBy.operator', 'The operator'), full: 'operator' })
+    }
     const at = SECTION_DEFS.findIndex(d => d.prefixes.some(p => claims(p, path)))
     if (at >= 0) sections[at].fields.push(field)
     else other.push(field)

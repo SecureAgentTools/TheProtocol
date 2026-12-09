@@ -33,6 +33,10 @@ Any unset variable gets a RANDOM password that is never logged (set the
 variable to use that account). A random value is deliberately preferred over
 a convenient default: a default in source is the bug this replaced.
 
+An account that already exists keeps its stored password while its variable is unset (V0683 83-SM, 83-SN): a new random
+one at every boot would lock out whoever holds the stored one. With the variable set, a stored hash that does not verify it
+is rewritten (the anonymized `!deleted!` state included). The two non-admin fixtures follow this rule (ensure_developer_fixture).
+
 Agent credentials are generated dynamically by test_proper_onboard.py
 and saved to sessionlogs2026/ONBOARDED_AGENTS.json
 """
@@ -70,8 +74,8 @@ def _seed_password(env_name: str, account: str) -> str:
         return v
     generated = secrets.token_urlsafe(18) + "aA1!"
     logger.warning(
-        f"[test_seed] {env_name} is not set: {account} gets a random password that is not "
-        f"logged; set {env_name} to log in as it"
+        f"[test_seed] {env_name} is not set: a new {account} row gets a random password that is not "
+        f"logged (an existing row keeps its stored password); set {env_name} to log in as it"
     )
     return generated
 
@@ -103,8 +107,9 @@ TUTORIAL_ADMIN = {
 # §pass73 task B (2026-05-26): dedicated non-admin fixture for MCP-tester F.1.
 # Fresh email to avoid collision with `developer@test.sandbox` which has been
 # soft-deleted (anonymized hashed_password) in some sandbox states by prior
-# anonymize-test flows. Self-heals on each boot: if the row exists but has the
-# `!deleted!` marker, the password gets reset.
+# anonymize-test flows. Ensured on each boot by ensure_developer_fixture (V0683 83-SN): created
+# when missing; the password is rewritten only when SANDBOX_NON_ADMIN_PASSWORD is set and the
+# stored hash does not verify it (the `!deleted!` marker included); the flags are put back.
 NON_ADMIN_DEV = {
     "name": "Non-Admin MCP Tester Fixture",
     "email": "non_admin_dev@test.sandbox",
@@ -112,6 +117,49 @@ NON_ADMIN_DEV = {
     "is_admin": False,
     "is_verified": True,
 }
+
+
+async def ensure_developer_fixture(db, spec, env_name):
+    """A non-admin sandbox fixture (developer@test.sandbox, non_admin_dev@test.sandbox): present, verified, non-admin, and logging in with the env's password.
+
+    V0683 83-SM. It used to be created only by the first seed, behind "admin@test.sandbox exists -> skip": a frame whose admin
+    was there already never got the account (sbx-beta had no row at all) and a frame whose env password moved never got the
+    new one (sbx-alpha's login failed from 2026-11-30; both were fixed by hand on 2026-12-05/06). The MCP tester logs in as it
+    for its second non-admin principal, so every run lost that coverage in silence.
+    V0683 83-SN: non_admin_dev follows the same rule. It rewrote its password at every boot instead (to a random one nobody is
+    told while SANDBOX_NON_ADMIN_PASSWORD is unset, which it is on sbx-alpha and sbx-beta), so the seed could not be switched on there.
+
+    Created when missing (with the env's password, or a random one nobody is told). An existing row has its password rewritten
+    ONLY when `env_name` is set and the stored hash does not verify it: with the variable unset the seed would invent a random
+    password every boot and lock out whoever holds the stored one. Never logs a password. The caller commits.
+    Returns "created", "healed", "unchanged" or "kept" (an existing row, the variable unset)."""
+    from sqlalchemy import select as _select
+    from agentvault_registry.models import Developer
+    from agentvault_registry.security import hash_password, verify_password
+
+    row = (await db.execute(_select(Developer).where(Developer.email == spec["email"]))).scalar_one_or_none()
+    if row is None:
+        db.add(Developer(name=spec["name"], email=spec["email"], hashed_password=hash_password(spec["password"]),
+                         is_admin=spec["is_admin"], is_verified=spec["is_verified"]))
+        await db.flush()
+        return "created"
+    changed = False
+    if os.environ.get(env_name):
+        # verify_password is False for any hash it cannot read (an anonymized account's "!deleted!" marker, an empty value) and never raises
+        stored_ok = bool(row.hashed_password) and verify_password(spec["password"], row.hashed_password)
+        if not stored_ok:
+            row.hashed_password = hash_password(spec["password"])
+            changed = True
+    if bool(row.is_admin) != bool(spec["is_admin"]):
+        row.is_admin = spec["is_admin"]
+        changed = True
+    if bool(row.is_verified) != bool(spec["is_verified"]):
+        row.is_verified = spec["is_verified"]
+        changed = True
+    if changed:
+        await db.flush()
+        return "healed"
+    return "unchanged" if os.environ.get(env_name) else "kept"
 
 
 async def seed():
@@ -128,36 +176,25 @@ async def seed():
     async_session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     
     async with async_session() as db:
-        # ─── §pass73 task B: always ensure NON_ADMIN_DEV exists with a usable
-        #     password, even when the rest of the seed is idempotently skipped.
-        #     Self-heals from the `!deleted!` anonymized state.
-        non_admin_existing = (await db.execute(
-            select(Developer).where(Developer.email == NON_ADMIN_DEV["email"])
-        )).scalar_one_or_none()
-        if non_admin_existing is None:
-            db.add(Developer(
-                name=NON_ADMIN_DEV["name"],
-                email=NON_ADMIN_DEV["email"],
-                hashed_password=hash_password(NON_ADMIN_DEV["password"]),
-                is_admin=NON_ADMIN_DEV["is_admin"],
-                is_verified=NON_ADMIN_DEV["is_verified"],
-            ))
-            await db.commit()
-            logger.info(f"  ✓ Created non-admin fixture: {email_for_log(NON_ADMIN_DEV['email'])}")
-        else:
-            # Always rewrite the password in case the row got anonymized.
-            non_admin_existing.hashed_password = hash_password(NON_ADMIN_DEV["password"])
-            non_admin_existing.is_admin = NON_ADMIN_DEV["is_admin"]
-            non_admin_existing.is_verified = NON_ADMIN_DEV["is_verified"]
-            await db.commit()
-            logger.info(f"  ↻ Reset non-admin fixture password: {email_for_log(NON_ADMIN_DEV['email'])}")
+        # ─── §pass73 task B, V0683 83-SN: always ensure NON_ADMIN_DEV, even when the rest of the seed is idempotently
+        #     skipped, by the rule the developer fixture follows (ensure_developer_fixture): created when missing; an
+        #     existing row's password rewritten only when SANDBOX_NON_ADMIN_PASSWORD is set and the stored hash does not
+        #     verify it (the anonymized `!deleted!` state included); the flags put back. It used to rewrite the password
+        #     at EVERY boot, to a random value nobody is told when the variable is unset, which locked out whoever held
+        #     the stored one. It stays the first row of a fresh seed (the ids keep their order).
+        non_admin_outcome = await ensure_developer_fixture(db, NON_ADMIN_DEV, "SANDBOX_NON_ADMIN_PASSWORD")
+        await db.commit()
+        logger.info(f"  ✓ Non-admin fixture {email_for_log(NON_ADMIN_DEV['email'])}: {non_admin_outcome}")
 
         # ─── Idempotent check ───
         existing = await db.execute(
             select(Developer).where(Developer.email == TEST_ADMIN["email"])
         )
         if existing.scalar_one_or_none():
-            logger.info("✓ Test DB already seeded (admin + developer exist) — skipping.")
+            # V0683 83-SM: "skipping" must not skip the second fixture; see ensure_developer_fixture
+            outcome = await ensure_developer_fixture(db, TEST_DEVELOPER, "SANDBOX_DEVELOPER_PASSWORD")
+            await db.commit()
+            logger.info(f"✓ Test DB already seeded (admin exists) — skipping the rest; developer fixture: {outcome}.")
             await engine.dispose()
             return
         
@@ -174,16 +211,8 @@ async def seed():
         logger.info(f"  ✓ Created admin: {email_for_log(admin.email)} (id={admin.id})")
         
         # ─── Create Developer Account ───
-        dev = Developer(
-            name=TEST_DEVELOPER["name"],
-            email=TEST_DEVELOPER["email"],
-            hashed_password=hash_password(TEST_DEVELOPER["password"]),
-            is_admin=TEST_DEVELOPER["is_admin"],
-            is_verified=TEST_DEVELOPER["is_verified"],
-        )
-        db.add(dev)
-        await db.flush()
-        logger.info(f"  ✓ Created developer: {email_for_log(dev.email)} (id={dev.id})")
+        outcome = await ensure_developer_fixture(db, TEST_DEVELOPER, "SANDBOX_DEVELOPER_PASSWORD")
+        logger.info(f"  ✓ Developer fixture {email_for_log(TEST_DEVELOPER['email'])}: {outcome}")
         
         # ─── Create Tutorial Admin Account ───
         tutorial = Developer(

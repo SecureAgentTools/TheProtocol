@@ -108,7 +108,10 @@ def t_req(amount="25"):
 
 
 def r_req(amount="25"):
-    return Req(source_agent_id=TARGET, amount=Decimal(amount), reason="singleidem_test", reference_id="ref-si")
+    # TreasuryReceiveRequest's fields; V0682 82-FH added funds_hold_escalation_id (None unless a slash drains a held account),
+    # V0683 83-FE funds_hold_slash_ref (the slash such a drain belongs to)
+    return Req(source_agent_id=TARGET, amount=Decimal(amount), reason="singleidem_test", reference_id="ref-si",
+               funds_hold_escalation_id=None, funds_hold_slash_ref=None)
 
 
 _LOOP = None

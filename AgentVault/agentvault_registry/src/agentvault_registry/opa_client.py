@@ -45,6 +45,18 @@ _closed_by_rotation: Dict[int, Tuple[httpx.AsyncClient, float]] = {}
 _MARK_SECONDS = 60.0
 _errors: Dict[str, int] = {}                                            # cause -> count, this process
 
+# V0680 80-OK: the pooled client keeps its connections to the sidecar alive. httpx's default keep-alive expiry is 5 s, so a worker that asked
+# OPA less often than that opened a new TLS connection for its next decision (measured on EU, 2026-11-29: 24 new connections to eu-opa in
+# 60 s at 69 decisions a minute), and a handshake under load is what timed out at the 1.0 s deadline (the V0678 console proof). The
+# sidecar keeps an idle connection open (measured: answered on the same connection after 120 s idle); a connection it closes is seen as
+# closed before reuse and replaced.
+KEEPALIVE_SECONDS = 90.0
+MAX_KEEPALIVE_CONNECTIONS = 20
+# every query that got no answer is counted by policy and cause, and said once per window per (policy, cause): the first at once, the
+# rest of the window in the next line, so a run of timeouts is never silent and never floods the log
+FAILURE_LOG_WINDOW_SECONDS = 60.0
+_failure_log: Dict[Tuple[str, str], Tuple[float, int]] = {}            # (policy, cause) -> (when last said, how many since)
+
 try:
     from prometheus_client import Counter
 
@@ -52,6 +64,37 @@ try:
                                       "(client_rotated: its client was closed by an SVID refresh while it ran)", labelnames=["cause"])
 except Exception:  # pragma: no cover - prometheus_client is in requirements; a duplicate registration in a re-import is not fatal
     OPA_CLIENT_ERRORS_TOTAL = None
+try:
+    from prometheus_client import Counter as _Counter
+
+    OPA_QUERY_FAILURES_TOTAL = _Counter("opa_query_failures_total", "OPA queries that got no answer, by policy and cause (V0680 80-OK)",
+                                        labelnames=["policy", "cause"])
+except Exception:  # pragma: no cover
+    OPA_QUERY_FAILURES_TOTAL = None
+
+
+def _monotonic() -> float:
+    return time.monotonic()
+
+
+def _note_failure(policy: str, cause: str, latency_ms: float) -> None:
+    """Count a query that got no answer by policy and cause, and say it once per window (FAILURE_LOG_WINDOW_SECONDS) per (policy, cause)."""
+    if OPA_QUERY_FAILURES_TOTAL is not None:
+        try:
+            OPA_QUERY_FAILURES_TOTAL.labels(policy=policy, cause=cause).inc()
+        except Exception:  # noqa: BLE001 - a metric never stops a query
+            pass
+    now = _monotonic()
+    key = (policy, cause)
+    said, since = _failure_log.get(key, (None, 0))
+    since += 1
+    if said is not None and now - said < FAILURE_LOG_WINDOW_SECONDS:
+        _failure_log[key] = (said, since)
+        return
+    _failure_log[key] = (now, 0)
+    logger.warning(f"[OPA] {since} quer{'y' if since == 1 else 'ies'} on {policy} got no answer ({cause}; the last after "
+                   f"{latency_ms:.0f} ms, deadline {opa_timeout_seconds():.1f} s) since this was last said: the Python check decided "
+                   f"alone (an infrastructure failure fails open)")
 
 
 def opa_timeout_seconds() -> float:
@@ -167,7 +210,9 @@ async def get_client() -> httpx.AsyncClient:
     await _sweep()
     if _client is None or _client.is_closed:
         verify = get_httpx_verify()
-        _client = httpx.AsyncClient(timeout=opa_timeout_seconds(), verify=verify)
+        _client = httpx.AsyncClient(timeout=opa_timeout_seconds(), verify=verify,
+                                    limits=httpx.Limits(max_keepalive_connections=MAX_KEEPALIVE_CONNECTIONS,
+                                                        keepalive_expiry=KEEPALIVE_SECONDS))
         _client_stamp = stamp if spire_trust_loaded(verify, stamp) else ()
     return _client
 
@@ -217,6 +262,7 @@ async def query_opa(policy_path: str, input_data: Dict[str, Any]) -> Optional[Di
             latency_ms = (time.perf_counter() - started) * 1000.0
             if resp.status_code != 200:
                 _count("status")
+                _note_failure(policy_path, "status", latency_ms)
                 logger.debug(
                     f"OPA query non-200: policy={policy_path} status={resp.status_code} "
                     f"latency_ms={latency_ms:.1f}"
@@ -231,11 +277,14 @@ async def query_opa(policy_path: str, input_data: Dict[str, Any]) -> Optional[Di
         latency_ms = (time.perf_counter() - started) * 1000.0
         if leased is not None and leased in _closed_by_rotation:
             _count("client_rotated")
+            _note_failure(policy_path, "client_rotated", latency_ms)
             logger.warning(f"OPA query failed because an SVID refresh closed its client: policy={policy_path} "
                            f"latency_ms={latency_ms:.1f}")
             return None
-        _count("timeout" if isinstance(exc, httpx.TimeoutException) else "transport" if isinstance(exc, httpx.HTTPError)
-               else "body" if isinstance(exc, ValueError) else "other")
+        cause = ("timeout" if isinstance(exc, httpx.TimeoutException) else "transport" if isinstance(exc, httpx.HTTPError)
+                 else "body" if isinstance(exc, ValueError) else "other")
+        _count(cause)
+        _note_failure(policy_path, cause, latency_ms)
         logger.debug(
             f"OPA query failed: policy={policy_path} err={type(exc).__name__}:{exc} "
             f"latency_ms={latency_ms:.1f}"
@@ -244,5 +293,6 @@ async def query_opa(policy_path: str, input_data: Dict[str, Any]) -> Optional[Di
     except Exception as exc:
         # Last-resort guard. Shadow-mode must never bubble up.
         _count("other")
+        _note_failure(policy_path, "other", (time.perf_counter() - started) * 1000.0)
         logger.debug(f"OPA query unexpected error (suppressed): {exc!r}")
         return None

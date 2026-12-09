@@ -107,7 +107,9 @@ def caveats_subset_ok(child: dict, parent: dict) -> tuple[bool, str | None]:
     for key in ("phone_no_screenshot", "phone_no_network"):
         if parent.get(key) and not child.get(key):
             return False, f"{key}_dropped_by_child"
-    return True, None
+    # V0683 83-PH: the physical envelope (topics and zones a subset, limits no higher, the weights hash equal)
+    from agentvault_registry.services import physical_caveats
+    return physical_caveats.subset_ok(child, parent)
 
 
 def uses_subset_ok(child_max_uses: Any, parent_max_uses: Any, parent_uses: Any) -> tuple[bool, str | None]:
@@ -264,7 +266,9 @@ async def revoke_subtree(db: AsyncSession, token_id: int, reason: str) -> int:
         SET status = 'revoked', revoked_at = now(), revoke_reason = :reason
         FROM subtree s
         WHERE t.id = s.id AND t.status IN ('issued','active')
+        RETURNING t.id, t.holder_agent_did, t.caveats
     """), {"root": token_id, "reason": reason[:200]})
+    revoked = [dict(r) for r in res.mappings().all()]
     # PHONE FABRIC (2026-07-07): revoking a token instantly kills any phone session it
     # authorized — no 30s reaper lag. Best-effort + guarded (table may be absent on an
     # older schema); never blocks the revocation itself.
@@ -282,7 +286,15 @@ async def revoke_subtree(db: AsyncSession, token_id: int, reason: str) -> int:
         """), {"root": token_id})
     except Exception:  # noqa: BLE001
         pass
-    return res.rowcount or 0
+    # V0683 83-PH: a revoked permit that names a machine asks that machine to park, where its owner chose it
+    # (services/safe_park): open until the machine reports parked once; the webhook is the faster path
+    from agentvault_registry.services import safe_park
+    asked = await safe_park.note_permits_revoked(db, revoked)
+    if asked:
+        import asyncio
+        for did in asked:
+            asyncio.create_task(safe_park.announce(did, safe_park.REASON_PERMIT_REVOKED))
+    return len(revoked)
 
 
 async def circuit_breaker_check(db: AsyncSession, token_id: int, window_denials: int) -> int:

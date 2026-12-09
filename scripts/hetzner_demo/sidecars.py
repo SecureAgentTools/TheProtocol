@@ -356,6 +356,13 @@ def prepare_targets_dir(m: Dict[str, Any]) -> Optional[str]:
     return d
 
 
+def operator_stack_root(f: Dict[str, Any]) -> str:
+    """V0682 82-S4: the directory holding the frame's operator stacks: the parent of the frame's own stack dir when the
+    facts name one (the provisioner writes both under the same root), else the host's default."""
+    sd = (f.get("stack_dir") or "").rstrip("/")
+    return os.path.dirname(sd) if sd else extras.OPERATOR_STACK_ROOT
+
+
 def file_sd_targets(f: Dict[str, Any]) -> List[Dict[str, Any]]:
     """One target group per component. The `job` label is deliberate: Prometheus lets a target's own
     label beat the scrape config's job_name, and the registry's status page keys a component's history
@@ -366,13 +373,16 @@ def file_sd_targets(f: Dict[str, Any]) -> List[Dict[str, Any]]:
     # V0674 74-TH (73-R1's finding, work room seq 933-934): a template-born frame's TEG and event store listen on unix sockets behind
     # their mTLS sidecars, so no plain `<name>-teg:8080` / `<name>-event-store:8200` target can answer: the dead targets fired
     # FrameComponentDown for a healthy frame (Sandbox Regulator). The frame's registry is the one component the host scrapes;
-    # the kit's own Prometheus (over the sidecars) carries the rest. The operators keep their two: their stacks publish TCP.
+    # the kit's own Prometheus (over the sidecars) carries the rest. The operators keep their two: the registry on its TCP
+    # port, the TEG where it answers (V0682 82-S4: an operator TEG that binds a unix socket is scraped through its nginx-teg's
+    # plain listener, read from the operator's own compose; an older stack keeps the TEG's own address).
     for comp, port in (("registry", 8000),):
         out.append({"targets": [f"{name}-{comp}:{port}"],
                     "labels": {"job": f"{name}-{comp}", "component": comp, "frame": name, "env": env}})
+    root = operator_stack_root(f)
     for op in f.get("operators") or []:
-        for comp, port in (("registry", 8000), ("teg", 8080)):
-            out.append({"targets": [f"cloud-op-{op}-{comp}:{port}"],
+        for comp, target in (("registry", f"cloud-op-{op}-registry:8000"), ("teg", extras.operator_teg_target(op, root))):
+            out.append({"targets": [target],
                         "labels": {"job": f"{op}-{comp}", "component": comp, "frame": op, "parent": name, "env": env}})
     return out
 
@@ -728,7 +738,8 @@ def wire(m: Dict[str, Any], f: Dict[str, Any], *, only: Optional[set] = None, lo
     if want("prometheus"):
         if pr.get("mode", "static-yml") == "static-yml":
             done["prometheus_jobs"] = extras.prometheus_jobs(f["name"], f["env_label"], f.get("operators") or [], prom_path=resolve(m, pr["config"]),
-                                                             join=lambda c, n, _a: ensure_on_network(c, n, list(pr.get("aliases") or []), log=log))
+                                                             join=lambda c, n, _a: ensure_on_network(c, n, list(pr.get("aliases") or []), log=log),
+                                                             stack_root=operator_stack_root(f))
         else:
             td = prepare_targets_dir(m) or resolve(m, pr["targets_dir"]); tp = os.path.join(td, f"{f['name']}.json")
             targets = file_sd_targets(f)
@@ -772,7 +783,10 @@ def wire(m: Dict[str, Any], f: Dict[str, Any], *, only: Optional[set] = None, lo
             extras.AUDITOR_DIR = os.path.dirname(resolve(m, a["compose"]))
             try:
                 extras.auditor_slot(f["name"], f["frame_label"], f["ticker"], f"{f['name']}-event-store", f"{f['name']}-es-db",
-                                    mode="sandbox" if f["env_label"] != "prod" else "prod",
+                                    # V0680 80-AU: "production" is the label Rosa's and Nila's standups wrote, and it fell to
+                                    # "sandbox" here; the auditor now files a frame by its card (registry_url), the mode is shown
+                                    mode="prod" if f["env_label"] in ("prod", "production") else "sandbox",
+                                    registry_url=f.get("public_url") or "",
                                     frames_file=resolve(m, a["frames_file"]) if a.get("frames_file") else "",
                                     admin_url=admin,
                                     auditor_container=a.get("container") or "auditor-agent", auditor_service=a.get("service") or "auditor-agent",

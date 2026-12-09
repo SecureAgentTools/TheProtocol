@@ -16,6 +16,8 @@ import { tokenEconomicsTour } from './tours/tokenEconomics.tour'
 import { fiatOnrampTour } from './tours/fiatOnramp.tour'
 import { stakingTour } from './tours/staking.tour'
 import { governanceTour } from './tours/governance.tour'
+// V0680 80-TC — governed code: the visitor's walk through a change, and the member's Backlog.
+import { codeChangesTour, codeChangesBacklogTour } from './tours/codeChanges.tour'
 import { smartContractsTour } from './tours/smartContracts.tour'
 import { cicdTour } from './tours/cicd.tour'
 import { bundlesTour } from './tours/bundles.tour'
@@ -50,6 +52,18 @@ import { enforcementTour } from './tours/enforcement.tour'
 import { fxDeskTour } from './tours/fxDesk.tour'
 // REGAUTH (SPEC 2026-08-15) — the regulatory authorization rail.
 import { jurisdictionTour } from './tours/jurisdiction.tour'
+// V0680 80-TA (the guided tours, phase 2) — the auditor's side of an audit grant.
+import { auditorTour } from './tours/auditor.tour'
+import { migrateTour } from './tours/migrate.tour'
+import { proxyTour } from './tours/proxy.tour'
+// V0680 80-TR: the regulator tracks, the visitor's (the public page) and the officials' (the regulator frame's own page)
+import { regulatorVisitorTour, regulatorOfficialsTour } from './tours/regulator.tour'
+// V0680 80-TP (the guided tours, phase 2) — the operator series, part 2: the admin areas that had no tour.
+import { opPolicyTour } from './tours/opPolicy.tour'
+import { opDeliveryTour } from './tours/opDelivery.tour'
+import { opTestingTour } from './tours/opTesting.tour'
+import { opMembersTour } from './tours/opMembers.tour'
+import { opMarketsTour } from './tours/opMarkets.tour'
 
 // §2026-06-26 — full guided-tour library: every major topic, each individually
 // launchable from the TutorialHub "Guided Tours" rail. NOT auto-started — a new
@@ -65,6 +79,7 @@ export const TOURS: GuidedTour[] = [
   pocketTour, // mobile walkthrough (auto-starts once in Pocket)
   discoveryTour, agentLifecycleTour, organizationsTour,
   agoraTour, tokenEconomicsTour, fiatOnrampTour, stakingTour, governanceTour,
+  codeChangesTour, codeChangesBacklogTour, // V0680 80-TC — public pages for the first; the Backlog needs a sign-in
   smartContractsTour, cicdTour, bundlesTour, apiKeysTour,
   disputesTour, attestationsTour, reputationTour, federationTour,
   forgeTour, // GÖDEL FORGE self-improving arena (2026-07-19)
@@ -75,15 +90,23 @@ export const TOURS: GuidedTour[] = [
   readingTheNetworkTour,
   // §TOURGAP-2 — developer-tier, open to anyone logged in.
   webhooksTour, contractTemplatesTour,
+  // V0680 80-TA — offered where the registry serves audit grants (audit_grants_enabled).
+  auditorTour,
+  // V0680 80-TN — public where their pages are: a visitor takes them from the page's suggestion
+  migrateTour, proxyTour,
   // §TOURSERIES (2026-08-02) — OPERATOR SERIES: admin-locked in the hub (requireAdmin,
   // granular requireFlag where one area fits). Non-admins see them locked, not hidden —
   // the lock label doubles as an explanation of what operating a node entails.
   opFirstStepsTour, opWatchtowerTour, opFederationTour,
   opTreasuryTour, opEnforcementTour, opAssistantTour,
+  // V0680 80-TP — part 2, in the order a fresh frame's operator meets them.
+  opPolicyTour, opDeliveryTour, opTestingTour, opMembersTour, opMarketsTour,
   // §TOURGAP — the ledger the Δ numbers come from, and the fleet cockpit.
   eventLedgerTour, galacticCommandTour,
   // §TOURGAP-2 — the R2 enforcement console and the R3 FX desk.
   enforcementTour, fxDeskTour, jurisdictionTour,
+  // V0680 80-TR: the public regulator page (no sign-in), and its officials' page (the regulator flag)
+  regulatorVisitorTour, regulatorOfficialsTour,
 ]
 
 export function getTour(id: string): GuidedTour | undefined {

@@ -165,8 +165,9 @@
     <div class="flex gap-6" data-static="omit">
 
       <!-- Filter Sidebar -->
-      <aside class="w-64 shrink-0 hidden lg:block overflow-visible" data-tour="dsc-filters" v-if="!embedded">
-        <div class="disc-side-panel p-2 sticky top-6">
+      <!-- V0681 80-F2: the tour's filters anchor is the sticky panel; the aside stretches to the whole results column -->
+      <aside class="w-64 shrink-0 hidden lg:block overflow-visible" v-if="!embedded">
+        <div class="disc-side-panel p-2 sticky top-6" data-tour="dsc-filters">
           <h3 class="font-semibold mb-2 text-sm nc-text-primary">{{ t('discoveryView.filters.title') }}</h3>
 
           <!-- Registry Source -->
@@ -347,6 +348,9 @@
 
           <!-- V0660 (e): the quantum workload extension's filters (they render only where the frame serves it) -->
           <QuantumFilters v-if="quantumOn" v-model="quantumFilters" :facets="facets?.quantum ?? null" @change="performSearch" />
+          <!-- V0683 83-PB: one filter group per extension, each only where the frame serves it -->
+          <PhysicalFilters v-if="physicalOn" v-model="physicalFilters" :facets="facets?.physical ?? null" @change="performSearch" />
+          <ComputeFilters v-if="computeOn" v-model="computeFilters" :facets="facets?.compute ?? null" @change="performSearch" />
 
           <!-- Sort -->
           <div class="mb-2">
@@ -558,6 +562,8 @@
               'disc-agent-card--fx': fxStateFor(agent).via || fxStateFor(agent).locked,
               'disc-agent-card--index': agent.__index,
               'disc-agent-card--quantum': quantumOn && !!agent.quantum,
+              'disc-agent-card--physical': physicalOn && !!agent.physical && !(quantumOn && agent.quantum),
+              'disc-agent-card--compute': computeOn && !!agent.compute && !(quantumOn && agent.quantum) && !(physicalOn && agent.physical),
             }"
             :style="{ '--enter-i': Math.min(idx, 24) }"
             :title="agent.__index ? tp('discoveryView.index.openHint', 'Indexed at {r} — this frame does not mirror it; opens at its home', { r: agent.origin_registry_name })
@@ -656,6 +662,9 @@
 
             <!-- V0660 (e): the quantum card, for an agent whose card carries the extension, where the frame serves it -->
             <QuantumCard v-if="quantumOn && agent.quantum" variant="tile" :did="agent.agent_did || agent.did" :facets="agent.quantum" class="mb-2" />
+            <!-- V0683 83-PB: the physical and compute cards, for an agent whose card carries the extension, where the frame serves it -->
+            <PhysicalCard v-if="physicalOn && agent.physical" variant="tile" :did="agent.agent_did || agent.did" :facets="agent.physical" class="mb-2" />
+            <ComputeCard v-if="computeOn && agent.compute" variant="tile" :did="agent.agent_did || agent.did" :facets="agent.compute" class="mb-2" />
 
             <!-- §pass18 — Mini skill / tag chips (max 4) so users scan capabilities at a glance -->
             <div v-if="agent.tags && agent.tags.length > 0" class="disc-card-chips" data-tour="dsc-chips">
@@ -754,7 +763,9 @@
             v-for="agent in filteredResults"
             :key="agent.id || agent.did"
             class="disc-list-card group cursor-pointer"
-            :class="{ 'disc-agent-card--fx-locked': fxStateFor(agent).locked, 'disc-agent-card--quantum': quantumOn && !!agent.quantum }"
+            :class="{ 'disc-agent-card--fx-locked': fxStateFor(agent).locked, 'disc-agent-card--quantum': quantumOn && !!agent.quantum,
+                      'disc-agent-card--physical': physicalOn && !!agent.physical && !(quantumOn && agent.quantum),
+                      'disc-agent-card--compute': computeOn && !!agent.compute && !(quantumOn && agent.quantum) && !(physicalOn && agent.physical) }"
             :title="fxStateFor(agent).locked ? fxHint(agent) : undefined"
             @click="viewAgentByDID(agent.agent_did || agent.did || agent.id)"
           >
@@ -795,6 +806,8 @@
                 <div class="text-xs nc-text-muted font-mono mb-1 truncate" :title="agent.did || agent.humanReadableId">{{ agent.humanReadableId || agent.did }}</div>
                 <p class="text-sm nc-text-muted" v-html="sanitizeHighlight(agent.highlights?.description || agent.description || 'No description')"></p>
                 <QuantumCard v-if="quantumOn && agent.quantum" variant="tile" :did="agent.agent_did || agent.did" :facets="agent.quantum" />
+                <PhysicalCard v-if="physicalOn && agent.physical" variant="tile" :did="agent.agent_did || agent.did" :facets="agent.physical" />
+                <ComputeCard v-if="computeOn && agent.compute" variant="tile" :did="agent.agent_did || agent.did" :facets="agent.compute" />
 
                 <!-- Rep bar (§DISCFIX: EigenTrust scores exceed 100 — clamp the bar) -->
                 <div class="disc-rep-bar mt-2 w-48">
@@ -927,6 +940,14 @@ import QuantumCard from '@/components/quantum/QuantumCard.vue'
 import QuantumFilters from '@/components/quantum/QuantumFilters.vue'
 import { useQuantumWorkloads } from '@/composables/useQuantumWorkloads'
 import { emptyQuantumFilters, quantumQuery } from '@/services/quantum/quantumCard'
+import PhysicalCard from '@/components/physical/PhysicalCard.vue'
+import PhysicalFilters from '@/components/physical/PhysicalFilters.vue'
+import ComputeCard from '@/components/compute/ComputeCard.vue'
+import ComputeFilters from '@/components/compute/ComputeFilters.vue'
+import { usePhysicalProfiles } from '@/composables/usePhysicalProfiles'
+import { useComputeWorkloads } from '@/composables/useComputeWorkloads'
+import { emptyPhysicalFilters, physicalQuery } from '@/services/physical/physicalCard'
+import { emptyComputeFilters, computeQuery } from '@/services/compute/computeCard'
 import EmptyReason from '@/components/common/EmptyReason.vue'
 import { discoveryEmptyReason } from '@/services/emptyReasons'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
@@ -1153,6 +1174,11 @@ const filters = reactive({
 // off the group does not render and buildDiscoverParams sends nothing, so the request is the one before V0660.
 const { served: quantumOn } = useQuantumWorkloads()
 const quantumFilters = ref(emptyQuantumFilters())
+// V0683 83-PB: the physical profile and compute workload filters, on the same rule: only where the frame serves each
+const { served: physicalOn } = usePhysicalProfiles()
+const { served: computeOn } = useComputeWorkloads()
+const physicalFilters = ref(emptyPhysicalFilters())
+const computeFilters = ref(emptyComputeFilters())
 
 // ── Results ────────────────────────────────────────────────────────
 const searchResults = ref<any[]>([])
@@ -1706,6 +1732,10 @@ onMounted(async () => {
   // paint before the heavy main browse fetch (which on a 12k-card frame downloads
   // megabytes + parses thousands of cards, blocking the event loop). This makes
   // the encircled + cross-currency rows appear deterministically on every frame.
+  // V0681 80-F2: the four figures' read starts HERE, beside the showcase reads, and paints from its own answer. Measured on Sandbox Gallery
+  // (2026-11-30): it took 2.1 to 2.4 s and started only after the encircled agents' read had answered (3.7 s), so the figures read "-" for
+  // about six seconds. It is awaited with the browse below.
+  const network = props.embedded ? Promise.resolve() : loadNetworkData()
   await Promise.all([loadEncircledAgents(), loadForeignAgents()])
   // §DISCMIX — the index paints from the tab's cache immediately and refreshes without being awaited, so it
   // never queues behind the heavy browse fetch (his "it took like a very long time to load").
@@ -1717,8 +1747,8 @@ onMounted(async () => {
   exchangeService.equityByDid().then(m => { equityByDid.value = m }).catch(() => {})
   await Promise.all([
     performSearch(),
+    network,
     ...(props.embedded ? [] : [
-      loadNetworkData(),
       fedTopology.fetchTopology().catch(() => { /* public-only; ignore */ }),
     ]),
   ])
@@ -1743,17 +1773,15 @@ async function loadNetworkData() {
   // §FESUITE: the admin layer is an admin_federation read; every other member asked it and got 403 on each visit.
   // Only someone the rail would answer asks it (the public table is everyone's base either way).
   const authed = !!useAuthStore().isAuthenticated && usePermissions().can('federation')
-  const [stats, peers, staking] = await Promise.allSettled([
-    discoveryService.fetchNetworkStats(),
-    discoveryService.fetchFederationPeers({ authed }),
-    apiClient.get('/staking/global-stats'),
+  // V0681 80-F2: each read paints its own part as it answers; a figure never waits for the registry strip's reads
+  await Promise.allSettled([
+    discoveryService.fetchNetworkStats().then((s) => { networkStats.value = s }),
+    discoveryService.fetchFederationPeers({ authed }).then((p) => { federationPeers.value = dropCaseGhosts(p) }),
+    apiClient.get('/staking/global-stats').then((r) => {
+      const tvl = parseFloat(r?.data?.totalValueLocked ?? '')
+      if (Number.isFinite(tvl)) stakingTvl.value = tvl
+    }),
   ])
-  if (stats.status === 'fulfilled') networkStats.value = stats.value
-  if (peers.status === 'fulfilled') federationPeers.value = dropCaseGhosts(peers.value)
-  if (staking.status === 'fulfilled') {
-    const tvl = parseFloat(staking.value?.data?.totalValueLocked ?? '')
-    if (Number.isFinite(tvl)) stakingTvl.value = tvl
-  }
 }
 
 async function loadEncircledAgents() {
@@ -1797,6 +1825,8 @@ function buildDiscoverParams(offset: number) {
     include_unbonded: filters.include_unbonded || undefined,
     answerable_only: filters.answerable_only || undefined,
     quantum: quantumOn.value ? quantumQuery(quantumFilters.value) : undefined,
+    physical: physicalOn.value ? physicalQuery(physicalFilters.value) : undefined,
+    compute: computeOn.value ? computeQuery(computeFilters.value) : undefined,
     sort: sortMap[filters.sort_by] || filters.sort_by,
     limit: pageSize,
     offset,
@@ -1915,6 +1945,8 @@ const emptyWhy = computed(() => discoveryEmptyReason({
   query: searchQuery.value, registry: registryFilter.value, frames: selectedFrames.value.size,
   tags: [filters.tag, ...filters.tags], pricing: filters.pricing_model, certified: !!filters.is_certified, online: !!filters.is_online,
   quantum: Object.keys(quantumQuery(quantumFilters.value)).length > 0,
+  physical: physicalOn.value && Object.keys(physicalQuery(physicalFilters.value)).length > 0,
+  compute: computeOn.value && Object.keys(computeQuery(computeFilters.value)).length > 0,
 }))
 
 function clearAllFilters() {
@@ -1928,6 +1960,8 @@ function clearAllFilters() {
   filters.is_online = false
   filters.sort_by = 'proven'
   quantumFilters.value = emptyQuantumFilters()
+  physicalFilters.value = emptyPhysicalFilters()
+  computeFilters.value = emptyComputeFilters()
   setFirmsHidden(false)
   performSearch()
 }
@@ -2953,4 +2987,23 @@ function showAgentMenu(agent: any) {}
 @media (prefers-reduced-motion: reduce) {
   .disc-agent-card--quantum, .disc-agent-card--quantum:hover { animation: none; }
 }
+/* V0683 83-PB: a machine (physical profile) and a compute agent stand on the same opaque ground their cards' contrast is
+   measured on, edged in their own colours: hazard amber and steel, and a cool teal. No motion. */
+.disc-agent-card--physical,
+.disc-agent-card--physical:hover {
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background:
+    linear-gradient(#0c0f16, #0c0f16) padding-box,
+    linear-gradient(135deg, #efc98a 0, #4a5465 34%, #2c3442 60%, #4a5465 84%, #efc98a 100%) border-box;
+}
+.disc-agent-card--compute,
+.disc-agent-card--compute:hover {
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background:
+    linear-gradient(#0a0e16, #0a0e16) padding-box,
+    linear-gradient(160deg, #8fd3c7 0, #3a4a5c 36%, #2c3646 62%, #3a4a5c 84%, #8fd3c7 100%) border-box;
+}
+.disc-agent-card--physical::before, .disc-agent-card--compute::before { display: none; }
 </style>

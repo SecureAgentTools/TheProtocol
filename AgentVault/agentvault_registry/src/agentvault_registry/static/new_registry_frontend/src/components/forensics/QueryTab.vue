@@ -37,7 +37,7 @@
       capped at 31d) + indexed filters. No full-table scans.
     </div>
 
-    <div v-if="res" class="lfq-summary">
+    <div v-if="res && !res.refused" class="lfq-summary">
       <span><b>{{ res.count }}</b> events</span>
       <span v-if="res.window">window {{ shortTs(res.window.start) }} → {{ shortTs(res.window.end) }}</span>
       <span v-if="res.truncated" class="lfq-trunc">truncated at limit — narrow the window</span>
@@ -59,6 +59,8 @@
       </div>
     </div>
     <ReadFailedNotice v-else-if="store.searchFailed && !store.searching" :retry="run" data-testid="lfq-unread" />
+    <!-- V0682 82-SM: the store refused this registry the search; its one sentence, no count and no "No events match" -->
+    <div v-else-if="res?.refused && !store.searching" class="lfq-empty" data-testid="lfq-refused">{{ res.error }}</div>
     <div v-else-if="res && !store.searching" class="lfq-empty">No events match in this window.</div>
     <div v-else-if="!res" class="lfq-empty">Pick a window + filters, then Search.</div>
   </div>

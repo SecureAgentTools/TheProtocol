@@ -1074,7 +1074,7 @@ onMounted(async () => {
           >⊞</button>
           <button
             class="view-btn" :class="{ 'view-btn--active': viewMode === 'list' }"
-            @click="viewMode = 'list'" title="List"
+            @click="viewMode = 'list'" title="List" data-tour="mya-view-list"
           >≡</button>
         </div>
       </div>

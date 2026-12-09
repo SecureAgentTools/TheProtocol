@@ -9,21 +9,30 @@ The TEG never evaluates a certificate itself. It copies its registry's verdicts 
 on REGISTRY_URL, every TEG_LICENCE_REFRESH_SECONDS) and refuses, in extract_spiffe_from_request, a FOREIGN trust domain
 the registry lists as refused while the mode is enforce. The registry's rules hold here too: this TEG's own trust domain
 is never checked, a peer the registry could not verify or has not evaluated passes, a failed read keeps the last copy,
-and before the first copy nobody is refused (a registry outage must never partition the TEGs).
+and with no copy nobody is refused (a registry outage must never partition the TEGs).
+
+V0682 82-S1 (D33 B): the TEG keeps the copy it holds in its own database (system_config, key
+federation_licence_verdicts) whenever the copy changes, and each worker starts from it (main.py's lifespan loads it
+before the TEG serves), so a refused frame stays refused from the first request after a restart instead of crossing
+until the registry is read. The first good read replaces the kept copy; a missing or unreadable copy, or a database that
+cannot be read at start, starts as before (no copy).
 
 TEG_FEDERATION_LICENCE_MODE: follow (default, the registry's mode) | off | observe | enforce.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
 VERDICTS_PATH = "/api/v1/federation/licence/verdicts"
+STORE_KEY = "federation_licence_verdicts"   # V0682 82-S1: the copy kept in this TEG's database (system_config)
 _MODES = ("off", "observe", "enforce")
 _WARN_WINDOW = 600.0
 
@@ -34,6 +43,8 @@ _STATE: Dict[str, Any] = {
     "verdicts": {},          # trust domain -> verdict, for the log line and the status block
     "loaded_at": 0.0,        # monotonic time of the last good read (0 = never)
     "last_error": "",
+    # V0682 82-S1: "registry" (the last good read) or "stored" (the copy kept in the database, loaded at start);
+    # stored_at is when that copy was kept; kept is the content last written or loaded (a write only when it changes)
 }
 _WARNED: Dict[str, float] = {}
 
@@ -130,7 +141,90 @@ def status() -> Dict[str, Any]:
         "peers": len(_STATE["verdicts"]),
         "loaded_seconds_ago": round(time.monotonic() - _STATE["loaded_at"], 1) if _STATE["loaded_at"] else None,
         "last_error": _STATE["last_error"] or None,
+        "source": _STATE.get("source"),
+        "stored_at": _STATE.get("stored_at"),
     }
+
+
+def _content() -> Dict[str, Any]:
+    """The copy this worker holds, in the registry's answer's shape (apply_payload takes it back)."""
+    return {"mode": _STATE["mode"], "local_trust_domain": _STATE["local"], "refused": sorted(_STATE["refused"]),
+            "verdicts": dict(sorted(_STATE["verdicts"].items()))}
+
+
+def _session_factory():
+    from ..database import db_session
+    return db_session.SessionLocal
+
+
+def _warn_once(key: str, message: str) -> None:
+    t = time.monotonic()
+    if t - _WARNED.get(key, -1e9) > _WARN_WINDOW:
+        _WARNED[key] = t
+        logger.warning(message)
+
+
+def save_copy(content: Dict[str, Any]) -> bool:
+    """Keep `content` in this TEG's database (blocking: run it in a thread). Never raises; False when not kept."""
+    record = json.dumps({**content, "saved_at": datetime.now(timezone.utc).isoformat()}, sort_keys=True)
+    try:
+        from sqlalchemy.exc import IntegrityError
+        from ..database.models import SystemConfig
+        db = _session_factory()()
+        try:
+            try:
+                row = db.query(SystemConfig).filter(SystemConfig.key == STORE_KEY).first()
+                if row is None:
+                    db.add(SystemConfig(key=STORE_KEY, value=record))
+                else:
+                    row.value = record
+                db.commit()
+            except IntegrityError:   # another worker kept its copy first: this one is as new
+                db.rollback()
+                db.query(SystemConfig).filter(SystemConfig.key == STORE_KEY).update({"value": record})
+                db.commit()
+        finally:
+            db.close()
+        return True
+    except Exception as exc:  # noqa: BLE001  (keeping the copy never decides a request)
+        _warn_once("_keep", f"[TEG-LICENCE] the verdicts were not kept in the database (the copy in memory still "
+                            f"applies): {type(exc).__name__}: {str(exc)[:160]}")
+        return False
+
+
+def load_stored_verdicts(*, now=time.monotonic) -> bool:
+    """Start from the copy kept in this TEG's database (blocking; main.py's lifespan runs it before the TEG serves).
+
+    True when the kept copy now applies. A missing or unreadable copy, or a database that cannot be read, starts as
+    before (no copy: nobody refused until the first read). A copy already read from the registry is never replaced.
+    Never raises."""
+    try:
+        from ..database.models import SystemConfig
+        db = _session_factory()()
+        try:
+            value = db.query(SystemConfig.value).filter(SystemConfig.key == STORE_KEY).scalar()
+        finally:
+            db.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[TEG-LICENCE] the kept verdicts could not be read, starting without them: "
+                       f"{type(exc).__name__}: {str(exc)[:160]}")
+        return False
+    if not value or _STATE["loaded_at"]:
+        return False
+    try:
+        data = json.loads(value)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or not apply_payload(data, now=now()):
+        _STATE["last_error"] = ""
+        logger.warning("[TEG-LICENCE] the kept verdicts are unreadable, starting without them")
+        return False
+    _STATE["source"] = "stored"
+    _STATE["stored_at"] = str(data.get("saved_at") or "") or None
+    _STATE["kept"] = _content()
+    logger.info(f"[TEG-LICENCE] started from the verdicts kept at {_STATE['stored_at']}: mode {_STATE['mode']}, "
+                f"{len(_STATE['verdicts'])} peers, refused {sorted(_STATE['refused']) or 'none'}")
+    return True
 
 
 async def _fetch_payload() -> Any:
@@ -154,7 +248,10 @@ async def _fetch_payload() -> Any:
 async def refresh_once(*, fetch=_fetch_payload, now=time.monotonic) -> bool:
     """One read. A failure keeps the last copy and is logged at most once per window."""
     try:
-        return apply_payload(await fetch(), now=now())
+        ok = apply_payload(await fetch(), now=now())
+        if ok:
+            _STATE["source"], _STATE["stored_at"] = "registry", None
+        return ok
     except Exception as exc:  # noqa: BLE001
         _STATE["last_error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
         t = time.monotonic()
@@ -165,11 +262,21 @@ async def refresh_once(*, fetch=_fetch_payload, now=time.monotonic) -> bool:
         return False
 
 
+async def refresh_and_keep(*, fetch=_fetch_payload, now=time.monotonic) -> bool:
+    """One cycle: read the registry, and keep the copy in the database when it changed (V0682 82-S1, D33 B)."""
+    ok = await refresh_once(fetch=fetch, now=now)
+    if ok:
+        content = _content()
+        if content != _STATE.get("kept") and await asyncio.to_thread(save_copy, content):
+            _STATE["kept"] = content
+    return ok
+
+
 async def refresh_loop() -> None:
     first = True
     while True:
         try:
-            ok = await refresh_once()
+            ok = await refresh_and_keep()
             if first and ok:
                 logger.info(f"[TEG-LICENCE] verdicts loaded from the registry: mode {_STATE['mode']}, "
                             f"{len(_STATE['verdicts'])} peers, refused {sorted(_STATE['refused']) or 'none'}")

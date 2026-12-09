@@ -39,7 +39,8 @@ export function cardPricing(cd: any): CardPrice | null {
   const p = (cd as any).pricing
   if (p && typeof p === 'object' && (p.base_rate != null || p.payment_required === true)) {
     return {
-      model: p.model || 'per_request',
+      // V0681 80-HV: the legacy block's own key is `pricing_model` on the cards in production (EU's mirrors and natives, 2026-11-30)
+      model: p.model || p.pricing_model || 'per_request',
       currency: p.currency || currentOwnCurrency(),
       base_rate: p.base_rate != null ? String(p.base_rate) : '',
       payment_required: p.payment_required === true,

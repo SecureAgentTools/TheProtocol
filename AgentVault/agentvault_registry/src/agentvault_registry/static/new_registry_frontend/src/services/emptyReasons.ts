@@ -13,6 +13,8 @@ export interface DiscoveryEmptyState {
   certified: boolean
   online: boolean
   quantum: boolean                 // any quantum filter set
+  physical?: boolean               // V0683 83-PB: any machine (physical profile) filter set
+  compute?: boolean                // V0683 83-PB: any compute workload filter set
 }
 
 /** What narrows a Discovery search, as short noun phrases a person would recognise from the filter panel. */
@@ -28,6 +30,8 @@ export function discoveryActiveFilters(s: DiscoveryEmptyState): string[] {
   if (s.certified) out.push('certified only')
   if (s.online) out.push('online only')
   if (s.quantum) out.push('the quantum filters')
+  if (s.physical) out.push('the machine filters')
+  if (s.compute) out.push('the compute filters')
   return out
 }
 

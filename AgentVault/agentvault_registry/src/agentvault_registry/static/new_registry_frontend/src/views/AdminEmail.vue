@@ -13,7 +13,7 @@
     <section class="ae-hero">
       <div class="ae-hero-inner">
         <div class="ae-chip"><span class="ae-chip-dot"></span>{{ t('adminEmailView.hero.chip') }}</div>
-        <h1 class="ae-h1">{{ t('adminEmailView.hero.h1a') }}<span class="ae-accent">{{ t('adminEmailView.hero.h1Accent') }}</span></h1>
+        <h1 data-tour="email-hero" class="ae-h1">{{ t('adminEmailView.hero.h1a') }}<span class="ae-accent">{{ t('adminEmailView.hero.h1Accent') }}</span></h1>
         <p class="ae-lead">{{ t('adminEmailView.hero.lead') }}</p>
       </div>
     </section>
@@ -302,6 +302,7 @@
 </template>
 
 <script setup lang="ts">
+import { firstEmailTemplate } from '@/services/emailTemplates'
 import Icon from '@/components/Icon.vue'
 /**
  * AdminEmail — Email Studio
@@ -369,10 +370,9 @@ async function loadList() {
   error.value = null
   try {
     list.value = await emailAdminService.list()
-    // Auto-select first non-_base template
+    // V0681 80-F5: open on a welcoming mail (services/emailTemplates), never on the first name in the list ("account anonymized")
     if (!activeTemplate.value && list.value.templates.length) {
-      const firstReal = list.value.templates.find(t => !t.startsWith('_')) || list.value.templates[0]
-      activeTemplate.value = firstReal
+      activeTemplate.value = firstEmailTemplate(list.value.templates)
     }
   } catch (e: any) {
     error.value = e?.response?.data?.detail || e?.message || 'Failed to list templates'

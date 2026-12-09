@@ -5,7 +5,7 @@
 <template>
   <div class="mr" data-testid="mr-root">
     <MigrateTabs current="migrate-runs" />
-    <header class="mr-hero">
+    <header class="mr-hero" data-tour="migrate-runs">
       <span class="mr-eyebrow">{{ t('migrate.runs.eyebrow', 'Migrate a system · yours') }}</span>
       <h1>{{ t('migrate.runs.title', 'My migrations') }}</h1>
       <p class="mr-lead">{{ t('migrate.runs.lead', 'The workflows you made from a template, which template and version each came from, and the certificates you hold for a load that was read back and passed.') }}</p>

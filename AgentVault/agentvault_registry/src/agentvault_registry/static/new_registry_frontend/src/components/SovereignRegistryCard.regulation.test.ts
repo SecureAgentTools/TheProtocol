@@ -58,7 +58,7 @@ describe('everything that can be regulated, on the card', () => {
   it('lists every action that can be regulated with this registry\'s state, on a card that declares nothing, and keeps the disclaimer', async () => {
     const w = await open({})
     const lines = w.findAll('[data-testid="rcm-regline"]')
-    expect(lines.map((l) => l.attributes('data-action'))).toEqual(['exchange.listing', 'exchange.ipo', 'fiat.lane', 'registry.operation'])
+    expect(lines.map((l) => l.attributes('data-action'))).toEqual(['exchange.listing', 'exchange.launch', 'fiat.lane', 'fx.conversion', 'transfer.cross_registry', 'registry.operation'])   // V0680 80-RC, 79-RB
     expect(lines.every((l) => l.attributes('data-state') === 'none')).toBe(true)
     expect(w.find('[data-testid="rc-jurisdiction-note"]').text()).toMatch(/none of this is legal advice/)
     expect(w.find('[data-testid="demo-authority-frame"]').exists()).toBe(false)
@@ -75,7 +75,10 @@ describe('everything that can be regulated, on the card', () => {
     expect(l.attributes('data-state')).toBe('none')
     expect(l.text()).toMatch(/enforce/)
     expect(l.text()).toMatch(/None held/)
-    expect(l.find('[data-testid="rcm-regline-none"]').text()).toMatch(/no authority holds/i)
+    // V0680 80-RC: the line says it in sentences: no certificate names it, and (a card without the gates' modes) what the rail does is not told
+    expect(l.find('[data-say="no-certificate"]').text()).toMatch(/No certificate names this act/)
+    expect(l.find('[data-say="rail-unstated"]').exists()).toBe(true)
+    expect(l.find('[data-testid="rcm-regline-denied"]').exists()).toBe(true)
   })
 })
 

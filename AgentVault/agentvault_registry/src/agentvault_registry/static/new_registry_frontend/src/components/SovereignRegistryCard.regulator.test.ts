@@ -50,9 +50,14 @@ describe('a card that names its regulator', () => {
     expect(t).toContain('fiat_onramp')
     expect(t).toContain('2099')
   })
-  it('says what it did not check: the card publishes it, the regulator\'s signature is not verified on this page', async () => {
+  // V0680 80-RC: the page now checks each certificate in place (the Verify door); the note says how, and that TheProtocol certifies nothing
+  it('says how a certificate is checked on this page, and that TheProtocol certifies nothing', async () => {
     const w = await open({ compliance: { regulatory_certificates: [jws(PAYLOAD)] } })
-    expect(w.find('[data-testid="rcm-regulator-note"]').text()).toMatch(/not (checked|verified)/i)
+    const note = w.find('[data-testid="rcm-regulator-note"]').text()
+    expect(note).toMatch(/Verify checks it in this browser/)
+    expect(note).toMatch(/regulator's own address/)
+    expect(note).toMatch(/certifies and endorses nothing/)
+    expect(w.find('[data-testid="rcm-verify"]').exists()).toBe(true)
   })
   it('marks a certificate past its end as expired, by the card\'s own dates, and keeps it listed', async () => {
     const w = await open({ compliance: { regulatory_certificates: [jws({ ...PAYLOAD, expires_at: '2020-01-01T00:00:00+00:00' })] } })

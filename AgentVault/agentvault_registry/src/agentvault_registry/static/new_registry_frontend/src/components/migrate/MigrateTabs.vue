@@ -1,5 +1,5 @@
 <template>
-  <nav ref="el" class="mt" :class="{ 'fade-l': fade.left, 'fade-r': fade.right }" :aria-label="t('migrate.tabs.aria', 'Migrate a system')" data-testid="migrate-tabs">
+  <nav ref="el" class="mt" :class="{ 'fade-l': fade.left, 'fade-r': fade.right }" :aria-label="t('migrate.tabs.aria', 'Migrate a system')" data-testid="migrate-tabs" data-tour="migrate-tabs">
     <RouterLink v-for="x in items" :key="x.name" :to="{ name: x.name }" class="mt-a" :class="{ on: current === x.name }" :aria-current="current === x.name ? 'page' : undefined" :data-testid="`migrate-tab-${x.name}`">{{ x.label }}</RouterLink>
   </nav>
 </template>

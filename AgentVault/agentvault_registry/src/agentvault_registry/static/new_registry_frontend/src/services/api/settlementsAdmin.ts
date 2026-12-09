@@ -9,6 +9,7 @@
  * Backend: routers/federation_disputes.py:list_settlements (already shipping).
  * Auth: admin_enforcement flag.
  */
+import type { StepMade } from '@/services/slashStepsMade'
 import { apiClient } from './client'
 
 export type SettlementStatus =
@@ -54,6 +55,8 @@ export interface SettlementRow {
   saga_timeout_at?: string | null
   /** V0660 (k): whether the registry closes it (no peer holds it, nothing moved) */
   closable?: boolean
+  /** V0683 83-FF: the steps its slash made (null: they could not be read) */
+  steps_made?: StepMade[] | null
 }
 
 export interface SettlementStats {

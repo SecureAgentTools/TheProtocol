@@ -8,7 +8,7 @@ import { SANDBOX_TUTORIAL_LOGIN } from './sandboxLogin'
  * Authenticate → Bootstrap → Create Agent → Get Agent Token →
  * Fund Agent → Check Balance → Discover Agent → View Agent Card
  *
- * The tutorial-admin@theprotocol.cloud account is PRE-SEEDED by test_seed.py
+ * V0681 80-LC: the first step starts the person's own sandbox session (an account made for them on the server); no password
  * with is_verified=true, is_admin=true. No registration step needed —
  * users must already have an account to access the tutorial area.
  *
@@ -139,7 +139,7 @@ The bootstrap token goes in a special \`Bootstrap-Token\` header (not the standa
             provider: {
               name: 'Tutorial Developer',
               organization: 'TheProtocol',
-              contact: 'tutorial-admin@theprotocol.cloud'
+              contact: 'tutorial@example.com'
             },
             capabilities: {
               a2aVersion: '1.0',

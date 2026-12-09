@@ -53,10 +53,43 @@ _TD = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])
 
 REG_ACTIONS = (
     "exchange.listing",     # AGORA listing approval (admin act)
-    "exchange.ipo",         # opening an IPO float to purchase (same admin act)
+    "exchange.launch",      # opening a launch allocation to purchase (same admin act)
     "fiat.lane",            # the fiat purchase lane (registry scope)
     "registry.operation",   # the deployment's own operating license (display-only)
+    # V0680 79-RB (DESIGN_2026-11-29_MORE_REGULATED_ACTS.md release 1; services/regulated_transfers.py): inert until a registry declares them
+    "fx.conversion",            # a cross-currency transfer this frame's agent originates, at the five FX dispatches (registry scope)
+    "transfer.cross_registry",  # a transfer to another registry, at its commitment, never at the settlement of delivered work (registry scope)
 )
+
+# V0680 80-RC: an act's earlier id, read as the same act wherever a stored record names it (a certificate a regulator signed, a
+# profile an operator declared, a recorded authorization). New profiles and records are written under the act's id; a new
+# certificate must name it. Published once (regulation_catalogue), so a reader maps an older record without carrying the old id.
+ACTION_ALIASES: Dict[str, str] = {
+    "exchange.ipo": "exchange.launch",      # the act's id until V0680
+}
+
+
+def canonical_action(action: Any) -> Any:
+    """The act an id names: its own id for a current one, the current id for an earlier one; anything else unchanged."""
+    return ACTION_ALIASES.get(action, action) if isinstance(action, str) else action
+
+
+def action_ids(action: str) -> Tuple[str, ...]:
+    """Every id a stored record may use for this act: the current one first, then its earlier ones."""
+    act = canonical_action(action)
+    return (act, *sorted(old for old, new in ACTION_ALIASES.items() if new == act))
+
+
+def card_action(action: Any) -> Any:
+    """The id the registry card names an act by: the id its shapes (0.6 to 0.8, frozen; their schemas list the ids) were published
+    with, which for the launch act is its earlier one. Session-lead's ruling 2026-11-30 02:04Z: the card says exchange.ipo until a later
+    card step; a reader maps it through regulation_catalogue's aliases."""
+    act = canonical_action(action)
+    if not isinstance(act, str):
+        return act
+    earlier = action_ids(act)[1:]
+    return earlier[0] if earlier else act
+
 
 # Declared + recorded + published on the card + auditor-visible, but NEVER gated:
 # enforcing the meta-license would freeze the deployment that declares it.
@@ -65,17 +98,19 @@ DISPLAY_ONLY_ACTIONS = ("registry.operation",)
 # Default scope per action when the declaring entry omits it.
 _DEFAULT_SCOPE = {
     "exchange.listing": "per_subject",
-    "exchange.ipo": "per_subject",
+    "exchange.launch": "per_subject",
     "fiat.lane": "registry",
     "registry.operation": "registry",
+    "fx.conversion": "registry",
+    "transfer.cross_registry": "registry",
 }
 
 
 def declared_scope(action: str, entry: Dict[str, Any]) -> str:
     """The scope a declaring entry applies: its own, else the action's default. ONE rule for the gate and for the
     signed card (§DOCSFIX CB-412: the card published 'registry' for an entry declared without a scope, while the gate
-    applied the action's default, per_subject for exchange.listing and exchange.ipo)."""
-    return entry.get("scope", _DEFAULT_SCOPE.get(action, "registry"))
+    applied the action's default, per_subject for exchange.listing and exchange.launch)."""
+    return entry.get("scope", _DEFAULT_SCOPE.get(canonical_action(action), "registry"))
 
 _EVIDENCE_HASH_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
@@ -87,7 +122,9 @@ def regulation_catalogue() -> Dict[str, Any]:
     issuer read (REG_ACTIONS, DISPLAY_ONLY_ACTIONS, declared_scope; regulator_role.DOMAINS, ACTING_DOMAINS), never a copy of them."""
     from . import regulator_role as _rr
     return {
-        "actions": [{"action": a, "display_only": a in DISPLAY_ONLY_ACTIONS, "default_scope": declared_scope(a, {})} for a in REG_ACTIONS],
+        # V0680 80-RC: `aliases`, an act's earlier ids, so a reader maps an older certificate or card to the act it names
+        "actions": [{"action": a, "display_only": a in DISPLAY_ONLY_ACTIONS, "default_scope": declared_scope(a, {}),
+                     **({"aliases": list(action_ids(a)[1:])} if len(action_ids(a)) > 1 else {})} for a in REG_ACTIONS],
         "domains": [{"domain": d, "acting": d in _rr.ACTING_DOMAINS} for d in _rr.DOMAINS],
     }
 
@@ -119,18 +156,26 @@ def validate_requirements_block(block: Any) -> List[str]:
     empty list = valid. Never raises. Shape:
 
         "requires_authorization": {
-          "exchange.ipo": {"authority": "BaFin", "scope": "per_subject",
-                            "mode": "enforce", "note": "..."}
+          "exchange.launch": {"authority": "BaFin", "scope": "per_subject",
+                              "mode": "enforce", "note": "..."}
         }
+
+    An act's earlier id (ACTION_ALIASES) is the same act: accepted, and refused when the block names the act twice.
     """
     errs: List[str] = []
     if not isinstance(block, dict):
         return ["requires_authorization: must be an object of action -> entry"]
+    seen: Dict[str, str] = {}
     for action, entry in block.items():
         prefix = f"requires_authorization.{action}"
-        if action not in REG_ACTIONS:
+        if canonical_action(action) not in REG_ACTIONS:
             errs.append(f"{prefix}: unknown action (known: {', '.join(REG_ACTIONS)})")
             continue
+        if canonical_action(action) in seen:
+            errs.append(f"{prefix}: names the act {seen[canonical_action(action)]} names ({canonical_action(action)}) a second time")
+            continue
+        seen[canonical_action(action)] = action
+        action = canonical_action(action)
         if not isinstance(entry, dict):
             errs.append(f"{prefix}: must be an object")
             continue
@@ -168,7 +213,9 @@ async def certificate_cover(db: AsyncSession, action: str, req: Dict[str, Any]) 
     from agentvault_registry.core.registry_environment import registry_environment
     try:
         for c in await rc.live_held_naming_this(db):     # V0679 79-OPC: only a certificate whose subject is this registry is cover
-            if str(c.issuer_trust_domain or "").lower() == frame and action in ((c.payload or {}).get("permitted_actions") or []):
+            # V0680 80-RC: a certificate signed under an act's earlier id permits the same act
+            permits = {canonical_action(a) for a in ((c.payload or {}).get("permitted_actions") or [])}
+            if str(c.issuer_trust_domain or "").lower() == frame and canonical_action(action) in permits:
                 if (c.payload or {}).get("demonstration") is True and registry_environment() != "sandbox":
                     # V0674 74-DM (the legal draft's section 4.11(g)): a demonstration regulator's certificate never covers a regulated act
                     # outside a registry that states it is a sandbox (unset reads production), whatever REGULATORY_CERTIFICATES_MODE says
@@ -182,14 +229,26 @@ async def certificate_cover(db: AsyncSession, action: str, req: Dict[str, Any]) 
 
 
 def declared_requirement(profile: Optional[Dict[str, Any]], action: str) -> Optional[Dict[str, Any]]:
-    """The declaring entry for an action, or None when nothing is declared."""
+    """The declaring entry for an action, or None when nothing is declared. A profile declared under an act's earlier id
+    (V0680 80-RC) declares the same act."""
     if not profile:
         return None
     block = profile.get("requires_authorization")
     if not isinstance(block, dict):
         return None
-    entry = block.get(action)
-    return entry if isinstance(entry, dict) else None
+    for key in action_ids(action):
+        entry = block.get(key)
+        if isinstance(entry, dict):
+            return entry
+    return None
+
+
+def normalize_requirements_block(profile: Any) -> Any:
+    """V0680 80-RC: a profile about to be stored, with every act in `requires_authorization` under its current id (an earlier
+    id is the same act; validate_requirements_block has refused a block that names one act twice). Anything else unchanged."""
+    if not isinstance(profile, dict) or not isinstance(profile.get("requires_authorization"), dict):
+        return profile
+    return {**profile, "requires_authorization": {canonical_action(a): e for a, e in profile["requires_authorization"].items()}}
 
 
 # ---------------------------------------------------------------------------
@@ -204,7 +263,7 @@ async def active_authorization(db: AsyncSession, action: str, subject_ref: Optio
     from agentvault_registry.models import RegulatoryAuthorization
     now = datetime.now(timezone.utc)
     q = select(RegulatoryAuthorization).where(
-        RegulatoryAuthorization.action == action,
+        RegulatoryAuthorization.action.in_(action_ids(action)),     # V0680 80-RC: a row recorded under the act's earlier id
         RegulatoryAuthorization.status == "active",
         RegulatoryAuthorization.valid_from <= now,
     )
@@ -241,6 +300,7 @@ async def check_regulatory_authorization(
     from agentvault_registry.services import jurisdiction as _juris
     if _juris.mode() == "off":
         return
+    action = canonical_action(action)     # V0680 80-RC: an earlier id gates the same act, counted and logged under the current one
     if action in DISPLAY_ONLY_ACTIONS:
         return
     profile = await _juris.get_profile(db)
@@ -340,7 +400,7 @@ def _parse_ts(value: Any, field: str) -> Optional[datetime]:
 def validate_record_payload(body: Dict[str, Any]) -> Dict[str, Any]:
     """Validate + normalize a record request. Raises 422 on problems."""
     errs: List[str] = []
-    action = body.get("action")
+    action = canonical_action(body.get("action"))     # V0680 80-RC: recorded under the act's current id
     if action not in REG_ACTIONS:
         errs.append(f"action: must be one of {', '.join(REG_ACTIONS)}")
     for field, limit in (("authority", 200), ("jurisdiction", 120), ("reference_id", 255)):
@@ -476,7 +536,7 @@ def is_live(row, now: Optional[datetime] = None) -> bool:
 def to_public(row) -> Dict[str, Any]:
     """The public/card shape: attestation facts only, no recorder identity."""
     return {
-        "action": row.action,
+        "action": canonical_action(row.action),     # V0680 80-RC: a row recorded under the act's earlier id, published under its id
         "subject_ref": row.subject_ref,
         "authority": row.authority,
         "jurisdiction": row.jurisdiction,
@@ -632,6 +692,7 @@ async def active_card_authorizations(db: AsyncSession) -> List[Dict[str, Any]]:
     live = []
     for r in live_rows:
         pub = to_public(r)
+        pub["action"] = card_action(pub["action"])     # V0680 80-RC: the card's own id for the act (card_action), whatever the row stores
         if r.contract_ref:
             c = contracts.get(r.contract_ref)
             if classify_loaded_attestation_contract(c) is None:

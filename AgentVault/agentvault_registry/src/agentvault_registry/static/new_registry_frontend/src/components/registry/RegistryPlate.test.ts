@@ -14,7 +14,8 @@ const FRAME = { kind: 'regulator_frame' as const, authority: 'Sample Authority',
 
 describe('RegistryPlate', () => {
   it('says Regulated by, the authority and the scope; DEMONSTRATION when a demonstration; never "official"', () => {
-    const w = mount(RegistryPlate, { props: { plates: [PLATE, { ...PLATE, demonstration: true }], frame: FRAME } })
+    // V0680 80-MP: one line per regulator, so the second plate names another one (two certificates from one regulator: RegistryPlate.lines.test.ts)
+    const w = mount(RegistryPlate, { props: { plates: [PLATE, { ...PLATE, regulatorTrustDomain: 'other.example', authority: 'Other Authority', demonstration: true }], frame: FRAME } })
     expect(w.findAll('[data-testid="rpl-regulated"]')).toHaveLength(2)
     expect(w.text()).toContain('Regulated by')
     expect(w.text()).toContain('Sample Authority')
@@ -67,7 +68,8 @@ describe('the hover card says what is measured', () => {
   it('unknown, not a literal 100% health, 0 agents or ACTIVE', () => {
     const w = mount(RegistryHoverCard, { props: { registry: { name: 'nomeasure' } }, global: { stubs: { FlareEncirclement: true, UserAvatar: true } } })
     expect(w.find('[data-testid="rhc-health"]').text()).toBe('unknown')
-    expect(w.find('[data-testid="rhc-agents"]').text()).toBe('unknown')
+    // V0681 80-HV: a count the registry does not publish reads "not published" (health and status stay measurements: unknown)
+    expect(w.find('[data-testid="rhc-agents"]').text()).toBe('not published')
     expect(w.find('[data-testid="rhc-status"]').text()).toBe('UNKNOWN')
     expect(w.text()).not.toMatch(/undefined|NaN|100%/)
   })

@@ -486,11 +486,11 @@ async def join_by_address(db: AsyncSession, actor: cs.Actor, address: str) -> Di
     conv = (await db.execute(select(Conversation).where(
         Conversation.host_registry == host, Conversation.remote_ref == room_id))).scalars().first()
     if conv is None:
-        conv = Conversation(kind="room", title=head.get("title"), topic=head.get("topic"),
-                            join_rule=head.get("join_rule"), created_by_ptype="remote",
-                            created_by_id=str(head.get("address") or address), host_registry=host, remote_ref=room_id)
-        db.add(conv)
-        await db.flush()
+        # V0682 82-DP: the host's first delivery may be making the copy at this moment (it sends one as soon as it seats us);
+        # ensure_copy waits for it and takes its copy rather than make a second one
+        conv, _ = await fed.ensure_copy(db, host, room_id, kind="room", title=head.get("title"), topic=head.get("topic"),
+                                        join_rule=head.get("join_rule"), created_by_ptype="remote",
+                                        created_by_id=str(head.get("address") or address))
     if "agent_mtls_required" in head:                     # Batch B P4: a copy follows its host's rule, a re-join included
         conv.agent_mtls_required = bool(head.get("agent_mtls_required"))
     if "files_stay_on_host" in head:                      # V0674 74-AT: a copy never fetches a file of a room that keeps its files on its host

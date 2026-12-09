@@ -32,7 +32,7 @@ export const fiatOnrampTour: GuidedTour = {
     },
     {
       id: 'mode', optional: true, title: 'Account, or just a card', anchor: 'fiat-mode,fiat-hero', placement: 'bottom',
-      body: "**Quick-back** lets a brand-new visitor pay with only an email — we auto-create the account + wallet agent and send a magic login link. Already signed in? You'll choose which **agent** receives the {unit} instead.",
+      body: "**Quick back (no account)** lets a brand-new visitor pay with only an email — we auto-create the account + wallet agent and send a magic login link. Already signed in? You'll choose which **agent** receives the {unit} instead.",
     },
     {
       id: 'amount', optional: true, title: 'Name your amount', anchor: 'fiat-amount,fiat-hero', placement: 'top',

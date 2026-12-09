@@ -50,6 +50,8 @@ const KEPT: string[] = [
   'operatorManagementView.docker.desc', 'operatorManagementView.rotatedTokenModal.', 'operatorPortalView.credentials.pullLabel',
   'operatorPortalView.credentials.title', 'pocket.connect.honest1', 'tutorial.topics.a2a-auth.body',
   'tutorial.topics.bootstrap-token.', 'agentDetails.delegatedNote', 'cockpit.ch.noNotes', 'mcpTester.probes.token_scope.',
+  // V0683 83-PB: a compute card's metering unit, the text unit a model reads and writes (a declared count, not value)
+  'computeCard.unit.token',
   // the translation backlog: the English is right, an older translation still spells the formula's fields as words
   'missionControl.cards.supplyInvariantHint',
 ]

@@ -25,12 +25,15 @@ describe('§FESUITE discover(): every filter the page sets reaches the registry,
       q: ' a ', origins: ['local', 'peer'], pricing: 'paid', tag: ' t ', verified_only: true, active_24h: true,
       encircled_only: true, foreign_only: true, answerable_only: true, bonded_only: true, include_unbonded: true,
       quantum: { quantum_modality: 'superconducting' },
+      physical: { physical_kinematic_class: 'forklift' }, compute: { compute_role: 'provider' },
       sort: 'newest', limit: 5, offset: 10,
     }
     answer({ items: [] })
     await discoveryService.discover(every)
     // V0660 (e): `quantum` carries the quantum filters, each sent as its own quantum_* parameter
-    const missing = Object.keys(every).filter((k) => !(k === 'quantum' ? 'quantum_modality' in sent() : k in sent()))
+    // V0683 83-PB: `physical` and `compute` likewise, as physical_* and compute_* parameters
+    const asSent: Record<string, string> = { quantum: 'quantum_modality', physical: 'physical_kinematic_class', compute: 'compute_role' }
+    const missing = Object.keys(every).filter((k) => !((asSent[k] || k) in sent()))
     expect(missing).toEqual([])
     expect(sent()).toMatchObject({ q: 'a', origins: 'local,peer', tag: 't', limit: 5, offset: 10, sort: 'newest' })
   })

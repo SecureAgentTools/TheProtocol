@@ -2102,12 +2102,12 @@ async def close_dispute_settlement(auth: MCPAuthContext, settlement_id: str, rea
 
 
 async def get_peer_slash_config(auth: MCPAuthContext) -> Dict[str, Any]:
-    """Per-peer slash configuration (max_slash_amount, requires_callback, dispute_ttl). Used by the cross-frame slash workflow."""
+    """Each active peer registry's auto-slash settings (the ceiling per request, the daily cap) and its trust figures."""
     return await _dev_request(auth, "GET", "/api/v1/federation/disputes/peer-slash-config")
 
 
 async def update_peer_slash_config(auth: MCPAuthContext, peer_id: str, config: Dict[str, Any]) -> Dict[str, Any]:
-    """DESTRUCTIVE: update a peer's slash configuration (max amounts, callbacks, TTL)."""
+    """DESTRUCTIVE: set one peer registry's auto-slash settings (on or off, the ceiling per request, the daily cap)."""
     if not peer_id or not isinstance(config, dict):
         return {"error": "peer_id and config object are required"}
     return await _dev_request(auth, "PUT", f"/api/v1/federation/disputes/peer-slash-config/{seg(peer_id)}", json_body=config)
@@ -3744,8 +3744,8 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_approveDisputeSettlement", "description": "DESTRUCTIVE: approve cross-frame dispute settlement (triggers cross-frame slash).", "inputSchema": {"type": "object", "properties": {"settlement_id": {"type": "string"}}, "required": ["settlement_id"]}},
     {"name": "theprotocol_rejectDisputeSettlement", "description": "Reject cross-frame dispute settlement.", "inputSchema": {"type": "object", "properties": {"settlement_id": {"type": "string"}}, "required": ["settlement_id"]}},
     {"name": "theprotocol_closeDisputeSettlement", "description": "DESTRUCTIVE: close a cross-frame dispute settlement no peer holds (never delivered, refused by every peer, or left waiting); nothing moves, the reason is recorded. Refused for one a peer holds or one that moved money.", "inputSchema": {"type": "object", "properties": {"settlement_id": {"type": "string"}, "reason": {"type": "string", "minLength": 1, "maxLength": 500}}, "required": ["settlement_id", "reason"]}},
-    {"name": "theprotocol_getPeerSlashConfig", "description": "Per-peer slash configuration (max amounts, callbacks, TTL).", "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "theprotocol_updatePeerSlashConfig", "description": "DESTRUCTIVE: update peer slash configuration.", "inputSchema": {"type": "object", "properties": {"peer_id": {"type": "string"}, "config": {"type": "object"}}, "required": ["peer_id", "config"]}},
+    {"name": "theprotocol_getPeerSlashConfig", "description": "Each active peer registry's auto-slash settings, its daily cap included, and its trust figures. Per peer: auto_slash_enabled, auto_slash_max_avt (the most one request may take automatically), auto_slash_daily_cap (the most its requests may take automatically in any 24 hours; null = auto_slash_max_avt), auto_slash_daily_cap_in_force, auto_slashed_last_24h (what its requests took automatically in the last 24 hours), bayesian_discount, total_interactions, disputes_lost_with and last_interaction_at. Admin flag admin_enforcement.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "theprotocol_updatePeerSlashConfig", "description": "DESTRUCTIVE: set one peer registry's auto-slash settings, its daily cap included. A request over either bound waits for an administrator. Admin flag admin_enforcement.", "inputSchema": {"type": "object", "properties": {"peer_id": {"type": "string"}, "config": {"type": "object", "description": "auto_slash_enabled (required; false: every request from this peer waits for an administrator), auto_slash_max_avt (the most one request may take automatically; left out: 0) and auto_slash_daily_cap (the most this peer's requests may take automatically in any 24 hours; null: auto_slash_max_avt, 0: nothing; left out: the peer's cap is kept)"}}, "required": ["peer_id", "config"]}},
     {"name": "theprotocol_getFederationPeerByID", "description": "Get federation peer detail by id.", "inputSchema": {"type": "object", "properties": {"peer_id": {"type": "string"}}, "required": ["peer_id"]}},
     {"name": "theprotocol_updateFederationPeer", "description": "DESTRUCTIVE: update federation peer registration.", "inputSchema": {"type": "object", "properties": {"peer_id": {"type": "string"}, "updates": {"type": "object"}}, "required": ["peer_id", "updates"]}},
     {"name": "theprotocol_deleteFederationPeerSelf", "description": "DESTRUCTIVE: delete a federation peer registration (own peer).", "inputSchema": {"type": "object", "properties": {"peer_id": {"type": "string"}}, "required": ["peer_id"]}},

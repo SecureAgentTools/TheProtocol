@@ -63,11 +63,13 @@ from .config import (
     PUBLIC_BREACH_READINGS,
     PUBLIC_ONLY_REASON,
     SLOT_SHAPES,
+    SEAM_CHECK_MODE,
 )
 from . import database as db
 from . import attest
 from . import tls_client
 from . import track_record  # §MEMBERSHIP phase D1: the registry track record (off without its carrier file)
+from . import seam, seam_step  # V0677 77-S3: the network step (off unless SEAM_CHECK_MODE is shadow or on)
 
 logger = logging.getLogger("auditor")
 logging.basicConfig(
@@ -90,6 +92,7 @@ start_time: float = 0.0
 ws_clients: set[WebSocket] = set()
 audit_task: Optional[asyncio.Task] = None
 track_task: Optional[asyncio.Task] = None   # §MEMBERSHIP D1: the track record's observe loop (never raises)
+seam_task: Optional[asyncio.Task] = None    # V0677 77-S3: the seam's network step, a task of its own (never raises)
 maintenance_state: dict = {}
 
 # ── The stats cache (2026-11-07) ─────────────────────────────────────────
@@ -2189,9 +2192,64 @@ async def _audit_loop() -> None:
 
 # ── Lifespan ────────────────────────────────────────────────────────────
 
+# ── V0680 80-AU: which tier each frame is in is what its own signed card states (config.stated_mode) ─────────────────
+STATEMENT_INTERVAL_S = float(os.getenv("AUDITOR_STATEMENT_INTERVAL_S", "600") or 600)
+statement_task: Optional[asyncio.Task] = None
+
+
+async def _read_statements(client=None) -> dict:
+    """Read each frame's card (v0.8, at its registry address) and file the frame by what it states. A card read whole that
+    states neither production nor sandbox leaves the frame UNSTATED; a card that cannot be read keeps the last statement
+    (a network failure is not a change of what a frame is). Returns {"read": [...], "unread": {...}, "moved": {...}}."""
+    from . import config as _cfg
+    read, unread = [], {}
+    own = client is None
+    cli = client or httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=4.0), follow_redirects=False)
+    try:
+        for f in list(FRAMES):
+            url = (f.get("registry_url") or "").rstrip("/")
+            if not url:
+                _cfg.STATED.pop(f["id"], None)          # no address to read a statement at: it states nothing here
+                continue
+            try:
+                r = await cli.get(f"{url}/.well-known/registry-card.json", params={"version": "0.8"})
+                if r.status_code != 200:
+                    unread[f["id"]] = f"HTTP {r.status_code}"
+                    continue
+                card = r.json()
+            except Exception as e:  # noqa: BLE001 — the frame keeps its last statement, and the reason is named
+                unread[f["id"]] = type(e).__name__
+                continue
+            st = _cfg.statement_of(card)
+            if st is None:
+                _cfg.STATED.pop(f["id"], None)
+            else:
+                _cfg.STATED[f["id"]] = st
+            read.append(f["id"])
+    finally:
+        if own:
+            await cli.aclose()
+    _cfg.save_statements()
+    moved = _cfg.apply_modes()
+    for fid, (was, now) in moved.items():
+        logger.info(f"[statement] {fid}: filed under {now} (was {was}); its card states {_cfg.STATED.get(fid) or 'nothing'}")
+    for fid, why in unread.items():
+        logger.warning(f"[statement] {fid}: its card was not read ({why}); it stays filed under {FRAME_MODE.get(fid)}")
+    return {"read": read, "unread": unread, "moved": {k: list(v) for k, v in moved.items()}}
+
+
+async def _statements_forever() -> None:
+    while True:
+        await asyncio.sleep(STATEMENT_INTERVAL_S)
+        try:
+            await _read_statements()
+        except Exception as e:  # noqa: BLE001 — the next turn reads again
+            logger.warning(f"[statement] the statements were not read this turn: {type(e).__name__}: {e}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global audit_task, track_task, start_time, total_audits
+    global audit_task, track_task, seam_task, statement_task, start_time, total_audits
 
     start_time = time.time()
     logger.info(f"The Auditor v{AUDITOR_VERSION} starting — {AGENT_NAME} ({len(FRAMES)} frames)")
@@ -2225,14 +2283,27 @@ async def lifespan(app: FastAPI):
         frame_stats = await _compute_stats_into_cache(frame=f["id"])
         consecutive_ok[f["id"]] = frame_stats["consecutive_ok"]
 
+    # V0680 80-AU: each frame's tier from its own card before the first audit (bounded: a slow card never holds the boot;
+    # until it is read a frame keeps the statement kept on disk)
+    try:
+        st = await asyncio.wait_for(_read_statements(), timeout=30)
+        logger.info(f"[statement] read {len(st['read'])} frame cards, {len(st['unread'])} unread; tiers: "
+                    f"{ {m: [f['id'] for f in FRAMES if f['mode'] == m] for m in MODES} }")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[statement] the first read did not finish ({type(e).__name__}); the kept statements stand")
+    statement_task = asyncio.create_task(_statements_forever())
     audit_task = asyncio.create_task(_audit_loop())
     logger.info("Audit loop task created")
     # §MEMBERSHIP D1: a SEPARATE task; it reads its carrier every cycle and idles while there is none
     track_task = asyncio.create_task(track_record.run_forever(attest_key, _attest_lock, AUDITOR_VERSION))
+    # V0677 77-S3: its own task, beside the frame audits (an unbounded read there would delay every frame's next cycle);
+    # off returns at once. The key is read each cycle (no key loaded: no verdict).
+    seam_task = asyncio.create_task(seam_step.run_forever(FRAMES, _get_pool, _get_teg_pool, lambda: attest_key, _attest_lock,
+                                                          SEAM_CHECK_MODE, AUDIT_INTERVAL))
 
     yield
 
-    for task in (audit_task, track_task):
+    for task in (audit_task, track_task, seam_task, statement_task):
         if task:
             task.cancel()
             try:
@@ -2295,6 +2366,7 @@ async def health():
         "agent_did": AGENT_DID,
         "version": AUDITOR_VERSION,
         "maintenance": _maintenance_payload(),
+        "seam_mode": SEAM_CHECK_MODE,
         "frames": frames_status,
         "total_audits": total_audits,
         "uptime_seconds": int(time.time() - start_time) if start_time else 0,
@@ -2306,20 +2378,33 @@ async def api_modes():
     """Available modes + the server's default (the frontend overrides the default
     from the subdomain, but this is the fallback). A tier is listed only while one of its frames is audited, and only
     such a tier is attested: the legacy tier ended with its last frame. A frame this auditor no longer audits is not listed (Frame A since V0666: FRAME_A_ENABLED=false), rather than shown as an error or unknown."""
-    return {"modes": MODES, "default": DEFAULT_MODE, "attest": sorted(ATTEST_MODES & set(MODES)),
+    # V0680 80-AU: the default is read now, not at import (the tiers move as frames' statements are read)
+    return {"modes": MODES, "default": (MODES[0] if MODES else DEFAULT_MODE), "attest": sorted(ATTEST_MODES & set(MODES)),
             # §MTLSHOPS (a): the slot shapes this auditor reads; a slot writer asks here before it writes one
             "slot_shapes": list(SLOT_SHAPES)}
+
+
+def _cfg_stated(fid: str) -> Optional[str]:
+    """What a frame's own card states ("production" | "sandbox"), None when it has stated nothing (V0680 80-AU)."""
+    from . import config as _cfg
+    return _cfg.STATED.get(fid)
+
+
+def _frame_row(f: dict) -> dict:
+    """V0680 80-AU2: ONE row shape for a frame, served by GET /api/auditor/frames AND the WebSocket welcome. The page keeps the
+    welcome's list in place of the one it fetched, and the welcome's shorter rows had no public_only: the TPSA-1 seal then tried to
+    verify Rosa's and Nila's chains, which this host never signs (public-only frames), and showed them, and the badge, as failed."""
+    return {"id": f["id"], "name": f["name"], "mode": f["mode"], "currency": f.get("currency", "AVT"),
+            "public_only": bool(f.get("public_only")), "public_read": bool(f.get("public_read")),
+            "trust_domain": f.get("trust_domain") or None,
+            # V0680 80-AU: what the frame's own card states (None: nothing), which decides `mode`, and the list's tier, shown only
+            "stated": _cfg_stated(f["id"]), "listed_mode": f.get("listed_mode") or None}
 
 
 @app.get("/api/auditor/frames")
 async def api_frames(mode: Optional[str] = Query(default=None)):
     """Return configured frames, optionally filtered by mode ('prod'|'sandbox'|'legacy'). A frame this auditor no longer audits is not listed (Frame A since V0666: FRAME_A_ENABLED=false), rather than shown as an error or unknown."""
-    return [
-        {"id": f["id"], "name": f["name"], "mode": f["mode"], "currency": f.get("currency", "AVT"),
-         "public_only": bool(f.get("public_only")), "public_read": bool(f.get("public_read"))}
-        for f in FRAMES
-        if (mode is None or f["mode"] == mode)
-    ]
+    return [_frame_row(f) for f in FRAMES if (mode is None or f["mode"] == mode)]
 
 
 @app.get("/api/auditor/latest")
@@ -2583,6 +2668,10 @@ async def api_reload_frames(x_auditor_admin: Optional[str] = Header(default=None
     from . import config as _cfg
     extra, source = _cfg.read_extra_frames()
     delta = _cfg.apply_extra_frames(extra)
+    try:                                             # V0680 80-AU: a frame wired now is filed by its statement now
+        delta["statements"] = await asyncio.wait_for(_read_statements(), timeout=30)
+    except Exception as e:  # noqa: BLE001
+        delta["statements"] = {"error": type(e).__name__}
     for fid in delta["removed"] + delta["replaced"]:
         for pools in (_pools, _reg_pools, _teg_pools):
             pool = pools.pop(fid, None)
@@ -2752,6 +2841,32 @@ async def api_attestations(
         "standard": attest.STANDARD,
         "kid": attest_key.kid if attest_key else None,
     }
+
+
+# ── V0677 77-S3: the seam verdicts (CONTRACT_2026-11-25_SEAM_VERDICT.md §4) ──
+# Declared here, above the SPA catch-all (GET /{full_path:path}), which would otherwise answer these paths with the page.
+# The mode governs computing and alerting only: rows stored under shadow stay readable under off.
+
+@app.get("/api/auditor/seam")
+async def api_seam():
+    """Each pair's newest signed seam verdict (TPSA-SEAM-1.0), and the frames left out of every pair with the reason."""
+    return {"mode": SEAM_CHECK_MODE, "standard": seam.STANDARD, "kid": attest_key.kid if attest_key else None,
+            "pairs": await db.seam_newest_all(), "unpaired": list(seam_step.STATE["unpaired"])}
+
+
+@app.get("/api/auditor/seam/{pair}/history")
+async def api_seam_history(pair: str, limit: int = Query(default=50, ge=1, le=200), before_id: Optional[int] = Query(default=None)):
+    """A pair's verdicts, newest first by id; `before_id` is exclusive."""
+    return {"pair": pair, "verdicts": await db.seam_history(pair, limit=limit, before_id=before_id)}
+
+
+@app.get("/api/auditor/seam/{pair}")
+async def api_seam_pair(pair: str):
+    """A pair's newest verdict row; the pair named in the other order is no pair (404)."""
+    row = await db.seam_head(pair)
+    if row is None:
+        return JSONResponse({"error": f"no seam verdict for '{pair}'"}, status_code=404)
+    return row
 
 
 # ── §MEMBERSHIP phase D1: the registry track record ──────────────────────
@@ -3120,6 +3235,8 @@ async def metrics():
         # §MTLSHOPS (a): None means only public readings, so uptime is not measured
         if stats["uptime_pct"] is not None:
             lines.append(f'auditor_uptime_pct {stats["uptime_pct"]}')
+    # V0677 77-S3: the seam's series, from the step's in-memory state only (none at all under off)
+    lines.extend(seam_step.metrics_lines(SEAM_CHECK_MODE))
     lines.append("")
     return PlainTextResponse("\n".join(lines), media_type="text/plain; version=0.0.4")
 
@@ -3138,7 +3255,7 @@ async def websocket_endpoint(ws: WebSocket):
         "version": AUDITOR_VERSION,
         "audit_interval": AUDIT_INTERVAL,
         "maintenance": _maintenance_payload(),
-        "frames": [{"id": f["id"], "name": f["name"], "mode": f["mode"], "currency": f.get("currency", "AVT")} for f in FRAMES],
+        "frames": [_frame_row(f) for f in FRAMES],     # V0680 80-AU2: the same rows as GET /api/auditor/frames
         "latest": latest_results,
     }
     try:

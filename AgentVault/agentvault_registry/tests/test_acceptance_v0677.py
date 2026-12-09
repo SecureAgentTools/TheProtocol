@@ -153,7 +153,7 @@ def test_off_leaves_the_routes_out_of_the_schema(monkeypatch):
     assert not [p for p in spec["paths"] if p.startswith("/api/v1/acceptance")]
 
 
-def test_served_documents_the_three_routes():
+def test_served_documents_the_acceptance_routes():
     """A fresh process under GUILD_ACCEPTANCE_MODE=on (the schema follows the switch the process was started with)."""
     import json
     import os
@@ -171,4 +171,5 @@ def test_served_documents_the_three_routes():
                          timeout=300)
     line = next((x for x in run.stdout.splitlines() if x.startswith("RESULT ")), None)
     assert line, run.stderr[-2000:]
-    assert json.loads(line[len("RESULT "):]) == ["/api/v1/acceptance", "/api/v1/acceptance/verdicts", "/api/v1/acceptance/{rail}/{ref}"]
+    assert json.loads(line[len("RESULT "):]) == ["/api/v1/acceptance", "/api/v1/acceptance/openings", "/api/v1/acceptance/verdicts",
+                                                 "/api/v1/acceptance/{rail}/{ref}"]      # V0683 83-PH: openings

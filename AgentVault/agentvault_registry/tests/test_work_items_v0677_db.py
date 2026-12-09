@@ -41,6 +41,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # no
 
 from agentvault_registry import models  # noqa: E402
 from agentvault_registry.database import get_db  # noqa: E402
+from agentvault_registry.routers import guild  # noqa: E402
 from agentvault_registry.routers import work_items as routes  # noqa: E402
 from agentvault_registry.security import get_current_developer_optional  # noqa: E402
 from agentvault_registry.services import work_items as wi  # noqa: E402
@@ -461,3 +462,52 @@ async def test_an_order_carries_its_open_bids_and_a_contract_none(w):
     contracts = [i["bid_count"] for i in mine if i["kind"] == "contract"]
     assert contracts and all(c is None for c in contracts)
 
+
+# ── V0682 82-BF: the desk board leaves out the suites' test orders, as the Guild board does ─────────────────────────────────────────────
+
+BF_ORDERS = (   # id, poster, required_skills (a JSON value)
+    ("gwo_bf_plain", "did:a:stranger", ["python"]),
+    ("gwo_bf_fixture", "did:a:mine", ["python", "fixture:console-suite"]),     # a suite's test order (V0681 80-F2's marker)
+    ("gwo_bf_scalar", "did:a:stranger", "fixture:not-a-list"),                  # not an array: it carries no tags, whatever its text
+)
+
+
+async def _bf_seed(w):
+    async with w.mk() as s:
+        for oid, poster, skills in BF_ORDERS:
+            await s.execute(text("INSERT INTO guild_work_orders (id, poster_did, title, bounty, currency, fee_bps, status, created_at, "
+                                 "required_skills) VALUES (:id, :p, :t, 5, 'ECU', 0, 'open', :at, CAST(:rs AS JSONB))"),
+                            {"id": oid, "p": poster, "t": f"order {oid}", "at": T, "rs": json.dumps(skills)})
+        await s.commit()
+
+
+async def test_the_desk_board_leaves_out_a_suites_test_order_as_the_guild_board_does(w):
+    """An order a test suite tagged in its required_skills stays off the desk's board (GET /work-items?scope=board), as it stays off the
+    Guild board (routers/guild.py _board_rows); a plain order and one whose required_skills is not an array stay on both. RED before: the
+    desk's board listed the tagged order."""
+    await _bf_seed(w)
+    keys = {i["key"] for i in (await _get(w, "/api/v1/work-items?scope=board&limit=100")).json()["items"]}
+    assert "order:gwo_bf_fixture" not in keys
+    assert keys == {"order:gwo_w01", "order:gwo_w04", "order:gwo_w05", "order:gwo_bf_plain", "order:gwo_bf_scalar"}
+    async with w.mk() as s:
+        guild_board = {r["id"] for r in await guild._board_rows("open", 200, s)}
+    assert {k.split(":", 1)[1] for k in keys} == guild_board       # one rule: both boards list the same open orders
+
+
+async def test_a_poster_still_reads_its_own_test_order_and_an_administrator_every_one(w):
+    """scope=mine and scope=all stay as they were: the owner of the posting agent still reads its suite's test order, and so does an
+    administrator."""
+    await _bf_seed(w)
+    mine = {i["key"] for i in (await _get(w, "/api/v1/work-items?scope=mine&limit=100", f"{ME}")).json()["items"]}
+    every = {i["key"] for i in (await _get(w, "/api/v1/work-items?scope=all&limit=100", "1:admin")).json()["items"]}
+    assert "order:gwo_bf_fixture" in mine and "order:gwo_bf_fixture" in every
+    assert "order:gwo_bf_fixture" not in {i["key"] for i in (await _get(w, "/api/v1/work-items?scope=mine&limit=100",
+                                                                          f"{STRANGER}")).json()["items"]}
+
+
+async def test_a_suites_test_order_still_opens_by_its_reference(w):
+    """As on the Guild, where such an order still opens by its id: the desk's one-item read finds it, read as the board's."""
+    await _bf_seed(w)
+    r = await _get(w, "/api/v1/work-items/gwo_bf_fixture")
+    assert r.status_code == 200, r.text
+    assert r.json()["scope"] == "board" and r.json()["item"]["key"] == "order:gwo_bf_fixture"

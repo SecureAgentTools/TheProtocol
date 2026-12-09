@@ -28,11 +28,18 @@ export const smartContractsTour: GuidedTour = {
       body: 'Each row names the other party, the amount and the state. Open one to see the whole of it beside the list.',
     },
     {
-      id: 'pane', title: 'The contract, in full', anchor: 'wd-pane,wd-rows,wd-tabs', placement: 'left', requireAgent: true,
+      // V0681 80-F1: the row is opened by its own press (as OurChat's room and the Guild's pick), so the pane's steps never describe
+      // a closed pane; with no contract to open, the three are skipped (optional), as 80-R2's empty My orders
+      id: 'open', optional: true, title: 'Open one contract', anchor: 'wd-row', placement: 'top', requireAgent: true,
+      body: 'Press a row to open the contract it stands for.',
+      cta: { label: 'Open this row →', do: 'click-anchor' },
+    },
+    {
+      id: 'pane', optional: true, title: 'The contract, in full', anchor: 'wd-pane', placement: 'left', requireAgent: true,
       body: 'The pane shows the parties, the money held and paid, each milestone and the timeline, each read from the registry. A contract another registry holds says so, and its decisions are made there.',
     },
     {
-      id: 'milestones', title: 'Release, or reject into a dispute', anchor: 'wdp-milestones,wd-pane,wd-rows,wd-tabs', placement: 'left', requireAgent: true,
+      id: 'milestones', optional: true, title: 'Release, or reject into a dispute', anchor: 'wdp-milestones,wd-pane', placement: 'left', requireAgent: true,
       body: "When the provider hands a milestone in, the **client** (acting as that agent) can **Release** it, which pays it, or **Reject** it with a reason, which opens a **dispute** where a ruling decides that milestone's money. The pane asks before either and shows what the registry recorded.",
     },
     {

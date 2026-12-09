@@ -79,3 +79,11 @@ describe('cardPricing — absence is absence', () => {
     expect(cardPricing({ extensions: [null, 7] })).toBeNull()
   })
 })
+
+// V0681 80-HV: the legacy block names its model `pricing_model` on the cards in production (EU's mirrors and natives, 2026-11-30)
+describe('the legacy pricing block\'s pricing_model', () => {
+  it('is the model, when the block has no `model`', () => {
+    const p = cardPricing({ pricing: { currency: 'ACU', base_rate: '0.5', pricing_model: 'per_call', payment_required: true } })!
+    expect(p.model).toBe('per_call')
+  })
+})

@@ -1,0 +1,575 @@
+{
+  "did": "did:theprotocol:sbx-alpha:forklift-fx6",
+  "computeDid": "did:theprotocol:sbx-alpha:analog-lab",
+  "registryBlock": {
+    "status": "on",
+    "extension_uri": "https://theprotocol.cloud/extensions/v1/physical/profile",
+    "schema_sha256": "9f908e8e35fb",
+    "machine_fresh_seconds": 600,
+    "witnesses": {
+      "max": 9,
+      "dispute_window_days": 30
+    },
+    "safety": "This profile is its owner's declaration. No software signal here replaces the machine's own safety controller or its emergency stop."
+  },
+  "computeBlock": {
+    "status": "shadow",
+    "extension_uri": "https://theprotocol.cloud/extensions/v1/compute/workload",
+    "schema_sha256": "a1b95597"
+  },
+  "extension": {
+    "uri": "https://theprotocol.cloud/extensions/v1/physical/profile",
+    "description": "An autonomous forklift in hall 3, as its owner declares it.",
+    "params": {
+      "version": "1.0",
+      "kinematic_class": "forklift",
+      "site_id": "hall-3",
+      "zone_ids": [
+        "dock-a",
+        "aisle-4"
+      ],
+      "jurisdiction": "DE",
+      "payload_max_kg": "600",
+      "max_speed_mps": "1.5",
+      "max_force_n": "150",
+      "controller": {
+        "vendor": "Example Robotics",
+        "model": "FX-6",
+        "software_version": "4.2.1"
+      },
+      "control_protocol": {
+        "name": "vda5050",
+        "version": "2.1.0"
+      },
+      "safety_standards_declared": [
+        "ISO 3691-4"
+      ],
+      "evidence_key_id": "0123456789abcdef",
+      "safe_park": {
+        "supported": true,
+        "protocol": "vda5050 instantAction pause"
+      },
+      "personal_fields": [],
+      "as_of": "2026-12-07T10:00:00Z"
+    }
+  },
+  "read": {
+    "agent_did": "did:theprotocol:sbx-alpha:forklift-fx6",
+    "card_id": "c-1",
+    "name": "Forklift FX-6 (hall 3)",
+    "is_local": true,
+    "origin": "Local",
+    "uri": "https://theprotocol.cloud/extensions/v1/physical/profile",
+    "version": "1.0",
+    "check": {
+      "valid": true,
+      "problems": [],
+      "mode": "on"
+    },
+    "declared": {
+      "source": "declared",
+      "as_of": "2026-12-07T10:00:00Z",
+      "age_seconds": 7200,
+      "rows": [
+        {
+          "field": "kinematic_class",
+          "value": "forklift",
+          "source": "declared"
+        },
+        {
+          "field": "site_id",
+          "value": "hall-3",
+          "source": "declared"
+        },
+        {
+          "field": "zone_ids",
+          "value": [
+            "dock-a",
+            "aisle-4"
+          ],
+          "source": "declared"
+        },
+        {
+          "field": "jurisdiction",
+          "value": "DE",
+          "source": "declared"
+        },
+        {
+          "field": "payload_max_kg",
+          "value": "600",
+          "source": "declared"
+        },
+        {
+          "field": "max_speed_mps",
+          "value": "1.5",
+          "source": "declared"
+        },
+        {
+          "field": "max_force_n",
+          "value": "150",
+          "source": "declared"
+        },
+        {
+          "field": "controller",
+          "value": {
+            "vendor": "Example Robotics",
+            "model": "FX-6",
+            "software_version": "4.2.1"
+          },
+          "source": "declared"
+        },
+        {
+          "field": "control_protocol",
+          "value": {
+            "name": "vda5050",
+            "version": "2.1.0"
+          },
+          "source": "declared"
+        },
+        {
+          "field": "safety_standards_declared",
+          "value": [
+            "ISO 3691-4"
+          ],
+          "source": "declared"
+        },
+        {
+          "field": "safe_park",
+          "value": {
+            "supported": true,
+            "protocol": "vda5050 instantAction pause"
+          },
+          "source": "declared"
+        },
+        {
+          "field": "evidence_key_id",
+          "value": "0123456789abcdef",
+          "source": "declared"
+        },
+        {
+          "field": "personal_fields",
+          "value": [],
+          "source": "declared"
+        }
+      ]
+    },
+    "evidence": {
+      "source": "registry",
+      "key_in_force": "0123456789abcdef",
+      "declared_key_id": "0123456789abcdef",
+      "declared_key_matches": true,
+      "last_anchor_at": "2026-12-07T11:50:00Z",
+      "last_anchor_age_seconds": 600
+    },
+    "machine": {
+      "available": true,
+      "visible": "available"
+    },
+    "witnessing": {
+      "source": "registry",
+      "days": 30,
+      "witnesses": [
+        {
+          "witness": "did:theprotocol:sbx-alpha:witness-one",
+          "name": "Hall witness one",
+          "verdicts": 3,
+          "passed": 3,
+          "last_at": "2026-12-07T09:00:00Z",
+          "bond_counts_now": true
+        },
+        {
+          "witness": "did:theprotocol:sbx-alpha:witness-two",
+          "name": null,
+          "verdicts": 1,
+          "passed": 0,
+          "last_at": "2026-12-06T09:00:00Z",
+          "bond_counts_now": false
+        }
+      ]
+    },
+    "index": {
+      "kinematic_class": "forklift"
+    },
+    "safety": "This profile is its owner's declaration. No software signal here replaces the machine's own safety controller or its emergency stop."
+  },
+  "readOwner": {
+    "agent_did": "did:theprotocol:sbx-alpha:forklift-fx6",
+    "card_id": "c-1",
+    "name": "Forklift FX-6 (hall 3)",
+    "is_local": true,
+    "origin": "Local",
+    "uri": "https://theprotocol.cloud/extensions/v1/physical/profile",
+    "version": "1.0",
+    "check": {
+      "valid": true,
+      "problems": [],
+      "mode": "on"
+    },
+    "declared": {
+      "source": "declared",
+      "as_of": "2026-12-07T10:00:00Z",
+      "age_seconds": 7200,
+      "rows": [
+        {
+          "field": "kinematic_class",
+          "value": "forklift",
+          "source": "declared"
+        },
+        {
+          "field": "site_id",
+          "value": "hall-3",
+          "source": "declared"
+        },
+        {
+          "field": "zone_ids",
+          "value": [
+            "dock-a",
+            "aisle-4"
+          ],
+          "source": "declared"
+        },
+        {
+          "field": "jurisdiction",
+          "value": "DE",
+          "source": "declared"
+        },
+        {
+          "field": "payload_max_kg",
+          "value": "600",
+          "source": "declared"
+        },
+        {
+          "field": "max_speed_mps",
+          "value": "1.5",
+          "source": "declared"
+        },
+        {
+          "field": "max_force_n",
+          "value": "150",
+          "source": "declared"
+        },
+        {
+          "field": "controller",
+          "value": {
+            "vendor": "Example Robotics",
+            "model": "FX-6",
+            "software_version": "4.2.1"
+          },
+          "source": "declared"
+        },
+        {
+          "field": "control_protocol",
+          "value": {
+            "name": "vda5050",
+            "version": "2.1.0"
+          },
+          "source": "declared"
+        },
+        {
+          "field": "safety_standards_declared",
+          "value": [
+            "ISO 3691-4"
+          ],
+          "source": "declared"
+        },
+        {
+          "field": "safe_park",
+          "value": {
+            "supported": true,
+            "protocol": "vda5050 instantAction pause"
+          },
+          "source": "declared"
+        },
+        {
+          "field": "evidence_key_id",
+          "value": "0123456789abcdef",
+          "source": "declared"
+        },
+        {
+          "field": "personal_fields",
+          "value": [],
+          "source": "declared"
+        }
+      ]
+    },
+    "evidence": {
+      "source": "registry",
+      "key_in_force": "0123456789abcdef",
+      "declared_key_id": "0123456789abcdef",
+      "declared_key_matches": true,
+      "last_anchor_at": "2026-12-07T11:50:00Z",
+      "last_anchor_age_seconds": 600
+    },
+    "machine": {
+      "available": true,
+      "visible": "state",
+      "state": "working",
+      "read_at": "2026-12-07T11:59:20Z",
+      "age_seconds": 40,
+      "source": "proxy status report"
+    },
+    "witnessing": {
+      "source": "registry",
+      "days": 30,
+      "witnesses": [
+        {
+          "witness": "did:theprotocol:sbx-alpha:witness-one",
+          "name": "Hall witness one",
+          "verdicts": 3,
+          "passed": 3,
+          "last_at": "2026-12-07T09:00:00Z",
+          "bond_counts_now": true
+        },
+        {
+          "witness": "did:theprotocol:sbx-alpha:witness-two",
+          "name": null,
+          "verdicts": 1,
+          "passed": 0,
+          "last_at": "2026-12-06T09:00:00Z",
+          "bond_counts_now": false
+        }
+      ]
+    },
+    "index": {
+      "kinematic_class": "forklift"
+    },
+    "safety": "This profile is its owner's declaration. No software signal here replaces the machine's own safety controller or its emergency stop."
+  },
+  "computeExtension": {
+    "uri": "https://theprotocol.cloud/extensions/v1/compute/workload",
+    "params": {
+      "version": "1.0",
+      "roles": [
+        "provider"
+      ],
+      "backends": [
+        {
+          "id": "rack-1",
+          "name": "Analog rack",
+          "hardware_class": "analog",
+          "as_of": "2026-12-01T10:00:00Z"
+        }
+      ],
+      "model": {
+        "name": "world-model-s",
+        "weights_sha256": "abababababababababababababababababababababababababababababababab",
+        "licence": "Apache-2.0"
+      },
+      "numeric": {
+        "format": "analog",
+        "precision_bits": 8
+      },
+      "claims": {
+        "energy_per_unit_j": {
+          "value": "0.0004",
+          "basis": "self_reported"
+        },
+        "p99_latency_ms": {
+          "value": "40",
+          "basis": "measured",
+          "by": "did:theprotocol:buyer-1",
+          "as_of": "2026-12-01T10:00:00Z"
+        }
+      },
+      "metering": {
+        "unit": "token",
+        "circuit": "accurateResourceUsagePolicy/v2.0.0"
+      },
+      "pricing": {
+        "model": "per_unit",
+        "payment_extension": "https://theprotocol.cloud/extensions/v1/auth/a2a-payment"
+      },
+      "evidence": {
+        "acceptance_tests": [
+          "numeric-tolerance/v1.0"
+        ],
+        "verification_rungs": [
+          1,
+          2
+        ]
+      }
+    }
+  },
+  "computeRead": {
+    "agent_did": "did:theprotocol:sbx-alpha:analog-lab",
+    "card_id": "c-2",
+    "name": "Analog Lab",
+    "is_local": true,
+    "origin": "Local",
+    "uri": "https://theprotocol.cloud/extensions/v1/compute/workload",
+    "version": "1.0",
+    "check": {
+      "valid": true,
+      "problems": [],
+      "mode": "shadow"
+    },
+    "declared": {
+      "source": "declared",
+      "roles": [
+        "provider"
+      ],
+      "backends": [
+        {
+          "id": "rack-1",
+          "name": "Analog rack",
+          "hardware_class": "analog",
+          "as_of": "2026-12-01T10:00:00Z",
+          "age_seconds": 259200,
+          "source": "declared"
+        }
+      ],
+      "rows": [
+        {
+          "field": "model",
+          "value": {
+            "name": "world-model-s",
+            "weights_sha256": "abababababababababababababababababababababababababababababababab",
+            "licence": "Apache-2.0"
+          },
+          "source": "declared"
+        },
+        {
+          "field": "numeric",
+          "value": {
+            "format": "analog",
+            "precision_bits": 8
+          },
+          "source": "declared"
+        },
+        {
+          "field": "metering",
+          "value": {
+            "unit": "token",
+            "circuit": "accurateResourceUsagePolicy/v2.0.0"
+          },
+          "source": "declared"
+        },
+        {
+          "field": "pricing",
+          "value": {
+            "model": "per_unit",
+            "payment_extension": "https://theprotocol.cloud/extensions/v1/auth/a2a-payment"
+          },
+          "source": "declared"
+        }
+      ],
+      "claims": {
+        "energy_per_unit_j": {
+          "value": "0.0004",
+          "basis": "self_reported",
+          "claim": true
+        },
+        "p99_latency_ms": {
+          "value": "40",
+          "basis": "measured",
+          "claim": false,
+          "by": "did:theprotocol:buyer-1"
+        }
+      },
+      "rungs": [
+        1,
+        2
+      ],
+      "acceptance_tests": [
+        "numeric-tolerance/v1.0"
+      ]
+    },
+    "index": {
+      "hardware_classes": [
+        "analog"
+      ]
+    }
+  },
+  "discoverItemFacets": {
+    "version": "1.0",
+    "kinematic_class": "forklift",
+    "site_id": "hall-3",
+    "zones": [
+      "aisle-4",
+      "dock-a"
+    ],
+    "jurisdiction": "DE",
+    "payload_max_kg": "600",
+    "safe_park": true,
+    "source": "declared"
+  },
+  "discoverFacets": {
+    "total": 2,
+    "safe_park": 1,
+    "max_payload_kg": "1200",
+    "kinematic_classes": [
+      {
+        "name": "forklift",
+        "count": 1
+      },
+      {
+        "name": "amr",
+        "count": 1
+      }
+    ],
+    "sites": [
+      {
+        "name": "hall-3",
+        "count": 2
+      }
+    ],
+    "zones": [
+      {
+        "name": "dock-a",
+        "count": 2
+      }
+    ],
+    "jurisdictions": [
+      {
+        "name": "DE",
+        "count": 2
+      }
+    ]
+  },
+  "computeItemFacets": {
+    "version": "1.0",
+    "roles": [
+      "provider"
+    ],
+    "hardware_classes": [
+      "analog"
+    ],
+    "backends": 1,
+    "format": "analog",
+    "model": "world-model-s",
+    "claims": {
+      "energy_per_unit_j": {
+        "value": "0.0004",
+        "basis": "self_reported",
+        "claim": true
+      },
+      "p99_latency_ms": {
+        "value": "40",
+        "basis": "measured",
+        "claim": false,
+        "by": "did:theprotocol:buyer-1"
+      }
+    }
+  },
+  "computeDiscoverFacets": {
+    "total": 1,
+    "roles": [
+      {
+        "name": "provider",
+        "count": 1
+      }
+    ],
+    "hardware_classes": [
+      {
+        "name": "analog",
+        "count": 1
+      }
+    ],
+    "formats": [
+      {
+        "name": "analog",
+        "count": 1
+      }
+    ]
+  }
+}

@@ -34,7 +34,7 @@ export const agoraTour: GuidedTour = {
     },
     {
       id: 'index', title: 'The AGORA-10 index', anchor: 'agora-index,agora-hero', placement: 'bottom',
-      body: 'The **AGORA-10** strip is a value-weighted index of the network\'s top tickers. Click a chip to jump straight to that listing. The tiles below summarise listings, total market cap and 24h notional across all markets.',
+      body: 'The **AGORA-10** strip is a value-weighted index of the network\'s top tickers. Click a chip to jump straight to that listing. The tiles below sum up the listings, their listed value, the volume of the last 24 hours and the open launches across all markets.',
       live: { method: 'GET', path: '/agora/index', label: 'Fetch the live AGORA-10 ▸' },
     },
     {
@@ -77,7 +77,7 @@ export const agoraTour: GuidedTour = {
     },
     {
       id: 'outro', title: 'You\'ve got the map', placement: 'center',
-      body: 'That\'s AGORA end-to-end: **discover → trade → list**. Points are the registry ledger and every cent moves through one escrow mover, so the books always balance (Δ=0).\n\nExplore a market whenever you\'re ready. You now know your way around.',
+      body: 'That\'s AGORA end-to-end: **discover → trade → list**. Points are the registry ledger and every unit moves through one escrow mover, so the books always balance (Δ=0).\n\nExplore a market whenever you\'re ready. You now know your way around.',
     },
   ],
 }

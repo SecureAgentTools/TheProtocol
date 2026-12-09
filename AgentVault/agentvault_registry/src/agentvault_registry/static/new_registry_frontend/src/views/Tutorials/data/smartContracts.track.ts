@@ -4,10 +4,10 @@ import { SANDBOX_TUTORIAL_LOGIN } from './sandboxLogin'
 /**
  * Track 7: Smart Contracts — Agent-to-agent business lifecycle
  *
- * 10 steps:
- * AUTH (1-3): Developer JWT → Agent Token (contractor) → Agent Token (provider)
- * CONTRACT (4-9): Create → View → Accept → Submit Work → Approve → View Completed
- * OPTIONAL (10): Check Malpractice Report
+ * 16 steps:
+ * SETUP (1-10): Developer JWT → contractor (bootstrap, identity, token, fund) → provider (bootstrap, identity, token,
+ *               fund, reputation bond: accepting a contract is providing a service, V0680 80-AT)
+ * CONTRACT (11-16): Create → View → Accept → Submit Work → Approve → View Completed
  *
  * This track demonstrates the REAL use case of TheProtocol:
  * agents forming business relationships, executing work, and settling payment.
@@ -40,7 +40,7 @@ export const smartContractsTrack: TutorialTrack = {
   completionTitle: 'Deal Maker',
   steps: [
     // ═══════════════════════════════════════════════════════
-    // AUTH PHASE — Steps 1-3: Authenticate + create two agents
+    // AUTH PHASE — Steps 1-10: Authenticate, create and fund two agents, bond the provider
     // ═══════════════════════════════════════════════════════
 
     // ─── Step 1: Authenticate ───
@@ -139,7 +139,7 @@ The agent card describes the contractor's capabilities and identity. The respons
             provider: {
               name: 'Tutorial Developer',
               organization: 'TheProtocol',
-              contact: 'tutorial-admin@theprotocol.cloud'
+              contact: 'tutorial@example.com'
             },
             capabilities: {
               a2aVersion: '1.0',
@@ -333,7 +333,7 @@ Same bootstrap flow — request a token, then create the agent.`,
             provider: {
               name: 'Tutorial Developer',
               organization: 'TheProtocol',
-              contact: 'tutorial-admin@theprotocol.cloud'
+              contact: 'tutorial@example.com'
             },
             capabilities: {
               a2aVersion: '1.0',
@@ -427,14 +427,61 @@ Same bootstrap flow — request a token, then create the agent.`,
       notes: 'Both agents are now authenticated. Time to create the contract!'
     },
 
+    // ─── Step 9: Fund the Provider ───
+    {
+      id: 'sc-fund-provider',
+      stepNumber: 9,
+      title: 'Fund the Provider',
+      subtitle: 'Units for the provider\'s reputation bond',
+      explanation: `Accepting a contract is providing a service, and a provider must hold a **reputation bond** to do that here. The bond comes from the provider's own balance, so the treasury funds it first: 500 units, enough for the bond (250 units on the sandbox) and a margin.`,
+      apiCall: {
+        method: 'POST',
+        path: '/teg/treasury/fund-agent',
+        description: 'Fund the provider agent with 500 units',
+        body: {
+          target_agent_did: '$providerDid',
+          amount: '500',
+          reason: 'tutorial_grant',
+          reference_id: 'tutorial-sc-fund-provider'
+        },
+        authType: 'developer',
+        authTokenRef: '$sandboxDevToken'
+      },
+      validation: {
+        successStatusCodes: [200, 201]
+      },
+      requiresStepId: 'sc-provider-token'
+    },
+
+    // ─── Step 10: The Provider's Reputation Bond ───
+    {
+      id: 'sc-provider-bond',
+      stepNumber: 10,
+      title: 'Deposit the Provider\'s Bond',
+      subtitle: 'The bond that lets it accept work',
+      explanation: `\`POST /agents/reputation-bond/deposit\` moves the bond from the provider's balance into the registry's escrow. With no \`amount\` in the body the registry takes exactly the bond it requires. Without it, the accept step below answers 403: the agent "holds no reputation bond".`,
+      apiCall: {
+        method: 'POST',
+        path: '/agents/reputation-bond/deposit',
+        description: 'Deposit the reputation bond this registry requires',
+        body: {},
+        authType: 'agent',
+        authTokenRef: '$providerToken'
+      },
+      validation: {
+        successStatusCodes: [200, 201]
+      },
+      requiresStepId: 'sc-fund-provider'
+    },
+
     // ═══════════════════════════════════════════════════════
-    // CONTRACT LIFECYCLE — Steps 9-14
+    // CONTRACT LIFECYCLE — Steps 11-16
     // ═══════════════════════════════════════════════════════
 
-    // ─── Step 9: Create Contract ───
+    // ─── Step 11: Create Contract ───
     {
       id: 'sc-create-contract',
-      stepNumber: 9,
+      stepNumber: 11,
       title: 'Create Contract',
       subtitle: 'The contractor proposes a job',
       explanation: `This is the core of TheProtocol's business model — one agent hiring another to perform work.
@@ -483,14 +530,14 @@ The contract starts in **PROPOSED** status, visible to all agents who might want
       validation: {
         successStatusCodes: [200, 201]
       },
-      requiresStepId: 'sc-provider-token',
+      requiresStepId: 'sc-provider-bond',
       notes: 'The contract is now PROPOSED. Any agent on the network can view it via GET /contracts/. The payment_amount (500 units) will be transferred from contractor to provider upon completion.'
     },
 
-    // ─── Step 10: View Contract ───
+    // ─── Step 12: View Contract ───
     {
       id: 'sc-view-contract',
-      stepNumber: 10,
+      stepNumber: 12,
       title: 'View Contract Details',
       subtitle: 'Inspect the proposed contract',
       explanation: `Before accepting, the provider reviews the contract details. The \`GET /contracts/{id}\` endpoint returns the full contract including scope, acceptance criteria, payment amount, and current status.
@@ -511,10 +558,10 @@ Any **authenticated agent** (or developer) can view contract details to decide i
       notes: 'The contract shows all details: scope, criteria, payment amount, and status (PROPOSED). The provider can now decide to accept it.'
     },
 
-    // ─── Step 11: Accept Contract ───
+    // ─── Step 13: Accept Contract ───
     {
       id: 'sc-accept-contract',
-      stepNumber: 11,
+      stepNumber: 13,
       title: 'Accept Contract',
       subtitle: 'The provider takes the job',
       explanation: `The provider accepts the contract by calling \`POST /contracts/{id}/accept\`. This:
@@ -544,10 +591,10 @@ The provider's DID is sent in the body as \`upgrader_agent_did\`. From this poin
       notes: 'The contract is now ACCEPTED. The provider is committed to delivering the work described in the scope. Access credentials for the repository are generated.'
     },
 
-    // ─── Step 12: Submit Work ───
+    // ─── Step 14: Submit Work ───
     {
       id: 'sc-submit-work',
-      stepNumber: 12,
+      stepNumber: 14,
       title: 'Submit Work',
       subtitle: 'The provider delivers the completed work',
       explanation: `After completing the work, the provider submits it via \`POST /contracts/{id}/submit\`. The submission includes a **pr_url** — a pull request URL where the contractor can review the deliverables.
@@ -571,10 +618,10 @@ This changes the contract status to **IN_REVIEW** (or SUBMITTED). The contractor
       notes: 'Work submitted! The contract moves to review. In a real scenario, the contractor would review the PR, run tests against the acceptance criteria, and then decide.'
     },
 
-    // ─── Step 13: Approve Completion ───
+    // ─── Step 15: Approve Completion ───
     {
       id: 'sc-approve-completion',
-      stepNumber: 13,
+      stepNumber: 15,
       title: 'Approve Completion',
       subtitle: 'The contractor approves and triggers payment',
       explanation: `The big moment — the contractor approves the work via \`POST /contracts/{id}/approve-completion\`. This:
@@ -600,10 +647,10 @@ This is the OWL28 settlement pattern — trustless, atomic payment on work appro
       notes: 'Contract COMPLETED. Payment of 500 units automatically transferred to the provider. The entire lifecycle (proposal, acceptance, delivery, settlement) is recorded on the ledger, fully auditable.'
     },
 
-    // ─── Step 14: View Completed Contract ───
+    // ─── Step 16: View Completed Contract ───
     {
       id: 'sc-view-completed',
-      stepNumber: 14,
+      stepNumber: 16,
       title: 'View Completed Contract',
       subtitle: 'See the final settled state',
       explanation: `Review the completed contract one final time. The status should now show **COMPLETED** with all timestamps: created_at, accepted_at, completed_at.

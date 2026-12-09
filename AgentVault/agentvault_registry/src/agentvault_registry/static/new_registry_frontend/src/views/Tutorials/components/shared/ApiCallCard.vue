@@ -4,6 +4,7 @@ import type { TutorialStep, StepResult } from '../../types/tutorial.types'
 import JsonViewer from './JsonViewer.vue'
 import StatusBadge from './StatusBadge.vue'
 import EntityInspector from './EntityInspector.vue'
+import { useI18n } from '@/composables/useI18n'
 
 const props = defineProps<{
   step: TutorialStep
@@ -12,11 +13,17 @@ const props = defineProps<{
   isExecuting: boolean
   canExecute: boolean
   trackColor?: string  // e.g. "violet"
+  isSession?: boolean      // V0681 80-LC: a sign-in step: the console starts the person's own sandbox session
+  readOnly?: boolean       // V0681 80-LC: shown, never run (it changes the sandbox for everyone)
+  waitRemaining?: number   // V0681 80-LC: seconds until a waiting step may run
+  signedIn?: boolean       // V0681 80-LC: a visitor reads a track but cannot run it
 }>()
 
 const emit = defineEmits<{
   (e: 'execute'): void
 }>()
+
+const { t, tp } = useI18n()
 
 const showRequest = ref(true)
 const showResponse = ref(true)
@@ -31,12 +38,15 @@ const hasResponse = computed(() =>
 )
 
 const isSuccess = computed(() =>
-  props.result?.status === 'success'
+  props.result?.status === 'success' || props.result?.status === 'skipped'
 )
 
 const isFailed = computed(() =>
   props.result?.status === 'failed'
 )
+
+/** V0682 82-TW: the asks so far of a step that waits for something another registry sends, shown while it runs */
+const asking = computed(() => (props.result?.status === 'executing' ? props.result.waiting : undefined))
 
 /**
  * Build the display URL for the request panel.
@@ -163,12 +173,32 @@ const methodColors: Record<string, string> = {
       </div>
     </div>
 
+    <!-- V0681 80-LC: nobody types or sees a credential: what the step does instead is said here -->
+    <div v-if="!isSuccess && (isSession || readOnly || (waitRemaining || 0) > 0 || signedIn === false || !!asking)"
+         class="px-4 pt-3 bg-gray-800/30 border-t border-gray-700/30 text-xs text-gray-400 space-y-1">
+      <p v-if="signedIn === false" data-testid="tut-visitor-note">
+        {{ t('tutorial.session.visitor', 'Sign in to run this. Each run uses a sandbox account made for you, and you never see its password.') }}
+      </p>
+      <p v-else-if="isSession" data-testid="tut-session-note">
+        {{ t('tutorial.session.note', 'This step signs you in to the sandbox with an account of your own, made for you. You never type or see its password, and this page never holds the sign-in.') }}
+      </p>
+      <p v-if="readOnly" data-testid="tut-readonly-note">
+        {{ step.apiCall.readOnlyWhy || t('tutorial.session.readOnly', 'This step changes the sandbox for everyone, so the tutorial shows it without running it.') }}
+      </p>
+      <p v-if="(waitRemaining || 0) > 0" data-testid="tut-wait-note">
+        {{ tp('tutorial.session.wait', 'This can run in {n} s, when the voting period has ended.', { n: waitRemaining }) }}
+      </p>
+      <p v-if="asking" data-testid="tut-retry-note" :data-asked="asking.asked" :data-up-to-seconds="asking.upToSeconds">
+        {{ tp('tutorial.session.retrying', 'Not there yet: asked {asked} times in {seconds} s. It asks again every {every} s, for up to {upTo} s.', { asked: asking.asked, seconds: asking.seconds, every: step.apiCall.retryWhile?.everySeconds ?? 0, upTo: asking.upToSeconds }) }}
+      </p>
+    </div>
+
     <!-- Execute Button -->
     <div class="px-4 py-3 bg-gray-800/30 border-t border-b border-gray-700/30 flex items-center justify-center gap-3">
       <button
         v-if="!isSuccess"
         @click="emit('execute')"
-        :disabled="!canExecute || isExecuting"
+        :disabled="!canExecute || isExecuting || signedIn === false"
         :class="[
           'px-6 py-2.5 rounded-lg font-semibold text-sm transition-all flex items-center gap-2',
           canExecute && !isExecuting
@@ -178,7 +208,7 @@ const methodColors: Record<string, string> = {
       >
         <span v-if="isExecuting" class="inline-block animate-spin">⟳</span>
         <span v-else>▶</span>
-        {{ isExecuting ? 'Executing...' : 'Execute Call' }}
+        {{ isExecuting ? 'Executing...' : readOnly ? t('tutorial.session.markRead', 'Mark as read') : isSession ? t('tutorial.session.start', 'Start my sandbox session') : 'Execute Call' }}
       </button>
       <div v-else class="flex items-center gap-2 text-emerald-400 text-sm font-semibold">
         <span>✓</span>

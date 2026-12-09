@@ -509,6 +509,16 @@ async def settle_linked_contract_for_ruling(db: AsyncSession, dispute, ruling: s
         out["split"] = "skipped (contract not in disputed — already settled elsewhere)"
         return out
     pct = ruling_to_provider_pct(c, dispute, ruling)
+    if pct > 0:
+        # V0682 82-FH: the provider's share waits while the client's funds are held: the contract stays disputed (the ruling
+        # stands). V0683 83-FE: the hold's worker makes the split again once the hold ends (services/funds_hold
+        # .redrive_waiting); an admin's resolve still can
+        from agentvault_registry.services import funds_hold as _fh
+        _wait = await _fh.payout_wait(db, c["client_did"], c.get("payee_did") or c.get("provider_did"), "contract_ruling")
+        if _wait is not None and _wait.enforced:
+            out["split"] = f"waits: {_wait.message}"
+            out["funds_hold"] = _wait.detail()
+            return out
     claimed = await db.execute(text(
         "UPDATE contracts SET status='completed', completed_at=now(), updated_at=now() "
         "WHERE id=:c AND status='disputed'"), {"c": c["id"]})

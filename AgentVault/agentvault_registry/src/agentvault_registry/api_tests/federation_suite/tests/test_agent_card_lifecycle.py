@@ -21,7 +21,7 @@ import json
 from agentvault_registry.api_tests.federation_suite.decorator import federation_test
 from agentvault_registry.api_tests.federation_suite.rig import (
     FederationTestRig, AssertionResult,
-    PreconditionUnmet, container_exists_and_runs,
+    PreconditionUnmet, container_exists_and_runs, container_unread_reason,
     FED_AGENT_A, FED_AGENT_B,
 )
 from agentvault_registry.api_tests.multiframe_helpers import exec_in_container
@@ -54,6 +54,10 @@ def _require_fed_agent(container: str) -> None:
     while a RUNNING sidecar with no creds is a real defect and must stay red.
     """
     exists, running = container_exists_and_runs(container)
+    if exists is None:
+        raise PreconditionUnmet(
+            f"whether fixture agent container {container!r} exists and runs could not be read: "
+            f"{container_unread_reason()} (the test reads the agent's DID out of it)")
     if not exists:
         raise PreconditionUnmet(
             f"fixture agent container {container!r} does not exist on this tier "

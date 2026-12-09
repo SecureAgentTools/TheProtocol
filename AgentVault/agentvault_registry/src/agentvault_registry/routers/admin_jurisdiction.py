@@ -61,7 +61,9 @@ async def put_jurisdiction_profile(
     if errs:
         raise HTTPException(status_code=422, detail={"message": "invalid jurisdiction profile", "errors": errs})
     # Server stamps the declaration time; the operator's document controls the rest.
-    profile = dict(profile)
+    # V0680 80-RC: each regulated act is stored under its current id (an earlier one names the same act).
+    from agentvault_registry.services.regulatory_auth import normalize_requirements_block
+    profile = dict(normalize_requirements_block(profile))
     profile["declared_at"] = datetime.now(timezone.utc).isoformat()
     await set_flag(db, jurisdiction.FLAG_KEY, json.dumps(profile, sort_keys=True))
     await db.commit()
@@ -152,6 +154,8 @@ async def list_regulatory_authorizations(
         "authorizations": out,
         "actions": list(regulatory_auth.REG_ACTIONS),
         "display_only_actions": list(regulatory_auth.DISPLAY_ONLY_ACTIONS),
+        # V0680 80-RC: an act's earlier ids, so the page shows a profile stored under one by the act's current id
+        "action_aliases": dict(regulatory_auth.ACTION_ALIASES),
         "mode": jurisdiction.mode(),
     }
 

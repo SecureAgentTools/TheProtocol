@@ -40,6 +40,10 @@ VERIFY_HEADER = "x-ssl-client-verify"
 CERT_HEADER = "x-ssl-client-cert"
 GATE_HEADERS = (MARKER_HEADER, VERIFY_HEADER, CERT_HEADER)
 OPEN_PATHS = frozenset({"/health"})
+# V0674 74-X4 (design 3, 3.4): the registries' "my card changed" ping. A registry the index reads is not necessarily one of its READERS, so
+# /ping takes any client certificate the terminator verified (rules 1 and 2 below, and exactly one SPIFFE ID), for a POST only; anything else
+# at that path, and every other path, keeps the readers' rule. The ping's own signature is checked by the route (directory/ping.py).
+PING_PATHS = frozenset({"/ping"})
 REFUSAL_BODY = b'{"detail":"This caller is not authorised to read the Directory"}'
 
 
@@ -138,6 +142,18 @@ def decide(headers: Mapping[str, str], *, secret: Optional[str], readers: frozen
         return False, "DIRECTORY_PROXY_TRUST_SECRET is unset or malformed", None
     if not readers:
         return False, "DIRECTORY_READERS is empty", None
+    allowed, reason, sid = decide_verified(headers, secret=secret)
+    if not allowed:
+        return allowed, reason, sid
+    if sid not in readers:
+        return False, "the SPIFFE ID is not in DIRECTORY_READERS", sid
+    return True, "reader allowed", sid
+
+
+def decide_verified(headers: Mapping[str, str], *, secret: Optional[str]) -> Tuple[bool, str, Optional[str]]:
+    """Rules 1 and 2 and exactly one SPIFFE ID, without the readers' allowlist: the /ping door (V0674 74-X4)."""
+    if not secret_usable(secret):
+        return False, "DIRECTORY_PROXY_TRUST_SECRET is unset or malformed", None
     marker = headers.get(MARKER_HEADER) or ""
     if not marker:
         return False, "no proxy trust marker (the request did not come through the mTLS sidecar)", None
@@ -154,9 +170,7 @@ def decide(headers: Mapping[str, str], *, secret: Optional[str], readers: frozen
         return False, f"the forwarded certificate could not be parsed ({type(exc).__name__})", None
     if len(ids) != 1:
         return False, f"the certificate carries {len(ids)} SPIFFE URI SANs, not exactly one", None
-    if ids[0] not in readers:
-        return False, "the SPIFFE ID is not in DIRECTORY_READERS", ids[0]
-    return True, "reader allowed", ids[0]
+    return True, "verified client certificate", ids[0]
 
 
 def gate_headers(scope: Mapping) -> Tuple[Dict[str, str], List[str]]:
@@ -210,6 +224,8 @@ class ReaderGate:
         headers, repeated = gate_headers(scope)
         if repeated:
             allowed, reason, sid = False, "a gate header arrived more than once", None
+        elif kind == "http" and scope.get("path") in PING_PATHS and scope.get("method") == "POST":
+            allowed, reason, sid = decide_verified(headers, secret=self.secret)
         else:
             readers = self._carrier.current() if self._carrier is not None else self.readers
             allowed, reason, sid = decide(headers, secret=self.secret, readers=readers)

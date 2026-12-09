@@ -79,6 +79,8 @@ export interface CardCertificate {
   /** V0677 77-KP: the certificate says a demonstration regulator issued it (V0674 74-DM); drawn as DEMONSTRATION */
   demonstration: boolean
   state: 'live' | 'expired'
+  /** V0680 80-RC: the certificate's own text, as the card publishes it (its id is the sha256 of it; the regulator's checker names it so) */
+  jws: string
 }
 
 function part(seg: string): any {
@@ -113,6 +115,7 @@ export function decodeCertificate(jws: unknown, now: number = Date.now()): CardC
     jurisdiction: text(p.jurisdiction), domain: text(p.domain), permittedActions: acts,
     issuedAt: text(p.issued_at), expiresAt: text(p.expires_at), coHosted: p.co_hosted === true, demonstration: p.demonstration === true,
     state: Number.isFinite(end) && end > now ? 'live' : 'expired',
+    jws: jws.trim(),
   }
 }
 

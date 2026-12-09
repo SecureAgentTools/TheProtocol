@@ -112,7 +112,9 @@ class _Died(Exception):
 
 
 class _LoadedTheProvisioner(Exception):
-    pass
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.args_seen = args
 
 
 @pytest.fixture()
@@ -123,12 +125,12 @@ def drv():
     return mod
 
 
-def _run_resume(drv, monkeypatch, tmp_path, stack_text):
+def _run_resume(drv, monkeypatch, tmp_path, stack_text, env_text="FIRST_ADMIN_EMAIL=a@b.c\n"):
     stack = tmp_path / "lantern-1789436785"
     stack.mkdir()
     (stack / "hetzner-demo-run.json").write_text(json.dumps({"name": "lantern", "ts": 1789436785}))
     (stack / "docker-compose.frame-test.yml").write_text(stack_text)
-    (stack / ".env.frame-test").write_text("FIRST_ADMIN_EMAIL=a@b.c\n")
+    (stack / ".env.frame-test").write_text(env_text)
     templates = tmp_path / "templates"
     templates.mkdir()
     (templates / "docker-compose.frame-test.yml.tmpl").write_text(TEMPLATE)
@@ -140,8 +142,8 @@ def _run_resume(drv, monkeypatch, tmp_path, stack_text):
     def died(msg, code=1):
         raise _Died(msg, code)
 
-    def loaded():
-        raise _LoadedTheProvisioner()
+    def loaded(*a):
+        raise _LoadedTheProvisioner(*a)
 
     monkeypatch.setattr(drv, "die", died)
     monkeypatch.setattr(drv, "load_provisioner", loaded)
@@ -162,10 +164,23 @@ def test_the_hand_run_resume_branch_lets_todays_shape_through(drv, monkeypatch, 
         _run_resume(drv, monkeypatch, tmp_path, rendered("lantern"))
 
 
+def test_a_resume_loads_the_provisioner_of_the_image_the_frame_runs(drv, monkeypatch, tmp_path):
+    """82-CA: the provisioner is the code of the frame's registry image (its revision label): on a resume that is the image
+    in the frame's own env file, not the driver's default (agentvault2-registry-a:latest, whatever it names today)."""
+    with pytest.raises(_LoadedTheProvisioner) as loaded:
+        _run_resume(drv, monkeypatch, tmp_path, rendered("lantern"),
+                    env_text="FIRST_ADMIN_EMAIL=a@b.c\nFT_REG_IMAGE=agentvault2-registry-a:v0681\n")
+    assert loaded.value.args_seen == ("agentvault2-registry-a:v0681",)
+    (tmp_path / "b").mkdir()
+    with pytest.raises(_LoadedTheProvisioner) as loaded:                     # an env file without it: the argument's image
+        _run_resume(drv, monkeypatch, tmp_path / "b", rendered("lantern"))
+    assert loaded.value.args_seen == (drv.build_parser().parse_args(["--name", "x"]).registry_image,)
+
+
 def test_the_driver_asks_before_anything_in_its_resume_branch_loads():
     src = (HERE / "standup_driver.py").read_text()
     branch = re.search(r'_sd = args\.resume_stack_dir\.rstrip\("/"\)(.*?)post_boot\(args, ctx, meta, resume_from=', src, re.S)
     assert branch, "the driver's resume branch moved"
     body = branch.group(1)
-    assert body.index("resume_shape_refusal(") < body.index("load_provisioner()")
-    assert "die(_shape_refusal, code=2)" in body[:body.index("load_provisioner()")]
+    assert body.index("resume_shape_refusal(") < body.index("load_provisioner(")
+    assert "die(_shape_refusal, code=2)" in body[:body.index("load_provisioner(")]

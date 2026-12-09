@@ -27,6 +27,7 @@ import { agentBalance, seedSession } from '../support/accounts'
 import { partyWith, seedVault, waitActing } from '../support/commerce'
 import { BASE_URL, uniqueName } from '../support/env'
 import { openRoute } from '../support/ui'
+import { FIXTURE_TAGS } from '../support/guildFixture'
 
 test('owner_reads_order_door_selector_logo', async ({ page, context, steps, api, a11y }) => {
   test.setTimeout(5 * 60_000)
@@ -39,7 +40,8 @@ test('owner_reads_order_door_selector_logo', async ({ page, context, steps, api,
   await steps.run('the-poster-posts', 'ui:developer', async () => {
     await expect.poll(() => agentBalance(api, P.token), { timeout: 45_000, message: 'the poster holds its grant' }).toBeGreaterThan(1)
     const r = await api.json('POST', '/api/v1/guild/orders', { token: P.token,
-      body: { title, spec: 'Read only for its owner whichever agent is selected.', bounty: 1, deadline_seconds: 3600 } })
+      body: { title, spec: 'Read only for its owner whichever agent is selected.', bounty: 1, deadline_seconds: 3600,
+        required_skills: FIXTURE_TAGS } })   // V0681 80-FT: off the public board; read by its id and on My orders
     expect(r.status, JSON.stringify(r.body)).toBe(200)
     oid = String(r.body?.order_id || '')
     expect(oid, 'the order has an id').not.toBe('')

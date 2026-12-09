@@ -86,6 +86,11 @@ export interface PeerSlashConfig {
   status: string
   auto_slash_enabled: boolean
   auto_slash_max_avt: number
+  /** V0682 82-S2: the most this peer's requests may take automatically in any 24 hours (null: its ceiling), the cap
+   *  in force, and what they took automatically in the last 24 hours */
+  auto_slash_daily_cap?: number | null
+  auto_slash_daily_cap_in_force?: number
+  auto_slashed_last_24h?: number
   bayesian_discount?: number
   total_interactions?: number
   disputes_lost_with?: number
@@ -141,7 +146,8 @@ export const settlementsApi = {
     return data
   },
 
-  async updatePeerConfig(peerId: number, payload: { auto_slash_enabled: boolean; auto_slash_max_avt: number }): Promise<unknown> {
+  /** a payload without `auto_slash_daily_cap` leaves the peer's daily cap as it is; null sets it back to the ceiling */
+  async updatePeerConfig(peerId: number, payload: { auto_slash_enabled: boolean; auto_slash_max_avt: number; auto_slash_daily_cap?: number | null }): Promise<unknown> {
     const { data } = await apiClient.put(`${BASE}/peer-slash-config/${peerId}`, payload)
     return data
   },

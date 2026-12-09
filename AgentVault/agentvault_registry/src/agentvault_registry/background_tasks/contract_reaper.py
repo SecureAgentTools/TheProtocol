@@ -32,6 +32,10 @@ from agentvault_registry.services import contract_settlement as cs
 logger = logging.getLogger(__name__)
 
 _INTERVAL = int(os.getenv("CONTRACT_REAPER_INTERVAL_SECONDS", "60"))
+# V0683 83-FE: how many pages (of its batch size) the stuck-release sweep reads past releases that wait
+STUCK_PAGES = 20
+STUCK_BATCH = 10
+_STUCK_FROM = ("", -1)       # V0683 83-FE: where the next stuck-release sweep reads from (it goes round)
 
 
 async def _sweep_expired_offers(db) -> int:
@@ -67,21 +71,52 @@ async def _sweep_stuck_escrow(db) -> int:
 
 
 async def _sweep_stuck_releasing(db) -> int:
-    """Re-drive crash-stranded `releasing` milestones. Age from the dated `releasing` audit event."""
+    """Re-drive crash-stranded `releasing` milestones. Age from the dated `releasing` audit event.
+    V0683 83-FE: a stuck release whose client's funds are held waits (it is driven again once the hold ends). Those
+    releases are passed over in the query and the sweep pages on in a fixed order, so they never fill its batch and a
+    free client's release behind them is reached; the holds are read once per sweep, quietly, and while they cannot
+    be read no release is driven again. Each sweep goes on after the last release the one before it drove (and from
+    the first again once past the last), so releases whose drive keeps failing never hold back the ones behind."""
+    global _STUCK_FROM
     mins = int(os.getenv("CONTRACT_STUCK_MONEY_MINUTES", "30"))
-    rows = (await db.execute(text(f"""
-        SELECT m.contract_id, m.seq FROM contract_milestones m
-        JOIN contracts c ON c.id = m.contract_id
-        WHERE m.status='releasing'
-          AND c.counterparty_home_registry IS NULL   -- xreg saga needs the client's JWT; their retry re-drives
-          AND EXISTS (SELECT 1 FROM contract_events e
-                      WHERE e.contract_id = m.contract_id AND e.event_type='releasing'
-                        AND (e.payload->>'seq')::int = m.seq
-                        AND e.created_at < now() - interval '{mins} minutes')
-        LIMIT 10
-    """))).fetchall()
+    from agentvault_registry.services import funds_hold as _fh
+    waiting = await _fh.waiting_purses(db)
+    if waiting is None:
+        return 0
+    rows = []
+    after = _STUCK_FROM
+    nxt = None
+    for _ in range(STUCK_PAGES):
+        page = (await db.execute(text(f"""
+            SELECT m.contract_id, m.seq, c.client_did, COALESCE(c.payee_did, c.provider_did) FROM contract_milestones m
+            JOIN contracts c ON c.id = m.contract_id
+            WHERE m.status='releasing'
+              AND c.counterparty_home_registry IS NULL   -- xreg saga needs the client's JWT; their retry re-drives
+              AND EXISTS (SELECT 1 FROM contract_events e
+                          WHERE e.contract_id = m.contract_id AND e.event_type='releasing'
+                            AND (e.payload->>'seq')::int = m.seq
+                            AND e.created_at < now() - interval '{mins} minutes')
+              AND NOT (c.client_did = ANY(:w)
+                       AND COALESCE(c.payee_did, c.provider_did) IS DISTINCT FROM c.client_did)
+              AND (m.contract_id, m.seq) > (:after_c, :after_s)
+            ORDER BY m.contract_id, m.seq
+            LIMIT {STUCK_BATCH}
+        """), {"w": sorted(waiting), "after_c": after[0], "after_s": after[1]})).fetchall()
+        for cid, seq, client, payee in page:
+            if not await _fh.waits_in(db, waiting, client, payee):
+                rows.append((cid, int(seq)))
+        if len(page) < STUCK_BATCH:
+            nxt = ("", -1)                           # past the last: the next sweep starts from the first
+            break
+        after = (page[-1][0], int(page[-1][1]))
+        if len(rows) >= STUCK_BATCH:
+            break
+    batch = rows[:STUCK_BATCH]
+    if len(rows) >= STUCK_BATCH:
+        nxt = batch[-1]                               # the next sweep goes on after the last one driven here
+    _STUCK_FROM = nxt if nxt is not None else after    # else after the releases that wait, read here
     n = 0
-    for cid, seq in rows:
+    for cid, seq in batch:
         try:
             c = await cs.load_contract(db, cid)
             m = await cs.load_milestone(db, cid, int(seq))
@@ -103,12 +138,28 @@ async def _sweep_deadline_disputes(db) -> int:
     # V0658 (e): one grace rule with the Guild's (services/deadline_grace), a bound parameter, not text in the SQL
     from agentvault_registry.services.deadline_grace import grace_hours
     hours = grace_hours()
-    rows = (await db.execute(text("""
-        UPDATE contracts SET status='disputed', updated_at=now()
+    # V0683 83-FE: a contract whose client's funds are held stays as it is (its payments wait for the hold, so its
+    # deadline passing is not the provider's failure), and so it does for the same grace after the hold ends; the
+    # others are disputed as before. The holds are read once per sweep; while they cannot be read, nothing is disputed.
+    from datetime import timedelta
+    from agentvault_registry.services import funds_hold as _fh
+    waiting = await _fh.waiting_purses(db, grace=timedelta(hours=hours))
+    if waiting is None:
+        return 0
+    due = (await db.execute(text("""
+        SELECT id, client_did, COALESCE(payee_did, provider_did) FROM contracts
         WHERE status IN ('agreed','in_progress') AND deadline IS NOT NULL
           AND deadline < now() - make_interval(hours => :grace_h)
-        RETURNING id, client_did, provider_did
     """), {"grace_h": hours})).fetchall()
+    ids = [cid for cid, client, payee in due if not await _fh.waits_in(db, waiting, client, payee)]
+    if not ids:
+        return 0
+    rows = (await db.execute(text("""
+        UPDATE contracts SET status='disputed', updated_at=now()
+        WHERE id = ANY(:ids) AND status IN ('agreed','in_progress') AND deadline IS NOT NULL
+          AND deadline < now() - make_interval(hours => :grace_h)
+        RETURNING id, client_did, provider_did
+    """), {"ids": ids, "grace_h": hours})).fetchall()
     for cid, client, provider in rows:
         await cs.audit(db, cid, await cs.next_seq(db, cid), "disputed", "reaper",
                        {"reason": f"deadline exceeded by >{hours}h"})

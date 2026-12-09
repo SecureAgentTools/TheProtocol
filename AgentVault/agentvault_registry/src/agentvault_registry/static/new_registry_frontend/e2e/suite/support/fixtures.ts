@@ -23,6 +23,7 @@ import { routeLocalBuild, seedReturningVisitor } from './target'
 import { answerReconsentNow, passReconsentWhenever, seedSession } from './accounts'
 import { readsLanded, trackRequests } from './ui'
 import { CAPTURE_ATTACHMENT } from './names'
+import { EXPECTED_REFUSALS } from './pages'
 import { OPT_OUT_TAG, guardOverlays, overlayNote } from './overlays'
 
 /** The annotation a dismissed overlay leaves on its test (read back into the page-clean row). */
@@ -174,6 +175,8 @@ export const test = base.extend<Fixtures>({
 
   capture: [async ({ page, steps }, use, testInfo) => {
     const cap = new Capture([BASE_URL, PEER_URL].filter(Boolean).map((u) => new URL(u).origin), PEER_URL ? [new URL(PEER_URL).origin] : [])
+    // the refusals a page earns whatever drives it (support/pages.ts EXPECTED_REFUSALS, everyTest), each on its own routes
+    for (const e of EXPECTED_REFUSALS) if (e.everyTest) cap.holdPageRefusal(e)
     cap.attach(page)
     await use(cap)
     const v = cap.verdict()

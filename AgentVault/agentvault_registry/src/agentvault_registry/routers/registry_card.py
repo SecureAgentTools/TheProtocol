@@ -21,7 +21,7 @@ import time
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, Header, Response, status
-from sqlalchemy import select, func
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models
@@ -183,9 +183,11 @@ async def get_public_registry_card(
         select(models.PeerRegistry).where(models.PeerRegistry.name == name)
     )).scalar_one_or_none()
     if row is None:
-        row = (await db.execute(
-            select(models.PeerRegistry).where(func.lower(models.PeerRegistry.name) == name.lower())
-        )).scalar_one_or_none()
+        # V0681 80-PP: a peer named as its card names it ('Sandbox Gallery' for the row 'sandbox-g', what an agent's home says),
+        # or in another case: its ACTIVE row under the one rule. The case-insensitive query this replaces raised on two rows that
+        # differ only in case (EU holds 'asia' beside 'ASIA').
+        from agentvault_registry.services.peer_identity import peer_for_name
+        row = await peer_for_name(db, name)
     if row is None or not isinstance(getattr(row, "cached_registry_card", None), dict):
         return Response(
             content=json.dumps({"error": "peer_card_unavailable", "peer": name}),

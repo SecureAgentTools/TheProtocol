@@ -92,3 +92,45 @@ class RecordingWebhookClient:
 
     def record(self, entry: Dict[str, Any]) -> None:
         self.received.append(entry)
+
+
+def no_funds_holds(monkeypatch) -> None:
+    """V0683 83-FE: the funds hold's reads fail closed in every mode (an unreadable hold table makes a slash or a
+    deletion wait), and a test's stand-in session holds no hold table. For the tests about something else: no hold binds
+    anyone there. The holds' own tests: test_funds_hold_v0682_db.py, test_funds_hold_v0683_db.py and
+    test_funds_hold_binds_v0683_db.py.
+    V0683 83-FF: the payouts' reads are asked in every mode too (a hold placed in enforce binds whatever the switch says
+    now), and a slash asks the TEG's own holds on the account: here none waits and the TEG holds nothing."""
+    from agentvault_registry.services import funds_hold
+
+    async def _none(*a, **k):
+        return None
+
+    async def _no(*a, **k):
+        return False
+
+    async def _nobody(*a, **k):
+        return set()
+
+    async def _nothing(*a, **k):
+        return []
+    monkeypatch.setattr(funds_hold, "slash_gate", _none)
+    monkeypatch.setattr(funds_hold, "deletion_wait", _none)
+    monkeypatch.setattr(funds_hold, "payout_wait", _none)
+    monkeypatch.setattr(funds_hold, "still_waits", _no)
+    monkeypatch.setattr(funds_hold, "waiting_purses", _nobody)
+    monkeypatch.setattr(funds_hold, "waits_in", _no)
+    monkeypatch.setattr(funds_hold, "teg_holds_on", _nothing)
+
+
+def no_teg_holds(monkeypatch) -> None:
+    """V0683 83-FF: a slash asks the TEG's own holds on the account (services/funds_hold.teg_holds_on), in every mode, and
+    a TEG that cannot be read makes the slash wait. For the tests about something else on a REAL Postgres, which have
+    no TEG: the TEG keeps no hold of its own (the holds recorded here are still read). The holds' own tests:
+    test_funds_hold_binds_v0683_db.py."""
+    from agentvault_registry.services import funds_hold
+
+    async def _nothing(*a, **k):
+        return []
+    monkeypatch.setattr(funds_hold, "teg_holds_on", _nothing)
+

@@ -36,6 +36,12 @@ import { useCurrency } from '@/composables/useCurrency'
 import QuantumCard from '@/components/quantum/QuantumCard.vue'
 import { useQuantumWorkloads } from '@/composables/useQuantumWorkloads'
 import { quantumParams } from '@/services/quantum/quantumCard'
+import PhysicalCard from '@/components/physical/PhysicalCard.vue'
+import ComputeCard from '@/components/compute/ComputeCard.vue'
+import { usePhysicalProfiles } from '@/composables/usePhysicalProfiles'
+import { useComputeWorkloads } from '@/composables/useComputeWorkloads'
+import { physicalParams } from '@/services/physical/physicalCard'
+import { computeParams } from '@/services/compute/computeCard'
 
 const { t, tp } = useI18n()
 const { localCurrency } = useCurrency()
@@ -169,6 +175,21 @@ const isListingOwner = computed<boolean>(() => {
   if (!u) return false
   return [u.developer_id, u.id].filter((v: any) => v != null).map(String).includes(String(ownerId))
 })
+// V0682 82-FH (D5): a funds hold on this agent's account, shown to its owner at once with the statement of reasons the
+// registry sent (the notification and the webhook carry the same words). One read of the owner's holds per agent.
+interface OwnerFundsHold { hold_id: string; agent_did: string; purse_did: string; mode: string; message: string }
+const myFundsHolds = ref<OwnerFundsHold[]>([])
+async function loadMyFundsHolds() {
+  const did = agent.value?.did
+  myFundsHolds.value = []
+  if (!did || !isListingOwner.value) return
+  try {
+    const r = (await apiClient.get('/developers/me/funds-holds')).data
+    if (agent.value?.did !== did) return
+    myFundsHolds.value = ((r?.holds || []) as OwnerFundsHold[]).filter((h) => h.agent_did === did || h.purse_did === did)
+  } catch { myFundsHolds.value = [] }
+}
+watch(() => [agent.value?.did, isListingOwner.value], () => { void loadMyFundsHolds() }, { immediate: true })
 const listingUnlisted = ref(false)
 // the registry enforces the bond and this agent holds none: discovery does not show it yet, whatever the toggle says
 const bondHidesListing = computed(() => hiddenUntilBonded(bondState.value))
@@ -193,6 +214,11 @@ const agentDid = computed<string>(() => (agent.value as any)?.did || (agent.valu
 // extension (top-level extensions[]) and the frame serves it (the registry-config's quantum_workloads block).
 const { served: quantumOn } = useQuantumWorkloads()
 const quantumCardParams = computed(() => quantumParams((agent.value as any)?.card_data))
+// V0683 83-PB: the physical and compute cards, on the same conditions (the card carries the extension, the frame serves it)
+const { served: physicalOn } = usePhysicalProfiles()
+const { served: computeOn } = useComputeWorkloads()
+const physicalCardParams = computed(() => physicalParams((agent.value as any)?.card_data))
+const computeCardParams = computed(() => computeParams((agent.value as any)?.card_data))
 // §REPBOND — declared BELOW the ref it watches (§HIRECOHERE's TDZ class): the bond loads once the DID is known.
 watch(agentDid, (d) => { if (d) void loadBond() }, { immediate: true })
 const agentEndpoint = computed<string>(() => {
@@ -800,6 +826,16 @@ onMounted(async () => {
         {{ t('agentDetails.notYours', "This agent belongs to another developer: you see its public card. Editing it and its owner's pages stay with them.") }}
       </p>
 
+      <!-- V0682 82-FH (D5): the owner reads a hold on this agent's account here, in the registry's own words -->
+      <div v-for="h in myFundsHolds" :key="h.hold_id" class="agd-funds-hold" :class="{ 'agd-funds-hold--trial': h.mode === 'shadow' }"
+           role="status" data-testid="agd-funds-hold" :data-hold="h.hold_id">
+        <div class="agd-funds-hold__title">
+          <Icon name="mdi:lock" :size="14" />
+          {{ h.mode === 'shadow' ? t('agentDetails.fundsHold.titleTrial', 'Funds hold, in trial mode') : t('agentDetails.fundsHold.title', "This agent's funds are held") }}
+        </div>
+        <p class="agd-funds-hold__msg">{{ h.message }}</p>
+      </div>
+
       <!-- Identity Header -->
       <div class="agd-header">
         <div class="agd-identity">
@@ -944,6 +980,10 @@ onMounted(async () => {
                extension. Under off nothing renders and nothing is asked. -->
           <QuantumCard v-if="quantumOn && quantumCardParams && agentDid" variant="full" :did="agentDid"
                        :params="quantumCardParams" class="ov-section ov-section--spaced" />
+          <PhysicalCard v-if="physicalOn && physicalCardParams && agentDid" variant="full" :did="agentDid"
+                        :params="physicalCardParams" class="ov-section ov-section--spaced" />
+          <ComputeCard v-if="computeOn && computeCardParams && agentDid" variant="full" :did="agentDid"
+                       :params="computeCardParams" class="ov-section ov-section--spaced" />
 
           <!-- §FLARESHOP (2026-08-16) — THE OWNER'S OWN VIEW OF PUBLIC TRUTH.
                This tab used to end here: a description and six metadata cells,
@@ -1901,4 +1941,12 @@ onMounted(async () => {
   margin: 0 0 0.75rem; padding: 0.55rem 0.8rem; border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 6px;
   color: #c3ccd8; font-size: 0.8rem; background: rgba(148, 163, 184, 0.06);
 }
+/* V0682 82-FH: the owner's funds hold banner */
+.agd-funds-hold {
+  margin: 0 0 0.75rem; padding: 0.6rem 0.85rem; border: 1px solid rgba(248, 113, 113, 0.5); border-radius: 6px;
+  background: rgba(248, 113, 113, 0.08); color: #fecaca; font-size: 0.82rem;
+}
+.agd-funds-hold--trial { border-color: rgba(240, 180, 41, 0.5); background: rgba(240, 180, 41, 0.07); color: #fde68a; }
+.agd-funds-hold__title { display: flex; align-items: center; gap: 0.4rem; font-weight: 600; margin-bottom: 0.3rem; }
+.agd-funds-hold__msg { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
 </style>

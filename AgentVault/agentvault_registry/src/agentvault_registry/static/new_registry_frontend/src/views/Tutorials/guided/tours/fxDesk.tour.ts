@@ -25,10 +25,7 @@ export const fxDeskTour: GuidedTour = {
       route: '/admin/fx',
       body: 'The **router float keeper** makes sure the routing account holds enough of each ' +
         'currency to service hops. The **reserve peg keeper** holds the reserve near its target.\n\n' +
-        'Both are live and configurable from here. Until recently they were not reachable from ' +
-        'the app at all: the client was treating every `/teg/` URL as an agent-authenticated ' +
-        'call, so these admin paths went out with no credentials and answered 401. The panels ' +
-        'existed in the API and nowhere else.',
+        'Both are live and configurable from here: each panel shows its keeper\'s state, its target and its last run.',
     },
     {
       id: 'parked', title: 'Money that is not lost and not delivered', anchor: 'fx-deadletters',
@@ -37,8 +34,7 @@ export const fxDeskTour: GuidedTour = {
         'converts first and delivers second. When the delivery leg fails, the converted funds ' +
         'sit in the **destination** frame\'s router account. The sender was debited. The ' +
         'recipient was never paid. And the supply invariant stays perfectly at **zero**, because ' +
-        'parked is not burned.\n\nSo nothing alerts. We found **44** of these, the oldest about ' +
-        'a week old, only because this queue was built.',
+        'parked is not burned.\n\nSo nothing alerts: this queue is where such money becomes visible, each with its age.',
     },
     {
       id: 'notretryable', title: 'Read the "not retryable here" honestly', placement: 'center',
@@ -60,7 +56,7 @@ export const fxDeskTour: GuidedTour = {
       id: 'outro', title: 'What to watch', placement: 'center',
       body: 'Keepers green, pool depth sane, and this queue **empty**. A number here that is not ' +
         'zero is someone waiting for money, and it will not show up in any invariant you are ' +
-        'currently proud of.\n\nNext: **Operator: Treasury** for the funds this desk draws on.',
+        'currently proud of.\n\nNext: **Operator: Treasury & Money** for the funds this desk draws on.',
     },
   ],
 }

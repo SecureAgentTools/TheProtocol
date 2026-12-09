@@ -24,6 +24,7 @@ from agentvault_registry.core import ledger_names   # W4: an event's old and new
 from agentvault_registry.core.sandbox_creds import SANDBOX_ADMIN_PASSWORD, SANDBOX_TUTORIAL_PASSWORD  # §SBROTATE
 
 from agentvault_registry.api_tests.probe_meter import record_probe
+from agentvault_registry.api_tests import http_road   # V0683 83-SM: NOT_RUN_RC, read by the helpers below
 
 logger = logging.getLogger(__name__)
 
@@ -669,29 +670,18 @@ def query_supply_audit(es_container: str) -> dict:
 
     Returns the full audit dict: {tokens_issued, tokens_destroyed,
     tokens_fees_collected, net_supply, total_circulating, delta, status,
-    agent_count}. On error returns {tokens_issued: -1, total_circulating: -1, delta: None}.
+    agent_count}. On error returns {tokens_issued: -1, total_circulating: -1, delta: None, _error: why};
+    when the read could not be made at all (a registry with no Docker socket: exec_in_container answered NOT_RUN_RC)
+    `_not_run` is True and `_error` says so, so a caller never reports it as a drift or an unreachable store.
+
+    V0683 83-SM: the key never leaves the container. It used to be read out of `env` and written into the argv of a
+    second `python3 -c` (a docker exec's argv is in the daemon's records and in `ps` inside the container); the script
+    now reads INTERNAL_API_KEY from its own environment, which a docker exec inherits from the container.
     """
-    import asyncio as _asyncio
-    # GET endpoint requires X-Internal-Key from the ES container's own env.
-    # Fetch the key + curl from inside the same container.
-    rc_env, env_out = exec_in_container(es_container, ["env"], 5)
-    internal_key = ""
-    if rc_env == 0:
-        for line in (env_out or "").splitlines():
-            if line.startswith("INTERNAL_API_KEY="):
-                internal_key = line.split("=", 1)[1].strip()
-                break
-    if not internal_key:
-        return {"tokens_issued": -1.0, "total_circulating": -1.0, "delta": None,
-                "_error": "no INTERNAL_API_KEY"}
-    rc, out = exec_in_container(es_container, [
-        "python3", "-c",
-        f"import urllib.request,json,sys;\n"
-        f"req=urllib.request.Request('http://localhost:8200/api/v1/projections/supply-audit', "
-        f"headers={{'X-Internal-Key': '{internal_key}'}});\n"
-        f"r=urllib.request.urlopen(req, timeout=10);\n"
-        f"print(r.read().decode())"
-    ], 15)
+    rc, out = exec_in_container(es_container, ["python3", "-c", _SUPPLY_AUDIT_READ], 15)
+    if rc == http_road.NOT_RUN_RC:
+        return {"tokens_issued": -1.0, "total_circulating": -1.0, "delta": None, "_not_run": True,
+                "_error": f"not measured: {(out or '').strip()[:240] or 'the read was not run'}"}
     if rc != 0:
         return {"tokens_issued": -1.0, "total_circulating": -1.0, "delta": None,
                 "_error": f"http call failed rc={rc}: {(out or '')[:120]}"}
@@ -700,6 +690,36 @@ def query_supply_audit(es_container: str) -> dict:
     except Exception as e:
         return {"tokens_issued": -1.0, "total_circulating": -1.0, "delta": None,
                 "_error": f"parse: {e}; raw={(out or '')[:120]}"}
+
+
+# the script query_supply_audit runs in the ES container: GET needs X-Internal-Key, taken from the container's own env
+_SUPPLY_AUDIT_READ = (
+    "import os, sys, urllib.request\n"
+    "k = os.environ.get('INTERNAL_API_KEY', '')\n"
+    "if not k:\n"
+    "    print('no INTERNAL_API_KEY in the container env')\n"
+    "    sys.exit(3)\n"
+    "req = urllib.request.Request('http://localhost:8200/api/v1/projections/supply-audit', headers={'X-Internal-Key': k})\n"
+    "print(urllib.request.urlopen(req, timeout=10).read().decode())\n"
+)
+
+
+def not_run_reason(rc: int, out: Optional[str]) -> Optional[str]:
+    """V0683 83-SM: why a command was not run, when exec_in_container answered NOT_RUN_RC (a registry with no Docker socket,
+    or no HTTP road to the container); None when it ran, whatever it answered. A caller that reads a finding out of a
+    command's answer asks this first: a command that was not run answered nothing about the thing it was to measure."""
+    if rc != http_road.NOT_RUN_RC:
+        return None
+    return (out or "").strip()[:240] or "the command was not run"
+
+
+def audit_unread_reason(audit: Optional[dict]) -> Optional[str]:
+    """V0683 83-SM: None when `audit` (query_supply_audit's answer) holds a delta; else the sentence for a row's error. A
+    read that was not made says so ("NOT MEASURED") and is not called an unreachable store or a new drift."""
+    if audit and audit.get("delta") is not None:
+        return None
+    why = (audit or {}).get("_error") or "no answer"
+    return f"NOT MEASURED: the supply audit was not read ({why})"
 
 
 # ─── Direct TEG balance lookup (B2 — DB consistency check) ────────────────

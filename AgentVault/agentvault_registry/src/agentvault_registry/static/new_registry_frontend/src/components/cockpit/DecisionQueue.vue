@@ -22,8 +22,10 @@
  * §6b — SAMENESS IS RENDERED, NEVER ASSUMED. The badge and the diff both key on the
  * SERVER's `facts_digest`, the same digest the read floor matches previews on and the
  * streak counts with. This component never re-derives "is this the same thing".
+ * (The pre-flight banner is the one comparison made line by line: an agent's announcement states only some facts, so
+ * its digest rarely equals the ask's. That banner informs; it grants and refuses nothing.)
  */
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, shallowRef, computed, onMounted, onUnmounted, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import { liabilityApi, type DenyReason, type Intent, type Receipt } from '@/services/api/liability'
@@ -32,13 +34,21 @@ import { useCockpitBus } from '@/composables/useCockpitBus'
 import { useConsentPosture } from '@/composables/useConsentPosture'
 import { useDeviceSigner } from '@/composables/useDeviceSigner'
 import { buildPresentation, presentationHash, RENDER_VERSION, type PresentedLine } from './presentation'
+import { announcedOver } from './announced'
 import { challengePlanSteps, planStepsComplete } from '@/services/chat/approvalPlans'   // V0678 77-P4
+import { isOwnDeviceAdd, typedCodeComplete, type Approver } from '@/services/cockpit/deviceKey'   // V0683 83-PC, 83-DW
+import { registerDeviceCredential } from '@/services/cockpit/deviceEnrol'   // V0683 83-DW
+import { refusalMessage } from '@/services/api/refusal'   // V0683 83-DW
 
 interface Challenge {
   id: string; mandate_id: string | null; action_type: string
   action_ref: string | null; facts: Record<string, any>
   challenge_hash: string; created_at: string; expires_at: string
   facts_digest?: string; posture?: string; read_floor_ms?: number
+  /** V0683 83-PC: what the registry says this row can be answered with ('device', 'totp'); absent on an older one */
+  methods?: string[]
+  /** V0683 83-DW: a new device's approval takes the code that device shows, typed here (the row never carries it) */
+  match_code_required?: boolean
 }
 
 /** What a surface must provide to SIGN. Returning null = "this surface cannot sign
@@ -54,7 +64,23 @@ const props = withDefaults(defineProps<{
   /** How many queued-but-inert decisions to list under the presentable one. */
   maxQueued?: number
   pollSeconds?: number
-}>(), { variant: 'desk', signWith: null, maxQueued: 6, pollSeconds: 20 })
+  /** V0683 83-PC, the phone: can THIS device sign, as the surface read it from the registry's row for its key? false
+   *  = it cannot (said beside the decision, and the code offered where the decision takes one); null = not known (the
+   *  signer is asked at the press, and a null from it is read the same way). */
+  signReady?: boolean | null
+  /** The phone: why this device cannot sign, in words, shown beside the decision while it cannot. */
+  signBlocked?: string
+  /** The phone: the tail a new device's approval carries for this device's own key (services/cockpit/deviceKey). That
+   *  approval is another enrolled device's to give, so here it is said as a wait, never offered as a decision. */
+  ownDeviceRef?: string | null
+  /** The phone: the account's other enrolled devices, named where that approval waits (services/cockpit/deviceKey). */
+  approvers?: Approver[]
+  /** V0683 83-DW, the phone: the code THIS device shows while its own approval waits (services/cockpit/deviceKey
+   *  matchCode over its credential id). The registry no longer sends it with the row: the approving device's person
+   *  types it there. */
+  ownDeviceCode?: string | null
+}>(), { variant: 'desk', signWith: null, maxQueued: 6, pollSeconds: 20, signReady: null, signBlocked: '',
+        ownDeviceRef: null, approvers: () => [], ownDeviceCode: null })
 
 const emit = defineEmits<{ (e: 'count', n: number): void; (e: 'resolved', id: string): void }>()
 
@@ -84,6 +110,8 @@ const err = ref('')
 const msg = ref('')
 const acting = ref(false)
 const totpCode = ref('')
+/** V0683 83-DW: the code a new device shows, as the person typed it here */
+const matchCodeTyped = ref('')
 const denyOpen = ref(false)
 const now = ref(Date.now())
 /** Set by a server 425 — the authority on when consent becomes possible. */
@@ -125,10 +153,53 @@ let tick: ReturnType<typeof setInterval> | null = null
 /* ── the queue ──────────────────────────────────────────────────────────────── */
 // FIFO: OLDEST first. The pending endpoint returns newest-first, which for a queue of
 // one would answer the freshest ask forever and starve the oldest — I1's whole point.
+// V0683 83-PC: one exception, a new device's approval goes first. It is what lets a device that waits for it sign the
+// rest, so it never waits behind a decision it would unblock (FIFO among such approvals; the registry caps them per
+// hour, so nothing starves behind them). Only where this device can sign: a phone that cannot answers no device's
+// approval, and one at the head would hold back a decision it can answer (with a code) until that one expired.
+const DEVICE_ADD = 'device_add'
+/** V0683 83-DW: a device removal's prompt is matched like a new device's (the code the screen that asked it shows), and
+ *  the prompt that cancels a waiting removal is approved or left to expire: it cannot be declined. */
+const DEVICE_KEY_REMOVE = 'device_key_remove'
+const REMOVAL_CANCEL = 'device_removal.cancel'
+const RECOVERY = 'device_keys.recovery'   // V0683 83-DX: an account recovery's prompt is approved with its asking screen's code
+/** What the signer answered at the press (see "consent" below); declared here, above the first watcher that orders the queue. */
+const phoneCannotSign = ref(false)
+const addsFirst = computed(() => props.signReady !== false && !phoneCannotSign.value)
 const ordered = computed(() =>
-  [...rows.value].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()))
-const head = computed<Challenge | null>(() => ordered.value[0] ?? null)
-const queued = computed(() => ordered.value.slice(1, 1 + props.maxQueued))
+  [...rows.value].sort((a, b) => {
+    const firstA = addsFirst.value && a.action_type === DEVICE_ADD ? 0 : 1
+    const firstB = addsFirst.value && b.action_type === DEVICE_ADD ? 0 : 1
+    if (firstA !== firstB) return firstA - firstB
+    return new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+  }))
+/** V0683 83-PC: the approval of THIS device's own key waits for another enrolled device; here it is said, not asked.
+ *  Once the registry holds the key (signReady), that approval is done: the row is read as such at the next read (the
+ *  resolved cue or the poll), and until then no wait is said beside a key that signs. */
+const ownAddition = computed<Challenge | null>(() => (props.signReady === true ? null
+  : rows.value.find((c) => isOwnDeviceAdd(c, props.ownDeviceRef)) ?? null))
+const answerable = computed(() => ordered.value.filter((c) => !isOwnDeviceAdd(c, props.ownDeviceRef)))
+// the count follows this device's own approval as soon as it is known as such, not only at the next read
+watch(() => answerable.value.length, (n) => emit('count', n))
+/** One enrolled device that can approve this one: its name, phone or desk, when its key was enrolled and last used. */
+function approverLine(a: Approver): string {
+  const when = (iso: string) => {
+    const d = new Date(iso)
+    return Number.isNaN(d.getTime()) ? iso
+      : d.toLocaleString(String(locale.value || 'en'), { dateStyle: 'medium', timeStyle: 'short' })
+  }
+  const form = a.form === 'phone' ? t('cockpit.decide.formPhone', 'phone')
+    : a.form === 'desk' ? t('cockpit.decide.formDesk', 'desk') : t('cockpit.decide.formUnknown', 'phone or desk')
+  return [
+    a.name || t('cockpit.decide.unnamedKey', 'A key with no name'),
+    form,
+    a.enrolledAt ? tp('cockpit.decide.enrolledOn', 'enrolled {when}', { when: when(a.enrolledAt) }) : '',
+    a.lastUsedAt ? tp('cockpit.decide.lastUsedOn', 'last used {when}', { when: when(a.lastUsedAt) })
+      : t('cockpit.decide.lastUsedNone', 'no use recorded'),
+  ].filter(Boolean).join(' · ')
+}
+const head = computed<Challenge | null>(() => answerable.value[0] ?? null)
+const queued = computed(() => answerable.value.slice(1, 1 + props.maxQueued))
 const empty = computed(() => !loading.value && !err.value && rows.value.length === 0)
 
 async function load() {
@@ -145,7 +216,8 @@ async function load() {
     else err.value = e?.response?.data?.detail || e?.message || 'unreachable'
   } finally {
     loading.value = false
-    emit('count', rows.value.length)
+    // V0683 83-PC: what can be answered here (this device's own approval waits for another device, so it is not counted)
+    emit('count', answerable.value.length)
   }
 }
 
@@ -161,7 +233,10 @@ async function load() {
  * credit itself is granted SERVER-side off a `consent_previews` row stamped with the
  * server's clock — never off anything an agent said (P4/R9).
  */
-const intents = ref<Intent[]>([])
+// V0683 83-DZ: held as they arrived (shallow): an announcement is the agent's own JSON and is read as received, never
+// through a deep reactive view, which would read some objects as other values (one shaped like a ref reads as its
+// "value") and track every property of whatever it holds.
+const intents = shallowRef<Intent[]>([])
 const intentsAvailable = ref(true)
 
 async function loadIntents() {
@@ -199,13 +274,14 @@ function intentSecsLeft(i: Intent): number {
   return Math.max(0, Math.round((new Date(i.expires_at).getTime() - now.value) / 1000))
 }
 
-/** Did the ask that arrived match what the agent announced? Same ONE diff. */
+/** Did the ask that arrived match what the agent announced? Same ONE diff, over what the announcement stated. */
 const preflightDiff = computed<Record<string, { was: string; now: string }>>(() => {
   const h = head.value
   if (!h) return {}
   const announced = intents.value.find(i => i.action_ref && i.action_ref === h.action_ref)
   if (!announced) return {}
-  return diffPresented(announced.facts_preview, linesFor(h), announced.facts_digest, h.facts_digest)
+  return diffPresented(announcedOver(h.facts || {}, announced.facts_preview), h.facts,
+                       announced.facts_digest, h.facts_digest)
 })
 
 /* §FESUITE (V0577): the earlier decisions could not be read. They feed "Changed since your last decision" (the catch for
@@ -304,38 +380,48 @@ const sincePrevious = computed(() => {
 })
 
 /* Diff against the previous decision — rendered, so a human sees WHAT changed rather
- * than being asked to spot it. Keys are compared over the presented lines, because
- * those are the words that were on the screen. */
+ * than being asked to spot it. Keys are compared over the presented lines, rendered in
+ * the current language. */
 /** THE diff. ONE implementation, two consumers (P8 requires exactly this): the
  *  "changed since your last decision" banner, and the pre-flight divergence banner.
  *
  *  🔴 Two implementations of "are these the same facts" is how the fast path and the
  *  safe path start disagreeing — and here the fast path is one that lets a human
  *  consent IMMEDIATELY. The digest short-circuit is the server's own
- *  `facts_comparable_digest`, so client and server answer that question identically;
- *  the line walk exists only to say WHICH field moved, in the words that were on screen.
+ *  `facts_comparable_digest`, so where the digests decide, client and server answer it identically;
+ *  the line walk exists only to say WHICH field moved, in words of the current language.
+ *  (For the pre-flight, whose announcement states only some facts, the walk is what decides; see announcedOver.)
  */
 function diffPresented(
   wasFacts: Record<string, any> | null | undefined,
-  nowLines: PresentedLine[],
+  nowFacts: Record<string, any> | null | undefined,
   wasDigest?: string | null,
   nowDigest?: string | null,
 ): Record<string, { was: string; now: string }> {
   if (!wasFacts) return {}
   if (wasDigest && nowDigest && wasDigest === nowDigest) return {}
-  const a = new Map(buildPresentation(wasFacts || {}, t as any).map(l => [l.key, l]))
+  // V0683 83-DZ: both sides are rendered here, in one pass and so in one language. Lines kept from when the card first
+  // showed can be in the language of then, and one fact in two languages is no change.
+  const a = new Map(buildPresentation(wasFacts, t as any).map(l => [l.key, l]))
+  const nowLines = buildPresentation(nowFacts || {}, t as any)
   const out: Record<string, { was: string; now: string }> = {}
+  // V0683 83-DZ: a line on one side only is a change as well (a hand that acts now and did not before, or the other
+  // way round), said in words: the other side is "not shown".
+  const notShown = t('cockpit.decide.lineNotShown', 'not shown')
   for (const l of nowLines) {
     const was = a.get(l.key)
-    if (was && was.value !== l.value) out[l.label] = { was: was.value, now: l.value }
+    if (!was) out[l.label] = { was: notShown, now: l.value }
+    else if (was.value !== l.value) out[l.label] = { was: was.value, now: l.value }
   }
+  const nowKeys = new Set(nowLines.map(l => l.key))
+  for (const [key, was] of a) if (!nowKeys.has(key)) out[was.label] = { was: was.value, now: notShown }
   return out
 }
 
 const diff = computed<Record<string, { was: string; now: string }>>(() => {
   const h = head.value, p = previousComparable.value
   if (!h || !p?.challenge) return {}
-  return diffPresented(p.challenge.facts, linesFor(h), p.challenge.facts_digest, h.facts_digest)
+  return diffPresented(p.challenge.facts, h.facts, p.challenge.facts_digest, h.facts_digest)
 })
 
 /* ── §SHOWN — render the lines, hash the same array, ack once per surface ────── */
@@ -418,13 +504,74 @@ const secsLeft = computed(() => {
 })
 
 /* ── consent ────────────────────────────────────────────────────────────────── */
+/* V0683 83-PC: on the phone, "can sign here" follows the registry's row for this device's key (`signReady`) and what the
+ * signer answered at the press (`phoneCannotSign`, kept until the key's state is read again). Where the phone cannot
+ * sign, the reason stands beside the decision, with the code field where the decision takes a code. */
+watch(() => props.signReady, () => { phoneCannotSign.value = false })
 const canSignHere = computed(() =>
-  props.variant === 'phone' ? !!props.signWith
+  props.variant === 'phone' ? (!!props.signWith && props.signReady !== false && !phoneCannotSign.value)
     : (deskAuthenticatorAllowed.value && !!deskCredential.value))
-const totpOffered = computed(() => methodFloor.value !== 'webauthn_uv')
+/** A code is offered where the decision on screen takes one: the registry labels each row (`methods`; a chat approval's
+ *  presence or a new device's approval takes only an enrolled device). A row without the label (an older registry)
+ *  keeps the posture's floor, as before. */
+const totpOffered = computed(() => {
+  const m = head.value?.methods
+  return Array.isArray(m) ? m.includes('totp') : methodFloor.value !== 'webauthn_uv'
+})
+/** The phone cannot sign the decision on screen: why, and what is left (a code where it is taken, else another device). */
+const cannotSignText = computed(() => {
+  if (props.variant !== 'phone' || canSignHere.value || !head.value) return ''
+  const why = props.signBlocked || t('cockpit.decide.cannotSign', 'This device cannot sign right now.')
+  const next = totpOffered.value
+    ? t('cockpit.decide.cannotSignCode', 'Enter a code from your authenticator app instead.')
+    : t('cockpit.decide.cannotSignDevice',
+        'This decision takes the fingerprint of an enrolled device: enable signing on this device, or confirm it on a device that is enrolled.')
+  return `${why} ${next}`
+})
 /** Stricter postures move the answer to a device this surface is not. */
 const answerElsewhere = computed(() =>
   props.variant === 'desk' && !deskAuthenticatorAllowed.value)
+/** V0683 83-DW: the decision on screen adds a device: it is approved with the code that device shows, typed here. A
+ *  device removal's prompt likewise, with the code the screen that asked the removal shows. */
+const needsMatchCode = computed(() =>
+  !!head.value && (head.value.match_code_required === true || head.value.action_type === DEVICE_ADD
+    || head.value.action_type === DEVICE_KEY_REMOVE || head.value.action_type === RECOVERY))
+const removalMatch = computed(() => head.value?.action_type === DEVICE_KEY_REMOVE)
+const recoveryMatch = computed(() => head.value?.action_type === RECOVERY)
+// V0683 83-DW/83-DX: the prompt that cancels a waiting removal, and a removal's own prompt, are approved or left to expire
+const notDeniable = computed(() => head.value?.action_type === REMOVAL_CANCEL || head.value?.action_type === DEVICE_KEY_REMOVE)
+function notDeniableText(): string {
+  return removalMatch.value
+    ? t('cockpit.decide.notDeniableRemoval',
+        'This prompt cannot be declined: leave it, and it expires on its own. Approve it only if you asked this removal yourself.')
+    : t('cockpit.decide.notDeniable',
+        'This prompt cannot be declined: approve it to keep the device, or leave it, and it expires on its own.')
+}
+function matchCodeNeededText(): string {
+  if (recoveryMatch.value) {
+    return t('cockpit.decide.matchCodeRecoveryNeeded',
+      'Type the code the screen that asked this account recovery shows before you approve it.')
+  }
+  return removalMatch.value
+    ? t('cockpit.decide.matchCodeRemovalNeeded', 'Type the code the screen that asked this removal shows before you approve it.')
+    : t('cockpit.decide.matchCodeNeeded', 'Type the code the new device shows before you approve it.')
+}
+
+/* V0683 83-DW: the desk's enrolment asks a code where the registry takes one (the account's first device, with
+ * two-factor sign-in on): in this pane, never the browser's own prompt. */
+const enrolAsk = ref<{ reason: string } | null>(null)
+const enrolCode = ref('')
+let enrolAnswer: ((code: string | null) => void) | null = null
+function askEnrolCode(reason: string): Promise<string | null> {
+  enrolCode.value = ''
+  enrolAsk.value = { reason }
+  return new Promise((resolve) => {
+    enrolAnswer = (code) => { enrolAsk.value = null; enrolAnswer = null; resolve(code) }
+  })
+}
+function answerEnrolCode(send: boolean) {
+  enrolAnswer?.(send ? (enrolCode.value.trim() || null) : null)
+}
 
 async function enrolDesk() {
   enrolling.value = true; msg.value = ''
@@ -436,14 +583,40 @@ async function enrolDesk() {
     }
     const opts = await liabilityApi.webauthnSelfOptions()
     const reg = await signer.register(opts as any)
-    const res = await liabilityApi.webauthnSelfRegister(reg)
+    // V0683 83-DW: once the account holds an enrolled device, one of them approves this desk, its person typing the
+    // code this desk shows (the registry's 428 names it); the account's first device with two-factor sign-in on takes
+    // a current authenticator code. The same loop as Pocket's enrolment; each 428 is an answer, not an alarm.
+    const got: { res: { device_id: number; credential_id: string } | null } = { res: null }
+    const out = await registerDeviceCredential(
+      async (b) => { got.res = await liabilityApi.webauthnSelfRegister(b as any, { expectedStatuses: [428] }) },
+      reg,
+      (_reason, code) => {
+        msg.value = code
+          ? tp('cockpit.decide.enrolWaitCode',
+              'Approve this desk on one of your enrolled devices: open Approvals there (on a phone, Pocket, then Approvals) and type the code {code} shown here. This pane finishes by itself.',
+              { code })
+          : t('cockpit.decide.enrolWait',
+              'Approve this desk on one of your enrolled devices: open Approvals there (on a phone, Pocket, then Approvals). This pane finishes by itself.')
+      },
+      { askCode: askEnrolCode },
+    )
+    if (out !== 'registered' || !got.res) {
+      msg.value = out === 'needs_code'
+        ? t('cockpit.decide.enrolNeedsCode',
+            'A first device on an account with two-factor sign-in takes a current code from your authenticator app. Enable signing again to enter one.')
+        : t('cockpit.decide.enrolTimedOut', 'No enrolled device approved this desk in time. Enable signing again to ask once more.')
+      return
+    }
+    const res = got.res
     deskCredential.value = { device_id: res.device_id, credential_id: res.credential_id }
     deskKeyDoubt.value = false
     try { localStorage.setItem(DESK_SIGNER_KEY, JSON.stringify(deskCredential.value)) } catch { /* private mode: enrolment holds for this page only, and says so by asking again */ }
     msg.value = t('cockpit.decide.enrolled', 'This device can now sign decisions.')
   } catch (e: any) {
-    msg.value = e?.response?.data?.detail || e?.message || t('cockpit.decide.enrolFailed', 'Enrolment was cancelled.')
-  } finally { enrolling.value = false }
+    const d = serverDetail(e)
+    msg.value = (typeof d.message === 'string' && d.message) || (typeof e?.response?.data?.detail === 'string' && e.response.data.detail)
+      || e?.message || t('cockpit.decide.enrolFailed', 'Enrolment was cancelled.')
+  } finally { enrolAnswer?.(null); enrolling.value = false }
 }
 
 /** The server's refusal bodies are JSON-encoded into `detail` by the house error
@@ -465,6 +638,33 @@ function absorbRefusal(e: any): boolean {
       'Not yet — this posture asks for {ms} ms with the facts on screen.', { ms: d.read_floor_ms ?? floorMs.value })
     return true
   }
+  // V0683 83-DW: a new device's code, refused: said in words, the field emptied for the next try
+  if (st === 403 && typeof d.error === 'string' && d.error.startsWith('match_code_')) {
+    matchCodeTyped.value = ''
+    if (d.error === 'match_code_mismatch') {
+      msg.value = recoveryMatch.value
+        ? tp('cockpit.decide.matchCodeRecoveryWrong',
+          'That is not the code the screen that asked this account recovery shows. {n} tries left.', { n: Number(d.tries_left ?? 0) })
+        : removalMatch.value
+        ? tp('cockpit.decide.matchCodeRemovalWrong', 'That is not the code the screen that asked this removal shows. {n} tries left.',
+          { n: Number(d.tries_left ?? 0) })
+        : tp('cockpit.decide.matchCodeWrong', 'That is not the code the new device shows. {n} tries left.',
+          { n: Number(d.tries_left ?? 0) })
+    } else if (d.error === 'match_code_refused') {
+      msg.value = recoveryMatch.value
+        ? t('cockpit.decide.matchCodeRecoveryRefused',
+          'That was not the code the screen that asked this account recovery shows, again: this account recovery was refused. The screen that asked it can ask again.')
+        : removalMatch.value
+        ? t('cockpit.decide.matchCodeRemovalRefused',
+          'That was not the code the screen that asked this removal shows, again: this removal was refused. The screen that asked it can ask again.')
+        : t('cockpit.decide.matchCodeRefused',
+          'That was not the code the new device shows, again: the new device was refused. It can ask again.')
+      void load()
+    } else {
+      msg.value = matchCodeNeededText()
+    }
+    return true
+  }
   if (st === 403 && d.method_floor) {
     msg.value = String(d.remedy || t('cockpit.decide.methodRefused', 'This posture needs a stronger confirmation.'))
     return true
@@ -478,10 +678,21 @@ async function approve() {
   acting.value = true; msg.value = ''
   let signedWithDesk = false
   try {
+    // V0683 83-DW: a new device's approval needs the code it shows; asked for before any fingerprint is
+    if (needsMatchCode.value && !typedCodeComplete(matchCodeTyped.value)) {
+      msg.value = matchCodeNeededText()
+      return
+    }
     let body: Record<string, any> | null = null
     if (canSignHere.value) {
       if (props.variant === 'phone' && props.signWith) {
         body = await props.signWith(c.challenge_hash)
+        if (!body) {
+          // V0683 83-PC: this device holds no key the registry honours (or no longer does). Nothing was sent; the reason
+          // now stands beside the decision and, where the decision takes one, the code field in place of the signature
+          phoneCannotSign.value = true
+          return
+        }
       } else if (deskCredential.value) {
         signedWithDesk = true
         const a = await signer.sign(c.challenge_hash, deskCredential.value.credential_id)
@@ -489,14 +700,22 @@ async function approve() {
       }
     }
     if (!body) {
+      if (!totpOffered.value) {
+        // V0683 83-PC: a decision that takes only an enrolled device: a code would be refused, so none is asked for
+        msg.value = cannotSignText.value || t('cockpit.decide.needDevice',
+          'This decision takes the fingerprint of an enrolled device. Enable signing on this device, or confirm it on a device that is enrolled.')
+        return
+      }
       if (!totpCode.value) {
         msg.value = t('cockpit.decide.needMethod', 'Enter your code, or enable signing on this device.')
         return
       }
       body = { totp_code: totpCode.value }
     }
+    if (needsMatchCode.value) body = { ...body, match_code: matchCodeTyped.value.trim() }
     await liabilityApi.approveChallenge(c.id, body as any)
     totpCode.value = ''
+    matchCodeTyped.value = ''
     deskKeyDoubt.value = false
     serverEligibleAt.value = null
     msg.value = tp('cockpit.decide.approvedWhat', 'Approved: {what}.', { what: c.action_type })
@@ -543,7 +762,7 @@ async function deny(reason: DenyReason) {
     emit('resolved', c.id)
     await Promise.all([load(), loadReceipts()])
   } catch (e: any) {
-    msg.value = e?.response?.data?.detail || e?.message || t('cockpit.decide.denyFailed', 'Could not deny.')
+    msg.value = refusalMessage(e, t('cockpit.decide.denyFailed', 'Could not deny.'))
   } finally { acting.value = false }
 }
 
@@ -566,7 +785,7 @@ useCockpitBus({
   'liability.intent': () => { void loadIntents() },
 })
 
-watch(head, (c, prev) => { if (c?.id !== prev?.id) { serverEligibleAt.value = null; totpCode.value = '' } })
+watch(head, (c, prev) => { if (c?.id !== prev?.id) { serverEligibleAt.value = null; totpCode.value = ''; matchCodeTyped.value = '' } })
 
 onMounted(() => {
   void loadPosture()
@@ -576,6 +795,7 @@ onMounted(() => {
   tick = setInterval(() => { now.value = Date.now() }, 250)
 })
 onUnmounted(() => {
+  enrolAnswer?.(null)   // V0683 83-DW: a code still asked for ends the enrolment with the pane
   if (poll) clearInterval(poll); poll = null
   if (tick) clearInterval(tick); tick = null
 })
@@ -627,6 +847,34 @@ defineExpose({ reload: load })
          re-reads right after an answer, so the answered card (and "Approved." with it) left at once: the person saw the
          card vanish and "Nothing is waiting on you.", never what became of their answer. -->
     <p v-if="msg" class="dq-msg" data-testid="dq-msg" role="status">{{ msg }}</p>
+    <!-- V0683 83-DW: the desk's enrolment asks its code here, never in the browser's own prompt -->
+    <form v-if="enrolAsk" class="dq-enrol-ask" data-testid="dq-enrol-ask" @submit.prevent="answerEnrolCode(true)">
+      <label class="dq-enrol-ask-label" for="dq-enrol-code">{{ t('cockpit.decide.enrolCodeLabel',
+        'Enter a current code from your authenticator app to add this desk as your first device.') }}</label>
+      <input id="dq-enrol-code" v-model="enrolCode" class="dq-code" maxlength="8" inputmode="numeric"
+             autocomplete="one-time-code" data-testid="dq-enrol-code" />
+      <button type="submit" class="dq-btn dq-btn-yes" data-testid="dq-enrol-code-send">{{ t('cockpit.decide.enrolCodeSend', 'Send code') }}</button>
+      <button type="button" class="dq-btn" data-testid="dq-enrol-code-cancel" @click="answerEnrolCode(false)">{{ t('common.cancel', 'Cancel') }}</button>
+    </form>
+    <!-- V0683 83-PC: this device's own key waits for another enrolled device's approval: said, never offered as a
+         decision this device could answer. V0683 83-DW: with the code this device shows, which the person types there -->
+    <div v-if="ownAddition" class="dq-note dq-own-add" role="status" data-testid="dq-own-device-add">
+      <Icon name="mdi:cellphone-key" />
+      <div class="dq-own-add-body">
+        <p v-if="ownDeviceCode" data-testid="dq-own-device-code">{{ tp('cockpit.decide.ownDeviceAdd',
+              'This device waits for one of your enrolled devices to approve it. Open Approvals on one of them (on a phone, Pocket, then Approvals; on a desk, Pocket mode, then Approvals) and type the code {code} shown here. Until then this device cannot sign.',
+              { code: ownDeviceCode }) }}</p>
+        <p v-else>{{ t('cockpit.decide.ownDeviceAddNoCode',
+              'This device waits for one of your enrolled devices to approve it. Open Approvals on one of them (on a phone, Pocket, then Approvals; on a desk, Pocket mode, then Approvals) and type the code this device showed when it asked to be added. Until then this device cannot sign.') }}</p>
+        <!-- which devices those are, as the registry knows them, and the way out where none of them can be reached -->
+        <ul v-if="approvers.length" class="dq-approvers" data-testid="dq-approvers">
+          <li v-for="(a, i) in approvers" :key="a.id ?? i">{{ approverLine(a) }}</li>
+        </ul>
+        <p class="dq-way-out" data-testid="dq-way-out">{{ t('cockpit.decide.ownDeviceAddWayOut',
+          "If you cannot reach any of them: open Pocket Frame and, under Push devices, remove the device you cannot reach with a code from your authenticator app (no app on your account yet? Turn it on under Settings first). A removal by code waits 24 hours, and your enrolled devices are told at once and can cancel it. Once it is complete, press Finish enrolling this device here again: as your account's first device it asks for that code.") }}</p>
+        <a class="dq-door" href="#/pocket-frame" data-testid="dq-way-out-door">{{ t('cockpit.decide.openPocketFrame', 'Open Pocket Frame') }}</a>
+      </div>
+    </div>
     <p v-if="loading" class="dq-note">{{ t('cockpit.decide.loading', 'Reading the queue…') }}</p>
     <p v-else-if="err" class="dq-note dq-err" data-testid="dq-error">{{ err }}</p>
     <p v-else-if="empty" class="dq-note" data-testid="dq-empty">
@@ -737,7 +985,24 @@ defineExpose({ reload: load })
           <span>{{ t('cockpit.decide.answerOnDevice',
                      'This posture wants the answer from your device. Confirm there — this pane updates itself.') }}</span>
         </div>
-        <div v-else class="dq-actions">
+        <!-- V0683 83-PC: the phone cannot sign this: why, and what is left, before anything is pressed -->
+        <p v-if="!answerElsewhere && cannotSignText" class="dq-note dq-cannot-sign" role="status" data-testid="dq-cannot-sign">
+          {{ cannotSignText }}
+        </p>
+        <!-- V0683 83-DW: a new device's approval: the person types the code that device shows (never shown here) -->
+        <label v-if="!answerElsewhere && needsMatchCode" class="dq-match" data-testid="dq-match">
+          <span class="dq-match-label">{{ recoveryMatch
+            ? t('cockpit.decide.matchCodeRecoveryLabel',
+                'Type the code the screen that asked this account recovery shows. Approve only if you asked this recovery yourself.')
+            : removalMatch
+            ? t('cockpit.decide.matchCodeRemovalLabel',
+                'Type the code the screen that asked this removal shows. Approve only if you asked this removal yourself.')
+            : t('cockpit.decide.matchCodeLabel',
+                'Type the code the new device shows. Approve only if you are adding that device yourself.') }}</span>
+          <input v-model="matchCodeTyped" class="dq-code dq-match-code" maxlength="9" autocomplete="off"
+                 autocapitalize="characters" spellcheck="false" data-testid="dq-match-code" />
+        </label>
+        <div v-if="!answerElsewhere" class="dq-actions">
           <button v-if="variant === 'desk' && (!deskCredential || deskKeyDoubt) && deskAuthenticatorAllowed"
                   class="dq-btn" :disabled="enrolling" data-testid="dq-enrol" @click="enrolDesk">
             <Icon name="mdi:fingerprint" />
@@ -754,11 +1019,12 @@ defineExpose({ reload: load })
             </span>
             <span v-else>{{ t('cockpit.decide.approve', 'Approve') }}</span>
           </button>
-          <button class="dq-btn dq-btn-no" :disabled="acting" data-testid="dq-deny" @click="denyOpen = !denyOpen">
+          <button v-if="!notDeniable" class="dq-btn dq-btn-no" :disabled="acting" data-testid="dq-deny" @click="denyOpen = !denyOpen">
             <Icon name="mdi:close" /> {{ t('cockpit.decide.deny', 'Deny') }}
           </button>
         </div>
-        <ul v-if="denyOpen" class="dq-deny-menu" data-testid="dq-deny-menu">
+        <p v-if="!answerElsewhere && notDeniable" class="dq-note" data-testid="dq-not-deniable">{{ notDeniableText() }}</p>
+        <ul v-if="denyOpen && !notDeniable" class="dq-deny-menu" data-testid="dq-deny-menu">
           <li v-for="r in DENY_REASONS" :key="r">
             <button :data-testid="`dq-deny-${r}`" @click="deny(r)">{{ denyLabel(r) }}</button>
           </li>
@@ -767,7 +1033,7 @@ defineExpose({ reload: load })
 
       <!-- I1 — visible, and inert. -->
       <section v-if="queued.length" class="dq-queue" data-testid="dq-queue">
-        <h4>{{ tp('cockpit.decide.queued', '{n} more waiting', { n: rows.length - 1 }) }}</h4>
+        <h4>{{ tp('cockpit.decide.queued', '{n} more waiting', { n: answerable.length - 1 }) }}</h4>
         <ul>
           <li v-for="c in queued" :key="c.id" class="dq-q-row" data-testid="dq-queued-row" aria-disabled="true">
             <span class="dq-q-verb">{{ c.action_type }}</span>
@@ -797,6 +1063,18 @@ defineExpose({ reload: load })
 .dq { display: flex; flex-direction: column; gap: .5rem; }
 .dq-note { margin: 0; font-size: .72rem; color: var(--nc-text-dim, #8b949e); }
 .dq-err { color: var(--nc-danger, #f85149); }
+/* V0683 83-PC: why this device cannot sign, and this device's own approval waiting elsewhere: read before a press */
+.dq-cannot-sign, .dq-own-add { color: var(--nc-text, #c9d1d9); line-height: 1.4; }
+.dq-own-add { display: flex; gap: 6px; align-items: flex-start; margin-bottom: 6px; }
+.dq-own-add-body p { margin: 0 0 4px; }
+.dq-approvers { margin: 2px 0 6px; padding-left: 18px; }
+.dq-way-out { opacity: 0.9; }
+.dq-match { display: flex; flex-direction: column; gap: 0.3rem; margin: 0.5rem 0; }
+.dq-match-label { font-size: 0.85rem; }
+.dq-match-code { text-transform: uppercase; letter-spacing: 0.12em; font-variant-numeric: tabular-nums; max-width: 10rem; }
+.dq-enrol-ask { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin: 0.4rem 0; }
+.dq-enrol-ask-label { flex: 1 1 100%; font-size: 0.85rem; }
+.dq-door { color: var(--nc-primary, #00d4ff); text-decoration: underline; }
 .dq-head {
   border: 1px solid var(--nc-border-subtle, rgba(255,255,255,.09));
   border-radius: 8px; padding: .55rem .6rem;

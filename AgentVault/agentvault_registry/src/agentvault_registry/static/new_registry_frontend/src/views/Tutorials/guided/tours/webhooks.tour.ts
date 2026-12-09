@@ -36,16 +36,19 @@ export const webhooksTour: GuidedTour = {
     },
     {
       id: 'events', title: 'The event catalog is live', anchor: 'wh-events-grid', placement: 'left',
-      body: 'This list is fetched from the server, not baked into the page. That matters more ' +
-        'than it sounds: it used to be a hand-maintained list that had drifted to **22 of the ' +
-        '49** real events, so things like `agent.slashed`, `agent.suspended` and ' +
-        '`supply.invariant_breach` fired on the server and could not be subscribed to here at ' +
-        'all.\n\nNow a new backend event appears in this picker automatically, grouped by its ' +
-        'own prefix.',
+      body: 'This list comes from the server: every event this registry emits that a webhook can carry, such as ' +
+        '`agent.slashed`, `agent.suspended` and `supply.invariant_breach`, grouped by its own prefix. A new event ' +
+        'appears here by itself.',
     },
     {
       // Comma fallback: the list only renders when webhooks EXIST. On a registry with none
       // the empty state is what is on screen, and that is the correct thing to spotlight.
+      // V0681 80-F4: the form opened at 'add' is closed by its own Cancel, so the list and its deliveries are not described under it
+      id: 'close', optional: true, title: 'Close the form', anchor: 'wh-cancel', placement: 'top',
+      cta: { label: 'Close the form', do: 'click-anchor' },
+      body: 'Nothing is registered until you create it, so close the form for now and look at what you have.',
+    },
+    {
       id: 'list', title: 'Your endpoints', anchor: 'wh-list,wh-empty', placement: 'top',
       body: 'Once you have registered one, each row here can be tested, paused, edited, or ' +
         'opened for its delivery history. **HISTORY** is the one you will use in anger.\n\n' +
@@ -64,7 +67,7 @@ export const webhooksTour: GuidedTour = {
       id: 'outro', title: 'The habit', placement: 'center',
       body: 'Subscribe narrowly, verify the signature on your side, and when your endpoint has ' +
         'an outage, come back here and redeliver the window you missed instead of asking us to ' +
-        'replay it.\n\nNext: the **Event Ledger** tour, if you want the full record rather than ' +
+        'replay it.\n\nNext: **The Event Ledger** tour, if you want the full record rather than ' +
         'a push notification about part of it.',
     },
   ],

@@ -402,6 +402,34 @@ def init_cross_teg_router(
     teg_client_factory = client_factory
 
 
+def _completed_as_source(db, request: CrossTEGTransferRequest) -> Optional[CrossTEGTransferResponse]:
+    """V0682 82-SM: the answer to the retry of a transfer this TEG completed as its source, the coordinator's own replay
+    built from this TEG's row; None for anything else (no row, another role, another source agent, not completed),
+    which meets the checks and the coordinator as before. A row that cannot be read is a 503: nothing moved."""
+    from ..database.models import CrossTEGTransfer as _Row
+    try:
+        row = db.query(_Row).filter(_Row.transfer_id == request.transfer_id).one_or_none()
+    except Exception as exc:  # noqa: BLE001  fail closed
+        logger.error(f"[CrossTEG] /transfer {request.transfer_id}: its row could not be read: {type(exc).__name__}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="cross_teg_transfer_unreadable: this TEG could not read whether the transfer already completed; "
+                   "nothing was moved. Try again shortly.",
+        )
+    if row is None or getattr(row, "role", None) != "source" or row.source_agent_id != request.source_agent_id:
+        return None
+    _st = row.status.value if hasattr(row.status, "value") else str(row.status)
+    if str(_st).lower() != "completed":
+        return None
+    logger.info(f"[CrossTEG] /transfer {request.transfer_id}: completed as its source; its replay answers the retry")
+    return CrossTEGTransferResponse(
+        transfer_id=request.transfer_id, correlation_id=request.correlation_id,
+        status=TransferStatus.COMPLETED, processing_teg_id=settings.teg_id, success=True,
+        message="Transfer already completed (idempotent replay)",
+        transaction_hash=row.transfer_id,
+    )
+
+
 @router.post("/transfer", response_model=CrossTEGTransferResponse)
 async def initiate_cross_teg_transfer(
     http_request: Request,
@@ -448,6 +476,14 @@ async def initiate_cross_teg_transfer(
             detail=f"This TEG ({settings.teg_id}) is not the source TEG"
         )
 
+    # V0682 82-SM: a transfer this TEG already completed as its source answers a retry with its stored result before
+    # the checks below, which read the accounts as they are now: an external block, a suspension, a hold or a partner
+    # change after it completed does not turn the retry of a finished transfer into a refusal. Only a completed row of
+    # this same source agent answers here.
+    _done = _completed_as_source(db, request)
+    if _done is not None:
+        return _done
+
     # Phase 8 (2026-04-27): refuse cross-TEG transfers when sender or recipient
     # DID is on this TEG's external blocklist. Phase 7 wired the AgentSuspended
     # reactor to populate the blocklist; Phase 8 makes the blocklist
@@ -472,6 +508,13 @@ async def initiate_cross_teg_transfer(
                     ),
                 },
             )
+
+    # V0682 82-S1: a suspended source moves nothing; asked before the coordinator locks its funds (core/suspension).
+    from ..core.suspension import refuse_if_suspended
+    refuse_if_suspended(db, request.source_agent_id, "/api/v1/cross-teg/transfer")
+    # V0682 82-FH: nor does a held source (core/funds_hold); a reservation made before the hold still finishes
+    from ..core.funds_hold import refuse_if_held
+    refuse_if_held(db, request.source_agent_id, "/api/v1/cross-teg/transfer", debit=request.amount)
 
     # The partner rule (2026-10-17): the target must be a current partner of this TEG, asked before the coordinator
     # locks the sender's funds. Its address (target_teg_url) is only the address of this transfer's dials.
@@ -1531,6 +1574,13 @@ async def lock_async(
                 logger.info(f"[CrossTEG/lock-async] {transfer_id} already locked — idempotent")
                 return {"status": "already_locked", "transfer_id": transfer_id}
 
+            # V0682 82-S1: a suspended sender moves nothing (core/suspension; a lock already made answers above).
+            from ..core.suspension import refuse_if_suspended_async
+            await refuse_if_suspended_async(session, sender_did, "/api/v1/cross-teg/lock-async")
+            # V0682 82-FH: nor does a held sender (core/funds_hold)
+            from ..core.funds_hold import refuse_if_held_async
+            await refuse_if_held_async(session, sender_did, "/api/v1/cross-teg/lock-async", debit=amount)
+
             profile = (await session.execute(
                 _select(_AgentTEGProfile).where(_AgentTEGProfile.agent_id == sender_did)
             )).scalar_one_or_none()
@@ -1592,6 +1642,10 @@ async def lock_async(
                     f"[CrossTEG/lock-async] rollback after "
                     f"{type(exc).__name__} failed: {type(rb_exc).__name__}"
                 )
+            # V0682 82-FH: the funds hold's database check refused the debit (core/funds_hold); nothing was locked
+            from ..core.funds_hold import backstop_refusal, is_backstop_refusal
+            if isinstance(exc, Exception) and is_backstop_refusal(exc):
+                raise backstop_refusal(sender_did, exc) from exc
             raise
 
     return {"status": "locked", "transfer_id": transfer_id, "amount": str(amount)}
@@ -2253,24 +2307,18 @@ async def reverse_async(
     Called by reactor_cross_frame_refunded after catching a Refunded event.
     Only fires when the receiver had previously credited (compensating
     action). Reverses both the recipient credit and the fee_collector fee.
+
+    V0682 82-S1: the account and the amount are the stored transfer's (its target row, written with the credit in one
+    transaction), never the request's: `receiver_did` and `amount` in the body are only compared, and a difference is
+    logged. Only a credit this TEG completed is reversed; a row in any other state is refused (409) and nothing moves.
     """
     caller = _require_local_caller(http_request, authorization, "reverse-async")
     await _require_current_partner(caller, "reverse-async")  # the partner rule, when a peer is admitted here
 
     transfer_id = payload.get("transfer_id")
-    receiver_did = payload.get("receiver_did")
-    amount_str = payload.get("amount", "0")
-    if not (transfer_id and receiver_did):
-        raise HTTPException(400, "Missing transfer_id or receiver_did")
-    try:
-        amount = _Decimal(str(amount_str))
-    except Exception:
-        raise HTTPException(400, "Invalid amount")
-    if amount <= 0:
-        raise HTTPException(400, "Amount must be positive")
-
-    fee_amount = (amount * _CROSS_REG_FEE_RATE / _Decimal("100")).quantize(_Decimal("0.000001"))
-    credited_amount = amount - fee_amount
+    if not transfer_id:
+        raise HTTPException(400, "Missing transfer_id")
+    asked_receiver, asked_amount = payload.get("receiver_did"), payload.get("amount")
 
     # Phase 8 (2026-05-04): async session + cancel-safe rollback (mirrors Vector C).
     from ..database.db_session import AsyncSessionLocal
@@ -2288,6 +2336,24 @@ async def reverse_async(
             if existing.status == _CrossTEGTransferStatus.FAILED:
                 logger.info(f"[CrossTEG/reverse-async] {transfer_id} already reversed — idempotent")
                 return {"status": "already_reversed", "transfer_id": transfer_id}
+            if existing.status != _CrossTEGTransferStatus.COMPLETED:
+                state = getattr(existing.status, "value", existing.status)
+                raise HTTPException(409, f"cross_teg_reverse_not_credited: transfer {transfer_id} is {state} on this "
+                                         "TEG; only a completed credit is reversed")
+            receiver_did = existing.target_agent_id
+            amount = _Decimal(existing.amount)
+            if amount <= 0:
+                raise HTTPException(409, f"cross_teg_reverse_not_credited: transfer {transfer_id} holds no amount")
+            try:
+                asked = None if asked_amount is None else _Decimal(str(asked_amount))
+            except Exception:
+                asked = "unreadable"
+            if (asked_receiver and asked_receiver != receiver_did) or (asked is not None and asked != amount):
+                logger.warning(f"[CrossTEG/reverse-async] {transfer_id}: the request names receiver={asked_receiver} "
+                               f"amount={asked_amount}; the stored credit is receiver={receiver_did} amount={amount}, "
+                               "which is what is reversed")
+            fee_amount = (amount * _CROSS_REG_FEE_RATE / _Decimal("100")).quantize(_Decimal("0.000001"))
+            credited_amount = amount - fee_amount
 
             profile = (await session.execute(
                 _select(_AgentTEGProfile).where(_AgentTEGProfile.agent_id == receiver_did)
@@ -2299,7 +2365,9 @@ async def reverse_async(
             # useful bucket and materialized_balances.sql files it under transit_net. Found by driving
             # a real cross-registry transfer: the RECEIVING teg wrote the recipient credit and its
             # 0.5% fee as 'unknown' while Δ read 0.0 throughout.
-            await session.execute(_text("SELECT set_config('teg.entry_type','cross_teg_reverse',true)"))
+            # V0682 82-FH: a correction, never refused by the funds hold's database check (core/funds_hold.CORRECTIONS)
+            await session.execute(_text("SELECT set_config('teg.entry_type','cross_teg_reverse',true),"
+                                        " set_config('teg.funds_hold_pass','correction',true)"))
             profile.token_balance -= credited_amount
             profile.audited_balance = profile.token_balance
 

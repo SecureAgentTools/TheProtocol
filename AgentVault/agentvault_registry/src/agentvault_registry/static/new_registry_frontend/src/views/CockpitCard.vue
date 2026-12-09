@@ -42,13 +42,16 @@
           <div class="flex-1 min-w-[220px]">
             <div class="font-mono text-sm">{{ ch.action_type }} <span v-if="ch.action_ref" class="opacity-60">· {{ ch.action_ref }}</span></div>
             <div class="text-xs opacity-60 mt-0.5">hash {{ ch.challenge_hash.slice(0, 16) }}… · expires {{ fmtTime(ch.expires_at) }}</div>
-            <pre class="text-xs opacity-70 mt-1 whitespace-pre-wrap max-h-24 overflow-auto">{{ factsPreview(ch.facts) }}</pre>
           </div>
           <div class="flex items-center gap-2">
-            <input v-model="challengeCodes[ch.id]" placeholder="TOTP" maxlength="8"
-                   class="input-field w-24 text-center font-mono" />
-            <button class="btn-primary text-sm" :disabled="!challengeCodes[ch.id] || busy" @click="approve(ch)">Approve</button>
-            <button class="btn-secondary text-sm" :disabled="busy" @click="deny(ch)">Deny</button>
+            <!-- V0683 83-DY: a prompt is approved where its facts are shown whole, each on its own line in the reader's
+                 language (Approvals, as the desk shows them), never beside a cut of their JSON here. 83-DW: a device-only
+                 prompt is approved on an enrolled device, and the prompt that cancels a waiting removal cannot be
+                 declined (83-DX: nor a removal's own) -->
+            <router-link v-if="takesCode(ch)" :to="{ name: 'pocket-approvals' }" class="text-xs underline"
+                         data-testid="ck-in-approvals">Read it whole and approve it in Approvals.</router-link>
+            <span v-else class="text-xs opacity-70" data-testid="ck-device-only">Approve it in Approvals on an enrolled device.</span>
+            <button v-if="deniable(ch)" class="btn-secondary text-sm" :disabled="busy" @click="deny(ch)">Deny</button>
           </div>
         </div>
       </div>
@@ -186,6 +189,7 @@ import Icon from '@/components/Icon.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import { liabilityApi, type DelegatableInfo, type LiabilityChallenge, type LiabilityMandate } from '@/services/api/liability'
 import { agentApi } from '@/services/api/agents'
+import { serverRefusal } from '@/services/api/refusal'   // V0683 83-DW
 
 const loading = ref(false)
 const busy = ref(false)
@@ -196,7 +200,6 @@ const challenges = ref<LiabilityChallenge[]>([])
 const myAgents = ref<Array<{ did: string; name?: string }>>([])
 const detailOpen = ref<string | null>(null)
 const detail = ref<LiabilityMandate | null>(null)
-const challengeCodes = ref<Record<string, string>>({})
 const issueError = ref('')
 const verifyResult = ref<{ id: string; valid: boolean; reasons: string[] } | null>(null)
 // §COCKPITDESK (2026-10-15): a refused action says why. Revoke, Verify now, Test confirm and Deny threw out of the click
@@ -205,10 +208,22 @@ const verifyResult = ref<{ id: string; valid: boolean; reasons: string[] } | nul
 const confirmError = ref('')
 const mandateError = ref('')
 function why(e: any, fallback: string): string {
+  // V0683 83-DW: an object detail (the registry sends it as JSON text) is said by its message, never its braces
+  const o = serverRefusal(e)
+  if (Object.keys(o).length) return String(o.message || o.error || fallback).slice(0, 200)
   const d = e?.response?.data?.detail ?? e?.response?.data?.error?.detail
   if (typeof d === 'string' && d) return d
-  if (d && typeof d === 'object') return String(d.error || d.message || JSON.stringify(d)).slice(0, 200)
   return fallback
+}
+/** V0683 83-DW: whether a code approves this prompt (the pending list names the ways it takes; a list that names none
+ *  is an older registry's, where every prompt took one). 83-DY: it is approved in Approvals, where its facts are whole */
+function takesCode(ch: LiabilityChallenge): boolean {
+  return !Array.isArray(ch.methods) || ch.methods.includes('totp')
+}
+// V0683 83-DX: approved on an enrolled device or left to expire, never declined (the registry refuses it too)
+const NOT_DENIABLE = new Set(['device_removal.cancel', 'device_key_remove'])
+function deniable(ch: LiabilityChallenge): boolean {
+  return !NOT_DENIABLE.has(ch.action_type)
 }
 
 const form = ref<{ agent_did: string; scope: string[]; expires_in_days: number | null; totp_code: string }>({
@@ -221,7 +236,6 @@ const canIssue = computed(() =>
   && !!info.value?.presence.totp_enrolled)
 
 function fmtTime(t: string) { return new Date(t).toLocaleString(appLocale()) }
-function factsPreview(f: Record<string, any>) { return JSON.stringify(f, null, 1).slice(0, 400) }
 function toggleScope(p: string) {
   const i = form.value.scope.indexOf(p)
   if (i >= 0) form.value.scope.splice(i, 1); else form.value.scope.push(p)
@@ -300,20 +314,6 @@ async function testChallenge(m: LiabilityMandate) {
     challenges.value = (await liabilityApi.pendingChallenges()).challenges
   } catch (e: any) { mandateError.value = `No test confirmation: ${why(e, 'the registry refused it')}` }
   finally { busy.value = false }
-}
-
-async function approve(ch: LiabilityChallenge) {
-  busy.value = true; confirmError.value = ''
-  try {
-    await liabilityApi.approveChallenge(ch.id, { totp_code: challengeCodes.value[ch.id] })
-    delete challengeCodes.value[ch.id]
-    await reload()
-  } catch (e: any) {
-    // the refusal is evidence server-side as well; the person is told here, and the list re-read (a refused
-    // attempt can end the challenge)
-    confirmError.value = `Not approved: ${why(e, 'the registry refused the confirmation')}`
-    await reload()
-  } finally { busy.value = false }
 }
 
 async function deny(ch: LiabilityChallenge) {

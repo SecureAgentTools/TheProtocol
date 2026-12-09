@@ -1,0 +1,227 @@
+"""V0683 83-TR: the reads the outflow walk and the made-whole verdict make on this frame, and nothing else.
+
+Three sources, each read-only:
+  the TEG      POST /api/v1/admin/forensics/{outflows,rows,journal} with the TEG admin key (read-only transactions there)
+  the store    POST /api/v1/forensics/edges with the internal key, through the store's terminator (origin only)
+  this registry's database: the exchange trades a payer bought with, and the parked FX route deliveries
+
+A failed read is never "nothing found". The TEG's per-account reads and the store answer {"error": ...} for the part they
+held; the TEG's rows and this registry's own reads raise ReadFailed. The walk names a failure on the node it cuts as not
+measured, with its reason, and the verdict names it on the side it came from. Values are passed as strings, as read.
+"""
+from __future__ import annotations
+
+import logging
+import os
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+import httpx
+from sqlalchemy import text
+
+from ..es_ssl_helper import get_httpx_verify
+
+logger = logging.getLogger(__name__)
+
+TEG_TIMEOUT = 15.0
+STORE_TIMEOUT = 20.0
+ROWS_BATCH = 200
+TRADES_LIMIT = 200
+
+
+def own_frame() -> str:
+    """This frame's name as its ledger events carry it (a swap's source_frame, a DID's host): the trust domain."""
+    return (os.getenv("SPIRE_TRUST_DOMAIN") or "").strip().lower()
+
+
+def _s(v: Any) -> Optional[str]:
+    if v is None:
+        return None
+    if isinstance(v, datetime):
+        return v.isoformat()
+    return str(v)
+
+
+class FrameReaders:
+    def __init__(self, db: Any, *, frame: Optional[str] = None, teg: Any = None, store_url: Optional[str] = None,
+                 store_key: Optional[str] = None, http: Any = None):
+        from ..teg_client import get_teg_client
+        self.db = db
+        self.frame = frame if frame is not None else own_frame()
+        self.teg = teg or get_teg_client()
+        self.store_url = (store_url if store_url is not None else os.getenv("EVENT_STORE_URL", "http://event-store:8200")).rstrip("/")
+        self.store_key = store_key if store_key is not None else os.getenv("EVENT_STORE_API_KEY", "")
+        self._http = http
+        self.calls = 0
+
+    # ── the TEG ────────────────────────────────────────────────────────────────────────────────────────────────────
+    async def _teg_post(self, path: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        self.calls += 1
+        url = f"{self.teg.base_url}{self.teg.api_prefix}/admin/forensics/{path}"
+        headers = {"Authorization": f"Bearer {os.getenv('TEG_ADMIN_API_KEY', '')}"}
+        try:
+            client = self._http or self.teg._client
+            r = await client.post(url, json=body, headers=headers, timeout=TEG_TIMEOUT)
+        except httpx.HTTPError as e:
+            return {"error": f"the TEG did not answer ({type(e).__name__})"}
+        if r.status_code != 200:
+            return {"error": f"the TEG answered HTTP {r.status_code}"}
+        try:
+            return r.json() or {}
+        except ValueError:
+            return {"error": "the TEG answered no JSON"}
+
+    async def _per_account(self, path: str, accounts: List[Dict[str, Any]], limit: int) -> Dict[Any, Dict[str, Any]]:
+        got = await self._teg_post(path, {"accounts": accounts, "limit": limit})
+        out: Dict[Any, Dict[str, Any]] = {}
+        answers = got.get("accounts") if "error" not in got else None
+        for i, a in enumerate(accounts):
+            key = (a["agent_id"], a["since"])
+            if answers is None or i >= len(answers):
+                out[key] = {"error": got.get("error") or "the TEG answered fewer accounts than asked"}
+            else:
+                out[key] = answers[i]
+        return out
+
+    async def outflows(self, accounts: List[Dict[str, Any]]) -> Dict[Any, Dict[str, Any]]:
+        from .forensic_outflow import OUTFLOW_LIMIT
+        return await self._per_account("outflows", accounts, OUTFLOW_LIMIT)
+
+    async def journal(self, accounts: List[Dict[str, Any]]) -> Dict[Any, Dict[str, Any]]:
+        from .forensic_outflow import JOURNAL_LIMIT
+        return await self._per_account("journal", accounts, JOURNAL_LIMIT)
+
+    async def rows(self, *, transaction_ids: Optional[List[str]] = None,
+                   attached_messages: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+        """The TEG's rows by id and by attached message (a leg key). A failed read raises: the caller cannot tell an
+        absent row from an unread one otherwise."""
+        ids, msgs = list(dict.fromkeys(transaction_ids or [])), list(dict.fromkeys(attached_messages or []))
+        rows: List[Dict[str, Any]] = []
+        for i in range(0, max(len(ids), len(msgs), 1), ROWS_BATCH):
+            body = {"transaction_ids": ids[i:i + ROWS_BATCH], "attached_messages": msgs[i:i + ROWS_BATCH]}
+            if not body["transaction_ids"] and not body["attached_messages"]:
+                break
+            got = await self._teg_post("rows", body)
+            if "error" in got:
+                raise ReadFailed(f"TEG rows: {got['error']}")
+            rows.extend(got.get("rows") or [])
+        seen, out = set(), []
+        for r in rows:
+            k = (r.get("transaction_id"), r.get("type"), r.get("sender"), r.get("receiver"))
+            if k not in seen:
+                seen.add(k)
+                out.append(r)
+        return out
+
+    # ── the store ──────────────────────────────────────────────────────────────────────────────────────────────────
+    async def edges(self, *, senders: Optional[List[Dict[str, Any]]] = None,
+                    receivers: Optional[List[Dict[str, Any]]] = None,
+                    ids: Optional[Dict[str, List[str]]] = None, limit: int = 200) -> Dict[str, Any]:
+        self.calls += 1
+        body = {"senders": senders or [], "receivers": receivers or [], "ids": ids or {}, "limit": limit}
+        try:
+            if self._http is not None:
+                r = await self._http.post(f"{self.store_url}/api/v1/forensics/edges", json=body,
+                                          headers={"X-Internal-Key": self.store_key}, timeout=STORE_TIMEOUT)
+            else:
+                async with httpx.AsyncClient(timeout=STORE_TIMEOUT, verify=get_httpx_verify()) as client:
+                    r = await client.post(f"{self.store_url}/api/v1/forensics/edges", json=body,
+                                          headers={"X-Internal-Key": self.store_key})
+        except httpx.HTTPError as e:
+            return _all_failed(body, f"the store did not answer ({type(e).__name__})")
+        if r.status_code == 403 and _detail(r).startswith(_STORE_OWN_FRAME_ONLY):
+            return _all_failed(body, PARENT_STORE)
+        if r.status_code != 200:
+            return _all_failed(body, f"the store answered HTTP {r.status_code}")
+        try:
+            return r.json() or {}
+        except ValueError:
+            return _all_failed(body, "the store answered no JSON")
+
+    # ── this registry ──────────────────────────────────────────────────────────────────────────────────────────────
+    async def trades(self, buyer_did: str, since: datetime, until: datetime) -> List[Dict[str, Any]]:
+        """The exchange trades a payer bought with, oldest first (each one's seller is where its money went). A failed
+        read raises ReadFailed."""
+        try:
+            res = await self.db.execute(text(
+                "SELECT id, buyer_did, seller_did, notional, settle_status, settle_tx_refs, created_at, settled_at "
+                "FROM exchange_trades WHERE buyer_did = :d AND created_at >= :s AND created_at <= :u "
+                "ORDER BY created_at, id LIMIT :n"), {"d": buyer_did, "s": since, "u": until, "n": TRADES_LIMIT})
+            return [{k: (_s(v) if k not in ("settle_tx_refs",) else v) for k, v in dict(r._mapping).items()}
+                    for r in res.fetchall()]
+        except Exception as e:  # noqa: BLE001
+            logger.warning("forensic trades read failed: %s", type(e).__name__)
+            await _rollback(self.db)
+            raise ReadFailed(f"the exchange trades read failed ({type(e).__name__})") from None
+
+    async def dead_letters(self, route_ids: List[str]) -> List[Dict[str, Any]]:
+        """The parked deliveries of FX routes, by route id. A failed read raises ReadFailed."""
+        ids = [str(x) for x in route_ids if x]
+        if not ids:
+            return []
+        try:
+            res = await self.db.execute(text(
+                "SELECT route_id, origin_did, receiver_did, amount, currency, parked_at_did, phase, status, resolution_tx, "
+                "created_at, resolved_at, closed_reason FROM fx_route_dead_letters WHERE CAST(route_id AS TEXT) = ANY(:ids) "
+                "ORDER BY created_at"), {"ids": ids})
+            return [{k: _s(v) for k, v in dict(r._mapping).items()} for r in res.fetchall()]
+        except Exception as e:  # noqa: BLE001
+            logger.warning("forensic dead letter read failed: %s", type(e).__name__)
+            await _rollback(self.db)
+            raise ReadFailed(f"the parked route deliveries read failed ({type(e).__name__})") from None
+
+    async def saga_rows(self, transfer_ids: List[str]) -> List[Dict[str, Any]]:
+        """This registry's own record of asynchronous cross-frame transfers, outbound and inbound, by transfer id. A
+        failed read of either table raises ReadFailed naming it."""
+        ids = [str(x) for x in transfer_ids if x]
+        out: List[Dict[str, Any]] = []
+        failed: List[str] = []
+        for table in ("cross_frame_transfers", "cross_frame_transfers_inbound"):
+            try:
+                res = await self.db.execute(text(f"SELECT * FROM {table} WHERE id = ANY(:ids)"), {"ids": ids})
+                for r in res.fetchall():
+                    row = {k: _s(v) for k, v in dict(r._mapping).items() if k in _SAGA_FIELDS}
+                    row["transfer_id"], row["table"] = row.pop("id", None), table
+                    out.append(row)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("forensic saga read (%s) failed: %s", table, type(e).__name__)
+                await _rollback(self.db)
+                failed.append(f"{table}: {type(e).__name__}")
+        if failed:
+            raise ReadFailed(f"the cross-frame transfer records read failed ({'; '.join(failed)})")
+        return out
+
+
+_SAGA_FIELDS = {"id", "status", "amount", "sender_did", "receiver_did", "source_frame", "target_frame", "created_at",
+                "settled_at", "refunded_at", "credited_at", "reversed_at"}
+
+
+class ReadFailed(Exception):
+    pass
+
+
+# the store's own-frame refusal (routers/admin_health.STORE_OWN_FRAME_ONLY): an operator's events live on its parent
+# frame's store, which answers forensic reads only to that frame's own services
+_STORE_OWN_FRAME_ONLY = "Forensic search, trace and scan answer only this frame's own services"
+PARENT_STORE = "refused: this registry's ledger events are kept on its parent frame's store"
+
+
+def _all_failed(body: Dict[str, Any], why: str) -> Dict[str, Any]:
+    return {"senders": [{"did": p.get("did"), "error": why} for p in body.get("senders") or []],
+            "receivers": [{"did": p.get("did"), "error": why} for p in body.get("receivers") or []],
+            "ids": {f: {"error": why} for f in (body.get("ids") or {})}, "error": why}
+
+
+def _detail(r: httpx.Response) -> str:
+    try:
+        d = r.json()
+    except ValueError:
+        return ""
+    return d.get("detail") if isinstance(d, dict) and isinstance(d.get("detail"), str) else ""
+
+
+async def _rollback(db: Any) -> None:
+    try:
+        await db.rollback()
+    except Exception:  # noqa: BLE001
+        pass

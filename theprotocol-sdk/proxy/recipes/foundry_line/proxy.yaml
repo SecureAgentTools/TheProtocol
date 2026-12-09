@@ -1,0 +1,225 @@
+# FOUNDRY LINE (the physical blueprint, VDA 5050 3.0.1): one transport vehicle on the plant's MQTT broker works a
+# contract milestone by milestone. The escrow in place releases the first segment of its route; the vehicle drives it;
+# the finished order becomes the milestone's evidence; the milestone paid releases the next segment. The vehicle never
+# holds more released route than the money in escrow covers. A FATAL error, a lost link and every message the protocol's
+# own schema refuses go into the signed evidence at once. While the registry says the machine must come to rest (its
+# agent suspended, a permit naming it revoked), the park loop sends the vehicle a park request, fresh each time, until
+# the vehicle reads parked. The request is advisory: the vehicle's controller decides how it comes to rest. It is the
+# instant action the site names for "finish the route you were released, then stand" (safePark here, which the fake
+# fleet carries out); never cancelOrder, which stops a vehicle as soon as possible, on an edge if need be, and never the
+# emergency stop. No new route is released while the agent is held, so the vehicle stops at the end of the one it has.
+#
+# The proxy observes the vehicle (state, connection) and publishes order and instantActions only because in this
+# recipe it is the vehicle's master control. Where a fleet manager is the master, drop the two release mappings and
+# the park section, and ask the fleet manager through its own interface: two masters fight over one order.
+#
+# The vehicle side: fake/fake_fleet.py is such a vehicle. Production brokers use TLS with a client certificate per
+# client, and an access list that lets this proxy read the vehicle's state and connection and write only its order and
+# instantActions (SITE.md).
+version: 1
+name: foundry-line
+registry: https://api.theprotocol.cloud
+identity:
+  agent_did: env:AGENT_DID
+  client_id: env:CLIENT_ID
+  client_secret: env:CLIENT_SECRET
+state: /data/foundry-state.db
+sources:
+  agv:
+    type: vda5050
+    config:
+      host: broker.plant.local
+      port: 1883
+      protocol: "5"
+      client_id: tp-proxy-foundry-agv-7      # the broker keeps this source's session under this name
+      vehicle: {manufacturer: acme, serial_number: agv-7}
+      # tls: {ca_file: /etc/tp-proxy/plant-ca.crt, cert_file: /etc/tp-proxy/proxy.crt, private_key: file:/etc/tp-proxy/proxy.key}
+  events:
+    type: theprotocol_events
+    config:
+      listen: "0.0.0.0:8712"
+      path: /in/theprotocol
+      secret: env:TP_WEBHOOK_SECRET
+      events: [contract.agreed, contract.milestone_released, agent.safe_park_requested]
+actions:
+  deliver:
+    type: milestone_evidence
+    config: {}
+    limits: {per_minute: 60}
+sinks:
+  fleet:
+    type: mqtt
+    config:
+      host: broker.plant.local
+      port: 1883
+      protocol: "5"
+      client_id: tp-proxy-foundry-out
+      # tls: {ca_file: /etc/tp-proxy/plant-ca.crt, cert_file: /etc/tp-proxy/proxy.crt, private_key: file:/etc/tp-proxy/proxy.key}
+      topics:
+        order:
+          template: "uagv/v3/{manufacturer}/{serial_number}/order"
+          schema_file: schemas/order.schema
+          schema_sha256: c7a042e69d2c0f1d0bd2f9b99725dc3ee319d061a82dea728cf003df4822ea16
+          stamp: {counter: headerId, time: timestamp}
+        instant_actions:
+          template: "uagv/v3/{manufacturer}/{serial_number}/instantActions"
+          lane: control
+          schema_file: schemas/instantActions.schema
+          schema_sha256: f2c47de974ae9f829f824b561d22d317473a2b80abca8150b2173301ee1426e8
+          stamp: {counter: headerId, time: timestamp}
+  evidence:
+    type: evidence
+    config: {dir: /data/evidence, signing_key: file:/etc/tp-proxy/evidence.pem}
+# what the evidence records besides the deliveries mapped to it: every refusal, the spec at each start. While the
+# evidence cannot be written (its folder, its room) no new route is released; the proxy goes on reading the vehicle,
+# and a park request still goes.
+evidence:
+  sink: evidence
+  record: [delivered, source_refused, registry_refused, dead_letter, control_dropped, breaker, dispatch_refused, spec]
+mappings:
+  # the escrow is in place: the route's first segment, released (a new order starts at orderUpdateId 0, on the dock)
+  - name: release-first
+    version: 1
+    from: events
+    to: fleet
+    when:
+      all:
+        - {path: $.meta.event_type, equals: contract.agreed}
+        - {path: $.payload.provider_did, equals: "did:theprotocol:your-registry:your-machine-agent"}
+    # a permit that certifies a model: no route goes to the vehicle unless it reports those weights (SITE.md)
+    # dispatch: {weights_sha256: <the permit's certified_weights_sha256>,
+    #            reported: {source: agv, path: $.payload.vda5050.hashes.weights}}
+    fields:
+      topic: order
+      vars: {manufacturer: acme, serial_number: agv-7}
+      payload:
+        version: "3.0.1"
+        manufacturer: acme
+        serialNumber: agv-7
+        orderId: $.payload.contract_id
+        orderUpdateId: 0
+        nodes:
+          - {nodeId: dock, sequenceId: 0, released: true, actions: []}
+          - {nodeId: press-1, sequenceId: 2, released: true,
+             actions: [{actionId: m1-pick, actionType: pick, blockingType: HARD}]}
+          - {nodeId: press-2, sequenceId: 4, released: true, actions: []}
+        edges:
+          - {edgeId: dock-press-1, sequenceId: 1, released: true, actions: []}
+          - {edgeId: press-1-press-2, sequenceId: 3, released: true, actions: []}
+  # a milestone paid: the next segment, an update of the same order from the decision point (milestone 1 paid releases
+  # segment 2, orderUpdateId 1)
+  - name: release-next
+    version: 1
+    from: events
+    to: fleet
+    when:
+      all:
+        - {path: $.meta.event_type, equals: contract.milestone_released}
+        - {path: $.payload.provider_did, equals: "did:theprotocol:your-registry:your-machine-agent"}
+        - {path: $.payload.seq, in: [1]}
+    # dispatch: {weights_sha256: <the permit's certified_weights_sha256>,
+    #            reported: {source: agv, path: $.payload.vda5050.hashes.weights}}
+    fields:
+      topic: order
+      vars: {manufacturer: acme, serial_number: agv-7}
+      payload:
+        version: "3.0.1"
+        manufacturer: acme
+        serialNumber: agv-7
+        orderId: $.payload.contract_id
+        orderUpdateId: {path: $.payload.seq, map: {"1": 1}}
+        nodes:
+          path: $.payload.seq
+          map:
+            "1":
+              - {nodeId: press-2, sequenceId: 4, released: true, actions: []}
+              - {nodeId: qa, sequenceId: 6, released: true,
+                 actions: [{actionId: m2-drop, actionType: drop, blockingType: HARD}]}
+              - {nodeId: store, sequenceId: 8, released: true, actions: []}
+        edges:
+          path: $.payload.seq
+          map:
+            "1":
+              - {edgeId: press-2-qa, sequenceId: 5, released: true, actions: []}
+              - {edgeId: qa-store, sequenceId: 7, released: true, actions: []}
+  # the segment driven, its actions finished: the milestone's evidence, once however many state messages show it
+  # (orderUpdateId 0 is milestone 1, 1 is milestone 2)
+  - name: milestone-done
+    version: 1
+    from: agv
+    to: deliver
+    when: {path: $.payload.vda5050.order_finished.id, exists: true}
+    key: $.payload.vda5050.order_finished.id
+    fields:
+      contract_id: $.payload.vda5050.order_finished.order_id
+      seq: {path: $.payload.vda5050.order_finished.order_update_id, map: {"0": 1, "1": 2}}
+      vehicle: $.payload.vda5050.vehicle
+      last_node: $.payload.vda5050.order_finished.last_node_id
+      at: $.payload.vda5050.order_finished.at
+      order_update: $.payload.vda5050.order_finished.order_update_id
+  # into the evidence at once: a FATAL error, the link lost or the vehicle gone offline, a message the schema refuses
+  # fast data stays on the box: one summary a minute of the vehicle's state, and one at once when its state word, its
+  # order or its last node changes; the raw messages stay in the ring (`tp-proxy ring --summary` proves a window)
+  - name: vehicle-state
+    version: 1
+    from: agv
+    to: evidence
+    when: {path: $.payload.vda5050.kind, equals: state}
+    summarize:
+      window_s: 60
+      fields:
+        machine: $.payload.vda5050.machine.state
+        order: $.payload.vda5050.machine.order
+        node: $.payload.vda5050.motion.last_node
+        driving: $.payload.vda5050.motion.driving
+        charge: $.payload.vda5050.motion.charge
+      change: {machine: 0, order: 0, node: 0}
+      ring: {rows: 100000, age_s: 86400}
+    fields: {vehicle: $.payload.vda5050.vehicle, summary: $.payload.summary}
+  - name: vehicle-fatal
+    version: 1
+    from: agv
+    to: evidence
+    when: {path: $.payload.vda5050.fatal, exists: true}
+    fields: {vehicle: $.payload.vda5050.vehicle, fatal: $.payload.vda5050.fatal, machine: $.payload.vda5050.machine}
+  - name: vehicle-offline
+    version: 1
+    from: agv
+    to: evidence
+    when: {path: $.payload.vda5050.connection_state, in: [OFFLINE, CONNECTION_BROKEN, HIBERNATING]}
+    fields: {vehicle: $.payload.vda5050.vehicle, connection: $.payload.vda5050.connection_state,
+             at: $.payload.vda5050.at}
+  - name: vehicle-refused
+    version: 1
+    from: agv
+    to: evidence
+    when: {path: $.payload.vda5050.kind, equals: refused}
+    fields: {topic: $.payload.topic, why: $.payload.vda5050.why}
+retry: {first_s: 2, max_s: 300, attempts: 8}
+service:
+  listen: "127.0.0.1:9108"
+  report_every_s: 30
+  anchors: {sink: evidence, every_s: 3600}
+  park:
+    sink: fleet
+    topic: instant_actions
+    vars: {manufacturer: acme, serial_number: agv-7}
+    payload:
+      version: "3.0.1"
+      manufacturer: acme
+      serialNumber: agv-7
+      # the site's park action, from the vehicle's factsheet (VDA 5050 6.2.3 lets a manufacturer define an action no
+      # predefined one covers); the actionId carries the request's id, which the vehicle's answer is read back by
+      actions: [{actionId: "tp-park-{park_id}", actionType: safePark, blockingType: NONE}]
+    max_age_ms: 2000
+    repeat_s: 30
+    evidence: evidence
+    machine:
+      source: agv
+      when: {path: $.payload.vda5050.machine.state, exists: true}
+      state: $.payload.vda5050.machine.state
+      read_at: {path: $.payload.vda5050.machine.read_at, required: false}
+      answer: {path: $.payload.vda5050.machine.answer, required: false}
+      answer_for: {path: $.payload.vda5050.machine.answer_for, required: false}
+      order: {path: $.payload.vda5050.machine.order, required: false}
+      fault: {path: $.payload.vda5050.fatal, required: false}   # a FATAL error holds paid work (an a2a source)

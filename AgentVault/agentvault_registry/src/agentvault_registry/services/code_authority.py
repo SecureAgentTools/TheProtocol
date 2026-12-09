@@ -59,7 +59,13 @@ async def warm_peer_link(db: Any, name: str) -> Optional[str]:
         try:
             from sqlalchemy import func, select
             from ..models import PeerRegistry
-            row = (await db.execute(select(PeerRegistry.cached_registry_card).where(func.lower(PeerRegistry.name) == key).limit(1))).scalar_one_or_none()
+            from .peer_identity import peer_for_name
+            # V0681 80-PP: the governing registry is named as its card names it ('Sandbox Alpha'); its ACTIVE row may be named by a
+            # slug. The older read (any row of that name) stays the fallback.
+            peer = await peer_for_name(db, name)
+            row = peer.cached_registry_card if peer is not None else None
+            if row is None:
+                row = (await db.execute(select(PeerRegistry.cached_registry_card).where(func.lower(PeerRegistry.name) == key).limit(1))).scalar_one_or_none()
             ident = (row or {}).get("identity") if isinstance(row, dict) else None
             url = str((ident or {}).get("public_url") or "").strip()
             link = url if url.startswith(("https://", "http://")) else None

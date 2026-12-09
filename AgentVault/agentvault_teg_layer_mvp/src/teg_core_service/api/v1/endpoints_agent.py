@@ -12,6 +12,7 @@ from ...core.config import get_settings
 from ...core.structured_logging import get_logger, LogContext, log_performance
 from ...core.error_handling import TEGException, ErrorCode, agent_not_found_error
 from ...core.supply_guard import refuse_nonzero_opening_balance  # §MONEY-R35
+from ...core.suspension import SUSPENDED  # V0682 82-S1
 from ...database.db_session import get_db
 from ...database.crud import AgentCRUD
 from ...database.models import AgentTEGProfile, TEGTransaction, TEGAttestationLog
@@ -274,7 +275,7 @@ async def initialize_agent(
                 "teg_account": {
                     "balance": str(existing.token_balance) if existing.token_balance != 0 else "0",
                     "reputation_score": existing.reputation_score,
-                    "account_status": "active",
+                    "account_status": existing.account_status,  # V0682 82-S1: the real status, never "active" by default
                     "created_at": existing.created_at.isoformat(),
                     "transaction_count": tx_count,
                     "attestation_count": att_count
@@ -512,7 +513,12 @@ async def deactivate_agent(
     
     if not agent:
         raise agent_not_found_error(agent_id)
-    
+
+    # V0682 82-S1: a suspension is lifted by the admin reinstate route only; a deactivation never overwrites it.
+    if agent.account_status == SUSPENDED:
+        raise TEGException(status_code=HTTP_409_CONFLICT, error_code=ErrorCode.AUTH_AGENT_SUSPENDED,
+                           message="agent_suspended: a suspended account cannot be deactivated; nothing was changed")
+
     # Update account status in database
     agent.account_status = "inactive"
     db.commit()
@@ -762,7 +768,13 @@ async def reactivate_agent(
     
     if not agent:
         raise agent_not_found_error(agent_id)
-    
+
+    # V0682 82-S1: reactivate ends a deactivation; a suspension is lifted by POST /admin/agents/{id}/reinstate only.
+    if agent.account_status == SUSPENDED:
+        raise TEGException(status_code=HTTP_409_CONFLICT, error_code=ErrorCode.AUTH_AGENT_SUSPENDED,
+                           message="agent_suspended: a suspension is lifted by the admin reinstate route; nothing was "
+                                   "changed")
+
     # Update account status in database
     agent.account_status = "active"
     db.commit()

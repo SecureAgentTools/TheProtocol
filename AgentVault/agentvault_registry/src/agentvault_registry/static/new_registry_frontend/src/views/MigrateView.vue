@@ -19,13 +19,13 @@
       </div>
     </header>
 
-    <ol class="mg-steps" data-testid="mg-steps">
+    <ol class="mg-steps" data-testid="mg-steps" data-tour="migrate-steps">
       <li><strong>{{ t('migrate.step1Title', '1. Pick a template') }}</strong><span>{{ t('migrate.step1Body', 'Free or paid, written by anyone, forkable. See what it needs and what it maps before you start.') }}</span></li>
       <li><strong>{{ t('migrate.step2Title', '2. Dry-run it free') }}</strong><span>{{ t('migrate.step2Body', 'On its sample data first, then against your own system read-only. It writes nothing to your target and calls nothing on TheProtocol; its report holds counts, field names and hashes, never a value.') }}</span></li>
       <li><strong>{{ t('migrate.step3Title', '3. Load and reconcile') }}</strong><span>{{ t('migrate.step3Body', 'The load runs exactly once and can resume; both sides are read back and compared; a migration certificate on the ledger carries every report\'s hash, checkable offline.') }}</span></li>
     </ol>
 
-    <section class="mg-filters" :aria-label="t('migrate.filtersAria', 'Filter the templates')">
+    <section class="mg-filters" data-tour="migrate-filters" :aria-label="t('migrate.filtersAria', 'Filter the templates')">
       <label>{{ t('migrate.fFrom', 'From') }}
         <select v-model="filters.from" data-testid="mg-filter-from">
           <option value="">{{ t('migrate.any', 'Any') }}</option>
@@ -63,7 +63,7 @@
       <div v-for="i in 3" :key="i" class="mg-skel-card" aria-hidden="true"><i class="w60"></i><i class="w40"></i><i class="w90"></i><i class="w50"></i></div>
     </div>
 
-    <ul v-if="shown.length" class="mg-gallery" data-testid="mg-gallery">
+    <ul v-if="shown.length" class="mg-gallery" data-testid="mg-gallery" data-tour="migrate-library">
       <li v-for="tpl in shown" :key="tpl.id" class="mg-card" :data-testid="'mg-card-' + tpl.id">
         <RouterLink :to="{ name: 'migrate-template', params: { id: tpl.id } }" class="mg-card-link">
           <span class="mg-card-title">{{ tpl.title }}</span>
@@ -78,9 +78,9 @@
         </RouterLink>
       </li>
     </ul>
-    <p v-else-if="loaded && !loading && !error" class="mg-note" data-testid="mg-empty">{{ t('migrate.empty', 'No template matches yet. Write the first one for this pair: it takes three commands.') }}</p>
+    <p v-else-if="loaded && !loading && !error" class="mg-note" data-testid="mg-empty" data-tour="migrate-library-empty">{{ t('migrate.empty', 'No template matches yet. Write the first one for this pair: it takes three commands.') }}</p>
 
-    <section class="mg-own" data-testid="mg-own">
+    <section class="mg-own" data-testid="mg-own" data-tour="migrate-own">
       <h2>{{ t('migrate.ownTitle', 'Write your own') }}</h2>
       <p>{{ t('migrate.ownBody', 'A template is a folder: a manifest, a proxy spec with its mappings, a README and sample data. Publish it free or for a price; a fork names its parent and pays the parent\'s author a share of each sale.') }}</p>
       <pre class="mg-code" data-testid="mg-own-commands" tabindex="0" role="region" :aria-label="t('migrate.ownCommandsAria', 'Write your own: the commands')">{{ own.join('\n') }}</pre>

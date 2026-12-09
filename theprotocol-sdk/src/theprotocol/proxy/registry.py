@@ -2,7 +2,8 @@
 
 What this layer guarantees, whatever a plugin does:
 
-* every call carries the agent's token, renewed before it expires and asked for again once after a 401;
+* every call carries the agent's token, renewed before it expires and asked for again once after a 401 (one exception,
+  `anonymous`: the signed evidence anchor, the one route a registry takes without a token, V0683 83-PH);
 * every write (anything but GET, HEAD and OPTIONS) carries the record's Idempotency-Key, and a write without one is
   refused here, before it leaves the proxy;
 * a dry run sends no write at all;
@@ -73,7 +74,8 @@ class RegistryClient:
         except IdentityError as e:
             if e.status is None or e.status >= 500 or e.status == 429:
                 raise Retry(e.detail, status=e.status) from None
-            raise Refused(e.detail, status=e.status) from None
+            # the problem type rides along (V0683 83-PH: a suspended or revoked agent's refusal is read by its type)
+            raise Refused(e.detail, status=e.status, answer={"type": e.error_type} if e.error_type else None) from None
         h = {k: v for k, v in (extra or {}).items() if k.lower() not in ("authorization", "idempotency-key")}
         h["Authorization"] = f"Bearer {token}"
         if key:
@@ -108,3 +110,20 @@ class RegistryClient:
                 continue
             return r
         return r  # pragma: no cover - the loop returns
+
+    async def anonymous(self, method: str, path: str, *, json: Any = None) -> httpx.Response:
+        """V0683 83-PH: a call WITHOUT the agent's token, for the one route that takes none: a signed evidence anchor while
+        the registry issues the agent no token (POST /api/v1/evidence-anchors). Retry when the registry cannot be
+        reached; every answer is returned."""
+        m = method.upper()
+        if not path.startswith("/"):
+            raise PluginError(f"a call names a path on the registry (/api/v1/...), not {path!r}")
+        try:
+            self.calls += 1
+            if m not in READS:
+                self.writes += 1
+            return await self._client().request(m, f"{self.identity.registry}{path}", json=json)
+        except httpx.TimeoutException as e:
+            raise Retry(f"{m} {path}: no answer in time ({type(e).__name__})") from None
+        except httpx.HTTPError as e:
+            raise Retry(f"{m} {path}: the registry could not be reached ({type(e).__name__})") from None

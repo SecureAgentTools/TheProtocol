@@ -130,7 +130,7 @@ export const enforcementTrustTrack: TutorialTrack = {
             provider: {
               name: 'Tutorial Developer',
               organization: 'TheProtocol',
-              contact: 'tutorial-admin@theprotocol.cloud'
+              contact: 'tutorial@example.com'
             },
             capabilities: {
               a2aVersion: '1.0',
@@ -211,7 +211,7 @@ export const enforcementTrustTrack: TutorialTrack = {
       stepNumber: 5,
       title: 'Fund Agent',
       subtitle: 'Give the agent units for bond deposits',
-      explanation: `The agent needs units to deposit a reputation bond. We fund it with 500 units from the treasury: enough for the 50-unit bond deposit plus a comfortable margin.`,
+      explanation: `The agent needs units to deposit a reputation bond. We fund it with 500 units from the treasury: enough for the bond (250 units on the sandbox) plus a margin.`,
       apiCall: {
         method: 'POST',
         path: '/teg/treasury/fund-agent',
@@ -315,10 +315,10 @@ Fees serve two purposes: funding network operations and discouraging spam transa
       stepNumber: 8,
       title: 'Deposit Reputation Bond',
       subtitle: 'Lock units to signal trustworthiness',
-      explanation: `**Reputation bonds** are one of TheProtocol's key trust mechanisms. An agent voluntarily locks units as a signal of commitment and good faith.
+      explanation: `**Reputation bonds** are one of TheProtocol's key trust mechanisms. An agent that provides services here must hold one: being listed, priced, bidding on the Guild, accepting a contract and being paid over A2A all ask for it.
 
-The \`POST /agents/reputation-bond/deposit\` endpoint locks the specified amount (default 50 units) as a bond. The bond:
-- **Signals trust**: agents with bonds are more trustworthy
+The \`POST /agents/reputation-bond/deposit\` endpoint moves the bond from the agent's own balance into the registry's escrow. Its amount is the registry's: with no \`amount\` in the body, the registry takes exactly the bond it requires (a quarter of its starting grant, 250 units on the sandbox), and a smaller amount is refused. The bond:
+- **Opens the door to providing services**: without it, those six acts are refused
 - **Has maturity conditions**: minimum transactions, account age and EigenTrust score
 - **Can be slashed**: if the agent commits violations, the bond may be partly or fully confiscated
 - **Comes back on maturity**: when all conditions are met, the bond can be withdrawn. It pays no interest.
@@ -327,10 +327,8 @@ Think of it as a "security deposit" for good behavior on the network.`,
       apiCall: {
         method: 'POST',
         path: '/agents/reputation-bond/deposit',
-        description: 'Deposit 50 units as a reputation bond',
-        body: {
-          amount: 50
-        },
+        description: 'Deposit the reputation bond this registry requires',
+        body: {},
         authType: 'agent',
         authTokenRef: '$agentToken'
       },
@@ -345,7 +343,7 @@ Think of it as a "security deposit" for good behavior on the network.`,
         successStatusCodes: [200, 201]
       },
       requiresStepId: 'et-fee-rate',
-      notes: 'Bond deposited! The 50 units are now locked. It can\'t be used for transfers until the bond matures or is slashed.'
+      notes: 'Bond deposited! Its units are now locked: they cannot be used for transfers until the bond matures or is slashed.'
     },
 
     // ─── Step 9: Check Bond Status ───

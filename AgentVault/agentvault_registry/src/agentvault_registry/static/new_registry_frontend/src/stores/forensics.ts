@@ -21,6 +21,9 @@ import {
   type ForensicSearchResult,
   type InventoryResult,
   type OpenFinding,
+  type ForensicScannerState,
+  type FindingStatus,
+  type SwarmScannerState,
 } from '@/services/api/forensics'
 import {
   LOCAL_FRAME,
@@ -63,10 +66,16 @@ export const useForensicsStore = defineStore('forensics', () => {
   const loadingInventory = ref(false)
   const openFindings = ref<OpenFinding[]>([])
   const findingsInactive = ref(false)
+  /** V0682 82-S3 (F8): the scanner runs, but its last cycle could not read everything it checks (the worker vitals' word) */
+  const findingsFailing = ref(false)
+  const findingsScanner = ref<ForensicScannerState | null>(null)
   /** §FESUITE V0577: the findings read failed (the inbox said "No open findings." with a check, or "Scanner inactive") */
   const findingsFailed = ref(false)
   let findingsSeq = 0
-  let findingsStatus: 'open' | 'acked' | undefined
+  let findingsStatus: FindingStatus | undefined
+  /** V0683 83-SW: the swarm scanner's state beside the inbox (off, or shadow with its last cycle) */
+  const swarm = ref<SwarmScannerState | null>(null)
+  const swarmFailing = ref(false)
   const loadingFindings = ref(false)
 
   const loadingPolicies = ref(false)
@@ -77,6 +86,9 @@ export const useForensicsStore = defineStore('forensics', () => {
   const policiesFailed = ref(false)
   const traceFailed = ref(false)
   const searchFailed = ref(false)
+  /** V0682 82-SM: the sentence the registry sends when the store refused it the trace (an operator: forensics run on
+   *  the parent frame's console); null when it was not refused. A search's refusal rides searchResult.refused. */
+  const traceRefused = ref<string | null>(null)
   const loadingStuck = ref(false)
   const loadingTrace = ref(false)
   const error = ref<string | null>(null)
@@ -195,6 +207,7 @@ export const useForensicsStore = defineStore('forensics', () => {
     traceMode.value = 'aggregate'
     traceEvents.value = []
     traceFailed.value = false
+    traceRefused.value = null
     if (!opts?.keepWindow) traceWindowEnd.value = null
     if (!a) return
     try {
@@ -205,6 +218,7 @@ export const useForensicsStore = defineStore('forensics', () => {
         a,
         { windowEnd: traceWindowEnd.value ?? undefined, autoWalk: traceWindowEnd.value == null },
       )
+      if (r.refused) { traceRefused.value = r.error || null; return }
       // Page error with rows fetched = partial window: keep the rows, surface
       // the error as a warning banner. Zero-row error = real failure.
       if (r.error && !r.events.length) throw new Error(r.error)
@@ -243,6 +257,7 @@ export const useForensicsStore = defineStore('forensics', () => {
     traceMode.value = 'txid'
     traceEvents.value = []
     traceFailed.value = false
+    traceRefused.value = null
     traceWindow.value = null
     traceTruncated.value = false
     traceWalked.value = 0
@@ -253,6 +268,7 @@ export const useForensicsStore = defineStore('forensics', () => {
       const r = await frameGet<ForensicSearchResult>(
         frame, `admin/forensics/trace/${encodeURIComponent(a)}`,
       )
+      if (r?.refused) { traceRefused.value = r.error || null; return }
       if (r?.error) throw new Error(r.error)
       traceEvents.value = r.events || []
     } catch (e) {
@@ -292,7 +308,7 @@ export const useForensicsStore = defineStore('forensics', () => {
     }
   }
 
-  async function loadFindings(status?: 'open' | 'acked') {
+  async function loadFindings(status?: FindingStatus) {
     // only the newest read lands: a filter switched while one is in flight listed the other filter's findings under it
     const mine = ++findingsSeq
     findingsStatus = status
@@ -302,6 +318,10 @@ export const useForensicsStore = defineStore('forensics', () => {
       if (mine !== findingsSeq) return
       openFindings.value = r.findings || []
       findingsInactive.value = !!r.scanner_inactive
+      findingsFailing.value = !!r.scanner_failing
+      findingsScanner.value = r.scanner || null
+      swarm.value = r.swarm || null
+      swarmFailing.value = !!r.swarm_failing
       findingsFailed.value = false
     } catch (e) {
       if (mine !== findingsSeq) return
@@ -319,16 +339,34 @@ export const useForensicsStore = defineStore('forensics', () => {
     return ok
   }
 
+  /** V0683 83-SW: a person's decision on a finding, then the inbox read again under the filter on screen. Answers the
+   *  registry's refusal in its own words, or '' when the decision was written. */
+  async function setFindingState(key: string, state: FindingStatus, note?: string): Promise<string> {
+    try {
+      await forensicsApi.setFindingState(key, state, note)
+    } catch (e: any) {
+      const d = e?.response?.data?.detail
+      return typeof d === 'string' && d ? d : (e?.message || 'the decision was not written')
+    }
+    await loadFindings(findingsStatus)
+    return ''
+  }
+
   function $reset() {
     policies.value = []
     policiesRead.value = false
     policiesFailed.value = false
     traceFailed.value = false
+    traceRefused.value = null
     searchFailed.value = false
     searchResult.value = null
     inventory.value = null
     openFindings.value = []
     findingsInactive.value = false
+    findingsFailing.value = false
+    findingsScanner.value = null
+    swarm.value = null
+    swarmFailing.value = false
     findingsFailed.value = false
     exchangeInvariant.value = null
     exchangeOverview.value = null
@@ -374,6 +412,11 @@ export const useForensicsStore = defineStore('forensics', () => {
     loadingInventory,
     openFindings,
     findingsInactive,
+    findingsFailing,
+    findingsScanner,
+    swarm,
+    swarmFailing,
+    setFindingState,
     findingsFailed,
     loadingFindings,
     loadingPolicies,
@@ -382,6 +425,7 @@ export const useForensicsStore = defineStore('forensics', () => {
     policiesRead,
     policiesFailed,
     traceFailed,
+    traceRefused,
     searchFailed,
     error,
     lastRefreshedAt,

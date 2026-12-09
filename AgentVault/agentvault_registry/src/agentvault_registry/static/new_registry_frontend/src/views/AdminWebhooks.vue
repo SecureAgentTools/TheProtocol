@@ -12,7 +12,7 @@
     <section class="aw-hero">
       <div class="aw-hero-inner">
         <div class="aw-chip"><span class="aw-chip-dot"></span>{{ t('adminWebhooksView.hero.chip') }}</div>
-        <h1 class="aw-h1">{{ t('adminWebhooksView.hero.h1a') }}<span class="aw-accent">{{ t('adminWebhooksView.hero.h1Accent') }}</span></h1>
+        <h1 data-tour="awh-hero" class="aw-h1">{{ t('adminWebhooksView.hero.h1a') }}<span class="aw-accent">{{ t('adminWebhooksView.hero.h1Accent') }}</span></h1>
         <p class="aw-lead">
           {{ t('adminWebhooksView.hero.lead') }}
           <RouterLink class="aw-link" to="/webhooks">/webhooks</RouterLink>.

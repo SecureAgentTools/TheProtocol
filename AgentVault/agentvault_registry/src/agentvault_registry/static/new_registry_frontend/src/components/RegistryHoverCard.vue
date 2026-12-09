@@ -87,6 +87,7 @@ function formatFeedTime(ts: number): string {
 
 const r = computed(() => props.registry)
 const { t } = useI18n()
+const notPublished = computed(() => t('registryHoverCard.notPublished', 'not published'))
 // V0677 77-KP: what is measured and nothing else; the plate only from a verification this browser already made
 const plateEntry = computed(() => cachedPlates(plateKey({ trustDomain: r.value.trustDomain, name: r.value.name })))
 // V0677 77-KH: what the topology row says from the registry's own signed card (display name, unit, stated regulation)
@@ -186,9 +187,11 @@ const resolvedIconUrl = computed<string | undefined>(() => registryLogo(r.value.
 
     <div class="rhc-stats">
       <span class="rhc-stat"><span class="rhc-stat-label">{{ t('registryHoverCard.health', 'Health') }}</span><span class="rhc-stat-value" :class="{ 'rhc-v--ok': r.health != null }" data-testid="rhc-health">{{ facts.health }}</span></span>
-      <span class="rhc-stat"><span class="rhc-stat-label">{{ t('registryHoverCard.agents', 'Agents') }}</span><span class="rhc-stat-value" data-testid="rhc-agents">{{ facts.agents }}</span></span>
+      <!-- V0681 80-HV: the card's own facts (currency, agents, software) each stated or "not published", never hidden or "unknown" -->
+      <span class="rhc-stat"><span class="rhc-stat-label">{{ t('registryHoverCard.currency', 'Currency') }}</span><span class="rhc-stat-value" :class="{ 'rhc-np': !facts.unit }" data-testid="rhc-currency">{{ facts.unit || notPublished }}</span></span>
+      <span class="rhc-stat"><span class="rhc-stat-label">{{ t('registryHoverCard.agents', 'Agents') }}</span><span class="rhc-stat-value" :class="{ 'rhc-np': r.agentCount == null }" data-testid="rhc-agents">{{ r.agentCount == null ? notPublished : facts.agents }}</span></span>
       <span class="rhc-stat" v-if="facts.role"><span class="rhc-stat-label">{{ t('registryHoverCard.role', 'Role') }}</span><span class="rhc-stat-value" style="font-size:11px">{{ facts.role }}</span></span>
-      <span class="rhc-stat" v-if="facts.softwareVersion"><span class="rhc-stat-label">{{ t('registryHoverCard.software', 'Software') }}</span><span class="rhc-stat-value" style="font-size:11px">{{ facts.softwareVersion }}</span></span>
+      <span class="rhc-stat"><span class="rhc-stat-label">{{ t('registryHoverCard.software', 'Software') }}</span><span class="rhc-stat-value" :class="{ 'rhc-np': !facts.softwareVersion }" style="font-size:11px" data-testid="rhc-software" :title="facts.softwareVersion || undefined">{{ facts.softwareVersion ? (String(facts.softwareVersion).match(/V\d{3,6}$/)?.[0] || facts.softwareVersion) : notPublished }}</span></span>
       <span class="rhc-stat" v-if="r.protocolVersion"><span class="rhc-stat-label">Protocol</span><span class="rhc-stat-value" style="font-size:11px">v{{ r.protocolVersion }}</span></span>
     </div>
 
@@ -283,4 +286,5 @@ const resolvedIconUrl = computed<string | undefined>(() => registryLogo(r.value.
 .rhc-reg-who { color: inherit; }
 .rhc-reg-demo { font-size: 9px; letter-spacing: 0.08em; padding: 0 4px; border: 1px solid currentColor; opacity: 0.8; }
 .rhc-reg-note { opacity: 0.6; font-style: italic; }
+.rhc-np { color: rgba(255,255,255,0.32) !important; font-style: italic; font-weight: 400 !important; }
 </style>

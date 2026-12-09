@@ -21,7 +21,7 @@ const line = (ls: ReturnType<typeof regulationLines>, a: string) => ls.find((l) 
 describe('everything that can be regulated', () => {
   it('lists every regulated action the protocol knows, in order, on a card that declares nothing', () => {
     const ls = regulationLines({}, [], [])
-    expect(ls.map((l) => l.action)).toEqual(['exchange.listing', 'exchange.ipo', 'fiat.lane', 'registry.operation'])
+    expect(ls.map((l) => l.action)).toEqual(['exchange.listing', 'exchange.launch', 'fiat.lane', 'fx.conversion', 'transfer.cross_registry', 'registry.operation'])   // V0680 80-RC, 79-RB
     expect(ls.every((l) => l.state === 'none' && l.holdings.length === 0 && l.declared === null)).toBe(true)
     expect(REGULATED_ACTIONS.map((a) => a.action)).toEqual(ls.map((l) => l.action))
     expect(line(ls, 'registry.operation').displayOnly).toBe(true)
@@ -81,7 +81,7 @@ describe('everything that can be regulated', () => {
   it('an action the console does not know yet is listed after the known ones, never dropped', () => {
     const card = { compliance: { jurisdiction_profile: { regulated_actions: { 'bridge.mint': { authority: 'X', mode: 'shadow' } } } } }
     const ls = regulationLines(card, certs({ ...CERT, permitted_actions: ['forge.publication'] }), [], NOW)
-    expect(ls.map((l) => l.action).slice(4)).toEqual(['bridge.mint', 'forge.publication'])
+    expect(ls.map((l) => l.action).slice(REGULATED_ACTIONS.length)).toEqual(['bridge.mint', 'forge.publication'])   // after every known one
     expect(line(ls, 'forge.publication').label).toBe('forge.publication')
   })
   it('the authority\'s page is its own registry\'s public Regulator page, from the trust domain the certificate names', () => {

@@ -5,6 +5,8 @@ The last test runs the ratchet's own computation over the tree: no new uncovered
 """
 from __future__ import annotations
 
+import asyncio
+
 from agentvault_registry.api_tests.federation_suite.tests import test_event_emission_uncovered as u
 
 LISTED = {
@@ -18,7 +20,7 @@ def test_the_six_types_are_listed_in_the_documented_baseline():
 
 
 def test_the_ratchet_reads_no_new_uncovered_type_over_the_tree():
-    emitted = u._emitted_types()
+    emitted = asyncio.run(u._emitted_types())        # V0680 80-FS made it async (the census runs in a thread)
     assert len(emitted) >= 200, "the census is reading the wrong tree"
     covered = (u._mcp_expected() | u._federation_named(emitted)) & emitted
     new_uncovered = sorted((emitted - covered) - u._UNCOVERED_BASELINE)

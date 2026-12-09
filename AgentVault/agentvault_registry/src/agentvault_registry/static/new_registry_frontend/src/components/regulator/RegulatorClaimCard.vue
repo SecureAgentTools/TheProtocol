@@ -4,10 +4,10 @@
   the licence's chain to the network's genesis; this card shows the claim and does not say it checked that chain.
 -->
 <template>
-  <section class="rgk" data-testid="rg-claim">
+  <section class="rgk" data-testid="rg-claim" data-tour="regulator-claim">
     <header class="rgk-head">
       <h2 class="rgk-authority" data-testid="rg-authority">{{ claim.authority || claim.name }}</h2>
-      <span v-if="claim.demonstration" class="rgk-chip" data-demonstration="true" data-testid="rg-demonstration">{{ t('regulator.claim.demonstration', 'Demonstration: this regulator covers no regulated act on production') }}</span>
+      <span v-if="claim.demonstration" class="rgk-chip" data-demonstration="true" data-testid="rg-demonstration" data-tour="regulator-demonstration">{{ t('regulator.claim.demonstration', 'Demonstration: this regulator covers no regulated act on production') }}</span>
       <p class="rgk-frame">{{ tp('regulator.claim.frame', 'The regulator frame {name} ({domain})', { name: claim.name, domain: claim.trustDomain }) }}</p>
     </header>
     <dl class="rgk-dl">
@@ -47,7 +47,7 @@
       <dt>{{ t('regulator.claim.key', 'Signing key') }}</dt>
       <dd data-testid="rg-key"><code v-if="keyId" class="rgk-hash" :title="keyId">{{ short(keyId) }}</code><span v-else>{{ t('regulator.claim.noKey', 'not published') }}</span></dd>
       <dt>{{ t('regulator.claim.binding', 'The authority\'s binding') }}</dt>
-      <dd data-testid="rg-binding">
+      <dd data-testid="rg-binding" data-tour="regulator-binding">
         <template v-if="claim.bindingDomain">
           <span>{{ claim.bindingDomain }}</span>
           <code v-if="claim.bindingSha256" class="rgk-hash" :title="claim.bindingSha256">{{ short(claim.bindingSha256) }}</code>

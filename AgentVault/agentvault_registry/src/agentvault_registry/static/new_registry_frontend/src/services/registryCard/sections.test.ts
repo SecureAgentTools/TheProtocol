@@ -6,7 +6,8 @@ import card07 from './__fixtures__/card_v07_double.json'
 
 function rendered(card: unknown): string[] {
   const s = cardSections(card)
-  return [...s.sections.flatMap(x => x.fields.map(f => f.path)), ...s.other.map(f => f.path)]
+  // V0681 80-RF: a declared act's row shows its fields (covers)
+  return [...s.sections.flatMap(x => x.fields.flatMap(f => f.covers ?? [f.path])), ...s.other.map(f => f.path)]
 }
 
 const withUnknown = {

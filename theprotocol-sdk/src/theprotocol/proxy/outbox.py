@@ -6,7 +6,8 @@ disk. A row keeps the source's record as it came and what the mapping made of it
 not be mapped: such a row is dead from the start, and a replay maps it again with the spec as it is then). A row is
 `pending` until its action or sink says `done`; a refusal moves it to `dead` with the other side's answer, a transient
 failure leaves it pending with a later `next_at`. `tp-proxy replay` turns dead rows back to pending.
-The same file keeps the plugins' small state (cursors) and the proxy's switches (pause, the breakers).
+The same file keeps the plugins' small state (cursors) and the proxy's switches (pause, the breakers), and the ring: the
+raw messages a summarized mapping keeps on the box (V0683 83-PH), bounded in rows and age, oldest dropped first.
 """
 from __future__ import annotations
 
@@ -40,6 +41,9 @@ CREATE TABLE IF NOT EXISTS outbox (
 CREATE INDEX IF NOT EXISTS outbox_due ON outbox(status, next_at);
 CREATE TABLE IF NOT EXISTS state (scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(scope, key));
 CREATE TABLE IF NOT EXISTS switches (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS ring (id INTEGER PRIMARY KEY AUTOINCREMENT, mapping TEXT NOT NULL, at REAL NOT NULL,
+                                 sha256 TEXT NOT NULL, raw TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ring_mapping ON ring(mapping, id);
 """
 
 
@@ -171,6 +175,51 @@ class Outbox:
             sql += " AND mapping = ?"
             args.append(mapping)
         return self._x(sql, args).rowcount
+
+    def prune_done(self, older_than_s: float, *, now: Optional[float] = None) -> int:
+        """V0683 83-PH: delete the done rows last touched more than `older_than_s` ago; answers how many. Pending and dead
+        rows are never pruned. A pruned row's key is forgotten: the same record read again after that would be taken
+        again, so the age must be longer than any source can hand a record back (a replay from a point, a redelivery)."""
+        t = (time.time() if now is None else now) - float(older_than_s)
+        return int(self._x("DELETE FROM outbox WHERE status = 'done' AND updated_at < ?", (t,)).rowcount)
+
+    # ── the ring: raw messages of a summarized mapping, kept on the box (V0683 83-PH) ───────────────────
+
+    def ring_put(self, mapping: str, at: float, sha256: str, raw: str, *, drop_oldest: int = 0) -> "tuple[int, int]":
+        """Keep one raw message and drop the mapping's `drop_oldest` oldest in the same transaction (the caller counts
+        its rows). Answers (its id, how many were dropped)."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                rid = int(self._db.execute("INSERT INTO ring (mapping, at, sha256, raw) VALUES (?, ?, ?, ?)",
+                                           (mapping, at, sha256, raw)).lastrowid)
+                dropped = 0
+                if drop_oldest > 0:
+                    dropped = self._db.execute(
+                        "DELETE FROM ring WHERE id IN (SELECT id FROM ring WHERE mapping = ? ORDER BY id LIMIT ?)",
+                        (mapping, int(drop_oldest))).rowcount
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return rid, int(dropped)
+
+    def ring_trim_age(self, mapping: str, before: float) -> int:
+        """Drop the mapping's raw messages taken before `before`; answers how many."""
+        return int(self._x("DELETE FROM ring WHERE mapping = ? AND at < ?", (mapping, before)).rowcount)
+
+    def ring_rows(self, mapping: str, *, after_id: int = 0, upto_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        """The mapping's raw messages after `after_id` (up to `upto_id`), oldest first."""
+        sql, args = "SELECT id, at, sha256, raw FROM ring WHERE mapping = ? AND id > ?", [mapping, int(after_id)]
+        if upto_id is not None:
+            sql, args = sql + " AND id <= ?", args + [int(upto_id)]
+        rows = self._x(sql + " ORDER BY id", args).fetchall()
+        return [{"id": r[0], "at": r[1], "sha256": r[2], "raw": r[3]} for r in rows]
+
+    def ring_count(self, mapping: Optional[str] = None) -> int:
+        if mapping is None:
+            return int(self._x("SELECT COUNT(*) FROM ring").fetchone()[0])
+        return int(self._x("SELECT COUNT(*) FROM ring WHERE mapping = ?", (mapping,)).fetchone()[0])
 
     def counts(self) -> Dict[str, int]:
         out = {"pending": 0, "done": 0, "dead": 0}

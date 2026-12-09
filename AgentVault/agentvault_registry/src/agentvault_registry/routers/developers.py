@@ -829,6 +829,36 @@ async def my_exchange_book(
     }
 
 
+@router.get("/me/funds-holds", summary="The funds holds on my agents")
+async def my_funds_holds(
+    db: AsyncSession = Depends(get_db),
+    current_developer: models.Developer = Depends(security.get_current_developer),
+):
+    """V0682 82-FH: the funds holds in force on the caller's agents (named by the hold, or the purse it covers), each with
+    the statement of reasons the owner was sent, what still works and when it ends; the console's banner reads it.
+    Who placed a hold and with which presence stays with the administrators. A hold that has ended here but whose end
+    the TEG has not confirmed yet is listed too (the TEG keeps the money held until it does), and the list answers in
+    every mode of this registry.
+    `payments_promised_before`: `wait` (they complete once the hold ends) or `complete_keeping_the_held_amount` (they
+    complete while the account keeps the held amount)."""
+    from sqlalchemy import or_
+    from ..services import funds_hold as fh
+    mine = select(models.Agent.did).where(models.Agent.creator_developer_id == current_developer.id)
+    rows = (await db.execute(select(models.AgentFundsHold).where(
+        or_(models.AgentFundsHold.released_at.is_(None), models.AgentFundsHold.teg_released_at.is_(None)),
+        (models.AgentFundsHold.agent_did.in_(mine)) | (models.AgentFundsHold.purse_did.in_(mine)))
+        .order_by(models.AgentFundsHold.placed_at.desc()).limit(200))).scalars().all()
+    out = []
+    for h in rows:
+        item = {k: v for k, v in fh.hold_out(h).items() if k not in ("placed_by", "place_presence", "owner_notified_at")}
+        item["payments_promised_before"] = "wait" if h.source in fh.WAIT_SOURCES else "complete_keeping_the_held_amount"
+        item["message"] = fh.owner_message(h, "place") if h.released_at is None else (
+            "This hold has ended. The money is free once the TEG confirms its end; the registry sends the release "
+            "again every minute until it does.")
+        out.append(item)
+    return {"mode": fh.mode(), "holds": out}
+
+
 @router.get("/me/authz-denials", summary="Every authorization refusal across MY agents")
 async def my_authz_denials(
     limit: int = Query(12, ge=1, le=50, description="How many distinct reasons to summarise."),

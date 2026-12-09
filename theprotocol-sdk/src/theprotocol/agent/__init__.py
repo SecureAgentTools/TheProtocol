@@ -3,10 +3,11 @@
 from .base import BaseA2AAgent
 from .task_store import BaseTaskStore, InMemoryTaskStore, TaskContext
 from .decorators import a2a_method
+from .ready import NotReady
 
 __all__ = [
     "BaseA2AAgent", "BaseTaskStore", "InMemoryTaskStore", "TaskContext",
-    "a2a_method",
+    "a2a_method", "NotReady",
 ]
 
 # Import router factory only if fastapi is available

@@ -223,9 +223,18 @@ class _R:
 class _ReceiveDb:
     def __init__(self):
         self.added = []
+        self.copy = None
 
     async def execute(self, stmt, params=None):
         sql = " ".join(str(stmt).split())
+        if sql.startswith("INSERT INTO conversations "):
+            # the copy chat_federation.ensure_copy makes (82-DP): kept, and read back by the select below, as a database would
+            from agentvault_registry.models import Conversation
+            self.copy = Conversation(**stmt.compile().params)
+            self.added.append(self.copy)
+            return _R([])
+        if "FROM conversations WHERE conversations.host_registry" in sql:
+            return _R([self.copy] if self.copy is not None else [])
         if "FROM developers WHERE" in sql:
             return _R([(11,)])
         if "UPDATE conversations SET last_seq" in sql:

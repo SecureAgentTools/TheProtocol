@@ -59,9 +59,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 def verify_agent_token(credentials: HTTPAuthorizationCredentials = Security(security)) -> str:
     """
     Verify agent authentication token.
-    
-    For MVP: Simple bearer token that contains the agent_id directly.
-    In production, this would validate against AgentVault v1.0.0.
+
+    The bearer must be an access token this TEG signed (POST /api/v1/auth/token); its agent_id is the caller.
     
     Args:
         credentials: HTTP authorization credentials
@@ -72,32 +71,18 @@ def verify_agent_token(credentials: HTTPAuthorizationCredentials = Security(secu
     Raises:
         HTTPException: If authentication fails
     """
-    token = credentials.credentials
-    
-    # Basic token validation
-    if not token:
-        raise HTTPException(
-            status_code=HTTP_401_UNAUTHORIZED,
-            detail="Authentication token required",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    
-    # MVP: Token IS the agent_id (prefixed with "agent_")
-    # In production, this would validate the token and extract agent_id
-    if not token.startswith("agent_"):
-        raise HTTPException(
-            status_code=HTTP_401_UNAUTHORIZED,
-            detail="Invalid authentication token format",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    
-    # Additional validation could include:
-    # - Token length checks
-    # - Character validation
-    # - Cache/DB lookup for valid tokens
-    
-    agent_id = token
-    return agent_id
+    # V0682 82-S1: the token this TEG signed, nothing else (core/security.verify_agent_token; no admin override here).
+    # It took any string starting with "agent_" as that agent; no route uses this check, and none may pick that up.
+    from .jwt_auth import jwt_service as _jwt_svc
+    token = credentials.credentials if credentials else ""
+    agent_id = _jwt_svc.verify_token(token) if token else None
+    if agent_id:
+        return agent_id
+    raise HTTPException(
+        status_code=HTTP_401_UNAUTHORIZED,
+        detail="Invalid or expired authentication token: an agent token from POST /api/v1/auth/token is required",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
 
 def verify_admin_token(credentials: HTTPAuthorizationCredentials = Security(security)) -> bool:

@@ -216,7 +216,8 @@ def test_v2_remote_money_lifts():
     assert 'f"remote:{body.home_registry_url' in src
     # dispute split v2: resolve holds, poster triggers the xf worker leg (stable idempotency key)
     assert "resolved_worker_amt" in src and "dispute-payout" in src
-    assert 'Idempotency-Key": f"guild-{oid}-xfdispute"' in src
+    # V0680 79-RB: the key rides settlement_request, which sends it as the Idempotency-Key with the settlement's marker
+    assert 'settlement_request({"receiver_did": payee, "amount": str(worker_amt)}, f"guild-{oid}-xfdispute")' in src
     assert "xfd_stage_return" in src  # compensating re-deposit
     # firm remote: home validates, host trusts the payee assertion
     assert "payee_did_hint" in src and "Remote firm bid carries no payee assertion" in src

@@ -43,6 +43,7 @@ listed.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -60,7 +61,7 @@ from agentvault_registry.api_tests.federation_suite.tests.test_event_emission_ma
     _events_of_type,
 )
 from agentvault_registry.api_tests.federation_suite.tests.test_event_emission_contract import (
-    _census, _VALUE,
+    census_async, _VALUE,
 )
 
 _ADMIN = "sandbox-A-admin"
@@ -71,6 +72,14 @@ _ADMIN = "sandbox-A-admin"
 # Entries marked `# observed` have live rows in the EventStore and are the ones
 # the shape contract below actually reads.
 _UNCOVERED_BASELINE: Set[str] = {
+    # ── V0682 82-FH 2026-12-05 (session-code, the funds hold) ─────────────────
+    # A funds hold's acts (services/funds_hold): placing, renewing, ending and escalating a hold each take a person's
+    # presence (a two-factor code or the phone's fingerprint), which no sweep can give, by design; the worker's expiry
+    # comes days later. Coverage DEBT: the sandbox proof of 82-FH reads them (a hold placed in shadow with a code, then
+    # escalated and ended with the phone).
+    "AgentFundsHeld",                    # V0682 82-FH: a hold placed or renewed on an agent's account
+    "AgentFundsReleased",                # V0682 82-FH: a hold ended (released, resolved, or expired by the worker)
+    "AgentFundsEscalated",               # V0682 82-FH: a slash may take up to a stated amount out of a held account
     # ── V0677 77-HB3 2026-11-27 (session-code, agent reachability) ───────────
     # An agent's reachability reading changed (services/agent_reachability: the evaluator over its two stamps, at most one
     # change an hour per agent): it fires when an agent goes quiet or comes back, which no sweep provokes. Coverage DEBT:
@@ -278,8 +287,9 @@ _AMOUNT_KEYS = re.compile(
     r"budget_total|budget_remaining|tx_volume)$")
 
 
-def _emitted_types() -> Set[str]:
-    return {r["event"] for r in _census()}
+async def _emitted_types() -> Set[str]:
+    """V0680 80-FS: the census in a thread (test_event_emission_contract.census_async), never on the suite's event loop."""
+    return {r["event"] for r in await census_async()}
 
 
 def _mcp_expected() -> Set[str]:
@@ -388,13 +398,13 @@ async def test_emission_coverage_ratchet(rig: FederationTestRig) -> AssertionRes
     longer emitted at all is worth noticing too, because a renamed emitter
     leaves the old name in ledger history while nothing writes it any more.
     """
-    emitted = _emitted_types()
+    emitted = await _emitted_types()
     if len(emitted) < 200:
         raise PreconditionUnmet(
             f"census found only {len(emitted)} event types — it is reading the "
             f"wrong tree, and a small census would make this gate pass wrongly")
     mcp = _mcp_expected()
-    fed = _federation_named(emitted)
+    fed = await asyncio.to_thread(_federation_named, emitted)     # V0680 80-FS: it reads every test file; off the loop
     covered = (mcp | fed) & emitted
     uncovered = emitted - covered
     new_uncovered = sorted(uncovered - _UNCOVERED_BASELINE)
@@ -592,7 +602,7 @@ async def test_observed_event_types_have_an_emit_site(
         # pass, not an absence of measurement.
         return _done(True, "the ledger holds no growing population of types nothing emits",
                      {"types_in_the_ledger": 0, "note": "fresh frame — no events yet"})
-    emitted = _emitted_types()
+    emitted = await _emitted_types()
     observed = {t for t, c in counts.items() if c}
     orphans = sorted(observed - emitted)
     state = {

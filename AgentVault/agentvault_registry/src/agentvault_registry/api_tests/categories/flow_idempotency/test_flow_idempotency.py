@@ -26,7 +26,7 @@ from agentvault_registry.api_tests.base import APITestBase
 from agentvault_registry.api_tests.multiframe_helpers import (
     SANDBOX_TARGET, get_target,
     login_admin, exec_in_container, run_psql_in_db_container,
-    _split_http_body_code, _HTTP_MARKER,
+    _split_http_body_code, _HTTP_MARKER, not_run_reason,
 )
 
 logger = logging.getLogger(__name__)
@@ -83,6 +83,11 @@ class TestFlowIdempotency(APITestBase):
             ], 20,
         )
         body, code = _split_http_body_code(out)
+        unrun = not_run_reason(rc, out)
+        if unrun:
+            results.append(self._unmeasured_step(1, "Request bootstrap token", "/onboard/bootstrap/request-token",
+                                                 "POST", unrun))
+            return self._summarize(results, False)
         bs_token = ""
         try:
             bs_token = json.loads(body).get("bootstrap_token", "") if rc == 0 else ""
@@ -104,6 +109,7 @@ class TestFlowIdempotency(APITestBase):
         # Step 2: first /onboard/create_agent with this bootstrap_token — should succeed
         first_did = ""
         first_code = ""
+        unrun = None
         try:
             card_body = self._make_card_body(f"idem-first-{ts}")
             body_b64 = base64.b64encode(json.dumps(card_body).encode()).decode()
@@ -120,6 +126,7 @@ class TestFlowIdempotency(APITestBase):
                 ], 30,
             )
             body_text, first_code = _split_http_body_code(out)
+            unrun = not_run_reason(rc, out)
             try:
                 first_did = json.loads(body_text).get("agent_did", "")
             except Exception:
@@ -127,6 +134,10 @@ class TestFlowIdempotency(APITestBase):
         except Exception as e:
             first_code = "exception"
             logger.warning(f"first onboard exception: {e}")
+        if unrun:   # V0683 83-SM: a command that was not run answered nothing about onboarding
+            results.append(self._unmeasured_step(2, "First /onboard/create_agent (should succeed)",
+                                                 "/onboard/create_agent", "POST", unrun))
+            return self._summarize(results, False)
         first_ok = bool(first_did) and first_code.startswith("2")
         results.append({
             "step": 2, "name": "First /onboard/create_agent (should succeed)",
@@ -143,6 +154,7 @@ class TestFlowIdempotency(APITestBase):
 
         # Step 3: second /onboard/create_agent with SAME bootstrap_token — must reject
         second_code = ""
+        unrun = None
         try:
             card_body = self._make_card_body(f"idem-second-{ts}")
             body_b64 = base64.b64encode(json.dumps(card_body).encode()).decode()
@@ -159,9 +171,14 @@ class TestFlowIdempotency(APITestBase):
                 ], 30,
             )
             _, second_code = _split_http_body_code(out)
+            unrun = not_run_reason(rc, out)
         except Exception as e:
             second_code = "exception"
             logger.warning(f"second onboard exception: {e}")
+        if unrun:   # V0683 83-SM: "BOOTSTRAP TOKEN REUSE NOT BLOCKED" is a finding; a command that was not run found nothing
+            results.append(self._unmeasured_step(3, "Second /onboard/create_agent with SAME bootstrap_token (must reject)",
+                                                 "/onboard/create_agent", "POST", unrun))
+            return self._summarize(results, False)
         second_rejected = second_code in ("400", "401", "403", "409", "410", "422")
         results.append({
             "step": 3, "name": "Second /onboard/create_agent with SAME bootstrap_token (must reject)",
@@ -186,6 +203,11 @@ class TestFlowIdempotency(APITestBase):
             if line.startswith("INTERNAL_API_KEY="):
                 es_internal_key = line.split("=", 1)[1].strip()
                 break
+        if not es_internal_key and not_run_reason(rc, env_out):
+            # V0683 83-SM: the env was not read, which is not an env without the key
+            results.append(self._unmeasured_step(4, "Read EventStore INTERNAL_API_KEY", "/admin/eventstore-stats", "GET",
+                                                 not_run_reason(rc, env_out)))
+            return self._summarize(results, False)
         if not es_internal_key:
             results.append({
                 "step": 4, "name": "Read EventStore INTERNAL_API_KEY",
@@ -223,6 +245,12 @@ class TestFlowIdempotency(APITestBase):
             ], 15,
         )
         first_evt_body, first_evt_code = _split_http_body_code(out)
+        if not_run_reason(rc, out):
+            # V0683 83-SM: with no status, this was read as "ES rejected the POST" and the step went HEALTHY as an expected
+            # failure ("Kafka may be misconfigured"); a POST that was not run was not rejected by anything
+            results.append(self._unmeasured_step(4, "First POST event with idempotency_key", "/api/v1/events/", "POST",
+                                                 not_run_reason(rc, out)))
+            return self._summarize(results, False)
         first_evt_ok = first_evt_code.startswith("2")
         # If ES rejects (kafka misconfig or 503/500), skip block 2 gracefully —
         # the bootstrap replay test (block 1) still validates one-time-use semantics
@@ -324,6 +352,19 @@ class TestFlowIdempotency(APITestBase):
             "es_dedup_count": count,
         }
         return self._summarize(results, True)
+
+    def _unmeasured_step(self, step, name, path, method, why):
+        """V0683 83-SM: a step whose command was not run (exec_in_container answered NOT_RUN_RC: a registry with no Docker
+        socket). Not healthy, since nothing was measured, and not a finding about the product: its error says NOT MEASURED
+        and the reason."""
+        return {
+            "step": step, "name": name, "path": path, "method": method,
+            "authRequired": "none",
+            "healthy": False, "not_measured": True, "statusCode": 0,
+            "responseData": {"not_measured": True, "reason": why},
+            "error": f"NOT MEASURED: {why}",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
 
     def _make_card_body(self, name: str) -> dict:
         return {

@@ -39,6 +39,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from agentvault_registry.api_tests.federation_suite import throwaways
 from agentvault_registry.api_tests.federation_suite.decorator import federation_test
+from agentvault_registry.api_tests.fixture_tags import FEDERATION_SUITE as _FIXTURE_TAGS   # V0681 80-FT
 from agentvault_registry.api_tests.federation_suite.rig import (
     FederationTestRig, AssertionResult, PreconditionUnmet, bond_config, _bond_from_own_funds,
 )
@@ -541,7 +542,8 @@ async def test_gate_incidental_sites(rig: FederationTestRig) -> AssertionResult:
     # ── guild bid: a LIVE order posted by the bonded host ──────────────────
     order, oref = await _call(rig, _LABEL, "guildPostOrder", {
         "title": f"fedsuite repbond {uuid.uuid4().hex[:6]}", "bounty": "5.0",
-        "spec": "reputation-bond gate probe", "agent_jwt": host["jwt"]})
+        "spec": "reputation-bond gate probe", "required_skills": _FIXTURE_TAGS,   # V0681 80-FT: off the board
+        "agent_jwt": host["jwt"]})
     oid = None
     if isinstance(order, dict):
         oid = order.get("order_id") or order.get("id") or (order.get("order") or {}).get("id")

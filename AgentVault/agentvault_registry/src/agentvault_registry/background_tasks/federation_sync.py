@@ -728,6 +728,41 @@ def is_peer_frames_operator(peer, peers) -> bool:
     return td in frame_tds
 
 
+def federated_trust_domains(peers, own_trust_domain: Optional[str] = None) -> set:
+    """V0680 80-PD: the trust domains this registry holds a federation with, as its own peer table records it: its own (an
+    operator of this frame, a sibling) and that of every ACTIVE row that is not `discovered`. A `discovered` row only ever comes
+    from the registry-card fan-out (something this registry LEARNED of); a `frame` or `cloud_operator` row is written by an approve
+    or a provision, the acts that also create the SPIRE federation. `peers` are the ACTIVE rows."""
+    own = (os.getenv("SPIRE_TRUST_DOMAIN", "") if own_trust_domain is None else own_trust_domain).strip().lower()
+    tds = {
+        (getattr(p, "trust_domain", "") or "").strip().lower()
+        for p in peers
+        if (getattr(p, "peer_type", "") or "").lower() != "discovered"
+    }
+    tds.add(own)
+    tds.discard("")
+    return tds
+
+
+def is_peer_unfederated(peer, peers, own_trust_domain: Optional[str] = None) -> bool:
+    """V0680 80-PD: a `discovered` row of a trust domain this registry holds no federation with. No dial of it can succeed: neither
+    side trusts the other's root, so the handshake fails ("Failed to connect to peer rosa", Nila 2026-11-29), its last_synced_at can
+    never move, and the drift monitor reported it as a misconfigured URL at once and every hour after. Measured 2026-11-29 on every
+    live registry: 11 such rows (each regulator frame's row on the other, and on the four production operators), none ever synced;
+    on EU, ASIA, Gallery, R and the sandbox pair, none. The sync worker does not dial such a row and check 5 does not judge it:
+    one predicate, module scope, asked by both, beside is_peer_frames_operator.
+    False when the row has no trust domain or this registry's own is unknown: an unknown decides nothing (the older path dials)."""
+    if (getattr(peer, "peer_type", "") or "").lower() != "discovered":
+        return False
+    if is_own_reachable_op(peer):
+        return False
+    td = (getattr(peer, "trust_domain", "") or "").strip().lower()
+    own = (os.getenv("SPIRE_TRUST_DOMAIN", "") if own_trust_domain is None else own_trust_domain).strip().lower()
+    if not td or not own:
+        return False
+    return td not in federated_trust_domains(peers, own)
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -1527,6 +1562,7 @@ class FederationSyncWorker(BackgroundWorker):
                 from agentvault_registry.services.federation_license_gate import (
                     resolve_peer_operator_did, is_peer_license_active, assert_peer_license_active,
                 )
+                _all_active_rows = list(active_peers)   # V0680 80-PD: the federated trust domains, before any gate
                 gated_peers = []
                 for peer in active_peers:
                     try:
@@ -1576,6 +1612,16 @@ class FederationSyncWorker(BackgroundWorker):
                         len(_peer_ops), ", ".join(getattr(p, "name", "?") for p in _peer_ops),
                     )
                     active_peers = [p for p in active_peers if p not in _peer_ops]
+                # V0680 80-PD — a discovered row of a trust domain this registry holds no federation with can never be synced
+                # (the handshake fails); the drift monitor's check 5 asks the same question. The federated set comes from
+                # every ACTIVE row, read before the licence gate.
+                _unfed = [p for p in active_peers if is_peer_unfederated(p, _all_active_rows)]
+                if _unfed:
+                    logger.info(
+                        "[FederationSync] skipping %d peer(s) of a trust domain this registry holds no federation with: %s",
+                        len(_unfed), ", ".join(f"{getattr(p, 'name', '?')} ({getattr(p, 'trust_domain', '?')})" for p in _unfed),
+                    )
+                    active_peers = [p for p in active_peers if p not in _unfed]
                 if not active_peers:
                     logger.info("No license-active peer registries to sync with")
                     return
@@ -2741,6 +2787,17 @@ class FederationSyncWorker(BackgroundWorker):
                             _sel_pn(models.PeerRegistry).where(_or_pn(*_match))
                             .order_by(models.PeerRegistry.id).limit(1)
                         )).scalars().first()
+                        if peer_row is None:
+                            # V0680 80-PT: an entry carrying a FRAME's own card is that trust domain's frame row, whatever the row
+                            # is named (services/peer_identity). The federate step names the row by the stack's slug ('sbx-alpha'),
+                            # the card by its card name ('Sandbox Alpha'), and their base_urls differ (the federation lane against the
+                            # public console), so neither predicate above matched and this inserted a card-named twin within two
+                            # minutes of a federation (Sandbox Gallery and EU, 2026-11-29). The frame row is the row matched then: a
+                            # frame row takes no fan-out card (the guard below), so nothing is written.
+                            from ..services.peer_identity import fanout_frame_row_id
+                            _frame_id = await fanout_frame_row_id(db, card, entry.get("trust_domain"))
+                            if _frame_id is not None:
+                                peer_row = await db.get(models.PeerRegistry, _frame_id)
                         if own_mode and (peer_row is None or peer_row.id != parent.id):
                             # V0674 74-X2: not the dialled peer's own card: no new row, no relayed copy over a third registry's row
                             _fanout_refused("mode_own_new_name" if peer_row is None else "mode_own_third_registry")

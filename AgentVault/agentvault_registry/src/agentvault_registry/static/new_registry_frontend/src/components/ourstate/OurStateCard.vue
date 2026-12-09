@@ -387,7 +387,7 @@
         {{ tp('ourstate.approvals.unlocks', 'Unlocks: {what}', { what: approvalRequest.unlocks }) }}</div>
       <!-- V0678 77-P4: a plan's card is one live card: its steps, each with its state and the time it was used (the thread reads the
            plan; until it has, the card's own steps read waiting) -->
-      <div v-if="planOnCard" class="osc-plan" data-testid="osc-plan"><ApprovalPlanSteps :plan="planOnCard" /></div>
+      <div v-if="planOnCard" class="osc-plan" data-testid="osc-plan" data-tour="ourchat-plan"><ApprovalPlanSteps :plan="planOnCard" /></div>
       <div v-if="approvalRequest.artifactSha256" class="osc-ref" :title="approvalRequest.artifactSha256">
         sha256 {{ shorten(approvalRequest.artifactSha256) }}</div>
       <p class="osc-worknote">{{ t('ourstate.card.approvalWhere', "Decided in the room's approvals panel.") }}</p>
@@ -439,7 +439,7 @@
     <!-- V0652 (aa): a Guild order in the room its poster named, kept current by the Guild rail (posted, a bid, awarded,
          delivered, settled): the order's record, read from the order itself. -->
     <template v-else-if="guildLive">
-      <div class="osc-head" data-testid="osc-guild-live" :data-status="guildLive.status">
+      <div class="osc-head" data-testid="osc-guild-live" data-tour="ourchat-live-card" :data-status="guildLive.status">
         <Icon name="mdi:briefcase" />
         <span class="osc-deal-kind">{{ t('ourstate.card.guildOrder', 'Guild order') }}</span>
         <span class="osc-approval-status osc-guild-status" :data-status="guildLive.status" data-testid="osc-guild-status">

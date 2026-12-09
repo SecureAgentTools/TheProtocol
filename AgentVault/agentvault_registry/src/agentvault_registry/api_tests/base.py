@@ -329,6 +329,16 @@ _NOT_FOR_A_SWEEP = {
     ("POST", "/operators/self-provision"): ("suite_launch", "provisions an operator on the host"),
     ("POST", "/support/tickets"): ("for_a_person", "files a support ticket for a person's attention (the chat rows "
                                                    "keep one ticket of the sweep's own)"),
+    # V0682 82-FH: each act on a funds hold takes a person's code or phone fingerprint, and placing one tells the
+    # agent's owner at once (the reads beside them are measured)
+    ("POST", "/admin/enforcement/agents/{agent_did}/funds-hold"): (
+        "for_a_person", "holds an agent's funds and tells its owner at once, with a person's code or fingerprint"),
+    ("POST", "/admin/enforcement/agents/{agent_did}/funds-hold/{hold_id}/renew"): (
+        "for_a_person", "renews a funds hold, with a person's code or fingerprint"),
+    ("POST", "/admin/enforcement/agents/{agent_did}/funds-hold/{hold_id}/release"): (
+        "for_a_person", "ends a funds hold, with a person's fingerprint"),
+    ("POST", "/admin/enforcement/agents/{agent_did}/funds-hold/{hold_id}/escalate"): (
+        "for_a_person", "lets a slash take from a held account, with a person's fingerprint"),
 }
 
 

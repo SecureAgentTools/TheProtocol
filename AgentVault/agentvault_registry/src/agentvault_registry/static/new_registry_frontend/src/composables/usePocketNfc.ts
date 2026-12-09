@@ -13,8 +13,9 @@
  *   • The SAME URI rides the Receive QR → any camera app is a fallback "reader".
  *
  * Payment Request URI v1 (registry-agnostic — only the hash route matters):
- *   https://<any-registry>/ui#/pocket/pay?to=<did>&amount=<dec>&ccy=<code>&memo=<text>
- *   `to` required; the rest optional.
+ *   https://<any-registry>/ui#/pocket/pay?to=<did>&amount=<dec>&ccy=<code>&memo=<text>&permit=<ref>&plan=<ref>
+ *   `to` required; the rest optional. V0683 83-PB: a machine's tag may name the permit or plan the payment pays under;
+ *   the pay page shows it beside the machine's registered name, before the biometric step.
  */
 import { ref } from 'vue'
 import { useI18n } from '@/composables/useI18n'
@@ -24,7 +25,13 @@ const scanning = ref(false)
 const writing = ref(false)
 let abortCtl: AbortController | null = null
 
-export interface PayRequest { to: string; amount?: string; ccy?: string; memo?: string }
+export interface PayRequest { to: string; amount?: string; ccy?: string; memo?: string; permit?: string; plan?: string }
+
+/** A permit or plan reference as a payment request may carry it: short, printable, one line; anything else is dropped. */
+export function payRef(v: unknown): string | undefined {
+  const s = typeof v === 'string' ? v.trim() : ''
+  return s && s.length <= 120 && /^[A-Za-z0-9][A-Za-z0-9 ._:/#-]*$/.test(s) ? s : undefined
+}
 
 export function buildPayUri(req: PayRequest): string {
   const base = `${location.origin}/ui#/pocket/pay`
@@ -33,6 +40,8 @@ export function buildPayUri(req: PayRequest): string {
   if (req.amount) q.set('amount', req.amount)
   if (req.ccy) q.set('ccy', req.ccy)
   if (req.memo) q.set('memo', req.memo)
+  if (payRef(req.permit)) q.set('permit', payRef(req.permit)!)
+  if (payRef(req.plan)) q.set('plan', payRef(req.plan)!)
   return `${base}?${q.toString()}`
 }
 
@@ -45,7 +54,8 @@ export function parsePayUri(s: string): PayRequest | null {
   const q = new URLSearchParams(m[1])
   const to = q.get('to') || ''
   if (!to.startsWith('did:')) return null
-  return { to, amount: q.get('amount') || undefined, ccy: q.get('ccy') || undefined, memo: q.get('memo') || undefined }
+  return { to, amount: q.get('amount') || undefined, ccy: q.get('ccy') || undefined, memo: q.get('memo') || undefined,
+           permit: payRef(q.get('permit')), plan: payRef(q.get('plan')) }
 }
 
 export function usePocketNfc() {

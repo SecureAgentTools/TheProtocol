@@ -56,7 +56,8 @@ From the stack root, never by hand against a host:
 - The legal re-consent prompt is answered with "Later" wherever it stands in the way, and every press is counted
   (`reconsentPassed`).
 - `support/pages.ts`: `NOT_DRIVEN` lists the WebGL views (headless Chromium hangs on them; never open them),
-  `EXPECTED_REFUSALS` the refusals a page earns by design, and `appRoutes` the router's own list of pages (without parameters, unless `withParams`). A route
+  `EXPECTED_REFUSALS` the refusals a page earns by design (the sweeps and tours apply each on the routes they walk; one marked `everyTest` the
+  capture fixture holds in every test, lifecycles included, and `oncePerCall` covers only the first answer to each call), and `appRoutes` the router's own list of pages (without parameters, unless `withParams`). A route
   behind a registry flag that is off redirects (`meta.registryFlagRedirect`), sometimes into a WebGL view: walk a
   router-derived list through `landsOnNotDriven(route, await publicConfig(page))`, or /founders-wall opens the landing page.
 - A visitor's or a member's page must not ask an admin route (V0674 74-AC; sessionlogs2026/PLAN_2026-11-13_NO_ADMIN_CALLS_FOR_NON_ADMINS.md, layer 1): CrowdSec bans an
@@ -89,7 +90,7 @@ From the stack root, never by hand against a host:
 | 10-staking | a stake from Pocket, its lock and the unstake |
 | 11-governance | a proposal, a vote and the tally (member mode: membership by the bond) |
 | 12-profile-language | the profile and the interface language |
-| 13-tours | every tour a member may take, walked through the tour engine: a step whose anchor never shows is a dangling promise |
+| 13-tours | every tour a member may take (and the operator series for the frame admin), walked through the tour engine: a step whose anchor never shows, or that lands off its route, fails its tour, named; the optional steps the engine skipped are named in the row. The census controls (V0680 80-TK) put a missing anchor, a present one, a redirect and an optional absent step into the API Keys tour and require each verdict |
 | 20-contracts | a contract proposed, accepted, delivered and paid |
 | 21-guild | a Guild task posted, bid, awarded, delivered and paid, and one cancelled with its refund |
 | 22-agora | a resting order on the AGORA desk, then cancelled |

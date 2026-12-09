@@ -6251,6 +6251,34 @@
     "webhook_failing": {
       "desc": "Webhookが停止される前に通知します。",
       "label": "Webhookの配信が失敗しています"
+    },
+    "agent_funds_held": {
+      "label": "エージェントの資金を保留"
+    },
+    "agent_funds_escalated": {
+      "label": "保留中の資金からの没収を許可"
+    },
+    "agent_funds_released": {
+      "label": "エージェントの資金の保留が終了"
+    },
+    "enforcement_funds_hold_ending": {
+      "label": "資金の保留が1日以内に終了"
+    },
+    "forensic_finding_high": {
+      "label": "重大度の高いフォレンジック検出が開かれました"
+    },
+    "enforcement_funds_hold_teg_gone": {
+      "label": "資金の保留が TEG にありません"
+    },
+    "enforcement_slash_decision_stopped": {
+      "label": "没収が途中で止まり、担当者の判断を待っています"
+    },
+    "enforcement_slash_decision_conflict": {
+      "label": "没収の決定が別の決定と重なりました"
+    },
+    "security_device_removal": {
+      "label": "アカウントのデバイス削除",
+      "desc": "デバイスがアカウントから削除される予定、削除された、またはその削除が取り消されました。常にすべてのチャネルで送信されます。"
     }
   },
   "notifications": {
@@ -7411,7 +7439,9 @@
       "unlocks": "解除：{what}",
       "waiting": "決定を待っている {n} 件",
       "whoDecides": "これらは組織のオーナーまたは指名された承認者が決定します。",
-      "why": "理由"
+      "why": "理由",
+      "signCancelled": "指紋が提供されませんでした。何も決まっていません。",
+      "signFailed": "このデバイスでは確認できませんでした。何も決まっていません。"
     },
     "picture": {
       "onHost": "このルームのファイルはホスト上に保管されます。このレジストリにはコピーされません。"
@@ -8977,9 +9007,9 @@
       "bio": "自己紹介",
       "bioPlaceholder": "ソブリンAIアーキテクト…",
       "company": "会社 / 組織",
-      "companyPlaceholder": "TheProtocol",
+      "companyPlaceholder": "会社名",
       "displayName": "表示名",
-      "displayNamePlaceholder": "コマンダー",
+      "displayNamePlaceholder": "お名前",
       "email": "メール",
       "fleetStats": "フリート統計",
       "github": "GitHub URL",
@@ -9193,7 +9223,7 @@
     "stats": {
       "activePositions": "アクティブポジション",
       "autoPushDaily": "毎日 00:00 UTC に自動プッシュ",
-      "portfolioValue": "ポートフォリオ価値",
+      "lockedTotal": "ロック合計",
       "upTo": "最大",
       "viewHistory": "履歴を見る",
       "withLockBonus": "ロックボーナス付き"
@@ -10192,6 +10222,7 @@
       "approve": "承認",
       "approved": "承認しました。",
       "changed": "前回の決定から変更されています",
+      "lineNotShown": "表示なし",
       "code": "コード",
       "denied": "拒否しました。",
       "deny": "拒否",
@@ -10221,7 +10252,42 @@
       "deniedWhat": "拒否しました：{what}。",
       "keyRefused": "このデバイスの署名鍵が受け付けられなかったため、何も承認されていません。このデバイスで署名を有効にし直すか、拒否してください。",
       "notConfirmed": "指紋が確認されなかったため、何も送信されていません。もう一度承認するか、拒否してください。",
-      "receiptsUnread": "以前の判断は今は読み取れなかったため、前回の判断から変わったかどうかは確認できません。"
+      "receiptsUnread": "以前の判断は今は読み取れなかったため、前回の判断から変わったかどうかは確認できません。",
+      "cannotSign": "このデバイスは今は署名できません。",
+      "cannotSignCode": "代わりに認証アプリのコードを入力してください。",
+      "cannotSignDevice": "この決定には登録済みデバイスの指紋が必要です。このデバイスで署名を有効にするか、登録済みのデバイスで確認してください。",
+      "needDevice": "この決定には登録済みデバイスの指紋が必要です。このデバイスで署名を有効にするか、登録済みのデバイスで確認してください。",
+      "ownDeviceAdd": "このデバイスは、登録済みのいずれかのデバイスによる承認を待っています。そのいずれかで承認を開き（スマートフォンでは Pocket、次に承認。デスクでは Pocket モード、次に承認）、ここに表示されているコード {code} を入力してください。それまでこのデバイスは署名できません。",
+      "formPhone": "スマートフォン",
+      "formDesk": "デスクトップ",
+      "formUnknown": "スマートフォンまたはデスクトップ",
+      "unnamedKey": "名前のないキー",
+      "enrolledOn": "登録 {when}",
+      "lastUsedOn": "最終使用 {when}",
+      "lastUsedNone": "使用記録なし",
+      "ownDeviceAddWayOut": "どのデバイスにもアクセスできない場合：Pocket Frame を開き、「Push devices」でアクセスできないデバイスを認証アプリのコードで削除してください（アカウントにまだアプリがない場合は、先に設定で有効にしてください）。コードによる削除は 24 時間待機し、登録済みのデバイスにはすぐに通知され、取り消すことができます。削除が完了したら、ここで「Finish enrolling this device」をもう一度押してください。アカウントの最初のデバイスとして、そのコードを求められます。",
+      "openPocketFrame": "Pocket Frame を開く",
+      "ownDeviceAddNoCode": "このデバイスは、登録済みのいずれかのデバイスによる承認を待っています。そのいずれかで承認を開き（スマートフォンでは Pocket、次に承認。デスクでは Pocket モード、次に承認）、このデバイスが追加を求めたときに表示したコードを入力してください。それまでこのデバイスは署名できません。",
+      "enrolWaitCode": "登録済みのいずれかのデバイスでこのデスクを承認してください。そこで承認を開き（スマートフォンでは Pocket、次に承認）、ここに表示されているコード {code} を入力します。このパネルは自動で完了します。",
+      "enrolWait": "登録済みのいずれかのデバイスでこのデスクを承認してください。そこで承認を開きます（スマートフォンでは Pocket、次に承認）。このパネルは自動で完了します。",
+      "enrolNeedsCode": "2 段階サインインが有効なアカウントの最初のデバイスには、認証アプリの現在のコードが必要です。もう一度署名を有効にして入力してください。",
+      "enrolTimedOut": "時間内にこのデスクを承認した登録済みデバイスはありませんでした。もう一度署名を有効にして、再度依頼してください。",
+      "enrolCodeLabel": "このデスクを最初のデバイスとして追加するには、認証アプリの現在のコードを入力してください。",
+      "enrolCodeSend": "コードを送信",
+      "matchCodeLabel": "新しいデバイスに表示されているコードを入力してください。そのデバイスをご自身で追加する場合にのみ承認してください。",
+      "matchCodeRemovalLabel": "この削除を依頼した画面に表示されているコードを入力してください。ご自身で依頼した削除である場合にのみ承認してください。",
+      "matchCodeRemovalNeeded": "承認する前に、この削除を依頼した画面に表示されているコードを入力してください。",
+      "matchCodeRemovalWrong": "この削除を依頼した画面に表示されているコードではありません。残り {n} 回です。",
+      "matchCodeRemovalRefused": "再びこの削除を依頼した画面に表示されているコードと一致しなかったため、この削除は拒否されました。依頼した画面からもう一度依頼できます。",
+      "matchCodeRecoveryLabel": "このアカウント復旧を依頼した画面に表示されているコードを入力してください。ご自身で依頼した復旧である場合にのみ承認してください。",
+      "matchCodeRecoveryNeeded": "承認する前に、このアカウント復旧を依頼した画面に表示されているコードを入力してください。",
+      "matchCodeRecoveryWrong": "このアカウント復旧を依頼した画面に表示されているコードではありません。残り {n} 回です。",
+      "matchCodeRecoveryRefused": "再びこのアカウント復旧を依頼した画面に表示されているコードと一致しなかったため、このアカウント復旧は拒否されました。依頼した画面からもう一度依頼できます。",
+      "notDeniable": "この依頼は拒否できません。デバイスを残すには承認してください。そのままにすると自動的に期限切れになります。",
+      "notDeniableRemoval": "この依頼は拒否できません。そのままにすると自動的に期限切れになります。ご自身で依頼した削除である場合にのみ承認してください。",
+      "matchCodeNeeded": "承認する前に、新しいデバイスに表示されているコードを入力してください。",
+      "matchCodeWrong": "新しいデバイスに表示されているコードではありません。残り {n} 回です。",
+      "matchCodeRefused": "再び新しいデバイスに表示されているコードと一致しなかったため、新しいデバイスは拒否されました。もう一度依頼できます。"
     },
     "decisions": {
       "count": "{n} 件が待機中",
@@ -10411,6 +10477,7 @@
     "shown": {
       "action": "操作",
       "agent": "実行エージェント",
+      "hand": "経由する手",
       "amount": "金額",
       "counterparty": "取引相手",
       "counterpartyHome": "取引相手のレジストリ",
@@ -10636,6 +10703,7 @@
     "readFailed": "今はエージェントを読み取れませんでした。エージェントは消えていません。"
   },
   "tour": {
+    "actingAs": "{name} として操作中",
     "needsAgent": {
       "kicker": "エージェントとして操作",
       "title": "これはあなたのエージェントとして行われます",
@@ -10761,7 +10829,8 @@
       "stable": "安定版",
       "hotfix": "ホットフィックス",
       "security": "セキュリティ"
-    }
+    },
+    "fullNote": "メモ全文を読む"
   },
   "membership": {
     "stepUp": {
@@ -11977,7 +12046,38 @@
     "sigVerified": "検証済み",
     "sigVerifiedAlg": "検証済み（{alg}）",
     "signature": "署名",
-    "yes": "はい"
+    "yes": "はい",
+    "sections": {
+      "regulatedBy": "コンプライアンス項目(カードが公開するとおり)"
+    },
+    "act": {
+      "declared": "運営者が規制対象と宣言しています。モード: {mode}。",
+      "declaredNoMode": "運営者が規制対象と宣言しています。モードの記載はありません。",
+      "wholeRegistry": "レジストリ全体に対して宣言されています。",
+      "perSubject": "対象ごとに宣言されています。",
+      "scope": "宣言された範囲: {scope}。",
+      "frame": "この宣言は、証明書でこれをカバーできる規制当局フレームを指定しています: {frame}。",
+      "authority": "運営者は当局を次のように記載しています: {authority}。これは運営者自身の記載です。",
+      "noAuthority": "運営者は当局を記載していません。",
+      "certificateOne": "このカードで公開されている証明書 1 件がこの行為を指定しています。「規制証明書」を参照してください。",
+      "certificateMany": "このカードで公開されている証明書 {n} 件がこの行為を指定しています。「規制証明書」を参照してください。"
+    },
+    "declaredBy": {
+      "operator": "運営者"
+    },
+    "fields": {
+      "compliance_jurisdiction_profile_name": "管轄プロファイル",
+      "compliance_jurisdiction_profile_version": "プロファイルのバージョン",
+      "compliance_jurisdiction_profile_features_denied": "プロファイルが拒否する機能",
+      "compliance_jurisdiction_profile_declared_at": "プロファイルの宣言日時",
+      "compliance_jurisdiction_profile_declared_by": "プロファイルの宣言者",
+      "compliance_jurisdiction_profile_profile_hash": "プロファイルのハッシュ",
+      "compliance_regulatory_certificates": "規制証明書",
+      "compliance_regulators_trust_domain": "規制当局フレームのトラストドメイン",
+      "compliance_regulators_regulator": "規制当局フレーム",
+      "compliance_regulators_demonstration": "デモンストレーション規制当局",
+      "compliance_regulators_console_url": "規制当局フレームのコンソール"
+    }
   },
   "registryHoverCard": {
     "agents": "エージェント",
@@ -11987,7 +12087,9 @@
     "role": "役割",
     "software": "ソフトウェア",
     "statedOnCard": "カードの記載による",
-    "unknown": "不明"
+    "unknown": "不明",
+    "notPublished": "未公開",
+    "currency": "通貨"
   },
   "registryPlate": {
     "demonstration": "デモ",
@@ -12042,6 +12144,114 @@
       "title": "マイク",
       "try": "試す",
       "tryStop": "停止"
+    }
+  },
+  "topologyHover": {
+    "notPublished": "未公開",
+    "repNone": "他のエージェントからの信頼はまだありません",
+    "repTop": "このレジストリで最も信頼されているエージェント",
+    "repRelative": "このレジストリで最も信頼されているエージェント({max})との比較",
+    "roleServiceMirror": "有料サービス · {home} からのミラー",
+    "roleService": "有料サービス",
+    "roleMirror": "{home} からのミラー",
+    "roleAgent": "{home} のエージェント",
+    "roleAgentBare": "エージェント",
+    "perCall": "1 回あたり",
+    "perRequest": "1 リクエストあたり",
+    "activeMin": "{n} 分前にアクティブ",
+    "activeH": "{n} 時間前にアクティブ",
+    "activeD": "{n} 日前にアクティブ",
+    "reachable": "到達可能",
+    "unreachable": "到達不可",
+    "home": "ホーム",
+    "bond": "保証金",
+    "bonded": "保証金あり: {amount} {currency}",
+    "notBonded": "保証金なし({status})",
+    "seen": "最終確認",
+    "skills": "スキル",
+    "price": "料金",
+    "organisation": "組織",
+    "location": "所在地",
+    "locationDeclared": "エージェントの所有者が申告",
+    "settled": "決済済みの作業",
+    "settledTitle": "このレジストリがエージェントのために決済・検証した Guild の作業",
+    "currency": "通貨",
+    "version": "バージョン",
+    "agents": "エージェント",
+    "provenToday": "今日",
+    "provenDayAgo": "1 日前",
+    "provenDaysAgo": "{n} 日前",
+    "badgeAgent": "エージェント",
+    "badgeFederated": "連合",
+    "badgeRegistry": "レジストリ",
+    "copied": "コピーしました",
+    "copyHint": "C でコピー",
+    "proven": "実績",
+    "provenVerified": "検証済み {n} 件",
+    "provenCross": "レジストリ間 {n} 件",
+    "provenOpenOne": "未解決の紛争 1 件",
+    "provenOpenMany": "未解決の紛争 {n} 件",
+    "provenLost": "敗訴 {n} 件",
+    "provenOnTime": "期限内 {x}",
+    "provenSettled": "決済額 {x}",
+    "provenClients": "依頼者 {n}",
+    "provenLast": "最終 {when}",
+    "cosmetic": "装飾",
+    "repTitle": "このレジストリが公開する EigenTrust: 1000 が最も信頼されているエージェントで、他のスコアはそれとの比較で読みます",
+    "reputation": "レピュテーション",
+    "total": "合計",
+    "liquid": "利用可能",
+    "locked": "ロック済み",
+    "txns": "取引数",
+    "crossCurrency": "通貨間",
+    "status": "ステータス",
+    "health": "ヘルス",
+    "hop": "ホップ",
+    "hopLocal": "ローカル",
+    "trust": "信頼",
+    "globeRank": "地球儀の順位",
+    "basisEvents": "台帳イベント数による",
+    "basisReputationRank": "表示中のエージェント内でのレピュテーション順",
+    "orgPerCard": "カードの記載による",
+    "notPublishedLead": "未公開:"
+  },
+  "deviceRemoval": {
+    "title": "デバイスの削除が待機中です",
+    "titleMany": "{n} 件のデバイス削除が待機中です",
+    "revokeKey": "{names} は {when}以降、あなたの代わりに操作を確認しなくなります。",
+    "delete": "{names} は {when}にアカウントから削除されます。",
+    "when": "{date}",
+    "due": "数分以内",
+    "via": {
+      "totp": "認証アプリのコードで要求されました。",
+      "none": "第 2 要素なしで要求されました（このアカウントには第 2 要素がありません）。",
+      "admin": "アカウント復旧としてサポートが要求しました。",
+      "other": "登録済みのデバイスによる確認はありません。"
+    },
+    "notYou": "心当たりがない場合は取り消してください。登録済みデバイスのいずれかの指紋で取り消せます。",
+    "cancel": "この削除を取り消す",
+    "unnamed": "名前のないデバイス",
+    "cancelled": "削除を取り消しました。お使いのデバイスに通知されます。",
+    "alreadyDone": "この削除はもう保留中ではありませんでした。その間に取り消されたか、実行されました。",
+    "cancelledPartly": "{kept} の削除を取り消しました。{gone} についてはすでに実行されていました。お使いのデバイスに通知されます。",
+    "failed": "削除を取り消せませんでした：{why}",
+    "failedShort": "削除を取り消せませんでした。",
+    "stepTitle": "デバイスの削除を取り消す",
+    "stepLead": "ここで削除を取り消せるのは、登録済みデバイスのいずれかの指紋だけです。このデバイスで確認するか、別の登録済みデバイスの承認で確認してください。削除の通知メールにあるリンクでも取り消せます。",
+    "stepExpired": "この確認は期限切れです。もう一度「この削除を取り消す」を押してください。",
+    "link": {
+      "tagline": "アカウントのセキュリティ",
+      "title": "デバイスの削除を取り消す",
+      "lead": "このページは、メールで通知されたデバイスの削除を取り消します。リンクは削除が実行されるまで一度だけ使え、サインインは不要です。",
+      "missing": "このリンクは不完全です。メールのボタンをもう一度開いてください。",
+      "confirm": "削除を取り消す",
+      "working": "取り消しています…",
+      "done": "削除を取り消しました。{names} はそのままです。お使いのデバイスに通知されます。",
+      "next": "この削除を依頼していない場合、他の誰かがあなたとしてサインインできる可能性があります。サインインページから新しいパスワードを設定し、デバイスと二要素サインインを確認してください。",
+      "spent": "このリンクではもう何も取り消せません。送信対象の削除は取り消されたか実行されたか、リンクがすでに使われています。",
+      "replaced": "このリンクは新しいメールで置き換えられました。削除はまだ保留中です。その件の最新のメールのボタンを使うか、登録済みのいずれかのデバイスで取り消してください（Pocket、承認）。",
+      "limited": "このネットワークからの試行が多すぎます。1 分待ってから、もう一度ボタンを押してください。",
+      "signIn": "サインインへ"
     }
   }
 }

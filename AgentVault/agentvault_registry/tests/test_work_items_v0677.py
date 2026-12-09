@@ -309,3 +309,27 @@ def test_nothing_here_writes_or_moves_a_unit():
                    {a.name for n in ast.walk(tree) if isinstance(n, (ast.ImportFrom, ast.Import)) for a in n.names}
         assert not [m for m in imported if any(w in m.lower() for w in ("teg", "escrow", "transfer", "settle", "treasury"))], imported
         assert "commit(" not in inspect.getsource(mod), mod
+
+
+# ── V0682 82-BF: the desk's board asks the Guild board's own test-fixture rule ────────────────────────────────────────────────────────────
+
+def test_the_board_list_asks_the_guild_boards_fixture_rule():
+    """scope=board's list carries the Guild board's predicate (routers/guild.py no_fixture_tag_sql) with its prefix bound as a value; the
+    one-item read by reference does not (an order still opens by its id, as on the Guild); scope=mine and scope=all never carry it."""
+    from agentvault_registry.routers import guild
+    rule = guild.no_fixture_tag_sql("f")
+    sql, params = wi.statement(scope="board", applied={"scope": "board"}, served=SERVED, cursor=None, limit=10, developer_id=None)
+    assert rule in sql and params["fx"] == guild.FIXTURE_TAG_PREFIX
+    one, one_params = wi.statement(scope="board", applied={"scope": "board", "_ref": "gwo_x"}, served=SERVED, cursor=None, limit=1,
+                                   developer_id=None)
+    assert rule not in one and "fx" not in one_params
+    for scope in ("mine", "all"):
+        other, other_params = wi.statement(scope=scope, applied={"scope": scope}, served=SERVED, cursor=None, limit=10, developer_id=7)
+        assert rule not in other and "fx" not in other_params, scope
+
+
+def test_the_desk_holds_no_second_copy_of_the_marker():
+    """One rule: the prefix is written once, in routers/guild.py; services/work_items.py reads it from there."""
+    src = inspect.getsource(wi)
+    assert '"fixture:' not in src and "'fixture:" not in src
+    assert "FIXTURE_TAG_PREFIX" in src and "no_fixture_tag_sql" in src

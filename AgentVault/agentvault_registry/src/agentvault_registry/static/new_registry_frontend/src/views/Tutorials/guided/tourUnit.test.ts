@@ -20,7 +20,9 @@ describe('the guided tours name the frame\'s own unit', () => {
   it('reads every tour (a loop over nothing passes)', () => {
     expect(TOURS.length).toBeGreaterThan(10)
     // fiat 9, token economy 5, the fleet 2, treasury, staking and disputes 1 each
-    expect(texts.filter(([, v]) => v.includes('{unit}')).length).toBe(19)
+    // 20 since V0680 80-TW: first-steps names its funding button as the page labels it, REQUEST {unit}
+    // 22 since V0681 80-F1: token economics' fiat step, behind its switch (its title and body)
+    expect(texts.filter(([, v]) => v.includes('{unit}')).length).toBe(22)
   })
 
   it('no tour names AVT, JDAY or BVT', () => {

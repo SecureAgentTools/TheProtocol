@@ -93,7 +93,8 @@ GATEWAY_TOOL_SCHEMAS: List[Dict[str, Any]] = [
         "description": (
             "Execute any tool on this server by name with a JSON arguments object. "
             "Authentication and audit are identical to calling the tool directly "
-            "(tier-2 tools accept an inline agent_jwt argument as usual)."
+            "(tier-2 tools accept an inline agent_jwt argument as usual). "
+            "The tool's group joins your account's learned listing (?mode=learned)."
         ),
         "inputSchema": {
             "type": "object",
@@ -117,7 +118,8 @@ GATEWAY_TOOL_SCHEMAS: List[Dict[str, Any]] = [
             "Enable one or more toolsets (buckets) for THIS session: subsequent tools/list "
             "responses include their tools. Persisted against your credential for 24h. "
             "Listing preference only: every tool stays callable via invokeTool regardless. "
-            "Re-fetch tools/list after calling."
+            "Re-fetch tools/list after calling. The toolsets also join your account's learned "
+            "listing (?mode=learned), which lists them at your later starts."
         ),
         "inputSchema": {
             "type": "object",
@@ -135,7 +137,8 @@ GATEWAY_TOOL_SCHEMAS: List[Dict[str, Any]] = [
         "description": (
             "Disable toolsets previously enabled for this session (or pass an empty array "
             "to clear the whole session selection and return to the default listing). "
-            "Re-fetch tools/list after calling."
+            "Re-fetch tools/list after calling. It also removes them (an empty array: every "
+            "toolset) from your account's learned listing."
         ),
         "inputSchema": {
             "type": "object",

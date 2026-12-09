@@ -152,6 +152,40 @@ async def validate_agent_card(
             elif _qp:
                 quantum_note = (_qac.sentence(_qp) + " Under QUANTUM_WORKLOADS_MODE=shadow a write is not refused for "
                                 "this; under on it is.")
+        # V0683 83-PH: the compute workload extension, the same way, under COMPUTE_WORKLOADS_MODE
+        from agentvault_registry.core.compute_mode import compute_workloads_mode
+        from agentvault_registry.services import compute_agent_card as _cac
+        if compute_workloads_mode() != "off":
+            import copy as _copy
+            from agentvault_registry.services.a2a_v1.compat import canonicalize_card_data
+            try:
+                _as_stored_c = canonicalize_card_data(_copy.deepcopy(validated_data))
+            except Exception:  # noqa: BLE001: the check reads the card as given when it cannot be canonicalized
+                _as_stored_c = validated_data
+            _cp = _cac.check(_as_stored_c)
+            if _cp and compute_workloads_mode() == "on":
+                _errors.append(_cac.sentence(_cp))
+            elif _cp:
+                compute_note = (_cac.sentence(_cp) + " Under COMPUTE_WORKLOADS_MODE=shadow a write is not refused for "
+                                "this; under on it is.")
+                quantum_note = f"{quantum_note} {compute_note}" if quantum_note else compute_note
+        # V0683 83-PB: the physical profile extension, the same way, under PHYSICAL_PROFILES_MODE
+        from agentvault_registry.core.physical_mode import physical_profiles_mode
+        from agentvault_registry.services import physical_agent_card as _pac
+        if physical_profiles_mode() != "off":
+            import copy as _copy
+            from agentvault_registry.services.a2a_v1.compat import canonicalize_card_data
+            try:
+                _as_stored_p = canonicalize_card_data(_copy.deepcopy(validated_data))
+            except Exception:  # noqa: BLE001: the check reads the card as given when it cannot be canonicalized
+                _as_stored_p = validated_data
+            _pp = _pac.check(_as_stored_p)
+            if _pp and physical_profiles_mode() == "on":
+                _errors.append(_pac.sentence(_pp))
+            elif _pp:
+                physical_note = (_pac.sentence(_pp) + " Under PHYSICAL_PROFILES_MODE=shadow a write is not refused for "
+                                 "this; under on it is.")
+                quantum_note = f"{quantum_note} {physical_note}" if quantum_note else physical_note
 
         if _errors:
             detail = "Card schema is valid but fails strict field checks:\n" + "\n".join(f"  - {e}" for e in _errors)

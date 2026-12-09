@@ -24,9 +24,8 @@ def verify_agent_token(
 ) -> str:
     """
     Verify agent authentication token with admin override capability.
-    
-    For MVP: Simple bearer token that contains the agent_id directly.
-    In production, this would validate against AgentVault v1.0.0.
+
+    The bearer must be an access token this TEG signed (POST /api/v1/auth/token); its agent_id is the caller.
     
     Admin Override (DEV ONLY):
     - Use admin API key as Bearer token
@@ -83,56 +82,18 @@ def verify_agent_token(
                        "Example: X-Act-As-Agent: did:cos:0a8daad0-c902-7878-d51c"
             )
     
-    # NORMAL AGENT AUTHENTICATION
-    # This is not the admin key, so proceed with normal agent authentication
-
-    # OWL-FIX (2026-03-07): Try JWT decode first.
-    # When OAUTH_FEDERATION_ENABLED=true, the registry proxy exchanges its JWT
-    # for a proper TEG HS256 access token and sends it as a Bearer token.
-    # Endpoints that import from core.security (not api.auth_enhanced) would
-    # otherwise return the raw "eyJ..." string as agent_id, breaking the
-    # claimant-match check in disputes and any other endpoint that compares
-    # agent_id to a DID. Decode here so all legacy endpoints benefit.
-    if token and len(token) > 20 and token.startswith("eyJ"):
-        try:
-            from .jwt_auth import jwt_service as _jwt_svc
-            decoded_agent_id = _jwt_svc.verify_token(token)
-            if decoded_agent_id:
-                return decoded_agent_id
-        except Exception:
-            pass  # Not a valid local JWT — fall through to MVP prefix logic
-    
-    # MVP: Token IS the agent_id
-    # Accept tokens that are either:
-    # 1. Already prefixed with "agent_" (e.g., "agent_test1")
-    # 2. Other test prefixes (e.g., "test_", "dispute_", "avtp_")
-    # 3. DID format (e.g., "did:agentvault:alice")
-    # 4. Simple alphanumeric IDs
-    
-    if not token:
-        raise HTTPException(
-            status_code=HTTP_401_UNAUTHORIZED,
-            detail="Missing authentication token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    
-    # Accept known DID formats only — reject arbitrary strings
-    if (token.startswith("did:theprotocol:") or
-        token.startswith("did:cos:") or
-        token.startswith("did:agentvault:") or
-        token.startswith("teg:system:") or
-        token.startswith("teg_system_")):
-        return token
-
-    # Accept agent- prefixed client_ids (used by registry proxy via X-Act-As-Agent)
-    if token.startswith("agent-"):
-        return token
-
-    # Reject all other tokens
-    logger.warning(f"TEG auth rejected unknown token format (length={len(token)}, prefix={token[:10]})")
+    # NORMAL AGENT AUTHENTICATION: only an access token this TEG signed (POST /api/v1/auth/token mints it; the
+    # registry's proxy sends one on every agent call), the check the money routes use (api/auth.py).
+    # V0682 82-S1: a bare id (a string that starts like an agent's or a system account's id) is no longer taken as
+    # proof of being that account; it made whoever reached this TEG any agent on the routes that ask this check.
+    from .jwt_auth import jwt_service as _jwt_svc
+    agent_id = _jwt_svc.verify_token(token) if token else None
+    if agent_id:
+        return agent_id
+    logger.warning(f"TEG auth rejected an agent token that this TEG did not sign or that expired (length={len(token or '')})")
     raise HTTPException(
         status_code=HTTP_401_UNAUTHORIZED,
-        detail="Invalid agent token format",
+        detail="Invalid or expired authentication token: an agent token from POST /api/v1/auth/token is required",
         headers={"WWW-Authenticate": "Bearer"},
     )
 

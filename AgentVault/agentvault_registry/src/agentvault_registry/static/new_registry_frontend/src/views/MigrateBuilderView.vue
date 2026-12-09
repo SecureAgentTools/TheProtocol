@@ -13,14 +13,14 @@
       <p class="mb-privacy" data-testid="mb-privacy"><Icon name="mdi:lock" /> {{ t('migrate.build.privacy', 'A sample you paste or choose never leaves your browser, and it is not kept when you leave this page. Nothing is sent anywhere unless you save a draft.') }}</p>
     </header>
 
-    <div class="mb-bar" role="status" data-testid="mb-bar">
-      <span class="mb-bar-s" :class="{ ok: kit.check.ok && !pv.fieldProblems.length }">{{ barWords }}</span>
+    <div class="mb-bar" role="status" data-testid="mb-bar" data-tour="migrate-bar">
+      <span class="mb-bar-s" :class="{ ok: kit.check.ok && !pv.fieldProblems.length, wait: untouched }">{{ barWords }}</span>
       <a href="#mb-out" class="mb-bar-a" data-testid="mb-bar-go" @click.prevent="goOut">{{ t('migrate.build.barGo', 'Files and checks') }}</a>
     </div>
 
     <div class="mb-grid">
       <div class="mb-col">
-        <section class="mb-card">
+        <section class="mb-card" data-tour="migrate-what">
           <h2><span class="mb-n">1</span>{{ t('migrate.build.s1', 'What is moving') }}</h2>
           <div class="mb-row2">
             <label class="mb-f"><span>{{ t('migrate.build.name', 'Name') }}</span><input v-model="s.name" data-testid="mb-name" class="mb-in mono" spellcheck="false" autocapitalize="off" placeholder="orders-to-pg" /><small>{{ t('migrate.build.nameHint', 'lowercase letters, digits and dashes') }}</small></label>
@@ -55,7 +55,7 @@
           <PluginConfigForm v-if="snkPlugin" :key="'snk-' + s.sink.type" role="sink" :schema="snkPlugin.config_schema" :config="s.sink.config" prefix="TARGET" />
         </section>
 
-        <section class="mb-card">
+        <section class="mb-card" data-tour="migrate-mapping">
           <h2><span class="mb-n">4</span>{{ t('migrate.build.s4', 'A sample, and the mapping') }}</h2>
           <div class="mb-row2">
             <label class="mb-f"><span>{{ t('migrate.build.sampleFormat', 'Sample format') }}</span>
@@ -144,8 +144,9 @@
           <pre class="mb-yaml" data-testid="mb-yaml" tabindex="0">{{ shown }}</pre>
 
           <h3 class="mb-h3">{{ t('migrate.build.problems', 'The library\'s checks') }}</h3>
-          <div data-testid="mb-problems">
-            <p v-if="kit.check.ok" class="mb-ok"><Icon name="mdi:check-circle" /> {{ t('migrate.build.nothing', 'Nothing to fix: the library would take this kit.') }}</p>
+          <div data-testid="mb-problems" data-tour="migrate-checks">
+            <p v-if="untouched" class="mb-note" data-testid="mb-checks-waiting">{{ t('migrate.build.checksWait', 'The library\'s checks read your template here once you start filling it in.') }}</p>
+            <p v-else-if="kit.check.ok" class="mb-ok"><Icon name="mdi:check-circle" /> {{ t('migrate.build.nothing', 'Nothing to fix: the library would take this kit.') }}</p>
             <ul v-else class="mb-problems">
               <li v-for="(p, i) in kit.check.problems" :key="i"><span class="mb-rule">{{ p.rule }}</span> {{ p.sentence }}</li>
             </ul>
@@ -175,7 +176,7 @@
           </div>
           <p v-if="!kit.check.ok" class="mb-note">{{ t('migrate.build.fixFirst', 'Fix what the checks list, and the files can be downloaded.') }}</p>
 
-          <div class="mb-save">
+          <div class="mb-save" data-tour="migrate-save">
             <template v-if="canSave">
               <button type="button" class="mb-btn" data-testid="mb-save" :disabled="!kit.check.ok || busy" @click="save">{{ t('migrate.build.save', 'Save as a private draft') }}</button>
               <p v-if="saved" class="mb-ok" data-testid="mb-saved"><Icon name="mdi:check-circle" /> {{ tp('migrate.build.savedAs', 'Saved as a private draft: {id}, version {v}.', { id: saved.template_id, v: saved.version }) }}
@@ -201,7 +202,7 @@ import PluginConfigForm from '@/components/migrate/PluginConfigForm.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useAuthStore } from '@/stores/auth'
 import { AS_TYPES, CASES, regexWarnings } from '@/services/proxy/mapping'
-import { KINDS, SOURCES_FOR, WRITERS_FOR, buildKit, sniffFormat, mappingFields, newField, parametersFor, parseSample, plugin, preview, skeleton, type BuilderState, type FieldRow, type Kind } from '@/services/migrate/builder'
+import { KINDS, SOURCES_FOR, WRITERS_FOR, buildKit, isUntouched, sniffFormat, mappingFields, newField, parametersFor, parseSample, plugin, preview, skeleton, type BuilderState, type FieldRow, type Kind } from '@/services/migrate/builder'
 import { kindWords } from '@/services/migrate/templates'
 import { createTemplate, publishVersion } from '@/services/api/workflowTemplates'
 
@@ -228,6 +229,7 @@ watch(() => s.sample.text, (x) => { if (!formatChosen.value && x.trim()) s.sampl
 const srcPlugin = computed(() => plugin('source', s.source.type))
 const snkPlugin = computed(() => plugin('sink', s.sink.type))
 const kit = computed(() => buildKit(s))
+const untouched = computed(() => isUntouched(s))   // V0681 80-F1: the checks wait for the person's first edit
 const pv = computed(() => preview(s))
 const params = computed(() => parametersFor(s))
 const columns = computed(() => { const rows = parseSample(s.sample.text, s.sample.format).rows; return rows.length ? Object.keys(rows[0]) : [] })
@@ -236,7 +238,8 @@ const base = computed(() => (s.source.type === 'filedrop' || s.source.type === '
 
 const barWords = computed(() => {
   const n = kit.value.check.problems.length + pv.value.fieldProblems.length
-  const checks = n === 0 ? t('migrate.build.barOk', 'Nothing to fix') : n === 1 ? t('migrate.build.barOne', '1 thing to fix') : tp('migrate.build.barMany', '{n} things to fix', { n })
+  // V0681 80-F1: an untouched draft's checks wait (the panel says so), so the bar asks for the first edit instead of counting in red
+  const checks = untouched.value ? t('migrate.build.barWait', 'Start filling in the template') : n === 0 ? t('migrate.build.barOk', 'Nothing to fix') : n === 1 ? t('migrate.build.barOne', '1 thing to fix') : tp('migrate.build.barMany', '{n} things to fix', { n })
   return pv.value.taken ? `${checks} · ${tp('migrate.build.barRows', '{m} of {n} rows mapped', { m: pv.value.mapped, n: pv.value.taken })}` : checks
 })
 // The app shell sets overflow-x: hidden on <html>, which makes <html> a scroll container of its own height: position: sticky then has nothing to stick to
@@ -429,7 +432,7 @@ async function publish() {
   .mb-out.sheet { display: grid; align-content: start; position: fixed; inset: 0; z-index: 10000; overflow: auto; padding: 0 .8rem 4rem; background: #05080c; }
   .mb-out.sheet .mb-sheet-close { display: inline-flex; position: sticky; top: 0; z-index: 1; justify-self: stretch; margin: 0 -.8rem .8rem; border-radius: 0; min-height: 48px; background: #0a1218; border-width: 0 0 1px; }
   .mb-bar { display: flex; position: sticky; bottom: 0; z-index: 5; justify-content: space-between; align-items: center; gap: .8rem; margin: 0 -.8rem; padding: .6rem .8rem calc(.6rem + env(safe-area-inset-bottom)); background: rgba(6,12,18,.94); border-top: 1px solid rgba(var(--cyan-rgb), .3); backdrop-filter: blur(6px); }
-  .mb-bar-s { font-size: .8rem; color: #fca5a5; } .mb-bar-s.ok { color: #34d399; }
+  .mb-bar-s { font-size: .8rem; color: #fca5a5; } .mb-bar-s.ok { color: #34d399; } .mb-bar-s.wait { color: #94a3b8; }
   .mb-bar-a { color: var(--cyan); font: 700 11px/1 var(--mono); letter-spacing: .05em; text-transform: uppercase; text-decoration: none; min-height: 32px; display: inline-flex; align-items: center; }
 }
 @media (max-width: 640px) {

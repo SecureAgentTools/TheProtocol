@@ -37,6 +37,7 @@ class ErrorCode(str, Enum):
     BIZ_REPUTATION_ALREADY_SIGNALED = "BIZ_005"
     BIZ_INVALID_TRANSACTION_STATE = "BIZ_006"
     BIZ_FEE_CONFIG_MISSING = "BIZ_007"
+    BIZ_FUNDS_HELD = "BIZ_008"   # V0682 82-FH: the account's funds are held (core/funds_hold), 423
     
     # System
     SYS_DATABASE_ERROR = "SYS_001"

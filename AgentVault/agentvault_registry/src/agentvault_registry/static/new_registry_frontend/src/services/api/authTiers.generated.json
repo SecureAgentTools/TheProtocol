@@ -2,9 +2,9 @@
  "version": 2,
  "source": "agentvault_registry/core/auth_tiers.py (the FastAPI dependency tree, registration order)",
  "counts": {
-  "a": 210,
-  "e": 126,
-  "d": 9
+  "a": 212,
+  "e": 127,
+  "d": 11
  },
  "routes": [
   [
@@ -734,6 +734,21 @@
   ],
   [
    "GET",
+   "/api/v1/agents/me/evidence-anchors",
+   "a"
+  ],
+  [
+   "GET",
+   "/api/v1/agents/{did}/evidence-anchors",
+   "d"
+  ],
+  [
+   "DELETE",
+   "/api/v1/agents/{did}/evidence-key",
+   "d"
+  ],
+  [
+   "GET",
    "/api/v1/liability/mandates/{mid}/for-agent",
    "a"
   ],
@@ -888,6 +903,11 @@
    "e"
   ],
   [
+   "GET",
+   "/api/v1/physical/agents/{agent_did}",
+   "e"
+  ],
+  [
    "POST",
    "/api/v1/quantum/acceptance",
    "a"
@@ -905,6 +925,11 @@
   [
    "POST",
    "/api/v1/acceptance/verdicts",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/acceptance/openings",
    "a"
   ],
   [

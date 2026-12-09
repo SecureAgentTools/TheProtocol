@@ -2,12 +2,18 @@
 
 Default-OFF (`FORENSIC_SCANNER_ENABLED=false`). Leader-elected periodic worker:
 each cycle it runs the registry-DB stuck-rail inventory + the EventStore detector
-scan and upserts an "Open Findings" inbox (`forensic_findings`, created on first
-run) with first_seen / last_seen / ack. Pure read-of-source + write-to-own-table
+scan and upserts an "Open Findings" inbox (`forensic_findings`, migration 0306)
+with first_seen / last_seen / ack. Pure read-of-source + write-to-own-table
 — it NEVER moves money. Mirrors the keeper/worker lifecycle (BackgroundWorker).
 
-Ships inert: with the flag off, start() is a no-op, the table is never created,
-and the registry boots unchanged. Enable per-frame after review.
+Ships inert: with the flag off, start() is a no-op and the registry boots unchanged.
+Enable per-frame after review.
+
+V0682 82-S3 (F8): a rail that fails, or a store scan that fails or answers anything but 200, is a finding source this
+cycle could not read. The cycle still keeps what it read, logs each failure as a warning and is stamped an error through
+the worker vitals with the failures named (`_fail`), so a scanner that cannot read shows as failing (its last success
+stops moving, the inbox says so) instead of as an empty, clean inbox. The table comes from migration 0306; the cycle no
+longer creates it.
 """
 from __future__ import annotations
 
@@ -21,6 +27,7 @@ from sqlalchemy import text
 from ..es_ssl_helper import get_httpx_verify
 
 from ..database import get_db_context
+from ..services import forensic_findings
 from ._worker_base import BackgroundWorker
 
 logger = logging.getLogger(__name__)
@@ -30,24 +37,10 @@ def _truthy(v: Optional[str]) -> bool:
     return (v or "").strip().lower() in ("1", "true", "yes", "on")
 
 
-_DDL = """
-CREATE TABLE IF NOT EXISTS forensic_findings (
-  finding_key  text PRIMARY KEY,
-  source       text NOT NULL,
-  severity     text NOT NULL,
-  title        text NOT NULL,
-  detail       text,
-  count        bigint,
-  amount       numeric(36,18),
-  currency     text,
-  frame        text,
-  status       text NOT NULL DEFAULT 'open',
-  first_seen   timestamptz NOT NULL DEFAULT now(),
-  last_seen    timestamptz NOT NULL DEFAULT now(),
-  acked_at     timestamptz,
-  acked_by     text
-)
-"""
+def scanner_enabled() -> bool:
+    """The scanner's switch, read as its worker reads it; the findings inbox asks the same function."""
+    return _truthy(os.getenv("FORENSIC_SCANNER_ENABLED", "false"))
+
 
 # Registry-DB rails (mirror admin_health.forensics_inventory). (key, sql, severity, title, detail)
 _RAILS: List[Tuple[str, str, str, str, str]] = [
@@ -120,17 +113,14 @@ class ForensicScanner(BackgroundWorker):
     cold_start_delay_sec = 45
 
     def _should_run(self) -> bool:
-        return _truthy(os.getenv("FORENSIC_SCANNER_ENABLED", "false"))
+        return scanner_enabled()
 
     async def _cycle_once(self) -> None:
         frame = self._registry_id
         found: List[Dict[str, Any]] = []
+        failed: List[str] = []      # the sources this cycle could not read, named
 
         async with get_db_context() as db:
-            # Ensure the inbox table exists (idempotent; only when the worker is enabled).
-            await db.execute(text(_DDL))
-            await db.commit()
-
             # 1) Registry-DB rails — each isolated (timeout seatbelt + rollback on error).
             for key, sql, sev, title, detail in _RAILS:
                 try:
@@ -148,7 +138,8 @@ class ForensicScanner(BackgroundWorker):
                         await db.rollback()
                     except Exception:
                         pass
-                    logger.debug(f"[forensic_scanner] rail {key} skipped: {e}")
+                    failed.append(f"rail {key}: {type(e).__name__}")
+                    logger.warning(f"[forensic_scanner] rail {key} could not be read: {type(e).__name__}: {e}")
 
             # 2) EventStore detector scan (actionable findings only — skip 'info').
             try:
@@ -159,7 +150,10 @@ class ForensicScanner(BackgroundWorker):
                 async with httpx.AsyncClient(timeout=30.0, verify=get_httpx_verify()) as client:
                     r = await client.get(f"{es_url}/api/v1/forensics/scan",
                                          headers={"X-Internal-Key": es_key})
-                if r.status_code == 200:
+                if r.status_code != 200:
+                    failed.append(f"store scan answered {r.status_code}")
+                    logger.warning(f"[forensic_scanner] the store's scan answered {r.status_code}")
+                else:
                     for f in (r.json().get("findings") or []):
                         if f.get("severity") == "info":
                             continue
@@ -168,25 +162,23 @@ class ForensicScanner(BackgroundWorker):
                                       "detail": f.get("detail"), "count": f.get("count"),
                                       "amount": None, "currency": None, "frame": frame})
             except Exception as e:  # noqa: BLE001
-                logger.debug(f"[forensic_scanner] ES scan skipped: {e}")
+                failed.append(f"store scan: {type(e).__name__}")
+                logger.warning(f"[forensic_scanner] the store's scan could not be read: {type(e).__name__}: {e}")
 
-            # 3) Upsert — keep an acked finding acked unless its count grows.
+            # 3) Upsert: V0683 83-SW, through the inbox's one writer (services/forensic_findings), which keeps a
+            #    person's decision (acked, resolved, dismissed) unless the finding grew.
             for f in found:
-                await db.execute(text(
-                    "INSERT INTO forensic_findings "
-                    "(finding_key, source, severity, title, detail, count, amount, currency, frame, last_seen) "
-                    "VALUES (:k,:src,:sev,:t,:d,:n,:amt,:cur,:fr, now()) "
-                    "ON CONFLICT (finding_key) DO UPDATE SET "
-                    "last_seen=now(), count=excluded.count, severity=excluded.severity, detail=excluded.detail, "
-                    "status=CASE WHEN forensic_findings.status='acked' AND excluded.count <= forensic_findings.count "
-                    "THEN 'acked' ELSE 'open' END"
-                ), {"k": f["finding_key"], "src": f["source"], "sev": f["severity"], "t": f["title"],
-                    "d": f.get("detail"), "n": f.get("count"), "amt": f.get("amount"),
-                    "cur": f.get("currency"), "fr": f.get("frame")})
+                await forensic_findings.upsert(
+                    db, key=f["finding_key"], source=f["source"], severity=f["severity"], title=f["title"],
+                    detail=f.get("detail"), count=f.get("count"), amount=f.get("amount"),
+                    currency=f.get("currency"), frame=f.get("frame"))
             await db.commit()
 
-        self._stats = {"open_findings": len(found)}
-        logger.info(f"[forensic_scanner] cycle: {len(found)} active finding(s) upserted")
+        self._stats = {"open_findings": len(found), "failed": failed}
+        logger.info(f"[forensic_scanner] cycle: {len(found)} active finding(s) upserted"
+                    + (f"; could not read: {', '.join(failed)}" if failed else ""))
+        if failed:
+            self._fail("could not read: " + "; ".join(failed))
 
 
 _singleton: Optional[ForensicScanner] = None

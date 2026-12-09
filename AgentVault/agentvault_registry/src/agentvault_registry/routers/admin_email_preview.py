@@ -66,6 +66,19 @@ _SAMPLE_CONTEXT: Dict[str, Dict[str, Any]] = {
         # the backend's `timedelta(hours=1)` reset-token TTL (2026-05-10 fix).
         "expiry_hours": 1,
     },
+    # V0683 83-DW: a waiting device removal's notice, in the shape services/device_removal._mail sends (its link is
+    # built from the console URL like the reset link; the token here is a placeholder)
+    "device_removal_notice": {
+        "headline_text": "A device removal waits 24 hours",
+        "body_text": ("Chrome on Android stops confirming actions for you at 2026-12-07 10:00:00 UTC. It was asked with your "
+                      "authenticator code. Not you? Cancel it on one of your enrolled devices: Pocket, Approvals, or "
+                      "with the button in this notice's mail."),
+        "rows": [("Devices", "Chrome on Android"), ("Takes effect", "2026-12-07 10:00:00 UTC"),
+                 ("Asked", "with your authenticator code")],
+        "cta_url": "https://theprotocol.cloud/ui/#/device-removal/cancel?token=sample",
+        "cta_label": "CANCEL THIS REMOVAL",
+        "link_until": "2026-12-07 10:00:00 UTC",
+    },
     "funding_approved": {
         "request_id": 42,
         "approved_amount": "5000",

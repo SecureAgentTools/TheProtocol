@@ -7,11 +7,15 @@
  * carried; you revoke a grant in one press. A grant you hold shows the reads its scope serves; an answer never carries the account's e-mail address, a password, a key, a secret,
  * two-factor material, a sign-in credential or a direct message (the registry removes them by field name and by the shape of the value), and text a person wrote is shown as written (V0674 74-W29:
  * free text is not scrubbed, so the line says so). The rules are the server's (services/audit_grants.py); this panel only carries them.
+ *
+ * V0683 83-GR: a ledger read (search, one transaction's legs, the ledger checks) takes a question: the read's button opens its form, the form names
+ * what is missing or too wide, and the read log shows each read's question beside it, to the auditor and to the audited party alike.
  */
 import { computed, onMounted, ref } from 'vue'
 import { appLocale } from '@/services/appLocale'
 import { apiClient } from '@/services/api/client'
-import { auditGrantsApi, FRAME_SCOPES, grantsInOrder, issueProblems, MAX_DAYS, type AuditGrant, type AuditOpening, type AuditRead, type ScopeKind } from '@/services/api/auditGrants'
+import { auditGrantsApi, FRAME_SCOPES, grantsInOrder, issueProblems, LEDGER_LIMIT_MAX, LEDGER_READS, LEDGER_WINDOW_DAYS, ledgerQuestion, MAX_DAYS, questionProblems,
+  questionWords, type AuditGrant, type AuditOpening, type AuditRead, type LedgerForm, type ScopeKind } from '@/services/api/auditGrants'
 import { refusalWords } from '@/services/api/regulatoryAdmin'
 import { openingProblems } from '@/services/regulatory'
 import { useAuthStore } from '@/stores/auth'
@@ -21,7 +25,7 @@ import Icon from '@/components/Icon.vue'
 import JsonViewer from '@/components/common/JsonViewer.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 
-const { t } = useI18n()
+const { t, tp } = useI18n()
 /** V0674 74-W29: a grant's state as a word in the person's language (the server's code stays in the data attribute and the class). */
 const stateWord = (s: unknown): string => grantStateLabel(s, t)
 const auth = useAuthStore()
@@ -145,12 +149,40 @@ async function toggleReads(g: AuditGrant) {
   }
 }
 
-async function read(g: AuditGrant, name: string) {
+// V0683 83-GR: a read that takes a question opens its form; any other read is read at once
+const askRead = ref<Record<string, string>>({})
+const askForm = ref<Record<string, LedgerForm>>({})
+const askProblem = ref<Record<string, string[]>>({})
+
+function pick(g: AuditGrant, name: string) {
+  if (!LEDGER_READS[name]) { void read(g, name); return }
+  askForm.value = { ...askForm.value, [g.id]: askForm.value[g.id] || { order: 'desc' } }
+  askProblem.value = { ...askProblem.value, [g.id]: [] }
+  askRead.value = { ...askRead.value, [g.id]: askRead.value[g.id] === name ? '' : name }
+}
+
+async function ask(g: AuditGrant) {
+  const name = askRead.value[g.id]
+  if (!name) return
+  const form = askForm.value[g.id] || {}
+  const bad = questionProblems(name, form)
+  askProblem.value = { ...askProblem.value, [g.id]: bad }
+  if (bad.length) return
+  await read(g, name, ledgerQuestion(name, form))
+}
+
+function problemWords(codes: string[], read: string): string[] {
+  return codes.map((c) => c === 'transaction' ? t('auditAccess.qTx', 'a transaction id')
+    : c === 'window' ? tp('auditAccess.qWindow', 'a window of at most {days} days, its start before its end', { days: LEDGER_WINDOW_DAYS[read] ?? '' })
+      : c === 'limit' ? tp('auditAccess.qLimit', '1 to {max} a page', { max: LEDGER_LIMIT_MAX }) : c)
+}
+
+async function read(g: AuditGrant, name: string, params?: Record<string, string>) {
   busy.value = `${g.id}:${name}`
   msg.value = ''
   answer.value = null
   try {
-    const r = await auditGrantsApi.read(g.id, name)
+    const r = params ? await auditGrantsApi.read(g.id, name, params) : await auditGrantsApi.read(g.id, name)
     answer.value = { grant: g.id, read: name, data: r.data }
   } catch (e: any) {
     msgOk.value = false
@@ -215,9 +247,17 @@ function when(iso: string | null): string {
 function scopeLabel(g: AuditGrant): string {
   if (g.scope_kind === 'frame_money') return t('auditAccess.scopeFrameMoney', 'this frame: its money')
   if (g.scope_kind === 'frame_compliance') return t('auditAccess.scopeFrameCompliance', 'this frame: its money and its compliance record')
-  if (g.scope_kind === 'developer') return t('auditAccess.scopeAccount', 'an account')
+  // V0681 80-F2: the list names what a grant covers (scope_name), so a grant someone else's organization gave you reads by its name too
+  if (g.scope_kind === 'developer') return g.scope_name || t('auditAccess.scopeAccount', 'an account')
   const o = ownedOrgs.value.find(x => x.id === g.scope_ref)
-  return o ? o.name : t('auditAccess.scopeOrganization', 'an organization')
+  return o ? o.name : g.scope_name || t('auditAccess.scopeOrganization', 'an organization')
+}
+
+/** V0681 80-F2: who granted it, by the name the registry gives the account; never a developer number (it read "from developer #5003"). */
+function grantorWords(g: AuditGrant): string {
+  return g.granted_by_name
+    ? tp('auditAccess.fromNamed', 'from {name}', { name: g.granted_by_name })
+    : t('auditAccess.fromUnnamed', 'from an account with no public name')
 }
 
 onMounted(() => { void load(); void loadOrgs() })
@@ -278,7 +318,7 @@ onMounted(() => { void load(); void loadOrgs() })
 
     <ReadFailedNotice v-if="listRead === 'failed'" :retry="load" />
     <template v-else>
-      <div class="aap-h">{{ t('auditAccess.aboutTitle', 'Access to your data') }}</div>
+      <div class="aap-h" data-tour="aud-about">{{ t('auditAccess.aboutTitle', 'Access to your data') }}</div>
       <div v-if="listRead === 'loading'" class="aap-empty">{{ t('auditAccess.loading', 'Reading your grants…') }}</div>
       <div v-else-if="!aboutSorted.length" class="aap-empty">
         <Icon name="mdi:shield-account" /> {{ t('auditAccess.aboutEmpty', 'Nobody holds read access to your account or your organizations.') }}
@@ -307,33 +347,69 @@ onMounted(() => { void load(); void loadOrgs() })
           <li v-if="!(readsOf[g.id] as AuditRead[]).length" class="aap-muted">{{ t('auditAccess.noReads', 'Nothing has been read under this grant.') }}</li>
           <li v-for="(r, i) in (readsOf[g.id] as AuditRead[])" :key="i">
             <span class="aap-mono">{{ r.read_name }}</span> · {{ when(r.read_at) }} · {{ r.rows_returned }} {{ t('auditAccess.rows', 'rows') }}
+            <span v-if="r.question" class="aap-muted" data-testid="aap-read-question"> · {{ t('auditAccess.question', 'asked:') }} {{ questionWords(r.question) }}</span>
           </li>
         </ul>
       </div>
 
-      <div class="aap-h">{{ t('auditAccess.heldTitle', 'Access you hold') }}</div>
+      <div class="aap-h" data-tour="aud-held">{{ t('auditAccess.heldTitle', 'Access you hold') }}</div>
       <div v-if="listRead === 'ok' && !heldSorted.length" class="aap-empty">{{ t('auditAccess.heldEmpty', 'You hold no audit grant.') }}</div>
-      <div v-for="g in heldSorted" :key="g.id" class="aap-grant" :data-state="g.state" data-testid="audit-access-held">
+      <div v-for="g in heldSorted" :key="g.id" class="aap-grant" :data-state="g.state" data-testid="audit-access-held" data-tour="aud-held-grant">
         <div class="aap-grant-main">
           <span :class="['aap-state', `aap-state--${g.state}`]">{{ stateWord(g.state) }}</span>
           <span class="aap-scope-name">{{ scopeLabel(g) }}</span>
-          <span class="aap-muted">{{ t('auditAccess.from', 'from developer') }} #{{ g.granted_by_developer_id }}</span>
+          <span class="aap-muted" data-testid="audit-access-grantor">{{ grantorWords(g) }}</span>
         </div>
         <div class="aap-purpose">{{ g.purpose }}</div>
         <div class="aap-meta">{{ t('auditAccess.ends', 'ends') }} {{ when(g.expires_at) }} · {{ g.read_count }} {{ t('auditAccess.readsWord', 'reads') }}</div>
-        <div v-if="g.state === 'live'" class="aap-actions">
+        <div v-if="g.state === 'live'" class="aap-actions" data-tour="aud-reads">
           <button v-for="r in g.reads_available" :key="r.name" class="aap-btn aap-btn--quiet" :title="r.reads"
-                  :disabled="busy === `${g.id}:${r.name}`" @click="read(g, r.name)">
+                  :disabled="busy === `${g.id}:${r.name}`" :data-testid="`aap-read-${r.name}`" @click="pick(g, r.name)">
             <Icon name="mdi:magnify" /> {{ r.name }}
           </button>
-          <button class="aap-btn aap-btn--no" :disabled="busy === g.id" @click="revoke(g)">{{ t('auditAccess.return', 'Return it') }}</button>
+          <button class="aap-btn aap-btn--no" :disabled="busy === g.id" @click="revoke(g)" data-tour="aud-return">{{ t('auditAccess.return', 'Return it') }}</button>
         </div>
+        <!-- V0683 83-GR: a ledger read's question -->
+        <form v-if="g.state === 'live' && askRead[g.id] && askForm[g.id]" class="aap-ask" data-testid="aap-ask-form" @submit.prevent="ask(g)">
+          <div class="aap-h2">{{ t('auditAccess.askTitle', 'The question') }} · <span class="aap-mono">{{ askRead[g.id] }}</span></div>
+          <div v-if="askRead[g.id] !== 'ledger_trace'" class="aap-row2">
+            <label class="aap-days">{{ t('auditAccess.qFrom', 'From') }}
+              <input v-model="askForm[g.id].start" class="aap-input" type="datetime-local" data-testid="aap-q-start" /></label>
+            <label class="aap-days">{{ t('auditAccess.qUntil', 'Until') }}
+              <input v-model="askForm[g.id].end" class="aap-input" type="datetime-local" data-testid="aap-q-end" /></label>
+          </div>
+          <template v-if="askRead[g.id] === 'ledger_search'">
+            <input v-model="askForm[g.id].event_type" class="aap-input" spellcheck="false" data-testid="aap-q-types"
+                   :placeholder="t('auditAccess.eventTypesPh', 'Event types, separated by commas (empty: every type)')"
+                   :aria-label="t('auditAccess.eventTypesPh', 'Event types, separated by commas (empty: every type)')" />
+            <input v-model="askForm[g.id].party" class="aap-input" spellcheck="false" data-testid="aap-q-party"
+                   :placeholder="t('auditAccess.partyPh', 'One of the grant\'s accounts (its DID), if any')"
+                   :aria-label="t('auditAccess.partyPh', 'One of the grant\'s accounts (its DID), if any')" />
+          </template>
+          <input v-if="askRead[g.id] !== 'ledger_findings'" v-model="askForm[g.id].transaction_id" class="aap-input" spellcheck="false"
+                 data-testid="aap-q-tx" :placeholder="t('auditAccess.txPh', 'A transaction id')" :aria-label="t('auditAccess.txPh', 'A transaction id')" />
+          <div v-if="askRead[g.id] === 'ledger_search'" class="aap-row2">
+            <label class="aap-days">{{ t('auditAccess.perPage', 'Per page') }}
+              <input v-model="askForm[g.id].limit" class="aap-input aap-input--num" type="number" min="1" :max="LEDGER_LIMIT_MAX" data-testid="aap-q-limit" /></label>
+            <select v-model="askForm[g.id].order" class="aap-input" data-testid="aap-q-order" :aria-label="t('auditAccess.qOrder', 'Order')">
+              <option value="desc">{{ t('auditAccess.newestFirst', 'Newest first') }}</option>
+              <option value="asc">{{ t('auditAccess.oldestFirst', 'Oldest first') }}</option>
+            </select>
+          </div>
+          <div v-if="(askProblem[g.id] || []).length" class="aap-problems" data-testid="aap-q-problems">
+            {{ t('auditAccess.fix', 'Complete:') }} {{ problemWords(askProblem[g.id], askRead[g.id]).join(', ') }}
+          </div>
+          <p class="aap-muted">{{ t('auditAccess.outsideNote', 'Parties outside the grant read as "outside party 1, 2 …", the same number within one answer. The question is written to the read log beside the read.') }}</p>
+          <button class="aap-btn" type="submit" :disabled="busy === `${g.id}:${askRead[g.id]}`" data-testid="aap-q-ask">
+            <Icon name="mdi:magnify" /> {{ t('auditAccess.ask', 'Read') }}
+          </button>
+        </form>
         <div v-if="answer && answer.grant === g.id" class="aap-answer">
           <JsonViewer :data="answer.data" :label="answer.read" />
         </div>
 
         <!-- V0674 74-RF2: openings, asked under a live grant over an account or an organization -->
-        <div v-if="canOpen(g)" class="aap-openings" :data-testid="`aap-openings-${g.id}`">
+        <div v-if="canOpen(g)" class="aap-openings" :data-testid="`aap-openings-${g.id}`" data-tour="aud-openings">
           <div class="aap-h2">{{ t('auditAccess.openingsTitle', 'Openings') }}</div>
           <p class="aap-muted">
             {{ t('auditAccess.openingsSub', 'An opening shows what one attested commitment holds, sealed to a key you name. You name the key, then ask by the attestation\'s id; the audited agent delivers it.') }}
@@ -409,6 +485,7 @@ onMounted(() => { void load(); void loadOrgs() })
 .aap-reads { margin: 0; padding-left: 16px; font-size: 11px; color: var(--cmd-text, #d7e3ef); }
 .aap-mono { font-family: var(--font-mono, monospace); }
 .aap-answer { margin-top: 4px; }
+.aap-ask { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px dashed rgba(120 140 160 / 0.3); border-radius: 8px; }
 .aap-openings { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; padding-top: 10px; border-top: 1px solid rgba(120 140 160 / 0.18); }
 .aap-h2 { font-size: 10.5px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--cmd-text-muted, #758296); }
 </style>

@@ -37,6 +37,38 @@ export interface RegulatedPlate {
   demonstration: boolean
 }
 
+/** V0680 80-MP: one header line per regulator, however many of its certificates verified: its scopes once each, in the order its
+ *  certificates came; DEMONSTRATION when any of them is one; the end as the last of their ends; and how many certificates it stands
+ *  for. The plates themselves stay one per certificate (the jurisdiction profile reads each against its act). */
+export interface RegulatorLine {
+  authority: string
+  regulatorTrustDomain: string
+  scopes: string[]
+  expiresAt: string | null
+  demonstration: boolean
+  certificates: number
+}
+
+export function regulatorLines(plates: RegulatedPlate[]): RegulatorLine[] {
+  const lines: RegulatorLine[] = []
+  const byKey = new Map<string, RegulatorLine>()
+  for (const p of plates) {
+    const key = normTd(p.regulatorTrustDomain) || `authority:${p.authority}`
+    let line = byKey.get(key)
+    if (!line) {
+      line = { authority: p.authority, regulatorTrustDomain: normTd(p.regulatorTrustDomain), scopes: [], expiresAt: null, demonstration: false, certificates: 0 }
+      byKey.set(key, line)
+      lines.push(line)
+    }
+    const scope = [p.jurisdiction, p.domain].filter(Boolean).join(' · ')
+    if (scope && !line.scopes.includes(scope)) line.scopes.push(scope)
+    if (p.expiresAt && (!line.expiresAt || Date.parse(p.expiresAt) > Date.parse(line.expiresAt))) line.expiresAt = p.expiresAt
+    line.demonstration = line.demonstration || p.demonstration
+    line.certificates += 1
+  }
+  return lines
+}
+
 export interface RegulatorFramePlate {
   kind: 'regulator_frame'
   authority: string

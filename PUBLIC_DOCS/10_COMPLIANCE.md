@@ -118,7 +118,7 @@ You declare, inside your own jurisdiction profile, which acts need a recorded au
 | Act | Covers |
 |---|---|
 | `exchange.listing` | approving a listing |
-| `exchange.ipo` | opening a launch allocation |
+| `exchange.launch` | opening a launch allocation (its id before V0680 was `exchange.ipo`, which a card, a profile or a certificate may still say: it means this act) |
 | `fiat.lane` | creating a fiat checkout (the fiat lane is switched off on the production frames) |
 | `registry.operation` | your deployment's own operating licence: recorded and published, never gated |
 

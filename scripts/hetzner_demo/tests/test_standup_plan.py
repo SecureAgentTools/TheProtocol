@@ -17,6 +17,7 @@ import subprocess
 import sys
 
 import pytest
+from _pinned_source import registry_source
 
 HERE = pathlib.Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("standup_driver_plan", HERE.parent / "standup_driver.py")
@@ -25,6 +26,14 @@ _spec.loader.exec_module(drv)
 
 READ_ONLY_COMMANDS = (("docker", "image", "inspect"), ("docker", "ps"), ("docker", "network", "inspect"),
                       ("docker", "manifest", "inspect"), ("docker", "run", "--rm"), ("ss",), ("dig",))
+# 82-CA: the driver reads the provisioner from the AgentVault commit's objects (pinned_agentvault.py): these git reads
+# run for real, and they are reads
+GIT_READS = ("rev-parse", "ls-tree", "cat-file")
+_REAL_RUN = subprocess.run
+
+
+def _git_read(c):
+    return c[:2] == ["git", "-C"] and len(c) > 3 and c[3] in GIT_READS
 
 BASE_ARGV = ["--name", "juice", "--frame-label", "Juice", "--trust-domain", "juice.theprotocol.cloud",
              "--public-url", "https://juice.theprotocol.cloud", "--es-public-url", "https://juice-es.theprotocol.cloud",
@@ -72,6 +81,8 @@ class HostFake:
         def fake_run(cmd, *a, **kw):
             c = [str(x) for x in cmd]
             self.commands.append(c)
+            if _git_read(c):
+                return _REAL_RUN(cmd, *a, **kw)
             if c[:1] == ["dig"]:
                 answers = self.dns.get(c[3], ["203.0.113.10"]) if c[4] == "A" else []
                 return subprocess.CompletedProcess(c, 0, "".join(f"{x}\n" for x in answers), "")
@@ -92,7 +103,7 @@ class HostFake:
         monkeypatch.setattr(shutil, "disk_usage", lambda p: shutil._ntuple_diskusage(10 ** 13, 10 ** 12, 500 * 1024 ** 3))
 
     def mutating_commands(self):
-        return [c for c in self.commands if not any(c[:len(p)] == list(p) for p in READ_ONLY_COMMANDS)]
+        return [c for c in self.commands if not any(c[:len(p)] == list(p) for p in READ_ONLY_COMMANDS) and not _git_read(c)]
 
 
 def _plan(argv, monkeypatch, capsys, **host):
@@ -258,10 +269,8 @@ def test_the_label_reaches_both_allowlists_the_registry_process_reads(monkeypatc
 
 
 def test_the_mainframe_check_is_the_gates_own_rule():
-    gate = HERE.parents[2] / "AgentVault" / "agentvault_registry" / "src" / "agentvault_registry" / "core" / "mainframe_gate.py"
-    if not gate.exists():
-        pytest.skip("the registry source is not beside this tree")      # V0669 T5
-    builtin = next(node.value for node in ast.walk(ast.parse(gate.read_text()))
+    gate = registry_source("core/mainframe_gate.py")                     # V0669 T5 / 82-CA: at the stack's pin
+    builtin = next(node.value for node in ast.walk(ast.parse(gate))
                    if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "builtin" for t in node.targets))
     assert tuple(ast.literal_eval(builtin)) == drv.MAINFRAME_BUILTIN_NAMES
     plum = {"REGISTRY_NAME": "Plum Proof", "MAINFRAME_REGISTRY_NAMES": "plum", "IS_CENTRAL_REGISTRY": "true"}

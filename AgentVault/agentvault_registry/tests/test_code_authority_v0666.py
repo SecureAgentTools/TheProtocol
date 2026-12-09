@@ -361,6 +361,9 @@ class _CardDb:
 
             def scalar_one_or_none(s):
                 return s.v
+
+            def all(s):   # V0681 80-PP: the name rule's read of the peer table (peer_identity.peer_rows): no row here, so the card read answers
+                return []
         return R(self.card)
 
 
@@ -375,7 +378,8 @@ def test_the_link_is_the_governing_registrys_card_public_url_before_the_manifest
     db = _CardDb({"identity": {"registry_name": "eu", "public_url": "https://eu.theprotocol.cloud/"}})
     assert asyncio.run(ca.warm_peer_link(db, "eu")) == "https://eu.theprotocol.cloud/"
     assert ca.authority()["sentence"] == "Code changes are governed on eu; open them there: https://eu.theprotocol.cloud/"
-    assert asyncio.run(ca.warm_peer_link(db, "eu")) == "https://eu.theprotocol.cloud/" and db.asked == 1, "remembered for five minutes: one query"
+    first = db.asked
+    assert asyncio.run(ca.warm_peer_link(db, "eu")) == "https://eu.theprotocol.cloud/" and db.asked == first, "remembered for five minutes: no second read"
 
 
 def test_a_card_without_a_public_url_leaves_the_manifest_to_answer(other_registry):
@@ -395,7 +399,7 @@ def test_the_store_refusal_carries_the_link_read_from_the_card(other_registry):
     db = _CardDb({"identity": {"public_url": "https://eu.theprotocol.cloud/"}})
     with pytest.raises(cc.CodeChangeRefusal) as e:
         asyncio.run(cc.DbStore(db).check_governing())
-    assert e.value.sentence.endswith("https://eu.theprotocol.cloud/") and db.asked == 1
+    assert e.value.sentence.endswith("https://eu.theprotocol.cloud/") and db.asked == 2   # the name rule's table read, then the card's
 
 
 def test_the_self_name_is_exactly_what_the_signed_card_publishes(monkeypatch):

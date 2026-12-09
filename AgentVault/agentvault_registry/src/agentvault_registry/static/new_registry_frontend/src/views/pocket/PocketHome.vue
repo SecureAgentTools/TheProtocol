@@ -118,6 +118,7 @@
 
     <PocketSend :open="sheetOpen" :mode="sheetMode" :ccy="ccy"
                 :initial-to="payPrefill.to" :initial-amount="payPrefill.amount" :initial-memo="payPrefill.memo"
+                :initial-permit="payPrefill.permit" :initial-plan="payPrefill.plan"
                 @close="sheetOpen = false; payPrefill = {}" @sent="load" />
     <PocketStake :open="stakeOpen" :ccy="ccy" :prefill="stakePrefill" @close="stakeOpen = false; stakePrefill = null; load()" />
 
@@ -167,6 +168,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import { rememberUiMode } from '@/services/uiMode'
 import PocketSend from './PocketSend.vue'
+import { payRef } from '@/composables/usePocketNfc'
 import PocketStake from './PocketStake.vue'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
 import BridgeQuickActions from '@/components/bridge/BridgeQuickActions.vue'
@@ -236,7 +238,7 @@ const stakeOpen = ref(false)
 const { config: pocketRegistryCfg } = useRegistryConfig()
 const stakingOn = computed(() => pocketRegistryCfg.value.staking_enabled === true)
 const stakePrefill = ref<{ amount?: string; agent?: string } | null>(null)
-const payPrefill = ref<{ to?: string; amount?: string; memo?: string }>({})
+const payPrefill = ref<{ to?: string; amount?: string; memo?: string; permit?: string; plan?: string }>({})
 
 /* ── §POCKETBRIDGE #PK6 — quick-action wiring ── */
 const { restoreActing, sealedLocked, credAgents } = usePocketAgent()
@@ -355,7 +357,8 @@ function handlePayRoute() {
   const q = route.query
   const to = String(q.to || '')
   if (to.startsWith('did:')) {
-    payPrefill.value = { to, amount: q.amount ? String(q.amount) : undefined, memo: q.memo ? String(q.memo) : undefined }
+    payPrefill.value = { to, amount: q.amount ? String(q.amount) : undefined, memo: q.memo ? String(q.memo) : undefined,
+                         permit: payRef(q.permit), plan: payRef(q.plan) }
     sheetMode.value = 'send'; sheetOpen.value = true
   } else {
     // §POCKETBRIDGE2 W3.2 — a scanned QR that carries no valid agent address

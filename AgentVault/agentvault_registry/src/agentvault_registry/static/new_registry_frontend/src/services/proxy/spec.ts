@@ -1,9 +1,10 @@
 // V0664 C3 (order gwo_4110e12c11a69a93de878829): the proxy spec builder's model. Pure: the plugins the SDK ships and their
-// config schemas (the generated catalog), the eight recipes (generated from the SDK's proxy/recipes), a spec document in
+// config schemas (the generated catalog), the recipes (generated from the SDK's proxy/recipes), a spec document in
 // proxy.yaml's own shape (the builder edits it in place), the checks theprotocol-sdk's spec.py parse() makes (the core schema,
 // each plugin's own config schema, the credential rule, the mappings' names), and what a person takes away: proxy.yaml, a
 // compose snippet and the run commands. A live preview of a mapping runs on a row the person pasted, which never leaves the
 // browser (services/proxy/mapping.ts, pinned against the Python mapping). Nothing here talks to a server.
+import { registryBase } from '@/services/frameHost'
 import catalog from '@/data/proxy/catalog.generated.json'
 import recipes from '@/data/proxy/recipes.generated.json'
 import { toYaml } from '@/services/migrate/yaml'
@@ -239,10 +240,17 @@ export function checkSpecDetailed(doc: Json): ProblemDetail[] {
 
 // ── building it ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/** The registry this console runs beside, by the console's one hostname rule (services/frameHost.registryBase: the apex names the flagship's
+ *  API, every other host itself); empty where no page serves the console, never another frame's address (V0681 80-F2: a sandbox's spec
+ *  pointed at production). */
+export function consoleRegistry(origin: unknown = typeof globalThis !== 'undefined' ? (globalThis as any).location?.origin : undefined): string {
+  return typeof origin === 'string' && origin && origin !== 'null' ? registryBase(origin) : ''
+}
+
 /** A new spec: the registry the console runs beside, the identity by reference, the retry the recipes use. */
-export function newSpec(name = 'my-proxy'): Json {
+export function newSpec(name = 'my-proxy', registry: string = consoleRegistry()): Json {
   return {
-    version: 1, name, registry: 'https://api.theprotocol.cloud',
+    version: 1, name, registry,
     identity: { agent_did: 'env:AGENT_DID', client_id: 'env:CLIENT_ID', client_secret: 'env:CLIENT_SECRET' },
     state: `/data/${name}.proxy.db`, sources: {}, actions: {}, sinks: {}, mappings: [],
     retry: { first_s: 2, max_s: 300, attempts: 8 },

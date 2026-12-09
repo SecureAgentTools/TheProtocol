@@ -44,6 +44,7 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
 from agentvault_registry.api_tests.contracts import earned_fixtures as ef
+from agentvault_registry.api_tests.fixture_tags import MCP_LIFECYCLE as _FIXTURE_TAGS   # V0681 80-FT
 from agentvault_registry.api_tests.contracts.earned_agent_public import (
     DUST, _admin_dev, _d, _rest, _tag, close_guild_orders, sandbox_stated,
 )
@@ -200,7 +201,8 @@ async def lifecycle_earn_guild_order_room(rpc: Any, parse: Any, bag: Any, outcom
             return ef.unmeasured(outcomes, ROOM, "2", f"the treasury could not fund the poster (HTTP {st}: "
                                                       f"{ef.said(resp)})")
         ok, body, code = await rpc("theprotocol_guildPostOrder", {
-            "title": f"MCP tester order room {_tag()}", "bounty": DUST, "agent_jwt": P["agent_jwt"]},
+            "title": f"MCP tester order room {_tag()}", "bounty": DUST, "required_skills": _FIXTURE_TAGS,   # V0681 80-FT
+            "agent_jwt": P["agent_jwt"]},
             jwt=bag.developer_jwt, timeout=30)
         oid = str(_d(parse(body) if isinstance(body, dict) else {}).get("order_id") or "") if ok else ""
         if not oid:

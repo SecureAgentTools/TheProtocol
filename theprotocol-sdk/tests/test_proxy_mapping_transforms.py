@@ -140,18 +140,41 @@ def _doc_for(paths):
 RECIPES = pathlib.Path(__file__).resolve().parent.parent / "proxy" / "recipes"
 
 
+def _legacy_expressible(node) -> bool:
+    """Whether the frozen copy can read these fields: every value node a bare path or {path, default}. A mapping written
+    with the transforms V0664 added (map, as, ...) is a later recipe's, outside what the copy could ever map."""
+    if isinstance(node, Mapping):
+        if "path" in node and not set(node) <= {"path", "default"}:
+            return False
+        return all(_legacy_expressible(v) for v in node.values())
+    if isinstance(node, list):
+        return all(_legacy_expressible(v) for v in node)
+    return True
+
+
 @pytest.mark.parametrize("recipe", sorted(p.name for p in RECIPES.iterdir() if (p / "proxy.yaml").exists()))
 def test_every_recipes_mappings_map_byte_identically(recipe):
     spec = yaml.safe_load((RECIPES / recipe / "proxy.yaml").read_text())
     assert spec.get("mappings")
+    compared = 0
     for m in spec["mappings"]:
         fields = m["fields"]
+        if not _legacy_expressible(fields):
+            continue
         paths: set = set()
         _paths(fields, paths)
         doc = _doc_for(paths)
         want = _legacy_map(dict(fields), doc, "")
         got = M._map(dict(fields), doc, "")
         assert got == want, f"{recipe}/{m['name']}"
+        compared += 1
+    assert compared, f"{recipe}: no mapping the frozen copy can read, so nothing was compared"
+
+
+def test_a_mapping_with_a_later_transform_is_not_read_by_the_frozen_copy():
+    assert _legacy_expressible({"a": "$.x", "b": {"path": "$.y", "default": 1}, "c": [{"path": "$.z"}], "d": 3})
+    assert not _legacy_expressible({"a": {"path": "$.seq", "map": {"1": 1}}})
+    assert not _legacy_expressible({"a": [{"k": {"path": "$.v", "as": "int"}}]})
 
 
 # ── as ────────────────────────────────────────────────────────────────────────────────────────────────────────

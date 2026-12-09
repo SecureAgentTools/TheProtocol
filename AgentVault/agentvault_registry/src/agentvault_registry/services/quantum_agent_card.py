@@ -224,6 +224,14 @@ def _semantic(card_data: Dict[str, Any], params: Dict[str, Any], now: dt.datetim
     return problems
 
 
+def _as_written(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """The entry as its writer wrote it: the card model states a description the writer left out as null, and that null
+    is no value of the writer's (the schema's description is an optional string)."""
+    if isinstance(entry, dict) and "description" in entry and entry["description"] is None:
+        return {k: v for k, v in entry.items() if k != "description"}
+    return entry
+
+
 def check(card_data: Any, *, now: Optional[dt.datetime] = None) -> List[str]:
     """What is wrong with a card's quantum workload extension, as sentences; [] when the card carries none or a valid one.
 
@@ -242,7 +250,7 @@ def check(card_data: Any, *, now: Optional[dt.datetime] = None) -> List[str]:
     if len(found) > 1:
         problems.append(f"extensions: a card carries one quantum workload extension; this one carries {len(found)}")
         return problems
-    errors = sorted(_validator().iter_errors(found[0]), key=lambda e: [str(p) for p in e.absolute_path])
+    errors = sorted(_validator().iter_errors(_as_written(found[0])), key=lambda e: [str(p) for p in e.absolute_path])
     if errors:
         for e in errors:
             problems.append(f"{_where(e.absolute_path)}: {e.message[:200]}")

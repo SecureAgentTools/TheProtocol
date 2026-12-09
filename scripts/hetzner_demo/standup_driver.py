@@ -20,7 +20,7 @@ Design rules honored:
 """
 import argparse
 import base64
-import importlib.util
+import datetime
 import json
 import os
 import re
@@ -36,8 +36,9 @@ from decimal import Decimal
 
 # §HELLOFRAME (2026-09-18): the checkout this driver reads its templates and the provisioner from. On this host it is
 # this checkout; on a stranger's host it is the export's root (frame-up sets FRAME_REPO_ROOT for every module).
+# 82-CA (2026-12-04): the provisioner is the one at the AgentVault commit this tree PINS (pinned_agentvault.py), never
+# REPO/AgentVault's working tree, which on this host stood at V0509 from 2026-10-01 (30-day x509pop certificates).
 REPO = os.getenv("FRAME_REPO_ROOT", "/opt/theprotocol/stack/Agentvault2")
-SRC = f"{REPO}/AgentVault/agentvault_registry/src/agentvault_registry"
 TEMPLATES = f"{REPO}/templates/frame-test"
 NGINX_AVAIL = "/etc/nginx/sites-available"
 NGINX_ENABLED = "/etc/nginx/sites-enabled"
@@ -54,6 +55,8 @@ _nspec = _ilu.spec_from_file_location("frame_names", os.path.join(os.path.dirnam
 frame_names = _ilu.module_from_spec(_nspec); _nspec.loader.exec_module(frame_names)   # §TESTBED P0 a: exact frame ownership
 _tspec = _ilu.spec_from_file_location("template_shape", os.path.join(os.path.dirname(os.path.abspath(__file__)), "template_shape.py"))
 template_shape = _ilu.module_from_spec(_tspec); _tspec.loader.exec_module(template_shape)   # §MTLSHOPS T2: the resume guard
+_aspec = _ilu.spec_from_file_location("pinned_agentvault", os.path.join(os.path.dirname(os.path.abspath(__file__)), "pinned_agentvault.py"))
+pinned_agentvault = _ilu.module_from_spec(_aspec); _aspec.loader.exec_module(pinned_agentvault)   # 82-CA: the pinned AgentVault code
 # §SANDBOXSTANDUP 2026-09-03 — parameterised so a SECOND frame can stand up beside the first.
 # Every default below is the Hetzner demo's original value, so that path is byte-identical.
 # §ONESHOT (2026-09-12): the vhost names, the bundle PEM and the certificate default to THIS frame's
@@ -131,6 +134,79 @@ def pull_missing(images, attempts=3):
             if k < attempts:
                 time.sleep(10 * k)
     return [i for i in dict.fromkeys(images) if i and not _image_present(i)]
+
+
+# 80-TF (2026-11-29): the kit's own two images, its auditor and its Directory, named by the version the kit publishes. The provisioner's
+# literal defaults (agentvault2-auditor:sovkit1, theprotocol-directory:sovkit1) name September builds this host no longer holds, so a
+# standup that set neither FRAME_TEST_AUDITOR_IMAGE nor FRAME_TEST_DIRECTORY_IMAGE stopped at compose up on a refused pull, after a plan
+# that said ok. The kit's own frame-up.py has always set both from its version; a setting the operator gives still wins.
+KIT_LATEST = os.getenv("FRAME_KIT_LATEST", "/opt/theprotocol/frame-kit/public/latest.json")
+KIT_IMAGE_SETTINGS = (("FRAME_TEST_AUDITOR_IMAGE", "auditor_image", "auditor"),
+                      ("FRAME_TEST_DIRECTORY_IMAGE", "directory_image", "directory"))
+_KIT_VERSION_RE = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,39}$")
+# a service started only under a compose profile (the speech sidecar, "speech") is not started by the standup, so its image is not asked for
+PROFILE_ONLY_IMAGE_KEYS = ("FT_SPEECH_IMAGE",)
+
+
+def kit_image_defaults(path=None):
+    """{"auditor": "theprotocol/auditor:<v>", "directory": "theprotocol/directory:<v>"} for the version the kit publishes in its
+    latest.json, or {} when it names none this driver can use (no file, no version, a version that is not a plain version)."""
+    try:
+        v = json.load(open(path or KIT_LATEST)).get("version")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    if not isinstance(v, str) or not _KIT_VERSION_RE.match(v):
+        return {}
+    return {name: f"theprotocol/{name}:{v}" for _key, _attr, name in KIT_IMAGE_SETTINGS}
+
+
+def apply_kit_images(ctx, env=None, kit=None):
+    """The kit's image on `ctx` for each of the two settings the operator left unset. -> {name: image} taken from the kit"""
+    env = os.environ if env is None else env
+    kit = kit_image_defaults() if kit is None else kit
+    taken = {}
+    for key, attr, name in KIT_IMAGE_SETTINGS:
+        if not (env.get(key) or "").strip() and kit.get(name):
+            setattr(ctx, attr, kit[name])
+            taken[name] = kit[name]
+    return taken
+
+
+def template_image_literals(path=None):
+    """The env template's FT_*_IMAGE lines that name an image outright (not a {{placeholder}}), minus the profile-only ones."""
+    out = {}
+    try:
+        lines = open(path or os.path.join(TEMPLATES, "frame-test.env.tmpl")).read().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        m = re.match(r"^(FT_[A-Z0-9_]*IMAGE)=(\S+)$", line.strip())
+        if m and "{{" not in m.group(2) and m.group(1) not in PROFILE_ONLY_IMAGE_KEYS:
+            out[m.group(1)] = m.group(2)
+    return out
+
+
+def frame_images(ctx, template_path=None):
+    """Every image the frame's compose starts that the release arguments do not already name: the kit's two (as `ctx` holds them)
+    and the template's literal ones. -> {what: image}"""
+    return {"the kit's auditor": getattr(ctx, "auditor_image", None), "the kit's Directory": getattr(ctx, "directory_image", None),
+            **template_image_literals(template_path)}
+
+
+def frame_image_problems(ctx, present=None, pullable=None, template_path=None):
+    """(refusals, warnings) for the frame's images: one that is not on this host and cannot be pulled refuses; one that a run would
+    pull is said."""
+    present, pullable = present or _image_present, pullable or _pullable
+    refusals, warnings = [], []
+    for what, img in frame_images(ctx, template_path).items():
+        if not img or present(img):
+            continue
+        if pullable(img):
+            warnings.append(f"image {img} ({what}) is not on this host: the standup pulls it first")
+        else:
+            refusals.append(f"image missing: {img} ({what}): not on this host and not pullable (set FRAME_TEST_AUDITOR_IMAGE / "
+                            f"FRAME_TEST_DIRECTORY_IMAGE, or publish the kit)")
+    return refusals, warnings
 
 PORTS = {"registry":     int(os.getenv("FRAME_TEST_PORT_REGISTRY",     "8150")),
          "teg":          int(os.getenv("FRAME_TEST_PORT_TEG",          "8162")),
@@ -212,21 +288,51 @@ class Progress:
         self.current = None
 
 
-def load_provisioner():
+def load_provisioner(registry_image=None):
+    """services/frame_test_provisioner.py of the release the frame runs: the AgentVault commit its registry image was built
+    from (the image's revision label), else the commit REPO pins; a kit export reads its own AgentVault/. Loaded with its
+    package context: `from agentvault_registry.core import operator_mail` and V0654's `from ..core import first_boot` both
+    resolve, and services/__init__.py (the image's packages) never runs; the module is executed afresh on each call, as
+    before (its port defaults come from the environment at import, which the port allocator sets first). Before
+    82-CA it was loaded BY PATH from REPO's working tree, where the relative import could only fail (inside a try: the
+    first-boot password was silently not captured) and a lagging checkout gave every frame its old code."""
     os.environ.setdefault("FRAME_TEST_TEMPLATE_DIR", TEMPLATES)
-    # §SANDBOXSTANDUP 2026-09-03 — the module is loaded BY PATH, so it has no package context, but it
-    # does an absolute `from agentvault_registry.core import operator_mail` (added in the V0171-era
-    # reality sync, i.e. AFTER the July Hetzner runs). Without the package root on sys.path the driver
-    # dies at import and never reaches a single stage. operator_mail pulls only stdlib, so putting
-    # .../src on the path costs nothing and needs no Settings.
-    pkg_root = os.path.dirname(SRC)          # .../AgentVault/agentvault_registry/src
-    if pkg_root not in sys.path:
-        sys.path.insert(0, pkg_root)
-    path = f"{SRC}/services/frame_test_provisioner.py"
-    spec = importlib.util.spec_from_file_location("frame_test_provisioner", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    rev = None
+    try:
+        kind, sha = pinned_agentvault.pinned_commit(REPO)
+        rev = pinned_agentvault.image_revision(registry_image) if kind == "commit" else None
+        prov = pinned_agentvault.load(pinned_agentvault.code_source(REPO, commit=rev))
+    except pinned_agentvault.PinError as exc:
+        die(f"the provisioner: {exc}" + (f" (the revision of {registry_image})" if rev else ""))
+    if rev:
+        log(f"provisioner: AgentVault {rev[:12]} (the revision of {registry_image})")
+    elif sha:
+        log(f"provisioner: AgentVault {sha[:12]} (the pin of {REPO}; {registry_image or 'no image'} names no revision)")
+    else:
+        log(f"provisioner: {REPO}/AgentVault ({kind})")
+    return prov
+
+
+def x509pop_lifetimes(prov, certs_dir: str) -> str:
+    """82-CA: the x509pop CA and agent certificate the provisioner just wrote must live as long as its own
+    x509pop_cert_days() says (3650 and 730 days unless FRAME_X509POP_CA_DAYS / _AGENT_DAYS say otherwise). A provisioner
+    without that function predates V0550 and writes 30-day certificates: the frame is not stood up with it."""
+    days = getattr(prov, "x509pop_cert_days", None)
+    if not callable(days):
+        die("the provisioner has no x509pop_cert_days(): it predates V0550 (30-day x509pop certificates)")
+    want = dict(zip(("attestation-ca.crt", "agent-attestation.crt"), days()))
+    for name, n in want.items():
+        r = subprocess.run(["openssl", "x509", "-in", os.path.join(certs_dir, name), "-noout", "-startdate", "-enddate"],
+                           capture_output=True, text=True)
+        dates = dict(ln.split("=", 1) for ln in r.stdout.splitlines() if "=" in ln)
+        try:
+            start, end = (datetime.datetime.strptime(dates[k].strip(), "%b %d %H:%M:%S %Y %Z") for k in ("notBefore", "notAfter"))
+        except (KeyError, ValueError):
+            die(f"{name}: openssl could not read its dates ({(r.stderr or r.stdout).strip()[:160]})")
+        life = (end - start).total_seconds() / 86400
+        if life < n - 1:
+            die(f"{name} lives {life:.0f} days; the provisioner's x509pop_cert_days() says {n}")
+    return f"x509pop certificates live {want['attestation-ca.crt']} and {want['agent-attestation.crt']} days"
 
 
 # ── anchored text mutation helpers ────────────────────────────────────────
@@ -663,7 +769,8 @@ def tester_self_env(name, es_internal_key, fixture_secrets):
         ("API_TEST_TGT_A_ES", f"{name}-event-store"), ("API_TEST_TGT_A_ES_DB", f"{name}-es-db"),
         ("API_TEST_TGT_A_INTERNAL_URL", "http://localhost:8000"), ("API_TEST_TGT_A_EXTERNAL_HOST", "http://localhost:8000"),
         ("API_TEST_REG_DB_CONTAINER", f"{name}-db"),
-        ("SANDBOX_A_INTERNAL_URL", "http://registry-test:8000"),
+        # V0681 80-SH: the carrier the compose maps onto the registry (the raw name was shadowed); the same value sandbox_lane_lines writes
+        ("FT_REG_SANDBOX_A_INTERNAL_URL", "http://registry-test:8000"),
         # the target is this registry's own `registry-test` alias, so the derived store would be the retired tier's name:
         # name this frame's store explicitly (§EMITDIAG: a store a probe cannot read is said so, never guessed). A kit
         # store listens only behind its mTLS gateway (nothing on :8200, measured on larchsbx 2026-09-19), which answers
@@ -686,6 +793,45 @@ def _image_tag_pin(args):
     the frame runs, a roll changes the image and nothing else, and the operators it provisions get VERSION and IMAGE_TAG from that
     same card chain (cloud_provisioner). Only an explicit --image-tag is a pin, because the caller chose it."""
     return [("IMAGE_TAG", args.image_tag)] if getattr(args, "image_tag_pinned", False) else []
+
+
+def sandbox_lane_lines(posture):
+    """V0681 80-SH: the sandbox proxy's targets, on the carriers the compose maps onto the registry (a raw SANDBOX_*_INTERNAL_URL
+    line in the env file is shadowed by the compose's mapping, row 144's class). The template names none. A production frame
+    proxies to no sandbox: its lanes named this registry itself and forwarded public calls into it. A sandbox frame's Registry A
+    is itself, the API tutorials' design (80-AT); its Registry B is named by frame-sandbox.py once the pair exists. Pure."""
+    if posture == "production":
+        return [("FT_REG_SANDBOX_A_INTERNAL_URL", ""), ("FT_REG_SANDBOX_B_INTERNAL_URL", "")]
+    return [("FT_REG_SANDBOX_A_INTERNAL_URL", "http://registry-test:8000")]
+
+
+# V0683 83-ST item 3: a frame the NETWORK runs is born with the network's production posture. Each row is (the carrier the standup writes, the
+# value, where the running frame reads it, the effective name in that container). The staking trio and the governance weight are bare names in the
+# env file the registry loads whole (the compose maps none of them, so nothing shadows them: row 144's class, and the test reads the compose to
+# keep it so); the two TEG gates are the carriers the compose maps onto the TEG (${FT_TEG_...}). The values are the ones EU, ASIA and (since
+# 2026-12-06 for the staking trio) Rosa and Nila run. NOT in the list, on purpose: REGULATORY_CERTIFICATES_MODE (its word describes the CERTIFIED
+# side, shadow on a frame regulators certify and off on a regulator, so it is a choice per kind of frame, not a fact of birth).
+NETWORK_POSTURE = (
+    ("STAKING_ENABLED", "false", "registry", "STAKING_ENABLED"),
+    ("STAKING_REWARDS_ENABLED", "false", "registry", "STAKING_REWARDS_ENABLED"),
+    ("AGORA_DISTRIBUTIONS_ENABLED", "false", "registry", "AGORA_DISTRIBUTIONS_ENABLED"),
+    ("GOVERNANCE_WEIGHT_MODE", "member", "registry", "GOVERNANCE_WEIGHT_MODE"),
+    ("FT_TEG_TEG_LEDGER_GATE_MODE", "enforce", "teg", "TEG_LEDGER_GATE_MODE"),
+    ("FT_TEG_CROSS_TEG_PARTNER_RULE_MODE", "enforce", "teg", "CROSS_TEG_PARTNER_RULE_MODE"),
+)
+
+
+def network_posture_applies(args):
+    """A production frame the network runs. The kit's standup (frame-up) is the other kind of production frame: it passes the operator's
+    accepted terms (--admin-accepted), a network standup never does, and its operator chooses its own staking and governance. --no-network-posture
+    leaves the lines out for a network frame that must differ (say why in the order). Pure."""
+    return (getattr(args, "posture", "") == "production"
+            and not (getattr(args, "admin_accepted", "") or "").strip()
+            and not getattr(args, "no_network_posture", False))
+
+
+def network_posture_lines(args):
+    return [(k, v) for k, v, _where, _name in NETWORK_POSTURE] if network_posture_applies(args) else []
 
 
 def mutate_rendered(ctx, args):
@@ -931,6 +1077,19 @@ def mutate_rendered(ctx, args):
                      ("FIRST_ADMIN_ACCEPTED_AT", (args.admin_accepted_at or "").strip()),
                      ("FIRST_ADMIN_ACCEPTED_BY", (args.admin_accepted_by or "").strip())]:
             env = upsert_env_line(env, k, v)
+    # V0680 80-AU: a sandbox frame STATES it is one. Its card (identity.environment) and registry-config carry
+    # REGISTRY_ENVIRONMENT, and unset reads production; the supply auditor files a frame by that statement, the MCP tester stages
+    # money-moving fixtures only where it says sandbox, and a demonstration regulator's certificate covers an act only there. The
+    # frame template stays unset (its contract refuses one that says sandbox): a standup writes it only when both its posture and
+    # its label are sandbox, so a production posture (the kit's default) never states sandbox.
+    if args.posture == "sandbox" and getattr(args, "env_label", "") == "sandbox":
+        env = upsert_env_line(env, "REGISTRY_ENVIRONMENT", "sandbox")
+    # V0681 80-SH: the sandbox proxy's targets by posture: none on a production frame, a sandbox's own Registry A on a sandbox
+    for k, v in sandbox_lane_lines(args.posture):
+        env = upsert_env_line(env, k, v)
+    # V0683 83-ST item 3: the network's production posture, at birth (network_posture_applies says for whom)
+    for k, v in network_posture_lines(args):
+        env = upsert_env_line(env, k, v)
     # §FRAMEKIT P3.1 (2026-09-12) — where the frame reads its own observability. PROMETHEUS_URL (the
     # status page's history, eight admin panels) and VICTORIA_METRICS_URL (the degradation panel) come
     # from sidecars/sidecars.json under --wire-prod; without it the template's placeholders stay
@@ -2425,6 +2584,11 @@ def build_ctx(args, ts, prov):
             log(f"federate-with: identity net {_pf['identity_net']} taken from {_pf['name']} (external)")
         elif args.identity_net and _pf.get("identity_net") and args.identity_net != _pf["identity_net"]:
             die(f"--identity-net {args.identity_net} differs from {_pf['name']}'s {_pf['identity_net']}: a pair must share one identity net")
+    if getattr(args, "federate_with", None):
+        try:   # V0682 82-S4: refused before the first boot, not at the federate step an hour later
+            federate.fx_peer_cap(getattr(args, "fx_peer_cap", ""))
+        except ValueError as exc:
+            die(str(exc))
     if (args.fx_peer or "").strip():
         _parts = args.fx_peer.strip().split(":", 2)
         if len(_parts) != 3 or not all(_parts) or not _parts[2].startswith("https://"):
@@ -2448,6 +2612,9 @@ def build_ctx(args, ts, prov):
         ctx.identity_net_name = args.identity_net
         ctx.identity_net_external = bool(args.identity_net_external)
         log(f"identity network: {ctx.identity_net_name} (external={ctx.identity_net_external})")
+    _kit = apply_kit_images(ctx)
+    if _kit:
+        log("kit images, by the version the kit publishes (" + KIT_LATEST + "): " + ", ".join(f"{k} {v}" for k, v in _kit.items()))
 
     ctx.finalize_derivations()
 
@@ -3213,6 +3380,9 @@ def validate_args(args):
         if args.tester_fixture_secrets and not os.path.isfile(args.tester_fixture_secrets):
             refusals.append(f"--tester-fixture-secrets {args.tester_fixture_secrets} is not a file")
         args.tester_fixtures = True
+    if getattr(args, "no_network_posture", False) and args.posture != "production":
+        refusals.append("--no-network-posture leaves out the production posture, which only a --posture production frame is given: "
+                        "this frame is not one, so the flag says nothing true")
     if args.posture == "production" and args.tester_fixtures:
         refusals.append("--tester-fixtures carries SANDBOX_BYPASS_RATE_LIMIT + API_TEST_EXECUTION_ENABLED, which a "
                         "production frame must not have (row 66). Run the testers against the sandbox tier and "
@@ -3472,7 +3642,10 @@ def plan(args):
             refusals += problems
             derived["host"] = facts
             try:
-                ctx = build_ctx(args, int(time.time()), load_provisioner())
+                ctx = build_ctx(args, int(time.time()), load_provisioner(args.registry_image))
+                _img_refusals, _img_warnings = frame_image_problems(ctx)          # 80-TF: the kit's and the template's images too
+                refusals += _img_refusals
+                warnings += _img_warnings
             except PlanRefusal as exc:
                 refusals.append(str(exc))
             except SystemExit:
@@ -3690,6 +3863,10 @@ def build_parser():
                          "--extra-trusted-spiffe-domains, --peer-ledger and --identity-net from the peer's stack when not given, "
                          "and asks the peer to issue this frame's licence before the first boot when --federation-license-key is unset.")
     ap.add_argument("--fx-anchor", default="", help="§ONESHOT: the FX pool's anchor currency (default: the FIRST peer's, it stood first)")
+    ap.add_argument("--fx-peer-cap", default=os.getenv("FRAME_FX_PEER_CAP") or "",
+                    help="V0682: the cap the federate step gives each frame of the pair on the other's TEG (TEG_FX_PEERS, units "
+                         "per 24 hours; 0 reads the reserve and moves nothing). Empty: 1000, and an entry already there keeps "
+                         "its cap; a value given replaces it.")
     ap.add_argument("--federate-licence-plan", default=os.getenv("FRAME_FEDERATE_LICENCE_PLAN") or "",
                     help="§FEDLICENCE: when a --federate-with peer is the network's genesis and this frame holds no network "
                          "licence, the genesis issues one under this plan at its approve (private | educational | research | "
@@ -3748,6 +3925,10 @@ def build_parser():
                          "a nightly sandbox pair takes sni,bundle. Not with --wire-prod (every piece)")
     # §FRAMELIC (2026-09-07) — the four flags a PRODUCTION standup needs that the rehearsal
     # supplied by hand. Each closes a numbered row of FINDINGS_2026-09-06_REPROVISIONING.md.
+    ap.add_argument("--no-network-posture", action="store_true",
+                    help="V0683 83-ST: a production frame the network runs is born with staking, staking rewards and AGORA distributions off, the governance weight "
+                         "by membership and the TEG's ledger gate and partner rule on enforce (NETWORK_POSTURE). This leaves those lines out. The kit's standup "
+                         "(frame-up) never writes them.")
     ap.add_argument("--posture", default="sandbox", choices=["sandbox", "production"],
                     help="row 66: a PRODUCTION frame never carries SANDBOX_BYPASS_RATE_LIMIT or "
                          "API_TEST_EXECUTION_ENABLED — the limiter must be live and the tester must "
@@ -3892,11 +4073,13 @@ def main():
             _line = _line.strip()
             if _line and not _line.startswith("#") and "=" in _line:
                 _k, _v = _line.split("=", 1); _e[_k.strip()] = _v.strip().strip('"')
-        args.admin_email = _e.get("FIRST_ADMIN_EMAIL", args.admin_email); args.admin_password = _e.get("FIRST_ADMIN_PASSWORD", getattr(args, "admin_password", None))
+        # V0680 80-KC: the frame admin's CURRENT login (a rotated frame's env file keeps the standup's stale password)
+        _lg = extras.frame_admin_login(meta.get("name") or args.name, _e)
+        args.admin_email = _lg["admin_email"] or args.admin_email; args.admin_password = _lg["admin_password"] or getattr(args, "admin_password", None)
         # §F6 WP6.5/A4: a resume keeps the bundle endpoint the frame was BORN with (its own env), never a new default
         if not (getattr(args, "bundle_public_url", "") or "").strip():
             args.bundle_public_url = _e.get("FRAME_LOCAL_BUNDLE_ENDPOINT_URL", "")
-        prov = load_provisioner()
+        prov = load_provisioner(_e.get("FT_REG_IMAGE") or args.registry_image)   # 82-CA: the image the frame runs
         ctx = build_ctx(args, int(meta["ts"]), prov)
         ctx.stack_dir_host = _sd; ctx.stack_dir_container = _sd
         log(f"RESUME on {_sd} from step '{args.resume_from}' (frame {meta.get('name')} ts {meta.get('ts')}); nothing before it runs again")
@@ -3912,14 +4095,19 @@ def main():
     log(f"bundle endpoint advertised: {args.bundle_public_url or 'none named and no public host: the compose-internal fallback'}")
     preflight(args)
     _pre("render")
-    prov = load_provisioner()
+    prov = load_provisioner(args.registry_image)
     ts = int(time.time())
     ctx = build_ctx(args, ts, prov)
     log(f"stack dir: {ctx.stack_dir_host}")
+    # 80-TF: the kit's and the template's images, pulled when a registry names them, refused before anything is written when missing
+    _still = pull_missing(list(frame_images(ctx).values()))
+    if _still:
+        die("the frame's images are not on this host and could not be pulled: " + ", ".join(_still)
+            + " (set FRAME_TEST_AUDITOR_IMAGE / FRAME_TEST_DIRECTORY_IMAGE, or publish the kit)")
     ok, detail = prov.generate_spire_x509pop_certs(ctx)
     if not ok:
         die(f"spire certs: {detail}")
-    log(f"spire certs: {detail}")
+    log(f"spire certs: {detail}; {x509pop_lifetimes(prov, os.path.join(ctx.stack_dir_container, 'x509pop-certs'))}")
     ok, detail = prov.write_stack_files(ctx)
     if not ok:
         die(f"stack files: {detail}")

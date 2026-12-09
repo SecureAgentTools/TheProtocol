@@ -112,6 +112,27 @@ async def check() -> Dict[str, Any]:
             "packages": packages}
 
 
+async def held_in_process(path: str) -> Dict[str, Any]:
+    """Whether the sidecar holds one policy path, read from inside a serving worker (V0682 82-ST, the switch tree's
+    probe): the read and the parse check() makes, through the request lease of the process's own client, which it never
+    closes (check() closes that client because it runs as a command; a serving worker's requests share it).
+    {"status": "held" | "missing" | "not_measured", "reason"?}: never "held" for a sidecar it could not read."""
+    if not opa_client.opa_enabled():
+        return {"status": "not_measured", "reason": "OPA_ENABLED is off here: this registry asks its sidecar nothing"}
+    try:
+        async with opa_client._lease() as client:
+            resp = await client.get(f"{opa_client.opa_url()}/v1/policies", timeout=opa_client.opa_timeout_seconds())
+    except Exception as e:  # noqa: BLE001 - an unreadable sidecar is a verdict of its own
+        return {"status": "not_measured", "reason": f"the sidecar did not answer ({type(e).__name__})"}
+    if resp.status_code != 200:
+        return {"status": "not_measured", "reason": f"the sidecar refused the read of its policies (HTTP {resp.status_code})"}
+    try:
+        held, _ = held_policy_paths(resp.json())
+    except Exception as e:  # noqa: BLE001
+        return {"status": "not_measured", "reason": f"the sidecar's answer could not be read ({type(e).__name__})"}
+    return {"status": "held" if path in held else "missing"}
+
+
 def exit_code(result: Dict[str, Any]) -> int:
     return {"held": 0, "missing": 1}.get(result.get("status"), 2)
 

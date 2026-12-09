@@ -1,5 +1,5 @@
 import type { TutorialTrack } from '../types/tutorial.types'
-import { SANDBOX_TUTORIAL_LOGIN, SANDBOX_ADMIN_LOGIN } from './sandboxLogin'
+import { SANDBOX_TUTORIAL_LOGIN, SANDBOX_ADMIN_LOGIN, SANDBOX_B_BASE } from './sandboxLogin'
 
 /**
  * Track 4: Federation — Exploring the bilateral mTLS federation network
@@ -7,29 +7,23 @@ import { SANDBOX_TUTORIAL_LOGIN, SANDBOX_ADMIN_LOGIN } from './sandboxLogin'
  * 11 steps:
  * AUTH (1-3): Tutorial JWT on A + Tutorial JWT on B + Sandbox Admin JWT on A
  * DISCOVERY (4-5): Federation info → Health check
- * FEDERATION SETUP (6-8): Register real mTLS peer (or confirm exists) → List active → Approve/confirm
- * NETWORK (9-11): Peer details → Network stats A → Network stats B (direct)
+ * FEDERATION SETUP (6-8): List active peers → Register the listed peer again (400) → Approve it again (400)
+ * NETWORK (9-11): Peer details → Network stats A → Network stats B (through the registry's sandbox proxy)
  *
  * DUAL-REGISTRY MODEL:
- * - Registry A (registry-test, port 8002) — default proxy target, most steps
- * - Registry B (registry-test-b, port 8003) — Steps 2, 11 use targetBase for direct calls
+ * - Registry A: the tutorial proxy's target (API_TEST_TARGET_URL), most steps
+ * - Registry B: Steps 2 and 11, through the registry's own sandbox proxy (SANDBOX_B_BASE)
  *
  * CREDENTIAL MODEL:
- * - tutorial-admin@theprotocol.cloud — explorer account (JWT for viewing)
- * - admin@test.sandbox — federation owner (JWT for peer management ONLY)
+ * - V0681 80-LC: every sign-in is the person's own sandbox session, made on the console's server; registering and approving
+ *   a peer change the sandbox's federation for everyone, so those steps are shown, not run
  * Both passwords are the sandbox operator's (./sandboxLogin.ts); the bodies carry a placeholder.
  *
- * The sandbox federation uses REAL bilateral mTLS via SPIRE X.509 SVIDs.
- * This track explores and validates the existing federation. If federation
- * was destroyed, Steps 6-8 restore it. The register step accepts 400
- * (already exists) as a pass — idempotent by design.
+ * V0680 80-AT: Steps 6-8 name a peer the list has just returned, so the register and approve calls answer 400 and change
+ * nothing. Until then the register step named https://nginx-test-b:8443, the retired Frame A sandbox, and would have
+ * created a new peer request on every sandbox (a new name and address), which the approve step did not even reach.
  *
- * Variables: $sandboxDevToken, $sandboxDevTokenB, $sandboxAdminToken, $peerId
- *
- * NOTE: The sandbox mTLS federation between registry-test and registry-test-b
- * is persistent infrastructure managed by admin@test.sandbox. It cannot be
- * destroyed by this tutorial. If federation is in a broken state (INACTIVE),
- * run scripts/00setup_test_federation.py to restore it.
+ * Variables: $sandboxDevToken, $sandboxDevTokenB, $sandboxAdminToken, $peerId, $peerName, $peerBaseUrl
  *
  * Endpoint verification sources:
  * - auth_secure.py: /auth/login (form-encoded)
@@ -66,7 +60,7 @@ We start by authenticating on **Registry A** (the default sandbox). This JWT wil
       apiCall: {
         method: 'POST',
         path: '/auth/login',
-        description: 'Authenticate with Registry A (registry-test)',
+        description: 'Authenticate with Registry A',
         body: {
           ...SANDBOX_TUTORIAL_LOGIN
         },
@@ -99,12 +93,12 @@ Same credentials, different registry. Each registry issues its own JWT signed wi
       apiCall: {
         method: 'POST',
         path: '/auth/login',
-        description: 'Authenticate with Registry B (registry-test-b) — direct call',
+        description: 'Authenticate with Registry B — direct call',
         body: {
           ...SANDBOX_TUTORIAL_LOGIN
         },
         authType: 'none',
-        targetBase: '/sandbox-b',
+        targetBase: SANDBOX_B_BASE,
         formEncoded: true
       },
       captures: [
@@ -120,24 +114,20 @@ Same credentials, different registry. Each registry issues its own JWT signed wi
         requiredResponseKeys: ['access_token']
       },
       requiresStepId: 'authenticate-a',
-      notes: 'Direct call to port 8003. The JWT returned here is only valid on Registry B.'
+      notes: 'Direct call through the registry\'s sandbox proxy for Registry B. The JWT returned here is only valid on Registry B.'
     },
 
     // ─── Step 3: Authenticate (Registry A — sandbox admin) ───
     {
       id: 'authenticate-sandbox-admin',
       stepNumber: 3,
-      title: 'Authenticate (Sandbox Admin)',
-      subtitle: 'Obtain the federation owner JWT for peer management',
-      explanation: `The bilateral mTLS federation is owned by the **sandbox admin** account — \`admin@test.sandbox\`. This account registered and approved the real peer registries.
-
-We authenticate as the sandbox admin to gain access to federation management endpoints. This JWT is used **only for Steps 6-8** (peer registration and approval). All other steps use the tutorial account.
-
-In production, federation peer management is restricted to the registry operator — the person responsible for deciding which external registries to trust.`,
+      title: 'Your sandbox session (federation)',
+      subtitle: 'The same session of your own; peer changes are shown, not run',
+      explanation: `The bilateral mTLS federation belongs to the **sandbox's operator**: it registered and approved the real peer registries. Your own sandbox session reads the federation in the steps that follow; registering and approving a peer change the federation for everyone, so the tutorial shows those two steps without running them.`,
       apiCall: {
         method: 'POST',
         path: '/auth/login',
-        description: 'Authenticate as sandbox admin on Registry A',
+        description: 'Your own sandbox session on Registry A, started for you by this console',
         body: {
           ...SANDBOX_ADMIN_LOGIN
         },
@@ -224,62 +214,17 @@ In production, this endpoint supports mTLS authentication for peer-verified heal
     // FEDERATION SETUP — Steps 6-8: Validate or restore federation
     // ═══════════════════════════════════════════════════════
 
-    // ─── Step 6: Register mTLS Peer (idempotent) ───
-    {
-      id: 'register-peer',
-      stepNumber: 6,
-      title: 'Register mTLS Peer (Registry B)',
-      subtitle: 'Register the real federation peer — or confirm it already exists',
-      explanation: `This step registers **Sandbox Registry Test B (mTLS)** as a peer on Registry A. This is the real mTLS peer that connects the two sandbox registries through SPIRE X.509 SVIDs and Nginx TLS termination.
-
-The \`POST /federation/peers/\` endpoint requires the **sandbox admin** JWT because the peer is owned by that account. The \`discovery_auth_info\` uses the \`api_key\` type with an mTLS header — in practice, the SPIRE sidecar handles the actual mTLS authentication transparently.
-
-**This step is idempotent:** if the peer already exists (which it normally does in the sandbox), you'll see a **400** response — that's expected and counts as a pass. It means the federation is already configured.
-
-If the peer was missing (e.g., after a database wipe), this step recreates it.`,
-      apiCall: {
-        method: 'POST',
-        path: '/federation/peers/',
-        description: 'Register the real mTLS peer for Registry B (or confirm exists)',
-        body: {
-          name: 'Sandbox Registry Test B (mTLS)',
-          description: 'Registry B sandbox instance — bilateral mTLS federation via SPIRE X.509 SVIDs',
-          base_url: 'https://nginx-test-b:8443',
-          admin_contact_email: 'admin@test.sandbox',
-          discovery_auth_info: {
-            type: 'api_key',
-            description: 'mTLS via SPIRE handles authentication — this header is for API-level discovery',
-            api_key_header_name: 'X-Registry-Key'
-          }
-        },
-        authType: 'developer',
-        authTokenRef: '$sandboxAdminToken'
-      },
-      captures: [
-        {
-          key: 'peerId',
-          responsePath: 'id',
-          displayLabel: 'Peer Registry ID'
-        }
-      ],
-      validation: {
-        successStatusCodes: [200, 201, 400]
-      },
-      requiresStepId: 'federation-health',
-      notes: 'A 400 "already exists" response is expected and means the federation is intact. A 201 means the peer was recreated. Either way, the federation peer is registered.'
-    },
-
-    // ─── Step 7: List Active Peers ───
+    // ─── Step 6: List Active Peers ───
     {
       id: 'list-active-peers',
-      stepNumber: 7,
+      stepNumber: 6,
       title: 'List Active Peers',
       subtitle: 'View the live federation network',
-      explanation: `The \`GET /federation/peers/\` endpoint returns all **ACTIVE** peer registries. This is a public endpoint — any user can see which registries are federated.
+      explanation: `The \`GET /federation/peers/\` endpoint returns every **ACTIVE** peer registry. It is public: anyone can see which registries this one federates with.
 
-In the sandbox, you should see **Sandbox Registry Test B (mTLS)** with its \`https://nginx-test-b:8443\` URL. This is the real mTLS peer that enables cross-registry agent discovery, federation sync, and the Sovereign Settlement Protocol.
+In the sandbox you will see the registries Registry A already peers with: Registry B, its operators, and the sandbox regulator frame. Each has a name, a \`base_url\` (its federation address, mTLS on 8443) and a status.
 
-We capture the peer's **ID** here — this is the most reliable source since it only returns active peers.`,
+We capture the first peer's **ID**, **name** and **address**: the next two steps use them.`,
       apiCall: {
         method: 'GET',
         path: '/federation/peers/',
@@ -287,17 +232,53 @@ We capture the peer's **ID** here — this is the most reliable source since it 
         authType: 'none'
       },
       captures: [
-        {
-          key: 'peerId',
-          responsePath: 'items.0.id',
-          displayLabel: 'Active Peer ID'
-        }
+        { key: 'peerId', responsePath: 'items.0.id', displayLabel: 'Active Peer ID' },
+        { key: 'peerName', responsePath: 'items.0.name', displayLabel: 'Active Peer Name' },
+        { key: 'peerBaseUrl', responsePath: 'items.0.base_url', displayLabel: 'Active Peer Address' }
       ],
       validation: {
         successStatusCodes: [200]
       },
-      requiresStepId: 'register-peer',
-      notes: 'You should see "Sandbox Registry Test B (mTLS)" with status ACTIVE. If the list is empty, the federation may need restoration — run scripts/00setup_test_federation.py.'
+      requiresStepId: 'federation-health',
+      notes: 'If the list is empty, this sandbox has no federation yet, and the next steps have no peer to name.'
+    },
+
+    // ─── Step 7: Register a Peer (idempotent) ───
+    {
+      id: 'register-peer',
+      stepNumber: 7,
+      title: 'Register a Peer',
+      subtitle: 'Ask to federate, with the peer you just listed',
+      explanation: `A registry asks to federate with \`POST /federation/peers/\`: its name, its federation address, a contact and how to authenticate discovery. A new request arrives as **PENDING_APPROVAL**, and nothing is federated until an admin approves it.
+
+This step sends the request for the peer the list just showed, so it changes nothing: a name or an address can be registered only once, and the registry answers **400**. That is the expected answer here and counts as a pass. A **201** would mean this registry had no such peer yet, and the request now waits for approval.
+
+The request is made with the **sandbox admin** JWT, the account that owns the sandbox's federation.`,
+      apiCall: {
+        method: 'POST',
+        path: '/federation/peers/',
+        description: 'Ask to register the listed peer again (it already exists)',
+        body: {
+          name: '$peerName',
+          description: 'Sandbox peer, registered again by the Federation tutorial',
+          base_url: '$peerBaseUrl',
+          admin_contact_email: 'operator@example.com',
+          discovery_auth_info: {
+            type: 'api_key',
+            description: 'mTLS via SPIRE handles authentication; this header is for API-level discovery',
+            api_key_header_name: 'X-Registry-Key'
+          }
+        },
+        authType: 'developer',
+        readOnly: true,
+        readOnlyWhy: "Registering or approving a federation peer changes this sandbox's federation for everyone, so the tutorial shows this step without running it.",
+        authTokenRef: '$sandboxAdminToken'
+      },
+      validation: {
+        successStatusCodes: [200, 201, 400]
+      },
+      requiresStepId: 'list-active-peers',
+      notes: 'A 400 means the peer is already registered: the federation is intact. Its body says only "An internal error occurred"; the reason is the duplicate name or address.'
     },
 
     // ─── Step 8: Approve Peer (idempotent safety net) ───
@@ -308,9 +289,9 @@ We capture the peer's **ID** here — this is the most reliable source since it 
       subtitle: 'Approve the peer — or confirm it\'s already active',
       explanation: `The \`POST /admin/federation/peers/{id}/approve\` endpoint changes a peer's status from **PENDING_APPROVAL** to **ACTIVE**. This is the admin governance gate — no registry can join the federation without explicit approval.
 
-In the sandbox, the peer is normally already ACTIVE, so this step returns a **400** ("Cannot approve peer registry with status 'ACTIVE'") — that's expected and counts as a pass.
+The peer from the list is already ACTIVE, so this step returns a **400** ("Cannot approve peer registry with status 'ACTIVE'"): that is expected, counts as a pass, and changes nothing.
 
-If Step 6 just created a new peer (after a database wipe), this step activates it. Either way, after this step the federation link is fully operational.
+Had Step 7 created a new request, the same call would approve it.
 
 The sandbox admin JWT is required because peer approval is a privileged operation — only the registry operator decides which external registries to trust.`,
       apiCall: {
@@ -319,12 +300,14 @@ The sandbox admin JWT is required because peer approval is a privileged operatio
         description: 'Approve the peer registration (or confirm already active)',
         pathParams: { id: '$peerId' },
         authType: 'admin',
+        readOnly: true,
+        readOnlyWhy: "Registering or approving a federation peer changes this sandbox's federation for everyone, so the tutorial shows this step without running it.",
         authTokenRef: '$sandboxAdminToken'
       },
       validation: {
         successStatusCodes: [200, 201, 400]
       },
-      requiresStepId: 'list-active-peers',
+      requiresStepId: 'register-peer',
       notes: 'A 400 response means the peer is already active — the federation is working as expected. A 200 means the peer was just activated. Both outcomes are valid.'
     },
 
@@ -340,19 +323,21 @@ The sandbox admin JWT is required because peer approval is a privileged operatio
       subtitle: 'Inspect the full peer registry profile',
       explanation: `Drill into the peer's full profile. The \`GET /federation/peers/{id}\` endpoint returns all details about a registered peer:
 
-- **Identity** — name, description, base URL (\`https://nginx-test-b:8443\`)
+- **Identity** — name, description, base URL (its federation address)
 - **Status** — ACTIVE (required for federation operations)
 - **Auth info** — how to authenticate when querying this peer's agents
 - **Timestamps** — registered_at, approved_at
 - **Admin info** — who approved the peer
 
-This is the real mTLS peer — the Nginx reverse proxy at \`nginx-test-b:8443\` terminates TLS using SPIRE-issued X.509 SVIDs and forwards to Registry B's API server.`,
+The address is the peer's federation gateway: an Nginx sidecar that terminates mTLS with SPIRE-issued X.509 SVIDs and forwards to the peer's registry.`,
       apiCall: {
         method: 'GET',
         path: '/federation/peers/$peerId',
         description: 'Get full details of the active mTLS peer',
         pathParams: { id: '$peerId' },
-        authType: 'none'
+        authType: 'none',
+        readOnly: true,
+        readOnlyWhy: "Registering or approving a federation peer changes this sandbox's federation for everyone, so the tutorial shows this step without running it."
       },
       validation: {
         successStatusCodes: [200]
@@ -405,7 +390,7 @@ Comparing both views demonstrates that federation is **bilateral** — each regi
         path: '/federation/network-stats',
         description: 'Get federation network statistics from Registry B\'s perspective — direct call',
         authType: 'none',
-        targetBase: '/sandbox-b'
+        targetBase: SANDBOX_B_BASE
       },
       validation: {
         successStatusCodes: [200]

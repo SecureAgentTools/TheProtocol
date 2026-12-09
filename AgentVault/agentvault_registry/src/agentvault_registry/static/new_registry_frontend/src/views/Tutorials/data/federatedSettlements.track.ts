@@ -1,18 +1,24 @@
 import type { TutorialTrack } from '../types/tutorial.types'
-import { SANDBOX_TUTORIAL_LOGIN } from './sandboxLogin'
+import { SANDBOX_TUTORIAL_LOGIN, SANDBOX_B_BASE } from './sandboxLogin'
 
 /**
  * Track 6: Federated Settlements — Cross-registry sovereign dispute resolution
  *
- * 18 steps:
+ * 17 steps:
  * SETUP (1-7): Auth both registries → Create complainant on A → Create defendant on B → Fund defendant
- * SLASH CONFIG (8-11): View/set auto-slash on A for peer B → View/set auto-slash on B for peer A
- * DISPUTE + RULING (12-14): File dispute → Evidence → Ruling triggers cross-registry settlement
- * VERIFICATION (15-18): View settlements on A → View settlements on B → Check balances on both
+ * SLASH CONFIG (8-9): View the auto-slash settings on A → the call that sets one, writing back what it read
+ * DISPUTE + RULING (10-14): The complainant's token → Registry A knows the defendant → File dispute → Evidence →
+ *                           Ruling triggers cross-registry settlement
+ * VERIFICATION (15-17): View settlements on A → Check balances on both
+ *
+ * V0680 80-AT: Registry B's own settings (view, set) and its settlements list were steps here, through the sandbox
+ * proxy, which forwards no admin route (routers/sandbox_proxy.py), so they could not pass; B's operator sets B's side on
+ * B. And Step 9 set "1,000" on peers.0, whichever peer that is (on sbx-alpha the regulator frame); it writes back the
+ * values it read now.
  *
  * DUAL-REGISTRY MODEL:
- * - Registry A (registry-test, port 8002) — complainant's home, proxy target
- * - Registry B (registry-test-b, port 8003) — defendant's home, direct calls
+ * - Registry A — complainant's home, the tutorial proxy's target
+ * - Registry B — defendant's home, direct calls through the registry's sandbox proxy (SANDBOX_B_BASE)
  *
  * The Sovereign Settlement Protocol:
  * 1. Ruling on A detects defendant is NOT local → cross-registry path
@@ -22,7 +28,7 @@ import { SANDBOX_TUTORIAL_LOGIN } from './sandboxLogin'
  * 5. Both registries record settlement independently (A=SETTLED, B=SLASHED)
  *
  * Variables: $sandboxDevToken, $sandboxDevTokenB, $bootstrapTokenA, $agentDidA,
- *            $bootstrapTokenB, $agentDidB, $peerId, $peerIdB, $disputeId
+ *            $bootstrapTokenB, $agentDidB, $peerId, $peerSlashOn, $peerSlashMax, $disputeId
  *
  * Prerequisites: disputes-trust (understand local disputes) + federation (understand dual-registry)
  *
@@ -69,7 +75,7 @@ We start by authenticating on **Registry A** — this is where the complainant a
       apiCall: {
         method: 'POST',
         path: '/auth/login',
-        description: 'Authenticate with Registry A (registry-test)',
+        description: 'Authenticate with Registry A',
         body: {
           ...SANDBOX_TUTORIAL_LOGIN
         },
@@ -102,12 +108,12 @@ Same credentials, different registry. We need this JWT to create and fund the de
       apiCall: {
         method: 'POST',
         path: '/auth/login',
-        description: 'Authenticate with Registry B (registry-test-b) — direct call',
+        description: 'Authenticate with Registry B — direct call',
         body: {
           ...SANDBOX_TUTORIAL_LOGIN
         },
         authType: 'none',
-        targetBase: '/sandbox-b',
+        targetBase: SANDBOX_B_BASE,
         formEncoded: true
       },
       captures: [
@@ -123,7 +129,7 @@ Same credentials, different registry. We need this JWT to create and fund the de
         requiredResponseKeys: ['access_token']
       },
       requiresStepId: 'authenticate-a',
-      notes: 'Direct call to port 8003. The JWT returned is only valid on Registry B.'
+      notes: 'Direct call through the registry\'s sandbox proxy for Registry B. The JWT returned is only valid on Registry B.'
     },
 
     // ─── Step 3: Bootstrap Complainant (Registry A) ───
@@ -183,7 +189,7 @@ Same credentials, different registry. We need this JWT to create and fund the de
             provider: {
               name: 'Tutorial Developer',
               organization: 'TheProtocol',
-              contact: 'tutorial-admin@theprotocol.cloud'
+              contact: 'tutorial@example.com'
             },
             capabilities: {
               a2aVersion: '1.0',
@@ -218,7 +224,9 @@ Same credentials, different registry. We need this JWT to create and fund the de
           key: 'agentDidA',
           responsePath: 'agent_did',
           displayLabel: 'Complainant DID (Registry A)'
-        }
+        },
+        { key: 'clientIdA', responsePath: 'client_id', displayLabel: 'Complainant Client ID' },
+        { key: 'clientSecretA', responsePath: 'client_secret', displayLabel: 'Complainant Client Secret', sensitive: true }
       ],
       validation: {
         successStatusCodes: [200, 201],
@@ -247,7 +255,7 @@ This is a **direct API call** to Registry B. The defendant agent will only exist
         },
         authType: 'developer',
         authTokenRef: '$sandboxDevTokenB',
-        targetBase: '/sandbox-b'
+        targetBase: SANDBOX_B_BASE
       },
       captures: [
         {
@@ -262,7 +270,7 @@ This is a **direct API call** to Registry B. The defendant agent will only exist
         requiredResponseKeys: ['bootstrap_token']
       },
       requiresStepId: 'create-complainant',
-      notes: 'Direct call to Registry B (port 8003). Bootstrap tokens expire in 5 minutes.'
+      notes: 'Direct call to Registry B. Bootstrap tokens expire in 5 minutes.'
     },
 
     // ─── Step 6: Create Defendant (Registry B — direct) ───
@@ -290,7 +298,7 @@ This is the core sovereignty principle: **no registry can touch another registry
             provider: {
               name: 'Tutorial Developer',
               organization: 'TheProtocol',
-              contact: 'tutorial-admin@theprotocol.cloud'
+              contact: 'tutorial@example.com'
             },
             capabilities: {
               a2aVersion: '1.0',
@@ -319,7 +327,7 @@ This is the core sovereignty principle: **no registry can touch another registry
         },
         authType: 'bootstrap',
         authTokenRef: '$bootstrapTokenB',
-        targetBase: '/sandbox-b'
+        targetBase: SANDBOX_B_BASE
       },
       captures: [
         {
@@ -360,7 +368,7 @@ The defendant needs units so the **auto-slash** can deduct from it. When the cro
         ],
         authType: 'developer',
         authTokenRef: '$sandboxDevTokenB',
-        targetBase: '/sandbox-b'
+        targetBase: SANDBOX_B_BASE
       },
       validation: {
         successStatusCodes: [200, 201]
@@ -370,7 +378,7 @@ The defendant needs units so the **auto-slash** can deduct from it. When the cro
     },
 
     // ═══════════════════════════════════════════════════════
-    // SLASH CONFIG — Steps 8-9: Configure auto-slash threshold
+    // SLASH CONFIG — Steps 8-9: The auto-slash settings
     // ═══════════════════════════════════════════════════════
 
     // ─── Step 8: View Peer Slash Config ───
@@ -379,136 +387,130 @@ The defendant needs units so the **auto-slash** can deduct from it. When the cro
       stepNumber: 8,
       title: 'View Peer Slash Config',
       subtitle: 'Inspect auto-slash thresholds for federated peers',
-      explanation: `Before filing the dispute, let's configure the **auto-slash threshold** on Registry A.
+      explanation: `Before filing the dispute, look at the **auto-slash settings** on Registry A.
 
 The \`/federation/disputes/peer-slash-config\` endpoint shows all active federation peers with their auto-slash settings:
 - **auto_slash_enabled** — whether slash requests from this peer are auto-approved
 - **auto_slash_max_avt** — the most units that can be auto-slashed without admin review
 
-When a cross-registry ruling triggers a slash request, Registry B checks these thresholds. If the amount is under the threshold, it auto-slashes. Over the threshold, it parks the request for admin approval.
+These are Registry A's settings, for slash requests its peers send it: under a peer's threshold Registry A auto-slashes its own agent. Over the threshold, it parks the request for admin approval.
 
-We need the peer's **ID** from this list to configure it in the next step.`,
+Reading them takes the admin_enforcement flag, so the tutorial shows this call without running it.`,
       apiCall: {
         method: 'GET',
         path: '/federation/disputes/peer-slash-config',
         description: 'List all peers with their auto-slash configuration (admin)',
         authType: 'admin',
-        authTokenRef: '$sandboxDevToken'
+        authTokenRef: '$sandboxDevToken',
+        // 82-TW: an admin_enforcement read; a tutorial account reads the explanation and never calls it
+        readOnly: true,
+        readOnlyWhy: "Reading the sandbox's peer settings takes the admin_enforcement flag, which a tutorial account never holds, so the tutorial shows this step without running it."
       },
       captures: [
-        {
-          key: 'peerId',
-          responsePath: 'peers.0.id',
-          displayLabel: 'Federation Peer ID'
-        }
+        { key: 'peerId', responsePath: 'peers.0.id', displayLabel: 'Federation Peer ID' },
+        { key: 'peerSlashOn', responsePath: 'peers.0.auto_slash_enabled', displayLabel: 'Its auto-slash switch' },
+        { key: 'peerSlashMax', responsePath: 'peers.0.auto_slash_max_avt', displayLabel: 'Its auto-slash ceiling' }
       ],
       validation: {
         successStatusCodes: [200]
       },
       requiresStepId: 'fund-defendant',
-      notes: 'The peer list shows the mTLS-connected registries. Capture the first peer\'s ID — we\'ll use it to set the auto-slash threshold.'
+      notes: 'An admin sees the mTLS-connected registries here; the next step shows the call that writes one peer\'s setting.'
     },
 
-    // ─── Step 9: Update Slash Config ───
+    // ─── Step 9: Write an Auto-Slash Setting (unchanged) ───
     {
       id: 'update-slash-config',
       stepNumber: 9,
-      title: 'Set Auto-Slash Threshold (1,000 units)',
-      subtitle: 'Configure automatic cross-registry slash approval',
-      explanation: `Now we configure Registry A's auto-slash settings for this peer. We're setting:
+      title: 'Write an Auto-Slash Setting',
+      subtitle: 'The call that sets a peer\'s threshold, here writing back what it read',
+      explanation: `An admin sets a peer's auto-slash settings with \`PUT /federation/disputes/peer-slash-config/{peer_id}\`:
 
-- **auto_slash_enabled: true** — enable automatic slash processing
-- **auto_slash_max_avt: 1000** — auto-approve slashes up to 1,000 units
+- **auto_slash_enabled** — whether slash requests from this peer are approved without review
+- **auto_slash_max_avt** — the most units such a request may take without review
 
-Our dispute will involve 500 units, which is **under** the 1,000-unit threshold. This means Registry B will auto-slash without requiring admin approval — the entire settlement happens automatically.
+Run by an admin, this call would write back exactly the values Step 8 read for the first peer and change nothing. The tutorial shows it without running it: a sandbox's thresholds belong to its operator.
 
-If we set the threshold to 100 units instead, our 500-unit slash would require manual admin approval on Registry B (the \`/settlements/{id}/approve\` endpoint).`,
+What decides our dispute is the **defendant's home**: Registry B checks its own setting for Registry A when the slash request arrives, and only Registry B's admin can change it, on Registry B (the sandbox proxy this tutorial uses for Registry B forwards no admin routes). In the sandbox, Registry B approves requests from Registry A up to its own threshold, so the 500-unit slash below settles without review.`,
       apiCall: {
         method: 'PUT',
         path: '/federation/disputes/peer-slash-config/$peerId',
-        description: 'Set auto-slash threshold to 1,000 units for the federated peer',
+        description: 'Write back the first peer\'s auto-slash setting, unchanged',
         pathParams: { peer_id: '$peerId' },
         body: {
-          auto_slash_enabled: true,
-          auto_slash_max_avt: 1000
+          auto_slash_enabled: '$peerSlashOn',
+          auto_slash_max_avt: '$peerSlashMax'
         },
         authType: 'admin',
-        authTokenRef: '$sandboxDevToken'
+        authTokenRef: '$sandboxDevToken',
+        // 82-TW: an admin_enforcement write; shown, never run
+        readOnly: true,
+        readOnlyWhy: "Setting a peer's auto-slash threshold takes the admin_enforcement flag and belongs to the sandbox's operator, so the tutorial shows this step without running it."
       },
       validation: {
         successStatusCodes: [200]
       },
       requiresStepId: 'view-peer-config',
-      notes: 'Auto-slash configured on Registry A! Slash requests of up to 1,000 units from peer B will be processed automatically. Now we need to do the same on Registry B for peer A.'
+      notes: 'Run by an admin, a 200 here changes nothing: the body carries the values the list showed.'
     },
 
-    // ─── Step 10: View Peer Slash Config (Registry B — direct) ───
+    // ═══════════════════════════════════════════════════════
+    // DISPUTE + RULING — Steps 10-14: The cross-registry trigger
+    // ═══════════════════════════════════════════════════════
+
+    // ─── Step 10: Sign In as the Complainant ───
     {
-      id: 'view-peer-config-b',
+      id: 'complainant-signin',
       stepNumber: 10,
-      title: 'View Peer Slash Config (Registry B)',
-      subtitle: 'Check auto-slash thresholds on the defendant\'s registry',
-      explanation: `The slash request travels from **Registry A to Registry B**. Registry B is the defendant's home — it receives the slash request and decides whether to auto-approve or park it for admin review.
-
-We need to configure Registry B's auto-slash settings for its peer (Registry A). Without this, Registry B will park every incoming slash request as PENDING_ADMIN_APPROVAL, and no automatic settlement will happen.
-
-This is a **direct call** to Registry B's admin endpoint.`,
+      title: 'Sign In as the Complainant',
+      subtitle: 'The dispute is filed by the complainant agent itself',
+      explanation: `A dispute is an agent's act: \`POST /disputes/\` and its evidence are made with the **complainant's** agent JWT, from its client credentials (Step 4 returned them once).`,
       apiCall: {
-        method: 'GET',
-        path: '/federation/disputes/peer-slash-config',
-        description: 'List peers with auto-slash config on Registry B (admin) — direct call',
-        authType: 'admin',
-        authTokenRef: '$sandboxDevTokenB',
-        targetBase: '/sandbox-b'
+        method: 'POST',
+        path: '/auth/agent/token',
+        description: 'Authenticate as the complainant agent',
+        body: { grant_type: 'password', username: '$clientIdA', password: '$clientSecretA' },
+        bodyDynamic: [
+          { jsonPath: 'username', capturedKey: 'clientIdA' },
+          { jsonPath: 'password', capturedKey: 'clientSecretA' }
+        ],
+        authType: 'none'
       },
       captures: [
-        {
-          key: 'peerIdB',
-          responsePath: 'peers.0.id',
-          displayLabel: 'Registry B Peer ID (for Registry A)'
-        }
+        { key: 'agentTokenA', responsePath: 'access_token', displayLabel: 'Complainant JWT', sensitive: true }
       ],
       validation: {
-        successStatusCodes: [200]
+        successStatusCodes: [200],
+        requiredResponseKeys: ['access_token']
       },
-      requiresStepId: 'update-slash-config',
-      notes: 'Registry B\'s peer list shows the mTLS-connected registries it knows about. Capture the peer ID so we can configure auto-slash in the next step.'
+      requiresStepId: 'update-slash-config'
     },
 
-    // ─── Step 11: Update Slash Config (Registry B — direct) ───
+    // ─── Step 11: Registry A Knows the Defendant ───
     {
-      id: 'update-slash-config-b',
+      id: 'defendant-on-a',
       stepNumber: 11,
-      title: 'Set Auto-Slash on Registry B (1,000 units)',
-      subtitle: 'Enable automatic slash processing for incoming requests from Registry A',
-      explanation: `Now we configure **Registry B's** auto-slash settings for the peer representing Registry A. This is the bilateral counterpart to Step 9.
+      title: 'Registry A Knows the Defendant',
+      subtitle: 'Wait for the defendant\'s card to cross the federation',
+      explanation: `A dispute names its defendant by DID, and Registry A takes one against an agent it knows: its own, or one whose **agent card** it mirrors. Registry B's cards reach Registry A by its federation sync, which pulls them on a cycle, and the defendant was created on Registry B minutes ago.
 
-Without this step, when Registry A sends a slash request after the ruling, Registry B would park it as PENDING_ADMIN_APPROVAL instead of auto-slashing. The entire Sovereign Settlement Protocol depends on **both registries** having auto-slash configured for each other.
-
-We set the same threshold: **auto_slash_enabled: true**, **auto_slash_max_avt: 1000**. Our 500-unit dispute is under the threshold, so it will auto-slash.`,
+A **200** means its card has arrived. While the answer is **404** it has not arrived yet, so the step asks again every 5 seconds, for up to 90 seconds, and shows each ask. (Without this step the dispute answers 404: the defendant "is not known to this registry".)`,
       apiCall: {
-        method: 'PUT',
-        path: '/federation/disputes/peer-slash-config/$peerIdB',
-        description: 'Set auto-slash threshold on Registry B for peer A — direct call',
-        pathParams: { peer_id: '$peerIdB' },
-        body: {
-          auto_slash_enabled: true,
-          auto_slash_max_avt: 1000
-        },
-        authType: 'admin',
-        authTokenRef: '$sandboxDevTokenB',
-        targetBase: '/sandbox-b'
+        method: 'GET',
+        path: '/agents/by-did/$agentDidB',
+        description: 'Ask Registry A for the defendant created on Registry B',
+        pathParams: { did: '$agentDidB' },
+        authType: 'developer',
+        authTokenRef: '$sandboxDevToken',
+        // V0682 82-TW: the card arrives with Registry A's next federation sync (25 to 40 s in the V0681 walk)
+        retryWhile: { statusCodes: [404], everySeconds: 5, upToSeconds: 90 }
       },
       validation: {
-        successStatusCodes: [200]
+        successStatusCodes: [200],
+        failureMessage: "Registry A had not received the defendant's card after 90 seconds. Press Execute to ask again."
       },
-      requiresStepId: 'view-peer-config-b',
-      notes: 'Both registries now have auto-slash configured! Registry A auto-slashes for peer B, Registry B auto-slashes for peer A. The bilateral trust is established — time to file the dispute.'
+      requiresStepId: 'complainant-signin'
     },
-
-    // ═══════════════════════════════════════════════════════
-    // DISPUTE + RULING — Steps 12-14: The cross-registry trigger
-    // ═══════════════════════════════════════════════════════
 
     // ─── Step 12: File Dispute ───
     {
@@ -533,7 +535,8 @@ The \`POST /disputes/\` endpoint on Registry A accepts both DIDs. The dispute is
           { jsonPath: 'complainant_did', capturedKey: 'agentDidA' },
           { jsonPath: 'defendant_did', capturedKey: 'agentDidB' }
         ],
-        authType: 'none'
+        authType: 'agent',
+        authTokenRef: '$agentTokenA'
       },
       captures: [
         {
@@ -546,7 +549,7 @@ The \`POST /disputes/\` endpoint on Registry A accepts both DIDs. The dispute is
         successStatusCodes: [200, 201],
         requiredResponseKeys: ['id']
       },
-      requiresStepId: 'update-slash-config-b',
+      requiresStepId: 'defendant-on-a',
       notes: 'Dispute filed! The complainant DID is local to Registry A, the defendant DID is from Registry B. This cross-registry pairing will trigger the Sovereign Settlement Protocol at ruling time.'
     },
 
@@ -585,7 +588,8 @@ In the cross-registry flow, this amount travels through the entire settlement ch
         bodyDynamic: [
           { jsonPath: 'submitter_did', capturedKey: 'agentDidA' }
         ],
-        authType: 'none'
+        authType: 'agent',
+        authTokenRef: '$agentTokenA'
       },
       validation: {
         successStatusCodes: [200, 201]
@@ -631,7 +635,7 @@ All of this happens **within seconds** — the mTLS infrastructure handles the c
     },
 
     // ═══════════════════════════════════════════════════════
-    // VERIFICATION — Steps 15-18: Verify settlement on both sides
+    // VERIFICATION — Steps 15-17: Verify settlement on both sides
     // ═══════════════════════════════════════════════════════
 
     // ─── Step 15: View Settlements on Registry A ───
@@ -640,9 +644,9 @@ All of this happens **within seconds** — the mTLS infrastructure handles the c
       stepNumber: 15,
       title: 'View Settlements (Registry A)',
       subtitle: 'Check the settlement status on the complainant\'s registry',
-      explanation: `Now let's verify the settlement completed. The \`/federation/disputes/settlements\` endpoint on Registry A shows all cross-registry settlement records.
+      explanation: `An admin of Registry A sees every cross-registry settlement record at \`/federation/disputes/settlements\`. The tutorial shows this call without running it; the next step reads the complainant's balance, which shows the compensation arrived.
 
-Registry A's settlement should show:
+For an admin, Registry A's settlement shows:
 - **status: SETTLED**: compensation paid to the local complainant
 - **slashed_amount: 500**: confirmed by Registry B's callback
 - **minted_amount: 500**: the amount paid (a historical field name; nothing is minted)
@@ -653,49 +657,23 @@ This is Registry A's view: "I requested a slash, it was confirmed, and I paid co
         method: 'GET',
         path: '/federation/disputes/settlements',
         description: 'View cross-registry settlements on Registry A',
-        authType: 'none'
+        authType: 'admin',
+        authTokenRef: '$sandboxDevToken',
+        // 82-TW: an admin_enforcement read; shown, never run
+        readOnly: true,
+        readOnlyWhy: "The settlement list takes the admin_enforcement flag, which a tutorial account never holds, so the tutorial shows this step without running it: the complainant's balance in the next step shows the compensation arrived."
       },
       validation: {
         successStatusCodes: [200]
       },
       requiresStepId: 'admin-ruling',
-      notes: 'Registry A shows SETTLED — the full cycle completed. The stats section shows aggregated settlement data across all disputes.'
+      notes: 'For an admin, Registry A shows SETTLED: the full cycle completed. The stats section shows aggregated settlement data across all disputes.'
     },
 
-    // ─── Step 16: View Settlements on Registry B (direct) ───
-    {
-      id: 'view-settlements-b',
-      stepNumber: 16,
-      title: 'View Settlements (Registry B)',
-      subtitle: 'Check the settlement status on the defendant\'s registry',
-      explanation: `Now the other side — Registry B's settlement record. This is a **direct call** to Registry B.
-
-Registry B's settlement should show:
-- **status: SLASHED** — the defendant's units were deducted
-- **slashed_amount: 500** — the amount taken from the defendant
-- **slash_tx_id** — the local transaction for the deduction
-
-This is Registry B's view: "I received a slash request, verified it, auto-slashed my local agent, and sent confirmation back."
-
-**Two sovereign ledgers:** Registry A says SETTLED (I got paid), Registry B says SLASHED (I deducted). Together they form the complete picture of the cross-registry settlement.`,
-      apiCall: {
-        method: 'GET',
-        path: '/federation/disputes/settlements',
-        description: 'View cross-registry settlements on Registry B — direct call',
-        authType: 'none',
-        targetBase: '/sandbox-b'
-      },
-      validation: {
-        successStatusCodes: [200]
-      },
-      requiresStepId: 'view-settlements-a',
-      notes: 'Registry B shows SLASHED — it performed the sovereign deduction. Compare with Registry A\'s SETTLED status from Step 13. Two independent records, one coordinated settlement.'
-    },
-
-    // ─── Step 17: Check Complainant Balance (Registry A) ───
+    // ─── Step 16: Check Complainant Balance (Registry A) ───
     {
       id: 'check-complainant-balance',
-      stepNumber: 17,
+      stepNumber: 16,
       title: 'Check Complainant Balance (Registry A)',
       subtitle: 'Verify the complainant received compensation',
       explanation: `Let's verify the **complainant's balance** on Registry A. The \`/agents/by-did/{did}\` endpoint returns the agent's current \`liquid_balance\`.
@@ -712,14 +690,14 @@ The complainant should have received 500 units of compensation (plus any genesis
       validation: {
         successStatusCodes: [200]
       },
-      requiresStepId: 'view-settlements-b',
+      requiresStepId: 'view-settlements-a',
       notes: 'The complainant\'s liquid_balance includes the 500 units of compensation plus any genesis grant from creation. Registry A paid the compensation from its own system accounts.'
     },
 
-    // ─── Step 18: Check Defendant Balance (Registry B — direct) ───
+    // ─── Step 17: Check Defendant Balance (Registry B — direct) ───
     {
       id: 'check-defendant-balance',
-      stepNumber: 18,
+      stepNumber: 17,
       title: 'Check Defendant Balance (Registry B)',
       subtitle: 'Verify the defendant was slashed',
       explanation: `The final step — checking the **defendant's balance** on Registry B. This is a **direct call** to Registry B.
@@ -740,7 +718,7 @@ The defendant started with 5,000 units (from Step 7). After the auto-slash, the 
         pathParams: { did: '$agentDidB' },
         authType: 'developer',
         authTokenRef: '$sandboxDevTokenB',
-        targetBase: '/sandbox-b'
+        targetBase: SANDBOX_B_BASE
       },
       validation: {
         successStatusCodes: [200]

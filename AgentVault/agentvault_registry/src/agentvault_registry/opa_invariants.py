@@ -216,45 +216,60 @@ async def caller_is_regulator(db, trust_domain: str) -> bool:
     return False
 
 
-def regulator_write_input(*, spiffe_id: str, method: str, route: str) -> Callable[[], Awaitable[Optional[Dict[str, Any]]]]:
-    """O2's input builder for one federation request: None (not asked) for the registry's own frame or an identity with no trust domain.
+async def regulator_of(spiffe_id: str) -> Optional[bool]:
+    """O2's reading of one federation caller: None (not asked) for the registry's own frame or an identity with no trust domain, else
+    whether its verified licence carries the regulator role (caller_is_regulator, on a session of its own, kept a minute per trust domain).
     A frame licence's identity (V0677 77-XP, core/licence_identity.py) is read as its frame's trust domain, which it names exactly as
-    minted, never as the licence namespace's host: a frame writing through its licence is observed as that frame."""
+    minted, never as the licence namespace's host: a frame writing through its licence is read as that frame. A database that cannot
+    be read raises (the observation counts it; V0682 82-O2's gate, core/regulator_writes, decides on it), and nothing is kept for it."""
+    import os
+    from agentvault_registry.core.federation_auth import is_own_frame_identity
+    from agentvault_registry.core.licence_identity import frame_licence_trust_domain
+    from agentvault_registry.services.code_passport import trust_domain_of
+    if is_own_frame_identity(spiffe_id):
+        return None
+    licence_td = frame_licence_trust_domain(spiffe_id)
+    if licence_td and licence_td == (os.environ.get("SPIRE_TRUST_DOMAIN") or "").strip().lower():
+        return None
+    td = licence_td or (trust_domain_of(spiffe_id) or "").lower()
+    if not td:
+        return None
+    hit = _REGULATOR_TD.get(td)
+    now = time.monotonic()
+    if hit is not None and now - hit[1] < _REGULATOR_TTL:
+        return bool(hit[0])
+    async with _sessions()() as db:
+        is_reg = await caller_is_regulator(db, td)
+    if len(_REGULATOR_TD) >= _REGULATOR_MAX:
+        _REGULATOR_TD.clear()
+    _REGULATOR_TD[td] = (is_reg, now)
+    return bool(is_reg)
+
+
+def regulator_write_input(*, spiffe_id: str, method: str, route: str) -> Callable[[], Awaitable[Optional[Dict[str, Any]]]]:
+    """O2's input builder for one federation request: None (not asked) where regulator_of asks nothing (this frame, no trust domain)."""
     async def _build() -> Optional[Dict[str, Any]]:
-        import os
-        from agentvault_registry.core.federation_auth import is_own_frame_identity
-        from agentvault_registry.core.licence_identity import frame_licence_trust_domain
-        from agentvault_registry.services.code_passport import trust_domain_of
-        if is_own_frame_identity(spiffe_id):
+        is_reg = await regulator_of(spiffe_id)
+        if is_reg is None:
             return None
-        licence_td = frame_licence_trust_domain(spiffe_id)
-        if licence_td and licence_td == (os.environ.get("SPIRE_TRUST_DOMAIN") or "").strip().lower():
-            return None
-        td = licence_td or (trust_domain_of(spiffe_id) or "").lower()
-        if not td:
-            return None
-        hit = _REGULATOR_TD.get(td)
-        now = time.monotonic()
-        if hit is not None and now - hit[1] < _REGULATOR_TTL:
-            is_reg = hit[0]
-        else:
-            async with _sessions()() as db:
-                is_reg = await caller_is_regulator(db, td)
-            if len(_REGULATOR_TD) >= _REGULATOR_MAX:
-                _REGULATOR_TD.clear()
-            _REGULATOR_TD[td] = (is_reg, now)
         return {"caller_is_regulator": bool(is_reg), "method": str(method or "").upper(), "route": str(route or "")}
     return _build
 
 
+def route_of(request: Any) -> str:
+    """The matched route's path template (the request's path when no route matched), so a path parameter cannot make a named route
+    unnamed. One reading for the observation and V0682 82-O2's gate."""
+    return getattr((getattr(request, "scope", None) or {}).get("route"), "path", None) or getattr(getattr(request, "url", None), "path", "")
+
+
 def observe_regulator_write(request: Any, spiffe_id: Optional[str]) -> None:
     """O2 at the federation identity: every non-read request from a verified peer identity is observed (reads are allowed by the policy and
-    are not asked). The route is the matched route's path template, so a path parameter cannot make a named route unnamed."""
+    are not asked). The route is the matched route's path template (route_of)."""
     try:
         method = str(getattr(request, "method", "") or "").upper()
         if not spiffe_id or method in READ_METHODS or not opa_client.opa_enabled():
             return
-        route = getattr((getattr(request, "scope", None) or {}).get("route"), "path", None) or getattr(getattr(request, "url", None), "path", "")
+        route = route_of(request)
         observe_invariant_later("agentvault/invariants/regulator_caller_write_ok",
                                 regulator_write_input(spiffe_id=spiffe_id, method=method, route=route), True, f"federation:{method} {route}")
     except Exception:  # noqa: BLE001

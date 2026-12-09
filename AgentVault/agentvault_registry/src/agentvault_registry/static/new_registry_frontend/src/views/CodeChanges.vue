@@ -8,24 +8,26 @@
   <div class="ccl" data-testid="ccl-root">
     <CodeChangesTabs current="code-changes" />
 
-    <header class="ccl-hero">
+    <header class="ccl-hero" data-tour="cc-hero">
       <span class="ccl-eyebrow">{{ t('codeChanges.eyebrow', 'Governed code') }}</span>
       <h1>{{ t('codeChanges.title', 'Code changes') }}</h1>
       <p class="ccl-lede">{{ t('codeChanges.intro', 'Changes to the console and its documentation, proposed by members, checked by a signed checker, reviewed by members who did not write them and decided by the frame\'s members. Nothing is merged without a passed ballot, and nothing reaches production except through a release.') }}</p>
-      <GovernedElsewhere v-if="authorityView_.readOnly" :view="authorityView_" />
+      <GovernedElsewhere v-if="authorityView_.readOnly" :view="authorityView_" data-tour="cc-governed" />
       <!-- V0667 the passport: take part on the governing registry from here (session-lead seq 5361: beside the governing sentence) -->
-      <CodePassportPress v-if="authorityView_.readOnly && auth.isAuthenticated" />
+      <CodePassportPress v-if="authorityView_.readOnly && auth.isAuthenticated" data-tour="cc-passport" />
       <div class="ccl-cta">
         <RouterLink v-if="!authorityView_.readOnly" :to="{ name: 'code-changes-new' }" class="ccl-btn primary" data-testid="ccl-propose">{{ t('codeChanges.propose.open', 'Propose a change') }}</RouterLink>
         <a href="#ccl-way" class="ccl-btn" data-testid="ccl-way-link" @click.prevent="scrollTo('ccl-way')">{{ t('codeChanges.way.link', 'How a change goes') }}</a>
+        <!-- V0680 80-TC: the roadmap links its backlog items here; this page links back to it -->
+        <RouterLink to="/roadmap" class="ccl-btn" data-testid="ccl-roadmap" data-tour="cc-roadmap">{{ t('codeChanges.roadmapLink', 'The roadmap') }}</RouterLink>
       </div>
       <RepoAccountLink :status="repo" @linked="loadRepo" />
     </header>
 
-    <details id="ccl-way" class="ccl-card ccl-way" data-testid="ccl-way" :open="wide">
+    <details id="ccl-way" class="ccl-card ccl-way" data-testid="ccl-way" data-tour="cc-way" :open="wide">
       <summary class="ccl-way-sum"><h2>{{ t('codeChanges.way.title', 'How a change goes') }}</h2><span class="ccl-way-hint">{{ t('codeChanges.way.hint', 'seven steps') }}</span></summary>
       <ChangeStepper :steps="explain" explain />
-      <div class="ccl-rules">
+      <div class="ccl-rules" data-tour="cc-rules">
         <p data-testid="ccl-open-rule"><Icon name="mdi:check-circle" /> {{ t('codeChanges.rule.open', 'Open in this phase: the console and its documentation. Never a secret, a key, a build or a dependency file.') }}</p>
         <p data-testid="ccl-sensitive-rule"><Icon name="mdi:shield-check" /> {{ sensitiveNeeds(tr) }}</p>
         <p data-testid="ccl-terms"><Icon name="mdi:file-document" /> {{ t('codeChanges.rule.terms', 'A contribution is offered under the project\'s licences.') }}
@@ -33,10 +35,10 @@
       </div>
     </details>
 
-    <section class="ccl-listing" data-static="omit" :aria-busy="loading ? 'true' : 'false'">
+    <section class="ccl-listing" data-static="omit" data-tour="cc-list" :aria-busy="loading ? 'true' : 'false'">
       <div class="ccl-bar">
         <h2>{{ t('codeChanges.list.title', 'The changes') }}</h2>
-        <div class="ccl-filters" role="group" :aria-label="t('codeChanges.filters.aria', 'Filter by state')">
+        <div class="ccl-filters" role="group" data-tour="cc-filters" :aria-label="t('codeChanges.filters.aria', 'Filter by state')">
           <button v-for="f in FILTERS" :key="f.key" type="button" class="ccl-filter" :class="{ on: filter === f.key }" :aria-pressed="filter === f.key ? 'true' : 'false'" :data-testid="`ccl-filter-${f.key}`" @click="filter = f.key">
             {{ filterLabel(f.key) }} <span class="ccl-count">{{ count(f.key) }}</span>
           </button>

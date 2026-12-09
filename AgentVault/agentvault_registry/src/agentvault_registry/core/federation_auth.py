@@ -100,6 +100,15 @@ def _observe_regulator_write(request: Request, spiffe_id: str) -> None:
         pass
 
 
+async def _regulator_write(request: Request, spiffe_id: str) -> None:
+    """O2 at the federation identity: observed as before (_observe_regulator_write) and, under REGULATOR_WRITE_MODE, decided as well
+    (V0682 82-O2, core/regulator_writes: counted in shadow, refused in enforce). Both at once, wherever the identity is settled, so what
+    a shadow count measured is exactly what enforce refuses."""
+    _observe_regulator_write(request, spiffe_id)
+    from .regulator_writes import gate
+    await gate(request, spiffe_id)
+
+
 async def get_federation_identity(
     request: Request,
     # §pass52 PR-15: spec-side declarations. These don't change runtime
@@ -125,12 +134,16 @@ async def get_federation_identity(
     # Mode 1: Try mTLS (client certificate)
     try:
         spiffe_id = await get_client_spiffe_id(request)
-        logger.info(f"Federation peer authenticated via mTLS: {spiffe_id}")
-        _observe_regulator_write(request, spiffe_id)
-        return spiffe_id
+        mtls_identified = True
     except HTTPException:
         # No client cert — fall through to next mode
-        pass
+        mtls_identified = False
+    if mtls_identified:
+        logger.info(f"Federation peer authenticated via mTLS: {spiffe_id}")
+        # V0682 82-O2: outside the try above, so a refusal of this caller is never taken for a missing certificate and retried
+        # on the other lanes
+        await _regulator_write(request, spiffe_id)
+        return spiffe_id
 
     # Mode 2: Internal federation auth (shared secret + SPIFFE ID header)
     fed_secret = request.headers.get("X-Federation-Secret")
@@ -199,7 +212,7 @@ async def get_federation_identity(
                 )
 
             logger.info(f"Federation peer authenticated via internal secret: {fed_spiffe_id}")
-            _observe_regulator_write(request, fed_spiffe_id)
+            await _regulator_write(request, fed_spiffe_id)
             return fed_spiffe_id
 
     # Mode 3: Federation license key (external operators)
@@ -210,7 +223,7 @@ async def get_federation_identity(
             _LICENSE_IDENTITY.set(identity)
             from .licence_identity import frame_licence_trust_domain
             if frame_licence_trust_domain(identity):          # V0677 77-XP: a frame's licence names its frame, so it is observed as one
-                _observe_regulator_write(request, identity)
+                await _regulator_write(request, identity)
             return identity
 
     # No valid auth found. Name the modes that were TRIED, so a refusal can never again be

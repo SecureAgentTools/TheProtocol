@@ -69,10 +69,12 @@ class _LegError(str):
     str, so every caller that formats or searches the error works as before; `_leg_moved_nothing(err)` reads the
     verdict, which is False for a plain string: an error nobody classified counts as one that may have moved money."""
     nothing_moved = False
+    held = False
 
-    def __new__(cls, text: str, nothing_moved: bool = False):
+    def __new__(cls, text: str, nothing_moved: bool = False, held: bool = False):
         s = super().__new__(cls, text)
         s.nothing_moved = bool(nothing_moved)
+        s.held = bool(held)     # V0683 83-FE: the TEG refused because the sender's funds are held (423)
         return s
 
 
@@ -1833,48 +1835,28 @@ async def get_teg_token_for_agent(agent_id: int, agent_did: str) -> str:
 
 def prepare_teg_headers(teg_token: str) -> dict:
     """
-    Prepare headers based on token type (JWT, Service Token, or Admin Impersonation).
-    
-    This function handles three types of tokens:
-    1. Regular JWT tokens - returned as Bearer authorization
-    2. SERVICE_TOKEN markers - converted to X-Service-Token header
-    3. ADMIN_IMPERSONATE markers - converted to Bearer + X-Act-As-Agent headers
-    
+    Prepare the headers for a TEG call from the token in hand.
+
+    Two kinds of token:
+    1. A TEG access token (a JWT) - sent as the Bearer authorization
+    2. A SERVICE_TOKEN marker - sent as the X-Service-Token header
+
     Args:
-        teg_token: Either a JWT token, SERVICE_TOKEN:xxx, or ADMIN_IMPERSONATE:did:key marker
-    
+        teg_token: A JWT token or SERVICE_TOKEN:xxx
+
     Returns:
-        Dictionary with appropriate authorization headers
+        Dictionary with the authorization header
     """
     if teg_token.startswith("SERVICE_TOKEN:"):
         # Extract the actual service token
         actual_token = teg_token.replace("SERVICE_TOKEN:", "")
         return {"X-Service-Token": actual_token}
-    elif teg_token.startswith("ADMIN_IMPERSONATE:"):
-        # Format: ADMIN_IMPERSONATE:{agent_did} — key read from module constant, never in the string
-        agent_did = teg_token[len("ADMIN_IMPERSONATE:"):]
-        if agent_did:
-            return {
-                "Authorization": f"Bearer {TEG_ADMIN_API_KEY}",
-                "X-Act-As-Agent": agent_did
-            }
-        else:
-            logger.warning(f"Malformed ADMIN_IMPERSONATE token (length={len(teg_token)})")
-            return {"X-Service-Token": TEG_ADMIN_API_KEY}
-    else:
-        # Regular JWT token
-        return {"Authorization": f"Bearer {teg_token}"}
+    # Regular JWT token
+    return {"Authorization": f"Bearer {teg_token}"}
 
 
 def _extract_bearer_token(teg_token: str) -> str:
-    """Extract the actual Bearer token from a teg_token which may be a raw JWT,
-    SERVICE_TOKEN marker, or ADMIN_IMPERSONATE marker."""
-    if teg_token.startswith("ADMIN_IMPERSONATE:"):
-        remainder = teg_token[len("ADMIN_IMPERSONATE:"):]
-        if ":" in remainder:
-            _, admin_key = remainder.rsplit(":", 1)
-            return admin_key
-        return teg_token
+    """Extract the actual Bearer token from a teg_token, which is a raw JWT or a SERVICE_TOKEN marker."""
     if teg_token.startswith("SERVICE_TOKEN:"):
         return teg_token.replace("SERVICE_TOKEN:", "")
     return teg_token  # Regular JWT — use as-is
@@ -2143,6 +2125,26 @@ async def _record_transfer_ancillary(
 _BULK_BATCH_UNKNOWN = re.compile(r"^TEG bulk endpoint returned 5\d\d\b")
 
 
+def _held_refusal(response: httpx.Response, maybe_reached: bool = False, transfer_id: str = "") -> HTTPException:
+    """V0683 83-FE: the registry's answer to a TEG's 423. The TEG answers 423 only when the paying account's funds are
+    held, before anything moved (core/funds_hold: its route check, or its ledger check, which rolls the debit back): 423
+    with the TEG's words (`message` names the code and the hold) and NO_FUNDS_MOVED, so a payment that waits for the
+    hold is put back rather than failed, and an Idempotency-Key gives its answer back instead of keeping it. On a rail
+    that sent the same transfer before (`maybe_reached`), that earlier attempt may have moved the money before the hold
+    was placed: its outcome is unknown, never "nothing moved"."""
+    held = "the account's funds are held"
+    try:
+        _body = response.json()
+        held = str(_body.get("message") or _body.get("detail") or held)
+    except Exception:  # noqa: BLE001
+        pass
+    if maybe_reached:
+        return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                             detail=(f"Cross-registry transfer service unavailable {OUTCOME_UNKNOWN}: an earlier attempt "
+                                     f"may have reached the TEG (transfer_id={transfer_id}); now {held}"))
+    return HTTPException(status_code=423, detail=f"{held} {NO_FUNDS_MOVED}")
+
+
 def _handle_teg_transfer_error(response: httpx.Response) -> None:
     """Parse a non-200 TEG transfer response and raise the appropriate HTTPException."""
     # §LEDGERGATE: the TEG's ledger gate refused (nothing moved): pass the sentence and its Retry-After on as they came
@@ -2157,6 +2159,10 @@ def _handle_teg_transfer_error(response: httpx.Response) -> None:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=error_data.get("detail", "Transfer failed"),
         )
+    elif response.status_code == 423:
+        # V0682 82-FH: the paying account's funds are held; the TEG refused before anything moved (its route check, or
+        # its ledger check, which rolls the transaction back)
+        raise _held_refusal(response)
     elif response.status_code == 401:
         logger.error(
             f"[TEG-UPSTREAM-ERR] status=401 auth-rejected body={response.text[:400]!r}"
@@ -2353,6 +2359,9 @@ async def _teg_transfer_run(transfer_request: TEGTransferRequest, request: Reque
             # refusal of this transfer: the batch is ONE TEG transaction, and its commit may have come before the answer
             if _BULK_BATCH_UNKNOWN.match(_msg) or _msg.startswith("No result returned from TEG"):
                 return HTTPException(status_code=503, detail=f"Transfer via {_label}: {_msg} {OUTCOME_UNKNOWN}")
+            if "agent_funds_held" in _msg:
+                # V0682 82-FH: the TEG refused this transfer because the payer's funds are held; nothing moved
+                return HTTPException(status_code=423, detail=f"{_msg} {NO_FUNDS_MOVED}")
             if "insufficient" in _msg.lower() or "balance" in _msg.lower():
                 return HTTPException(status_code=400, detail=_msg)
             if "suspended" in _msg.lower():
@@ -4736,6 +4745,24 @@ async def _resolve_receiver_registry(
         fed_meta = (card.card_data or {}).get('federation_metadata', {})
         source_registry = fed_meta.get('source_registry', '') or fed_meta.get('first_synced_from', '')
         if source_registry:
+            # V0680 80-PT: the source names its registry by trust domain (services/peer_identity): a frame's own service identity
+            # (spiffe://<td>/service/registry, which most mirrored cards carry) is that trust domain's frame row, and
+            # /registry/<name> is the row answering to the name or to its signed card's name. The passes below matched the
+            # source's path against row NAMES, so a frame row named by the stack's slug ('sbx-alpha') never matched its cards
+            # ('/registry/sandbox-alpha', or no name at all), and the payout to a Sandbox Alpha worker found no registry once the
+            # fan-out's card-named twin was gone (Sandbox Gallery, 2026-11-29). An answer here is derived the way PASS 1's is; no
+            # answer leaves the passes below to decide, as before.
+            from ..services.peer_identity import peer_name_for_source
+            _pid_name = await peer_name_for_source(db, source_registry)
+            if _pid_name:
+                peer_slug = _slug(_pid_name)
+                teg_id = f"teg-layer-{peer_slug.replace('registry-', '')}"
+                registry_id = peer_slug if peer_slug.startswith('registry-') else f"registry-{peer_slug}"
+                logger.info(
+                    f"[CROSS-REG] Resolved {receiver_did} → peer '{_pid_name}' by its card's source {source_registry} "
+                    f"(peer_identity) → teg_id={teg_id}, registry_id={registry_id}"
+                )
+                return teg_id, registry_id
             source_lower = source_registry.lower()
             source_path_parts = [p for p in source_lower.split('/') if p and p not in ('spiffe:', '', 'agentvault.com', 'operator', 'service', 'registry', 'ns', 'sa')]
 
@@ -5640,6 +5667,11 @@ async def _cross_registry_transfer_async(
             error_message=error_msg,
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
+    if lock_resp.status_code == 423:
+        # V0683 83-FE: the sender's funds are held; the TEG's lock-async refused before it debited (each call locks a
+        # new transfer_id once): the payment waits for the hold
+        logger.info(f"[CROSS-REG ASYNC] TEG refused the lock: the sender's funds are held ({transfer_id})")
+        raise _held_refusal(lock_resp)
     if lock_resp.status_code not in (200, 201):
         # §LEDGERGATE (V0597): the TEG's ledger gate refused the lock (nothing moved): its sentence and Retry-After
         _refusal = ledger_refusal(lock_resp)
@@ -5887,7 +5919,11 @@ async def _fx_cross_currency_swap(
     refund_key = str(uuid.uuid5(uuid.NAMESPACE_URL, f"fx:{swap_id}:refund"))
 
     local_teg_base = os.environ.get("TEG_API_BASE_URL", "http://teg-layer:8080")
-    dest_teg_base  = await _resolve_dest_teg_mtls_base(target_teg_id, target_registry_id)
+    try:   # V0680 80-FX: the destination's reserve through its FX entry (one entry or none: as derived, byte for byte)
+        _peer_teg_id, _peer_reg_id = _fx_peer_teg_ids(dest_currency, target_teg_id, target_registry_id)
+    except FxPeerNotPaired as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"{e} {NO_FUNDS_MOVED}")
+    dest_teg_base  = await _resolve_dest_teg_mtls_base(_peer_teg_id, _peer_reg_id)
     admin_key      = os.environ.get("TEG_ADMIN_API_KEY", "")
     local_teg_id   = _get_local_teg_id()
     src_frame      = os.environ.get("SPIRE_TRUST_DOMAIN", "agentvault.com")
@@ -5952,6 +5988,10 @@ async def _fx_cross_currency_swap(
     st1, r1, why1 = await _fx_move_until_known(local_teg_base, admin_key, from_did=sender_did, to_did="@fx_reserve",
                                                amount=amount_in, reason="fx_swap_lock", idem_key=leg1_key)
     if st1 == "refused":
+        if r1 is not None and r1.status_code == 423:
+            # V0683 83-FE: the sender's funds are held: the TEG refused the source lock before anything moved. 423 with
+            # its words, as on every rail, so a payment that waits for the hold is put back rather than failed
+            raise _held_refusal(r1)
         raise HTTPException(status_code=(status.HTTP_400_BAD_REQUEST if r1 is not None
                                          else status.HTTP_503_SERVICE_UNAVAILABLE),
                             detail=f"FX leg1 (source lock) failed {NO_FUNDS_MOVED}: {why1}")
@@ -6180,7 +6220,7 @@ async def fx_quote(
     elif rate_mode == "pool":
         admin_key = os.environ.get("TEG_ADMIN_API_KEY", "")
         local_teg_base = os.environ.get("TEG_API_BASE_URL", "http://teg-layer:8080")
-        dest_teg_base = await _fx_priced_reserve_base(target_teg_id, target_registry_id, _leaf_gd)
+        dest_teg_base = await _fx_priced_reserve_base(target_teg_id, target_registry_id, _leaf_gd, peer_ccy)
         try:
             local_res = await _fx_read_reserve(local_teg_base, admin_key)
             dest_res = await _fx_read_reserve(dest_teg_base, admin_key)
@@ -6318,7 +6358,7 @@ async def fx_pool(
     local_teg_base = os.environ.get("TEG_API_BASE_URL", "http://teg-layer:8080")
     # §MCPTEST30 (V0528): a leaf receiver's pool is GD's (the same reserve the quote prices and the transfer converts at)
     dest_teg_base = await _fx_priced_reserve_base(target_teg_id, target_registry_id,
-                                                  _fx_leaf_gateway(peer_ccy, target_registry_id))
+                                                  _fx_leaf_gateway(peer_ccy, target_registry_id), peer_ccy)
     try:
         local_res = await _fx_read_reserve(local_teg_base, admin_key)
         dest_res = await _fx_read_reserve(dest_teg_base, admin_key)
@@ -6505,11 +6545,13 @@ async def fx_rate_public(request: Request, db: AsyncSession = Depends(get_db)):
         )).scalars().all()
         target_peer = None
         peer_ccy = None
+        # V0680 80-FX: paired with a LIST of frames, the counterpart is one of the list (one entry or none: any, as before)
+        _paired = set(_fx_paired_currencies()) if len(_fx_route_peer_gateways()) > 1 else None
         for p in peers:
             if (getattr(p, "peer_type", "") or "").lower() != "frame":
                 continue
             c = await _resolve_peer_currency(db, target_peer=p)
-            if c and c != local_ccy:
+            if c and c != local_ccy and (_paired is None or c in _paired):
                 target_peer, peer_ccy = p, c
                 break
         if target_peer is None:
@@ -6552,6 +6594,8 @@ async def fx_rate_public(request: Request, db: AsyncSession = Depends(get_db)):
             _pslug = _slug(target_peer.name or "")
             _dest_teg_id = f"teg-layer-{_pslug.replace('registry-', '')}" if _pslug else ""
             _dest_reg_id = _pslug if _pslug.startswith("registry-") else (f"registry-{_pslug}" if _pslug else "")
+        # V0680 80-FX: with a list of frames, FX_ROUTE_PEERS[0] is not the counterpart's: its own entry is (one entry or none: as above)
+        _dest_teg_id, _dest_reg_id = _fx_peer_teg_ids(peer_ccy, _dest_teg_id, _dest_reg_id)
         dest_teg_base = await _resolve_dest_teg_mtls_base(_dest_teg_id, _dest_reg_id)
         local_res = await _fx_read_reserve(local_teg_base, admin_key)
         dest_res = await _fx_read_reserve(dest_teg_base, admin_key)
@@ -6654,6 +6698,10 @@ async def fx_rates_public(request: Request, db: AsyncSession = Depends(get_db)):
                 continue
             _teg_id = f"teg-layer-{_pslug.replace('registry-', '')}"
             _reg_id = _pslug if _pslug.startswith("registry-") else f"registry-{_pslug}"
+            try:   # V0680 80-FX: through its FX entry (one entry or none: as derived)
+                _teg_id, _reg_id = _fx_peer_teg_ids(c, _teg_id, _reg_id)
+            except FxPeerNotPaired:
+                continue
             try:
                 _dest_base = await _resolve_dest_teg_mtls_base(_teg_id, _reg_id)
                 _rv = await _fx_read_reserve(_dest_base, admin_key)
@@ -6732,6 +6780,10 @@ async def fx_pool_admin(
         _pslug = _slug(target_peer.name or "")
         _dest_teg_id = f"teg-layer-{_pslug.replace('registry-', '')}" if _pslug else ""
         _dest_reg_id = _pslug if _pslug.startswith("registry-") else (f"registry-{_pslug}" if _pslug else "")
+        try:   # V0680 80-FX: through its FX entry (one entry or none: as derived)
+            _dest_teg_id, _dest_reg_id = _fx_peer_teg_ids(peer_ccy, _dest_teg_id, _dest_reg_id)
+        except FxPeerNotPaired as e:
+            return {"available": False, "reason": "not_paired", "detail": str(e), "currency_pair": pair}
         dest_teg_base = await _resolve_dest_teg_mtls_base(_dest_teg_id, _dest_reg_id)
         local_res = await _fx_read_reserve(local_teg_base, admin_key)
         dest_res = await _fx_read_reserve(dest_teg_base, admin_key)
@@ -6803,8 +6855,14 @@ async def cross_registry_transfer(
 
     # Jurisdiction Profiles (SPEC 2026-07-31): operator-declared feature restriction.
     # Deny-only, pre-escrow, before any money moves. Byte-inert while JURISDICTION_MODE=off.
-    from agentvault_registry.services import jurisdiction as _juris
-    await _juris.check_jurisdiction(db, "cross_transfer", amount=float(xfer_req.amount), actor=current_agent.did)
+    # V0680 79-RB: the cross_transfer feature and the transfer.cross_registry act are checked at the COMMITMENT; a settlement of an earlier
+    # commitment (the A2A settle, the Guild's payouts) carries this registry's own marker (services/regulated_transfers) and is not checked
+    # again, here or at the FX dispatches below, which read the same flag
+    from agentvault_registry.services import regulated_transfers as _rt
+    _settles = await _rt.request_settles(request, idempotency_key)
+    _rt.mark_settles(request, _settles)
+    if not _settles:
+        await _rt.check_cross_registry(db, amount=xfer_req.amount, actor=current_agent.did)
     # §pass57: request-level idempotency check
     # §REPATLANE-5 (V0606): a kept attempt: every answer that may be the payment is kept under the key and answered again
     # (a held answer used to be dropped, so the same key sent the payment again after its 90 s claim); the key is given
@@ -6896,6 +6954,8 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
         # and delegates; each reserve frame resolves only its next hop. Δ=0; composes the
         # existing 1:1 rail + FX core; federation-authed delegation (mTLS/license, no admin key).
         if _fx_route_enabled() and _fx_route_my_gateway() is not None:
+            from agentvault_registry.services.regulated_transfers import check_fx_dispatch as _rt_fx
+            await _rt_fx(db, request, actor=current_agent.did)   # V0680 79-RB: the fx feature and act, before FX money moves
             attempt.mark_dispatched()
             _routed = await _fx_route_origin(db, purse_agent, xfer_req)
             if _routed is not None:
@@ -7038,6 +7098,8 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
                 f"[FX-ROUTE] dest currency unresolvable at leaf for {xfer_req.receiver_did}; "
                 f"delegating to gateway {_fx_route_my_gateway().get('registry_id')}"
             )
+            from agentvault_registry.services.regulated_transfers import check_fx_dispatch as _rt_fx
+            await _rt_fx(db, request, actor=current_agent.did)   # V0680 79-RB: the fx feature and act, before FX money moves
             attempt.mark_dispatched()
             _routed = await _fx_route_origin(db, purse_agent, xfer_req)
             if _routed is not None:
@@ -7072,6 +7134,8 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
                 f"→ delegating to gateway {_fx_route_my_gateway().get('registry_id')} "
                 f"for {xfer_req.receiver_did}"
             )
+            from agentvault_registry.services.regulated_transfers import check_fx_dispatch as _rt_fx
+            await _rt_fx(db, request, actor=current_agent.did)   # V0680 79-RB: the fx feature and act, before FX money moves
             attempt.mark_dispatched()
             _routed = await _fx_route_origin(db, purse_agent, xfer_req)
             if _routed is not None:
@@ -7097,6 +7161,8 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
                 f"{xfer_req.receiver_did} on leaf '{target_registry_id}' (not GD "
                 f"'{_gd_cfg.get('registry_id')}') — convert@GD + delegate egress"
             )
+            from agentvault_registry.services.regulated_transfers import check_fx_dispatch as _rt_fx
+            await _rt_fx(db, request, actor=current_agent.did)   # V0680 79-RB: the fx feature and act, before FX money moves
             attempt.mark_dispatched()
             _routed = await _fx_route_origin_reserve(
                 db, purse_agent, xfer_req, dest_ccy=_peer_ccy)
@@ -7107,6 +7173,8 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
             f"[FX-ROUTER] cross-currency {_local_ccy}->{_peer_ccy} for {sender_did} "
             f"→ {xfer_req.receiver_did}: routing to the FX swap booth (WS-D)"
         )
+        from agentvault_registry.services.regulated_transfers import check_fx_dispatch as _rt_fx
+        await _rt_fx(db, request, actor=current_agent.did)   # V0680 79-RB: the fx feature and act, before FX money moves
         attempt.mark_dispatched()
         _fx_result = await _fx_cross_currency_swap(
             xfer_req=xfer_req,
@@ -7477,6 +7545,11 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
                                         detail=(f"Cross-registry transfer service unavailable {OUTCOME_UNKNOWN}: an "
                                                 f"earlier attempt may have reached the TEG (transfer_id={transfer_id})"))
                 raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(_tdet))
+            elif response.status_code == 423:
+                # V0683 83-FE: the sender's funds are held; the TEG refused before its two-phase commit. A payment
+                # waits for the hold (423), it did not fail for want of a service
+                logger.info(f"[CROSS-REG] TEG refused the transfer: the sender's funds are held ({transfer_id})")
+                raise _held_refusal(response, _maybe_reached, transfer_id)
             else:
                 # §LEDGERGATE (V0597): the TEG's ledger gate refused (nothing moved): its sentence and Retry-After, as
                 # they came, never "service unavailable"
@@ -7562,6 +7635,40 @@ def _fx_route_gateway_for_currency(ccy: str) -> Optional[dict]:
     return None
 
 
+class FxPeerNotPaired(Exception):
+    """V0680 80-FX: no frame in this frame's FX list settles the currency asked for."""
+
+    def __init__(self, ccy: str, paired: List[str]):
+        self.ccy, self.paired = ccy, paired
+        super().__init__(f"FX: this frame pairs FX with {', '.join(paired) or 'no frame'}; {ccy or 'that currency'} is not one of them")
+
+
+def _fx_paired_currencies() -> List[str]:
+    """The currencies of this frame's FX list (FX_ROUTE_PEERS), upper case, sorted."""
+    return sorted({str(g.get("currency", "")).strip().upper() for g in _fx_route_peer_gateways() if str(g.get("currency", "")).strip()})
+
+
+def _fx_peer_teg_ids(ccy: str, teg_id: str, registry_id: str) -> Tuple[str, str]:
+    """V0680 80-FX: the TEG ids through which this frame reads and moves the reserve of the FRAME peer that settles `ccy`.
+
+    A frame pairs FX with a list of frames (FX_ROUTE_PEERS, one entry per frame: its currency, registry_id, teg_id), as the legacy
+    A/B/C triangle did and the sandbox does. With ONE entry or none (production: EU and ASIA pair with each other only) this
+    returns the ids the caller derived, byte for byte. With two or more it returns the ids of the entry that settles `ccy`: the names
+    the federate step wrote TEG_SIDECAR_MAP with. The callers derived them from the peer ROW's name, which missed whenever the row is
+    named otherwise (Sandbox R, 2026-11-29: its row 'Sandbox Beta', its sidecar key sbx-beta; its keeper's read of Beta's reserve
+    answered 404 every minute, so SBXR sat at its floor and was priced 2:1 on every frame). No entry settles `ccy`: FxPeerNotPaired,
+    whose sentence names the list."""
+    entries = _fx_route_peer_gateways()
+    if len(entries) <= 1:
+        return teg_id, registry_id
+    entry = _fx_route_gateway_for_currency(ccy)
+    if entry is None:
+        raise FxPeerNotPaired((ccy or "").strip().upper(), _fx_paired_currencies())
+    reg = str(entry.get("registry_id", "")).strip()
+    reg_id = reg if (not reg or reg.startswith("registry-")) else f"registry-{reg}"
+    return _fx_gateway_teg_id(entry), reg_id
+
+
 def _fx_leaf_gateway(dest_ccy: str, target_registry_id: str) -> Optional[dict]:
     """The reserve frame (GD) that settles `dest_ccy` when the receiver lives on a LEAF of it, else None.
 
@@ -7587,11 +7694,16 @@ def _fx_gateway_teg_id(gd: dict) -> str:
     return str(gd.get("teg_id", "")).strip() or f"teg-layer-{gd_reg.replace('registry-', '')}"
 
 
-async def _fx_priced_reserve_base(target_teg_id: str, target_registry_id: str, leaf_gd: Optional[dict]) -> str:
-    """The TEG whose fx reserve prices a swap to this receiver: GD's for a leaf receiver, else the receiver's home."""
+async def _fx_priced_reserve_base(target_teg_id: str, target_registry_id: str, leaf_gd: Optional[dict], ccy: str = "") -> str:
+    """The TEG whose fx reserve prices a swap to this receiver: GD's for a leaf receiver, else the receiver's home (V0680 80-FX: through
+    its FX entry for `ccy`; one entry or none, as derived; a currency no entry settles is refused by its own sentence)."""
     if leaf_gd is not None:
         return await _resolve_dest_teg_mtls_base(_fx_gateway_teg_id(leaf_gd), str(leaf_gd.get("registry_id", "")))
-    return await _resolve_dest_teg_mtls_base(target_teg_id, target_registry_id)
+    try:
+        teg_id, reg_id = _fx_peer_teg_ids(ccy, target_teg_id, target_registry_id) if ccy else (target_teg_id, target_registry_id)
+    except FxPeerNotPaired as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    return await _resolve_dest_teg_mtls_base(teg_id, reg_id)
 
 
 async def _fx_route_find_active_peer(db: AsyncSession, registry_id: str):
@@ -7737,6 +7849,10 @@ async def _fx_route_1to1_2pc(
                 "0", transfer_id)
     if resp.status_code != 200:
         _d = _fx_safe_detail(resp)
+        if resp.status_code == 423 and _trace_never_sent(_t):
+            # V0683 83-FE: the sender's funds are held: the TEG refused before anything moved (as on every rail)
+            return (False, _LegError(f"2pc leg 423: {_held_refusal(resp).detail}", nothing_moved=True, held=True),
+                    "0", transfer_id)
         _none = _trace_never_sent(_t) and (
             resp.status_code in (401, 402)
             or (resp.status_code == 400 and any(_d.startswith(_m) for _m in _TEG_CLEAN_ABORTS))
@@ -8571,6 +8687,10 @@ async def _fx_route_origin(db: AsyncSession, current_agent: "models.Agent",
         amount=amount, target_teg_id=gw["teg_id"], target_registry_id=gw["registry_id"],
         target_peer=gw_peer, memo=f"fxroute:{route_id}:ingress")
     if not ing_ok:
+        if getattr(ing_err, "held", False):
+            # V0683 83-FE: the sender's funds are held and nothing moved: 423, so a payment that waits for the hold is
+            # put back (routers/a2a_payment._settle_via_transfer) and an Idempotency-Key gives its answer back
+            raise HTTPException(status_code=423, detail=f"FX route ingress refused: {ing_err}")
         # Insufficient balance is a client/business condition → 402, not 409/500. The leg
         # error now reads "2pc leg 402: Insufficient balance…" once the TEG classifies it.
         # §REPATLANE (V0603): "(no funds moved)" only when the ingress leg proved it (_LegError). A read timeout, a 5xx or
@@ -9871,61 +9991,13 @@ async def _fund_agent_from_treasury_internal(
                     _alloc_hold.nothing_moved()
                     raise _refusal
                 error_detail = response.text[:500]
-                logger.warning(
-                    f"[Treasury Fund] TEG returned {response.status_code} - {error_detail}. "
-                    f"Verifying actual balance (TEG may process transfers despite error responses)..."
-                )
+                logger.warning(f"[Treasury Fund] TEG returned {response.status_code} - {error_detail}")
                 # V0660 (d): an allocation's room comes back only on the TEG's own account of what it moved (an exhausted
-                # waterfall names its funded amount); the balance read below is never that evidence
+                # waterfall names its funded amount)
                 try:
                     _alloc_hold.teg_account(response.json())
                 except ValueError:
                     pass
-
-                # TEG sometimes returns 400 yet still processes the transfer.
-                # Verify by checking the agent's actual TEG balance and syncing if it changed.
-                try:
-                    teg_token = f"ADMIN_IMPERSONATE:{request.target_agent_did}:{TEG_ADMIN_API_KEY}"
-                    verify_resp = await client.get(
-                        f"{TEG_API_BASE_URL}{TEG_API_V1_PREFIX}/token/balance",
-                        headers={"Authorization": f"Bearer {teg_token}"},
-                        timeout=10.0,
-                    )
-                    if verify_resp.status_code == 200:
-                        verify_data = verify_resp.json()
-                        actual_balance = Decimal(str(verify_data.get("balance", "0")))
-
-                        from agentvault_registry.models import Agent
-                        result = await db.execute(
-                            select(Agent).where(Agent.did == request.target_agent_did)
-                        )
-                        agent = result.scalar_one_or_none()
-                        if agent:
-                            db_balance = agent.liquid_balance or Decimal("0")
-                            expected_amount = Decimal(str(request.amount))
-
-                            # If TEG balance is ≥ old DB balance + requested amount,
-                            # the transfer went through despite the error response
-                            if actual_balance >= db_balance + expected_amount * Decimal("0.9"):
-                                agent.liquid_balance = actual_balance
-                                await db.commit()
-                                logger.info(
-                                    f"[Treasury Fund] RECOVERY: TEG returned {response.status_code} "
-                                    f"but balance verification shows transfer succeeded. "
-                                    f"DB synced: {request.target_agent_did} = {actual_balance} AVT"
-                                )
-                                return {
-                                    "status": "completed_with_recovery",
-                                    "new_target_balance": str(actual_balance),
-                                    "note": "TEG returned error but balance verification confirmed transfer",
-                                }
-                            else:
-                                logger.info(
-                                    f"[Treasury Fund] Verified: transfer genuinely failed. "
-                                    f"TEG balance={actual_balance}, DB={db_balance}"
-                                )
-                except Exception as verify_err:
-                    logger.warning(f"[Treasury Fund] Balance verification failed: {verify_err}")
 
                 raise HTTPException(
                     status_code=response.status_code,

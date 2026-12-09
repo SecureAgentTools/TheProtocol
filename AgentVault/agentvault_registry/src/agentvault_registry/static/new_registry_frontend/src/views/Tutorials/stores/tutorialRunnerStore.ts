@@ -23,6 +23,7 @@ import type {
 } from '../types/tutorial.types'
 import { tutorialApiService } from '../services/tutorialApiService'
 import { allTracks } from '../data/trackDefinitions'
+import { isSessionStep, scrubSecrets } from '../data/sandboxLogin'
 import { useLogger } from '@/composables/useLogger'
 
 const log = useLogger('tutorialRunner')
@@ -39,6 +40,21 @@ export function achievementTypeFor(trackId: string): string {
   return `tutorial_${trackId.replace(/-/g, '_')}`
 }
 
+/** V0681 80-LC: no step asks for a password. A sign-in step (`/auth/login`, data/sandboxLogin.ts) starts this person's own
+ *  sandbox session on the console's server instead; every credential stays there, and the page holds placeholders. */
+const registryOf = (step: TutorialStep) => (step.apiCall.targetBase ? 'b' : 'a') as 'a' | 'b'
+
+/** V0680 80-AT: a value a track needs unique per run, as `$runTicker`: the AGORA track listed every run under one fixed
+ *  symbol, so the second run on a sandbox (or the second person) answered 409 "organization already listed or symbol
+ *  taken". Six characters of A-Z0-9 (the listing's symbol rule), seeded when a track loads and saved with its progress. */
+const TICKER_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+export function newRunTicker(): string {
+  const bytes = new Uint8Array(5)
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes)
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256)
+  return 'T' + Array.from(bytes, (b) => TICKER_CHARS[b % TICKER_CHARS.length]).join('')
+}
+
 export const useTutorialRunnerStore = defineStore('tutorialRunner', () => {
   // --- State ---
   const activeTrack = ref<TutorialTrack | null>(null)
@@ -47,6 +63,9 @@ export const useTutorialRunnerStore = defineStore('tutorialRunner', () => {
   const capturedValues = ref<Record<string, any>>({})
   const stepResults = ref<Record<string, StepResult>>({})
   const isExecuting = ref(false)
+  const sandboxFacts = ref<Record<string, { name?: string | null; public_url?: string | null }>>({})   // V0681 80-LC: labels only
+  const nowTick = ref(Date.now())   // V0681 80-LC: a step that waits (waitSeconds) counts down against this
+  let ticker: ReturnType<typeof setInterval> | null = null
   const sandboxHealthy = ref<boolean | null>(null)
 
   // --- Computed ---
@@ -66,9 +85,22 @@ export const useTutorialRunnerStore = defineStore('tutorialRunner', () => {
       : 0
   )
 
+  const currentStepIsSession = computed(() => !!currentStep.value && isSessionStep(currentStep.value))
+  const currentStepReadOnly = computed(() => !!currentStep.value?.apiCall.readOnly)
+  /** seconds until a waiting step may run (its required step's completion + waitSeconds), else 0 */
+  const waitRemaining = computed(() => {
+    const step = currentStep.value
+    const w = step?.apiCall.waitSeconds
+    if (!step || !w || !step.requiresStepId) return 0
+    const at = stepResults.value[step.requiresStepId]?.executedAt
+    if (!at) return 0
+    return Math.max(0, Math.ceil((Date.parse(at) + w * 1000 - nowTick.value) / 1000))
+  })
+
   const canExecuteCurrentStep = computed(() => {
     if (!currentStep.value || isExecuting.value) return false
     const step = currentStep.value
+    if (waitRemaining.value > 0) return false
     if (!step.requiresStepId) return true
     return completedStepIds.value.has(step.requiresStepId)
   })
@@ -98,10 +130,19 @@ export const useTutorialRunnerStore = defineStore('tutorialRunner', () => {
     const saved = loadProgress(track.id)
     if (saved) {
       completedStepIds.value = new Set(saved.completedStepIds)
-      capturedValues.value = { ...saved.capturedValues }
+      capturedValues.value = scrubSecrets({ ...saved.capturedValues })   // V0681 80-LC: progress saved before kept tokens
       currentStepIndex.value = saved.lastStepIndex
     }
+    seedRunValues()
   }
+
+  function seedRunValues() {
+    if (capturedValues.value.runTicker === undefined) {
+      capturedValues.value = { ...capturedValues.value, runTicker: newRunTicker() }
+    }
+  }
+
+  if (typeof window !== 'undefined' && !ticker) ticker = setInterval(() => { nowTick.value = Date.now() }, 1000)
 
   function goToStep(index: number) {
     if (index >= 0 && index < totalSteps.value) {
@@ -118,6 +159,29 @@ export const useTutorialRunnerStore = defineStore('tutorialRunner', () => {
   function previousStep() {
     if (currentStepIndex.value > 0) {
       currentStepIndex.value--
+    }
+  }
+
+  /**
+   * V0682 82-TW: a step with retryWhile asks again while the answer is one of its codes (something another registry sends,
+   * such as a peer's card, has not arrived yet), every everySeconds, for at most upToSeconds. result.waiting shows the asks
+   * while it waits, and the last answer decides the step. Without retryWhile the first answer decides, as before. Leaving
+   * the track (another track, or a reset) stops the asking.
+   */
+  async function askWhileWaiting<R extends { statusCode: number }>(step: TutorialStep, result: StepResult, ask: () => Promise<R>): Promise<R> {
+    const w = step.apiCall.retryWhile
+    const run = stepResults.value
+    const started = Date.now()
+    for (let asked = 1; ; asked++) {
+      const response = await ask()
+      if (!w) return response
+      const seconds = Math.round((Date.now() - started) / 1000)
+      const notYet = w.statusCodes.includes(response.statusCode)
+      if (notYet || asked > 1) result.waiting = { asked, seconds, upToSeconds: w.upToSeconds }
+      if (!notYet || seconds + w.everySeconds > w.upToSeconds || stepResults.value !== run) return response
+      stepResults.value[step.id] = { ...result }
+      await new Promise((resolve) => setTimeout(resolve, w.everySeconds * 1000))
+      if (stepResults.value !== run) return response
     }
   }
 
@@ -144,16 +208,20 @@ export const useTutorialRunnerStore = defineStore('tutorialRunner', () => {
 
     // Build resolved body (inject captured values)
     const resolvedBody = resolveBody(step.apiCall.body, step.apiCall.bodyDynamic)
+    // V0681 80-LC: no password anywhere; a sign-in step is a session step, and its request shows no body
+    const registry = registryOf(step)
+    const sessionStep = isSessionStep(step)
+    const sendBody = resolvedBody
+    const shownBody = sessionStep ? null : resolvedBody
 
     // Determine sandbox auth token from captured values
     const sandboxToken = resolveSandboxAuthToken(step.apiCall.authType, step.apiCall.authTokenRef)
-    const isDirectCall = !!step.apiCall.targetBase
     const isFormEncoded = step.apiCall.formEncoded || FORM_ENDPOINTS.has(resolvedPath)
 
-    // Build display URL — direct calls show targetBase, proxy calls show default sandbox
-    const displayUrl = isDirectCall
-      ? tutorialApiService.buildDirectDisplayUrl(step.apiCall.targetBase!, resolvedPath)
-      : tutorialApiService.buildDisplayUrl(resolvedPath)
+    // V0681 80-LC: the address shown is the sandbox's own public one, as its card states it
+    const displayUrl = sessionStep
+      ? tutorialApiService.sessionDisplay(registry, sandboxFacts.value[registry], step.apiCall.sessionRole)
+      : tutorialApiService.buildDisplayUrl(resolvedPath, sandboxFacts.value[registry])
 
     // Build display headers (informational — shows what hits the sandbox)
     const displayHeaders = tutorialApiService.buildDisplayHeaders(
@@ -171,23 +239,43 @@ export const useTutorialRunnerStore = defineStore('tutorialRunner', () => {
         method: step.apiCall.method,
         url: displayUrl,
         headers: displayHeaders,
-        body: resolvedBody
+        body: shownBody
       },
       executedAt: new Date().toISOString()
     }
     stepResults.value[step.id] = result
 
     try {
-      // Route: admin endpoint (direct to registry-a) OR direct call (targetBase) OR proxy
+      // V0681 80-LC: a read-only step is shown, never run; a session step starts this person's session on the server;
+      // every other step goes through the console's execute on that session (registry B too: Sandbox A relays it)
+      if (step.apiCall.readOnly) {
+        result.status = 'skipped'
+        result.response = { statusCode: 0, body: { not_run: step.apiCall.readOnlyWhy || 'This step changes the sandbox for everyone, so the tutorial shows it without running it.' }, timeMs: 0 }
+        completedStepIds.value.add(step.id)
+        saveProgress()
+        return result
+      }
       const isAdminEndpoint = resolvedPath.startsWith('/admin/tutorial/')
-      const response = isAdminEndpoint
+      const response = sessionStep
         ? await (async () => {
-            // Admin tutorial endpoints run on registry-a directly (not proxied to sandbox)
+            const startTime = Date.now()
+            // V0682 82-TW: a step with sessionRole opens the person's second account for that role (the Guild's worker)
+            const role = step.apiCall.sessionRole
+            const r = await tutorialApiService.ensureSession(registry, role)
+            if (r.ok) {
+              sandboxFacts.value = { ...sandboxFacts.value, ...r.facts }
+              return { statusCode: 200, body: { access_token: role ? `session:${registry}:${role}` : `session:${registry}`, signed_in_for_you: true, sandbox: r.facts[registry]?.name || null }, timeMs: Date.now() - startTime }
+            }
+            return { statusCode: r.status, body: r.body, timeMs: Date.now() - startTime, error: r.error }
+          })()
+        : isAdminEndpoint
+        ? await (async () => {
+            // Admin tutorial endpoints run on this console directly (not proxied to the sandbox)
             const { apiClient } = await import('@/services/api/client')
             const startTime = Date.now()
             try {
               // generate-proof proves two at a time on the server, so a call can queue: 180 s, like tutorialApiService.
-              const resp = await apiClient.post(resolvedPath, resolvedBody, { timeout: 180000 })
+              const resp = await apiClient.post(resolvedPath, sendBody, { timeout: 180000 })
               return { statusCode: resp.status || 200, body: resp.data, timeMs: Date.now() - startTime }
             } catch (err: any) {
               return {
@@ -198,23 +286,14 @@ export const useTutorialRunnerStore = defineStore('tutorialRunner', () => {
               }
             }
           })()
-        : isDirectCall
-        ? await tutorialApiService.executeDirectCall(
-            step.apiCall.method,
-            step.apiCall.targetBase!,
+        : await askWhileWaiting(step, result, () => tutorialApiService.executeStep(
+            step.apiCall,
+            sendBody,
             resolvedPath,
-            resolvedBody,
             sandboxToken,
             step.apiCall.authType,
-            isFormEncoded
-          )
-        : await tutorialApiService.executeStep(
-            step.apiCall,
-            resolvedBody,
-            resolvedPath,
-            sandboxToken,
-            step.apiCall.authType
-          )
+            registry
+          ))
 
       result.response = {
         statusCode: response.statusCode,
@@ -381,7 +460,7 @@ export const useTutorialRunnerStore = defineStore('tutorialRunner', () => {
       allProgress[activeTrack.value.id] = {
         trackId: activeTrack.value.id,
         completedStepIds: Array.from(completedStepIds.value),
-        capturedValues: { ...capturedValues.value },
+        capturedValues: scrubSecrets({ ...capturedValues.value }),
         lastStepIndex: currentStepIndex.value,
         savedAt: new Date().toISOString(),
         firstStepAt: existing?.firstStepAt || new Date().toISOString(),
@@ -412,6 +491,7 @@ export const useTutorialRunnerStore = defineStore('tutorialRunner', () => {
     capturedValues.value = {}
     stepResults.value = {}
     currentStepIndex.value = 0
+    seedRunValues()
 
     try {
       const allProgress = loadAllProgress()
@@ -495,7 +575,7 @@ export const useTutorialRunnerStore = defineStore('tutorialRunner', () => {
     capturedValues, stepResults, isExecuting, sandboxHealthy, sandboxCheckFailed,
     // Computed
     currentStep, totalSteps, completedCount, progressPercent,
-    canExecuteCurrentStep, canAdvance, isTrackComplete,
+    canExecuteCurrentStep, canAdvance, isTrackComplete, currentStepIsSession, currentStepReadOnly, waitRemaining, sandboxFacts,
     // Actions
     loadTrack, goToStep, nextStep, previousStep,
     executeCurrentStep, resetTrack, resetAll, checkSandbox,

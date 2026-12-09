@@ -296,6 +296,22 @@
                   </div>
                 </div>
 
+                <!-- V0683 83-FF: the steps its slash already made (a stopped approval leaves it pending) -->
+                <div v-if="s.steps_made === null" class="as-detail-section" data-testid="as-steps-made">
+                  <span class="as-detail-key">Steps made</span>
+                  <p class="as-steps-note">The steps its slash already made could not be read: refresh before deciding it.</p>
+                </div>
+                <div v-else-if="stepsTaken(s.steps_made).length" class="as-detail-section" data-testid="as-steps-made">
+                  <span class="as-detail-key">Steps made</span>
+                  <ul class="as-steps">
+                    <li v-for="(x, i) in stepsTaken(s.steps_made)" :key="i">{{ stepLine(x, s.defendant_did) }}</li>
+                  </ul>
+                  <p v-if="s.status === 'PENDING_ADMIN_APPROVAL'" class="as-steps-note">
+                    An approval stopped after these steps. Approving it again makes only the steps not yet made and
+                    ends it; a rejection is refused.
+                  </p>
+                </div>
+
                 <div v-if="s.error_message" class="as-detail-section">
                   <span class="as-detail-key">{{ t('adminSettlementsView.row.errorLabel') }}</span>
                   <pre class="as-detail-pre as-detail-pre--err">{{ localizeErrorMessage(s.error_message) }}</pre>
@@ -381,6 +397,7 @@ import SlashOrderPanel from '@/components/settlements/SlashOrderPanel.vue'
 import PeerAutoSlashPanel from '@/components/settlements/PeerAutoSlashPanel.vue'
 import { useCurrency } from '@/composables/useCurrency'
 import { ENDED_STATES, canClose, refusalWords, stateLabel, stateNote } from '@/services/settlementStates'
+import { decisionRefusal, stepLine, stepsTaken } from '@/services/slashStepsMade'
 
 const { t } = useI18n()
 const { localCurrency } = useCurrency()
@@ -447,6 +464,7 @@ async function executeAction(reason: string) {
   actionBusy.value = true
   let okCount = 0
   let failCount = 0
+  let refusal: string | null = null
   // Sequential is safer than parallel here — backend SELECT FOR UPDATE
   // serializes anyway (S4 race protection in routers/federation_disputes.py).
   for (const id of ids) {
@@ -457,17 +475,20 @@ async function executeAction(reason: string) {
         await settlementsAdminService.reject(id, reason)
       }
       okCount++
-    } catch {
+    } catch (e) {
       failCount++
+      refusal = decisionRefusal(e)
     }
   }
   actionBusy.value = false
   actionConfirm.value = null
   selectedIds.value = new Set()
   if (failCount > 0) {
+    // V0683 83-FF: one decision refused says why in the registry's words (a slash that already took something, a
+    // stopped approval, another decision met at its end)
     uiStore.showWarning?.(
-      `${kind === 'approve' ? 'Approved' : 'Rejected'} with errors`,
-      `${okCount} succeeded · ${failCount} failed`,
+      ids.length === 1 ? `Not ${kind === 'approve' ? 'approved' : 'rejected'}` : `${kind === 'approve' ? 'Approved' : 'Rejected'} with errors`,
+      ids.length === 1 && refusal ? refusal : `${okCount} succeeded · ${failCount} failed`,
     )
   } else {
     uiStore.showSuccess?.(
@@ -1070,6 +1091,8 @@ function goToEventStore(did: string) {
   border-color: rgba(var(--cyan-rgb), 0.5);
 }
 .as-detail-section { margin-top: 0.2rem; }
+.as-steps { margin: 0.25rem 0 0; padding-left: 1.1rem; font-size: 0.8rem; }
+.as-steps-note { margin: 0.25rem 0 0; font-size: 0.78rem; color: var(--warning-color, #f0b45a); }
 .as-detail-pre {
   background: rgba(0, 0, 0, 0.4);
   border: 1px solid rgba(var(--cyan-rgb), 0.15);

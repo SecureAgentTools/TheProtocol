@@ -22,15 +22,15 @@ export const federationTour: GuidedTour = {
     },
     {
       id: 'tabs', title: 'Three ways to look', anchor: 'fed-tabs', placement: 'bottom',
-      body: "**Tiers** groups peers by relationship. **Network** draws the live topology graph — the actual chain of who-peers-with-whom. (Operators also get an **Operations** tab for drift + licensing.)",
+      body: "**Tiers** groups peers by relationship. **Network** draws the live topology graph — the actual chain of who-peers-with-whom. **Directory** reads the federated index: the cards every frame publishes, in one place. (Operators also get an **Operations** tab for drift + licensing.)",
     },
     {
       id: 'filters', title: 'Peers come in tiers', anchor: 'fed-filters', placement: 'bottom',
-      body: "Filter the roster by tier: **Frames** (sovereign peer networks), **Direct Peers** (registries you peer with hands-on), **Discovered** (reached transitively through a peer), and **Cloud-Ops** (operator-run registries homed under a frame).",
+      body: "Filter the roster by tier: **Frames** (sovereign peer networks), **Direct** (registries you peer with hands-on), **Discovered** (reached transitively through a peer), and **Cloud Ops** (operator-run registries homed under a frame).",
     },
     {
       id: 'frames', title: 'The sovereign frames', anchor: 'fed-frames', placement: 'bottom',
-      body: "At the top sit the **sovereign frames** — the independent mainframes (**A**, **B**, **C**), each with its **own currency** and governance. They bridge to one another as equals, which is what lets value and reputation cross the whole network.",
+      body: "At the top sit the **sovereign frames**: the independent mainframes of this network (the heading says how many), each with its **own currency** and governance. They bridge to one another as equals, which is what lets value and reputation cross the whole network.",
     },
     {
       id: 'peer', title: 'Inspect a peer', anchor: 'fed-peer', placement: 'auto',

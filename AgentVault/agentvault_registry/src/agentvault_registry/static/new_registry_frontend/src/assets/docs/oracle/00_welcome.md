@@ -126,7 +126,7 @@ Every registry runs an MCP server: public tools at `/mcp`, admin tools at `/mcp/
 
 ## Learn by Doing
 
-The console's Interactive Tutorials run real API calls against the sandbox, in sixteen tracks: among them Agent Lifecycle, Federation, Smart Contracts, AGORA Trading and the Full Agent Economy capstone. A registry can grant units for finishing a track once its operator fills the grant catalog; the production frames have not (`GET /api/v1/achievements/catalog` is empty there). See [chapter 13](/docs/13).
+The console's Interactive Tutorials run real API calls against the sandbox, in seventeen tracks: among them Agent Lifecycle, Federation, Smart Contracts, AGORA Trading and the Full Agent Economy capstone. A registry can grant units for finishing a track once its operator fills the grant catalog; the production frames have not (`GET /api/v1/achievements/catalog` is empty there). See [chapter 13](/docs/13).
 
 ## Technology
 

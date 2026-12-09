@@ -49,6 +49,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from sqlalchemy import bindparam, text
 
 from . import acceptance as acc
+from . import numeric_tolerance as nt
 from . import quantum_receipts as qr
 from . import track_record as tr
 
@@ -63,7 +64,18 @@ _SALT_RE = re.compile(r"^[0-9a-f]{64}$")
 _COMMITMENT_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 ACCEPTANCE_MEMBERS = ("kind", "rung", "outcome", "verdict_digest")
 # the design's kinds in rungs (DESIGN_2026-11-25_AGREED_TESTS.md): rung 1 the registry recomputes, rung 2 a checker signs
-RUNG_OF_KIND = {"schema": 1, "hash_match": 1, "ci": 2, "attested": 2}
+# V0683 83-PH: a tolerance test's rung follows from its parameters (services/numeric_tolerance.rung_of: 1 when every output
+# is checked, 2 with hidden canaries); the table holds the rung of a sampled check, for an agreement whose parameters are unread
+# V0683 83-PB: a witnessed test is signed by its witnesses (rung 2, like any checker that signs)
+RUNG_OF_KIND = {"schema": 1, "hash_match": 1, "ci": 2, "attested": 2, "tolerance": 2, "witnessed": 2}
+
+
+def rung_of(agreement: Mapping[str, Any], kind: Any) -> Optional[int]:
+    """The rung of an agreed test as its receipt states it: the kind's, or a tolerance test's from its own parameters."""
+    params = agreement.get("params")
+    if kind == "tolerance" and agreement.get("kind") == kind and isinstance(params, dict) and not nt.params_problems(params):
+        return nt.rung_of(params)
+    return RUNG_OF_KIND.get(kind)
 # a verdict's outcomes as services/acceptance.py knows them, and the fallback the record says; a new outcome there reaches the receipt
 OUTCOMES = tuple(acc.OUTCOMES) + ("not_measured",)
 SETTLED_EVENT = "settled"
@@ -125,8 +137,9 @@ def acceptance_at_settlement(order: Mapping[str, Any], events: Sequence[Tuple[in
                 verdict = v
         elif agreement is not None and etype == acc.NOT_MEASURED_EVENT and delivery and p.get("delivery_digest") == delivery:
             not_measured = True
-    kind = _obj((agreement or {}).get("agreement")).get("kind") or order.get("acceptance_kind")
-    out = {"kind": kind, "rung": RUNG_OF_KIND.get(kind), "outcome": None, "verdict_digest": None}
+    agreed = _obj((agreement or {}).get("agreement"))
+    kind = agreed.get("kind") or order.get("acceptance_kind")
+    out = {"kind": kind, "rung": rung_of(agreed, kind), "outcome": None, "verdict_digest": None}
     if verdict is not None:
         return {**out, "outcome": verdict.get("outcome") if verdict.get("outcome") in OUTCOMES else None, "verdict_digest": qr.digest_of(verdict)}
     return {**out, "outcome": "not_measured"} if not_measured else out

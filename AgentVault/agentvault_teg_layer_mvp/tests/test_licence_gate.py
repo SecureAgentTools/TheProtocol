@@ -185,4 +185,5 @@ def test_the_status_block_names_domains_only():
     lg.apply_payload(_payload(), now=100.0)
     s = lg.status()
     assert s["mode"] == "enforce" and s["refused"] == [PEER] and s["peers"] == 1
-    assert set(s) == {"mode", "registry_mode", "override", "refused", "peers", "loaded_seconds_ago", "last_error"}
+    assert set(s) == {"mode", "registry_mode", "override", "refused", "peers", "loaded_seconds_ago", "last_error",
+                      "source", "stored_at"}   # V0682 82-S1: where the copy came from (the registry, or the kept copy)

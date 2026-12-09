@@ -14,7 +14,7 @@
     <section class="ab-hero">
       <div class="ab-hero-inner">
         <div class="ab-chip"><span class="ab-chip-dot"></span>{{ t('adminBridgeView.hero.chip') }}</div>
-        <h1 class="ab-h1">{{ t('adminBridgeView.hero.h1a') }}<span class="ab-accent">{{ t('adminBridgeView.hero.h1Accent') }}</span></h1>
+        <h1 data-tour="bridge-hero" class="ab-h1">{{ t('adminBridgeView.hero.h1a') }}<span class="ab-accent">{{ t('adminBridgeView.hero.h1Accent') }}</span></h1>
         <p class="ab-lead">{{ t('adminBridgeView.hero.lead') }}</p>
 
         <div class="ab-toolbar">

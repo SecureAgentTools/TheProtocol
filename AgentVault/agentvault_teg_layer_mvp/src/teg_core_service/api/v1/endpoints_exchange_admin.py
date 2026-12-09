@@ -47,6 +47,9 @@ from ...core.security import verify_admin_token
 from ...core.error_handling import TEGException, ErrorCode
 from ...core.ledger_gate import require_ledger
 from ...core.move_replay import same_move, refuse_other_move
+from ...core.suspension import refuse_if_suspended  # V0682 82-S1
+from ...core.funds_hold import refuse_if_held  # V0682 82-FH
+from ...database.home_frame_resolver import is_system_account
 from ...database.db_session import get_db
 from ...database.crud import AgentCRUD, TransferService, SystemConfigCRUD
 from ...database.models import TEGTransaction, TransactionStatus
@@ -162,6 +165,13 @@ async def exchange_move(
     # that can record it; a leg OUT of the escrow (a payout, a fee, a refund) finishes one and always runs.
     if to_did == EXCHANGE_ESCROW_DID:
         await require_ledger("/api/v1/admin/exchange/move")
+
+    # V0682 82-S1: a suspended agent source moves nothing (core/suspension). A completed move's replay answered above;
+    # a system account (the escrow, the fee collector) is never suspended.
+    if not is_system_account(from_did):
+        refuse_if_suspended(db, from_did, "/api/v1/admin/exchange/move")
+        # V0682 82-FH: nor does a held one (core/funds_hold)
+        refuse_if_held(db, from_did, "/api/v1/admin/exchange/move", debit=request.amount)
 
     # Ensure both accounts exist (system rows are ordinary profiles).
     AgentCRUD.get_or_create(db, from_did)

@@ -24,6 +24,7 @@ import types
 from decimal import Decimal
 
 import httpx
+import pytest
 
 from agentvault_registry.routers import federation_disputes as fd
 from tests._doubles import StrictEmitter
@@ -31,6 +32,12 @@ from tests._doubles import StrictEmitter
 ORIGIN = "http://registry-a.peer.example"
 DEFENDANT = "did:theprotocol:asia.theprotocol.cloud:defendant-0000"
 COMPLAINANT = "did:theprotocol:eu.theprotocol.cloud:complainant-0000"
+
+
+@pytest.fixture(autouse=True)
+def _no_funds_holds(monkeypatch):
+    from tests._doubles import no_funds_holds
+    no_funds_holds(monkeypatch)
 
 
 def _run(coro):
@@ -52,6 +59,8 @@ class _Db:
 
     async def execute(self, stmt, *a, **k):
         if "federated_registry_compliance" in str(stmt):   # D6-801 wave 6: no registry is held in quarantine here
+            return types.SimpleNamespace(all=lambda: [])
+        if "auto_approved" in str(stmt):   # V0682 82-S2 (#37): no earlier automatic settlement from this peer today
             return types.SimpleNamespace(all=lambda: [])
         return self.results.pop(0)
 

@@ -39,3 +39,17 @@ describe('the Forge lineage tree box', () => {
     expect(w.find('.tree-scroll').exists()).toBe(false)
   })
 })
+
+// V0681 80-F2 forge 4 (gwo_04aab06be9d3a1446055510f): a node's name breaks between words over two lines, never cut inside a word; the tooltip
+// carries the whole name. RED before: one text cut at 20 characters ("Lantern Templates (d").
+describe('a lineage node\'s label', () => {
+  it('breaks a long name between words, and the tooltip keeps it whole', async () => {
+    h.lineage = { ...LINEAGE, nodes: [{ type: 'agent', did: 'did:theprotocol:a1', name: 'Lantern Templates (demo)', eval_score: 0.8 },
+                                       { type: 'agent', did: 'did:theprotocol:a2', name: 'Child agent', eval_score: 0.6 }] }
+    const w = await mountIt()
+    const label = w.findAll('text.node-label')[0]
+    expect(label.findAll('tspan').map((t) => t.text())).toEqual(['Lantern Templates', '(demo)'])
+    expect(w.text()).not.toContain('Lantern Templates (d…')
+    expect(w.findAll('g title')[0].text()).toContain('Lantern Templates (demo)')
+  })
+})

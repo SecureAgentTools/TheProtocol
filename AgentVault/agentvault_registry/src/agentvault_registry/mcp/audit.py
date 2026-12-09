@@ -46,6 +46,7 @@ import contextvars
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from typing import Any, Dict, Optional
@@ -54,8 +55,9 @@ from prometheus_client import Counter, Histogram
 
 from ..database import get_db_context
 from ..security_oauth.audit_logger import SecurityEventType, security_auditor
-from .audit_sanitizer import cap_details_json, sanitize_args, sanitize_result
+from .audit_sanitizer import cap_details_json, redact_text_shapes, sanitize_args, sanitize_result
 from .binary_answers import CONTENT_KEY  # §MCPTEST30 V0640: a file's content never reaches a row
+from .tool_result import is_failure  # §MCPTEST30: one rule for a failed result (83-MA reads the same one)
 
 logger = logging.getLogger(__name__)
 
@@ -666,6 +668,51 @@ def _summarize_result(result: Any) -> Any:
     return sanitize_result(result)
 
 
+_HTTP_STATUS = re.compile(r"\bHTTP (\d{3})\b")
+
+
+def _text_of(payload: Dict[str, Any]) -> str:
+    """The words of an MCP answer's text content, without the dispatcher's own `Error: ` lead-in."""
+    parts = [it.get("text") for it in (payload.get("content") or []) if isinstance(it, dict) and isinstance(it.get("text"), str)]
+    text = " ".join(parts).strip()
+    return text[len("Error: "):] if text.startswith("Error: ") else text
+
+
+def answer_failure(result: Any) -> Optional[Dict[str, Any]]:
+    """83-MA (V0683): is a tool's ANSWER an error? None when it is not; else {"text": its own words (redacted, at most 500
+    characters), "status": the HTTP status it names, or None}.
+
+    Three shapes carry an error answer, one per place a tool can say no without raising: the public server's payload
+    with isError true; the admin server's raw {"error": ...} (the one rule in mcp/tool_result.is_failure); and an upstream
+    refusal, {"status_code": <code>, "upstream_error": "<why>"}, which adminRequest and the read helpers return under a key
+    the dispatchers leave alone, so the caller keeps the body (B6) and the public payload carries it as structuredContent.
+    A bare status without upstream_error is not read into an error: the tool did not call it one."""
+    if not isinstance(result, dict):
+        return None
+    text = None
+    body = result
+    if result.get("isError") is True:
+        text = _text_of(result)
+        if isinstance(result.get("structuredContent"), dict):
+            body = result["structuredContent"]
+    else:
+        if isinstance(result.get("structuredContent"), dict):
+            body = result["structuredContent"]
+        if is_failure(body):
+            text = str(body["error"])
+        else:
+            up = body.get("upstream_error")
+            if isinstance(up, str) and up.strip():
+                text = up
+    if text is None:
+        return None
+    status = body.get("status_code") if isinstance(body, dict) else None
+    if isinstance(status, bool) or not isinstance(status, int) or not 100 <= status <= 599:
+        found = _HTTP_STATUS.search(text)
+        status = int(found.group(1)) if found else None
+    return {"text": redact_text_shapes(text.strip())[:500], "status": status}
+
+
 async def _write_audit_row(
     *,
     tool_name: str,
@@ -686,6 +733,13 @@ async def _write_audit_row(
     tier = _tier_for(tool_name, is_admin_server)
     actor = _actor_fields(auth_ctx)
 
+    # 83-MA (V0683): a tool that ANSWERED with an error is a failure, whatever the transport called it. The dispatchers
+    # report "success" when the tool returned (it did not raise), so the answer is read here, once, for both servers
+    # and for the task path. A row's outcome used to say success for a 403.
+    answer = answer_failure(result_or_error) if outcome == "success" else None
+    if answer is not None:
+        outcome = "failure"
+
     # Pull OPA shadow decision (if set by opa_shadow during this request)
     opa_decision = mcp_opa_decision_var.get()
 
@@ -699,6 +753,13 @@ async def _write_audit_row(
     }
     if outcome == "success":
         details["result_summary"] = _summarize_result(result_or_error)
+    elif answer is not None:
+        # the answer's own words, the status it names, and the summary the organizations' call list reads is_error from
+        summary = _summarize_result(result_or_error)
+        details["result_summary"] = {**summary, "isError": True} if isinstance(summary, dict) else summary
+        details["error"] = answer["text"]
+        if answer["status"] is not None:
+            details["upstream_status"] = answer["status"]
     else:
         # Failure / error path
         err_text = str(result_or_error) if result_or_error is not None else ""
@@ -718,10 +779,14 @@ async def _write_audit_row(
         severity = "info"
         error_message = None
     elif outcome == "failure":
-        # Auth-failure / known MCPAuthError — log as info-level failure
+        # Auth-failure / known MCPAuthError — log as info-level failure. An error ANSWER (83-MA) is a warning, the
+        # caller's refusal, unless it names an upstream 5xx: that is the platform's fault and reads as an error.
         event_type = SecurityEventType.MCP_TOOL_INVOKED
-        severity = "warning"
-        error_message = (str(result_or_error)[:500]) if result_or_error else None
+        severity = "error" if answer is not None and (answer["status"] or 0) >= 500 else "warning"
+        if answer is not None:
+            error_message = answer["text"]
+        else:
+            error_message = (str(result_or_error)[:500]) if result_or_error else None
     else:
         # Unhandled exception
         event_type = SecurityEventType.MCP_TOOL_FAILED

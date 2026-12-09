@@ -511,10 +511,11 @@ def test_the_module_reaches_for_no_network_at_all():
     assert not [m for m in imported if any(w in m for w in ("urllib", "http", "socket", "requests", "ssl"))], imported
 
 
-def test_the_package_exports_it_and_the_changelog_names_it_unreleased():
+def test_the_package_exports_it_and_the_changelog_names_it_in_0_12_0():
     from theprotocol.registry import AcceptanceReport, verify_acceptance
     assert verify_acceptance is _A().verify_acceptance and AcceptanceReport is _A().AcceptanceReport
     readme = (pathlib.Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     changelog = readme.split("\n## Changelog\n", 1)[1]
     head, rest = changelog.split("**0.12.0**", 1)
-    assert "**0.13.0 (unreleased)**" in head and "theprotocol.registry.acceptance" in head
+    # The 0.12.0 wheel on PyPI carries the module (built after V0677), so its entry names it.
+    assert "theprotocol.registry.acceptance" in rest.split("\n**", 1)[0] and "theprotocol.registry.acceptance" not in head

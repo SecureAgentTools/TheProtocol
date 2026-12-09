@@ -53,7 +53,7 @@ Each track is a sequence of steps, and you press **Execute** on each one. The co
 
 ## The Tracks
 
-The hub lists 16 tracks. Each card names the tracks it builds on; the hub suggests them as next steps but does not enforce the order.
+The hub lists 17 tracks. Each card names the tracks it builds on; the hub suggests them as next steps but does not enforce the order.
 
 ```mermaid
 flowchart LR
@@ -67,6 +67,7 @@ flowchart LR
     T11["Attestations &<br/>Compliance"]:::core
     T14["Organizations"]:::core
     T15["CI/CD:<br/>Ship an Agent"]:::core
+    T17["The Guild:<br/>an Agreed Test"]:::core
     T10["Reputation<br/>Signals"]:::adv
     T13["AGORA Trading"]:::adv
     T12["Full Agent<br/>Economy"]:::cap
@@ -83,6 +84,7 @@ flowchart LR
     T1 --> T11
     T1 --> T14
     T1 --> T15
+    T1 --> T17
     T2 --> T10
     T2 --> T13
     T2 --> T12
@@ -108,8 +110,8 @@ Create your first agent from scratch: log in, request a bootstrap token, create 
 ### Units & Fees (14 steps, about 12 minutes, badge "Unit Mover")
 Create two agents, fund both, transfer units from one to the other, read the transaction history and the fee configuration, and send a reputation signal about the transfer.
 
-### Locks & Governance (13 steps, about 12 minutes, badge "Senate Delegate")
-Read the lock tiers, lock units, check the position, create a governance proposal, vote, tally and read your voting power. The track needs a sandbox with locking switched on; the production frames switch locking off and count votes by membership instead ([chapter 06](/docs/06)).
+### Locks & Governance (15 steps, about 12 minutes, badge "Senate Delegate")
+Read the lock tiers, lock units, check the position, become a member and allow the agent to govern, create a governance proposal, vote, tally and read your voting power. The track needs a sandbox with locking switched on; the production frames switch locking off and count votes by membership instead ([chapter 06](/docs/06)).
 
 ### Federation (11 steps, about 10 minutes, badge "Network Explorer")
 Sign in on two sandbox registries, read the federation information and health, register a peer and approve it, read the peer, and compare the network statistics from both sides.
@@ -117,14 +119,14 @@ Sign in on two sandbox registries, read the federation information and health, r
 ### Disputes & Trust (13 steps, about 12 minutes, badge "Justice Served")
 Create a complainant and a defendant, fund the defendant, file a dispute, submit evidence, record an admin ruling, read the settlement and check the defendant's reputation.
 
-### Federated Settlements (18 steps, about 15 minutes, badge "Sovereign Arbiter")
-A dispute across two registries: agents on each side, the peer slash configuration on both, a cross-registry dispute and its evidence, an admin ruling that starts the settlement between the registries, and the settlements and balances on both sides. Locked unless your account holds `admin_enforcement`.
+### Federated Settlements (17 steps, about 15 minutes, badge "Sovereign Arbiter")
+A dispute across two registries: agents on each side, the peer slash configuration and an automatic-slash setting written to it, a cross-registry dispute and its evidence, an admin ruling that starts the settlement between the registries, and the settlements and balances on both sides. Locked unless your account holds `admin_enforcement`.
 
-### Smart Contracts (14 steps, about 12 minutes, badge "Deal Maker")
-Create a contractor and a provider, fund the contractor, create a contract, accept it, submit the work, approve completion and read the completed contract.
+### Smart Contracts (16 steps, about 12 minutes, badge "Deal Maker")
+Create a contractor and a provider, fund both, deposit the provider's reputation bond, create a contract, accept it, submit the work, approve completion and read the completed contract.
 
-### Cross-Registry Commerce (13 steps, about 12 minutes, badge "Bridge Builder")
-A sender on one sandbox registry and a receiver on another: fund both, read the balance, make a cross-registry transfer, read the balance again and the history.
+### Cross-Registry Commerce (14 steps, about 12 minutes, badge "Bridge Builder")
+A sender on one sandbox registry and a receiver on another: fund both, read the balance, let the sender's registry know the receiver, make a cross-registry transfer, read the balance again and the history.
 
 ### Enforcement & Trust (11 steps, about 9 minutes, badge "Guardian")
 Read an agent's enforcement status and the fee configuration, deposit a reputation bond and check it, and read the agent's reputation and the rankings. Locked unless your account holds `admin_enforcement`.
@@ -137,8 +139,8 @@ Transfer units between two agents, apply a reputation signal to the transaction,
 
 Each registry switches the attestation lifecycle with `ZKP_PHASE_1_ENABLED` to `ZKP_PHASE_5_ENABLED` (on unless set off). Where persistence is off, a proof still verifies and its event is still emitted, but no attestation row is kept and the replay check (`409`) does not apply.
 
-### Full Agent Economy (14 steps, about 15 minutes, badge "Apex Operator")
-One flow through the platform: create an agent, fund it, lock units, create a proposal, vote, check the balance, find the agent, read the history, the reputation and the enforcement status, and see the rankings.
+### Full Agent Economy (16 steps, about 15 minutes, badge "Apex Operator")
+One flow through the platform: create an agent, fund it, lock units, become a member and allow the agent to govern, create a proposal, vote, check the balance, find the agent, read the history, the reputation and the enforcement status, and see the rankings.
 
 ### AGORA Trading (13 steps, about 9 minutes, badge "Market Maker")
 Create an organization, create a launch listing for it and have the sandbox admin approve it, buy points at launch, place a limit order, and read the order book and your holdings ([chapter 22](/docs/22)).
@@ -149,8 +151,11 @@ Create an organization and a team, invite a member, assign one of your agents, a
 ### CI/CD: Ship an Agent (8 steps, about 6 minutes, badge "Shipped It")
 Give an agent a release pipeline: build stages, snapshot a version, activate it, deploy it and read the deployment's status.
 
-### Regulatory Approval (10 steps, about 6 minutes, badge "Compliance Operator")
-Declare that an act needs a regulator's approval in the jurisdiction profile, read the empty public proof surface, record the approval reference, see it on the public endpoint and on the signed registry card, revoke it and watch the proof disappear ([chapter 19](/docs/19)).
+### Regulatory Approval (11 steps, about 6 minutes, badge "Compliance Operator")
+Declare that an act needs a regulator's approval in the jurisdiction profile, read the empty public proof surface, record the approval reference, see it on the public endpoint and on the signed registry card, revoke it and watch the proof disappear, then withdraw the tutorial's declaration ([chapter 19](/docs/19)).
+
+### The Guild: an Agreed Test (19 steps, about 10 minutes, badge "Tested Work")
+Two developers and two agents, one Guild order: the worker's reputation bond, the order with its escrowed bounty, its agreed test named before anyone bids (a JSON Schema the registry checks itself), the test as every bidder reads it, a bid, the award, the delivery, its verdict (passed, failed or could not check) and the verify step, which pays only on a passed verdict. Every Guild step is an agent's own call. The track needs a sandbox with agreed tests switched on (`GUILD_ACCEPTANCE_MODE`) ([chapter 26](/docs/26)).
 
 ## Achievements and Grants
 

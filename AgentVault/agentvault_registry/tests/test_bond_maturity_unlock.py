@@ -18,6 +18,14 @@ TH = {"min_transactions": 10, "min_age_days": 30, "min_trust_percentile": 50,
       "min_rated_peers": 3, "min_ranked_population": 10, "releases_percent": 60}
 
 
+@pytest.fixture(autouse=True)
+def _no_funds_holds(monkeypatch):
+    # V0683 83-FF: a payout asks the funds holds in every mode; the stand-in session holds no hold table, and no hold
+    # binds anyone here (the holds' own tests: test_funds_hold_*_db.py)
+    from tests._doubles import no_funds_holds
+    no_funds_holds(monkeypatch)
+
+
 def _trust(raters, pct, pop):
     return rb.progress_dict(transactions=10, age_days=30, eigentrust=0.0, thresholds=TH,
                             rated_peers=raters, trust_percentile=pct, trust_population=pop)
@@ -180,6 +188,8 @@ def test_fire_state(status, unlocked, want):
     assert rb.fire_state(status, unlocked) == want
 
 
+# an Agent row always carries `status`; the fakes below carry it too, since a release or an unlock asks it first (V0682
+# 82-S2 F5: a suspended or revoked agent's bond stays bonded)
 def _bond(**kw):
     base = dict(id="b1", agent_did="did:theprotocol:x", amount=Decimal("250"), status="matured",
                 locked_at=datetime.now(timezone.utc) - timedelta(days=45),
@@ -243,7 +253,7 @@ class _DB:
         return None
 
 
-def _wire(monkeypatch, bond, paid):
+def _wire(monkeypatch, bond, paid, witnessing=None):
     async def load_bond(db, did):
         return bond
 
@@ -266,12 +276,18 @@ def _wire(monkeypatch, bond, paid):
     monkeypatch.setattr(rb, "_emit", noop)
     import agentvault_registry.services.escrow as esc
     monkeypatch.setattr(esc, "escrow_payout", payout)
+    from agentvault_registry.services import acceptance_witness as aw
+
+    async def release_waits_until(db, did, now=None):
+        # V0683 83-PB: the bond's doors ask until when a witness verdict holds it; these agents signed none unless told
+        return (witnessing or {}).get(did)
+    monkeypatch.setattr(aw, "release_waits_until", release_waits_until)
 
 
 @pytest.mark.asyncio
 async def test_unlock_pays_the_share_and_the_agent_stays_bonded(monkeypatch):
     bond, paid = _bond(), []
-    agent = SimpleNamespace(did=bond.agent_did, reputation_bond_amount=Decimal("250"),
+    agent = SimpleNamespace(did=bond.agent_did, status="active", reputation_bond_amount=Decimal("250"),
                             reputation_bond_status="matured")
     _wire(monkeypatch, bond, paid)
     out = (await rb.unlock(_DB(), agent, actor="test", policy={}))
@@ -286,7 +302,7 @@ async def test_unlock_pays_the_share_and_the_agent_stays_bonded(monkeypatch):
 async def test_a_second_unlock_is_refused_and_moves_nothing(monkeypatch):
     from fastapi import HTTPException
     bond, paid = _bond(), []
-    agent = SimpleNamespace(did=bond.agent_did, reputation_bond_amount=Decimal("250"),
+    agent = SimpleNamespace(did=bond.agent_did, status="active", reputation_bond_amount=Decimal("250"),
                             reputation_bond_status="matured")
     _wire(monkeypatch, bond, paid)
     (await rb.unlock(_DB(), agent, actor="test", policy={}))
@@ -298,7 +314,7 @@ async def test_a_second_unlock_is_refused_and_moves_nothing(monkeypatch):
 @pytest.mark.asyncio
 async def test_release_after_unlock_pays_the_remainder_and_is_the_exit(monkeypatch):
     bond, paid = _bond(), []
-    agent = SimpleNamespace(did=bond.agent_did, reputation_bond_amount=Decimal("250"),
+    agent = SimpleNamespace(did=bond.agent_did, status="active", reputation_bond_amount=Decimal("250"),
                             reputation_bond_status="matured")
     _wire(monkeypatch, bond, paid)
     (await rb.unlock(_DB(), agent, actor="test", policy={}))
@@ -312,12 +328,36 @@ async def test_release_after_unlock_pays_the_remainder_and_is_the_exit(monkeypat
 async def test_a_treasury_backstopped_bond_unlocks_nothing(monkeypatch):
     from fastapi import HTTPException
     bond, paid = _bond(funded_by="treasury"), []
-    agent = SimpleNamespace(did=bond.agent_did, reputation_bond_amount=Decimal("250"),
+    agent = SimpleNamespace(did=bond.agent_did, status="active", reputation_bond_amount=Decimal("250"),
                             reputation_bond_status="matured")
     _wire(monkeypatch, bond, paid)
     with pytest.raises(HTTPException) as e:
         (await rb.unlock(_DB(), agent, actor="test", policy={}))
     assert e.value.status_code == 409 and paid == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("door", ["unlock", "release"])
+async def test_a_bond_whose_agent_witnessed_a_verdict_waits_out_the_window_at_either_door(monkeypatch, door):
+    """V0683 83-PB: a witness answers for its verdict with its bond for the dispute window after it, so neither the unlock
+    nor the release pays it out inside the window: 409 with the time it may leave, nothing stamped, nothing paid.
+    Control: the same bond with no verdict in its window goes through the same door."""
+    from fastapi import HTTPException
+    bond, paid = _bond(), []
+    agent = SimpleNamespace(did=bond.agent_did, status="active", reputation_bond_amount=Decimal("250"),
+                            reputation_bond_status="matured")
+    until = datetime.now(timezone.utc) + timedelta(days=12)
+    _wire(monkeypatch, bond, paid, witnessing={bond.agent_did: until})
+    db = _DB()
+    with pytest.raises(HTTPException) as e:
+        await getattr(rb, door)(db, agent, actor="test", policy={})
+    assert e.value.status_code == 409 and e.value.detail["release_after"] == until.isoformat()
+    assert "witness" in e.value.detail["message"]
+    assert paid == [] and db.commits == 0
+    assert bond.partial_release_ref is None and bond.release_ref is None and bond.status == "matured"
+    _wire(monkeypatch, bond, paid)
+    await getattr(rb, door)(_DB(), agent, actor="test", policy={})
+    assert len(paid) == 1, "without a verdict in its window the same door pays"
 
 
 # ── 6. A SHAPE CHANGE INSIDE A FIELD THAT ALREADY EXISTS MUST STILL TRAVEL ────────────────────

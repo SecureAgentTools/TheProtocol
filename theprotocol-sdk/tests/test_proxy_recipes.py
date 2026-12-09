@@ -1,6 +1,6 @@
-"""V0659 (d), the proxy's eight recipes (sessionlogs2026/DESIGN_2026-11-07_PROXY_LIBRARY.md, "Recipes"): MERIDIAN, HANSA,
+"""V0659 (d), the proxy's recipes (sessionlogs2026/DESIGN_2026-11-07_PROXY_LIBRARY.md, "Recipes"): MERIDIAN, HANSA,
 DYNAMO, BAZAAR, SCRIVENER, LYCEUM, KEYSTONE and TRUNK, each a ready proxy.yaml in proxy/recipes/<name>/ with a fake of
-its legacy system in fake/.
+its legacy system in fake/. V0683 83-PH adds FOUNDRY LINE (VDA 5050), whose own tests are tests/test_proxy_recipe_foundry.py.
 
 Offline, no network: every recipe parses with its plugins checked (stub credentials); the recipes whose source can run
 here (a file drop, an SQLite table) are run through the real runtime in a DRY run over what their fake writes, and the
@@ -27,7 +27,8 @@ from theprotocol.proxy.plugins import Record
 from theprotocol.proxy.spec import parse
 
 RECIPES = pathlib.Path(__file__).resolve().parent.parent / "proxy" / "recipes"
-NAMES = ["meridian", "hansa", "dynamo", "bazaar", "scrivener", "lyceum", "keystone", "trunk"]
+NAMES = ["meridian", "hansa", "dynamo", "bazaar", "scrivener", "lyceum", "keystone", "trunk",
+         "foundry_line"]          # V0683 83-PH: VDA 5050, its own tests in tests/test_proxy_recipe_foundry.py
 ENV = {"AGENT_DID": "did:theprotocol:recipe-test", "CLIENT_ID": "agent_client_recipe", "CLIENT_SECRET": "x" * 32,
        "GATE_HMAC": "g" * 32, "ERP_HMAC": "e" * 32, "SHOP_HMAC": "s" * 32, "TP_WEBHOOK_SECRET": "t" * 32,
        "WMS_HMAC": "w" * 32, "PMS_HMAC": "p" * 32}
@@ -67,7 +68,7 @@ def _run(doc: dict, tmp: pathlib.Path) -> list:
 
 # ── every recipe ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-def test_there_are_the_eight_recipes():
+def test_there_are_the_nine_recipes():
     assert sorted(p.name for p in RECIPES.iterdir() if p.is_dir()) == sorted(NAMES)
     assert (RECIPES / "README.md").is_file()
 

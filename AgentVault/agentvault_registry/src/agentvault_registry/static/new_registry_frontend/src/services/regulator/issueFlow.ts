@@ -13,7 +13,7 @@ import { CERT_KIND } from './certificate'
 import type { RegulatorClaim } from './regulator'
 
 /** REGAUTH's closed vocabulary (services/regulatory_auth.REG_ACTIONS): a certificate permits one or more of these. */
-export const REG_ACTIONS = ['exchange.listing', 'exchange.ipo', 'fiat.lane', 'registry.operation'] as const
+export const REG_ACTIONS = ['exchange.listing', 'exchange.launch', 'fiat.lane', 'registry.operation', 'fx.conversion', 'transfer.cross_registry'] as const   // V0680 80-RC: exchange.launch, refused under its earlier id; 79-RB's two acts
 /** The domains a rail reads (regulator_role.ACTING_DOMAINS): data_protection and ai_act are displayed and never gate. */
 export const ACTING_DOMAINS = ['financial'] as const
 export const MAX_DAYS = 366

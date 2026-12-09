@@ -76,6 +76,9 @@ class NotificationType:
     # V0652 (z): never pushed, whatever a preference says: a room's traffic is read in the app ("push only what
     # needs you"); in-app (and email, where a type defaults to it) as the preferences say
     inapp_only: bool = False
+    # V0683 83-DW: the type's mail is sent by its emitter itself, whatever the notice settings (it carries what only the
+    # emitter holds, such as a single-use link); the rail sends no second mail for it
+    mail_by_emitter: bool = False
 
     def __post_init__(self):
         if not self.label_key:
@@ -108,6 +111,11 @@ CATALOG: Tuple[NotificationType, ...] = (
     _t("security.device_enrolled", "security", "warning",
        default_enabled={"push_desktop": True, "push_mobile": True},
        desc_key="notifCatalog.security_device_enrolled.desc"),
+    # V0683 83-DW: a device removal no enrolled device confirmed waits 24 hours, and the account hears of it at once on
+    # every channel whatever its settings, so a removal it did not ask for is seen while it can still be cancelled
+    _t("security.device_removal", "security", "critical", mandatory=True,
+       default_enabled={"inapp": True, "email": True, "push_desktop": True, "push_mobile": True},
+       mail_by_emitter=True, desc_key="notifCatalog.security_device_removal.desc"),
     _t("security.2fa_changed", "security", "warning",
        default_enabled={"push_desktop": True, "push_mobile": True}),
     # B3 (RBAC plan) — a spend over the agent's approval threshold parked and is waiting
@@ -178,6 +186,19 @@ CATALOG: Tuple[NotificationType, ...] = (
     _t("agent.slashed", "agents", "warning",
        default_enabled={"push_desktop": True, "push_mobile": True},
        es_event_types=("AgentSlashed",)),
+    # V0682 82-FH (services/funds_hold): the owner is told at once that an agent's funds are held, with the statement of
+    # reasons in words, and when a slash may take from them; the end of a hold is said too
+    _t("agent.funds_held", "agents", "critical", mandatory=True,
+       default_enabled={"push_desktop": True, "push_mobile": True},
+       es_event_types=("AgentFundsHeld",)),
+    _t("agent.funds_escalated", "agents", "critical", mandatory=True,
+       default_enabled={"push_desktop": True, "push_mobile": True},
+       es_event_types=("AgentFundsEscalated",)),
+    # V0683 83-FE: an owner told that funds are held is told by default that the hold ended (in-app and mail too; not
+    # mandatory, so the owner may switch it off)
+    _t("agent.funds_released", "agents", "info",
+       default_enabled={"inapp": True, "email": True, "push_desktop": True},
+       es_event_types=("AgentFundsReleased",)),
     _t("agent.health_changed", "agents", "warning",
        default_enabled={"push_desktop": True}, coalesce_window_s=600),
     _t("agent.mtls_revoked", "agents", "warning",
@@ -443,6 +464,19 @@ CATALOG: Tuple[NotificationType, ...] = (
     # quarantined (background_tasks/compliance_poller._notice_unanswered)
     _t("compliance.peer_unanswered", "ops", "warning", audience="admin",
        default_enabled={"inapp": True, "push_desktop": True}),
+    # V0682 82-FH: a funds hold ends within a day unless a person renews it (its placer and the frame's admins are told)
+    _t("enforcement.funds_hold_ending", "ops", "warning", audience="admin",
+       default_enabled={"inapp": True, "push_desktop": True}),
+    # V0683 83-FF: the TEG no longer has a hold in force here (its payouts and slashes keep waiting until a person ends
+    # it); the frame's admins and its placer are told once, urgently (services/funds_hold.tell_teg_gone)
+    _t("enforcement.funds_hold_teg_gone", "ops", "critical", audience="admin",
+       default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}),
+    # V0683 83-FF: a slash that ran without review stopped before its end, and a slash decision that met another one at
+    # its end (services/enforcement_engine.tell_admins): a person decides what follows
+    _t("enforcement.slash_decision_stopped", "ops", "critical", audience="admin",
+       default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}),
+    _t("enforcement.slash_decision_conflict", "ops", "critical", audience="admin",
+       default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}),
     # V0679 79-CDL (Q2, notify only): the compliance check `licence` in enforcing says a refused licence verdict, and its passing again,
     # to the frame's admins; the crossing gate is the act (services/compliance_check_licence)
     _t("compliance.licence_changed", "ops", "warning", audience="admin",
@@ -481,6 +515,9 @@ CATALOG: Tuple[NotificationType, ...] = (
     _t("release.rollout_due", "ops", "info", audience="admin",
        default_enabled={"push_desktop": True, "push_mobile": True},
        desc_key="notifCatalog.release_rollout_due.desc"),
+    # V0683 83-SW: a high finding of the swarm scanner opened (background_tasks/swarm_scanner): the frame's admins look
+    _t("forensic.finding_high", "ops", "critical", audience="admin",
+       default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}),
 )
 
 

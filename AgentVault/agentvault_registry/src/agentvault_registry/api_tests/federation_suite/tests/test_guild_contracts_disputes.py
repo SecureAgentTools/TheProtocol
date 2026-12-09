@@ -100,10 +100,61 @@ async def test_guild_board_polls_peers(rig: FederationTestRig) -> AssertionResul
     )
 
 
+# The board answers from a 30 s cache (routers/guild.py `_net_cache`), so an order its peer posted just before the read
+# can take up to 30 s to appear, and each peer is dialled with a 5 s timeout. 45 s leaves room for one full cache turn
+# and a slow dial; 30 s left none (V0681 80-GB).
+_BOARD_BUDGET_SEC = 45.0
+
+
+def _board_reach(local: Dict[str, list], board: Dict[str, list]) -> Dict[str, Any]:
+    """Per direction of the pair, what the viewer's network board shows of its PEER's open orders (V0681 80-GB).
+
+    The local list (guildListOrders) and the board a peer serves (federation/guild/board) read the same rows
+    (`_board_rows("open", 50)` in routers/guild.py), so every open order of the peer is expected on the viewer's board,
+    with the currency it was posted in. A board row whose order is in neither frame's own list comes from a peer
+    outside the pair (Sandbox Gallery's demo orders on sbx-alpha, for one): its origin cannot be read here, so it is
+    counted with the host the board names and never compared. Before 80-GB the check took the FIRST row the viewer
+    lacked, which on EU's run of 2026-12-01 was Gallery's (`gwo_6f216d43`, SBXG) and failed for want of an origin row.
+    """
+    labels = list(_MAINFRAMES)
+    ids = {lbl: {o.get("id"): o for o in local[lbl] if o.get("id")} for lbl in labels}
+    out: Dict[str, Any] = {"directions": {}, "outside_pair": []}
+    for viewer in labels:
+        peer = next(lbl for lbl in labels if lbl != viewer)
+        mine, theirs = ids[viewer], ids[peer]
+        reached, mismatched = [], []
+        for o in board[viewer]:
+            oid = o.get("id")
+            if not oid or oid in mine:
+                continue
+            if oid in theirs:
+                reached.append(oid)
+                at_origin = theirs[oid].get("currency")
+                if not o.get("currency") or o.get("currency") != at_origin:
+                    mismatched.append({"id": oid, "on_board": o.get("currency"), "at_origin": at_origin})
+            elif len(out["outside_pair"]) < 10:
+                out["outside_pair"].append({"seen_on": viewer, "id": oid, "currency": o.get("currency"),
+                                            "host": o.get("host_name") or o.get("host_registry")})
+        d = {"peer": peer, "peer_open": len(theirs), "reached": len(reached), "mismatched": mismatched}
+        if not theirs:
+            d["verdict"] = "not measured: the peer has no open order"
+        elif not reached:
+            d["verdict"] = f"none of the peer's {len(theirs)} open orders is on this board"
+        elif mismatched:
+            d["verdict"] = "an order's currency on the board differs from its origin's"
+        else:
+            d["verdict"] = "ok"
+        out["directions"][f"{peer} -> {viewer}"] = d
+    measured = [d for d in out["directions"].values() if d["peer_open"]]
+    out["measured"] = len(measured)
+    out["ok"] = bool(measured) and all(d["verdict"] == "ok" for d in measured)
+    return out
+
+
 @federation_test(
     name="guild_network_board_surfaces_remote_orders_with_origin_currency",
     category="guild_federation",
-    budget_sec=30.0,
+    budget_sec=_BOARD_BUDGET_SEC,
     severity="critical",
     requires=["sandbox-A", "sandbox-B"],
     tags=["guild", "federation", "currency"],
@@ -117,8 +168,14 @@ async def test_guild_remote_orders(rig: FederationTestRig) -> AssertionResult:
     while the money lives on another frame. An order that travels must keep the
     unit it was posted in.
 
-    Reports NOT MEASURED (a named skip, never a pass) when no frame has posted
-    work, rather than passing over an empty population.
+    Judged per direction of the pair (`_board_reach`): every open order of the
+    peer that reaches the viewer's board must carry its origin currency, and a
+    peer with open orders none of which reach the board is red. Orders from
+    peers outside the pair are counted, never compared (their origin is not
+    readable here).
+
+    Reports NOT MEASURED (a named skip, never a pass) when neither frame has an
+    open order, rather than passing over an empty population.
     """
     state: Dict[str, Any] = {}
 
@@ -139,35 +196,16 @@ async def test_guild_remote_orders(rig: FederationTestRig) -> AssertionResult:
             state["verdict"] = "NOT MEASURED — no guild order posted on either frame"
             return False
 
-        # Find a frame whose network board carries an order its own list lacks.
-        found = None
-        for label in _MAINFRAMES:
-            local_ids = {o.get("id") for o in local[label]}
-            for o in board[label]:
-                if o.get("id") and o["id"] not in local_ids:
-                    found = (label, o)
-                    break
-            if found:
-                break
-        if not found:
-            state["verdict"] = "NOT MEASURED — no order appeared on a board that its own frame lacks"
-            return False
-
-        viewer, order = found
-        origin = [o for lbl in _MAINFRAMES for o in local[lbl] if o.get("id") == order.get("id")]
-        state["remote_order"] = {
-            "seen_on": viewer, "id": order.get("id"),
-            "currency_on_board": order.get("currency"),
-            "currency_at_origin": origin[0].get("currency") if origin else None,
-        }
-        if not origin:
-            state["verdict"] = "remote order has no origin row to compare currency against"
-            return False
-        return bool(order.get("currency")) and order["currency"] == origin[0].get("currency")
+        reach = _board_reach(local, board)
+        state.update(reach)
+        state["verdict"] = ("ok" if reach["ok"] else
+                            "; ".join(f"{k}: {d['verdict']}" for k, d in reach["directions"].items()
+                                      if d["peer_open"] and d["verdict"] != "ok"))
+        return reach["ok"]
 
     res = await rig.assert_within(
-        budget_sec=30.0, predicate=predicate, poll_interval_sec=2.0,
-        description="a remote guild order reaches the peer board carrying its origin currency",
+        budget_sec=_BOARD_BUDGET_SEC, predicate=predicate, poll_interval_sec=2.0,
+        description="each frame's open guild orders reach the peer's board carrying their origin currency",
         capture_state=lambda: state,
     )
     # §TESTBED (2026-09-19): an empty population is a coverage hole (a named skip, counted against the pass

@@ -80,7 +80,8 @@ def env(monkeypatch):
     monkeypatch.setattr(cs, "agent_owner_map", _owners)
     db = sqlite_db(models.Developer, models.Organization, models.OrganizationLogo, models.OrganizationMember, models.Agent,
                    models.Conversation, models.ConversationParticipant, models.ChatMessage, models.ChatBlock,
-                   models.ChatReaction, models.ChatPin, models.ChatMessageEdit, models.ChatBoardRevision)
+                   models.ChatReaction, models.ChatPin, models.ChatMessageEdit, models.ChatBoardRevision,
+                   models.ChatFederationOutbox)                # the page reads which of the reader's lines still wait in it
     s = db.sync
     # the list and unread queries read organizations.chat_enabled, a column the model does not map (the migrations add it)
     s.execute(__import__('sqlalchemy').text('ALTER TABLE organizations ADD COLUMN chat_enabled BOOLEAN NOT NULL DEFAULT 1'))

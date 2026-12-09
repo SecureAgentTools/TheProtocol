@@ -93,6 +93,38 @@ def ensure_log_keep(compose: str) -> Tuple[str, List[str]]:
     return compose, notes
 
 
+def _service_block(compose: str, service: str) -> str:
+    """The text of one top-level service (two-space indent) up to the next service or top-level key; "" if absent."""
+    m = re.search(rf"^  {re.escape(service)}:[ \t]*$", compose, re.M)
+    if not m:
+        return ""
+    nxt = re.compile(r"^  [A-Za-z0-9_.-]+:[ \t]*$|^[A-Za-z]", re.M).search(compose, m.end())
+    return compose[m.start():nxt.start() if nxt else len(compose)]
+
+
+def teg_binds_socket(compose: str) -> bool:
+    """True when the compose's teg-layer service tells gunicorn to bind a unix socket (GUNICORN_BIND: unix:...)."""
+    return bool(re.search(r"^[ \t]+GUNICORN_BIND:[ \t]*[\"']?unix:", _service_block(compose, "teg-layer"), re.M))
+
+
+OPERATOR_TEG_DIRECT = "http://teg-layer:8080"
+
+
+def operator_teg_health_url(env: Optional[Dict[str, str]] = None) -> str:
+    """The URL an operator registry's stack health asks its own TEG on: `${TEG_LAYER_URL}/health`, the address the
+    registry is configured to reach that TEG at, else the TEG's own container address.
+
+    V0682 82-S4: the operator bundle's TEG binds a unix socket and answers only through its nginx-teg (the bundle's
+    TEG_LAYER_URL is https://nginx-teg:8443; the stack-health client presents the registry's SVID, as for a frame's
+    spine). An older bundle sets TEG_LAYER_URL to http://teg-layer:8080, the address this tile always asked, so an
+    operator on that bundle is asked exactly as before. A probe's address is a property of what it measures."""
+    if env is None:
+        import os
+        env = dict(os.environ)
+    base = str(env.get("TEG_LAYER_URL") or "").strip().rstrip("/")
+    return f"{base or OPERATOR_TEG_DIRECT}/health"
+
+
 def adapt_operator_compose(
     compose: str,
     *,
@@ -144,8 +176,14 @@ def adapt_operator_compose(
     # TEG host port — replaces template placeholder so Prometheus can scrape.
     # Backward-compat: if template doesn't have the placeholder yet, fall back
     # to injecting `ports:` block under teg-layer service definition.
+    # V0682 82-S4: a template whose TEG binds a unix socket (GUNICORN_BIND unix:..., the frame TEG's model) gets no
+    # port at all: nothing listens on 8080 in that TEG, and its terminators are its only doors.
     _teg_ph = [ph for ph in ('"12080:8080"', '"127.0.0.1:12080:8080"') if ph in compose]
-    if _teg_ph:
+    if teg_binds_socket(compose):
+        notes.append("teg-layer binds a unix socket: no TEG host port")
+        if _teg_ph:
+            notes.append("teg-layer binds a unix socket but still carries a TEG port placeholder — template mismatch")
+    elif _teg_ph:
         for _ph in _teg_ph:
             compose = compose.replace(_ph, f'"{_bind}{teg_port}:8080"')
     else:
@@ -285,7 +323,11 @@ def adapt_federation_conf(nginx: str, *, safe: str, domain: str) -> Tuple[str, L
             f'proxy_pass http://cloud-op-{safe}-teg:8080;'
         )
     if nginx == before:
-        notes.append("the TEG upstream was already this operator's, or the template moved")
+        # V0682 82-S4: a conf whose cross-TEG location proxies to the TEG's unix socket names no host to rewrite
+        if "proxy_pass http://unix:/sock/teg/teg.sock:;" in nginx:
+            notes.append("the cross-TEG location reaches the TEG's unix socket")
+        else:
+            notes.append("the TEG upstream was already this operator's, or the template moved")
     nginx = re.sub(
         r'(location /api/v1/cross-teg/.*?proxy_set_header Host\s+)\$host;',
         r'\1teg-layer;',

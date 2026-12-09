@@ -92,3 +92,11 @@ export function tickerState(loadedOnce: boolean, venueCount: number, lastError: 
   if (!loadedOnce) return 'loading'
   return lastError ? 'unreachable' : 'empty'
 }
+
+/** The MCP server's name in a copy-ready snippet (V0681 80-F5): after the registry's own card name ("Sandbox Gallery" ->
+ *  theprotocol-sandbox-gallery), plain "theprotocol" where the card names none, never the flagship's "theprotocol-prod" on another frame. */
+export function mcpServerName(cardName?: string | null): string {
+  const slug = String(cardName || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  if (!slug) return 'theprotocol'
+  return slug === 'theprotocol' || slug.startsWith('theprotocol-') ? slug : `theprotocol-${slug}`
+}

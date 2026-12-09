@@ -1,0 +1,494 @@
+[
+ {
+  "method": "GET",
+  "path": "/acceptance/guild_work_order/$orderId",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/agent-cards/$agentDid",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/agents/$cicdAgentDid/deployments/$deploymentId",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/agents/by-did/$agentDid",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/agents/by-did/$agentDidA",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/agents/by-did/$agentDidB",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/agents/by-did/$agentDidB",
+  "registry": "b",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/agents/by-did/$did",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/agents/by-did/$receiverDid",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/agents/reputation-bond/status",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/agora/listings/$listingSymbol",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/agora/listings/$listingSymbol/book?depth=12",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/agora/portfolio",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/circuits/",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/contracts/$contractId",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/disputes/$disputeId",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/enforcement/my-status",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/federation/health-check",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/federation/info",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/federation/network-stats",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/federation/network-stats",
+  "registry": "b",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/federation/peers/",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/governance/voting-power",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/jurisdiction/authorizations",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/organizations/$orgId/agents",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/organizations/$orgId/members",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/organizations/$orgId/teams",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/staking/apy-tiers",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/staking/balance",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/staking/my-positions",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/teg/agents/$agentDid/reputation",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/teg/agents/$receiverDid/reputation",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/teg/balance",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/teg/fees/config",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/teg/reputation/rankings",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/teg/transactions",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/teg/transactions?limit=10",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/teg/transactions?limit=5",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "GET",
+  "path": "/teg/treasury/balance",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/acceptance",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/agents/$agentDid/authz/roles",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/agents/$cicdAgentDid/deployments",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/agents/$cicdAgentDid/pipelines",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/agents/$cicdAgentDid/versions",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/agents/$cicdAgentDid/versions/$versionId/activate",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/agents/reputation-bond/deposit",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/agora/admin/listings/$listingSymbol/approve",
+  "registry": "a",
+  "kind": "operator"
+ },
+ {
+  "method": "POST",
+  "path": "/agora/listings",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/agora/listings/$listingSymbol/launch/buy",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/agora/orders",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/attestations/submit",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/auth/agent/token",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/contracts/",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/contracts/$contractId/accept",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/contracts/$contractId/approve-completion",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/contracts/$contractId/submit",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/disputes/",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/disputes/$disputeId/evidence",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/governance/proposals",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/governance/proposals/$proposalId/tally",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/governance/proposals/$proposalId/vote",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/guild/orders",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/guild/orders/$orderId/award",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/guild/orders/$orderId/bids",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/guild/orders/$orderId/submit",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/guild/orders/$orderId/verify",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/onboard/bootstrap/request-token",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/onboard/bootstrap/request-token",
+  "registry": "b",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/onboard/create_agent",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/onboard/create_agent",
+  "registry": "b",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/organizations",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/organizations/$orgId/agents/$orgAgentDid/assign",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/organizations/$orgId/invite",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/organizations/$orgId/teams",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/staking/stake",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/teg/cross-registry-transfer",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/teg/transactions/$transactionId/reputation-signal",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/teg/transactions/$transferTxId/reputation-signal",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/teg/transfer",
+  "registry": "a",
+  "kind": "call"
+ },
+ {
+  "method": "POST",
+  "path": "/teg/treasury/fund-agent",
+  "registry": "a",
+  "kind": "operator"
+ },
+ {
+  "method": "POST",
+  "path": "/teg/treasury/fund-agent",
+  "registry": "b",
+  "kind": "operator"
+ },
+ {
+  "method": "PUT",
+  "path": "/admin/disputes/$disputeId/ruling?ruling=IN_FAVOR_OF_COMPLAINANT",
+  "registry": "a",
+  "kind": "operator"
+ }
+]

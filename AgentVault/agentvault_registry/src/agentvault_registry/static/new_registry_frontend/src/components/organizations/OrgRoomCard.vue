@@ -120,7 +120,7 @@ function openRoom() {
 </script>
 
 <template>
-  <div class="settings-section" data-testid="org-room-card">
+  <div class="settings-section" data-testid="org-room-card" data-tour="org-room-card">
     <h3 class="settings-section-title">
       {{ t('orgRoom.title', 'Room') }}
     </h3>

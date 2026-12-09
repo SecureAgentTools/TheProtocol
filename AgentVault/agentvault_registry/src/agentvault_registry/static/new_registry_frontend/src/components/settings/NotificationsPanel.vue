@@ -131,6 +131,7 @@ function prettyName(key: string): string {
     'security.login_approval': 'Sign-in approval',
     'security.liability_challenge': 'Liability confirmation (Cockpit Card)',
     'security.device_enrolled': 'New device registered',
+    'security.device_removal': 'A device removal on your account',
     'account.suspended': 'Account suspended',
     'account.reinstated': 'Account reinstated',
     'delegation.granted': 'Delegation granted to your agent',

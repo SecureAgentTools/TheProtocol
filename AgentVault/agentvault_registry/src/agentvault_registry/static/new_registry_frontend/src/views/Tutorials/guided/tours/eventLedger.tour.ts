@@ -20,7 +20,7 @@ export const eventLedgerTour: GuidedTour = {
     {
       id: 'intro', title: 'The ledger under everything', placement: 'center',
       body: 'Every balance in this network is a **replay of events**, not a number someone ' +
-        'edited. Mints, transfers, locks, fees, escrow legs and cross-frame hops are all ' +
+        'edited. Issuance, transfers, locks, fees, escrow legs and cross-frame hops are all ' +
         'appended to an immutable log, and the balances you see elsewhere are derived from it.\n\n' +
         'That is why the supply invariant can be checked at all: there is a single written ' +
         'record to check against. This tour shows you how to read it.',
@@ -78,11 +78,16 @@ export const eventLedgerTour: GuidedTour = {
     {
       id: 'tabs', title: 'Five lenses', anchor: 'forensics-tabs', placement: 'bottom',
       body: 'Stuck Funds, Query, Trace, Findings and Emission Policy. Each loads its own data ' +
-        'only when you open it, so the page stays quick on a ledger with tens of millions of rows.',
+        'only when you open it, so the page stays quick however long the ledger grows.',
     },
     {
-      id: 'stuck', title: 'Stuck funds', anchor: 'forensics-tab-stuck', placement: 'bottom',
+      // V0681 80-F4: the step opens its tab; the next step speaks over the tab just opened (it sat one tab behind)
+      id: 'stuck', title: 'Open Stuck Funds', anchor: 'forensics-tab-stuck', placement: 'bottom',
       cta: { label: 'Open Stuck Funds', do: 'click-anchor' },
+      body: '**Stuck Funds** is the next lens.',
+    },
+    {
+      id: 'stuck-panel', title: 'Stuck funds', anchor: 'forensics-panel', placement: 'top',
       body: 'The most useful tab, and the least obvious.\n\nMoney can be **parked** without being ' +
         'lost: a cross-frame transfer whose final leg failed leaves funds sitting in a router ' +
         'account. The supply invariant stays perfectly at zero, because parked is not burned — ' +
@@ -90,14 +95,24 @@ export const eventLedgerTour: GuidedTour = {
         'silently ageing.',
     },
     {
-      id: 'trace', title: 'Trace a path', anchor: 'forensics-tab-trace', placement: 'bottom',
+      // V0681 80-F4: the step opens its tab; the next step speaks over the tab just opened (it sat one tab behind)
+      id: 'trace', title: 'Open Trace', anchor: 'forensics-tab-trace', placement: 'bottom',
       cta: { label: 'Open Trace', do: 'click-anchor' },
+      body: '**Trace** is the next lens.',
+    },
+    {
+      id: 'trace-panel', title: 'Trace a path', anchor: 'forensics-panel', placement: 'top',
       body: 'Give it an aggregate and it reconstructs the route the money took, hop by hop, ' +
         'including the cross-frame legs that live in a different frame\'s ledger entirely.',
     },
     {
-      id: 'policy', title: 'Who may write what', anchor: 'forensics-tab-policy', placement: 'bottom',
+      // V0681 80-F4: the step opens its tab; the next step speaks over the tab just opened (it sat one tab behind)
+      id: 'policy', title: 'Open Emission Policy', anchor: 'forensics-tab-policy', placement: 'bottom',
       cta: { label: 'Open Emission Policy', do: 'click-anchor' },
+      body: '**Emission Policy** is the next lens.',
+    },
+    {
+      id: 'policy-panel', title: 'Who may write what', anchor: 'forensics-panel', placement: 'top',
       body: 'Each financial event type declares which layer is allowed to emit it. The registry ' +
         'and the TEG deliberately fail in **opposite directions** — the registry defaults to ' +
         'allow, the TEG defaults to deny — so this table is best read as a partition of ' +
@@ -107,8 +122,8 @@ export const eventLedgerTour: GuidedTour = {
     {
       id: 'outro', title: 'The habit worth forming', placement: 'center',
       body: 'When a number looks wrong anywhere in the product, the answer is in here — because ' +
-        'this is the thing the number was derived from.\n\nNext: the **API tutorial track** for ' +
-        'the same ground, if you would rather query the ledger from code than from a page.',
+        'this is the thing the number was derived from.\n\nNext: the **Webhooks** tour, if you would ' +
+        'rather have its events pushed to your own code than read them from a page.',
     },
   ],
 }

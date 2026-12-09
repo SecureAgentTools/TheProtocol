@@ -39,6 +39,12 @@ services:
       SBX_BETA_EVENT_STORE_URL: http://sbx-beta-event-store:8200
       SBX_BETA_ES_DSN: ${SBX_BETA_ES_DSN:-}
       SBX_BETA_EVENT_STORE_KEY: ${SBX_BETA_EVENT_STORE_KEY:-}
+      # V0677 77-S3: the seam pairs frames by trust domain, each checked on its registry's signed card (the event store's
+      # URL serves none). EU's and ASIA's arrive with their entries in frames/frames.json (trust_domain, registry_url).
+      SBX_ALPHA_TRUST_DOMAIN: ${SBX_ALPHA_TRUST_DOMAIN:-sandbox-a.theprotocol.cloud}
+      SBX_ALPHA_REGISTRY_URL: ${SBX_ALPHA_REGISTRY_URL:-http://sbx-alpha-registry:8000}
+      SBX_BETA_TRUST_DOMAIN: ${SBX_BETA_TRUST_DOMAIN:-sandbox-b.theprotocol.cloud}
+      SBX_BETA_REGISTRY_URL: ${SBX_BETA_REGISTRY_URL:-http://sbx-beta-registry:8000}
       # AGORA share registry — sandbox registry-DB pools (read-only; unset → absent).
       SBX_FRAME_A_REG_DSN: ${SBX_FRAME_A_REG_DSN:-}
       SBX_FRAME_B_REG_DSN: ${SBX_FRAME_B_REG_DSN:-}
@@ -47,6 +53,8 @@ services:
       # REGISTRY_URL (Frame A's registry) dropped with FA-2: nothing in src/ reads it
       AGENT_NAME: The Auditor
       AUDIT_INTERVAL: "60"
+      # V0677 77-S3: the seam's network step (TPSA-SEAM-1.0): off | shadow | on, off unless set (read at boot)
+      SEAM_CHECK_MODE: ${SEAM_CHECK_MODE:-off}
       # §GLOBALSTD 2026-08-22: full-history transit-by-kind measured at 56-126s/frame —
       # 6h cadence instead of the 30min default (the remainder line keeps the breakdown
       # exact-summing between refreshes; the drift figure itself updates every cycle).
@@ -54,7 +62,8 @@ services:
       # §LEDGERGATE S6 (2026-10-12): 2.5.0 = I3 tells BEHIND from a breach through the TEG's balance journal, and the
       # TEG's own census of negative rows is a named check (the attestation format is unchanged).
       # V0666 FA-2: 2.7.0 = Frame A is retired (FRAME_A_ENABLED=false) and the legacy tier with it; the format is unchanged.
-      AUDITOR_VERSION: "2.7.0-tpsa1"
+      # V0677 77-S3: 2.8.0 = the seam's network step (its own verdicts, routes and series; off unless SEAM_CHECK_MODE is set).
+      AUDITOR_VERSION: "2.8.0-tpsa1"
       # Maintenance seeds on a fresh DB; runtime-togglable via the API. Both envs
       # are live now (CQRS cutover long done) → default off.
       MAINTENANCE_ACTIVE: "${MAINTENANCE_ACTIVE:-false}"

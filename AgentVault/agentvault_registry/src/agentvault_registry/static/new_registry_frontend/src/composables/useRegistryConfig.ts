@@ -26,6 +26,8 @@
 import { ref, computed, type Ref } from 'vue'
 import type { FrameEntry } from '@/services/frameManifest'
 import type { QuantumWorkloadsBlock } from '@/services/quantum/quantumCard'
+import type { PhysicalProfilesBlock } from '@/services/physical/physicalCard'
+import type { ComputeWorkloadsBlock } from '@/services/compute/computeCard'
 
 export interface RegistryConfig {
   is_federated_operator?: boolean
@@ -128,6 +130,10 @@ export interface RegistryConfig {
    *  the rails that settle them). Absent while QUANTUM_WORKLOADS_MODE is off: read it through
    *  composables/useQuantumWorkloads.ts, which reads absent as off. */
   quantum_workloads?: QuantumWorkloadsBlock
+  /** V0683 83-PB: the physical profile block (absent while PHYSICAL_PROFILES_MODE is off; composables/usePhysicalProfiles.ts) */
+  physical_profiles?: PhysicalProfilesBlock
+  /** V0683 83-PB: the compute workload block (absent while COMPUTE_WORKLOADS_MODE is off; composables/useComputeWorkloads.ts) */
+  compute_workloads?: ComputeWorkloadsBlock
 }
 
 const cfg: Ref<RegistryConfig> = ref({})

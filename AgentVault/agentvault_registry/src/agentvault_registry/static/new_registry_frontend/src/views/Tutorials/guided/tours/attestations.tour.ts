@@ -50,7 +50,7 @@ export const attestationsTour: GuidedTour = {
     },
     {
       id: 'create', title: 'Schedule a re-attestation', anchor: 'att-create', placement: 'top',
-      body: 'Pick a **circuit** and an **interval** (in hours), then **Add schedule**. An hourly job sends a reminder (the `attestation.due_reminder` webhook, to the agent\'s owner) when a schedule is overdue; it does not prove anything itself. Each new proof moves the schedule forward. You can **disable** any schedule from the table whenever you like.',
+      body: 'Pick a **circuit** and an **interval** (in hours), then **ADD / UPDATE**. An hourly job sends a reminder (the `attestation.due_reminder` webhook, to the agent\'s owner) when a schedule is overdue; it does not prove anything itself. Each new proof moves the schedule forward. You can **disable** any schedule from the table whenever you like.',
     },
     {
       id: 'outro', title: 'Provably yours', placement: 'center',

@@ -158,6 +158,19 @@ from .tools_admin import (
     # §pass70 Sprint 10 (Admin — 20 new)
     suspend_agent,
     reinstate_agent_enforcement,
+    # V0682 82-FH: the funds hold
+    get_funds_holds,
+    get_funds_hold_context,
+    place_funds_hold,
+    renew_funds_hold,
+    release_funds_hold,
+    escalate_funds_hold,
+    get_forensic_findings,
+    set_forensic_finding_state,
+    get_swarm_scanner_settings,
+    set_swarm_scanner_settings,
+    add_swarm_exclusion,
+    remove_swarm_exclusion,
     pause_agent_rewards,
     resume_agent_rewards,
     slash_agent_stake,
@@ -520,6 +533,18 @@ ADMIN_TOOL_DISPATCH: Dict[str, Any] = {
     # ─── §pass70 Sprint 10 — 20 new admin tools ───────────────────────────
     "theprotocol_suspendAgent":                 suspend_agent,
     "theprotocol_reinstateAgentEnforcement":    reinstate_agent_enforcement,
+    "theprotocol_getFundsHolds":                get_funds_holds,           # V0682 82-FH
+    "theprotocol_getFundsHoldContext":          get_funds_hold_context,    # V0682 82-FH
+    "theprotocol_placeFundsHold":               place_funds_hold,          # V0682 82-FH
+    "theprotocol_renewFundsHold":               renew_funds_hold,          # V0682 82-FH
+    "theprotocol_releaseFundsHold":             release_funds_hold,        # V0682 82-FH
+    "theprotocol_escalateFundsHold":            escalate_funds_hold,       # V0682 82-FH
+    "theprotocol_getForensicFindings":          get_forensic_findings,     # V0683 83-SW
+    "theprotocol_setForensicFindingState":      set_forensic_finding_state,
+    "theprotocol_getSwarmScannerSettings":      get_swarm_scanner_settings,
+    "theprotocol_setSwarmScannerSettings":      set_swarm_scanner_settings,
+    "theprotocol_addSwarmExclusion":            add_swarm_exclusion,
+    "theprotocol_removeSwarmExclusion":         remove_swarm_exclusion,
     "theprotocol_pauseAgentPayouts":            pause_agent_rewards,
     "theprotocol_resumeAgentPayouts":           resume_agent_rewards,
     "theprotocol_slashAgent":              slash_agent_stake,
@@ -799,6 +824,19 @@ ADMIN_TOOL_DISPATCH.update({
     "theprotocol_adminCommonsCancelSeason": admin_commons_cancel_season,
 })
 ADMIN_TOOL_SCHEMAS.extend(COMMONS_ADMIN_TOOL_SCHEMAS)
+
+# V0683 83-TR: the outflow walk and the made-whole verdict (admin_platform; mcp/tools_forensics.py)
+from .tools_forensics import (  # noqa: E402
+    FORENSICS_ADMIN_TOOL_SCHEMAS,
+    admin_forensic_made_whole,
+    admin_forensic_outflow,
+)
+
+ADMIN_TOOL_DISPATCH.update({
+    "theprotocol_adminForensicOutflow": admin_forensic_outflow,
+    "theprotocol_adminForensicMadeWhole": admin_forensic_made_whole,
+})
+ADMIN_TOOL_SCHEMAS.extend(FORENSICS_ADMIN_TOOL_SCHEMAS)
 
 ADMIN_TOOL_DISPATCH.update({
     tools_gateway.SEARCH_TOOL: _gateway_admin_search_tools,
@@ -1117,6 +1155,9 @@ async def handle_admin_rpc(request: Request) -> JSONResponse:
                          "resources/templates/list", "prompts/list")
     is_discovery = method in discovery_methods or method.startswith("notifications/")
 
+    # 83-MA (V0683): the account of a key this surface refuses. A valid key that is not an admin's is set aside below
+    # (auth_ctx None, so an inline developer_jwt can still carry the call); the refusal rows name it, never "anonymous".
+    refused_ctx = None
     if not is_discovery:
         # Try to authenticate if token is present
         if token:
@@ -1135,6 +1176,7 @@ async def handle_admin_rpc(request: Request) -> JSONResponse:
                         "(account must have is_admin=True)."
                     )
                 # For tools/call, let it through — tool handler checks inline developer_jwt
+                refused_ctx = auth_ctx
                 auth_ctx = None
         else:
             # No token — tools/call will use inline developer_jwt if provided
@@ -1310,6 +1352,20 @@ async def handle_admin_rpc(request: Request) -> JSONResponse:
                         "(execution.taskSupport is absent) — call it normally."
                     )
                 if auth_ctx is None and tool_name not in ADMIN_NO_AUTH_TOOLS:
+                    # 83-MA (V0683): this refusal wrote no row at all (the plain path's two refusals do). It names the
+                    # account refused, as they do, and no task is created.
+                    await emit_mcp_audit(
+                        tool_name=tool_name,
+                        arguments=arguments,
+                        auth_ctx=refused_ctx,
+                        outcome="failure",
+                        result_or_error="admin auth required for task-augmented execution",
+                        latency_ms=0.0,
+                        actor_ip=actor_ip,
+                        user_agent=ua,
+                        request_id=req_id,
+                        is_admin_server=True,
+                    )
                     return _err(request_id, -32001,
                                 "Admin auth required for task-augmented execution.")
                 ttl_ms = task_params.get("ttl") if isinstance(task_params, dict) else None
@@ -1362,7 +1418,7 @@ async def handle_admin_rpc(request: Request) -> JSONResponse:
                     await emit_mcp_audit(
                         tool_name=tool_name,
                         arguments=arguments,
-                        auth_ctx=auth_ctx,
+                        auth_ctx=auth_ctx or refused_ctx,   # 83-MA: the account refused, not anonymous
                         outcome=audit_outcome,
                         result_or_error=audit_result_or_error,
                         latency_ms=latency_ms,
@@ -1384,7 +1440,7 @@ async def handle_admin_rpc(request: Request) -> JSONResponse:
                 await emit_mcp_audit(
                     tool_name=tool_name,
                     arguments=arguments,
-                    auth_ctx=auth_ctx,
+                    auth_ctx=auth_ctx or refused_ctx,   # 83-MA: a refusal the tool raised names the key it refused
                     outcome="failure",
                     result_or_error=str(e),
                     latency_ms=latency_ms,

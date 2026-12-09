@@ -195,7 +195,7 @@ onMounted(async () => {
   <section class="adm-att-hero">
     <div class="adm-att-hero-inner">
       <div class="adm-att-chip"><span class="adm-att-chip-dot"></span>ZKP AUDIT</div>
-      <h1 class="adm-att-h1">{{ t('adminAttestationsAdminView.hero.h1a') }}<span class="adm-att-accent">{{ t('adminAttestationsAdminView.hero.h1Accent') }}</span>{{ t('adminAttestationsAdminView.hero.h1b') }}</h1>
+      <h1 data-tour="att-admin-hero" class="adm-att-h1">{{ t('adminAttestationsAdminView.hero.h1a') }}<span class="adm-att-accent">{{ t('adminAttestationsAdminView.hero.h1Accent') }}</span>{{ t('adminAttestationsAdminView.hero.h1b') }}</h1>
       <p class="adm-att-lead">Cryptographic proof inventory across every agent on the network. Force-revoke is admin_enforcement-gated and audit-trailed.</p>
     </div>
   </section>

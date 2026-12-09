@@ -27,6 +27,7 @@ from cryptography import x509
 from cryptography.x509.oid import ExtensionOID
 from fastapi import HTTPException, Request, status
 
+from . import fx_peers
 from .config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -158,7 +159,8 @@ def local_leg_caller_ok(caller: Optional[str]) -> bool:
 # THIS TEG's own identity is the URI in its own SVID (SVID_CERT_DIR/svid.0.pem): spiffe://<td>/service/teg-layer for a frame,
 # spiffe://<td>/operator/<op>/svid-writer for an operator (TEG_OWN_SPIFFE_ID names it explicitly). Relations:
 #   own         : the same trust domain and the same owner (the frame's /service/ ids; an operator's /operator/<op>/ ids)
-#   peer        : another trusted domain                   -> TEG_PEER_ADMIN_ROUTES (default the two FX routes)
+#   peer        : another trusted domain                   -> TEG_PEER_ADMIN_ROUTES (default the two FX routes; since V0682
+#                                                             82-S1 an FX route only for a frame TEG_FX_PEERS names, core/fx_peers)
 #   local-other : the same domain, another owner           -> TEG_LOCAL_OTHER_ADMIN_ROUTES (default none)
 # Route lists are comma-separated "METHOD /path" (exact path, no query). TEG_ADMIN_SCOPE_MODE: enforce (default; the
 # §SECFIX-11 precedent of this module: tighten by default, an env widens) | shadow (log WOULD-DENY, allow) | off.
@@ -249,6 +251,33 @@ def admin_scope_allows(relation: str, method: str, path: str) -> bool:
     if relation == "peer":
         return key in peer_admin_routes()
     return key in local_other_admin_routes()
+
+
+# V0682 82-S1 — the service routes this TEG keeps for its OWN registry: tokenomics lock and unlock (the registry's staking
+# and the slash path's force-unstake move an agent's units between its liquid and locked balance). They asked only
+# is_internal_service_identity(), so a peer frame's registry or TEG, or another operator of this domain, could lock or
+# unlock any agent here (an early unstake past the cooldown, or a cross-frame transfer's escrow released in flight: the
+# locked balance is shared). They follow the admin routes' relation with no route list: only "own" passes. While this
+# TEG's own identity is unreadable ("unknown", where the admin routes stay open), the caller's trust domain must be
+# SPIRE_TRUST_DOMAIN's, so a peer frame is refused either way. TEG_ADMIN_SCOPE_MODE applies as on the admin routes:
+# shadow logs WOULD-DENY and allows, off skips the rule.
+def own_frame_caller_ok(spiffe_id: Optional[str], route: str = "") -> bool:
+    """True iff `spiffe_id` (an internal service identity this TEG accepted) is one of this TEG's own: the relation 'own'."""
+    mode = admin_scope_mode()
+    if mode == "off":
+        return True
+    relation = caller_relation(spiffe_id, own_spiffe_id())
+    if relation == "unknown":
+        own_domain = (os.environ.get("SPIRE_TRUST_DOMAIN") or "").strip()
+        ok = bool(own_domain) and trust_domain_of(spiffe_id) == own_domain
+    else:
+        ok = relation == "own"
+    if ok:
+        return True
+    verdict = "WOULD-DENY" if mode == "shadow" else "DENY"
+    logger.warning(f"[TEG-AUTH-SCOPE] {verdict} relation={relation} route={route} spiffe={spiffe_id} "
+                   f"(this route takes this frame's own identities only)")
+    return mode == "shadow"
 
 
 # §MTLSHOPS G1 (2026-09-15) — THE TERMINATOR VOUCHES FOR THE CERTIFICATE HEADERS. nginx terminates mTLS and forwards its
@@ -404,6 +433,20 @@ def resolve_internal_caller(request: Request, token: str = "", route: str = "") 
                     headers={"WWW-Authenticate": "Bearer"},
                 )
             logger.warning(f"[TEG-AUTH-SCOPE] WOULD-DENY relation={relation} route={method} {path} spiffe={spiffe}")
+        # V0682 82-S1 (D32 B): a peer frame reaches the FX routes only when this TEG names it (core/fx_peers, TEG_FX_PEERS)
+        if mode != "off" and relation == "peer" and fx_peers.is_fx_route(method, path) and not fx_peers.names(spiffe):
+            if mode == "enforce":
+                logger.warning(f"[TEG-AUTH-SCOPE] DENY relation=peer route={method} {path} spiffe={spiffe}: not an FX peer "
+                               f"of this TEG (TEG_FX_PEERS)")
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=(f"admin scope: frame {fx_peers.domain_of(spiffe)} is not an FX peer of this TEG "
+                            f"(TEG_FX_PEERS names the frames that may pay out of its FX reserve)"),
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            logger.warning(f"[TEG-AUTH-SCOPE] WOULD-DENY relation=peer route={method} {path} spiffe={spiffe}: not an FX "
+                           f"peer of this TEG (TEG_FX_PEERS)")
+        fx_peers.note_caller(request, relation, spiffe)
         logger.info(f"[TEG-AUTH] mode=mtls route={path} spiffe={spiffe} relation={relation}")
         return ("mtls", spiffe)
     if spiffe:
