@@ -223,13 +223,14 @@ jobs:
           #   test_proxy_sink_sql_upsert.py          4  the same three servers, written to
           #   test_proxy_migrations_starters.py      2  a PostgreSQL server (TP_PROXY_TEST_POSTGRESQL)
           #   test_proxy_source_mqtt_broker.py      25  an MQTT broker (TP_MQTT_TEST_BROKER and TP_MQTT_TEST_CTL)
+          #   test_proxy_recipe_foundry_broker.py    4  the same MQTT broker (the foundry recipe against it)
           #   test_proxy_source_sftp_server.py      17  an SFTP server (TP_SFTP_TEST_HOST and the rest)
           #   test_proxy_quantum_meter.py            1  the cross-check needs the registry's server SDK, not in this repository
           #   test_quantum_workload.py               1  the workload schema test reads the stack's PRODUCTION_DOCS, not in this repository
           #   test_audit_openings.py                 2  nargo (the registry's image has it): these two run the circuit itself; the
           #                                             check without nargo has its own test, which runs here
           #   test_chat_init_invite_real_route.py    1  the registry's source with its dependencies and a REAL Postgres it may wipe
-          ALLOW="test_proxy_source_sqlpoll_engines.py:45 test_proxy_sink_sql_upsert.py:4 test_proxy_migrations_starters.py:2 test_proxy_source_mqtt_broker.py:25 test_proxy_source_sftp_server.py:17 test_proxy_quantum_meter.py:1 test_quantum_workload.py:1 test_audit_openings.py:2 test_chat_init_invite_real_route.py:1"
+          ALLOW="test_proxy_source_sqlpoll_engines.py:45 test_proxy_sink_sql_upsert.py:4 test_proxy_migrations_starters.py:2 test_proxy_source_mqtt_broker.py:25 test_proxy_recipe_foundry_broker.py:4 test_proxy_source_sftp_server.py:17 test_proxy_quantum_meter.py:1 test_quantum_workload.py:1 test_audit_openings.py:2 test_chat_init_invite_real_route.py:1"
           SKIPS=$(awk '/^SKIPPED \[[0-9]+\] tests\// { n = $2; gsub(/[][]/, "", n); f = $3; sub(/^tests\//, "", f); sub(/:.*/, "", f); c[f] += n } END { for (k in c) print k ":" c[k] }' "$RUNNER_TEMP/sdk.log" | sort)
           echo "SDK tests skipped, by file: $(echo $SKIPS)"
           BAD=0
