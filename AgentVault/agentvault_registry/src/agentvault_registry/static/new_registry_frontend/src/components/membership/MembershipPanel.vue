@@ -34,8 +34,8 @@
           <div class="mbp-bar__fill" :style="{ width: progressPct + '%' }"></div>
         </div>
         <div class="mbp-muted">
-          {{ tp('membership.tenure', '{days} days as a member', { days: me.tenure_days }) }} ·
-          {{ daysToFull > 0 ? tp('membership.fullWeightIn', 'Full weight in {days} days', { days: daysToFull }) : t('membership.fullWeight', 'Full weight') }}
+          {{ tenureText }} ·
+          {{ fullWeightText }}
         </div>
       </div>
 
@@ -74,7 +74,7 @@
                { joined: stats.joined_30d, left: stats.left_30d })
           : tp('membership.registryLine', '{members} members · {joined} joined and {left} left in the last 30 days',
                { members: stats.members, joined: stats.joined_30d, left: stats.left_30d }) }}
-      · {{ tp('membership.rulesLine', 'A bond counts after {days} days', { days: stats.min_bond_age_days }) }}<template v-if="stats.requires_matured_bond">, {{ t('membership.rulesMatured', 'matured bonds only') }}</template>
+      · {{ rulesLineText }}<template v-if="stats.requires_matured_bond">, {{ t('membership.rulesMatured', 'matured bonds only') }}</template>
       · <RouterLink :to="{ name: 'registries' }" class="mbp-board-link" data-testid="membership-board-link">{{ t('membership.compare', 'Compare registries') }}</RouterLink>
     </footer>
   </section>
@@ -106,6 +106,15 @@ function fmtDate(iso: string | null | undefined): string {
 
 const progressPct = computed(() => Math.round(tenureProgress(me.value?.tenure_days, me.value?.tenure_full_days) * 100))
 const daysToFull = computed(() => Math.max(0, (me.value?.tenure_full_days ?? 0) - (me.value?.tenure_days ?? 0)))
+// one day is said in the singular ("1 days as a member" and "Full weight in 1 days" reached every member as their count got to one)
+const tenureText = computed(() => me.value?.tenure_days === 1
+  ? t('membership.tenureOne', '1 day as a member')
+  : tp('membership.tenure', '{days} days as a member', { days: me.value?.tenure_days }))
+const fullWeightText = computed(() => daysToFull.value === 1
+  ? t('membership.fullWeightInOne', 'Full weight in 1 day')
+  : daysToFull.value > 0
+    ? tp('membership.fullWeightIn', 'Full weight in {days} days', { days: daysToFull.value })
+    : t('membership.fullWeight', 'Full weight'))
 
 const NEXT_FALLBACK: Record<MyMembership['next_step'], string> = {
   none: '',
@@ -119,13 +128,27 @@ const NEXT_FALLBACK: Record<MyMembership['next_step'], string> = {
   cancel_deletion: 'Your account is scheduled for deletion, and while it is, you are not a member. Cancel the deletion and you are a member again, from your original start date.',
 }
 
+const POST_BOND_NOW_FALLBACK = 'Post the reputation bond for one of your agents, paid by the agent or from your wallet. It makes you a member right away.'
+const POST_BOND_ONE_FALLBACK = 'Post the reputation bond for one of your agents, paid by the agent or from your wallet. It makes you a member 1 day later.'
+
 const nextStepText = computed(() => {
   const m = me.value
   if (!m || m.next_step === 'none') return ''
   // a code this console does not know yet (a newer registry): the server's own sentence, never another step's advice
   if (!(m.next_step in NEXT_FALLBACK)) return m.next_step_text || ''
   const step = m.next_step
+  // a registry with no waiting period makes you a member at once: "0 days later" was the sentence for that (84-PS B6)
+  if (step === 'post_bond' && m.min_bond_age_days <= 0) return t('membership.next.post_bond_now', POST_BOND_NOW_FALLBACK)
+  // one day is said in the singular ("1 days later" was the sentence for it)
+  if (step === 'post_bond' && m.min_bond_age_days === 1) return t('membership.next.post_bond_one', POST_BOND_ONE_FALLBACK)
   return tp(`membership.next.${step}`, NEXT_FALLBACK[step], { days: m.min_bond_age_days, date: fmtDate(m.next_step_at) })
+})
+
+const rulesLineText = computed(() => {
+  const days = stats.value?.min_bond_age_days ?? 0
+  return days === 1
+    ? t('membership.rulesLineOne', 'A bond counts after 1 day')
+    : tp('membership.rulesLine', 'A bond counts after {days} days', { days })
 })
 
 const presenceText = computed(() => {

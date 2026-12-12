@@ -55,6 +55,8 @@ function keptStepUp(cid: string): PendingStepUp | null {
 export interface ChatApprovalsOptions {
   /** The signed-in developer's id, read when a late press is explained ("another device" when it is theirs). */
   myDeveloperId?: () => number | string | null | undefined
+  /** 84-AB: the requests the registry recorded as approved or chosen after a confirmation on a device. */
+  onConfirmed?: (decided: Array<{ id: string; title?: string; status: string }>) => void
 }
 
 export function useChatApprovals(conversationId: Ref<string>, token: Ref<string>, enabled: Ref<boolean>,
@@ -136,6 +138,12 @@ export function useChatApprovals(conversationId: Ref<string>, token: Ref<string>
       items.value = items.value.filter((i) => !ids.includes(i.id))
       const before = alreadyDecidedIds(r, ids)
       if (before.length) await explainLate(cid, before)
+      // 84-AB: a decision that was confirmed on a device is announced from what the registry recorded, never from the
+      // press: a request the answer does not name as approved or chosen is not announced
+      if (challengeId) {
+        const done = (Array.isArray(r?.decided) ? r.decided : []).filter((x: any) => x?.status === 'approved' || x?.status === 'chosen')
+        if (done.length) options.onConfirmed?.(done)
+      }
       void refresh()
       return true
     } catch (e: any) {

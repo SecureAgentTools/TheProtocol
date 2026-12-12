@@ -12,6 +12,7 @@
 Red on 13d2011ac: none of the routes, parameters or clamps exist.
 """
 import asyncio
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -201,7 +202,8 @@ def test_the_authorize_route_holds_a_caller_to_the_mandate_it_names_before_any_r
                                   idempotency_key="tpx-1", liability_mandate=MID))
     assert e.value.status_code == 403
     assert called["mandate_id"] == MID and called["needed"] == "a2a.pay" and called["action_ref"] == "a2a-pay:tpx-1"
-    assert called["amount"] == "60" and called["counterparty_did"] == "did:theprotocol:payee"
+    # V0684 83-EA: the gate is asked about the amount the token will hold
+    assert called["amount"] == Decimal("60.000000") and called["counterparty_did"] == "did:theprotocol:payee"
     assert called["presence"] == {"method": "challenge", "challenge_id": "lch_1"}
 
 

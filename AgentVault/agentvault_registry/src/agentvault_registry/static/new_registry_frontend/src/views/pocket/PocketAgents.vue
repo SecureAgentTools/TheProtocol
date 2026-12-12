@@ -49,7 +49,7 @@
           </div>
           <div class="pg-body">
             <div class="pg-name">{{ a.name || t('pocket.common.unnamed', '(unnamed)') }}<span v-if="a.wallet" class="pg-wallet" data-testid="pg-wallet-chip">{{ t('wallet.chip', 'WALLET') }}</span><span v-if="marks[a.did]" class="pkx-mark" :class="'pkx-mark-' + marks[a.did].tier" :title="tp('pocket.home.verifiedJobs', '{n} verified jobs', { n: marks[a.did].jobs })">{{ tierLabel(marks[a.did].tier) }} · {{ marks[a.did].jobs }}</span></div>
-            <div class="pg-did">{{ shorten(a.did) }}</div>
+            <div class="pg-did" :title="a.did">{{ shorten(a.did) }}</div>
           </div>
           <div class="pg-right">
             <div v-if="a.balance !== null" class="pg-bal">{{ amount(a.balance) }} <small>{{ a.ccy || ccy }}</small></div>
@@ -161,7 +161,9 @@ watch(() => _route.query.q, (v) => {
   }
 }, { immediate: true })
 const ccy = ref('')
-const shorten = (s: string) => !s ? '—' : s.length > 34 ? s.slice(0, 20) + '…' + s.slice(-8) : s
+// V0684 84-PB (B3): agents' addresses all start the same, so the END tells them apart; the row cut it off twice.
+// The short form is the end of the address, and the line wraps rather than cutting it again
+const shorten = (s: string) => !s ? '—' : s.length > 28 ? 'did:…' + s.slice(-12) : s
 
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
@@ -308,7 +310,7 @@ function setAdvanced() { rememberUiMode('advanced') }
 .pg-name { font-size: 0.9rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pg-wallet { font-size: 0.55rem; letter-spacing: 0.12em; font-weight: 700; padding: 0.05rem 0.35rem; border-radius: 999px; margin-left: 0.35rem; vertical-align: middle;
   color: var(--nc-primary, #00e5ff); border: 1px solid rgba(var(--nc-primary-rgb, 0,229,255), 0.5); }
-.pg-did { font-size: 0.68rem; opacity: 0.45; font-family: ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pg-did { font-size: 0.68rem; opacity: 0.45; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 .pg-right { flex: 0 0 auto; text-align: right; }
 .pg-bal { font-variant-numeric: tabular-nums; font-variant-numeric: tabular-nums; font-weight: 650; font-size: 0.86rem; }
 .pg-bal small { font-size: 0.6rem; opacity: 0.5; font-weight: 600; }

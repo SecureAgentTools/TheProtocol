@@ -167,7 +167,10 @@ const checkWord = computed<{ kind: string; text: string; title: string } | null>
     const mode = c.mode === 'shadow' ? ` ${t('computeCard.check.shadow', '(shadow)')}` : ''
     if (c.valid) return { kind: 'form', text: t('computeCard.check.form', 'Form checked here') + mode, title: t('computeCard.check.formTitle', 'This registry checked the extension\'s form against its spec. It checked no value: every value is declared by the owner.') }
     const n = (c.problems || []).length
-    return { kind: 'bad', text: tp('computeCard.check.problems', '{n} problems found here', { n }) + mode, title: (c.problems || []).join('\n') }
+    // V0684 83-PF: a count of one in the singular. Only the English bundle carries this card's keys; every other locale
+    // shows the English fallback, so the fallback says both forms too.
+    const found = n === 1 ? tp('computeCard.check.problemsOne', '{n} problem found here', { n }) : tp('computeCard.check.problems', '{n} problems found here', { n })
+    return { kind: 'bad', text: found + mode, title: (c.problems || []).join('\n') }
   }
   if (readState.value === 'failed') return { kind: 'unread', text: t('computeCard.check.unread', 'Not checked: no answer'), title: t('computeCard.unread', 'The compute card could not be read here just now.') }
   return null
@@ -192,7 +195,9 @@ const rackShown = computed(() => backends.value.slice(0, 6))
 const rackH = computed(() => 8 + rackShown.value.length * 22)
 const rackNote = computed(() => {
   const n = backends.value.length
-  let s = tp('computeCard.rack.note', '{n} backends its owner declares, by hardware class.', { n })
+  let s = n === 1   // V0684 83-PF: one backend in the singular (the fallback too, as above)
+    ? tp('computeCard.rack.noteOne', '{n} backend its owner declares, by hardware class.', { n })
+    : tp('computeCard.rack.note', '{n} backends its owner declares, by hardware class.', { n })
   if (n > rackShown.value.length) s += ' ' + tp('computeCard.rack.more', 'The first {d} are drawn.', { d: rackShown.value.length })
   return s
 })

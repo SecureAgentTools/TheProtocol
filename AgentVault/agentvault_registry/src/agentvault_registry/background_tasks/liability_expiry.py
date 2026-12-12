@@ -36,7 +36,11 @@ BATCH = 200
 
 
 async def _sweep_challenges(db) -> int:
-    """Expire lapsed confirmations, appending the denial each one is entitled to."""
+    """Expire lapsed confirmations, appending the denial each one is entitled to.
+
+    V0684 83-EA: one transaction per mandate. Its own lock is taken before its confirmations' rows
+    (liab.hold_mandate) and the transaction commits before the next mandate's, so the sweep never
+    holds two mandates' locks at once."""
     rows = (await db.execute(text("""
         SELECT id, mandate_id, action_ref FROM liability_challenges
         WHERE status = 'pending' AND expires_at <= now()
@@ -45,22 +49,28 @@ async def _sweep_challenges(db) -> int:
     if not rows:
         return 0
 
+    by_mandate: dict = {}
     for r in rows:
-        # Guarded on status so a human approving in this exact window still wins the race.
-        res = await db.execute(text(
-            "UPDATE liability_challenges SET status='expired', resolved_at=now() "
-            "WHERE id = :c AND status = 'pending'"), {"c": r["id"]})
-        if not res.rowcount:
-            continue
-        try:
-            await liab.append_evidence(db, r["mandate_id"], "challenge_denied",
-                                       {"challenge_id": r["id"], "reason": "expired",
-                                        "swept": True},
-                                       action_ref=r["action_ref"])
-        except Exception:
-            # An unwritable evidence link must not strand the row as pending forever; the
-            # status change is still correct and the failure is loud enough here.
-            logger.warning("[LIAB-SWEEP] evidence append failed for %s", r["id"], exc_info=True)
+        by_mandate.setdefault(r["mandate_id"], []).append(r)
+    for mandate_id, group in by_mandate.items():
+        await liab.hold_mandate(db, mandate_id)
+        for r in group:
+            # Guarded on status so a human approving in this exact window still wins the race.
+            res = await db.execute(text(
+                "UPDATE liability_challenges SET status='expired', resolved_at=now() "
+                "WHERE id = :c AND status = 'pending'"), {"c": r["id"]})
+            if not res.rowcount:
+                continue
+            try:
+                await liab.append_evidence(db, mandate_id, "challenge_denied",
+                                           {"challenge_id": r["id"], "reason": "expired",
+                                            "swept": True},
+                                           action_ref=r["action_ref"])
+            except Exception:
+                # An unwritable evidence link must not strand the row as pending forever; the
+                # status change is still correct and the failure is loud enough here.
+                logger.warning("[LIAB-SWEEP] evidence append failed for %s", r["id"], exc_info=True)
+        await db.commit()
     return len(rows)
 
 

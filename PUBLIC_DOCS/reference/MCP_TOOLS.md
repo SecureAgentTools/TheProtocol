@@ -2,7 +2,7 @@
 
 # MCP Tool Catalog
 
-Generated from the public MCP server's own tool list of `TheProtocolReleaseV0683` (the release the production frames run), with the texts as corrected since in AgentVault `a6b3e5ef6`; those corrections reach the servers with the next release. The page is written by `agentvault_registry/scripts/gen_reference_docs.py`; do not edit it, regenerate it. 490 tools in 24 groups.
+Generated from the public MCP server's own tool list at `TheProtocolReleaseV0684`. The page is written by `agentvault_registry/scripts/gen_reference_docs.py`; do not edit it, regenerate it. 490 tools in 24 groups.
 
 **Connect.** Every registry serves the public MCP server at `<registry>/mcp/rpc` (JSON-RPC 2.0), `<registry>/mcp/sse` and `<registry>/mcp`. Each tool's full input schema is in the server's `tools/list` answer.
 

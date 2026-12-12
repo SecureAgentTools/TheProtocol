@@ -26,6 +26,7 @@ import datetime as _dt
 import hashlib
 import hmac
 import logging
+import math
 import secrets
 from typing import Any, Dict, Optional, Tuple
 
@@ -216,11 +217,13 @@ def _step_up_body(ch: Any, reason: str, *, methods: Tuple[str, ...] = ("device",
     by_code = "device" not in methods
     return {
         "error": "step_up_required",
+        # V0684 84-DA: with what it is approved (an enrolled device's fingerprint or screen lock), and that a device
+        # that is not enrolled cannot approve it
         "message": ("Enter a current code from your authenticator app to add this first device." if by_code else
-                    "Approve this new device on one of your enrolled devices: open Approvals there (on a phone, "
-                    "Pocket, Approvals; on a desk, Pocket mode, then Approvals) and type the code "
-                    f"{(ch.facts or {}).get('code', '')} shown here. This device finishes the enrolment once it is "
-                    "approved."),
+                    "Approve this new device on one of your enrolled devices, with that device's fingerprint or screen "
+                    "lock: open Approvals there (on a phone, Pocket, Approvals; on a desk, Pocket mode, then Approvals) "
+                    f"and type the code {(ch.facts or {}).get('code', '')} shown here. A device that is not enrolled "
+                    "cannot approve it. This device finishes the enrolment once it is approved."),
         "step_up": {
             "reason": reason,
             "challenge_id": ch.id,
@@ -243,14 +246,42 @@ _CAP_WORDS = {CONFIRM_ACTION: "approve {n} new devices", REMOVE_ACTION: "confirm
 async def prompt_cap(db: AsyncSession, dev: Any, action_type: str = CONFIRM_ACTION) -> None:
     """429 once this account received PROMPTS_PER_HOUR prompts of this kind in the last hour (a new device's, a device
     removal's, or an account recovery's): someone holding a stolen session must not be able to ask again and again until a tired person
-    taps approve."""
+    taps approve.
+
+    V0684 84-DA: the refusal says when a new prompt can be asked: the moment the oldest of the last PROMPTS_PER_HOUR
+    prompts leaves the hour (Retry-After, in seconds, and the time in the sentence). The cap and its window are
+    unchanged.
+
+    V0684 83-EA: counted under one lock per account and kind, held until the caller's transaction ends (its prompt is
+    minted and committed in it), so requests that arrive together are counted one after the other and cannot pass the
+    cap together."""
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                     {"k": f"device-prompt-cap:{int(dev.id)}:{action_type}"})
     n = (await db.execute(text(
         "SELECT count(*) FROM liability_challenges WHERE developer_id = :d AND action_type = :a "
         "AND created_at > now() - interval '1 hour'"), {"d": dev.id, "a": action_type})).scalar() or 0
     if int(n) >= PROMPTS_PER_HOUR:
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, headers={"Retry-After": "3600"},
+        row = (await db.execute(text(
+            "SELECT created_at + interval '1 hour' AS opens_at, "
+            "EXTRACT(EPOCH FROM (created_at + interval '1 hour' - now())) AS wait_s "
+            "FROM liability_challenges WHERE developer_id = :d AND action_type = :a "
+            "AND created_at > now() - interval '1 hour' ORDER BY created_at DESC OFFSET :k LIMIT 1"),
+            {"d": dev.id, "a": action_type, "k": PROMPTS_PER_HOUR - 1})).first()
+        wait_s = max(1, math.ceil(float(row[1]))) if row is not None and row[1] is not None else 3600
+        opens = row[0] if row is not None and row[0] is not None else None
+        minutes = max(1, math.ceil(wait_s / 60))
+        if isinstance(opens, _dt.datetime) and opens.tzinfo is None:
+            opens = opens.replace(tzinfo=_dt.timezone.utc)
+        if isinstance(opens, _dt.datetime) and (opens.second or opens.microsecond):
+            # said to the minute, so the minute after the moment: a retry at the minute said is let in (the minute the
+            # moment falls in could be up to 59 seconds early, and a retry then refused again)
+            opens = opens.replace(second=0, microsecond=0) + _dt.timedelta(minutes=1)
+        when = (f"at {opens.astimezone(_dt.timezone.utc).strftime('%H:%M')} UTC, in "
+                if isinstance(opens, _dt.datetime) else "in ")
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, headers={"Retry-After": str(wait_s)},
                             detail=f"This account was asked to {_CAP_WORDS[action_type].format(n=PROMPTS_PER_HOUR)} in "
-                                   "the last hour; try again later.")
+                                   f"the last hour; a new one can be asked {when}{minutes} "
+                                   f"minute{'' if minutes == 1 else 's'}.")
 
 
 async def refuse_after_denial(db: AsyncSession, registration: Any) -> None:
@@ -342,34 +373,85 @@ async def device_approval(db: AsyncSession, dev: Any, *, registration: Any, cred
     is now spent. Otherwise the body to answer 428 with; `minted` says a fresh challenge exists that the caller must
     commit and announce. A challenge still waiting is answered again as it is (a client may resend while it waits:
     each resend must not light the phone up anew). A DENIED challenge ends the registration (403); every new prompt
-    passes the hourly cap first (429)."""
+    passes the hourly cap first (429).
+
+    V0684 84-DA: one press asks once. A press is one registration of one credential (its `confirm_action_ref`), and
+    once it has asked, each later send of it is answered from that ask and nothing more is asked: while the ask waits
+    it is answered as it is; an enrolled device's approval is spent by the send that names it; an approval given with
+    a code refuses the press (403); an ask that lapsed ends it (410), and one already spent too (409). None of these
+    mints or counts an ask. A new press (new options, so a new registration) asks as before. The press's sends are
+    answered one at a time (its registration's row is held until the caller commits), so two that arrive together
+    cannot both ask."""
     action_ref = confirm_action_ref(registration.id, credential_id)
+    await db.execute(text("SELECT id FROM liability_challenges WHERE id = :r FOR UPDATE"), {"r": registration.id})
+    named = await db.get(models.LiabilityChallenge, confirm_challenge_id) if confirm_challenge_id else None
+    ask = await _this_press_ask(db, dev, action_ref)
+    if ask is None and _asked_by_this_press(named, dev, action_ref):
+        ask = named
+    if ask is not None:
+        return await _answer_from_the_ask(db, dev, ask, registration=registration, action_ref=action_ref,
+                                          named=named is not None and named.id == ask.id)
     reason = "an enrolled device approves a new one"
     if confirm_challenge_id:
-        ch = await db.get(models.LiabilityChallenge, confirm_challenge_id)
-        if ch is None or ch.developer_id != dev.id:
+        if named is None or named.developer_id != dev.id:
             reason = "challenge not found"
-        elif not stepup.is_step_up_prompt(ch):          # V0683 83-DY: a mandate's confirmation never adds a device
+        elif not stepup.is_step_up_prompt(named):          # V0683 83-DY: a mandate's confirmation never adds a device
             reason = stepup.NOT_A_STEP_UP
-        elif ch.action_type != CONFIRM_ACTION or (ch.action_ref or "") != action_ref:
-            reason = "the challenge was minted for a different device"
-        elif ch.status == "denied":
-            await refuse_after_denial(db, registration)
-        elif ch.status == "pending" and ch.expires_at > _now():
-            return False, _step_up_body(ch, "waiting for an enrolled device to approve"), False
-        elif ch.status == "approved" and ch.method not in DEVICE_METHODS:
-            reason = (f"the challenge was answered with {ch.method or 'an unknown method'}; a new device needs the "
-                      "fingerprint of an enrolled device, not a code")
         else:
-            ok, why = await stepup.consume_approved(db, dev, confirm_challenge_id, action_type=CONFIRM_ACTION,
-                                                    action_ref=action_ref)
-            if ok:
-                return True, None, False
-            reason = why
+            reason = "the challenge was minted for a different device"
     await prompt_cap(db, dev)
     ch = await stepup.mint_challenge(db, dev, action_type=CONFIRM_ACTION, action_ref=action_ref,
                                      facts=_device_facts(credential_id, rp_id))
     return False, _step_up_body(ch, reason), True
+
+
+def _asked_by_this_press(ch: Any, dev: Any, action_ref: str) -> bool:
+    """V0684 84-DA: the ask this press made: this account's new-device prompt for this registration and credential."""
+    return (ch is not None and ch.developer_id == dev.id and stepup.is_step_up_prompt(ch)
+            and ch.action_type == CONFIRM_ACTION and (ch.action_ref or "") == action_ref)
+
+
+async def _this_press_ask(db: AsyncSession, dev: Any, action_ref: str) -> Optional[Any]:
+    """V0684 84-DA: the newest ask this press made, whichever challenge a send names (none, an older one, another)."""
+    row = (await db.execute(text(
+        "SELECT id FROM liability_challenges WHERE developer_id = :d AND action_type = :a AND action_ref = :r "
+        "AND mandate_id IS NULL ORDER BY created_at DESC, id DESC LIMIT 1"),
+        {"d": dev.id, "a": CONFIRM_ACTION, "r": action_ref})).first()
+    ch = await db.get(models.LiabilityChallenge, row[0]) if row is not None else None
+    return ch if _asked_by_this_press(ch, dev, action_ref) else None
+
+
+ASK_LAPSED = ("This new device's ask lapsed before an enrolled device approved it. Nothing was added, and nobody was "
+              "asked again: enrol again to ask once more.")
+ASK_SPENT = ("This new device's ask was already used by an earlier send of this registration. Nothing more was asked: "
+             "enrol again to ask once more.")
+
+
+async def _answer_from_the_ask(db: AsyncSession, dev: Any, ask: Any, *, registration: Any, action_ref: str,
+                               named: bool) -> Tuple[bool, Optional[Dict[str, Any]], bool]:
+    """V0684 84-DA: a later send of a press that already asked, answered from its ask; nothing is minted or counted."""
+    live = ask.expires_at > _now()
+    if ask.status == "denied":
+        await refuse_after_denial(db, registration)
+    if ask.status == "pending" and live:
+        return False, _step_up_body(ask, "waiting for an enrolled device to approve"), False
+    if ask.status == "approved" and ask.method not in DEVICE_METHODS:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=(
+            f"This new device's ask was answered with {ask.method or 'an unknown method'}: a new device needs the "
+            "fingerprint or screen lock of an enrolled device, not a code. Nothing was added, and nobody was asked "
+            "again: enrol again to ask once more."))
+    if ask.status == "approved" and live:
+        if not named:
+            # approved for this very press: the device sends again naming it (an approval is spent only when named)
+            return False, _step_up_body(ask, "approved on an enrolled device: send this registration again naming it"), False
+        ok, why = await stepup.consume_approved(db, dev, ask.id, action_type=CONFIRM_ACTION, action_ref=action_ref)
+        if ok:
+            return True, None, False
+        if "spent" in why:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=ASK_SPENT)
+    if ask.status == "spent":
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=ASK_SPENT)
+    raise HTTPException(status.HTTP_410_GONE, detail=ASK_LAPSED)
 
 
 def has_code_factor(dev: Any) -> bool:

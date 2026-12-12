@@ -1,7 +1,8 @@
 """V0683 83-TR: the outflow walk and the made-whole verdict, for this frame's admins.
 
 POST /api/v1/admin/forensics/outflow     follow money from one transaction (or a continuation from another frame)
-POST /api/v1/admin/forensics/made-whole  was the first transaction fully returned (this frame's side, or the verdict)
+POST /api/v1/admin/forensics/made-whole  was the first transaction fully returned (this frame's side, or the verdict); a
+                                         route's side reads the legs other sides found (found_ids) and names its own
 
 Read-only for money: nothing here moves a unit. Each call carries a typed reason, and its record (who asked, about what,
 why) is committed before anything is read; when that record cannot be written, nothing is answered (503).
@@ -60,8 +61,18 @@ class MadeWholeRequest(BaseModel):
     side_only: bool = Field(False, description="Answer only this frame's side (for a console combining frames).")
     peer_sides: List[Dict[str, Any]] = Field(default_factory=list, max_length=MAX_PEER_SIDES,
                                              description="Sides another frame's registry answered; labelled peer-asserted.")
+    found_ids: List[str] = Field(default_factory=list, max_length=fv.FOUND_IDS_MAX,
+                                 description="A route's legs another side found (its `found`), read here by exact id.")
 
     _r = field_validator("reason")(_reason)
+
+    @field_validator("found_ids")
+    @classmethod
+    def _found_ids(cls, v: List[str]) -> List[str]:
+        for x in v:
+            if not isinstance(x, str) or not 1 <= len(x) <= fv.FOUND_ID_MAX_LEN or x != x.strip() or any(c.isspace() for c in x):
+                raise ValueError(f"a found id is 1 to {fv.FOUND_ID_MAX_LEN} characters, without spaces")
+        return list(dict.fromkeys(v))
 
 
 def own_registry_key() -> str:
@@ -159,12 +170,18 @@ async def forensic_made_whole(
 ) -> Dict[str, Any]:
     local_frame, local_key = own_frame(), own_registry_key()
     peers = _peer_sides(body.peer_sides, local_frame, local_key)          # refused before anything is recorded or read
+    if body.found_ids and body.kind != "route_id":
+        raise HTTPException(status_code=422, detail="found ids are a route's legs: name them only with kind route_id")
     record = await _record(db, request, admin, "made_whole", body.anchor, {
         "reason": body.reason, "kind": body.kind, "side_only": body.side_only,
-        "peer_sides": [[str(s.get("registry_key") or "")[:120], str(s.get("frame") or "")[:120]] for s in peers]})
+        "peer_sides": [[str(s.get("registry_key") or "")[:120], str(s.get("frame") or "")[:120]] for s in peers],
+        **({"found_ids": body.found_ids} if body.found_ids else {})})
     readers = FrameReaders(db)
-    side = {**await fv.read_side(readers, body.kind, body.anchor), "registry_key": local_key or None}
+    more = {"found_ids": body.found_ids} if body.found_ids else {}       # a call without them reads as it always did
+    side = {**await fv.read_side(readers, body.kind, body.anchor, **more), "registry_key": local_key or None}
     if body.side_only:
         return {"side": side, "record": record}
     verdict = fv.combine([side] + peers, body.kind, body.anchor, local=local_key or side.get("frame"))
+    if body.kind == "route_id":
+        verdict["found"] = list(side.get("found") or [])       # the legs this frame's side found, for the other sides
     return {**verdict, "record": record}

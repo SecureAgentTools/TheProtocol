@@ -180,6 +180,8 @@ export interface Intent {
   action_ref: string
   facts_preview: Record<string, any>
   facts_digest: string
+  /** V0684 83-EA: the comparable facts the agent stated, an explicit null among them (absent on an older announcement) */
+  facts_stated?: string[]
   created_at: string
   expires_at: string
   unverified: true
@@ -284,7 +286,7 @@ export const liabilityApi = {
   // V0683 83-DW: `config` lets an enrolment declare the registry's 428 (the step it waits on) an answer, not an alarm
   webauthnSelfRegister: (body: { attestation_object: string; client_data_json: string; confirm_challenge_id?: string;
                                  totp_code?: string },
-                         config?: { expectedStatuses?: number[] }) =>
+                         config?: { expectedStatuses?: number[]; quietRateLimit?: boolean }) =>
     apiClient.post<{ ok: boolean; device_id: number; credential_id: string; approval?: string }>(
       '/liability/webauthn/register', body, config).then(r => r.data),
 

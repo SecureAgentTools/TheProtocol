@@ -1,8 +1,18 @@
 <script setup lang="ts">
-import { ref, computed, TransitionGroup } from 'vue'
+import { ref, computed, inject, TransitionGroup } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import { useI18n } from '@/composables/useI18n'
+import { noticeFloor } from '@/composables/useNoticeFloor'
 
 const { t } = useI18n()
+
+// 84-PS B11: in Pocket the top right is the header's Needs you, bell and microphone, and two notes after sign-in covered all three for
+// about five seconds. A route in Pocket's shell (meta.shell, set once on the /pocket record) takes its notes to the bottom, above the tab
+// bar. inject() with a null default: a mount with no router (a test, a page notice stack) simply has no Pocket.
+const route = inject(routeLocationKey, null)
+const inPocket = computed(() => route?.meta?.shell === 'pocket')
+// A thread has a composer above the tab bar: the thread publishes where its top is, and the stack keeps clear of it (useNoticeFloor).
+const stackStyle = computed(() => (inPocket.value && noticeFloor.value > 0 ? { '--nsys-floor': `${noticeFloor.value}px` } : undefined))
 
 // Types
 export interface Notification {
@@ -145,7 +155,7 @@ defineExpose({
   <!-- §LEDGERGATE (V0601): the stack is drawn above every page, panel and dialog (.nsys-stack below). At z-50 the beta
        banner (9999) lay over a notice's title on every page that shows it, and every overlay above 50 hid a notice
        raised from inside it; found by journal 51's photo drill, where "Ledger busy" sat under the banner. -->
-  <div class="nsys-stack fixed top-4 right-4 pointer-events-none">
+  <div class="nsys-stack fixed top-4 right-4 pointer-events-none" :class="{ 'nsys-stack--pocket': inPocket }" :style="stackStyle" data-testid="nsys-stack">
     <!-- A live region that exists before any toast does, so a screen reader announces each one as it arrives
          (an error is role="alert" and is announced at once). -->
     <TransitionGroup
@@ -247,6 +257,10 @@ defineExpose({
 /* above the beta banner (App.vue, 9999), every modal overlay (up to 99999) and the guided tour (99990), like Frame
    Management's own page notices (100050); below the skip link (100100) and the stale-code bar, which outrank a notice */
 .nsys-stack { z-index: 100050; }
+/* 84-PS B11: Pocket's notes sit above its tab bar (about 4.2rem tall plus the safe area), the width of the screen less a margin, never over the header;
+   in a thread, above the composer too (--nsys-floor: the composer's top, measured from the bottom of the screen, published by the thread) */
+.nsys-stack--pocket { top: auto; right: 12px; bottom: max(calc(4.75rem + env(safe-area-inset-bottom, 0px)), calc(var(--nsys-floor, 0px) + 0.5rem)); left: 12px; }
+.nsys-stack--pocket [data-testid="toast"] > div { margin-inline: auto; }
 
 /* Notification transitions */
 .notification-enter-active,

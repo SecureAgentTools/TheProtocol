@@ -203,7 +203,17 @@ async def get_my_achievements(
     )
     achievements = result.scalars().all()
 
-    pending_count = sum(1 for a in achievements if a.payout_status == 'pending')
+    # V0683 83-TU: "pending" counts what claim-pending would pay: a record whose catalog row is on and pays something (a
+    # finished tutorial is recorded with no payout, and nothing is there to claim)
+    pending = [a.achievement_type for a in achievements if a.payout_status == 'pending']
+    claimable = set()
+    if pending:
+        claimable = set((await db.execute(
+            select(models.AchievementReward.achievement_type).where(
+                models.AchievementReward.achievement_type.in_(pending),
+                models.AchievementReward.enabled.is_(True),
+                models.AchievementReward.payout_avt > 0))).scalars())
+    pending_count = len(claimable)
     return {
         "achievements": [
             {

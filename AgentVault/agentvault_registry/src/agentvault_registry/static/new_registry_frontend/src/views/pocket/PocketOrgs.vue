@@ -448,6 +448,9 @@ onMounted(async () => { await loadAll(); if (openId.value && isMine(openId.value
   color: rgba(var(--nc-primary-rgb),0.75); margin: 0 0 8px; font-family: 'IBM Plex Mono', monospace; }
 .po-sec-lede { font-size: 0.82rem; line-height: 1.6; color: var(--nc-text-dim, #8b98a8); margin: 0; }
 .po-muted { opacity: 0.7; }
+/* 84-PS B10: the shared Invitations card (also on the desktop members tab) leaves its room below to whoever lays it out; here it takes the
+   measure of the cards around it, so it no longer touches the Members card under it */
+.po-wrap :deep(.opi) { margin: 0 0 18px; padding: 14px; border-radius: 12px; }
 
 .po-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 2px;
   background: none; border: none; color: inherit; font: inherit; text-align: left; }

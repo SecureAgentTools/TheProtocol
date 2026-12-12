@@ -11,6 +11,7 @@ interface ProxyResponse {
   response: any
   response_time: number
   error?: string | null
+  outcome?: string
 }
 
 class TutorialApiService {
@@ -32,12 +33,17 @@ class TutorialApiService {
     resolvedPath: string,
     sandboxAuthToken: string | null,
     sandboxAuthType: string,
-    registry: 'a' | 'b' = 'a'
+    registry: 'a' | 'b' = 'a',
+    runKey?: string
   ): Promise<{
     statusCode: number
     body: any
     timeMs: number
     error?: string
+    /** V0683 83-TU: 'unknown' when the console cannot say whether this send ran; the same key asks again */
+    outcome?: string
+    /** no answer reached the page: the console may have run the step */
+    lost?: boolean
   }> {
     const startTime = Date.now()
 
@@ -51,7 +57,11 @@ class TutorialApiService {
         auth_type: sandboxAuthType,
         registry
       }, {
-        timeout: 30000
+        // the console gives the sandbox 30 s: the page waits longer, so a slow step's answer still arrives
+        timeout: 45000,
+        // the step says itself that no answer came back
+        quietNoAnswer: true,
+        ...(runKey ? { headers: { 'Idempotency-Key': runKey } } : {})
       })
 
       const data: ProxyResponse = response.data
@@ -60,14 +70,17 @@ class TutorialApiService {
         statusCode: data.status_code,
         body: data.response,
         timeMs: data.response_time || (Date.now() - startTime),
-        error: data.error || undefined
+        error: data.error || undefined,
+        outcome: data.outcome
       }
     } catch (err: any) {
       return {
         statusCode: err.response?.status || 0,
         body: err.response?.data || null,
         timeMs: Date.now() - startTime,
-        error: err.message || 'Request failed'
+        error: err.message || 'Request failed',
+        // a gateway's 502/504 is no answer from the console either: it may have run the step
+        lost: !err.response || err.response.status === 502 || err.response.status === 504
       }
     }
   }
@@ -90,7 +103,7 @@ class TutorialApiService {
    * open (the console allows a few a hour). Answers the sandboxes' labels, never a token. V0682 82-TW: with a role, the
    * person's second account for it (the Guild's worker) on Sandbox A, opened after the person's own session.
    */
-  async ensureSession(registry: 'a' | 'b', role?: 'worker'): Promise<{ ok: boolean; status: number; body: any; error?: string; facts: Record<string, { name?: string | null; public_url?: string | null }> }> {
+  async ensureSession(registry: 'a' | 'b', role?: 'worker'): Promise<{ ok: boolean; status: number; body: any; error?: string; lost?: boolean; facts: Record<string, { name?: string | null; public_url?: string | null }> }> {
     const facts = (d: any) => Object.fromEntries((d?.sandboxes || []).map((x: any) => [x.registry, { name: x.name, public_url: x.public_url }]))
     try {
       const cur = await apiClient.get(this.SESSION_ENDPOINT)
@@ -102,7 +115,7 @@ class TutorialApiService {
       if (made.data?.ready && has(made.data)) return { ok: true, status: 200, body: made.data, facts: facts(made.data) }
       return { ok: false, status: 503, body: made.data, error: role ? `The ${role}'s sandbox session did not open` : registry === 'b' ? 'This console has no second sandbox to sign you in to' : 'The sandbox session did not open', facts: facts(made.data) }
     } catch (err: any) {
-      return { ok: false, status: err.response?.status || 0, body: err.response?.data || null, error: err.response?.data?.detail || err.message, facts: {} }
+      return { ok: false, status: err.response?.status || 0, body: err.response?.data || null, error: err.response?.data?.detail || err.message, facts: {}, lost: !err.response }
     }
   }
 

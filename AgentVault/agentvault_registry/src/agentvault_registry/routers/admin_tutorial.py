@@ -19,7 +19,7 @@ future PR — would require sweeping 6+ frontend call sites in
 and `assets/docs/oracle/10_zkp_attestation.md`. Deferred until those can
 ship together to avoid in-flight tutorial-session breakage.
 """
-from fastapi import APIRouter, Depends, Body, HTTPException, Security
+from fastapi import APIRouter, Depends, Body, Header, HTTPException, Response, Security
 from typing import Optional, Any, Dict
 from agentvault_registry.core import zkp_verifier as _zkp
 import httpx
@@ -105,7 +105,44 @@ def allowed_step(method: str, path: str, registry: str):
 async def execute_tutorial_call(
     request: dict = Body(...),
     developer=Security(get_current_developer),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    response: Response = None,
 ):
+    """
+    A writing step sent with an Idempotency-Key is kept under it (services/idempotency/cache): the same key again answers
+    with what that send got, and sends nothing, so a step whose answer the page never received can be asked again. While
+    the first send runs, or if it ended without an answer, the answer here says so (outcome "unknown"); a send the sandbox
+    never received (it could not be reached) gives the key back.
+    """
+    from agentvault_registry.services.idempotency import cache as idem
+
+    key = idempotency_key if isinstance(idempotency_key, str) and idempotency_key else None
+    if not key or str(request.get("method", "GET")).upper() == "GET":
+        return await _run_step(request, developer, lambda: None)
+    if len(key) > 128:
+        raise HTTPException(status_code=400, detail="Idempotency-Key is at most 128 characters")
+    try:
+        attempt = await idem.begin_attempt("tutorial.execute", key, dict(request),
+                                           principal=idem.developer_caller(developer.id))
+    except HTTPException as e:
+        if str(e.detail) == idem._mismatch_message(key) or e.status_code not in (409, 422, 503):
+            raise
+        return {"status_code": 0, "response": None, "response_time": 0, "outcome": "unknown",
+                "error": _HELD_ENDED if e.status_code == 409 else _HELD_RUNNING}
+    if attempt.replay is not None:
+        idem.mark_replayed(response)
+        return attempt.replay
+    return await idem.run_kept(attempt, lambda: _run_step(request, developer, attempt.mark_dispatched),
+                               error_moved_nothing=lambda _status, _detail: False,
+                               answer_moved_nothing=lambda answer: answer.get("outcome") == "not_sent")
+
+
+_HELD_RUNNING = "The first send of this step has no answer yet. Run it again in a moment to get its answer."
+_HELD_ENDED = ("The first send of this step ended without an answer, so it may have run. It is not sent again; reset the "
+               "track to start over.")
+
+
+async def _run_step(request: dict, developer, mark_dispatched):
     """
     Execute one step of a tutorial track against the sandbox, on this person's own sandbox session.
 
@@ -163,6 +200,7 @@ async def execute_tutorial_call(
         if kind == "operator":
             person = ts.person_ref(proxy_key.configured_key(), tsr._console(), developer.id)
             act, args = operator_act_for(path, body)
+            mark_dispatched()
             async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.post(f"{SANDBOX_URL}/api/v1/admin/tutorial/operator-act", headers=proxy_key.proxy_headers(),
                                          json={"person": person, "registry": registry, "act": act, "args": args})
@@ -175,6 +213,7 @@ async def execute_tutorial_call(
                 headers["Authorization"] = f"Bearer {held}"
             elif auth_type == "bootstrap" and held:
                 headers["Bootstrap-Token"] = held
+            mark_dispatched()
             async with httpx.AsyncClient(timeout=30.0) as client:
                 if method == "GET":
                     resp = await client.get(url, headers=headers)
@@ -200,8 +239,13 @@ async def execute_tutorial_call(
     except Exception as e:
         elapsed = (time.time() - start) * 1000
         logger.error("Tutorial proxy error: %s", type(e).__name__)      # never the exception text: it can carry a URL
-        return {"status_code": 0, "response": None, "response_time": round(elapsed, 1),
-                "error": "The sandbox did not answer"}
+        failed = {"status_code": 0, "response": None, "response_time": round(elapsed, 1), "error": "The sandbox did not answer"}
+        if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
+            return {**failed, "error": "The sandbox could not be reached: nothing was sent", "outcome": "not_sent"}
+        if method != "GET":
+            failed.update(error="The sandbox did not answer, so this step may have run. It is not sent again; reset the track to start over.",
+                          outcome="unknown")
+        return failed
 
 
 # ── ZKP Proof Generation for Tutorials ──────────────────────────────────

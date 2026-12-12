@@ -29,7 +29,8 @@ os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://ci:ci@localhost:5432
 os.environ.setdefault("API_KEY_SECRET", "ci-dummy-secret-0123456789abcdef")
 
 import pytest  # noqa: E402
-from fastapi import HTTPException  # noqa: E402
+from fastapi import FastAPI, HTTPException  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
 
 from agentvault_registry import schemas  # noqa: E402
 
@@ -466,6 +467,50 @@ def test_the_routes_refuse_under_off_and_the_schema_route_answers_when_served(pm
     got = asyncio.run(R.get_physical_profile_extension())
     assert got["uri"] == PURI and got["mode"] == "shadow" and got["schema_sha256"] == PSCHEMA_SHA256
     assert got["schema"]["properties"]["uri"]["const"] == PURI and "emergency stop" in got["safety"]
+
+
+class _Cards:
+    """The route's one read: the rows it would find for the DID."""
+    def __init__(self, rows):
+        self.rows = rows
+
+    async def execute(self, _stmt):
+        rows = self.rows
+        return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+
+
+@pytest.mark.parametrize("rows", [[], [SimpleNamespace(card_data={"name": "an ordinary agent"})]],
+                         ids=["no card here", "a card with no profile"])
+def test_the_pay_pages_question_gets_none_as_an_answer_and_other_callers_keep_the_404(pmode, rows):
+    """84-NT: every ordinary payee answered 404, which the pay page asked for each of them."""
+    from agentvault_registry.routers import physical_agent_cards as R
+    from agentvault_registry import database
+    from agentvault_registry.security import get_current_actor_for_read_optional
+    pmode("shadow")
+    app = FastAPI()
+    app.include_router(R.router)
+    app.dependency_overrides[database.get_db] = lambda: _Cards(rows)
+    app.dependency_overrides[get_current_actor_for_read_optional] = lambda: None
+    prefix = R.router.prefix
+    did = "did:theprotocol:0f0e0d0c-0b0a-4000-8000-000000000009"
+    c = TestClient(app)
+    asked = c.get(f"{prefix}/agents/{did}?optional=true")
+    assert asked.status_code == 200, asked.text
+    assert asked.json() == {"agent_did": did, "profile": "none"}
+    assert c.get(f"{prefix}/agents/{did}").status_code == 404, "a caller that did not ask keeps the refusal"
+
+
+def test_a_machine_still_answers_its_profile_to_the_pay_pages_question(pmode):
+    """84-NT control: asking with optional=true changes only the answer for "no profile". A mirrored card, so the
+    route reads nothing but the card."""
+    from agentvault_registry.routers import physical_agent_cards as R
+    pmode("shadow")
+    card = _pcard()
+    card["federation_metadata"] = {"source_registry": "spiffe://peer"}
+    row = SimpleNamespace(id="c1", name="Arm 7", card_data=card)
+    did = "did:theprotocol:0f0e0d0c-0b0a-4000-8000-000000000008"
+    out = asyncio.run(R.get_agent_physical_profile(agent_did=did, db=_Cards([row]), viewer=None, optional=True))
+    assert out["name"] == "Arm 7" and out["agent_did"] == did and "profile" not in out and out["declared"]
 
 
 # ── the agreed test witnessed ────────────────────────────────────────────────

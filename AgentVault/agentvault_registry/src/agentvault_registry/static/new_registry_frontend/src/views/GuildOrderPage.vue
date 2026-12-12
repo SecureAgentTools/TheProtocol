@@ -116,7 +116,9 @@
         <p v-else class="gop-muted">{{ t('guildOrderPage.noRoom', 'The order shows in no room.') }}</p>
       </section>
 
-      <section v-if="gate.note && !gate.actions.length" class="gop-sec" data-testid="gop-gate">
+      <!-- the line at the top already says what the reader is to this order (signed out, no agent, neither party, an owner of a party agent);
+           this one adds only what a party waits for -->
+      <section v-if="gate.role !== 'observer' && gate.note && !gate.actions.length" class="gop-sec" data-testid="gop-gate">
         <p class="gop-muted">{{ noteText(gate) }}</p>
       </section>
       <p v-if="actErr" class="gop-err" role="alert" data-testid="gop-act-err">{{ actErr }}</p>
@@ -317,15 +319,16 @@ void tp
 .gop-bid { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .gop-form { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; margin-top: 8px; }
 .gop-in { background: transparent; color: inherit; border: 1px solid rgba(128,128,128,.4); border-radius: 4px; padding: 4px 8px; }
-.gop-area { min-width: 340px; min-height: 70px; }
+.gop-area { min-width: min(340px, 100%); min-height: 70px; }
 .gop-btn { background: transparent; color: inherit; border: 1px solid currentColor; border-radius: 4px; padding: 4px 12px; cursor: pointer; }
 .gop-btn:disabled { opacity: .5; cursor: default; }
 .gop-btn--money { color: var(--nc-primary, #00d2d2); }
 .gop-btn--danger { color: #e08080; }
 .gop-events { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: .85rem; }
-.gop-event { display: flex; gap: 12px; }
+.gop-event { display: flex; flex-wrap: wrap; column-gap: 12px; }
 .gop-ev-t { min-width: 130px; }
-.gop-ev-a { opacity: .75; flex: 1; }
+/* a narrow window drops the time under the row instead of squeezing the name or pushing the time past the edge */
+.gop-ev-a { opacity: .75; flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
 .gop-ev-w { opacity: .6; }
 .gop-link { color: var(--nc-primary, #00d2d2); }
 .gop-err { color: #e08080; margin: 0; }

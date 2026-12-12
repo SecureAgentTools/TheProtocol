@@ -31,8 +31,7 @@ test('forex_route_and_quote', async ({ page, context, steps, api, a11y }) => {
       expect(r.body?.available, 'this frame has an FX corridor').toBe(true)
       const pairs: any[] = r.body?.pairs || []
       expect(pairs.length).toBeGreaterThan(0)
-      foreign = String(await peerNativeDid(peer, new URL(PEER_URL).hostname) || '')
-      expect(foreign, 'an agent native to the peer frame').not.toBe('')
+      foreign = await peerNativeDid(peer, api, A.token)
       await expect.poll(() => agentBalance(api, A.token), { timeout: 45_000, message: 'the sender holds its grant' }).toBeGreaterThan(1)
       before = await agentBalance(api, A.token)
       return `${pairs.map((p) => `${p.a}/${p.b}`).join(', ')}; a peer agent to quote against`

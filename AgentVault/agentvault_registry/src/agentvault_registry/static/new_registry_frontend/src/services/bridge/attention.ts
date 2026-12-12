@@ -271,3 +271,41 @@ export function foreignNeedsCount(contracts: any, guildMine: any, did: string | 
     + milestonesAwaiting(contracts, did).length
     + g.bidsToAward.length + g.awardedToYou.length + g.toVerify.length
 }
+
+/* ── V0684 84-PB: what only YOUR OWN decision unblocks, in the chat and on your phone ───────────────────────────────── */
+
+export interface WaitingApproval { id: string; conversationId: string; title: string; room: string; closesInMs: number | null }
+export interface WaitingConfirmation { id: string; what: string; closesInMs: number | null }
+
+/**
+ * The approval requests waiting for my decision. The registry lists only those (GET /chat/approvals: the organization's
+ * owner or a named approver, pending and unexpired), so a request decided elsewhere is gone on the next read; one whose
+ * expiry has passed on this screen's clock is no longer waiting either.
+ */
+export function approvalsAwaiting(input: any, nowMs: number): WaitingApproval[] {
+  const out: WaitingApproval[] = []
+  for (const a of arr(input)) {
+    const id = str(a?.id)
+    const conversationId = str(a?.room?.conversation_id || a?.conversation_id)
+    if (!id || !conversationId || str(a?.status) !== 'pending') continue
+    const end = ms(a?.expires_at)
+    if (end !== null && end <= nowMs) continue
+    out.push({ id, conversationId, title: str(a?.title), room: str(a?.room?.title), closesInMs: end === null ? null : end - nowMs })
+  }
+  return out
+}
+
+/** The confirmations waiting on me (GET /liability/challenges/pending): `{challenges: [...]}`, newest first. A chat
+ *  approval's facts name the requests being confirmed; anything else is named by its action word, as Approvals names it. */
+export function confirmationsAwaiting(input: any, nowMs: number): WaitingConfirmation[] {
+  const out: WaitingConfirmation[] = []
+  for (const c of arr(input?.challenges ?? input)) {
+    const id = str(c?.id)
+    if (!id) continue
+    const end = ms(c?.expires_at)
+    if (end !== null && end <= nowMs) continue
+    const titles = Array.isArray(c?.facts?.titles) ? c.facts.titles.map(str).filter(Boolean).join(' · ') : ''
+    out.push({ id, what: titles || str(c?.facts?.verb) || str(c?.action_type), closesInMs: end === null ? null : end - nowMs })
+  }
+  return out
+}

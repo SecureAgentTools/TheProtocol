@@ -11,6 +11,9 @@
 export const LOCAL = 'local'
 export const MAX_FOLLOW = 8          // crossings followed per walk; the rest are named, never dropped silently
 export const MAX_PEER_SIDES = 4      // what the verdict route takes
+export const MAX_FOUND_IDS = 20      // a route's legs passed between its sides (the verdict route's found_ids)
+export const FOUND_ID_MAX_LEN = 36   // a leg is named by its transaction id
+export const MAX_ROUNDS = 3          // times a route's legs are passed on before the verdict stands as read
 
 export type NodeKind =
   | 'origin' | 'account' | 'border' | 'seam' | 'leaf' | 'sink' | 'gateway' | 'stub' | 'reserve' | 'returned' | 'escrow'
@@ -164,28 +167,84 @@ export function verdictFrames(io: WalkIO, lanes: Lane[], sessions: FrameRef[] = 
   return [...out.values()]
 }
 
-/** Each other frame's side (side_only), then this frame's verdict over them. Frames not asked are named. */
+/** The ids a side or a verdict names as the route's legs it found, in the shape the verdict route takes. */
+function foundOf(x: any): string[] {
+  const v = Array.isArray(x?.found) ? x.found : []
+  return v.filter((s: unknown): s is string => typeof s === 'string' && s.length >= 1 && s.length <= FOUND_ID_MAX_LEN && !/\s/.test(s))
+}
+
+/**
+ * Each other frame's side (side_only), then this frame's verdict over them. Frames not asked are named.
+ *
+ * V0684 84-RR: a route's legs are found on different frames (its gateway's TEG holds the refund leg under the route's
+ * memo, the origin's TEG its credit), so each side and this frame's verdict name the legs they found (`found`). While
+ * one names a leg another side has not read, that side is asked again with every leg found (`found_ids`, read by exact
+ * id), then this frame's verdict again: at most MAX_ROUNDS times, and a cap reached is named. Other kinds are asked once.
+ */
 export async function verdictAcross(io: WalkIO, body: { reason: string; anchor: string; kind: string },
   frames: FrameRef[]): Promise<{ verdict: any; notMeasured: string[] }> {
-  const peer_sides: unknown[] = []
+  const peers: Array<{ f: FrameRef; side: Record<string, unknown>; seen: Set<string> }> = []
   const notMeasured: string[] = []
   const asked = new Set<string>()
+  const sideOf = async (f: FrameRef, found_ids?: string[]): Promise<Record<string, unknown> | null> => {
+    const r = await io.post<{ side?: unknown }>(f.key, 'admin/forensics/made-whole',
+      { ...body, side_only: true, ...(found_ids ? { found_ids } : {}) })
+    // a side is named by the registry this console asked and the frame the manifest gives it, never by its own claim
+    return r?.side && typeof r.side === 'object' ? { ...(r.side as object), frame: f.frame, registry_key: f.key } : null
+  }
   for (const f of frames) {
     if (f.isLocal || asked.has(f.key)) continue                 // one side per registry
     asked.add(f.key)
     if (!f.connected) { notMeasured.push(`${f.label}: no session`); continue }
     if (!f.frame) { notMeasured.push(`${f.label}: not asked (the frame manifest names no trust domain for it)`); continue }
-    if (peer_sides.length >= MAX_PEER_SIDES) { notMeasured.push(`${f.label}: not asked (at most ${MAX_PEER_SIDES} other sides)`); continue }
+    if (peers.length >= MAX_PEER_SIDES) { notMeasured.push(`${f.label}: not asked (at most ${MAX_PEER_SIDES} other sides)`); continue }
     try {
-      const r = await io.post<{ side?: unknown }>(f.key, 'admin/forensics/made-whole', { ...body, side_only: true })
-      // a side is named by the registry this console asked and the frame the manifest gives it, never by its own claim
-      if (r?.side && typeof r.side === 'object') peer_sides.push({ ...(r.side as object), frame: f.frame, registry_key: f.key })
+      const side = await sideOf(f)
+      if (side) peers.push({ f, side, seen: new Set(foundOf(side)) })
       else notMeasured.push(`${f.label}: answered without a side`)
     } catch (e) {
       notMeasured.push(`${f.label}: ${messageOf(e)}`)
     }
   }
-  const verdict = await io.post(LOCAL, 'admin/forensics/made-whole', { ...body, peer_sides })
+  const local = (found_ids?: string[]) => io.post<any>(LOCAL, 'admin/forensics/made-whole',
+    { ...body, peer_sides: peers.map((p) => p.side), ...(found_ids ? { found_ids } : {}) })
+  let verdict = await local()
+  if (body.kind !== 'route_id') return { verdict, notMeasured }
+  const localSeen = new Set(foundOf(verdict))
+  let capNamed = false
+  for (let round = 1; ; round++) {
+    const all = [...new Set([...foundOf(verdict), ...peers.flatMap((p) => foundOf(p.side))])].sort()
+    const ids = all.slice(0, MAX_FOUND_IDS)
+    if (all.length > ids.length && !capNamed) {
+      capNamed = true
+      notMeasured.push(`the route's legs: ${all.length} found, the first ${MAX_FOUND_IDS} passed to the other sides`)
+    }
+    const behind = peers.filter((p) => ids.some((id) => !p.seen.has(id)))
+    if (!behind.length && ids.every((id) => localSeen.has(id))) break
+    if (round > MAX_ROUNDS) {
+      notMeasured.push(`the route's legs: a side still lacks one after ${MAX_ROUNDS} rounds (${behind.map((p) => p.f.label)
+        .concat(ids.every((id) => localSeen.has(id)) ? [] : ['this frame']).join(', ')})`)
+      break
+    }
+    for (const p of behind) {
+      ids.forEach((id) => p.seen.add(id))                       // asked once per new leg, whatever it answers
+      try {
+        const side = await sideOf(p.f, ids)
+        if (side) { p.side = side; foundOf(side).forEach((id) => p.seen.add(id)) }
+        else notMeasured.push(`${p.f.label}: answered without a side`)
+      } catch (e) {
+        notMeasured.push(`${p.f.label}: ${messageOf(e)}`)
+      }
+    }
+    ids.forEach((id) => localSeen.add(id))
+    try {
+      verdict = await local(ids)
+      foundOf(verdict).forEach((id) => localSeen.add(id))
+    } catch (e) {
+      notMeasured.push(`this frame's verdict with the legs the sides found: ${messageOf(e)}`)
+      break
+    }
+  }
   return { verdict, notMeasured }
 }
 

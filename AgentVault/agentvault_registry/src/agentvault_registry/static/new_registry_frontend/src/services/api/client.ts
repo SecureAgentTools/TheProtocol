@@ -503,7 +503,11 @@ apiClient.interceptors.response.use(
     const leftPage = failedOnALeftPage(error.config?.method,
       (error.config as { askedOnPage?: string } | undefined)?.askedOnPage, currentPagePath(), error.config?.url)
 
-    if (!(isAuthEndpoint && isAuthError) && !isRetryable503 && !isExpected && !leftPage) {
+    // V0683 83-TU: a caller that says in its own words that no answer came back (a tutorial step) takes no toast for it
+    const noAnswerSaid = !!(error.config as { quietNoAnswer?: boolean } | undefined)?.quietNoAnswer &&
+      (!error.response || error.response.status === 502 || error.response.status === 504)
+
+    if (!(isAuthEndpoint && isAuthError) && !isRetryable503 && !isExpected && !leftPage && !noAnswerSaid) {
       errorHandler.handleError(error)
     } else if (leftPage) {
       log.debug(`a read of a page the person left failed (${error.config?.url}): no toast on the page they are on now`)
@@ -548,5 +552,7 @@ declare module 'axios' {
     expectedStatuses?: number[]
     /** V0683 83-DY: the caller says a 429 in its own words; the client shows no rate-limit notice for this request. */
     quietRateLimit?: boolean
+    /** V0683 83-TU: the caller says itself that no answer came back (none, a 502 or a 504); no global toast for it. */
+    quietNoAnswer?: boolean
   }
 }

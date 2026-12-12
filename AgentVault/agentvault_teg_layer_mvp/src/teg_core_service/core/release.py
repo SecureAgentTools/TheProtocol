@@ -6,4 +6,4 @@ in the source, and the build that cuts a new image bumps it first, as the regist
 then claim a release it is not (the registry's IMAGE_TAG once did, §V0189). Its first reader is the release comment on
 every statement (database/release_sql_tag.py).
 """
-TEG_RELEASE = "teg0683"
+TEG_RELEASE = "teg0684"

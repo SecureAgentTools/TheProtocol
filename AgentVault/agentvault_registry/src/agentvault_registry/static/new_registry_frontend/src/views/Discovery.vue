@@ -954,6 +954,7 @@ import { useRegistryConfig } from '@/composables/useRegistryConfig'
 import { registryDisplayName } from '@/services/registryName'
 import { unmeasuredChip } from '@/services/registryTrustChip'
 import { directoryService } from '@/services/api/directory'
+import { foldRows } from '@/services/discovery/foldedRows'
 import TrackRecordPanel from '@/components/common/TrackRecordPanel.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import EarnedMarkRing from '@/components/common/EarnedMarkRing.vue'
@@ -1339,10 +1340,6 @@ const availableFrameOptions = computed<FrameOption[]>(() => {
 // The Trust filter's "include agents without a bond" lifts it for BOTH sources at once, which is the only
 // honest way to show a person what the gate is hiding.
 // ─────────────────────────────────────────────────────────────────────────────
-function rowKey(a: any): string {
-  return String(a?.agent_did || a?.did || a?.id || '').toLowerCase()
-}
-
 const indexAgents = ref<any[]>([])
 const indexStatus = ref<any>(null)
 const indexListings = ref<any[]>([])
@@ -1381,30 +1378,29 @@ function indexRowToAgent(e: any): any {
   }
 }
 
-/** Rows the index knows and this frame does not hold — the only ones worth folding in (his rule). */
-/** Index rows this frame does not already hold — before the trust gate. */
-const indexNotHere = computed(() => {
-  const here = new Set<string>()
-  for (const a of searchResults.value) here.add(rowKey(a))
-  for (const a of foreignAgents.value) here.add(rowKey(a))
-  return indexAgents.value.filter(e => e?.did && !here.has(String(e.did).toLowerCase()))
-})
+/** V0684 83-PF: the rescue and the index, folded in after the page. Only index rows this frame does not hold, past the
+ *  bond gate; and while a filter narrows the list (the request the page is asked with), only the folded rows that meet
+ *  it: the origin filter and "bonded only" are answered from the row, any other filter keeps a folded row out
+ *  (services/discovery/foldedRows.ts). With no filter on, the list is as before. */
+const folded = computed(() => foldRows({
+  page: searchResults.value, foreign: foreignAgents.value, index: indexAgents.value,
+  includeUnbonded: !!filters.include_unbonded,
+  params: buildDiscoverParams(0),
+  scope: { everyOtherRegistry: registryFilter.value === 'federated' && selectedFrames.value.size === 0 },
+  toRow: indexRowToAgent,
+}))
 
-const indexOnlyAgents = computed(() =>
-  indexNotHere.value.filter(e => filters.include_unbonded || !!e?.bond?.isBonded).map(indexRowToAgent))
+/** Rows the index knows and this frame does not hold: the only ones worth folding in. */
+const indexOnlyAgents = computed(() => folded.value.index)
 
 /** How many the bond gate is holding back. On this pair that is the whole index remainder —
  *  a count of 0 folded in reads as "the index found nothing", which is the opposite of true;
  *  what it found is unbonded, and the trust filter is the switch. Say so rather than show a
- *  zero and let it be read as an empty network. */
-const indexWithheld = computed(() =>
-  filters.include_unbonded ? 0 : indexNotHere.value.filter(e => !e?.bond?.isBonded).length)
+ *  zero and let it be read as an empty network. Only rows that meet the filters otherwise. */
+const indexWithheld = computed(() => folded.value.withheld)
 
 /** The cross-currency rescue, minus anything the ranked page already returned. */
-const foreignExtras = computed(() => {
-  const here = new Set(searchResults.value.map(rowKey))
-  return foreignAgents.value.filter(a => !here.has(rowKey(a)))
-})
+const foreignExtras = computed(() => folded.value.foreign)
 
 const filteredResults = computed(() => {
   if (searchQuery.value.trim()) return searchResults.value   // a query is the user's own filter; do not pad it

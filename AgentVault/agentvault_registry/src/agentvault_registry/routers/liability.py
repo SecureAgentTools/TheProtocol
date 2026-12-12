@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -562,6 +562,8 @@ async def revoke_mandate(mid: str, body: MandateRevokeIn,
     m = await _load_mandate(db, mid)
     if m.developer_id != dev.id and not admin_credential(dev):   # §POCKETPAIR
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Not your mandate")
+    await liab.hold_mandate(db, mid)    # V0684 83-EA: the mandate's own lock before its row, read again under it
+    await db.refresh(m)
     if m.status == "revoked":
         return {"ok": True, "id": mid, "status": "revoked", "idempotent": True}
     claimed = await db.execute(text(
@@ -759,6 +761,8 @@ async def tighten_ceiling(mid: str, body: Optional[CeilingIn] = None,
     m = await _load_mandate(db, mid)
     if m.developer_id != dev.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Not your mandate")
+    await liab.hold_mandate(db, mid)    # V0684 83-EA: the mandate's own lock before its row, read again under it
+    await db.refresh(m)
     old = liab.ceiling_of(m.limits) or None
     limits = dict(m.limits or {})
     from decimal import Decimal as _D, InvalidOperation as _I
@@ -797,6 +801,11 @@ async def tighten_ceiling(mid: str, body: Optional[CeilingIn] = None,
     await db.commit()
     asyncio.create_task(_cue(dev.id, "liability.resolved", {"mandate_id": mid, "ceiling": new}))
     return {"mandate_id": mid, "ceiling": new, "removed": new is None}
+
+
+# V0684 83-EA: the facts a confirmation is compared over are text or null (services.liability.build_facts_v2)
+_NOT_TEXT_HINT = ("`currency`, `counterparty_did` and `counterparty_home_registry` are text, or null when the action has "
+                  "none: a number, an object or a list is not a fact a confirmation can be compared over")
 
 
 def _refuse_a_step_up_shape(body: "ChallengeCreateIn") -> None:
@@ -861,7 +870,8 @@ async def create_challenge(body: ChallengeCreateIn,
     if facts is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail={
             "error": _err,
-            "hint": ("a challenge carrying an amount must also declare `currency` and "
+            "hint": _NOT_TEXT_HINT if str(_err).startswith("facts_v2_not_text:") else
+                    ("a challenge carrying an amount must also declare `currency` and "
                      "`counterparty_did` (use null when the action genuinely has no "
                      "counterparty yet) — an amount with no unit is not signable"),
         })
@@ -954,7 +964,8 @@ async def create_preview(body: PreviewCreateIn,
         # have read honestly.
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail={
             "error": _err,
-            "hint": ("a preview carrying an amount must also declare `currency` and "
+            "hint": _NOT_TEXT_HINT if str(_err).startswith("facts_v2_not_text:") else
+                    ("a preview carrying an amount must also declare `currency` and "
                      "`counterparty_did` (null when the action genuinely has none)"),
         })
     digest = liab.facts_comparable_digest(facts)
@@ -1162,6 +1173,11 @@ async def approve_challenge(chid: str, body: ChallengeApproveIn, request: Reques
     ch = await db.get(models.LiabilityChallenge, chid)
     if not ch or ch.developer_id != dev.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Challenge not found")
+    if ch.mandate_id:
+        # V0684 83-EA: the mandate's own lock before this prompt's row or the chain is touched (liab.hold_mandate),
+        # and the prompt read again under it
+        await liab.hold_mandate(db, ch.mandate_id)
+        await db.refresh(ch)
     if ch.status != "pending":
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Challenge is {ch.status} (single-use)")
     if ch.expires_at <= _now():
@@ -1428,6 +1444,10 @@ async def deny_challenge(chid: str, body: Optional[ChallengeDenyIn] = None,
     ch = await db.get(models.LiabilityChallenge, chid)
     if not ch or ch.developer_id != dev.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Challenge not found")
+    if ch.mandate_id:
+        # V0684 83-EA: the mandate's own lock before this prompt's row or the chain is touched, as approve takes it
+        await liab.hold_mandate(db, ch.mandate_id)
+        await db.refresh(ch)
     if ch.action_type in stepup.DEVICE_ONLY_ACTIONS:
         # V0683 83-DX: what these prompts decide takes an enrolled device and never an API key, and so does declining
         # one (a session still declines the others: an owner says no to a new device they did not add)
@@ -2067,8 +2087,9 @@ async def cancel_device_removal_with_link(request: Request, response: Response, 
 # being a live one (I9).
 #
 # 🔴 AND AN INTENT GRANTS NO READ-FLOOR CREDIT. The credit comes from a
-# `consent_previews` row, which is written when the DESK renders the facts to a human
-# and is stamped with the SERVER's clock (P4/R9). An agent asserting "I showed this"
+# `consent_previews` row, which a client writes (POST /api/v1/liability/previews) when it
+# has rendered the facts to a human; the console writes none for an announcement; the
+# row is stamped with the SERVER's clock (P4/R9). An agent asserting "I showed this"
 # would make the floor advisory — claim you previewed an hour ago, skip the floor.
 # So: intent (agent-asserted, Redis, disposable) ≠ preview (human-shown, attested).
 # Both exist; only one pays.
@@ -2084,8 +2105,14 @@ INTENT_PER_AGENT_MAX = 20          # live intents one agent may hold at once
 INTENT_RATE_PER_MIN = 30           # announcements per agent per minute
 
 
-def _intent_key(dev_id: int, action_ref: str) -> str:
-    return f"cockpit:intent:{dev_id}:{action_ref}"
+def _intent_key(dev_id: int, member: str) -> str:
+    return f"cockpit:intent:{dev_id}:{member}"
+
+
+def _intent_member(agent_did: str, action_ref: str) -> str:
+    """V0684 83-EA: an announcement's name in its desk's index: one per agent and reference, so another agent's
+    announcement under the same reference never replaces this agent's (nor is read as it)."""
+    return liab.sha256_hex(f"{agent_did}\n{action_ref}")
 
 
 def _intent_index(dev_id: int) -> str:
@@ -2107,11 +2134,43 @@ async def _redis():
         return None
 
 
+INTENT_FACT_TEXT_MAX = 512        # characters in one comparable fact an announcement states
+INTENT_FACT_INT_MAX = 2 ** 53     # an integer past this is not read exactly by every reader (the desk's JavaScript)
+
+
 class IntentIn(BaseModel):
     action_type: str = Field(..., max_length=64)
     action_ref: str = Field(..., max_length=200)
     facts_preview: Dict[str, Any] = Field(default_factory=dict)
     ttl: int = Field(INTENT_TTL_DEFAULT, ge=5, le=INTENT_TTL_MAX)
+
+    @field_validator("facts_preview")
+    @classmethod
+    def _comparable_facts_are_plain(cls, v: Dict[str, Any]) -> Dict[str, Any]:
+        """V0684 83-EA: each comparable fact an announcement states (the facts the desk compares with the ask) is
+        text of at most INTENT_FACT_TEXT_MAX characters, a finite number (an integer within INTENT_FACT_INT_MAX), true
+        or false, or null; never an object or a list."""
+        for key in (*liab._COMPARABLE_FACT_KEYS, "action_type"):
+            if key not in v:
+                continue
+            val = v[key]
+            if val is None or isinstance(val, bool):
+                continue
+            if isinstance(val, str):
+                if len(val) > INTENT_FACT_TEXT_MAX:
+                    raise ValueError(f"facts_preview.{key}: at most {INTENT_FACT_TEXT_MAX} characters")
+                continue
+            if isinstance(val, int):
+                if abs(val) > INTENT_FACT_INT_MAX:
+                    raise ValueError(f"facts_preview.{key}: an integer past 2^53 is not read exactly everywhere; send it "
+                                     "as text")
+                continue
+            if isinstance(val, float):
+                if not math.isfinite(val):
+                    raise ValueError(f"facts_preview.{key}: not a finite number")
+                continue
+            raise ValueError(f"facts_preview.{key}: text, a number, true, false or null, not an object or a list")
+        return v
 
 
 # ⚠ The FULL path. This router is included with NO prefix (main.py:751), so every route
@@ -2194,6 +2253,9 @@ async def announce_intent(
         # diff will later use — one definition of "the facts", never two.
         "facts_preview": liab.facts_comparable(body.facts_preview or {}),
         "facts_digest": liab.facts_comparable_digest(body.facts_preview or {}),
+        # V0684 83-EA: the comparable facts the agent stated, an explicit null among them, kept apart from the ones it
+        # left out (both read null in facts_preview): "no counterparty" said is not "counterparty" not said.
+        "facts_stated": _stated_keys(body.facts_preview or {}),
         "created_at": now.isoformat(),
         "expires_at": (now + _dt.timedelta(seconds=ttl)).isoformat(),
         # Said out loud, in the payload, so no renderer has to remember it.
@@ -2201,14 +2263,15 @@ async def announce_intent(
         "signable": False,
     }
     delivered = []
+    member = _intent_member(agent_did, body.action_ref)
     for row in rows:
         dev_id = int(row["developer_id"])
         try:
             idx = _intent_index(dev_id)
             if await r.scard(idx) >= INTENT_PER_AGENT_MAX * 4:
                 await r.spop(idx)                     # keep the index bounded, oldest-ish out
-            await r.setex(_intent_key(dev_id, body.action_ref), ttl, json.dumps(rec))
-            await r.sadd(idx, body.action_ref)
+            await r.setex(_intent_key(dev_id, member), ttl, json.dumps(rec, allow_nan=False))
+            await r.sadd(idx, member)
             await r.expire(idx, INTENT_TTL_MAX * 2)
             delivered.append(dev_id)
         except Exception:  # noqa: BLE001
@@ -2220,6 +2283,24 @@ async def announce_intent(
             "expires_at": rec["expires_at"]}))
     return {"intent_id": iid, "announced_to": len(delivered), "expires_at": rec["expires_at"],
             "unverified": True, "signable": False, "ttl_seconds": ttl}
+
+
+def _stated_keys(preview: Dict[str, Any]) -> List[str]:
+    """V0684 83-EA: the comparable facts an announcement states (the verb also through its v1 name, action_type)."""
+    return [k for k in liab._COMPARABLE_FACT_KEYS if k in preview or (k == "verb" and "action_type" in preview)]
+
+
+def _readable_intent(raw: Any) -> Optional[Dict[str, Any]]:
+    """V0684 83-EA: a stored announcement as the pending read answers it, or None when it is not one this answer can
+    carry: not JSON, not an object, or holding a value strict JSON cannot (NaN, Infinity)."""
+    try:
+        item = json.loads(raw.decode() if isinstance(raw, (bytes, bytearray)) else raw)
+        if not isinstance(item, dict):
+            return None
+        json.dumps(item, allow_nan=False)
+        return item
+    except (TypeError, ValueError, RecursionError):
+        return None
 
 
 @router.get("/api/v1/liability/intents/pending", summary="Pre-flight announcements awaiting a challenge")
@@ -2245,15 +2326,18 @@ async def pending_intents(dev: models.Developer = Depends(get_current_developer)
             if not raw:
                 stale.append(ref_s)                   # expired: drop it from the index
                 continue
-            try:
-                out.append(json.loads(raw.decode() if isinstance(raw, (bytes, bytearray)) else raw))
-            except (TypeError, ValueError):
+            # V0684 83-EA: an announcement this answer could not carry (not an object, or a value JSON cannot hold,
+            # such as NaN) is dropped as unreadable: one announcement never turns the whole read into an error
+            item = _readable_intent(raw)
+            if item is None:
                 stale.append(ref_s)
+                continue
+            out.append(item)
         if stale:
             await r.srem(_intent_index(dev.id), *stale)
     except Exception:  # noqa: BLE001
         logger.debug("[PREFLIGHT] pending read failed for dev %s", dev.id, exc_info=True)
         return {"items": [], "count": 0, "available": False,
                 "note": "pre-flight is unavailable; challenges are unaffected"}
-    out.sort(key=lambda i: i.get("created_at") or "")
+    out.sort(key=lambda i: str(i.get("created_at") or ""))
     return {"items": out, "count": len(out), "available": True}

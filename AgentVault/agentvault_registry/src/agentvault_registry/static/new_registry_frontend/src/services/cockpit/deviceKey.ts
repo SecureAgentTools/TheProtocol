@@ -69,6 +69,21 @@ export function waitingRemovals(devices: DeviceRow[] | null): RemovalGroup[] {
   return [...byId.values()].sort((a, b) => String(a.dueAt || '').localeCompare(String(b.dueAt || '')))
 }
 
+/** V0684 84-DA: the minutes left until a waiting removal is due, rounded up; 0 once it is due; null where `dueAt` is not
+ *  a time. A screen that names the way out (removing an unreachable key with a code) says how long one that waits has. */
+export function minutesLeft(dueAt: string | null | undefined, now: number = Date.now()): number | null {
+  if (!dueAt) return null
+  const due = new Date(dueAt).getTime()
+  if (Number.isNaN(due)) return null
+  return Math.max(0, Math.ceil((due - now) / 60_000))
+}
+
+/** V0684 84-DA: the prompts only one of the account's enrolled devices answers (its fingerprint, never a code) that
+ *  manage the account's devices: a new device, a key's removal, an account recovery, and the cancel of a waiting
+ *  removal. Settings, Approvals lists them beside the spend approvals; Pocket's Approvals is where they are answered. */
+export const DEVICE_PROMPT_ACTIONS: readonly string[] = ['device_add', 'device_key_remove', 'device_keys.recovery',
+  'device_removal.cancel']
+
 /** V0683 83-DW: the code a new device shows while it waits for an enrolled device's approval. That device's person
  *  types it where they approve, and the registry compares it with its own (device_enrollment.match_code): six
  *  characters without look-alikes, from sha256 over a label of their own and the credential id, so the approval's
@@ -104,20 +119,82 @@ export interface Approver {
 
 const UNNAMED_LABEL = 'This device'
 
+/** V0684 84-DA: a device row's own name, or null where it has none or only the name every unnamed device was once given
+ *  ("This device", which on any other device reads as that one). */
+export function deviceName(label: string | null | undefined): string | null {
+  return label && label !== UNNAMED_LABEL ? label : null
+}
+
+/** A device row that holds an enrolled key, as the lines that name approving devices say it. */
+export function approverOf(d: DeviceRow): Approver {
+  return {
+    id: typeof d.id === 'number' ? d.id : null,
+    name: deviceName(d.label),
+    form: d.form === 'phone' || d.form === 'desk' ? d.form
+      : d.platform === 'android' || d.platform === 'ios' ? 'phone' : null,
+    enrolledAt: d.webauthn_enrolled_at || d.created_at || null,
+    lastUsedAt: d.last_signed_at || null,
+  }
+}
+
 /** The devices that can approve this device's key: the account's enrolled devices other than this one. */
 export function approversFor(localCredentialId: string | null, devices: DeviceRow[] | null): Approver[] {
   if (!devices) return []
   return devices
     .filter((d) => !!d && !!d.webauthn_enrolled && !!d.webauthn_credential_id
       && d.webauthn_credential_id !== localCredentialId)
-    .map((d) => ({
-      id: typeof d.id === 'number' ? d.id : null,
-      name: d.label && d.label !== UNNAMED_LABEL ? d.label : null,
-      form: d.form === 'phone' || d.form === 'desk' ? d.form
-        : d.platform === 'android' || d.platform === 'ios' ? 'phone' : null,
-      enrolledAt: d.webauthn_enrolled_at || d.created_at || null,
-      lastUsedAt: d.last_signed_at || null,
-    }))
+    .map(approverOf)
+}
+
+/** The translator a line is said with (useI18n's t and tp, and the reader's locale for dates). */
+export interface LineWords {
+  t: (key: string, fallback: string) => string
+  tp: (key: string, fallback: string, vars: Record<string, string | number>) => string
+  locale: string
+}
+
+/** One enrolled device that can approve: its name, phone or desk, when its key was enrolled and last used. V0684 84-DA:
+ *  one wording for every screen that names them (the queue, Settings, Approvals); the fields are the session's own read
+ *  of its devices (GET /devices/mine). */
+export function approverLine(a: Approver, w: LineWords): string {
+  // V0684 84-DA: a device, as the removal lines and the device list name it
+  return [a.name || w.t('cockpit.decide.unnamedKey', 'A device with no name'), approverFacts(a, w)].join(' · ')
+}
+
+/** What is known of an enrolled device beside its name (phone or desk, when its key was enrolled and last used): the
+ *  approver line's tail, and on the device list the line a row is matched to it by. */
+export function approverFacts(a: Approver, w: LineWords): string {
+  const when = (iso: string) => {
+    const d = new Date(iso)
+    return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(w.locale || 'en', { dateStyle: 'medium', timeStyle: 'short' })
+  }
+  const form = a.form === 'phone' ? w.t('cockpit.decide.formPhone', 'phone')
+    : a.form === 'desk' ? w.t('cockpit.decide.formDesk', 'desk') : w.t('cockpit.decide.formUnknown', 'phone or desk')
+  return [
+    form,
+    a.enrolledAt ? w.tp('cockpit.decide.enrolledOn', 'enrolled {when}', { when: when(a.enrolledAt) }) : '',
+    a.lastUsedAt ? w.tp('cockpit.decide.lastUsedOn', 'last used {when}', { when: when(a.lastUsedAt) })
+      : w.t('cockpit.decide.lastUsedNone', 'no use recorded'),
+  ].filter(Boolean).join(' · ')
+}
+
+/** V0684 84-DA: a removal that already waits, with the time it has left: beside the way out (removing an unreachable key
+ *  with a code), on every screen that names it. */
+export function removalLeftLine(r: RemovalGroup, w: LineWords, now: number = Date.now()): string {
+  const names = r.devices.map((d) => d.name || w.t('deviceRemoval.unnamed', 'a device with no name')).join(', ')
+  const due = r.dueAt ? new Date(r.dueAt) : null
+  const when = due && !Number.isNaN(due.getTime())
+    ? due.toLocaleString(w.locale || 'en', { dateStyle: 'medium', timeStyle: 'short' }) : ''
+  const minutes = minutesLeft(r.dueAt, now)
+  let left = ''
+  if (minutes !== null) {
+    const h = Math.floor(minutes / 60)
+    const m = minutes % 60
+    left = minutes <= 0 ? w.t('cockpit.decide.leftDue', 'due now, it completes within a few minutes')
+      : h > 0 ? w.tp('cockpit.decide.leftHours', '{h} h {m} min left', { h, m })
+      : w.tp('cockpit.decide.leftMinutes', '{m} min left', { m })
+  }
+  return w.tp('cockpit.decide.removalWaits', 'A removal already waits: {names}, due {when} ({left}).', { names, when, left })
 }
 
 /** `devices` is null when the list could not be read. */

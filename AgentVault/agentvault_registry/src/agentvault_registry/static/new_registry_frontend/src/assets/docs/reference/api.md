@@ -1,6 +1,6 @@
 # API Reference
 
-Generated from the registry's own OpenAPI description of `TheProtocolReleaseV0683` (the release the production frames run), with the texts as corrected since in AgentVault `a6b3e5ef6`; those corrections reach the servers with the next release. The page is written by `agentvault_registry/scripts/gen_reference_docs.py`; do not edit it, regenerate it. 904 routes in 84 groups.
+Generated from the registry's own OpenAPI description at `TheProtocolReleaseV0684`. The page is written by `agentvault_registry/scripts/gen_reference_docs.py`; do not edit it, regenerate it. 904 routes in 84 groups.
 
 Each route's parameters, request bodies and answers are in the interactive description every registry serves: [api.theprotocol.cloud/docs](https://api.theprotocol.cloud/docs), machine-readable at [openapi.json](https://api.theprotocol.cloud/openapi.json); on your own registry, `<your-registry-url>/docs`.
 

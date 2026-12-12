@@ -112,6 +112,28 @@ def new_id(prefix: str) -> str:
     return f"{prefix}_{secrets.token_hex(16)}"
 
 
+# V0684 83-EA: one gate pass per approval, held by the database as well (migration 0315_gate_pass_once): no two gate_pass
+# links name the same approval (`presence_challenge_id`), whatever path writes them.
+GATE_PASS_ONCE = "uq_liab_evidence_gate_pass_challenge"
+
+
+class ApprovalAlreadySpent(Exception):
+    """V0684 83-EA: the gate pass being written names an approval another gate pass already names. The gate answers it
+    as it answers an approval it reads as spent: a refusal, never a second pass."""
+
+
+def _names_constraint(exc: BaseException, name: str) -> bool:
+    """Does this database error name the constraint (or unique index) `name`? Read off the driver's error where it says
+    (psycopg's diag, asyncpg's constraint_name), else off its message."""
+    for err in (exc, getattr(exc, "orig", None), getattr(getattr(exc, "orig", None), "__cause__", None)):
+        if err is None:
+            continue
+        said = getattr(getattr(err, "diag", None), "constraint_name", None) or getattr(err, "constraint_name", None)
+        if said:
+            return said == name
+    return name in str(exc)
+
+
 def mandate_content_hash(*, mandate_id: str, developer_id: int, agent_did: str, tier: str,
                          scope: list[str], limits: Optional[dict], authority_snapshot: dict,
                          presence_method: str, issued_at: str, expires_at: Optional[str]) -> str:
@@ -120,6 +142,19 @@ def mandate_content_hash(*, mandate_id: str, developer_id: int, agent_did: str, 
         "scope": sorted(scope), "limits": limits or {}, "authority_snapshot": authority_snapshot,
         "presence_method": presence_method, "issued_at": issued_at, "expires_at": expires_at,
     }))
+
+
+async def hold_mandate(db: AsyncSession, mandate_id: Optional[str]) -> None:
+    """V0684 83-EA: the mandate's own lock, held to the end of the transaction (taken again within it, it is already
+    held). Every transaction that writes a mandate's evidence, or changes or holds one of its confirmations or the
+    mandate itself, takes it before any other lock tied to that mandate: the next link of its chain, a confirmation's
+    row, the mandate's row. Two such transactions then wait for each other here, never each holding what the other
+    waits for. One transaction takes two only when an anchored hand pays under its own mandate: the hand's mandate at
+    the gate, then its wallet holder's at the hand's record, never the other way round; the expiry sweep takes one at
+    a time."""
+    if mandate_id:
+        await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                         {"k": f"liability-mandate:{mandate_id}"})
 
 
 async def append_evidence(db: AsyncSession, mandate_id: str, event_type: str, payload: dict, *,
@@ -132,9 +167,15 @@ async def append_evidence(db: AsyncSession, mandate_id: str, event_type: str, pa
 
     §DISCREFINE (mig 0154): a step-up challenge has no mandate behind it, so there is
     no chain to extend. Guarded HERE rather than at each call site — the four callers
-    in routers/liability.py all mean the same thing by it, and a fifth would forget."""
+    in routers/liability.py all mean the same thing by it, and a fifth would forget.
+
+    V0684 83-EA: each attempt runs in its own savepoint, so an insert the database refuses leaves the caller's
+    transaction usable (the retry's read, the caller's own commit); without one, every later statement of it was
+    refused. A gate pass naming an approval another gate pass names (GATE_PASS_ONCE) raises ApprovalAlreadySpent and is
+    not retried. The chain's head is read under the mandate's own lock (hold_mandate)."""
     if not mandate_id:
         return {"skipped": "no mandate chain for this action"}
+    await hold_mandate(db, mandate_id)
     for attempt in (1, 2):
         row = (await db.execute(text(
             "SELECT seq, chain_hash FROM liability_evidence WHERE mandate_id = :m ORDER BY seq DESC LIMIT 1"
@@ -148,18 +189,21 @@ async def append_evidence(db: AsyncSession, mandate_id: str, event_type: str, pa
         }))
         chain = sha256_hex(prev + digest)
         try:
-            await db.execute(text("""
-                INSERT INTO liability_evidence
-                    (mandate_id, seq, event_type, action_ref, payload, authority_snapshot, presence,
-                     digest, prev_hash, chain_hash)
-                VALUES (:m, :s, :e, :a, CAST(:p AS JSONB), CAST(:snap AS JSONB), CAST(:pr AS JSONB),
-                        :d, :ph, :ch)
-            """), {"m": mandate_id, "s": seq, "e": event_type, "a": action_ref,
-                   "p": json.dumps(payload), "snap": json.dumps(authority_snapshot) if authority_snapshot else None,
-                   "pr": json.dumps(presence) if presence else None,
-                   "d": digest, "ph": prev, "ch": chain})
+            async with db.begin_nested():
+                await db.execute(text("""
+                    INSERT INTO liability_evidence
+                        (mandate_id, seq, event_type, action_ref, payload, authority_snapshot, presence,
+                         digest, prev_hash, chain_hash)
+                    VALUES (:m, :s, :e, :a, CAST(:p AS JSONB), CAST(:snap AS JSONB), CAST(:pr AS JSONB),
+                            :d, :ph, :ch)
+                """), {"m": mandate_id, "s": seq, "e": event_type, "a": action_ref,
+                       "p": json.dumps(payload), "snap": json.dumps(authority_snapshot) if authority_snapshot else None,
+                       "pr": json.dumps(presence) if presence else None,
+                       "d": digest, "ph": prev, "ch": chain})
             return {"seq": seq, "digest": digest, "chain_hash": chain}
-        except Exception:
+        except Exception as exc:
+            if _names_constraint(exc, GATE_PASS_ONCE):
+                raise ApprovalAlreadySpent(str((payload or {}).get("presence_challenge_id") or "")) from exc
             if attempt == 2:
                 raise
             # concurrent append won the seq — re-read the head once
@@ -361,7 +405,14 @@ def build_facts_v2(*, verb: str, action_ref: Optional[str], mandate_id: str, age
     first is a bug. Contract CREATE really has no counterparty — the work is being posted,
     nobody has accepted — so it passes None explicitly and the fact says so. A future call
     site that simply forgets is refused, loudly.
+
+    V0684 83-EA: every fact a confirmation is compared over (_COMPARABLE_FACT_KEYS) is text or null. One that is any
+    other JSON (a number, an object, a list) is refused ("facts_v2_not_text:<key>"), whoever supplies it.
     """
+    for _key, _value in (("currency", currency), ("counterparty_did", counterparty_did),
+                         ("counterparty_home_registry", counterparty_home_registry)):
+        if _value is not None and _value is not _UNSET and not isinstance(_value, str):
+            return None, f"facts_v2_not_text:{_key}"
     if amount is not None and not (currency or "").strip():
         return None, "facts_v2_missing_currency"
     if amount is not None and counterparty_did is _UNSET:
@@ -384,6 +435,9 @@ def build_facts_v2(*, verb: str, action_ref: Optional[str], mandate_id: str, age
     if extra:
         for k, v in extra.items():
             facts.setdefault(k, v)
+    for k in _COMPARABLE_FACT_KEYS:
+        if facts.get(k) is not None and not isinstance(facts[k], str):
+            return None, f"facts_v2_not_text:{k}"
     return facts, None
 
 
@@ -733,7 +787,9 @@ async def verify_presence_citation(db: AsyncSession, dev, presence: Optional[dic
 
     Returns (ok, challenge_id, reason). `reason` is always populated so the denial can
     say which axis failed — a 403 that cannot explain itself trains people to retry
-    blindly. Never raises: a malformed proof is a denial, not a 500.
+    blindly. A refusal is never an exception: a malformed proof is a denial, not a 500.
+    V0684 83-EA: a database error is not a refusal (a refusal would ask the person again for an act they may have
+    approved); it propagates, and the transaction it broke passes nothing.
 
     V0683 83-DZ: `needed` is the gate's verb and `facts` this act's facts (gate_facts). A citation passes only for a
     confirmation the gate itself asked for that verb (never the self-test's, never one made through the create
@@ -755,6 +811,7 @@ async def verify_presence_citation(db: AsyncSession, dev, presence: Optional[dic
     if not chid:
         return False, None, "no_challenge_id"
 
+    await _hold_cited(db, chid, mandate_id)
     row = (await db.execute(text(
         "SELECT id, mandate_id, developer_id, action_type, action_ref, facts, nonce, challenge_hash, status, "
         "method, device_id FROM liability_challenges WHERE id = :c LIMIT 1"), {"c": chid})).mappings().first()
@@ -800,6 +857,20 @@ async def verify_presence_citation(db: AsyncSession, dev, presence: Optional[dic
     return True, chid, f"approved:{row['method'] or 'unknown'}"
 
 
+async def _hold_cited(db: AsyncSession, chid: str, mandate_id: str) -> None:
+    """V0684 83-EA: the cited approval's row, held until the citing transaction ends (its gate pass commits with the act
+    it pays for). A second citation of one approval waits here for the first, then reads the first's pass and is
+    refused as spent; the database's unique index (GATE_PASS_ONCE) refuses a second pass on any other path.
+
+    The row is held under its mandate's own lock, taken first (hold_mandate), and only when it is this gate's mandate:
+    a confirmation of another mandate, or of none, is refused by the checks that follow and holds nothing."""
+    owner = (await db.execute(text("SELECT mandate_id FROM liability_challenges WHERE id = :c"), {"c": chid})).scalar()
+    if not owner or owner != mandate_id:
+        return
+    await hold_mandate(db, owner)
+    await db.execute(text("SELECT id FROM liability_challenges WHERE id = :c FOR UPDATE"), {"c": chid})
+
+
 def presence_from_request(request) -> Optional[dict]:
     """Extract an optional per-action presence proof from `X-Presence-Proof: <json>`. Returns None
     when absent/unparseable — the gate treats None as 'no proof' (a denial only when a step-up is
@@ -817,6 +888,74 @@ def presence_from_request(request) -> Optional[dict]:
 # ---------------------------------------------------------------------------
 # The gate — first consumers: contracts_v2 money actions (shadow-safe)
 # ---------------------------------------------------------------------------
+# V0684 83-EA: the prompts a mandate's gate asks in an hour (a blocked act asks once; its retries are answered with the
+# prompt already waiting): an agent retrying act after act cannot fill its human's queue and phone.
+def _prompts_per_hour() -> int:
+    try:
+        return max(1, int(os.getenv("LIABILITY_GATE_PROMPTS_PER_HOUR") or 10))
+    except ValueError:      # a setting that is not a number keeps the default rather than stopping the registry
+        return 10
+
+
+GATE_PROMPTS_PER_MANDATE_HOUR = _prompts_per_hour()
+
+
+async def _waiting_gate_prompt(db: AsyncSession, mid: str, dev_id: int, needed: str, action_ref: Optional[str],
+                               facts: dict) -> Optional[str]:
+    """V0684 83-EA: the gate's prompt already waiting for this act (the same mandate, verb, reference and facts, key for
+    key, still pending and in time), or None."""
+    rows = (await db.execute(text(
+        "SELECT id, facts, nonce, challenge_hash FROM liability_challenges WHERE mandate_id = :m AND developer_id = :d "
+        "AND action_type = :a AND action_ref IS NOT DISTINCT FROM CAST(:r AS VARCHAR) AND status = 'pending' "
+        "AND expires_at > now() ORDER BY created_at DESC LIMIT 5"),
+        {"m": mid, "d": dev_id, "a": needed, "r": action_ref})).mappings().all()
+    for row in rows or ():
+        asked = row["facts"]
+        if isinstance(asked, str):
+            try:
+                asked = json.loads(asked)
+            except ValueError:
+                continue
+        if (isinstance(asked, dict) and asked.get("auto_stepped_up") is True and not facts_axes(asked, facts)
+                and challenge_hash_for(facts, row["nonce"] or "") == row["challenge_hash"]):
+            return row["id"]
+    return None
+
+
+async def _gate_prompts_last_hour(db: AsyncSession, mid: str) -> dict:
+    """V0684 83-EA: the gate's prompts under one mandate in the last hour that count toward its hourly number, by
+    status, and when that number next lets one be asked. An approved prompt is not counted (the person's own yes); a
+    waiting, declined or lapsed one is."""
+    rows = (await db.execute(text(
+        "SELECT status, created_at FROM liability_challenges WHERE mandate_id = :m "
+        "AND created_at > now() - interval '1 hour' AND facts->>'auto_stepped_up' = 'true' AND status <> 'approved' "
+        "ORDER BY created_at"), {"m": mid})).all()
+    by_status: dict = {}
+    for status, _created in rows:
+        by_status[status] = by_status.get(status, 0) + 1
+    over = len(rows) - GATE_PROMPTS_PER_MANDATE_HOUR
+    opens_at = rows[over][1] + datetime.timedelta(hours=1) if over >= 0 else None
+    return {"total": len(rows), "by_status": by_status, "opens_at": opens_at}
+
+
+_PROMPT_STATES = (("pending", "waiting"), ("denied", "declined"), ("expired", "lapsed"))
+
+
+def _prompt_limit_words(counted: dict) -> str:
+    """V0684 83-EA: what a mandate's gate counted when it asked nobody, and when it can ask again."""
+    named = dict(_PROMPT_STATES)
+    seen = counted["by_status"]
+    order = [s for s, _ in _PROMPT_STATES] + sorted(s for s in seen if s not in named)
+    parts = ", ".join(f"{seen[s]} {named.get(s, s)}" for s in order if seen.get(s))
+    opens = counted["opens_at"]
+    when = (f"; the next can be asked from {opens.astimezone(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}"
+            if opens is not None else "")
+    sooner = ", or sooner once one that waits is approved" if seen.get("pending") else ""
+    return (f"no confirmation was asked: in the last hour this mandate's gate asked {counted['total']} that are not "
+            f"approved ({parts}; an approved one is not counted), and it asks at most {GATE_PROMPTS_PER_MANDATE_HOUR} "
+            f"an hour{when}{sooner}.")
+
+
 async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
                                action_ref: Optional[str] = None,
                                amount: Any = None,
@@ -941,23 +1080,28 @@ async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
         # attempt reads this row back and refuses to spend the same approval twice.
         # It also makes the receipt say WHICH human approval paid for this pass,
         # which is the thing a dispute actually needs.
-        await append_evidence(db, mid, "gate_pass",
-                              {"needed": needed, "amount": amt, "currency": currency,
-                               "counterparty_did": None if counterparty_did is _UNSET else counterparty_did,
-                               "hand": hand,
-                               # I6 — a ceiling converts a question into a RECEIPT. Both
-                               # fields are always written: `covered_by_ceiling` says a
-                               # standing consent paid for this, and `ceiling_reason`
-                               # says WHY one did or did not apply, so an action nobody
-                               # was asked about still explains itself.
-                               "covered_by_ceiling": bool(ceiling_ok),
-                               "ceiling_reason": ceiling_why if over_threshold else None,
-                               "presence_stepped_up": needs_presence,
-                               "presence_challenge_id": cited_chid,
-                               "presence_method": presence_reason if needs_presence else None},
-                              action_ref=action_ref,
-                              presence={"cited_challenge": cited_chid} if needs_presence else None)
-        return
+        try:
+            await append_evidence(db, mid, "gate_pass",
+                                  {"needed": needed, "amount": amt, "currency": currency,
+                                   "counterparty_did": None if counterparty_did is _UNSET else counterparty_did,
+                                   "hand": hand,
+                                   # I6 — a ceiling converts a question into a RECEIPT. Both
+                                   # fields are always written: `covered_by_ceiling` says a
+                                   # standing consent paid for this, and `ceiling_reason`
+                                   # says WHY one did or did not apply, so an action nobody
+                                   # was asked about still explains itself.
+                                   "covered_by_ceiling": bool(ceiling_ok),
+                                   "ceiling_reason": ceiling_why if over_threshold else None,
+                                   "presence_stepped_up": needs_presence,
+                                   "presence_challenge_id": cited_chid,
+                                   "presence_method": presence_reason if needs_presence else None},
+                                  action_ref=action_ref,
+                                  presence={"cited_challenge": cited_chid} if needs_presence else None)
+            return
+        except ApprovalAlreadySpent:
+            # V0684 83-EA: the database holds a pass for this approval already: refused as spent, never a second pass
+            presence_ok, presence_reason = False, "challenge_already_spent"
+            reasons = list(reasons) + [f"presence_required:{presence_reason}"]
     # ── B3 (RBAC plan): a presence-only block PARKS instead of dead-ending ──────────
     # When the mandate itself is fine and the ONLY missing thing is a live human
     # (presence_required), auto-open the presence challenge the human would otherwise
@@ -965,6 +1109,8 @@ async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
     # the 403 — the retry then carries the signed X-Presence-Proof from the EXISTING
     # verify rail. The challenge machinery is unchanged; only the reach-out is new.
     stepped_chid = None
+    asked_before = None     # V0684 83-EA: the prompt already waiting for this act, answered again
+    prompt_limit = None     # V0684 83-EA: what the gate counted when it reached its hourly number of prompts
 
     # ── §PREFLIGHT D5: NEVER ASK A QUESTION NOBODY CAN HEAR ─────────────────────────
     # Expiry is a denial (I3). So minting a challenge into an empty room does not defer
@@ -992,6 +1138,11 @@ async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
             human_away = False
 
     if mid and ok and needs_presence and not presence_ok and dev is not None and not human_away:
+        # V0684 83-EA: the mandate's own lock before the prompt's reads (hold_mandate), taken outside the best-effort
+        # block below, and that block in its own savepoint: whatever fails in it is rolled back alone, and the block is
+        # still written and answered.
+        await hold_mandate(db, mid)
+        park = await db.begin_nested()
         try:
             # the same builder the citation is checked against (gate_facts), the acting hand among the facts
             facts, facts_err = gate_facts(
@@ -1006,49 +1157,64 @@ async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
                              "(agent=%s ref=%s amount=%s currency=%s)",
                              facts_err, agent_did, action_ref, amt, currency)
                 raise ValueError(facts_err)
-            nonce = secrets.token_hex(16)
-            stepped_chid = new_id("lch")
-            # §POSTURE P4 — TTL by bundle, and the STRICTER of bundle and operator env.
-            # An auto-stepped challenge and a hand-minted one must expire on the same
-            # clock, or the posture would apply to only half the asks a human sees.
-            from agentvault_registry.services import consent_posture as _cp
-            # Reuse the org settings the gate ALREADY resolved at the top rather than
-            # re-querying: this block runs after evidence has been appended, and
-            # `get_org_settings` opens a SAVEPOINT — one fewer nested transaction in
-            # the middle of a live money path is worth more than the symmetry.
-            _pname, _pb = _cp.resolve(_cp.registry_posture(), _org_settings)
-            # Same law as the manual mint site: an UNSET env is not an operator
-            # decision, and defaulting it to 120 silently capped every humane TTL.
-            ttl = int(_pb.get("challenge_ttl_seconds") or 900)
-            _raw_ttl = os.getenv("LIABILITY_CHALLENGE_TTL_SECONDS")
-            if _raw_ttl:
-                try:
-                    ttl = min(ttl, int(_raw_ttl))
-                except ValueError:
-                    pass
-            ttl = max(1, ttl)
-            await db.execute(text(
-                "INSERT INTO liability_challenges (id, mandate_id, developer_id, action_type, "
-                "action_ref, facts, nonce, challenge_hash, status, expires_at) VALUES "
-                "(:id, :m, :dev, :at, :ar, CAST(:f AS JSONB), :n, :h, 'pending', "
-                " now() + make_interval(secs => :ttl))"
-            ), {"id": stepped_chid, "m": mid, "dev": dev.id, "at": needed, "ar": action_ref,
-                "f": json.dumps(facts), "n": nonce,
-                "h": challenge_hash_for(facts, nonce), "ttl": ttl})
-            await append_evidence(db, mid, "challenge_created",
-                                  {"challenge_id": stepped_chid, "action_type": needed,
-                                   "auto_stepped_up": True, "ttl_seconds": ttl},
-                                  action_ref=action_ref)
+            # V0684 83-EA: one prompt per act. A blocked retry of the same act (the same facts, key for key) is
+            # answered with the prompt already waiting for it, and nobody is asked again; past its hourly number of
+            # prompts a mandate's gate asks none. Read and asked under the mandate's own lock, held to the commit
+            # below, so retries that arrive together cannot each ask.
+            asked_before = await _waiting_gate_prompt(db, mid, dev.id, needed, action_ref, facts)
+            counted = None if asked_before else await _gate_prompts_last_hour(db, mid)
+            if asked_before:
+                stepped_chid = asked_before
+            elif counted["total"] >= GATE_PROMPTS_PER_MANDATE_HOUR:
+                prompt_limit = counted
+                reasons = list(reasons) + ["gate_prompt_limit"]
+            else:
+                nonce = secrets.token_hex(16)
+                stepped_chid = new_id("lch")
+                # §POSTURE P4 — TTL by bundle, and the STRICTER of bundle and operator env.
+                # An auto-stepped challenge and a hand-minted one must expire on the same
+                # clock, or the posture would apply to only half the asks a human sees.
+                from agentvault_registry.services import consent_posture as _cp
+                # Reuse the org settings the gate ALREADY resolved at the top rather than
+                # re-querying: this block runs after evidence has been appended, and
+                # `get_org_settings` opens a SAVEPOINT — one fewer nested transaction in
+                # the middle of a live money path is worth more than the symmetry.
+                _pname, _pb = _cp.resolve(_cp.registry_posture(), _org_settings)
+                # Same law as the manual mint site: an UNSET env is not an operator
+                # decision, and defaulting it to 120 silently capped every humane TTL.
+                ttl = int(_pb.get("challenge_ttl_seconds") or 900)
+                _raw_ttl = os.getenv("LIABILITY_CHALLENGE_TTL_SECONDS")
+                if _raw_ttl:
+                    try:
+                        ttl = min(ttl, int(_raw_ttl))
+                    except ValueError:
+                        pass
+                ttl = max(1, ttl)
+                await db.execute(text(
+                    "INSERT INTO liability_challenges (id, mandate_id, developer_id, action_type, "
+                    "action_ref, facts, nonce, challenge_hash, status, expires_at) VALUES "
+                    "(:id, :m, :dev, :at, :ar, CAST(:f AS JSONB), :n, :h, 'pending', "
+                    " now() + make_interval(secs => :ttl))"
+                ), {"id": stepped_chid, "m": mid, "dev": dev.id, "at": needed, "ar": action_ref,
+                    "f": json.dumps(facts), "n": nonce,
+                    "h": challenge_hash_for(facts, nonce), "ttl": ttl})
+                await append_evidence(db, mid, "challenge_created",
+                                      {"challenge_id": stepped_chid, "action_type": needed,
+                                       "auto_stepped_up": True, "ttl_seconds": ttl},
+                                      action_ref=action_ref)
+            await park.commit()
         except Exception:  # noqa: BLE001 — the park is best-effort; the deny stands regardless
+            await park.rollback()
             logger.warning("[LIABILITY] auto step-up challenge failed", exc_info=True)
-            stepped_chid = None
+            stepped_chid, asked_before = None, None
     if mid:
         await append_evidence(db, mid, "gate_block",
                               {"needed": needed, "reasons": reasons, "amount": amt, "hand": hand,
-                               "stepped_up_challenge": stepped_chid},
+                               "stepped_up_challenge": stepped_chid,
+                               "asked_before": bool(asked_before)},
                               action_ref=action_ref)
         await db.commit()  # the 403 must not roll the block evidence (or the parked challenge) away
-    if stepped_chid:
+    if stepped_chid and not asked_before:
         try:  # push AFTER the commit so the phone never sees a challenge that vanished
             import asyncio as _aio
             from agentvault_registry.background_tasks.push_notify import notify as _notify
@@ -1073,6 +1239,10 @@ async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
               f"(POST /api/v1/liability/challenges/{stepped_chid}/approve) then retry with "
               f'X-Presence-Proof: {{"method":"challenge","challenge_id":"{stepped_chid}"}}'
               ) if stepped_chid else ""
+    if asked_before:
+        _extra += " (asked at an earlier attempt and still waiting: nobody was asked again)"
+    if prompt_limit:
+        _extra = "; " + _prompt_limit_words(prompt_limit)
     # An agent that is told only "denied" retries the same way and is denied the same
     # way. `human_away` is the one refusal here that is expected to succeed later
     # UNCHANGED, so it says so — and says that nothing was spent waiting.

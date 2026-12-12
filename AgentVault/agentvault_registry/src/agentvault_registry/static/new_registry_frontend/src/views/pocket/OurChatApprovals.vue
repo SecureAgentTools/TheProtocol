@@ -131,6 +131,7 @@ import { timeLabel } from '@/services/chat/messageText'
 import { appLocale } from '@/services/appLocale'
 import { useI18n } from '@/composables/useI18n'
 import { useAuthStore } from '@/stores/auth'
+import { useUIStore } from '@/stores/ui'
 
 const props = withDefaults(defineProps<{
   conversationId: string
@@ -158,6 +159,7 @@ const {
 } = useChatApprovals(toRef(props, 'conversationId'), toRef(props, 'token'), toRef(props, 'enabled'), {
   // read at the press: "another device" when the decider is the signed-in developer
   myDeveloperId: () => { try { return (useAuthStore() as any).user?.id ?? null } catch { return null } },
+  onConfirmed: sayConfirmed,
 })
 /* V0652 (y): a press on a request decided before it. The thread is told (`late`): a screen that missed the decision
    likely missed its card too, so the thread catches up and its request card reads the decision. */
@@ -224,6 +226,18 @@ function leftText(a: ApprovalItem): string {
   if (h > 0) return tp('ourstate.approvals.leftHours', '{h} h {m} min left', { h, m: String(m).padStart(2, '0') })
   if (m > 0) return tp('ourstate.approvals.leftMinutes', '{m} min {s} s left', { m, s: String(sec).padStart(2, '0') })
   return tp('ourstate.approvals.leftSeconds', '{s} s left', { s: sec })
+}
+
+/* 84-AB: after a confirmation on a device, say what the registry recorded (a deny or an expiry says nothing here) */
+function sayConfirmed(decided: Array<{ title?: string; status: string }>) {
+  const one = decided.length === 1 ? decided[0] : null
+  try {
+    useUIStore().showNotification({
+      type: 'success',
+      title: one?.status === 'chosen' ? t('ourstate.approvals.choiceRecorded', 'Choice recorded') : t('ourstate.approvals.approvedNotice', 'Approved'),
+      message: one ? String(one.title || '') : tp('ourstate.approvals.approvedCount', '{n} requests', { n: decided.length }),
+    })
+  } catch { /* the panel and the thread's card say it too */ }
 }
 
 function onStepUpShow(v: boolean) { if (!v) { dropStepUp(); signError.value = '' } }

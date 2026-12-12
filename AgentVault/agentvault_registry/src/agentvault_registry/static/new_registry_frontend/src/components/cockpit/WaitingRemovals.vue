@@ -69,9 +69,12 @@ function whenText(r: RemovalGroup): string {
 }
 function whatLine(r: RemovalGroup): string {
   const vars = { names: names(r), when: whenText(r) }
-  return r.kind === 'delete'
+  const line = r.kind === 'delete'
     ? tp('deviceRemoval.delete', '{names} is removed from your account {when}.', vars)
     : tp('deviceRemoval.revokeKey', '{names} stops confirming actions for you {when}.', vars)
+  // V0684 84-DA: the sentence opens with the devices' names; where the first has none, the words said for it start the
+  // sentence with a capital, as the approver lines say them (a name a person chose stays as they wrote it)
+  return r.devices.length && !r.devices[0].name ? line.charAt(0).toUpperCase() + line.slice(1) : line
 }
 function viaLine(r: RemovalGroup): string {
   switch (r.via) {

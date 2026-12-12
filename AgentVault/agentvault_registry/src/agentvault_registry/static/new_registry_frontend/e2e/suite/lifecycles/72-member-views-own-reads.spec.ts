@@ -17,6 +17,7 @@ import { test, expect } from '../support/fixtures'
 import { createAgentApi, registerDeveloper, seedSession } from '../support/accounts'
 import { currentRoute, openRoute } from '../support/ui'
 import { driveViews, type ViewRow } from '../support/ownReads'
+import { sideScroll, widerThanTheScreen } from '../support/pages'
 
 const list = (b: any, key: string): any[] => (Array.isArray(b) ? b : Array.isArray(b?.[key]) ? b[key] : [])
 
@@ -81,7 +82,16 @@ test('member_views_own_reads', async ({ page, context, steps, api, capture, open
         const url = (await page.locator('[data-testid="pc-url"]').innerText({ timeout: 15_000 })).trim()
         expect(url.startsWith(origin + '/'), `the connector URL ${url} names this console (${origin})`).toBe(true)
         expect(url, 'the connector is the MCP surface').toContain('/mcp')
-        return `the connector URL is this console's: ${url}`
+        // V0684 84-PB: on a phone the page fits the screen and the whole address can be read (it was cut off)
+        const was = page.viewportSize()
+        await page.setViewportSize({ width: 390, height: 844 })
+        try {
+          expect(await sideScroll(page), 'the page does not scroll sideways at 390 px').toBe(0)
+          expect((await widerThanTheScreen(page, '.pc-wrap')).over, 'nothing on the page is cut off at 390 px').toEqual([])
+          const hidden = await page.locator('[data-testid="pc-url"]').evaluate((el) => el.scrollWidth - el.clientWidth)
+          expect(hidden, 'the connector address is whole').toBeLessThanOrEqual(1)
+        } finally { if (was) await page.setViewportSize(was) }
+        return `the connector URL is this console's: ${url}; the page fits 390 px`
       } },
     // the picker offers what the page's own read listed; a pick made before that answer lands on a card the grid then
     // moves (V0640: three cards until the read answers, two after it on a frame without the full-capacity template)

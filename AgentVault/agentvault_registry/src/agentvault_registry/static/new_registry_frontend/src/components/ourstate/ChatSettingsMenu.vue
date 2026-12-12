@@ -226,8 +226,9 @@ defineExpose({ place })
 </script>
 
 <style scoped>
+/* 84-PS B9: the same as ChatYouPanel: teleported out of .nc-app, so it names the app's own typeface (Inter), not one the console does not ship */
 .csm { position: fixed; z-index: 1200; color: #e6edf3; background: var(--nc-elevated, #181f2e); overflow-y: auto;
-  font-family: 'IBM Plex Sans', system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; -webkit-font-smoothing: antialiased; }
 .csm-pop { width: 380px; max-width: calc(100vw - 16px); border: 1px solid var(--nc-border-strong, #343a4d); border-radius: 10px;
   box-shadow: 0 22px 56px rgba(0, 0, 0, .6), 0 2px 6px rgba(0, 0, 0, .4); padding: 4px 0 0; }
 .csm-sheet { left: 0; right: 0; bottom: 0; max-height: calc(100dvh - 48px); border-top: 1px solid var(--nc-border-strong, #343a4d);

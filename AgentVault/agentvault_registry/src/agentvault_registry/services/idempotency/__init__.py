@@ -13,6 +13,6 @@ Two-layer defense against double-execution:
 
 See INVESTIGATION_2026-05-20_PR8_IDEMPOTENCY_DEEP_DIVE.md for context.
 """
-from .cache import idempotency_lookup, idempotency_store, IdempotencyError
+from .cache import idempotency_answer, idempotency_lookup, idempotency_store, IdempotencyError
 
-__all__ = ["idempotency_lookup", "idempotency_store", "IdempotencyError"]
+__all__ = ["idempotency_answer", "idempotency_lookup", "idempotency_store", "IdempotencyError"]

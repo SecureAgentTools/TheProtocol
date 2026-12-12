@@ -294,8 +294,10 @@ async def create_contract(
         # party yet. Declaring that is different from forgetting to — the builder
         # refuses an undeclared counterparty on a money fact, which is what catches a
         # future call site that simply omits it.
+        from .contracts_v2 import request_ref
         await liab.check_liability_gate(db, client_did, "contracts.engage",
-                                        action_ref="contract-create",
+                                        action_ref=request_ref("contract-create", client_did,
+                                                               contract_data.model_dump(mode="json")),
                                         amount=contract_data.payment_amount,
                                         currency=liab.frame_currency(),
                                         counterparty_did=None,

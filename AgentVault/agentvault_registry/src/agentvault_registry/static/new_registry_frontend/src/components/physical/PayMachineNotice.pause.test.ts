@@ -56,6 +56,16 @@ describe('the machine notice on the pay page', () => {
     expect(w.emitted('machine')!.slice(-1)[0]).toEqual([false])
   })
 
+  it('84-NT: an ordinary payee is asked for "none" as an answer and shows nothing', async () => {
+    get.mockImplementation(() => Promise.resolve({ data: { agent_did: PAYEE, profile: 'none' } }))
+    const w = mount(PayMachineNotice, { props: { did: PAYEE } })
+    vi.advanceTimersByTime(600)
+    await flushPromises()
+    expect(get.mock.calls[0][1]?.params).toEqual({ optional: true })
+    expect(w.find('[data-testid="pay-machine"]').exists()).toBe(false)
+    expect(w.emitted('machine')!.slice(-1)[0]).toEqual([false])
+  })
+
   it('a pasted or scanned address asks once, after the pause, and names the machine', async () => {
     get.mockImplementation(() => Promise.resolve({ data: fx.read }))
     const w = mount(PayMachineNotice, { props: { did: '' } })

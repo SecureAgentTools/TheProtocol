@@ -701,6 +701,36 @@ async def _process_settlement_async(
             pass  # recovery worker will catch stale SETTLING tokens
 
 
+def _token_amount(raw: str) -> Decimal:
+    """The amount a payment token holds, from the request's amount (400 when it holds none).
+
+    §DOCSFIX CB-449: the token keeps six decimal places (the column's scale), rounded as the database rounds (half
+    up). That value is the amount from here on (the spend gate, the balance check, the row and the answer, which
+    echoed the unrounded string), and an amount that rounds to nothing is refused rather than stored as 0.
+    V0684 83-EA: the liability gate is asked about this amount too, the one the token holds."""
+    amount = Decimal(raw)
+    if amount <= 0:
+        raise HTTPException(400, "Amount must be positive")
+    try:
+        amount = amount.quantize(_SIX_PLACES, rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        raise HTTPException(400, "Amount is too large")
+    if amount <= 0:
+        raise HTTPException(400, "Amount must be at least 0.000001: amounts are kept to six decimal places")
+    return amount
+
+
+def _payment_ref(idempotency_key: Optional[str], principal: str, body: dict) -> str:
+    """V0684 83-EA: the reference a payment's confirmation is asked under: the caller's Idempotency-Key, or, sent
+    without one, a digest of the caller and the request's body. A retry of the payment (the same key, or the same
+    request) cites the confirmation its first attempt asked; a payment on other terms never does."""
+    if idempotency_key:
+        return f"a2a-pay:{idempotency_key}"[:128]
+    from agentvault_registry.services.liability import canonical
+    digest = hashlib.sha256(f"{principal}\n{canonical(body)}".encode("utf-8")).hexdigest()
+    return f"a2a-pay:body-{digest[:48]}"
+
+
 async def payee_refusal(db: AsyncSession, did: str) -> Optional[str]:
     """The sentence authorize_payment refuses this payee with, or None when authorize lets it through.
 
@@ -759,14 +789,19 @@ async def authorize_payment(
     # a caller in this process (a test, the batch path) leaves the parameter as FastAPI's Header default: no header
     mandate = liability_mandate.strip() if isinstance(liability_mandate, str) and liability_mandate.strip() else None
     if mandate:
-        # V0659 (c): before the idempotent replay, as the bond gate: a mandate revoked since is refused fresh. The
-        # action_ref follows the caller's key, so the presence challenge a block parks is the one its retry cites.
-        import uuid
+        # V0659 (c): before the idempotent replay, as the bond gate: a mandate revoked since is refused fresh.
+        # V0684 83-EA: but a payment that already succeeded (the same key, body and caller) gets its kept answer, and
+        # nobody is asked again. The gate is asked about the amount the token will hold, under the payment's reference
+        # (_payment_ref), so the confirmation a block asks is the one its retry cites.
+        from agentvault_registry.services.idempotency import idempotency_answer
+        kept = await idempotency_answer("a2a.authorize", idempotency_key, _idem_body, principal=me)
+        if kept is not None:
+            return kept
         from agentvault_registry.services import liability as _liab
         await _liab.check_liability_gate(
             db, current_agent.did, "a2a.pay", mandate_id=mandate,
-            action_ref=(f"a2a-pay:{idempotency_key}" if idempotency_key else f"a2a-pay:{uuid.uuid4().hex}")[:128],
-            amount=req.amount, currency=_FRAME_CCY, counterparty_did=req.target_agent_did,
+            action_ref=_payment_ref(idempotency_key, me, _idem_body),
+            amount=_token_amount(req.amount), currency=_FRAME_CCY, counterparty_did=req.target_agent_did,
             presence=_liab.presence_from_request(request))
     _cached, _err = await idempotency_lookup("a2a.authorize", idempotency_key, _idem_body, principal=me)
     if _err:
@@ -775,19 +810,7 @@ async def authorize_payment(
         return _cached
 
     caller_did = current_agent.did
-    amount = Decimal(req.amount)
-
-    if amount <= 0:
-        raise HTTPException(400, "Amount must be positive")
-    # §DOCSFIX CB-449: the token keeps six decimal places (the column's scale), rounded as the database rounds (half
-    # up). That value is the amount from here on (the spend gate, the balance check, the row and the answer, which
-    # echoed the unrounded string), and an amount that rounds to nothing is refused rather than stored as 0.
-    try:
-        amount = amount.quantize(_SIX_PLACES, rounding=ROUND_HALF_UP)
-    except InvalidOperation:
-        raise HTTPException(400, "Amount is too large")
-    if amount <= 0:
-        raise HTTPException(400, "Amount must be at least 0.000001: amounts are kept to six decimal places")
+    amount = _token_amount(req.amount)
 
     # IRONKEY L2 spend gate (pre-escrow, Δ-safe): A2A payer authorizing an outflow.
     # (request carries the resolved L4 capability for the S1 caveat/budget gate.)

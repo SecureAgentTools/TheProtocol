@@ -25,10 +25,18 @@ import { tutorialApiService } from '../services/tutorialApiService'
 import { allTracks } from '../data/trackDefinitions'
 import { isSessionStep, scrubSecrets } from '../data/sandboxLogin'
 import { useLogger } from '@/composables/useLogger'
+import { useI18n } from '@/composables/useI18n'
+import { newIdempotencyKey } from '@/services/api/idempotencyKey'
 
 const log = useLogger('tutorialRunner')
 
 const STORAGE_KEY = 'theprotocol_tutorial_progress'
+
+// V0683 83-TU: a writing step sent and not answered yet, kept with its exact request (credentials are placeholders) until
+// an answer arrives: running it again, after a reload too, asks about that send instead of writing again
+const UNANSWERED_KEY = 'theprotocol_tutorial_unanswered'
+interface UnansweredRun { key: string; method: TutorialStep['apiCall']['method']; path: string; body: any; authType: TutorialStep['apiCall']['authType']; authToken: string | null; registry: 'a' | 'b' }
+const onlyReads = (method: string) => ['GET', 'HEAD'].includes(method.toUpperCase())
 
 // Form-encoded endpoints (must match backend FORM_ENDPOINTS)
 const FORM_ENDPOINTS = new Set(['/auth/login', '/auth/agent/token'])
@@ -116,6 +124,59 @@ export const useTutorialRunnerStore = defineStore('tutorialRunner', () => {
       ? activeTrack.value.steps.every(s => completedStepIds.value.has(s.id))
       : false
   )
+
+  // --- Unanswered sends ---
+
+  const { t } = useI18n()
+  const unanswered: Record<string, UnansweredRun> = readUnanswered()
+
+  function readUnanswered(): Record<string, UnansweredRun> {
+    try {
+      return JSON.parse(localStorage.getItem(UNANSWERED_KEY) || '{}')
+    } catch {
+      return {}
+    }
+  }
+
+  function keepUnanswered(): void {
+    try {
+      localStorage.setItem(UNANSWERED_KEY, JSON.stringify(unanswered))
+    } catch (e) {
+      log.warn('Failed to save the unanswered tutorial sends:', e)
+    }
+  }
+
+  function forgetUnanswered(prefix: string): void {
+    for (const slot of Object.keys(unanswered)) if (slot.startsWith(prefix)) delete unanswered[slot]
+    keepUnanswered()
+  }
+
+  function lostMessage(writes: boolean): string {
+    return writes
+      ? t('tutorialRunner.lostWrite', 'No answer came back, so this step may have run. Run it again: if it did, you get its answer, and nothing runs twice.')
+      : t('tutorialRunner.lostSafe', 'No answer came back from the console. Run the step again.')
+  }
+
+  /** a step's send through the console: a write carries a key, and a send not answered is asked about, never rebuilt */
+  async function sendStep(step: TutorialStep, body: any, path: string, token: string | null, registry: 'a' | 'b') {
+    const method = step.apiCall.method
+    if (onlyReads(method)) {
+      const read = await tutorialApiService.executeStep(step.apiCall, body, path, token, step.apiCall.authType, registry)
+      return read.lost ? { ...read, error: lostMessage(false) } : read
+    }
+    const slot = `${activeTrack.value!.id}/${step.id}`
+    const run = unanswered[slot] || { key: newIdempotencyKey(), method, path, body, authType: step.apiCall.authType, authToken: token, registry }
+    unanswered[slot] = run
+    keepUnanswered()
+    const answer = await tutorialApiService.executeStep(
+      { ...step.apiCall, method: run.method }, run.body, run.path, run.authToken, run.authType, run.registry, run.key)
+    if (answer.lost) return { ...answer, error: lostMessage(true) }
+    if (answer.outcome !== 'unknown') {
+      delete unanswered[slot]
+      keepUnanswered()
+    }
+    return answer
+  }
 
   // --- Actions ---
 
@@ -266,7 +327,7 @@ export const useTutorialRunnerStore = defineStore('tutorialRunner', () => {
               sandboxFacts.value = { ...sandboxFacts.value, ...r.facts }
               return { statusCode: 200, body: { access_token: role ? `session:${registry}:${role}` : `session:${registry}`, signed_in_for_you: true, sandbox: r.facts[registry]?.name || null }, timeMs: Date.now() - startTime }
             }
-            return { statusCode: r.status, body: r.body, timeMs: Date.now() - startTime, error: r.error }
+            return { statusCode: r.status, body: r.body, timeMs: Date.now() - startTime, error: r.lost ? lostMessage(false) : r.error }
           })()
         : isAdminEndpoint
         ? await (async () => {
@@ -275,25 +336,18 @@ export const useTutorialRunnerStore = defineStore('tutorialRunner', () => {
             const startTime = Date.now()
             try {
               // generate-proof proves two at a time on the server, so a call can queue: 180 s, like tutorialApiService.
-              const resp = await apiClient.post(resolvedPath, sendBody, { timeout: 180000 })
+              const resp = await apiClient.post(resolvedPath, sendBody, { timeout: 180000, quietNoAnswer: true })
               return { statusCode: resp.status || 200, body: resp.data, timeMs: Date.now() - startTime }
             } catch (err: any) {
               return {
                 statusCode: err.response?.status || 0,
                 body: err.response?.data || null,
                 timeMs: Date.now() - startTime,
-                error: err.message
+                error: err.response ? err.message : lostMessage(false)
               }
             }
           })()
-        : await askWhileWaiting(step, result, () => tutorialApiService.executeStep(
-            step.apiCall,
-            sendBody,
-            resolvedPath,
-            sandboxToken,
-            step.apiCall.authType,
-            registry
-          ))
+        : await askWhileWaiting(step, result, () => sendStep(step, sendBody, resolvedPath, sandboxToken, registry))
 
       result.response = {
         statusCode: response.statusCode,
@@ -487,6 +541,7 @@ export const useTutorialRunnerStore = defineStore('tutorialRunner', () => {
 
   function resetTrack(): void {
     if (!activeTrack.value) return
+    forgetUnanswered(`${activeTrack.value.id}/`)
     completedStepIds.value = new Set()
     capturedValues.value = {}
     stepResults.value = {}
@@ -503,6 +558,7 @@ export const useTutorialRunnerStore = defineStore('tutorialRunner', () => {
   }
 
   function resetAll(): void {
+    forgetUnanswered('')
     try {
       localStorage.removeItem(STORAGE_KEY)
     } catch (e) {

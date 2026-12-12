@@ -334,7 +334,10 @@ async def test_an_admin_is_asked_to_confirm_at_most_three_account_recoveries_an_
     async with w.maker() as s:
         with pytest.raises(HTTPException) as e:
             await de.prompt_cap(s, SimpleNamespace(id=admin), w.dr.RECOVERY_ACTION)
-    assert e.value.status_code == 429 and e.value.headers == {"Retry-After": "3600"}
+    # V0684 84-DA: the refusal names when a new one can be asked (the oldest counted prompt, a minute old, leaves the
+    # hour in about 59 minutes)
+    assert e.value.status_code == 429 and set(e.value.headers) == {"Retry-After"}
+    assert 59 * 60 - 30 <= int(e.value.headers["Retry-After"]) <= 59 * 60, e.value.headers
     assert "confirm 3 account recoveries" in e.value.detail, e.value.detail
     async with w.maker() as s:                      # control: another admin's count is its own
         await de.prompt_cap(s, SimpleNamespace(id=other), w.dr.RECOVERY_ACTION)

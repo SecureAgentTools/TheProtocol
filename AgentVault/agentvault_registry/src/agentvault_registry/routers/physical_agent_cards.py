@@ -13,9 +13,9 @@ from the mode). Reads only: nothing here writes.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Annotated, Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -75,15 +75,22 @@ async def _card_for(db: AsyncSession, did: str) -> Optional[models.AgentCard]:
                 "registry's check of the extension, what this registry holds about the machine's evidence key and its "
                 "last anchor, whether the machine is available now, and its witnesses. The machine's state word and "
                 "the time it was read are shown to its owner and to the parties to an agreement with it; anyone else "
-                "reads only whether it is available. Public.",
+                "reads only whether it is available. With optional=true, a DID with no profile to show answers 200 "
+                "with profile \"none\" instead of 404. Public.",
     dependencies=[Depends(require_physical_profiles_served)],
 )
 async def get_agent_physical_profile(
     agent_did: str = Path(..., min_length=8, max_length=200, description="The machine agent's DID."),
     db: AsyncSession = Depends(database.get_db),
     viewer: Optional[dict] = Depends(get_current_actor_for_read_optional),
+    optional: Annotated[bool, Query(description="Answer 200 with profile \"none\", not 404, when there is no card "
+                                                "here or its card declares no physical profile.")] = False,
 ) -> Dict[str, Any]:
     card = await _card_for(db, agent_did)
+    # 84-NT: a caller that only shows a notice (the pay page) asks whether there is a profile at all; "none" is its
+    # ordinary answer, not a refusal
+    if optional and (card is None or _pac.extension_from_card(card.card_data if isinstance(card.card_data, dict) else {}) is None):
+        return {"agent_did": agent_did, "profile": "none"}
     if card is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail=f"agent_card_not_found: no active agent card for {agent_did} on this registry.")

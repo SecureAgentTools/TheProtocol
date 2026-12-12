@@ -5380,6 +5380,69 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         notes="V0682 82-FH: a hold that does not exist, refused before presence and before the TEG. V0683 83-FE: an "
               "escalation names the slash it lets take; the missing hold is refused before the slash is read.",
     ),
+    # V0684 84-PR: V0683's forensic inbox, swarm scanner and money-trace tools. The reads answer their keys; the writes
+    # are pinned to a target that does not exist or a setting that is not one, so the sweep changes nothing.
+    "theprotocol_getForensicFindings": McpContract(
+        tier="admin",
+        expect_keys=["findings", "count", "scanner", "scanner_inactive", "scanner_failing", "swarm", "swarm_failing"],
+    ),
+    "theprotocol_setForensicFindingState": McpContract(
+        tier="admin",
+        arguments={"finding_key": "phase6-no-such-finding", "state": "acked"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["no finding has that key"],
+        override_coverage_fan=True,
+        notes="The probe's own nonexistent finding: refused after the route, nothing written.",
+    ),
+    "theprotocol_getSwarmScannerSettings": McpContract(
+        tier="admin",
+        expect_keys=["settings", "exclusions"],
+        side_effect_assert=lambda inner, bag: "config" in inner["settings"] and "exclusions" in inner["exclusions"],
+        notes="Both reads answered: a failed one nests its refusal inside a success.",
+    ),
+    "theprotocol_setSwarmScannerSettings": McpContract(
+        tier="admin",
+        arguments={"changes": {"phase6_no_such_section": {}}},
+        expect_status="error_4xx",
+        expect_error_message_contains=["is not one of the scanner's settings"],
+        override_coverage_fan=True,
+        notes="A setting that is not the scanner's: refused, no version saved. A valid change would replace the "
+              "saved settings, so the sweep never makes one.",
+    ),
+    "theprotocol_addSwarmExclusion": McpContract(
+        tier="admin",
+        arguments={"kind": "agent", "value": "phase6-not-a-did", "reason": "phase-6 sweep"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["an agent is named by its DID"],
+        override_coverage_fan=True,
+        notes="A value that is no DID: refused, no exclusion written.",
+    ),
+    "theprotocol_removeSwarmExclusion": McpContract(
+        tier="admin",
+        arguments={"exclusion_id": 999999999},
+        expect_status="error_4xx",
+        expect_error_message_contains=["no exclusion has that id"],
+        override_coverage_fan=True,
+        notes="An exclusion that does not exist: refused, nothing removed.",
+    ),
+    "theprotocol_adminForensicOutflow": McpContract(
+        tier="admin",
+        arguments={"reason": "phase-6 sweep of a transaction that does not exist",
+                   "anchor": "00000000-0000-0000-0000-000000000000"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["on this frame's TEG"],
+        override_coverage_fan=True,
+        notes="A transaction that does not exist: the walk reads the TEG, records the query and finds nothing.",
+    ),
+    "theprotocol_adminForensicMadeWhole": McpContract(
+        tier="admin",
+        arguments={"reason": "phase-6 sweep of a transaction that does not exist",
+                   "anchor": "00000000-0000-0000-0000-000000000000", "side_only": True},
+        expect_keys=["side", "record"],
+        side_effect_assert=lambda inner, bag: inner["side"]["reads"]["teg"] == "ok",
+        override_coverage_fan=True,
+        notes="One frame's side of a transaction that does not exist: empty, with the TEG read measured.",
+    ),
     "theprotocol_suspendAgent": McpContract(
         tier="admin",
         arguments={"agent_did": "did:theprotocol:phase6-no-such-agent", "reason": "phase-6 sweep"},

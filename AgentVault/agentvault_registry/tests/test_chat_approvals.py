@@ -274,6 +274,7 @@ def room(monkeypatch):
 
     async def _announce(*a, **kw):
         state.setdefault("cues", []).append(a)
+        state.setdefault("cue_words", []).append(kw)
 
     monkeypatch.setattr(cs, "_get_conversation", _conv)
     monkeypatch.setattr(cs, "resolve_membership", _membership)
@@ -435,6 +436,23 @@ def test_presence_on_asks_for_a_device_and_refuses_an_authenticator_code(room):
     ok = room(db, OWNER, {"decision": "approve", "approval_ids": ["apr_pr"], "challenge_id": step["challenge_id"]})
     assert ok.status_code == 200, ok.text
     assert db.spent == [step["challenge_id"]] and db.rows["apr_pr"].presence_method == "webauthn_uv"
+
+
+@pytest.mark.parametrize("decision,extra,done", [("approve", {}, "approved"), ("choose", {"option": 1}, "decided")])
+def test_the_confirmation_notice_says_nothing_is_decided_yet_and_where_to_finish(room, decision, extra, done):
+    """84-AB: the only notice after the press read "Approve: <title>", as if the approval had been made."""
+    room.state["org_settings"] = {"chat_approvals": {"presence": "all"}}
+    room.state["device"] = True
+    row = _row("apr_pr", title="Roll the release")
+    if decision == "choose":
+        row.options = ["Wait", "Roll now"]
+    db = _DB([row], members={OWNER: ("owner", False)})
+    r = room(db, OWNER, {"decision": decision, "approval_ids": ["apr_pr"], **extra})
+    assert r.status_code == 428, r.text
+    words = room.state["cue_words"][-1]
+    assert words["title"] == "Waiting for your confirmation"
+    assert words["message"] == f"Not {done} yet. Confirm it in Pocket, Approvals: Roll the release"
+    assert db.updated == []
 
 
 def test_presence_on_without_an_enrolled_device_is_refused_by_name_and_deny_still_works(room):

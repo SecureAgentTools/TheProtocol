@@ -81,8 +81,10 @@ onMounted(async () => { await nextTick(); closeEl.value?.focus() })
 <style scoped>
 .cyp-scrim { position: fixed; inset: 0; z-index: 1199; background: rgba(3, 6, 12, .6); }
 .cyp-scrim.soft { background: rgba(3, 6, 12, .38); }
+/* 84-PS B9: the panel is teleported to <body>, outside .nc-app, so it cannot inherit Pocket's typeface. It named IBM Plex Sans, which the
+   console does not ship (public/fonts/fonts.css carries Inter), so it drew in the device's system face. It names the app's own stack (App.vue .nc-app). */
 .cyp { position: fixed; z-index: 1200; overflow-y: auto; color: #e6edf3; background: var(--nc-elevated, #181f2e);
-  font-family: 'IBM Plex Sans', system-ui, sans-serif; display: flex; flex-direction: column; gap: 12px; }
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; display: flex; flex-direction: column; gap: 12px; }
 .cyp-drawer { top: 0; right: 0; bottom: 0; width: 440px; max-width: 100vw; padding: 18px 16px; border-left: 1px solid var(--nc-border-strong, #343a4d);
   box-shadow: -24px 0 60px rgba(0, 0, 0, .5); }
 .cyp-sheet { left: 0; right: 0; bottom: 0; max-height: calc(100dvh - 48px); padding: 4px 14px calc(18px + env(safe-area-inset-bottom));

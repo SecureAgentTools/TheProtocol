@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 /**
+ * 84-NT: the physical read asks with optional=true, and the registry then answers 200 "none" for a DID with no profile.
+ *
  * V0683 83-PB: a machine's physical profile and an agent's compute workload, read through the API client. A 404 is an
  * answer (no card, or no extension on it): the request names it as one, so the client shows no general notice over the
  * page (client.quietRateLimit.test.ts holds the client's side), and the read gives 'none'. Any other failure gives
@@ -18,6 +20,22 @@ function refusal(status: number) {
 }
 
 beforeEach(() => { h.get.mockReset(); _resetExtensionReads() })
+
+describe('an ordinary agent (84-NT)', () => {
+  it('asks for "none" as an answer, and reads it as none', async () => {
+    h.get.mockResolvedValue({ data: { agent_did: DID, profile: 'none' } })
+    expect(await readPhysicalAgent(DID)).toEqual({ state: 'none' })
+    expect(h.get.mock.calls[0][1]?.params).toEqual({ optional: true })
+    expect(await readPhysicalAgent(DID)).toEqual({ state: 'none' })
+    expect(h.get, 'kept for the page: no second ask').toHaveBeenCalledTimes(1)
+  })
+
+  it('control: the compute read asks as before', async () => {
+    h.get.mockResolvedValueOnce({ data: { agent_did: DID } })
+    await readComputeAgent(DID)
+    expect(h.get.mock.calls[0][1]?.params).toBeUndefined()
+  })
+})
 
 describe.each([
   ['readPhysicalAgent', readPhysicalAgent, '/physical/agents'],

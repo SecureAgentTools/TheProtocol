@@ -11,6 +11,9 @@ vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAuthenticated: h.sign
 vi.mock('@/services/appLocale', () => ({ appLocale: () => 'en' }))
 
 import MembershipPanel from './MembershipPanel.vue'
+import de from '@/i18n/locales/de.json'
+import { readFileSync, readdirSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { _resetMembership } from '@/composables/useMembership'
 
 const STATS = { mode: 'member', members: 3, joined_30d: 2, left_30d: 1, network_points: 337, points_per_weight: 100,
@@ -64,6 +67,102 @@ describe('the membership panel', () => {
     const w = mountPanel(); await flushPromises()
     expect(w.find('[data-testid="membership-next"]').text()).toContain('30 days later')
     expect(w.find('[data-testid="membership-presence"]').text()).toContain('phone')
+  })
+
+  it('84-PS B6: a registry with no waiting period says "right away", never "0 days later"', async () => {
+    h.me.mockResolvedValue({ ...BASE, is_member: false, min_bond_age_days: 0, next_step: 'post_bond', missing: ['bond'] })
+    const w = mountPanel(); await flushPromises()
+    const text = w.find('[data-testid="membership-next"]').text()
+    expect(text).toContain('right away')
+    expect(text).not.toMatch(/\b0 days\b/)
+    expect(text).not.toContain('later')
+  })
+
+  it('84-PS B6: the German of the no-wait sentence exists and carries no day count', () => {
+    expect(de.membership.next.post_bond_now).toMatch(/sofort/)
+    expect(de.membership.next.post_bond_now).not.toMatch(/\{days\}/)
+    expect(de.membership.next.post_bond).toMatch(/\{days\}/)
+  })
+
+  it('84-PS B6 control: with a waiting period the days are still said', async () => {
+    for (const [days, said] of [[30, '30 days later'], [7, '7 days later']] as const) {
+      h.me.mockResolvedValue({ ...BASE, is_member: false, min_bond_age_days: days, next_step: 'post_bond', missing: ['bond'] })
+      _resetMembership()
+      const w = mountPanel(); await flushPromises()
+      const text = w.find('[data-testid="membership-next"]').text()
+      expect(text).toContain(said)
+      expect(text).not.toContain('right away')
+    }
+  })
+
+  it('84-PS: one day is said in the singular, in the next step and in the rules line', async () => {
+    h.me.mockResolvedValue({ ...BASE, is_member: false, min_bond_age_days: 1, next_step: 'post_bond', missing: ['bond'] })
+    h.stats.mockResolvedValue({ ...STATS, min_bond_age_days: 1 })
+    const w = mountPanel(); await flushPromises()
+    const next = w.find('[data-testid="membership-next"]').text()
+    expect(next).toContain('a member 1 day later.')
+    expect(next).not.toMatch(/1 days/)
+    const rules = w.find('[data-testid="membership-registry"]').text()
+    expect(rules).toContain('A bond counts after 1 day')
+    expect(rules).not.toMatch(/1 days/)
+  })
+
+  it('84-PS: two or more days, and none, are unchanged (the control for the singular)', async () => {
+    h.me.mockResolvedValue({ ...BASE, is_member: false, min_bond_age_days: 2, next_step: 'post_bond', missing: ['bond'] })
+    h.stats.mockResolvedValue({ ...STATS, min_bond_age_days: 2 })
+    const w = mountPanel(); await flushPromises()
+    expect(w.find('[data-testid="membership-next"]').text()).toContain('2 days later')
+    expect(w.find('[data-testid="membership-registry"]').text()).toContain('A bond counts after 2 days')
+  })
+
+  it('84-PS: the German of one day exists, in the singular, and the plural keeps its count', () => {
+    expect(de.membership.next.post_bond_one).toMatch(/Einen Tag später/)
+    expect(de.membership.next.post_bond_one).not.toMatch(/\{days\}|Tage/)
+    expect(de.membership.rulesLineOne).toBe('Eine Kaution zählt nach 1 Tag')
+    expect(de.membership.rulesLine).toMatch(/\{days\} Tagen/)
+  })
+
+  it('84-PS: a member on day one reads "1 day as a member", never "1 days"', async () => {
+    h.me.mockResolvedValue({ ...BASE, is_member: true, member_since: '2026-12-10T00:00:00+00:00', weight: 1, points: 0, tenure_days: 1, next_step: 'none' })
+    const w = mountPanel(); await flushPromises()
+    const line = w.find('.mbp-muted').text()
+    expect(line).toContain('1 day as a member')
+    expect(line).not.toMatch(/\b1 days\b/)
+    expect(line).toContain('Full weight in 364 days')       // the plural stays for 364
+  })
+
+  it('84-PS: one day to full weight reads "Full weight in 1 day", never "1 days"', async () => {
+    h.me.mockResolvedValue({ ...BASE, is_member: true, member_since: '2025-12-12T00:00:00+00:00', weight: 2, points: 0, tenure_days: 364, next_step: 'none' })
+    const w = mountPanel(); await flushPromises()
+    const line = w.find('.mbp-muted').text()
+    expect(line).toContain('364 days as a member')
+    expect(line).toContain('Full weight in 1 day')
+    expect(line).not.toMatch(/\b1 days\b/)
+  })
+
+  it('84-PS: none and two are unchanged (the controls for the singular)', async () => {
+    h.me.mockResolvedValue({ ...BASE, is_member: true, member_since: '2026-12-11T00:00:00+00:00', weight: 1, points: 0, tenure_days: 0, next_step: 'none' })
+    let w = mountPanel(); await flushPromises()
+    expect(w.find('.mbp-muted').text()).toContain('0 days as a member')
+    _resetMembership()
+    h.me.mockResolvedValue({ ...BASE, is_member: true, member_since: '2026-12-09T00:00:00+00:00', weight: 1, points: 0, tenure_days: 2, tenure_full_days: 4, next_step: 'none' })
+    w = mountPanel(); await flushPromises()
+    expect(w.find('.mbp-muted').text()).toContain('2 days as a member')
+    expect(w.find('.mbp-muted').text()).toContain('Full weight in 2 days')
+  })
+
+  it('84-PS: every locale that carries the tenure and full-weight plurals carries their singulars (en and de today)', () => {
+    const dir = resolve(__dirname, '../../i18n/locales')
+    let withPlural = 0
+    for (const f of readdirSync(dir).filter((x) => x.endsWith('.json')).sort()) {
+      const m = JSON.parse(readFileSync(resolve(dir, f), 'utf-8')).membership ?? {}
+      if (m.tenure) { withPlural++; expect(m.tenureOne, `${f}: tenureOne`).toBeTruthy(); expect(m.tenureOne).not.toMatch(/\{days\}/) }
+      if (m.fullWeightIn) { expect(m.fullWeightInOne, `${f}: fullWeightInOne`).toBeTruthy(); expect(m.fullWeightInOne).not.toMatch(/\{days\}/) }
+    }
+    expect(withPlural).toBeGreaterThanOrEqual(2)
+    expect(de.membership.tenureOne).toBe('1 Tag Mitglied')
+    expect(de.membership.fullWeightInOne).toBe('Volles Gewicht in 1 Tag')
+    expect(de.membership.tenure).toMatch(/\{days\} Tage/)
   })
 
   it('signed out: only the public numbers load, and no personal read is made', async () => {

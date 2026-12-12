@@ -175,12 +175,14 @@ async function cast(p: any, choice: 'for' | 'against') {
   else { msg.value = tp('pocket.senate.voteFailed', 'Vote failed: {err}', { err: String(errText(r.error)).slice(0, 120) }); msgOk.value = false }
 }
 
+// immediate: a link (?sheet=senate) makes PocketShell open the sheet while it is still being set up, so this component is
+// created ALREADY open and a watcher that waits for a change never fires (84-PS B5). A closed sheet returns at once.
 watch(() => props.open, (o) => {
   if (!o) return
   msg.value = ''
   if (!agentDid.value && credAgents.value.length) agentDid.value = credAgents.value[0].did
   void reload()
-})
+}, { immediate: true })
 </script>
 
 <style scoped>

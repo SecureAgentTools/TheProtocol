@@ -58,10 +58,6 @@ export const EXPECTED_REFUSALS: PageRefusal[] = [
     reason: 'the mail console exists only on a registry that holds mail credentials (admin_mail_fleet.py answers 404 elsewhere, by design); the page says this registry does not manage mail' },
   { route: /^\/operator-portal$/, call: /GET \/api\/v1\/operators\/me\/lifecycle$/, status: 404,
     reason: 'the rail answers "you are not an operator" with 404 by design (operator_lifecycle.py); the portal shows the apply path' },
-  { route: /^\/(pocket\/(home|pay)|(pocket\/)?ourchat(\/[^/]+)?)$/,
-    call: /^GET \/api\/v1\/physical\/agents\/did%3Atheprotocol%3A([a-z0-9.-]+%3A)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
-    status: 404, everyTest: true, oncePerCall: true,
-    reason: 'the send sheet (Pocket home and pay, a chat thread in Pocket or on the desk) asks once per payee whether it is a machine with a physical profile, after the typed address has stood for 600 ms (PayMachineNotice); the registry answers 404 for "no physical profile" by design and the notice shows nothing. A second ask for the same payee, or one for a partly typed address, is a finding' },
 ]
 
 /** What the sweeps of this worker asked of OPEN_ADMIN_CALLS, for the run's log (reset by each spec's beforeEach). */

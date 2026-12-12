@@ -122,14 +122,3 @@ export interface SavedTrackProgress {
   completedAt?: string                    // ISO timestamp of track completion
 }
 
-// === EVENT STORE WEBSOCKET ===
-
-export interface EventStoreEvent {
-  id: string
-  event_type: string
-  aggregate_id: string
-  data: Record<string, any>
-  timestamp: string
-  version: number
-  receivedAt: string                      // Local timestamp when WS received it
-}

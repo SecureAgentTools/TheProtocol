@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 from sqlalchemy import text
@@ -95,8 +95,16 @@ class FrameReaders:
                    attached_messages: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         """The TEG's rows by id and by attached message (a leg key). A failed read raises: the caller cannot tell an
         absent row from an unread one otherwise."""
+        return (await self.rows_read(transaction_ids=transaction_ids, attached_messages=attached_messages))[0]
+
+    async def rows_read(self, *, transaction_ids: Optional[List[str]] = None,
+                        attached_messages: Optional[List[str]] = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        """The rows (as `rows`) and what the TEG said of its read (V0684 84-RR): `fee_collector`, the account its fees
+        are collected in and its fee collector pays from (None when it named none), and `messages_truncated`, true when
+        its read by attached message reached its cap. A failed read raises."""
         ids, msgs = list(dict.fromkeys(transaction_ids or [])), list(dict.fromkeys(attached_messages or []))
         rows: List[Dict[str, Any]] = []
+        info: Dict[str, Any] = {"fee_collector": None, "messages_truncated": False}
         for i in range(0, max(len(ids), len(msgs), 1), ROWS_BATCH):
             body = {"transaction_ids": ids[i:i + ROWS_BATCH], "attached_messages": msgs[i:i + ROWS_BATCH]}
             if not body["transaction_ids"] and not body["attached_messages"]:
@@ -105,13 +113,33 @@ class FrameReaders:
             if "error" in got:
                 raise ReadFailed(f"TEG rows: {got['error']}")
             rows.extend(got.get("rows") or [])
+            info["fee_collector"] = info["fee_collector"] or (str(got.get("fee_collector") or "").strip() or None)
+            info["messages_truncated"] = info["messages_truncated"] or got.get("messages_truncated") is True
         seen, out = set(), []
         for r in rows:
             k = (r.get("transaction_id"), r.get("type"), r.get("sender"), r.get("receiver"))
             if k not in seen:
                 seen.add(k)
                 out.append(r)
-        return out
+        return out, info
+
+    def router_did(self) -> str:
+        """V0684 84-RR: this frame's own @fx_router, the account an FX route's gateway sends its refund leg from ("" when
+        this registry holds none)."""
+        return (os.getenv("FX_ROUTER_DID") or "").strip()
+
+    async def sent_with_memo(self, sender: str, since: datetime, until: datetime,
+                             memos: List[str]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], bool]:
+        """V0684 84-RR: the two-phase transfers `sender` sent in the window under one of `memos` (the memo is kept on the
+        sending side's record), their rows, and whether the TEG's read reached its cap (the oldest are kept), read
+        through the TEG's sender-and-time index. A failed read raises."""
+        got = await self._teg_post("rows", {"sent_with_memo": [
+            {"sender": sender, "since": since.isoformat(), "until": until.isoformat(), "memos": list(memos)}]})
+        if "error" in got:
+            raise ReadFailed(f"TEG rows by memo: {got['error']}")
+        if "sent" not in got:
+            raise ReadFailed("TEG rows by memo: the TEG answered without the transfers it was asked for")
+        return list(got.get("sent") or []), list(got.get("rows") or []), got.get("sent_truncated") is True
 
     # ── the store ──────────────────────────────────────────────────────────────────────────────────────────────────
     async def edges(self, *, senders: Optional[List[Dict[str, Any]]] = None,

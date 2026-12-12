@@ -16,6 +16,9 @@ import { flushPromises, mount } from '@vue/test-utils'
  * V0683 83-DX: a cancel that met the removal at its time names the devices it kept and the ones the removal already took;
  * the dialog carries no "declined" text (its prompt cannot be declined).
  * BASE (a089184e7): such a cancel read as a whole cancel; the dialog carried a declined text no answer could show.
+ * V0684 84-DA: a sentence that opens with a device with no name starts with a capital, as the approver lines name it;
+ * a name a person chose stays as they wrote it.
+ * BASE (fe0bba062): "a device with no name is removed from your account ..." in lower case.
  */
 const h = vi.hoisted(() => ({
   cancel: vi.fn(), devApprove: vi.fn(), check: vi.fn(), canSign: false,
@@ -75,6 +78,14 @@ describe("the account's waiting device removals", () => {
     expect(admin.find('[data-testid="wr-removals"]').text()).toContain('2 device removals wait')
     expect(admin.find('[data-testid="wr-removal-drm_b"]').text()).toContain('is removed from your account')
     expect(admin.find('[data-testid="wr-removal-drm_b"]').text()).toContain('Support asked it, as an account recovery.')
+  })
+
+  it('a sentence that opens with a device with no name starts with a capital; a chosen name stays as written', () => {
+    const w = open([{ ...REMOVAL, kind: 'delete', devices: [{ id: 6, name: null }] }])
+    expect(w.find('[data-testid="wr-removal-drm_a"]').text()).toContain('A device with no name is removed from your account on ')
+    const named = open([{ ...REMOVAL, devices: [{ id: 5, name: 'pixel of mine' }, { id: 6, name: null }] }])
+    expect(named.find('[data-testid="wr-removal-drm_a"]').text())
+      .toContain('pixel of mine, a device with no name stops confirming actions for you on ')
   })
 
   it('nothing is shown while nothing waits', () => {

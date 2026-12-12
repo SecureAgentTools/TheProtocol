@@ -98,18 +98,21 @@ function copy(text: string) {
 .pc-title :deep(svg) { width: 1.05rem; height: 1.05rem; color: var(--nc-primary, #00d4ff); }
 .pc-lead { font-size: 0.84rem; opacity: 0.85; line-height: 1.45; }
 .pc-step { display: flex; gap: 0.6rem; margin-top: 0.9rem; }
+/* V0684 84-PB (B2): the step's text column may shrink to the screen; without it the one-line address set its width and
+   the page was 156 px wider than a 390 px phone, with the address cut off. The address wraps, so it can be read whole. */
+.pc-step > div { flex: 1 1 auto; min-width: 0; }
 .pc-n { flex: 0 0 auto; width: 1.6rem; height: 1.6rem; border-radius: 50%; display: grid; place-items: center; background: rgba(0,212,255,0.12); color: var(--nc-primary, #00d4ff); font-weight: 800; font-size: 0.8rem; }
 .pc-step b { font-size: 0.86rem; }
 .pc-step p { font-size: 0.78rem; opacity: 0.8; margin: 0.25rem 0 0; line-height: 1.45; }
 .pc-url-row { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.4rem; }
-.pc-url { flex: 1 1 auto; min-width: 0; overflow-x: auto; white-space: nowrap; background: rgba(0,0,0,0.35); border: 1px solid rgba(0,212,255,0.3); border-radius: 10px; padding: 0.55rem 0.7rem; font-size: 0.74rem; }
+.pc-url { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; background: rgba(0,0,0,0.35); border: 1px solid rgba(0,212,255,0.3); border-radius: 10px; padding: 0.55rem 0.7rem; font-size: 0.74rem; }
 .pc-copy { flex: 0 0 auto; width: 44px; height: 44px; border-radius: 10px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); color: #e6edf3; display: grid; place-items: center; cursor: pointer; }
 .pc-copy :deep(svg) { width: 0.95rem; height: 0.95rem; }
 .pc-note { font-size: 0.7rem; opacity: 0.6; }
-.pc-note code, .pc-honest code { font-size: 0.68rem; background: rgba(255,255,255,0.06); border-radius: 5px; padding: 0.05rem 0.3rem; }
+.pc-note code, .pc-honest code { overflow-wrap: anywhere; font-size: 0.68rem; background: rgba(255,255,255,0.06); border-radius: 5px; padding: 0.05rem 0.3rem; }
 .pc-honest { display: flex; gap: 0.5rem; margin-top: 1rem; background: rgba(251,191,36,0.07); border: 1px solid rgba(251,191,36,0.3); border-radius: 12px; padding: 0.6rem 0.7rem; }
 .pc-honest :deep(svg) { width: 1.1rem; height: 1.1rem; color: #fbbf24; flex: 0 0 auto; margin-top: 0.1rem; }
-.pc-honest p { font-size: 0.74rem; margin: 0; line-height: 1.45; }
+.pc-honest p { min-width: 0; font-size: 0.74rem; margin: 0; line-height: 1.45; }
 .pc-alt { margin-top: 0.9rem; border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 0.6rem 0.7rem; }
 .pc-alt b { font-size: 0.8rem; }
 .pc-alt p { font-size: 0.74rem; opacity: 0.8; margin: 0.25rem 0 0; }

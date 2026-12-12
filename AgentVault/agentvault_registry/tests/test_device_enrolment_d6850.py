@@ -326,8 +326,10 @@ def test_a_code_does_not_approve_a_new_device(monkeypatch):
     asked = body_of(register(db, body))["step_up"]["challenge_id"]
     ch = next(o for o in db.challenges("device_add") if o.id == asked)
     ch.status, ch.method = "approved", "totp"
-    answer = register(db, body, confirm=asked)
-    assert status_of(answer) == 428 and "not a code" in body_of(answer)["step_up"]["reason"]
+    with pytest.raises(HTTPException) as e:      # V0684 84-DA: the press ends there, and nobody is asked again
+        register(db, body, confirm=asked)
+    assert e.value.status_code == 403 and "not a code" in e.value.detail
+    assert len(db.challenges("device_add")) == 1
     assert not db.wrote(*ENROL_WRITES)
 
 

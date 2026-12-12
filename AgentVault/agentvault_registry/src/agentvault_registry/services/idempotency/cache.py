@@ -374,6 +374,43 @@ async def idempotency_lookup(
         return None, None
 
 
+async def idempotency_answer(
+    scope: str,
+    idempotency_key: Optional[str],
+    body: dict,
+    *,
+    principal: str,
+) -> Optional[dict]:
+    """V0684 83-EA: the answer kept for this key, body and caller, read without claiming anything, or None (no key, no
+    answer kept, a claim still running, another body, or a store that cannot be read). A route asks this before a check
+    that would otherwise ask its person again about a request that already succeeded; on None it goes on to
+    idempotency_lookup as before."""
+    if not idempotency_key:
+        return None
+    _caller(principal)
+    try:
+        from agentvault_registry.background_tasks.leader import get_redis
+        redis = await get_redis()
+        if redis is None:
+            return None
+        ck = _cache_key(scope, idempotency_key, principal)
+        bh = _record_hash(principal, body)
+        raw = await redis.get(ck)
+        if raw is not None:
+            kept = json.loads(raw)
+            if isinstance(kept, dict) and kept.get("body_hash") == bh and "response" in kept:
+                return kept.get("response")
+            return None
+        rec = await _durable("read", lambda d: d.get(scope, _durable_key(idempotency_key, principal),
+                                                     unscoped_key=idempotency_key))
+        if isinstance(rec, dict) and rec.get("state") == "answer" and rec.get("body_hash") == bh:
+            return rec.get("payload")
+        return None
+    except Exception as e:  # noqa: BLE001 — no answer read is no answer: the route checks as before
+        logger.warning(f"[idempotency] answer read failed ({type(e).__name__}); the route checks as before")
+        return None
+
+
 async def _legacy_from_durable(redis, ck: str, claim: str, rec: dict, bh: str, idempotency_key: str,
                                scope: str) -> Tuple[Optional[dict], Optional[str]]:
     """idempotency_lookup's answer from a durable record Redis had lost: a kept answer is replayed and put back; a claim

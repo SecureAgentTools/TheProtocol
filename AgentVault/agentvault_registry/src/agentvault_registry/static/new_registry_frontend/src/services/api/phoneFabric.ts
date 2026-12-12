@@ -46,7 +46,9 @@ export const phoneFabricApi = {
    *  only the admin list — a non-admin owner silently never saw their agents'
    *  phone sessions (F5). The client interceptor carve-out sends the agent token. */
   async mySessions(): Promise<{ sessions: PhoneSession[]; total: number }> {
-    const { data } = await apiClient.get('/phone/sessions/mine')
+    // V0684 83-PF: a 403 is an answer here (an agent suspended or revoked reads nothing with its own credentials); the
+    // caller says it in place, so no global "Access Denied" notice stands beside it
+    const { data } = await apiClient.get('/phone/sessions/mine', { expectedStatuses: [403] })
     return data
   },
   async endMine(sid: string): Promise<{ ok?: boolean; status?: string }> {

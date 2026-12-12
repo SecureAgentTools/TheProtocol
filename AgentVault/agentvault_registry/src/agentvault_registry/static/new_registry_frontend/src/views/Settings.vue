@@ -59,6 +59,7 @@ import NotificationsPanel from '@/components/settings/NotificationsPanel.vue'
 import PocketNotificationLog from '@/views/pocket/PocketNotificationLog.vue'
 import InvitationsPanel from '@/components/settings/InvitationsPanel.vue'
 import SpendApprovalsPanel from '@/components/settings/SpendApprovalsPanel.vue'
+import DeviceConfirmationsPanel from '@/components/settings/DeviceConfirmationsPanel.vue'   // V0684 84-DA
 import AuditAccessPanel from '@/components/settings/AuditAccessPanel.vue'
 import { auditGrantsApi } from '@/services/api/auditGrants'
 import { loadRegistryConfig } from '@/composables/useRegistryConfig'
@@ -1872,7 +1873,12 @@ async function loadInviteVisibility() {
       </div>
 
       <!-- ═══ APPROVALS (B3) — the spend step-up queue ═══ -->
+      <!-- V0684 84-DA: and the device confirmations (a new device, a key's removal, an account recovery): where each is
+           answered, with what, and the way out -->
       <div v-if="activeTab === 'approvals'" class="st-col">
+        <div class="st-card">
+          <DeviceConfirmationsPanel />
+        </div>
         <div class="st-card">
           <SpendApprovalsPanel />
         </div>

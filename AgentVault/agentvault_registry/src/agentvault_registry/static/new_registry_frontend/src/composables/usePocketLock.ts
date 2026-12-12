@@ -12,8 +12,9 @@ import {
   credentialVault, vaultKeyFromPrf, deviceVaultKey, newVaultSalt, b64uToBuf as vB64uToBuf,
 } from '@/services/credentialVault'
 // V0683 83-DW: the registration loop lives in services/cockpit/deviceEnrol (the desk's queue uses it too); exported here as before
-import { registerDeviceCredential } from '@/services/cockpit/deviceEnrol'
+import { askAgainAt, registerDeviceCredential, shownMinute } from '@/services/cockpit/deviceEnrol'
 import { refusalMessage } from '@/services/api/refusal'
+import { appLocale } from '@/services/appLocale'   // V0684 84-DA: the time a new ask opens, on this device's clock
 export { registerDeviceCredential }
 
 const KEY = 'pk_biolock'          // { enabled: true, credId: <b64url>, prf?: boolean }
@@ -26,8 +27,10 @@ const busy = ref(false)
 let hiddenAt = 0
 let wired = false
 
-/** Where this device's server-side registration stands: the lock itself is local and works either way. */
-export type ServerEnrolState = 'idle' | 'waiting_device' | 'registered' | 'timed_out' | 'needs_code' | 'refused' | 'skipped'
+/** Where this device's server-side registration stands: the lock itself is local and works either way. V0684 84-DA:
+ *  `limited`, refused by the hourly limit on new-device asks (the note says when this device can ask again). */
+export type ServerEnrolState = 'idle' | 'waiting_device' | 'registered' | 'timed_out' | 'needs_code' | 'refused' | 'limited'
+  | 'skipped'
 const serverEnrol = ref<{ state: ServerEnrolState; note: string }>({ state: 'idle', note: '' })
 
 function b64uToBuf(s: string): ArrayBuffer {
@@ -181,7 +184,9 @@ export function usePocketLock() {
         const out = await registerDeviceCredential(
           // V0683 83-PC: while this device waits (or asks a code) the registry answers 428, which the enrolment reads
           // and says beside the key on every try: an answer, never the client's global alarm
-          (b) => apiClient.post('/liability/webauthn/register', b, { expectedStatuses: [428] }),
+          // V0684 84-DA: and the hourly limit's 429, said beside the key with when a new ask opens (no rate-limit notice),
+          // and the registry's end of a press whose ask lapsed (410), said as the ask lapsed
+          (b) => apiClient.post('/liability/webauthn/register', b, { expectedStatuses: [410, 428, 429], quietRateLimit: true }),
           {
             attestation_object: bufToB64u(cred.response.attestationObject),
             client_data_json: bufToB64u(cred.response.clientDataJSON),
@@ -190,10 +195,11 @@ export function usePocketLock() {
             serverEnrol.value = {
               state: 'waiting_device',
               // V0683 83-DW: the approving device's person types the code this device shows (it is not shown there)
-              note: 'Approve this new device on one of your enrolled devices: open Approvals there (on a phone, Pocket, '
-                + 'then Approvals; on a desk, Pocket mode, then Approvals)'
+              // V0684 84-DA: with what (that device's fingerprint): a device that is not enrolled cannot approve it
+              note: "Approve this new device on one of your enrolled devices, with that device's fingerprint or screen lock: "
+                + 'open Approvals there (on a phone, Pocket, then Approvals; on a desk, Pocket mode, then Approvals)'
                 + (code ? ` and type the code ${code} shown here` : ' and type the code this device shows')
-                + '. This screen finishes by itself.',
+                + '. A device that is not enrolled cannot approve it. This screen finishes by itself.',
             }
           },
           {
@@ -209,9 +215,16 @@ export function usePocketLock() {
           ? { state: 'registered', note: '' }
           : out === 'needs_code'
             ? { state: 'needs_code', note: 'A first device on an account with 2FA takes a current authenticator code. Enrol again to enter one.' }
-            : { state: 'timed_out', note: 'No enrolled device approved this one in time. Enrol again to ask once more.' }
+            // V0684 84-DA: the registry ended the press's one ask (it lapsed), and nobody was asked again
+            : { state: 'timed_out', note: "This device's ask lapsed: no enrolled device approved it while the ask was open. "
+                + 'Enrol again to ask once more; each ask counts toward an hourly limit.' }
       } catch (e: any) {
-        serverEnrol.value = { state: 'refused', note: refusalMessage(e, 'The registry refused this device.') }   // V0683 83-DW: in words
+        // V0683 83-DW: in words. V0684 84-DA: the hourly limit on new-device asks says when this device can ask again
+        const again = askAgainAt(e)
+        serverEnrol.value = again
+          ? { state: 'limited', note: 'This account asked to add a new device as often as an hour allows. '
+              + `This device can ask again at ${shownMinute(again).toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit' })}.` }
+          : { state: 'refused', note: refusalMessage(e, 'The registry refused this device.') }
         console.warn('[pocket-lock] biometric enrolled locally but not registered server-side', e)
       }
       return true

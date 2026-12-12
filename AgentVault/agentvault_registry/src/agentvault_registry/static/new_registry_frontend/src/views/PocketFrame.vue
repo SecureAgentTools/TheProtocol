@@ -136,9 +136,11 @@
         <li v-for="d in devices" :key="d.id" class="pf-dev">
           <Icon :name="d.platform === 'web' ? 'mdi:devices' : 'mdi:cellphone'" class="pf-dev-ico" />
           <div class="pf-dev-body">
-            <div class="pf-dev-title">{{ d.label || '(unlabeled)' }} <span class="pf-tag">{{ d.rail }}</span>
+            <div class="pf-dev-title" :data-testid="`pf-dev-name-${d.id}`">{{ rowName(d) }} <span class="pf-tag">{{ d.rail }}</span>
+              <span v-if="isThisDevice(d)" class="pf-tag" :data-testid="`pf-this-device-${d.id}`">this device</span>
               <span v-if="d.paired_key" class="pf-tag" :data-paired="d.paired_key_active ? 'active' : 'revoked'">{{ d.paired_key_active ? 'paired key' : 'key revoked' }}</span>
               <span v-if="d.removal" class="pf-tag pf-tag-wait" data-testid="pf-removal-wait">removal waits</span></div>
+            <div v-if="keyFacts(d)" class="pf-muted pf-dev-key" :data-testid="`pf-key-facts-${d.id}`">{{ keyFacts(d) }}</div>
             <div class="pf-mono pf-muted pf-dev-target">{{ d.target }}</div>
           </div>
           <button class="pf-btn pf-btn-icon pf-btn-danger" title="Remove device" @click="askRemove(d)"><Icon name="mdi:trash-can-outline" /></button>
@@ -192,8 +194,10 @@ import ConfirmActionModal from '@/components/common/ConfirmActionModal.vue'
 import StepUpConfirm from '@/components/membership/StepUpConfirm.vue'   // V0683 83-DW
 import { refusalMessage } from '@/services/api/refusal'   // V0683 83-DW
 import WaitingRemovals from '@/components/cockpit/WaitingRemovals.vue'   // V0683 83-DW
-import { waitingRemovals } from '@/services/cockpit/deviceKey'
+import { waitingRemovals, deviceName, approverOf, approverFacts, type DeviceRow } from '@/services/cockpit/deviceKey'
 import { useThisDeviceApproval } from '@/composables/useThisDeviceApproval'
+import { useI18n } from '@/composables/useI18n'
+import { pocketCredentialId } from '@/composables/usePocketLock'
 import { devicePushApi, randomNtfyTopic, type PushDevice } from '@/services/api/devicePush'
 import { parseStepUp, type StepUpChallenge } from '@/services/membership/membership'
 import { developerApi } from '@/services/api/developer'
@@ -256,6 +260,24 @@ async function wpUnsubscribe() {
 }
 
 const devices = ref<PushDevice[]>([])
+// V0684 84-DA: each device as the approvals name it, so the device a way out names is the one found here: a row with only
+// the name every unnamed device was once given ("This device", which on any other device reads as that one) is a device
+// with no name, the row whose key this browser holds says so, and a row that holds an enrolled key carries what the
+// approver lines say of it (phone or desk, enrolled, last used)
+const { t: tr, tp: trp, locale: trLocale } = useI18n()
+const keyWords = computed(() => ({ t: tr, tp: trp, locale: String(trLocale.value || appLocale() || 'en') }))
+const keyRow = (d: PushDevice) => d as unknown as DeviceRow
+function rowName(d: PushDevice): string {
+  return deviceName(d.label) || tr('cockpit.decide.unnamedKey', 'A device with no name')
+}
+function isThisDevice(d: PushDevice): boolean {
+  const cred = keyRow(d).webauthn_credential_id
+  return !!cred && cred === pocketCredentialId()
+}
+function keyFacts(d: PushDevice): string {
+  const k = keyRow(d)
+  return k.webauthn_enrolled && k.webauthn_credential_id ? approverFacts(approverOf(k), keyWords.value) : ''
+}
 // §FESUITE (the failing-reads census, 2026-10-04): with the devices' read failed the list said "No push devices yet"
 const devicesFailed = ref(false)
 const loading = ref(true)
@@ -531,8 +553,9 @@ onMounted(() => { load(); wpRefresh() })   // wpRefresh: reflect this device's r
 .pf-dev { display: flex; align-items: center; gap: 0.65rem; background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.05); border-radius: 11px; padding: 0.6rem 0.75rem; }
 .pf-dev-ico { width: 1.3rem; height: 1.3rem; opacity: 0.8; flex: 0 0 auto; }
 .pf-dev-body { flex: 1 1 auto; min-width: 0; }
-.pf-dev-title { font-size: 0.9rem; display: flex; align-items: center; gap: 0.4rem; }
+.pf-dev-title { font-size: 0.9rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
 .pf-dev-target { font-size: 0.72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pf-dev-key { font-size: 0.75rem; margin: 0.1rem 0; }
 .pf-tag { font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.04em; background: rgba(0,212,255,0.14); color: var(--nc-primary, #00d4ff); padding: 0.08rem 0.4rem; border-radius: 5px; }
 .pf-empty { display: flex; align-items: center; gap: 0.6rem; padding: 1.1rem 0.5rem; opacity: 0.55; font-size: 0.85rem; justify-content: center; text-align: center; }
 .pf-empty-ico { width: 1.4rem; height: 1.4rem; flex: 0 0 auto; }

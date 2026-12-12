@@ -235,3 +235,48 @@ describe('who the reader is on the order (finding 6 and the signed-out nit)', ()
   })
 })
 
+
+// ── 83-GV (the sandbox pass of the page) ──────────────────────────────────────────────────────────────────────────────────────
+
+describe('the line under the sections adds to the line at the top, or is not there', () => {
+  beforeEach(() => { h.guild = {}; h.route.params = { id: 'gwo_1' } })
+  const read = (status: string, extra: Record<string, unknown> = {}) =>
+    ({ order: { ...base, status, worker_did: WORKER, deliverable: { text: 'x' }, ...extra }, bids: [], events: [ev(1, 'posted')], names: {} })
+  const OTHER = 'did:theprotocol:eu.theprotocol.cloud:someone-else'
+
+  it('a signed-out visitor is told to sign in, and is not told to pick an agent they cannot have (RED before)', async () => {
+    const w = await page(read('submitted'), null)
+    expect(w.get('[data-testid="gop-role"]').text()).toContain('Sign in')
+    expect(w.find('[data-testid="gop-gate"]').exists()).toBe(false)
+    expect(w.text()).not.toContain('Pick an acting agent')
+  })
+
+  it('an observer reads that they are neither party once, not twice (RED before)', async () => {
+    const w = await page(read('disputed'), OTHER)
+    expect(w.find('[data-testid="gop-gate"]').exists()).toBe(false)
+    expect(w.text().match(/neither the poster nor the worker/g)?.length).toBe(1)
+  })
+
+  it('signed in with no acting agent: the top line alone asks for one (RED before)', async () => {
+    h.guild.detail = vi.fn(async () => read('submitted'))
+    h.auth = { token: 'tok', isAuthenticated: true, user: { id: 6 }, isAdmin: false, agentToken: null, activeAgent: null }
+    const w = mount(GuildOrderPage, opts)
+    await flushPromises()
+    expect(w.find('[data-testid="gop-gate"]').exists()).toBe(false)
+    expect(w.text().match(/Pick an acting agent/g)?.length).toBe(1)
+  })
+
+  it("an owner of a party agent, acting as another one: the top line names the agent, and nothing says they are no party (RED before)", async () => {
+    const w = await page(read('submitted', { my_parties: [{ role: 'poster', via: 'agent', agent_did: POSTER, name: 'My poster' }] }), OTHER)
+    expect(w.get('[data-testid="gop-role"]').text()).toContain('My poster')
+    expect(w.find('[data-testid="gop-gate"]').exists()).toBe(false)
+  })
+
+  it('the control: a party still reads what the order waits for', async () => {
+    const poster = await page(read('awarded'), POSTER)
+    expect(poster.get('[data-testid="gop-gate"]').text()).toContain('waiting on the worker to deliver')
+    h.guild = {}
+    const worker = await page(read('submitted'), WORKER)
+    expect(worker.get('[data-testid="gop-gate"]').text()).toContain('waiting on the poster to verify')
+  })
+})

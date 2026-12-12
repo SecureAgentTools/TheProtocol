@@ -62,13 +62,7 @@
     <!-- Says how many of how many, so a search that hides 600 rows is legible
          rather than looking like a short vault. -->
     <p v-if="credAgents.length" class="asl-note" data-testid="asl-count">
-      {{ q
-         ? tp('pocket.agentSheet.showingOf', 'Showing {n} of {total}',
-              { n: String(filtered.length), total: String(credAgents.length) })
-         : viaSessionCount
-           ? tp('pocket.agentSheet.actable', '{n} agents you can act as, {m} through your session',
-                { n: String(credAgents.length), m: String(viaSessionCount) })
-           : tp('pocket.agentSheet.stored', '{n} stored credentials', { n: String(credAgents.length) }) }}
+      {{ countText }}
     </p>
     <p v-if="msg" class="asl-note asl-warn" data-testid="asl-msg">{{ msg }}</p>
   </div>
@@ -107,6 +101,22 @@ const filtered = computed(() => {
     (a.name || '').toLowerCase().includes(needle)
     || a.did.toLowerCase().includes(needle)
     || (a.registry_url || '').toLowerCase().includes(needle))
+})
+
+// 84-PS B7: one agent or one credential is said in the singular, from its own key in every locale (a template that bakes in
+// the plural reads "1 agents you can act as"; most languages inflect the noun, so the singular is a text of its own, not a rule)
+const countText = computed<string>(() => {
+  const total = credAgents.value.length
+  const n = String(total)
+  if (q.value) return tp('pocket.agentSheet.showingOf', 'Showing {n} of {total}', { n: String(filtered.value.length), total: n })
+  if (viaSessionCount.value) {
+    return total === 1
+      ? t('pocket.agentSheet.actableOne', '1 agent you can act as, 1 through your session')
+      : tp('pocket.agentSheet.actable', '{n} agents you can act as, {m} through your session', { n, m: String(viaSessionCount.value) })
+  }
+  return total === 1
+    ? t('pocket.agentSheet.storedOne', '1 stored credential')
+    : tp('pocket.agentSheet.stored', '{n} stored credentials', { n })
 })
 
 const shorten = (d: string) => (d && d.length > 26 ? `${d.slice(0, 16)}…${d.slice(-6)}` : d)

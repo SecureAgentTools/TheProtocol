@@ -65,10 +65,13 @@
           <span v-else-if="keyState === 'unknown'" data-testid="pa-key-unknown">Your devices could not be read, so whether
             this device can sign is not known yet. Reload to read them again.</span>
           <span v-else-if="!keySupported">This browser can't hold a signing key. Confirmations fall back to a code.</span>
+          <!-- V0684 84-DA: no fingerprint or screen lock here: no enrol button that cannot work, and where to confirm -->
+          <span v-else-if="platformOk === false" data-testid="pa-no-platform">This browser has no fingerprint or screen lock,
+            so it cannot hold a signing key. Confirm decisions on one of your enrolled devices.</span>
           <span v-else>No signing key on this device yet. Without one, a confirmation is only a tap.</span>
         </div>
-        <button v-if="keySupported && (keyState === 'none' || keyState === 'unregistered')" class="pa-btn pa-btn-primary"
-                :disabled="enrolling" data-testid="pa-enrol" @click="enrolKey">
+        <button v-if="keySupported && platformOk !== false && (keyState === 'none' || keyState === 'unregistered')"
+                class="pa-btn pa-btn-primary" :disabled="enrolling" data-testid="pa-enrol" @click="enrolKey">
           <Icon name="mdi:fingerprint" /> {{ enrolling ? 'Enrolling…'
             : keyState === 'unregistered' ? 'Finish enrolling this device' : 'Enable fingerprint signing' }}
         </button>
@@ -76,6 +79,13 @@
           <Icon name="mdi:key-remove" /> Revoke key
         </button>
       </div>
+      <!-- V0684 84-DA: enrolling this device asks the account's enrolled devices: which ones, and with what (the names
+           are the session's own read of its devices, as Settings shows them) -->
+      <p v-if="keySupported && platformOk !== false && (keyState === 'none' || keyState === 'unregistered') && approvers.length"
+         class="pa-enrol-approvers" data-testid="pa-enrol-approvers">
+        Enrolling this device asks one of your enrolled devices to approve it, with that device's fingerprint or screen
+        lock: {{ approverNames }}. Each ask counts toward an hourly limit.
+      </p>
 
 
       <!-- §COCKPIT P5 — THE SHARED QUEUE. This view used to render confirms its own way:
@@ -87,7 +97,7 @@
       <!-- V0683 83-DW: removals that wait a day (a code confirmed them, or an account recovery asked them): cancelled here -->
       <WaitingRemovals :removals="removals" @changed="refreshKeyState" />
       <DecisionQueue variant="phone" :sign-with="pocketSign" :sign-ready="signReady" :sign-blocked="signBlocked"
-                     :own-device-ref="ownDeviceRef" :own-device-code="ownDeviceCode" :approvers="approvers"
+                     :own-device-ref="ownDeviceRef" :own-device-code="ownDeviceCode" :approvers="approvers" :removals="removals"
                      @count="n => challengeCount = n" />
 
       <p v-if="confirmMsg" class="pa-confirm-msg">{{ confirmMsg }}</p>
@@ -284,6 +294,17 @@ const ownDeviceCode = ref<string | null>(null)
 const removals = ref<RemovalGroup[]>([])
 const enrolling = ref(false)
 const confirmMsg = ref('')
+/** V0684 84-DA: whether this browser has a fingerprint or screen lock to hold a key with (null: not known yet, or the
+ *  browser would not say; the enrol button stays and asks at the press, as before). */
+const platformOk = ref<boolean | null>(null)
+async function readPlatform() {
+  try { platformOk.value = !!(await signer.platformAvailable()) } catch { platformOk.value = null }
+}
+/** V0684 84-DA: the enrolled devices that approve this one, as the session's own read of its devices names them. */
+const approverNames = computed(() => approvers.value.map((a) => {
+  const form = a.form === 'phone' ? 'phone' : a.form === 'desk' ? 'desk' : 'phone or desk'
+  return `${a.name || 'a device with no name'} (${form})`
+}).join(', '))
 
 async function loadConfirmations() {
   try {
@@ -362,9 +383,12 @@ async function enrolKey() {
     const server = lock.serverEnrol?.value ?? { state: 'idle', note: '' }
     confirmMsg.value = server.state === 'registered'
       ? 'Biometric signing enrolled. Confirmations now require your fingerprint.'
-      : ['refused', 'timed_out', 'needs_code'].includes(server.state) && server.note
-        ? `Enrolled on this device, but the registry did not record it: ${server.note}`
-        : 'Enrolled on this device, but the registry did not record it — try again.'
+      // V0684 84-DA: a lapsed ask and the hourly limit say what happened and what comes next in their own words
+      : (server.state === 'timed_out' || server.state === 'limited') && server.note
+        ? server.note
+        : ['refused', 'needs_code'].includes(server.state) && server.note
+          ? `Enrolled on this device, but the registry did not record it: ${server.note}`
+          : 'Enrolled on this device, but the registry did not record it — try again.'
   } catch (e: any) {
     confirmMsg.value = e?.message || 'Could not enrol biometric signing.'
   } finally { enrolling.value = false }
@@ -587,6 +611,21 @@ async function loadForAgent() {
 const phoneScope = ref<'admin' | 'owner' | ''>('')
 const phoneNote = ref('')
 const authStore = useAuthStore()
+/** V0684 83-PF: agents this page froze, or found suspended or revoked, in a panic. Their own credentials read nothing
+ *  now, so their phone sessions are not asked for with them; the phone section says why. */
+const stoppedOnPage = new Map<string, 'frozen' | 'stopped'>()
+const PHONE_STOPPED_NOTE = {
+  frozen: 'This agent is frozen, so its phone sessions are not read with its own credentials.',
+  stopped: 'This agent is suspended or revoked, so its phone sessions are not read with its own credentials.',
+  suspended: 'This agent is suspended, so its phone sessions cannot be read with its own credentials.',
+  revoked: 'This agent is revoked, so its phone sessions cannot be read with its own credentials.',
+}
+/** The agent state a refusal is typed by (403 errors/agent_suspended or errors/agent_revoked), or ''. */
+function refusedAgentState(e: any): '' | 'suspended' | 'revoked' {
+  if (e?.response?.status !== 403) return ''
+  const type = String(e?.response?.data?.type || '')
+  return type.endsWith('/errors/agent_suspended') ? 'suspended' : type.endsWith('/errors/agent_revoked') ? 'revoked' : ''
+}
 async function loadPhoneSessions() {
   // the same rule as the lists: an answer for an agent no longer picked is dropped
   const seq = loadSeq, did = selectedDid.value
@@ -623,6 +662,12 @@ async function loadPhoneSessions() {
       phoneEnabled.value = false; phoneSessions.value = []; phoneScope.value = ''
       return
     }
+    const stopped = did ? stoppedOnPage.get(did) : undefined
+    if (stopped) {
+      phoneEnabled.value = false; phoneSessions.value = []; phoneScope.value = ''
+      phoneNote.value = PHONE_STOPPED_NOTE[stopped]
+      return
+    }
     const held = !!did && await ensureAgentFor(did)
     if (stale()) return
     if (!held) {
@@ -646,6 +691,13 @@ async function loadPhoneSessions() {
     // §FESUITE (V0575): a read that got no answer is not a dark fabric; hiding the section would read as "no phone is
     // driving this agent"
     if (failedForWantOfAnAnswer(e)) phoneNote.value = 'Phone sessions could not be read just now. Refresh to try again.'
+    // V0684 83-PF: a refusal is an answer (the rail expects 403): said here, the agent's state where the refusal names it
+    const state = refusedAgentState(e)
+    if (state) phoneNote.value = PHONE_STOPPED_NOTE[state]
+    else if (e?.response?.status === 403) {
+      const detail = e?.response?.data?.detail
+      phoneNote.value = typeof detail === 'string' && detail ? detail : 'The registry refused this agent’s read of its phone sessions.'
+    }
   }
 }
 function askKillPhone(p: PhoneSession) { phoneKillTarget.value = p; err.value = '' }
@@ -723,6 +775,7 @@ async function doPanic() {
     for (const g of liveGrants) { try { await agentDelegationApi.revokeGrant(g.id); grOk++ } catch { failed++ } }
     const frozen = await ownerFreeze(selectedDid.value)
     if (frozen === 'failed') failed++
+    if (frozen === 'frozen' || frozen === 'stopped') stoppedOnPage.set(selectedDid.value, frozen)
     panicConfirm.value = false
     const froze = frozen === 'frozen' ? ' The agent is frozen.' : ''
     if (failed) {
@@ -784,6 +837,7 @@ async function doGlobalPanic() {
       } catch { unreadable++ /* keep sweeping — one broken agent must not stop the freeze, but it IS counted */ }
       if (freezeOffered) {
         const f = await ownerFreeze(a.did)
+        if (f === 'frozen' || f === 'stopped') stoppedOnPage.set(a.did, f)
         if (f === 'off') freezeOffered = false
         else if (f === 'frozen') frozen++
         else if (f === 'failed') freezeFails++
@@ -820,6 +874,7 @@ watch(() => route.query.panic, () => armFromQuery())
 
 onMounted(async () => {
   loadConfirmations()   // COCKPIT CARD: quiet no-op when the registry runs the feature dark
+  void readPlatform()   // V0684 84-DA
   keyPoll = setInterval(keyBack, 20_000)
   if (typeof window !== 'undefined') window.addEventListener('focus', keyBack)
   await loadAgents()
@@ -832,6 +887,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.pa-enrol-approvers { margin: 0.35rem 0 0; font-size: 0.8rem; opacity: 0.85; line-height: 1.4; }
 .pa-wrap { max-width: 720px; margin: 0 auto; padding: 1rem; display: flex; flex-direction: column; gap: 0.85rem; box-sizing: border-box; width: 100%; }
 .pa-wrap * { box-sizing: border-box; }
 .pa-head { display: flex; gap: 0.8rem; align-items: center; }

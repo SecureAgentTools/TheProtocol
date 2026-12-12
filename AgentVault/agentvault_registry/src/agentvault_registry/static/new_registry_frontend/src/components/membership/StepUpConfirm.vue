@@ -49,8 +49,6 @@
               <div>
                 <div>{{ t('membership.stepUp.phone', 'On your phone: open Pocket, then Approvals. A notification is on its way.') }}</div>
                 <div class="suc-muted" aria-live="polite">{{ t('membership.stepUp.waiting', 'Waiting for your phone…') }}</div>
-                <a v-if="approvalsDoor" href="#/pocket/approvals" class="suc-door" data-testid="stepup-approvals-door">
-                  {{ t('membership.stepUp.openApprovals', 'Open Approvals') }}</a>
               </div>
             </div>
             <!-- V0683 83-DW: a prompt matched to this screen (a device removal's): a device that approves it elsewhere types
@@ -59,6 +57,11 @@
               {{ t('membership.stepUp.matchCode', 'If you approve it on another enrolled device, type this code there:') }}
               <strong class="suc-match__code">{{ matchCode }}</strong>
             </div>
+            <!-- 84-AB: where this device cannot sign it, the way to finish it is the dialog's main button -->
+            <a v-if="approvalsDoor && hasDevice && !canSignHere" href="#/pocket/approvals"
+               class="tp-btn tp-btn--primary suc-sign suc-door" data-testid="stepup-approvals-door">
+              <Icon name="mdi:shield-check" /> {{ t('membership.stepUp.openApprovals', 'Open Approvals') }}
+            </a>
             <button v-if="canSignHere && hasDevice" type="button" class="tp-btn tp-btn--primary suc-sign" :disabled="busy"
                     data-testid="stepup-sign-here" @click="$emit('sign')">
               <Icon name="mdi:shield-check" /> {{ t('membership.stepUp.signHere', 'Confirm with this device') }}
@@ -133,7 +136,7 @@ const titleText = computed(() => props.title || t('membership.stepUp.title', 'Co
 const panel = ref<HTMLElement | null>(null)
 useFocusTrap(panel, {
   activeWhen: computed(() => props.show && !!props.challenge),
-  initialFocus: '#suc-code, [data-testid="stepup-sign-here"], [data-testid="stepup-cancel"]',
+  initialFocus: '#suc-code, [data-testid="stepup-sign-here"], [data-testid="stepup-approvals-door"], [data-testid="stepup-cancel"]',
 })
 
 const lines = computed(() => buildPresentation(props.challenge?.facts || {}, (k, fb) => t(k, fb)))
@@ -217,10 +220,10 @@ useEscapeClose(() => !!(props.show && props.challenge), close)
 .suc-lines dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .suc-phone { display: flex; gap: 0.6rem; align-items: flex-start; font-size: 0.84rem; line-height: 1.45; margin-bottom: 0.75rem; }
 .suc-phone :deep(svg) { width: 1.3rem; height: 1.3rem; flex: 0 0 auto; color: var(--nc-primary, #00d4ff); }
-.suc-sign { width: 100%; margin-bottom: 0.75rem; }
+.suc-sign { width: 100%; justify-content: center; margin-bottom: 0.75rem; }
 .suc-match { margin-top: 0.35rem; }
 .suc-match__code { font-family: ui-monospace, monospace; letter-spacing: 0.12em; font-size: 1.05rem; }
-.suc-door { display: inline-block; margin-top: 0.35rem; color: var(--nc-primary, #00d4ff); text-decoration: underline; }
+.suc-door { box-sizing: border-box; text-decoration: none; }
 .suc-code__row { display: flex; gap: 0.5rem; }
 .suc-code__row .tp-input { flex: 1 1 auto; min-width: 0; font-variant-numeric: tabular-nums; letter-spacing: 0.15em; font-size: 16px; }
 .suc-muted { font-size: 0.75rem; opacity: 0.8; }

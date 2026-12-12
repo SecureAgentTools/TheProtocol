@@ -14,18 +14,20 @@ with that frame's own admin session and `combine` reduces them:
 
 A side is named by the registry it was read on: its registry key, where it carries one (an operator shares its frame's
 trust domain), else its frame. A read that failed is named on its side ("<name>: the <teg|store|registry> read failed
-(why)"), and no absence is claimed from it: a frame counts as read for a source only where that read succeeded. A side
-read on another registry is labelled peer-asserted: this registry did not read it.
+(why)"), and no absence is claimed from it: a frame counts as read for a source only where that read succeeded. A read
+that reached its cap is named the same way, and keeps the verdict UNDECIDABLE. A side read on another registry is
+labelled peer-asserted: this registry did not read it.
 """
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import localcontext
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..core import ledger_names
 from .forensic_flow import CTX, ZERO, amt, dec
+from .forensic_outflow import FEE_COLLECTOR
 from .forensic_readers import PARENT_STORE, FrameReaders
 from .forensic_seam import classify_fx, classify_saga, fx_keys
 
@@ -38,10 +40,112 @@ _ROUTE_EVENTS = ("FxRouteSettled", "FxRouteRefunded", "FxRouteStranded", "FxRout
 _SOURCES = ("teg", "store", "registry")
 _DONE = "completed"
 
+# V0684 84-RR: a route's legs one side found, passed to the other sides (each reads them by exact id), and the window a
+# gateway reads its refund leg in: the leg starts after the route's first leg and before the route's final event
+FOUND_IDS_MAX = 20
+FOUND_ID_MAX_LEN = 36
+REFUND_BEFORE = timedelta(minutes=10)
+REFUND_AFTER = timedelta(minutes=30)       # the leg goes out inside the gateway's answer (its caller waits 90 s at most)
+REFUND_SPAN = timedelta(days=2)
+
+
+def refund_memo(route_id: str) -> str:
+    """The memo a route's gateway sends its refund leg under (kept on its TEG's record of the leg)."""
+    return f"fxroute:{route_id}:refund"
+
+
+def fee_back_message(route_id: str) -> str:
+    """The attached message of a route's fee-back on the origin's TEG (the fee collector's reference, ref:<reference>)."""
+    return f"ref:fee-back:route-{route_id}"
+
+
+# a refund leg whose transfer record reads one of these moved nothing
+_LEG_UNDONE = ("failed", "compensated")
+
+
+def _no_refund_leg(f: "_Facts", rid: str, legs: List[Dict[str, Any]]) -> str:
+    """What is missing when a route reads refunded and no refund moved: the gateway's refund leg or its parked delivery,
+    naming the memo windows that were read."""
+    memo = refund_memo(rid)
+    if legs:
+        return (f"the refund: each transfer under {memo} on the gateway's TEG reads failed or compensated there and none "
+                f"was read credited to the payer ({', '.join(sorted(str(t['transfer_id']) for t in legs))}), and no "
+                f"parked delivery names a refund")
+    if f.memo_reads:
+        where = "; ".join(f"{x.get('side')}: from {x.get('router')} between {x.get('since')} and {x.get('until')}"
+                          for x in f.memo_reads)
+        return f"the refund leg: no transfer under {memo} on the gateway's TEG ({where}), and no parked delivery"
+    return f"the gateway frame's side: the route's refund leg ({memo} on its TEG) or its parked delivery"
+
+
+def found_ids_of(v: Optional[Sequence[Any]]) -> List[str]:
+    """The ids a side reads by exact id: each once, none empty or longer than a transaction id, at most FOUND_IDS_MAX."""
+    out: List[str] = []
+    for x in v or []:
+        s = str(x or "").strip()
+        if s and len(s) <= FOUND_ID_MAX_LEN and s not in out:
+            out.append(s)
+    return out[:FOUND_IDS_MAX]
+
 
 def _where(did: Optional[str]) -> str:
     m = _HOST.match(did or "")
     return m.group(1) if m else f"the frame that holds {did}"
+
+
+def _at(v: Any) -> Optional[datetime]:
+    try:
+        t = datetime.fromisoformat(str(v).replace("Z", "+00:00")) if v else None
+    except ValueError:
+        return None
+    return (t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t) if t else None
+
+
+def _route_events(evs: List[Dict[str, Any]], rid: str) -> List[Dict[str, Any]]:
+    return [e for e in evs if e.get("event_type") in _ROUTE_EVENTS and str((e.get("data") or {}).get("route_id")) == rid]
+
+
+def _route_found(rid: str, evs: List[Dict[str, Any]], dls: List[Dict[str, Any]], legs: List[Dict[str, Any]]) -> List[str]:
+    """The route's legs this side found: the transaction ids its own events name, its parked deliveries' resolutions and
+    the refund legs found by their memo."""
+    out: List[str] = []
+    for e in _route_events(evs, rid):
+        out += [str(h["tid"]) for h in (e.get("data") or {}).get("hops") or []
+                if isinstance(h, dict) and h.get("tid") and h.get("tid") != "returned"]
+    out += [str(x["resolution_tx"]) for x in dls if str(x.get("route_id")) == rid and x.get("resolution_tx")]
+    out += [str(t["transfer_id"]) for t in legs if t.get("transfer_id")]
+    return found_ids_of(sorted(dict.fromkeys(out)))
+
+
+async def _refund_legs(r: FrameReaders, rid: str, evs: List[Dict[str, Any]], rows: List[Dict[str, Any]],
+                       reads: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    """The route's refund leg on this frame's TEG, found by its memo. Asked only on the route's gateway: a frame whose own
+    router the route's event names as its gateway, or (its event not read here) at whose router the route's ingress
+    arrived. The sender is that router and the window the route's own times (its events and the ingress's arrival),
+    so the read goes through the TEG's sender-and-time index. Returns (the legs, what was read, their rows); a failed read
+    is named in `reads` and claims nothing absent, and a read that reached the TEG's cap says so (`truncated`)."""
+    router = r.router_did() if callable(getattr(r, "router_did", None)) else ""
+    if not router:
+        return [], None, []
+    route_evs = _route_events(evs, rid)
+    gateways = {str((e.get("data") or {}).get("gateway") or "") for e in route_evs} - {""}
+    arrived = [x for x in rows if x.get("receiver") == router and x.get("type") == "cross_teg_receive"]
+    if (gateways and router not in gateways) or (not gateways and not arrived):
+        return [], None, []
+    ts = sorted(t for t in [_at(e.get("timestamp")) for e in route_evs] + [_at(x.get("at")) for x in arrived] if t)
+    if not ts:
+        return [], None, []
+    lo, hi = ts[0] - REFUND_BEFORE, ts[-1] + REFUND_AFTER
+    lo = max(lo, hi - REFUND_SPAN)
+    memo = refund_memo(rid)
+    try:
+        sent, more, capped = await r.sent_with_memo(router, lo, hi, [memo])
+    except Exception as e:  # noqa: BLE001
+        reads["teg"] = reads.get("teg") or str(e)[:200]
+        return [], None, []
+    legs = [t for t in sent if t.get("memo") == memo and t.get("sender") == router]
+    read = {"router": router, "since": lo.isoformat(), "until": hi.isoformat(), "found": len(legs)}
+    return legs, ({**read, "truncated": True} if capped else read), more
 
 
 async def _events(r: FrameReaders, field: str, ids: List[str], reads: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -59,15 +163,21 @@ async def _events(r: FrameReaders, field: str, ids: List[str], reads: Dict[str, 
     return out
 
 
-async def read_side(r: FrameReaders, kind: str, anchor: str) -> Dict[str, Any]:
+async def read_side(r: FrameReaders, kind: str, anchor: str, *, found_ids: Sequence[str] = ()) -> Dict[str, Any]:
     """This frame's side of one move: what its TEG, its ledger and its registry hold for the anchor and the legs the
-    anchor names. Read-only."""
+    anchor names. Read-only.
+
+    A route's side (V0684 84-RR) also reads the route's legs other sides found (`found_ids`), each by its exact id and
+    nothing searched from it, finds the route's refund leg by its memo where this frame is the route's gateway
+    (_refund_legs), and names the legs it found itself (`found`) for the other sides' next round."""
     reads: Dict[str, Any] = {}
     evs = await _events(r, kind, [anchor], reads)
     tids, swaps, routes = set(), set(), set()
     if kind in ("transaction_id", "transfer_id"):
         tids.add(anchor)
     (swaps if kind == "swap_id" else routes if kind == "route_id" else set()).add(anchor)
+    if kind == "route_id":
+        tids.update(found_ids_of(found_ids))
     for e in evs:
         d = e.get("data") or {}
         for h in d.get("hops") or []:
@@ -99,22 +209,39 @@ async def read_side(r: FrameReaders, kind: str, anchor: str) -> Dict[str, Any]:
         evs += [e for e in await _events(r, "swap_id", [s], reads) if e not in evs]
     evs += [e for e in await _events(r, "transaction_id", sorted(tids), reads) if e not in evs]
     keys = [f"fxref:{k}" for s in sorted(swaps) for k in fx_keys(s).values()]
+    if kind == "route_id":
+        keys.append(fee_back_message(anchor))       # the route's fee-back, on the origin's TEG
     rows: List[Dict[str, Any]] = []
+    teg_said: Dict[str, Any] = {}
     try:
         if tids or keys:
-            rows = await r.rows(transaction_ids=sorted(tids), attached_messages=keys)
+            rows, teg_said = await r.rows_read(transaction_ids=sorted(tids), attached_messages=keys)
     except Exception as e:  # noqa: BLE001
         reads["teg"] = str(e)[:200]
+    legs: List[Dict[str, Any]] = []
+    memo_read: Optional[Dict[str, Any]] = None
+    if kind == "route_id" and not reads.get("teg"):
+        legs, memo_read, more = await _refund_legs(r, anchor, evs, rows, reads)
+        new = sorted({str(t["transfer_id"]) for t in legs if t.get("transfer_id")} - tids)
+        if new:
+            evs += [e for e in await _events(r, "transaction_id", new, reads) if e not in evs]
+        had = {(x.get("transaction_id"), x.get("type"), x.get("sender"), x.get("receiver")) for x in rows}
+        rows += [x for x in more if (x.get("transaction_id"), x.get("type"), x.get("sender"), x.get("receiver")) not in had]
     seen, uniq = set(), []
     for e in evs:
         k = e.get("id") or e.get("idempotency_key") or (e.get("event_type"), e.get("timestamp"), e.get("aggregate_id"))
         if k not in seen:
             seen.add(k)
             uniq.append({x: e.get(x) for x in ("id", "event_type", "aggregate_id", "timestamp", "idempotency_key", "data")})
-    return {"frame": r.frame, "kind": kind, "anchor": anchor, "rows": rows, "events": uniq, "dead_letters": dls,
-            "sagas": sagas, "reads": {"teg": reads.get("teg") or "ok", "store": reads.get("store") or "ok",
-                                      "registry": "; ".join(registry_failed) or "ok",
-                                      **({"store_truncated": True} if reads.get("store_truncated") else {})}}
+    out = {"frame": r.frame, "kind": kind, "anchor": anchor, "rows": rows, "events": uniq, "dead_letters": dls,
+           "sagas": sagas, "fee_collector": teg_said.get("fee_collector"),
+           "reads": {"teg": reads.get("teg") or "ok", "store": reads.get("store") or "ok",
+                     "registry": "; ".join(registry_failed) or "ok",
+                     **({"store_truncated": True} if reads.get("store_truncated") else {}),
+                     **({"messages_truncated": True} if teg_said.get("messages_truncated") else {})}}
+    if kind == "route_id":
+        out.update({"refund_legs": legs, "refund_leg_read": memo_read, "found": _route_found(anchor, uniq, dls, legs)})
+    return out
 
 
 def _side_name(side: Dict[str, Any]) -> Optional[str]:
@@ -137,13 +264,26 @@ class _Facts:
         self.events: List[Dict[str, Any]] = []
         self.dead_letters: List[Dict[str, Any]] = []
         self.sagas: List[Dict[str, Any]] = []
-        seen_r, seen_e, seen_d = set(), set(), set()
+        # V0684 84-RR: a route's refund legs found by their memo (one per transfer, whichever side found it) and the
+        # memo reads the gateways' sides made
+        self.refund_legs: List[Dict[str, Any]] = []
+        self.memo_reads: List[Dict[str, Any]] = []
+        seen_r, seen_e, seen_d, seen_l = set(), set(), set(), set()
         for s in sides:
+            # the account the side's TEG pays its fee collector's payments from (V0684 84-RR); a TEG that names none
+            # pays from the default one
+            fee_collector = str(s.get("fee_collector") or "").strip() or FEE_COLLECTOR
+            for t in s.get("refund_legs") or []:
+                if t.get("transfer_id") and t["transfer_id"] not in seen_l:
+                    seen_l.add(t["transfer_id"])
+                    self.refund_legs.append({**t, "_frame": s.get("frame")})
+            if s.get("refund_leg_read"):
+                self.memo_reads.append({**s["refund_leg_read"], "side": _side_name(s)})
             for r in s.get("rows") or []:
                 k = (r.get("transaction_id"), r.get("type"), r.get("sender"), r.get("receiver"), r.get("attached_message"))
                 if k not in seen_r:
                     seen_r.add(k)
-                    self.rows.append({**r, "_frame": s.get("frame")})
+                    self.rows.append({**r, "_frame": s.get("frame"), "_fee_collector": fee_collector})
             for e in s.get("events") or []:
                 k = e.get("id") or e.get("idempotency_key")
                 if k not in seen_e:
@@ -158,6 +298,17 @@ class _Facts:
         self.unread = [f"{_side_name(s)}: the {what} read failed ({v})" for s in sides
                        for what, v in (s.get("reads") or {}).items()
                        if what in _SOURCES and v not in ("ok", PARENT_STORE)]
+        # V0684 84-RR: a read that reached its cap read only part of what it asked, and what lies past the cap is never
+        # claimed absent
+        for s in sides:
+            rd, name = s.get("reads") or {}, _side_name(s)
+            if rd.get("store_truncated"):
+                self.unread.append(f"{name}: the store's read by id reached its cap, so not every event was read")
+            if rd.get("messages_truncated"):
+                self.unread.append(f"{name}: the TEG's read by attached message reached its cap, so not every row was read")
+            if (s.get("refund_leg_read") or {}).get("truncated"):
+                self.unread.append(f"{name}: the TEG's read under the route's refund memo reached its cap, so the latest "
+                                   "transfers under it were not read")
         # an operator's ledger events are on its parent frame's store: a side whose store refused for that reason is
         # covered only by a side of the same frame that read its store; without one, that frame's side is missing
         stores_read = {s.get("frame") for s in sides if (s.get("reads") or {}).get("store") == "ok"}
@@ -241,11 +392,18 @@ def _route(f: _Facts, rid: str, now, local) -> Dict[str, Any]:
     d = (sorted(evs, key=lambda e: e.get("timestamp") or "")[-1].get("data") or {}) if evs else {}
     dls = [x for x in f.dead_letters if str(x.get("route_id")) == rid]
     origin = d.get("from") or (dls[0].get("origin_did") if dls else None)
+    legs = [t for t in f.refund_legs if t.get("memo") == refund_memo(rid) and t.get("receiver") == origin]
+    elsewhere = [t for t in f.refund_legs if t.get("memo") == refund_memo(rid) and t.get("receiver") != origin]
     if not evs and not dls:
         return _verdict("route_id", rid, missing=[] if f.failed & {"store", "registry"} else [
             "the route's record: no ledger event and no parked delivery for it on the frames read"], facts=f, local=local)
     ingress = next((h.get("tid") for h in d.get("hops") or [] if isinstance(h, dict) and h.get("role") == "ingress"), None)
     missing, checks, notes = [], [], []
+    # a side answered without `found` came from a registry that does not read a route's legs by id (V0684 84-RR): the
+    # legs the other sides found were not read there
+    if any(s.get("found") for s in f.sides):
+        notes += [f"{_side_name(s)}: its registry does not read a route's legs by id, so the legs the other sides found "
+                  "were not read there" for s in f.sides if "found" not in s]
     taken = None
     fees = ZERO
     if ingress:
@@ -270,24 +428,50 @@ def _route(f: _Facts, rid: str, now, local) -> Dict[str, Any]:
             missing.append(f"the ledger event of the ingress {ingress}")
     else:
         missing.append("the route's ingress: its ledger event names no ingress transaction")
-    refunds = [x for x in dls if x.get("resolution_tx") and x.get("status") == "refunded"
-               and (x.get("origin_did") in (None, origin))]
+    # the refunds: a parked delivery that names its refund, and (V0684 84-RR) a refund leg its gateway's TEG holds under
+    # the route's memo; one transfer is one refund, whichever records name it
+    refunds: Dict[str, Dict[str, Any]] = {}
+    for x in dls:
+        if x.get("resolution_tx") and x.get("status") == "refunded" and (x.get("origin_did") in (None, origin)):
+            refunds.setdefault(str(x["resolution_tx"]), {})["dl"] = x
+    for t in legs:
+        refunds.setdefault(str(t["transfer_id"]), {})["leg"] = t
+    for t in elsewhere:
+        notes.append(f"the transfer {t.get('transfer_id')} under the route's refund memo went to {t.get('receiver')}, not "
+                     f"to the route's payer: it is not counted")
     for x in dls:
         if x.get("resolution_tx") and x.get("status") != "refunded":
             notes.append(f"the parked delivery was resolved ({x.get('status')}) by {x['resolution_tx']}, not as a refund")
     returned = ZERO
-    for x in refunds:
-        tid = x["resolution_tx"]
+    moved = 0
+    went_out: List[str] = []
+    for tid, src in refunds.items():
+        x, leg = src.get("dl"), src.get("leg")
+        sender = (leg or {}).get("sender") or (x or {}).get("parked_at_did")
         back = f.row(tid=tid, type="cross_teg_receive", receiver=origin) or next(
             (r for r in f.rows if r.get("transaction_id") == tid and r.get("receiver") == origin
              and r.get("type") != "cross_teg_send"), None)
-        out = f.row(tid=tid, type="cross_teg_send") or f.row(tid=tid, sender=x.get("parked_at_did"))
+        out = f.row(tid=tid, type="cross_teg_send") or f.row(tid=tid, sender=sender)
+        if leg is not None:
+            checks.append(_check(f"the refund leg {tid} carries the route's memo (TEG)", True, leg["_frame"]))
+            if x is None and str(leg.get("status") or "") in _LEG_UNDONE and not (back and back.get("status") == _DONE):
+                # a stale two-phase record is marked failed even when its credit landed: only a credit read and not
+                # completed says that nothing moved
+                st = leg.get("status")
+                notes.append(f"the refund leg {tid} reads {st} on the gateway's TEG and its credit to {origin} reads "
+                             f"{back.get('status')}: nothing moved on it" if back is not None else
+                             f"the refund leg {tid} reads {st} on the gateway's TEG and no credit of it to {origin} was "
+                             f"read: it is not counted, though a leg can read {st} after its credit landed")
+                continue
+        moved += 1
+        went_out.append(tid)
         checks += [_check(f"the refund {tid} left the gateway (TEG)", out is not None and out.get("status") == _DONE,
                           out and out["_frame"]),
                    _check(f"the refund {tid} reached {origin} (TEG)", back is not None and back.get("status") == _DONE,
                           back and back["_frame"]),
-                   _check(f"the refund {tid} in the ledger", f.ledger_has(tid)),
-                   _check(f"the parked delivery names the refund {tid} (registry)", True)]
+                   _check(f"the refund {tid} in the ledger", f.ledger_has(tid))]
+        if x is not None:
+            checks.append(_check(f"the parked delivery names the refund {tid} (registry)", True))
         if back is None:
             missing.append(f"the origin's TEG: the refund {tid} credited to {origin} ({_where(origin)})")
         elif back.get("status") == _DONE:
@@ -295,20 +479,60 @@ def _route(f: _Facts, rid: str, now, local) -> Dict[str, Any]:
                 returned += dec(back.get("amount"))
                 fees += dec(back.get("fee"))
         if out is None:
-            missing.append(f"the gateway's TEG: the refund {tid} sent from {x.get('parked_at_did')}")
+            missing.append(f"the gateway's TEG: the refund {tid} sent from {sender}")
         if not f.ledger_has(tid):
             missing.append(f"the ledger event of the refund {tid}")
+    # the fee-back (V0684 84-RR): the fees a returned route cost its payer, paid back from the origin frame's fee collector
+    # under ref:fee-back:route-<route>; it moves on the origin's TEG only, and the route's event names it by id. A
+    # transfer's message is free text, so a row found by the message counts only when the fee collector of the TEG that
+    # holds it sent it
+    fb_hops = [h for h in d.get("hops") or [] if isinstance(h, dict) and h.get("role") == "fee-back"]
+    fb_ids = {str(h["tid"]) for h in fb_hops if h.get("tid") and h.get("tid") != "returned"}
+    fb_msg = fee_back_message(rid)
+    fb_rows: Dict[str, Dict[str, Any]] = {}
+    for r in f.rows:
+        tid = str(r.get("transaction_id"))
+        if r.get("receiver") != origin or (tid not in fb_ids and r.get("attached_message") != fb_msg):
+            continue
+        if tid in fb_ids or r.get("sender") == r.get("_fee_collector"):
+            fb_rows.setdefault(tid, r)
+        else:
+            notes.append(f"the transfer {tid} to {origin} carries the route's fee-back message but was sent by "
+                         f"{r.get('sender')}, not by the fee collector of the TEG that holds it: it is not counted")
+    for tid, r in fb_rows.items():
+        done = r.get("status") == _DONE
+        checks.append(_check(f"the fee-back {tid} reached {origin} (TEG)", done, r["_frame"]))
+        if done:
+            with localcontext(CTX):
+                returned += dec(r.get("amount"))
+        else:
+            notes.append(f"the fee-back {tid} reads {r.get('status')} on the origin's TEG: it is not counted")
+    if not fb_rows:
+        for h in fb_hops:
+            if not h.get("tid"):
+                notes.append(f"the route's event says its fees did not go back to {origin}: no fee-back is counted")
+            elif "teg" not in f.failed:
+                named = (f"says was paid to {origin}" if h.get("tid") == "returned"
+                         else f"names ({h['tid']}), paid to {origin}")
+                missing.append(f"the origin's TEG: the fee-back the route's event {named} under {fb_msg} ({_where(origin)})")
     status = d.get("status")
     delivered = status == "settled" or bool(f.of("FxRouteSettled", route_id=rid))
-    if not refunds:
-        open_dl = [x for x in dls if not x.get("resolution_tx")]
+    open_dl = [x for x in dls if not x.get("resolution_tx")]
+    if moved:
+        # a delivery still parked beside a refund that went out: resolved by a refund of its own, it would pay twice
+        by = ("the refund " if len(went_out) == 1 else "the refunds ") + ", ".join(went_out)
+        notes += [f"the parked delivery ({x.get('status')}, {x.get('phase')}) is still open, though {by} went out to "
+                  f"{origin}: resolve it as returned by {by}, since refunding it would return the payment a second time"
+                  for x in open_dl]
+    else:
         if open_dl:
             missing.append(f"a final state: the delivery is parked ({open_dl[0].get('status')}, "
                            f"{open_dl[0].get('phase')}), nothing has come back yet")
         elif "registry" in f.failed:
             pass            # the parked deliveries were not read: the failure is named, and nothing rests on their absence
         elif not dls and (status == "refunded" or f.of("FxRouteRefunded", route_id=rid)):
-            missing.append("the gateway frame's registry: the route's parked delivery, which names its refund")
+            if "teg" not in f.failed:   # a failed TEG read is named, and no refund leg is claimed absent from it
+                missing.append(_no_refund_leg(f, rid, legs))
         elif not delivered:
             missing.append(f"a final state: the route reads {status or 'unknown'} and names no refund")
         else:

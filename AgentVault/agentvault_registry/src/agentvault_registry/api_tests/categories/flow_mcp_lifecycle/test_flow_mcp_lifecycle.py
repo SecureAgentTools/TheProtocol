@@ -505,9 +505,24 @@ async def _eventually(
     return False, last_reason
 
 
+def _expected_audit_outcomes(envelope: Any) -> Tuple[str, ...]:
+    """The outcome(s) the audit row of one call may carry, read from the answer the caller got.
+
+    83-MA (V0683): a tool that answers with an error is audited `failure`, however the transport carried it, so a probe
+    that asks for `success` reports every refusal-contract tool as unaudited. The dispatcher's own refusals and raises
+    are JSON-RPC errors, audited `failure` or `error`; a result is judged by the audit's own rule."""
+    from agentvault_registry.mcp.audit import answer_failure
+    if isinstance(envelope, dict):
+        if envelope.get("error") is not None:
+            return ("failure", "error")
+        if answer_failure(envelope.get("result")) is not None:
+            return ("failure",)
+    return ("success",)
+
+
 async def _verify_post_call_assertions(
     target, contract, tool_name: str, pre_call_iso: str,
-    jwt: str, bag: "McpFixtureBag",
+    jwt: str, bag: "McpFixtureBag", answer: Any = None,
 ) -> Tuple[bool, Optional[str]]:
     """Phase C bug-finder layer (2026-05-26) — runs AFTER `_evaluate_contract`
     passes the basic shape check.
@@ -516,9 +531,10 @@ async def _verify_post_call_assertions(
       • Every `contract.expect_events` event_type has at least one row in
         EventStore newer than pre_call_iso (catches BUG-10 silent NO-OP class).
       • If `contract.expect_audit_row` is True OR (None AND mutation): at least
-        one security_audit_logs row exists with target_id=tool_name and
-        timestamp >= pre_call_iso (catches mcp_tool calls bypassing the audit
-        pipe — assertion class #4 from the Phase 5 handover).
+        one security_audit_logs row exists with target_id=tool_name,
+        timestamp >= pre_call_iso and the outcome `answer` (the call's JSON-RPC
+        envelope) earned (catches mcp_tool calls bypassing the audit pipe —
+        assertion class #4 from the Phase 5 handover).
 
     Returns (ok, fail_reason).
     """
@@ -618,6 +634,7 @@ async def _verify_post_call_assertions(
         # 09:49:50.241 — i.e. 6.6 s and 7.5 s late. A single 1.5 s retry (run 15,
         # which passed at load ~100) was luck, not a fix. Poll to ~13 s.
         _AUDIT_BACKOFF = (1.5, 2.5, 3.0, 3.0, 3.0)
+        expected = _expected_audit_outcomes(answer)
         ok_rows = []
         _query_ever_succeeded = False
         for _attempt in range(len(_AUDIT_BACKOFF) + 1):
@@ -625,7 +642,7 @@ async def _verify_post_call_assertions(
                 target, tool_name, pre_call_iso, jwt=jwt)
             if rows is not None:
                 _query_ever_succeeded = True
-                ok_rows = [r for r in rows if r.get("outcome") == "success"
+                ok_rows = [r for r in rows if r.get("outcome") in expected
                                                and r.get("target_id") == tool_name]
                 if ok_rows:
                     break
@@ -644,8 +661,8 @@ async def _verify_post_call_assertions(
         if not ok_rows:
             return False, (
                 f"missing audit row: no security_audit_logs entry for "
-                f"target_id='{tool_name}' outcome='success' since {pre_call_iso} "
-                f"(call returned 2xx but didn't audit — pipe regression)"
+                f"target_id='{tool_name}' outcome in {list(expected)} since {pre_call_iso} "
+                f"(the call was answered but left no row for that answer — pipe regression)"
             )
 
     return True, None
@@ -5845,7 +5862,7 @@ class TestFlowMcpLifecycle(APITestBase):
                 if ok:
                     post_ok, post_fail = await _verify_post_call_assertions(
                         target, contract, tool_name, pre_call_iso,
-                        jwt=dev_jwt, bag=bag,
+                        jwt=dev_jwt, bag=bag, answer=rpc_body,
                     )
                     if not post_ok:
                         ok = False
@@ -6324,7 +6341,7 @@ class TestFlowMcpLifecycle(APITestBase):
             if ok_eval:
                 post_ok, post_fail = await _verify_post_call_assertions(
                     target, admin_default, tool_name, pre_call_iso,
-                    jwt=dev_jwt, bag=bag,
+                    jwt=dev_jwt, bag=bag, answer=body_a,
                 )
                 if not post_ok:
                     ok_eval = False

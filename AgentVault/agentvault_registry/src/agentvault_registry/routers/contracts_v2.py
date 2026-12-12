@@ -81,6 +81,15 @@ def _dec(v, field: str) -> Decimal:
     return d
 
 
+def request_ref(kind: str, client_did: str, request_terms: dict) -> str:
+    """V0684 83-EA: the reference the confirmation of a contract create (or an engage) is asked under: a digest of who
+    makes the contract and everything its request says (for a create its title, type, terms, amount, unit, milestones,
+    provider, deadlines and draft; for an engage the provider, the amount, the message and the deadline). A retry of the
+    request cites the confirmation its first attempt asked; a request on other terms never does."""
+    digest = liab.sha256_hex(f"{client_did}\n{liab.canonical(request_terms)}")
+    return f"{kind}:{digest[:48]}"
+
+
 def _validate_terms(terms: Optional[dict]) -> Optional[dict]:
     """Size cap + the §P4.5 annex convention: attachments ride as {name,url,sha256} REFERENCES
     (the document itself stays in the client's DMS/ERP; the hash is pinned in the agreement)."""
@@ -368,7 +377,10 @@ async def create_contract_v2(body: ContractCreateIn, request: Request,
     client_did = await _party_of_record(db, agent, request)
     total = _dec(body.total_amount, "total_amount")
     if client_did != agent.did:  # a walletless hand is binding its principal: the principal is gated (legacy create)
-        await liab.check_liability_gate(db, client_did, "contracts.engage", action_ref="contract-create",
+        await liab.check_liability_gate(db, client_did, "contracts.engage",
+                                        action_ref=request_ref("contract-create", client_did,
+                                                               {**body.model_dump(mode="json"),
+                                                                "total_amount": str(total)}),
                                         amount=total, currency=_FRAME_CCY,   # mint_contract refuses any other
                                         counterparty_did=body.provider_did, acting_hand_did=agent.did,
                                         presence=liab.presence_from_request(request),
@@ -1098,7 +1110,10 @@ async def engage_agent(did: str, body: EngageIn, request: Request,
                 amt = total - acc          # exact re-sum (I-C6)
             ms.append({"title": m.get("title") or f"Milestone {i+1}", "amount": str(amt)})
     if client_did != agent.did:  # a walletless hand is binding its principal: the principal is gated (as at create)
-        await liab.check_liability_gate(db, client_did, "contracts.engage", action_ref=f"contract-engage:{did}",
+        await liab.check_liability_gate(db, client_did, "contracts.engage",
+                                        action_ref=request_ref("contract-engage", client_did,
+                                                               {**body.model_dump(mode="json"), "provider_did": did,
+                                                                "total_amount": str(total)}),
                                         amount=total, currency=_FRAME_CCY, counterparty_did=did,
                                         counterparty_home_registry=xhire_home,
                                         acting_hand_did=agent.did,

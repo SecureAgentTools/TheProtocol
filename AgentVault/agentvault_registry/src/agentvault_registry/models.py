@@ -6617,7 +6617,12 @@ class LiabilityEvidence(Base):
     prev_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="", server_default="")
     chain_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    __table_args__ = (sa.UniqueConstraint("mandate_id", "seq", name="uq_liab_evidence_seq"),)
+    __table_args__ = (
+        sa.UniqueConstraint("mandate_id", "seq", name="uq_liab_evidence_seq"),
+        # V0684 83-EA (migration 0315_gate_pass_once): one gate pass per approval
+        sa.Index("uq_liab_evidence_gate_pass_challenge", text("(payload ->> 'presence_challenge_id')"), unique=True,
+                 postgresql_where=text("event_type = 'gate_pass' AND (payload ->> 'presence_challenge_id') IS NOT NULL")),
+    )
 
 
 class LiabilityChallenge(Base):

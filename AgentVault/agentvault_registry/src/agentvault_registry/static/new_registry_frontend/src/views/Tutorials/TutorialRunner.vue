@@ -5,7 +5,6 @@ import { useRoute, useRouter } from 'vue-router'
 import { useTutorialRunnerStore } from './stores/tutorialRunnerStore'
 import { useAuthStore } from '@/stores/auth'
 import { getTrackById, allTracks } from './data/trackDefinitions'
-import { useEventStoreWebSocket, destroyEventStoreWebSocket } from './services/eventStoreWebSocket'
 import TutorialProgress from './components/shared/TutorialProgress.vue'
 import StepExplainer from './components/shared/StepExplainer.vue'
 import ApiCallCard from './components/shared/ApiCallCard.vue'
@@ -15,7 +14,6 @@ import EventPanel from './components/shared/EventPanel.vue'
 const route = useRoute()
 const router = useRouter()
 const store = useTutorialRunnerStore()
-const esws = useEventStoreWebSocket()
 
 const trackId = computed(() => route.params.trackId as string)
 const currentStep = computed(() => store.currentStep)
@@ -95,12 +93,10 @@ const signedIn = computed(() => !!auth.token)
 onMounted(() => {
   loadTrack()
   if (signedIn.value) store.checkSandbox()
-  esws.connect()
 })
 
 onUnmounted(() => {
   if (celebrationTimer) clearTimeout(celebrationTimer)
-  destroyEventStoreWebSocket()
 })
 
 watch(trackId, () => {
@@ -198,18 +194,6 @@ function handleReset() {
             >
               <span><Icon name="mdi:lightning-bolt" /></span>
               <span class="hidden sm:inline">Events</span>
-              <span
-                v-if="esws.eventCount.value > 0"
-                class="ml-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-violet-500/20 text-violet-300"
-              >
-                {{ esws.eventCount.value > 99 ? '99+' : esws.eventCount.value }}
-              </span>
-              <div
-                :class="[
-                  'w-1.5 h-1.5 rounded-full ml-0.5',
-                  esws.connected.value ? 'bg-emerald-400' : 'bg-red-400'
-                ]"
-              />
             </button>
 
             <!-- Sandbox health indicator -->

@@ -9,7 +9,9 @@ timeout, every list has a cap and says when it reached it, and an account whose 
 error instead of answered empty.
 
   POST /forensics/outflows   per account: the transactions it sent to another account in a window, oldest first
-  POST /forensics/rows       the transactions named by id, or by their attached message
+  POST /forensics/rows       the transactions named by id, or by their attached message; and (V0684 84-RR) the
+                             two-phase transfers one account sent in a window under a named memo, with their rows; the
+                             answer names this TEG's fee collector and each cap the read reached
   POST /forensics/journal    per account: its balance before a window and its journal rows inside it, oldest first
 """
 import logging
@@ -22,6 +24,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ...core.security import verify_admin_token
+from ...database.crud import SystemConfigCRUD
 from ...database.db_session import get_db
 
 logger = logging.getLogger(__name__)
@@ -59,9 +62,46 @@ class OutflowsRequest(BaseModel):
     limit: int = Field(default=200, ge=1, le=500, description="rows per account")
 
 
+MEMO_SPAN = timedelta(days=2)
+SENT_WITH_MEMO_LIMIT = 20
+ROWS_BY_MESSAGE_LIMIT = 400
+# V0684 84-RR: a two-phase transfer keeps its memo on the sending side's record only (an FX route's refund leg:
+# fxroute:<route>:refund). Read through the sender-and-time index (idx_cross_teg_source): the sender and its window
+# select the rows, the memo and the role only filter them.
+SENT_WITH_MEMO_SQL = (
+    "SELECT transfer_id, source_agent_id, target_agent_id, target_registry_id, amount, status, memo, initiated_at, "
+    "completed_at FROM cross_teg_transfers WHERE source_agent_id = :s AND initiated_at >= :a AND initiated_at <= :b "
+    "AND role = 'source' AND memo = ANY(:m) ORDER BY initiated_at, transfer_id LIMIT :n")
+
+
+class SentWithMemo(BaseModel):
+    """The two-phase transfers `sender` sent in a window whose memo is one of `memos`."""
+    sender: str = Field(..., min_length=3, max_length=255)
+    since: datetime
+    until: datetime
+    memos: List[str] = Field(..., min_length=1, max_length=10)
+
+    @field_validator("memos")
+    @classmethod
+    def _memos(cls, v: List[str]) -> List[str]:
+        if any(not isinstance(x, str) or not 1 <= len(x) <= 500 for x in v):
+            raise ValueError("a memo is 1 to 500 characters")
+        return list(dict.fromkeys(v))
+
+    @model_validator(mode="after")
+    def _window(self):
+        self.since, self.until = _utc(self.since), _utc(self.until)
+        if self.since >= self.until:
+            raise ValueError("since must be before until")
+        if self.until - self.since > MEMO_SPAN:
+            raise ValueError(f"a memo window spans at most {MEMO_SPAN.days} days")
+        return self
+
+
 class RowsRequest(BaseModel):
     transaction_ids: List[str] = Field(default_factory=list, max_length=200)
     attached_messages: List[str] = Field(default_factory=list, max_length=200)
+    sent_with_memo: List[SentWithMemo] = Field(default_factory=list, max_length=10)
 
     @field_validator("transaction_ids")
     @classmethod
@@ -79,8 +119,8 @@ class RowsRequest(BaseModel):
 
     @model_validator(mode="after")
     def _something(self):
-        if not self.transaction_ids and not self.attached_messages:
-            raise ValueError("name at least one transaction id or attached message")
+        if not self.transaction_ids and not self.attached_messages and not self.sent_with_memo:
+            raise ValueError("name at least one transaction id, attached message or sender with a memo")
         return self
 
 
@@ -102,6 +142,14 @@ def _tx(r: Any) -> Dict[str, Any]:
     return {"transaction_id": r.transaction_id, "sender": r.sender_agent_id, "receiver": r.receiver_agent_id,
             "amount": _amount(r.amount), "fee": _amount(r.fee_amount) or "0", "status": status,
             "type": r.transaction_type, "at": _when(r.timestamp), "attached_message": r.attached_message}
+
+
+def _sent(t: Any, window: int) -> Dict[str, Any]:
+    status = t.status.value if hasattr(t.status, "value") else t.status
+    return {"transfer_id": t.transfer_id, "sender": t.source_agent_id, "receiver": t.target_agent_id,
+            "receiver_registry": t.target_registry_id, "amount": _amount(t.amount),
+            "status": str(status or "").lower() or None, "memo": t.memo, "initiated_at": _when(t.initiated_at),
+            "completed_at": _when(t.completed_at), "window": window}
 
 
 def _begin_read_only(db: Session) -> None:
@@ -151,7 +199,10 @@ def forensic_outflows(req: OutflowsRequest, is_admin: Annotated[bool, Security(v
 def forensic_rows(req: RowsRequest, is_admin: Annotated[bool, Security(verify_admin_token)],
                         db: Session = Depends(get_db)) -> Dict[str, Any]:
     """The transactions named by id, and those carrying one of the attached messages (an FX leg's fxref:<key>, a
-    trade's exref:<ref>), each once."""
+    trade's exref:<ref>, a fee collector's ref:<reference>), each once, at most ROWS_BY_MESSAGE_LIMIT by message, oldest
+    first, the cap named (`messages_truncated`). With `sent_with_memo`, the two-phase transfers a sender sent in its
+    window under one of the memos (`sent`, each with its window's index, the cap named) and their rows. `fee_collector`
+    is the account this TEG's fees are collected in and its fee collector pays from."""
     _begin_read_only(db)
     try:
         rows: Dict[str, Any] = {}
@@ -159,10 +210,27 @@ def forensic_rows(req: RowsRequest, is_admin: Annotated[bool, Security(verify_ad
             for r in db.execute(text(f"SELECT {TX_COLUMNS} FROM teg_transactions WHERE transaction_id = ANY(:ids)"),
                                 {"ids": req.transaction_ids}).fetchall():
                 rows[r.transaction_id] = _tx(r)
+        messages_truncated = False
         if req.attached_messages:
-            for r in db.execute(text(f"SELECT {TX_COLUMNS} FROM teg_transactions WHERE attached_message = ANY(:m) "
-                                     "ORDER BY timestamp LIMIT 400"), {"m": req.attached_messages}).fetchall():
+            got = db.execute(text(f"SELECT {TX_COLUMNS} FROM teg_transactions WHERE attached_message = ANY(:m) "
+                                  "ORDER BY timestamp, transaction_id LIMIT :n"),
+                             {"m": req.attached_messages, "n": ROWS_BY_MESSAGE_LIMIT + 1}).fetchall()
+            messages_truncated = len(got) > ROWS_BY_MESSAGE_LIMIT
+            for r in got[:ROWS_BY_MESSAGE_LIMIT]:
                 rows.setdefault(r.transaction_id, _tx(r))
+        sent: List[Dict[str, Any]] = []
+        truncated = False
+        for i, w in enumerate(req.sent_with_memo):
+            got = db.execute(text(SENT_WITH_MEMO_SQL), {"s": w.sender, "a": w.since, "b": w.until, "m": w.memos,
+                                                        "n": SENT_WITH_MEMO_LIMIT + 1}).fetchall()
+            truncated = truncated or len(got) > SENT_WITH_MEMO_LIMIT
+            sent += [_sent(t, i) for t in got[:SENT_WITH_MEMO_LIMIT]]
+        legs = sorted({t["transfer_id"] for t in sent} - set(rows))
+        if legs:
+            for r in db.execute(text(f"SELECT {TX_COLUMNS} FROM teg_transactions WHERE transaction_id = ANY(:ids)"),
+                                {"ids": legs}).fetchall():
+                rows.setdefault(r.transaction_id, _tx(r))
+        fee_collector = SystemConfigCRUD.get_fee_collection_address(db)
     except Exception as e:  # noqa: BLE001
         first = (str(e).splitlines() or [""])[0][:200]
         logger.warning(f"[forensics] a rows read did not finish: {type(e).__name__}: {first}")
@@ -170,7 +238,9 @@ def forensic_rows(req: RowsRequest, is_admin: Annotated[bool, Security(verify_ad
     finally:
         db.rollback()
     found = list(rows.values())
-    return {"rows": found, "missing_ids": [i for i in req.transaction_ids if i not in rows],
+    return {"rows": found, "missing_ids": [i for i in req.transaction_ids if i not in rows], "fee_collector": fee_collector,
+            **({"messages_truncated": messages_truncated} if req.attached_messages else {}),
+            **({"sent": sent, "sent_truncated": truncated} if req.sent_with_memo else {}),
             "read_at": datetime.now(timezone.utc).isoformat()}
 
 

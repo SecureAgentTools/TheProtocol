@@ -36,8 +36,11 @@ import { useDeviceSigner } from '@/composables/useDeviceSigner'
 import { buildPresentation, presentationHash, RENDER_VERSION, type PresentedLine } from './presentation'
 import { announcedOver } from './announced'
 import { challengePlanSteps, planStepsComplete } from '@/services/chat/approvalPlans'   // V0678 77-P4
-import { isOwnDeviceAdd, typedCodeComplete, type Approver } from '@/services/cockpit/deviceKey'   // V0683 83-PC, 83-DW
-import { registerDeviceCredential } from '@/services/cockpit/deviceEnrol'   // V0683 83-DW
+import { approverLine as sharedApproverLine, approversFor, DEVICE_PROMPT_ACTIONS, isOwnDeviceAdd,
+         removalLeftLine as sharedRemovalLeftLine, typedCodeComplete, waitingRemovals, type Approver,
+         type RemovalGroup } from '@/services/cockpit/deviceKey'   // V0683 83-PC, 83-DW; V0684 84-DA
+import { askAgainAt, registerDeviceCredential, shownMinute } from '@/services/cockpit/deviceEnrol'   // V0683 83-DW; V0684 84-DA
+import { devicePushApi } from '@/services/api/devicePush'   // V0684 84-DA
 import { refusalMessage } from '@/services/api/refusal'   // V0683 83-DW
 
 interface Challenge {
@@ -73,14 +76,19 @@ const props = withDefaults(defineProps<{
   /** The phone: the tail a new device's approval carries for this device's own key (services/cockpit/deviceKey). That
    *  approval is another enrolled device's to give, so here it is said as a wait, never offered as a decision. */
   ownDeviceRef?: string | null
-  /** The phone: the account's other enrolled devices, named where that approval waits (services/cockpit/deviceKey). */
+  /** The phone: the account's other enrolled devices, named where that approval waits (services/cockpit/deviceKey).
+   *  V0684 84-DA: also where a decision this device cannot sign is answered. Not given (the desk): the queue reads
+   *  them itself when it shows such a decision. */
   approvers?: Approver[]
+  /** V0684 84-DA: the account's waiting device removals (services/cockpit/deviceKey waitingRemovals), for the time
+   *  left beside the way out. Not given: read with the approvers. */
+  removals?: RemovalGroup[]
   /** V0683 83-DW, the phone: the code THIS device shows while its own approval waits (services/cockpit/deviceKey
    *  matchCode over its credential id). The registry no longer sends it with the row: the approving device's person
    *  types it there. */
   ownDeviceCode?: string | null
 }>(), { variant: 'desk', signWith: null, maxQueued: 6, pollSeconds: 20, signReady: null, signBlocked: '',
-        ownDeviceRef: null, approvers: () => [], ownDeviceCode: null })
+        ownDeviceRef: null, approvers: undefined, removals: undefined, ownDeviceCode: null })
 
 const emit = defineEmits<{ (e: 'count', n: number): void; (e: 'resolved', id: string): void }>()
 
@@ -103,7 +111,9 @@ const {
 const signer = useDeviceSigner()
 const surface = computed<'desk' | 'device'>(() => (props.variant === 'phone' ? 'device' : 'desk'))
 
-const rows = ref<Challenge[]>([])
+// V0684 83-EA: held as they arrived (shallow), as the announcements are: a challenge's facts are read as the registry sent
+// them, never through a deep reactive view (which would read an object shaped like a ref as its "value")
+const rows = shallowRef<Challenge[]>([])
 const receipts = ref<Receipt[]>([])
 const loading = ref(true)
 const err = ref('')
@@ -177,26 +187,21 @@ const ordered = computed(() =>
  *  Once the registry holds the key (signReady), that approval is done: the row is read as such at the next read (the
  *  resolved cue or the poll), and until then no wait is said beside a key that signs. */
 const ownAddition = computed<Challenge | null>(() => (props.signReady === true ? null
-  : rows.value.find((c) => isOwnDeviceAdd(c, props.ownDeviceRef)) ?? null))
+  : rows.value.find((c) => isOwnDeviceAdd(c, props.ownDeviceRef) && askOpen(c)) ?? null))
+/** V0684 84-DA: this device's own approval is said as a wait only while its ask is open, on this pane's clock: one press
+ *  is one ask, so a lapsed ask is not asked again, and the code beside it answers nothing (the registry leaves it out at
+ *  the next read, up to a poll later). An expiry that does not parse leaves the row as read. */
+function askOpen(c: Challenge): boolean {
+  const at = Date.parse(c.expires_at)
+  return Number.isNaN(at) || at > now.value
+}
 const answerable = computed(() => ordered.value.filter((c) => !isOwnDeviceAdd(c, props.ownDeviceRef)))
 // the count follows this device's own approval as soon as it is known as such, not only at the next read
 watch(() => answerable.value.length, (n) => emit('count', n))
-/** One enrolled device that can approve this one: its name, phone or desk, when its key was enrolled and last used. */
+/** One enrolled device that can approve this one: its name, phone or desk, when its key was enrolled and last used
+ *  (V0684 84-DA: the one wording, services/cockpit/deviceKey). */
 function approverLine(a: Approver): string {
-  const when = (iso: string) => {
-    const d = new Date(iso)
-    return Number.isNaN(d.getTime()) ? iso
-      : d.toLocaleString(String(locale.value || 'en'), { dateStyle: 'medium', timeStyle: 'short' })
-  }
-  const form = a.form === 'phone' ? t('cockpit.decide.formPhone', 'phone')
-    : a.form === 'desk' ? t('cockpit.decide.formDesk', 'desk') : t('cockpit.decide.formUnknown', 'phone or desk')
-  return [
-    a.name || t('cockpit.decide.unnamedKey', 'A key with no name'),
-    form,
-    a.enrolledAt ? tp('cockpit.decide.enrolledOn', 'enrolled {when}', { when: when(a.enrolledAt) }) : '',
-    a.lastUsedAt ? tp('cockpit.decide.lastUsedOn', 'last used {when}', { when: when(a.lastUsedAt) })
-      : t('cockpit.decide.lastUsedNone', 'no use recorded'),
-  ].filter(Boolean).join(' · ')
+  return sharedApproverLine(a, { t, tp, locale: String(locale.value || 'en') })
 }
 const head = computed<Challenge | null>(() => answerable.value[0] ?? null)
 const queued = computed(() => answerable.value.slice(1, 1 + props.maxQueued))
@@ -228,10 +233,11 @@ async function load() {
  * approve affordance does not exist in this state at all (I9: absent, not disabled,
  * because a disabled control is one CSS mistake from being a live one).
  *
- * They earn their place by buying READING TIME: the human starts reading before the
- * real ask exists, so when it arrives the read floor may already be satisfied. The
- * credit itself is granted SERVER-side off a `consent_previews` row stamped with the
- * server's clock — never off anything an agent said (P4/R9).
+ * V0684 83-EA: they tell the human what is coming, and nothing more. Reading one grants
+ * no credit: the desk records no preview for an announcement, and the read floor of the
+ * confirmation that follows runs from that confirmation's own delivery. (Read-floor
+ * credit is granted SERVER-side off a `consent_previews` row stamped with the server's
+ * clock, never off anything an agent said: P4/R9.) The strip's words say so.
  */
 // V0683 83-DZ: held as they arrived (shallow): an announcement is the agent's own JSON and is read as received, never
 // through a deep reactive view, which would read some objects as other values (one shaped like a ref reads as its
@@ -262,10 +268,10 @@ async function loadIntents() {
  *  showing both would put the same action on the desk twice, once answerable and once
  *  not, which is the surest way to answer the wrong one. */
 const liveIntents = computed(() => {
-  const claimed = new Set(rows.value.map(r => r.action_ref).filter(Boolean))
+  const claimed = new Set(rows.value.filter(r => r.action_ref).map(r => askKey(r.facts?.agent_did, r.action_ref)))
   const nowMs = now.value
   return intents.value
-    .filter(i => !claimed.has(i.action_ref))
+    .filter(i => !claimed.has(askKey(i.agent_did, i.action_ref)))
     .filter(i => new Date(i.expires_at).getTime() > nowMs)
     .slice(0, 5)
 })
@@ -274,13 +280,20 @@ function intentSecsLeft(i: Intent): number {
   return Math.max(0, Math.round((new Date(i.expires_at).getTime() - now.value) / 1000))
 }
 
+/** V0684 83-EA: an ask and an announcement are one action when the same agent names the same reference: another agent's
+ *  announcement under the same reference is never read as this agent's ask (nor takes its place on the strip). */
+function askKey(agentDid: unknown, actionRef: unknown): string {
+  return `${typeof agentDid === 'string' ? agentDid : ''}\n${typeof actionRef === 'string' ? actionRef : ''}`
+}
+
 /** Did the ask that arrived match what the agent announced? Same ONE diff, over what the announcement stated. */
 const preflightDiff = computed<Record<string, { was: string; now: string }>>(() => {
   const h = head.value
-  if (!h) return {}
-  const announced = intents.value.find(i => i.action_ref && i.action_ref === h.action_ref)
+  if (!h || !h.action_ref) return {}
+  const key = askKey(h.facts?.agent_did, h.action_ref)
+  const announced = intents.value.find(i => i.action_ref && askKey(i.agent_did, i.action_ref) === key)
   if (!announced) return {}
-  return diffPresented(announcedOver(h.facts || {}, announced.facts_preview), h.facts,
+  return diffPresented(announcedOver(h.facts || {}, announced.facts_preview, announced.facts_stated), h.facts,
                        announced.facts_digest, h.facts_digest)
 })
 
@@ -425,12 +438,15 @@ const diff = computed<Record<string, { was: string; now: string }>>(() => {
 })
 
 /* ── §SHOWN — render the lines, hash the same array, ack once per surface ────── */
+// V0684 83-EA: per challenge and language: after a change of language the card shows, and its acknowledgement hashes,
+// the lines of the language it is shown in (the acknowledgement names that language)
 const lineCache = new Map<string, PresentedLine[]>()
 function linesFor(c: Challenge): PresentedLine[] {
-  const hit = lineCache.get(c.id)
+  const key = `${c.id}\n${String(locale.value || 'en')}`
+  const hit = lineCache.get(key)
   if (hit) return hit
   const built = buildPresentation(c.facts || {}, t as any)
-  lineCache.set(c.id, built)
+  lineCache.set(key, built)
   return built
 }
 
@@ -518,19 +534,106 @@ const totpOffered = computed(() => {
   const m = head.value?.methods
   return Array.isArray(m) ? m.includes('totp') : methodFloor.value !== 'webauthn_uv'
 })
-/** The phone cannot sign the decision on screen: why, and what is left (a code where it is taken, else another device). */
-const cannotSignText = computed(() => {
-  if (props.variant !== 'phone' || canSignHere.value || !head.value) return ''
-  const why = props.signBlocked || t('cockpit.decide.cannotSign', 'This device cannot sign right now.')
-  const next = totpOffered.value
-    ? t('cockpit.decide.cannotSignCode', 'Enter a code from your authenticator app instead.')
-    : t('cockpit.decide.cannotSignDevice',
-        'This decision takes the fingerprint of an enrolled device: enable signing on this device, or confirm it on a device that is enrolled.')
-  return `${why} ${next}`
-})
 /** Stricter postures move the answer to a device this surface is not. */
 const answerElsewhere = computed(() =>
   props.variant === 'desk' && !deskAuthenticatorAllowed.value)
+/** V0684 84-DA: this device is known to hold no key the registry honours: the phone's key is not recorded (or there is
+ *  no signer), or the desk holds none. (A phone whose signer gave nothing at a press keeps its key: the reason stands
+ *  beside the decision, as before.) */
+const holdsNoKey = computed(() =>
+  props.variant === 'phone' ? (!props.signWith || props.signReady === false) : !deskCredential.value)
+/** V0684 84-DA: whether this browser has a fingerprint or screen lock to hold a key with, as Pocket asks it (null: not
+ *  known yet, or the browser would not say: then what this device can do is said as before, and the enrolment asks at
+ *  the press). Where it has none, enabling signing here is neither offered nor suggested. */
+const platformOk = ref<boolean | null>(null)
+async function readPlatform() {
+  try { platformOk.value = !!(await signer.platformAvailable()) } catch { platformOk.value = null }
+}
+/** A decision only an enrolled device answers: what is left to this device, where it has no key to sign it with. */
+function deviceOnlyNext(): string {
+  return platformOk.value === false
+    ? t('cockpit.decide.cannotSignNoPlatform',
+        "This browser has no fingerprint or screen lock, so it cannot hold a signing key: confirm this decision on one of your enrolled devices, with that device's fingerprint or screen lock.")
+    : t('cockpit.decide.cannotSignDevice',
+        'This decision takes the fingerprint of an enrolled device: enable signing on this device, or confirm it on a device that is enrolled.')
+}
+/** V0684 84-DA: the decision on screen takes only an enrolled device's fingerprint (no code), and this device holds no
+ *  key to sign it with. Nothing here can answer it, so neither Approve nor a code field is offered: the queue names the
+ *  devices that can, and with what. Deny stays (refusing needs no key). */
+const signsElsewhere = computed(() =>
+  !!head.value && !totpOffered.value && !answerElsewhere.value && !canSignHere.value && holdsNoKey.value)
+/** V0684 84-DA: the head manages the account's devices (a new device, a key's removal, an account recovery, a removal's
+ *  cancel): enabling signing on this device would itself wait for the same enrolled devices, so it is not offered. */
+const devicePrompt = computed(() => !!head.value && DEVICE_PROMPT_ACTIONS.includes(head.value.action_type))
+const deviceAddHead = computed(() => head.value?.action_type === DEVICE_ADD)
+/** This device cannot sign the decision on screen: why, and what is left (a code where it is taken, else which enrolled
+ *  devices answer it and with what). The phone, always; the desk, where the decision takes only a device. */
+const cannotSignText = computed(() => {
+  if (canSignHere.value || !head.value) return ''
+  if (props.variant !== 'phone' && !signsElsewhere.value) return ''
+  const why = props.variant === 'phone'
+    ? (props.signBlocked || t('cockpit.decide.cannotSign', 'This device cannot sign right now.'))
+    : t('cockpit.decide.deskNoKey', 'This desk holds no signing key.')
+  const next = totpOffered.value
+    ? t('cockpit.decide.cannotSignCode', 'Enter a code from your authenticator app instead.')
+    : !signsElsewhere.value
+    ? deviceOnlyNext()
+    : deviceAddHead.value
+    ? t('cockpit.decide.signElsewhereAdd',
+        "Approve this new device on one of your enrolled devices, with that device's fingerprint or screen lock: open Approvals there and type the code the new device shows. A device that is not enrolled cannot approve it.")
+    : head.value.action_type === DEVICE_KEY_REMOVE
+    ? t('cockpit.decide.signElsewhereRemoval',
+        "Approve this removal on one of your enrolled devices, with that device's fingerprint or screen lock: open Approvals there and type the code the screen that asked it shows.")
+    : head.value.action_type === RECOVERY
+    ? t('cockpit.decide.signElsewhereRecovery',
+        "Approve this account recovery on one of your enrolled devices, with that device's fingerprint or screen lock: open Approvals there and type the code the screen that asked it shows.")
+    : head.value.action_type === REMOVAL_CANCEL
+    ? t('cockpit.decide.signElsewhereCancel',
+        "Approve this cancel on one of your enrolled devices, with that device's fingerprint or screen lock: open Approvals there.")
+    : deviceOnlyNext()
+  return `${why} ${next}`
+})
+/** V0684 84-DA: where none of those devices can be reached, the one way out: remove the unreachable key with a code from
+ *  the authenticator app. That removal waits 24 hours (the account's enrolled devices are told and can cancel it); the
+ *  wait and the enrolled-device check stand. Not said on a removal's or a recovery's own prompt (that is the removal). */
+const wayOutText = computed(() => {
+  if (!signsElsewhere.value || (devicePrompt.value && !deviceAddHead.value)) return ''
+  return deviceAddHead.value
+    ? t('cockpit.decide.signElsewhereWayOutAdd',
+        "If you cannot reach any of them: open Pocket Frame and, under Push devices, remove the device you cannot reach with a code from your authenticator app (no app on your account yet? Turn it on under Settings first). A removal by code waits 24 hours, and your enrolled devices are told at once and can cancel it. Once it is complete, the new device enrols as your account's first device, with a code from that app.")
+    : platformOk.value === false
+    ? t('cockpit.decide.signElsewhereWayOutNoPlatform',
+        "If you cannot reach any of them: open Pocket Frame and, under Push devices, remove the device you cannot reach with a code from your authenticator app (no app on your account yet? Turn it on under Settings first). A removal by code waits 24 hours, and your enrolled devices are told at once and can cancel it. Once it is complete, enable signing on a device with a fingerprint or screen lock (on a phone, Pocket, then Approvals): as your account's first device it takes a code from that app.")
+    : t('cockpit.decide.signElsewhereWayOut',
+        "If you cannot reach any of them: open Pocket Frame and, under Push devices, remove the device you cannot reach with a code from your authenticator app (no app on your account yet? Turn it on under Settings first). A removal by code waits 24 hours, and your enrolled devices are told at once and can cancel it. Once it is complete, enable signing on this device: as your account's first device it takes a code from that app.")
+})
+/* V0684 84-DA: the account's enrolled devices and its waiting removals. A surface that reads them already passes them
+ * (Pocket's Approvals, for its banner); otherwise the queue reads them itself when it shows a decision this device
+ * cannot sign, once per decision, from the read every screen of this session makes (GET /devices/mine): the names are
+ * no more than the session's own Settings show. */
+const readApprovers = ref<Approver[]>([])
+const readRemovals = ref<RemovalGroup[]>([])
+const approverList = computed<Approver[]>(() => props.approvers ?? readApprovers.value)
+const removalList = computed<RemovalGroup[]>(() => props.removals ?? readRemovals.value)
+let devicesReadFor: string | null = null
+async function readDevicesFor(id: string) {
+  if (devicesReadFor === id || (props.approvers !== undefined && props.removals !== undefined)) return
+  devicesReadFor = id
+  try {
+    const res = await devicePushApi.listMine()
+    if (devicesReadFor !== id) return
+    const devices = Array.isArray(res?.devices) ? res.devices : []
+    readApprovers.value = approversFor(props.variant === 'desk' ? (deskCredential.value?.credential_id ?? null) : null, devices)
+    readRemovals.value = waitingRemovals(devices)
+  } catch {
+    // not read: the sentence still says where the decision is answered and with what, without the names
+    if (devicesReadFor === id) devicesReadFor = null
+  }
+}
+/** V0684 84-DA: a removal that already waits, and the time it has left, beside the way out (or the new device's wait). */
+function removalLeftLine(r: RemovalGroup): string {
+  return sharedRemovalLeftLine(r, { t, tp, locale: String(locale.value || 'en') }, now.value)
+}
 /** V0683 83-DW: the decision on screen adds a device: it is approved with the code that device shows, typed here. A
  *  device removal's prompt likewise, with the code the screen that asked the removal shows. */
 const needsMatchCode = computed(() =>
@@ -588,15 +691,17 @@ async function enrolDesk() {
     // a current authenticator code. The same loop as Pocket's enrolment; each 428 is an answer, not an alarm.
     const got: { res: { device_id: number; credential_id: string } | null } = { res: null }
     const out = await registerDeviceCredential(
-      async (b) => { got.res = await liabilityApi.webauthnSelfRegister(b as any, { expectedStatuses: [428] }) },
+      // V0684 84-DA: the hourly limit's 429 is said here in words, with when a new ask opens (no rate-limit notice), and
+      // the registry's end of a press whose ask lapsed (410) as the ask lapsed
+      async (b) => { got.res = await liabilityApi.webauthnSelfRegister(b as any, { expectedStatuses: [410, 428, 429], quietRateLimit: true }) },
       reg,
       (_reason, code) => {
         msg.value = code
           ? tp('cockpit.decide.enrolWaitCode',
-              'Approve this desk on one of your enrolled devices: open Approvals there (on a phone, Pocket, then Approvals) and type the code {code} shown here. This pane finishes by itself.',
+              "Approve this desk on one of your enrolled devices, with that device's fingerprint or screen lock: open Approvals there (on a phone, Pocket, then Approvals) and type the code {code} shown here. This pane finishes by itself.",
               { code })
           : t('cockpit.decide.enrolWait',
-              'Approve this desk on one of your enrolled devices: open Approvals there (on a phone, Pocket, then Approvals). This pane finishes by itself.')
+              "Approve this desk on one of your enrolled devices, with that device's fingerprint or screen lock: open Approvals there (on a phone, Pocket, then Approvals). This pane finishes by itself.")
       },
       { askCode: askEnrolCode },
     )
@@ -604,7 +709,8 @@ async function enrolDesk() {
       msg.value = out === 'needs_code'
         ? t('cockpit.decide.enrolNeedsCode',
             'A first device on an account with two-factor sign-in takes a current code from your authenticator app. Enable signing again to enter one.')
-        : t('cockpit.decide.enrolTimedOut', 'No enrolled device approved this desk in time. Enable signing again to ask once more.')
+        : t('cockpit.decide.enrolTimedOut',
+            "This desk's ask lapsed: no enrolled device approved it while the ask was open. Enable signing again to ask once more; each ask counts toward an hourly limit.")
       return
     }
     const res = got.res
@@ -614,7 +720,13 @@ async function enrolDesk() {
     msg.value = t('cockpit.decide.enrolled', 'This device can now sign decisions.')
   } catch (e: any) {
     const d = serverDetail(e)
-    msg.value = (typeof d.message === 'string' && d.message) || (typeof e?.response?.data?.detail === 'string' && e.response.data.detail)
+    // V0684 84-DA: the hourly limit on new-device asks: when this desk can ask again, on this device's clock
+    const again = askAgainAt(e)
+    msg.value = again
+      ? tp('cockpit.decide.enrolAskLimit',
+          'This account asked to add a new device as often as an hour allows. This desk can ask again at {time}.',
+          { time: shownMinute(again).toLocaleTimeString(String(locale.value || 'en'), { hour: '2-digit', minute: '2-digit' }) })
+      : (typeof d.message === 'string' && d.message) || (typeof e?.response?.data?.detail === 'string' && e.response.data.detail)
       || e?.message || t('cockpit.decide.enrolFailed', 'Enrolment was cancelled.')
   } finally { enrolAnswer?.(null); enrolling.value = false }
 }
@@ -786,9 +898,13 @@ useCockpitBus({
 })
 
 watch(head, (c, prev) => { if (c?.id !== prev?.id) { serverEligibleAt.value = null; totpCode.value = ''; matchCodeTyped.value = '' } })
+// V0684 84-DA: a decision this device cannot sign names the devices that can: read them where the surface did not
+watch([signsElsewhere, () => head.value?.id], ([elsewhere, id]) => { if (elsewhere && id) void readDevicesFor(String(id)) },
+      { immediate: true })
 
 onMounted(() => {
   void loadPosture()
+  void readPlatform()
   void load(); void loadReceipts(); void loadIntents()
   poll = setInterval(() => { void load(); void loadIntents() },
                      Math.max(5, props.pollSeconds) * 1000)
@@ -835,8 +951,8 @@ defineExpose({ reload: load })
           <span class="dq-pf-clock" data-testid="dq-preflight-expiry">{{ intentSecsLeft(i) }}s</span>
         </li>
       </ul>
-      <p class="dq-pf-note">{{ t('cockpit.preflight.note',
-        'These have not been checked against a mandate, a balance or a ceiling. Reading now means the real confirmation can be answered sooner.') }}</p>
+      <p class="dq-pf-note" data-testid="dq-preflight-note">{{ t('cockpit.preflight.note',
+        'These have not been checked against a mandate, a balance or a ceiling, and none of them can be approved. Reading one here does not shorten the wait on the confirmation that follows.') }}</p>
     </section>
     <p v-else-if="!intentsAvailable" class="dq-note" data-testid="dq-preflight-gap">
       {{ t('cockpit.preflight.unavailable',
@@ -862,16 +978,17 @@ defineExpose({ reload: load })
       <Icon name="mdi:cellphone-key" />
       <div class="dq-own-add-body">
         <p v-if="ownDeviceCode" data-testid="dq-own-device-code">{{ tp('cockpit.decide.ownDeviceAdd',
-              'This device waits for one of your enrolled devices to approve it. Open Approvals on one of them (on a phone, Pocket, then Approvals; on a desk, Pocket mode, then Approvals) and type the code {code} shown here. Until then this device cannot sign.',
+              "This device waits for one of your enrolled devices to approve it, with that device's fingerprint or screen lock. Open Approvals on one of them (on a phone, Pocket, then Approvals; on a desk, Pocket mode, then Approvals) and type the code {code} shown here. A device that is not enrolled cannot approve it. Until then this device cannot sign.",
               { code: ownDeviceCode }) }}</p>
         <p v-else>{{ t('cockpit.decide.ownDeviceAddNoCode',
-              'This device waits for one of your enrolled devices to approve it. Open Approvals on one of them (on a phone, Pocket, then Approvals; on a desk, Pocket mode, then Approvals) and type the code this device showed when it asked to be added. Until then this device cannot sign.') }}</p>
+              "This device waits for one of your enrolled devices to approve it, with that device's fingerprint or screen lock. Open Approvals on one of them (on a phone, Pocket, then Approvals; on a desk, Pocket mode, then Approvals) and type the code this device showed when it asked to be added. A device that is not enrolled cannot approve it. Until then this device cannot sign.") }}</p>
         <!-- which devices those are, as the registry knows them, and the way out where none of them can be reached -->
-        <ul v-if="approvers.length" class="dq-approvers" data-testid="dq-approvers">
-          <li v-for="(a, i) in approvers" :key="a.id ?? i">{{ approverLine(a) }}</li>
+        <ul v-if="approverList.length" class="dq-approvers" data-testid="dq-approvers">
+          <li v-for="(a, i) in approverList" :key="a.id ?? i">{{ approverLine(a) }}</li>
         </ul>
         <p class="dq-way-out" data-testid="dq-way-out">{{ t('cockpit.decide.ownDeviceAddWayOut',
           "If you cannot reach any of them: open Pocket Frame and, under Push devices, remove the device you cannot reach with a code from your authenticator app (no app on your account yet? Turn it on under Settings first). A removal by code waits 24 hours, and your enrolled devices are told at once and can cancel it. Once it is complete, press Finish enrolling this device here again: as your account's first device it asks for that code.") }}</p>
+        <p v-for="r in removalList" :key="r.id" class="dq-removal-left" :data-testid="`dq-own-removal-left-${r.id}`">{{ removalLeftLine(r) }}</p>
         <a class="dq-door" href="#/pocket-frame" data-testid="dq-way-out-door">{{ t('cockpit.decide.openPocketFrame', 'Open Pocket Frame') }}</a>
       </div>
     </div>
@@ -929,12 +1046,12 @@ defineExpose({ reload: load })
         </div>
         <!-- §PREFLIGHT: the ask did NOT match what the agent announced. Loud, and ABOVE
              the quieter "changed since your last decision" line, because this one means
-             the thing you spent your reading time on is not the thing being asked. -->
+             the thing the agent told you about is not the thing being asked. -->
         <div v-if="Object.keys(preflightDiff).length" class="dq-pfdiff" data-testid="dq-preflight-diff">
           <span class="dq-pfdiff-h">
             <Icon name="mdi:alert" class="dq-pfdiff-icon" />
             {{ t('cockpit.preflight.diverged',
-                 'This is not what the agent announced. Your reading time does not count for it.') }}
+                 'This is not what the agent announced. The lines below are what you are asked to confirm.') }}
           </span>
           <span v-for="(v, k) in preflightDiff" :key="k" class="dq-diff-row" data-testid="dq-preflight-diff-row">
             <b>{{ k }}</b>: <s>{{ v.was }}</s> → {{ v.now }}
@@ -985,12 +1102,26 @@ defineExpose({ reload: load })
           <span>{{ t('cockpit.decide.answerOnDevice',
                      'This posture wants the answer from your device. Confirm there — this pane updates itself.') }}</span>
         </div>
+        <!-- V0684 84-DA: a decision only an enrolled device's fingerprint answers, on a device known not to sign it: which
+             devices answer it and with what, and the way out where none of them can be reached. No code field and no
+             Approve here (nothing here could answer it); Deny stays -->
+        <div v-if="signsElsewhere" class="dq-note dq-sign-elsewhere" role="status" data-testid="dq-sign-elsewhere">
+          <p class="dq-cannot-sign" data-testid="dq-cannot-sign">{{ cannotSignText }}</p>
+          <ul v-if="approverList.length" class="dq-approvers" data-testid="dq-sign-elsewhere-approvers">
+            <li v-for="(a, i) in approverList" :key="a.id ?? i">{{ approverLine(a) }}</li>
+          </ul>
+          <template v-if="wayOutText">
+            <p class="dq-way-out" data-testid="dq-sign-elsewhere-way-out">{{ wayOutText }}</p>
+            <p v-for="r in removalList" :key="r.id" class="dq-removal-left" :data-testid="`dq-removal-left-${r.id}`">{{ removalLeftLine(r) }}</p>
+            <a class="dq-door" href="#/pocket-frame" data-testid="dq-sign-elsewhere-door">{{ t('cockpit.decide.openPocketFrame', 'Open Pocket Frame') }}</a>
+          </template>
+        </div>
         <!-- V0683 83-PC: the phone cannot sign this: why, and what is left, before anything is pressed -->
-        <p v-if="!answerElsewhere && cannotSignText" class="dq-note dq-cannot-sign" role="status" data-testid="dq-cannot-sign">
+        <p v-else-if="!answerElsewhere && cannotSignText" class="dq-note dq-cannot-sign" role="status" data-testid="dq-cannot-sign">
           {{ cannotSignText }}
         </p>
         <!-- V0683 83-DW: a new device's approval: the person types the code that device shows (never shown here) -->
-        <label v-if="!answerElsewhere && needsMatchCode" class="dq-match" data-testid="dq-match">
+        <label v-if="!answerElsewhere && needsMatchCode && !signsElsewhere" class="dq-match" data-testid="dq-match">
           <span class="dq-match-label">{{ recoveryMatch
             ? t('cockpit.decide.matchCodeRecoveryLabel',
                 'Type the code the screen that asked this account recovery shows. Approve only if you asked this recovery yourself.')
@@ -1003,7 +1134,8 @@ defineExpose({ reload: load })
                  autocapitalize="characters" spellcheck="false" data-testid="dq-match-code" />
         </label>
         <div v-if="!answerElsewhere" class="dq-actions">
-          <button v-if="variant === 'desk' && (!deskCredential || deskKeyDoubt) && deskAuthenticatorAllowed"
+          <button v-if="variant === 'desk' && (!deskCredential || deskKeyDoubt) && deskAuthenticatorAllowed
+                        && !(signsElsewhere && devicePrompt) && platformOk !== false"
                   class="dq-btn" :disabled="enrolling" data-testid="dq-enrol" @click="enrolDesk">
             <Icon name="mdi:fingerprint" />
             {{ enrolling ? t('cockpit.decide.enrolling', 'Enrolling…')
@@ -1012,7 +1144,7 @@ defineExpose({ reload: load })
           <input v-if="totpOffered && !canSignHere" v-model="totpCode" class="dq-code" maxlength="8"
                  inputmode="numeric" autocomplete="one-time-code" data-testid="dq-totp"
                  :placeholder="t('cockpit.decide.code', 'code')" />
-          <button class="dq-btn dq-btn-yes" :disabled="!canConsent" data-testid="dq-approve" @click="approve">
+          <button v-if="!signsElsewhere" class="dq-btn dq-btn-yes" :disabled="!canConsent" data-testid="dq-approve" @click="approve">
             <Icon :name="canSignHere ? 'mdi:fingerprint' : 'mdi:check'" />
             <span v-if="waitMs > 0" data-testid="dq-floor-wait">
               {{ tp('cockpit.decide.waiting', 'Read first — {s}s', { s: Math.ceil(waitMs / 1000) }) }}
@@ -1069,6 +1201,8 @@ defineExpose({ reload: load })
 .dq-own-add-body p { margin: 0 0 4px; }
 .dq-approvers { margin: 2px 0 6px; padding-left: 18px; }
 .dq-way-out { opacity: 0.9; }
+.dq-sign-elsewhere p { margin: 0 0 4px; }
+.dq-removal-left { font-size: 0.85rem; }
 .dq-match { display: flex; flex-direction: column; gap: 0.3rem; margin: 0.5rem 0; }
 .dq-match-label { font-size: 0.85rem; }
 .dq-match-code { text-transform: uppercase; letter-spacing: 0.12em; font-variant-numeric: tabular-nums; max-width: 10rem; }

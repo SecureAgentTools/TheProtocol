@@ -26,6 +26,8 @@ import { appLocale } from '@/services/appLocale'
  *                   acting agent BY CONSTRUCTION rather than by a filter.
  *   disputes        `disputesApi.getAgentDisputes(did)`, same rail R12 uses.
  *   funding         `fundingAdminApi.getPending()`, admin only.
+ *   approvals       V0684 84-PB: `chatApi.listWaitingApprovals(devToken)`, the requests in rooms you decide.
+ *   confirmations   V0684 84-PB: `liabilityApi.pendingChallenges()`, the prompts waiting for your phone or code.
  * No new endpoint, no new money path, nothing this app could not already read.
  *
  * ── THE HONESTY RULE THAT SHAPES THE EMPTY STATE ────────────────────────────
@@ -47,8 +49,11 @@ import { useNotificationStore } from '@/stores/notifications'
 import { contractsV2Api } from '@/services/api/contractsV2'
 import { offersAwaiting, milestonesAwaiting, openDisputeCount,
          votesAwaiting, guildAwaiting, offersExpiring, claimableRewards,
-         attestationsExpiring, humanLeft,
-         foreignRegistryGroups, foreignNeedsCount } from '@/services/bridge/attention'
+         attestationsExpiring, humanLeft, approvalsAwaiting, confirmationsAwaiting,
+         foreignRegistryGroups, foreignNeedsCount, type WaitingApproval } from '@/services/bridge/attention'
+import { chatApi } from '@/services/api/chat'
+import { liabilityApi } from '@/services/api/liability'
+import { readAccessToken } from '@/services/accessToken'
 import { agentCredentialsStore } from '@/services/agentCredentialsStore'
 import { useSessionHub } from '@/stores/sessions'
 import { currentFrameManifest } from '@/composables/useFrameManifest'
@@ -118,6 +123,8 @@ const myVotes = ref<any>(null)
 const guildMine = ref<any>(null)
 const stakeStats = ref<any>(null)
 const attests = ref<any>(null)
+const approvals = ref<any>(null)       // V0684 84-PB: the person's own decisions, read with the developer's session
+const confirmations = ref<any>(null)
 const nowMs = ref(Date.now())
 /* R15.4 — one row per OTHER registry you hold an agent on. Loaded separately
  * and after the local queue: this fans out real requests and must never delay
@@ -146,13 +153,16 @@ const guild = computed(() => guildAwaiting(guildMine.value, actingDid.value))
 const lapsingOffers = computed(() => offersExpiring(contracts.value, actingDid.value, nowMs.value))
 const claimable = computed(() => claimableRewards(stakeStats.value))
 const lapsingAttests = computed(() => attestationsExpiring(attests.value, nowMs.value))
+const waitingApprovals = computed(() => approvalsAwaiting(approvals.value, nowMs.value))
+const waitingConfirmations = computed(() => confirmationsAwaiting(confirmations.value, nowMs.value))
 
 const unread = computed(() => notifications.unreadCount || 0)
 
 /** Absent (null) until at least one source has answered. */
 const total = computed<number | null>(() => {
   const items = Array.isArray(notifications.items) ? notifications.items : []
-  if (contracts.value === null && disputesOpen.value === null && !items.length && unread.value === 0) {
+  const decisions = waitingApprovals.value.length + waitingConfirmations.value.length
+  if (contracts.value === null && disputesOpen.value === null && !items.length && unread.value === 0 && !decisions) {
     // §FESUITE (V0578): with the reads that would count something FAILED, nothing answered: not 0 (Pocket's shell cleared
     // the installed app's icon badge on that 0, "nothing needs you" said by the phone over reads that never answered)
     return loading.value || failed.value.length ? null : 0
@@ -162,7 +172,7 @@ const total = computed<number | null>(() => {
   return foreignTotal + unread.value + offersToMe.value.length + milestonesToRelease.value.length
     + (disputesOpen.value || 0) + (fundingPending.value || 0)
     + openVotes.value.length + g.bidsToAward.length + g.awardedToYou.length + g.toVerify.length
-    + lapsingOffers.value.length + (claimable.value > 0 ? 1 : 0) + lapsingAttests.value.length
+    + lapsingOffers.value.length + (claimable.value > 0 ? 1 : 0) + lapsingAttests.value.length + decisions
 })
 
 watch(total, (n) => emit('count', n), { immediate: true })
@@ -209,6 +219,28 @@ async function load(): Promise<void> {
   } else {
     contracts.value = null; disputesOpen.value = null; guildMine.value = null
     stakeStats.value = null; attests.value = null; myVotes.value = null
+  }
+
+  // V0684 84-PB: approvals and confirmations are the PERSON's, read with the developer's session, whoever is acting
+  const devToken = (authStore as any).token || readAccessToken() || ''
+  if (devToken) {
+    jobs.push((async () => {
+      try { approvals.value = await chatApi.listWaitingApprovals(devToken) }
+      catch (e: any) {
+        approvals.value = null
+        // 501: approvals in the chat are switched off here; 404: a registry without this list
+        if (e?.status !== 501 && e?.status !== 404) failed.value.push('approvals')
+      }
+    })())
+    jobs.push((async () => {
+      try { confirmations.value = await liabilityApi.pendingChallenges() }
+      catch (e: any) {
+        confirmations.value = null
+        if (e?.response?.status !== 404) failed.value.push('confirmations')
+      }
+    })())
+  } else {
+    approvals.value = null; confirmations.value = null
   }
 
   // Proposals are PUBLIC (T1), so the vote queue is readable even before you
@@ -263,6 +295,17 @@ function goContract(): void {
 // §POCKETBRIDGE5 A' — a dispute row lands ON the disputes lane, not merely at
 // the modal's front door.
 function goDisputes(): void { emit('close'); emit('open-work', 'disputes') }
+// V0684 84-PB: a request is decided in its room (Pocket's or the desk's thread, by where this panel is open); a
+// confirmation on Approvals, which lists them
+function goApproval(a: WaitingApproval): void {
+  emit('close')
+  const inPocket = String((router as any).currentRoute?.value?.path || '').startsWith('/pocket')
+  const to = inPocket
+    ? { path: `/pocket/ourchat/${a.conversationId}`, query: { approval: a.id } }
+    : { name: 'desk-ourchat-thread', params: { id: a.conversationId }, query: { approval: a.id } }
+  void Promise.resolve(router.push(to)).catch(() => {})
+}
+function goConfirmations(): void { emit('close'); void Promise.resolve(router.push('/pocket/approvals')).catch(() => {}) }
 function goLane(lane: string, ref?: string): void { emit('close'); emit('open-lane', lane, ref) }
 /* VERIFIED, not guessed: the funding approval queue is `FundingRequestsPanel`
  * inside AdminDevelopers.vue, route name `admin-developers`. There is no
@@ -373,6 +416,20 @@ defineExpose({
           <span class="bat-n">{{ unread }}</span>
           <span class="bat-txt">{{ t('bridge.attention.unread', 'unread notifications — open the bell in the header') }}</span>
         </div>
+
+        <!-- APPROVALS (84-PB): a decision only you can make, with a deadline. -->
+        <button v-for="a in waitingApprovals" :key="`ap-${a.id}`" type="button" class="bat-row bat-act" data-testid="bat-approval" @click="goApproval(a)">
+          <Icon name="mdi:check-decagram" :size="14" />
+          <span class="bat-txt">{{ t('bridge.attention.approval', 'Approval waiting for your decision') }}: {{ a.title }}<template v-if="a.room"> · {{ a.room }}</template></span>
+          <span class="bat-amt">{{ humanLeft(a.closesInMs) }}</span>
+        </button>
+
+        <!-- CONFIRMATIONS (84-PB): a prompt waiting for your phone or code. -->
+        <button v-for="c in waitingConfirmations" :key="`cf-${c.id}`" type="button" class="bat-row bat-act" data-testid="bat-confirm" @click="goConfirmations">
+          <Icon name="mdi:cellphone-key" :size="14" />
+          <span class="bat-txt">{{ t('bridge.attention.confirmation', 'Confirmation waiting on you') }}: {{ c.what }}</span>
+          <span class="bat-amt">{{ humanLeft(c.closesInMs) }}</span>
+        </button>
 
         <!-- OFFERS TO ME -->
         <button v-for="c in offersToMe" :key="`o-${c.id}`" type="button" class="bat-row bat-act" data-testid="bat-offer" @click="goContract()">

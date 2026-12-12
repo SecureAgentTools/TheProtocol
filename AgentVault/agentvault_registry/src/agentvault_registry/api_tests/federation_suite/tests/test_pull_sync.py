@@ -10,6 +10,7 @@ from agentvault_registry.api_tests.federation_suite.decorator import federation_
 from agentvault_registry.api_tests.federation_suite.rig import (
     FederationTestRig, AssertionResult, PreconditionUnmet,
     PULL_CYCLE_SEC as _PULL_CYCLE_SEC, propagated_subject as _propagated_subject,
+    fixture_agent_dids, ensure_bonded,
 )
 from agentvault_registry.api_tests.federation_suite.peer_feed_probe import peer_feed_row
 
@@ -171,6 +172,30 @@ async def test_federation_agent_cards_listed(rig: FederationTestRig) -> Assertio
     return await peer_feed_row(rig, "/api/v1/federation/agent-cards?limit=5", "agent-card feed")
 
 
+_MIRROR_BOUND_SEC = 90.0      # three federation_sync cycles (30 s each) after the parent's card last changed
+
+
+async def _wait_for_mirror(rig: FederationTestRig, operator: str, side: str, did: str) -> AssertionResult:
+    """`operator`'s own discovery lists the parent's agent `did`: its mirror has landed and is listable there."""
+    seen: dict = {}
+
+    async def predicate():
+        try:
+            r = await rig.mcp(operator).call("discoverAgents", {"query": did, "limit": 5})
+        except Exception as e:                                           # noqa: BLE001 - asked again until the bound
+            seen["error"] = repr(e)[:200]
+            return False
+        found = [a.get("did") for a in _unwrap_agents(r) if isinstance(a, dict)]
+        seen["found"] = len(found)
+        return did in found
+
+    return await rig.assert_within(
+        budget_sec=_MIRROR_BOUND_SEC, poll_interval_sec=3.0, predicate=predicate,
+        description=f"{operator} lists its parent sandbox-{side}'s agent {did[-36:]} (mirrored and listable)",
+        capture_state=lambda: {"operator": operator, "subject": did, **seen},
+    )
+
+
 @federation_test(
     name="discover_agents_lists_federated_agents",
     category="federation_pull_sync",
@@ -195,7 +220,18 @@ async def test_discover_agents_each_registry(rig: FederationTestRig) -> Assertio
     tests/test_discover_lists_mirrors.py), so an operator lists what its parent
     federates. `peer_registry_card_cache_populated` next door asserts sync health
     separately.
+
+    V0684 84-PR: an operator lists only what its parent has listed and bonded, and on a fresh pair that can be nothing
+    at the moment of asking (the V0683 pair proof: sandboxdelta 0 with about 190 mirrored cards received, none
+    listable). So the row makes an agent of the run's own on each parent, bonds it where the bond binds, and waits for
+    each operator's own mirror to list THAT agent (a bound of three federation_sync cycles of 30 s) before counting.
     """
+    for operator, side in (("sandboxalpha", "A"), ("sandboxdelta", "B")):
+        (subject,) = await fixture_agent_dids(rig, "discover", sides=(side,))
+        await ensure_bonded(rig, f"sandbox-{side}", subject)
+        mirrored = await _wait_for_mirror(rig, operator, side, subject)
+        if not mirrored.passed:
+            return mirrored
     counts: dict = {}
 
     async def predicate():

@@ -99,7 +99,9 @@ def test_one_side_of_a_refunded_route_is_undecidable_and_names_the_origins_teg()
     assert v["verdict"] == "UNDECIDABLE"
     assert any(m.startswith(f"the origin's TEG: the ingress {ING}") for m in v["missing"]), v["missing"]
     w = fv.combine([origin_side()], "route_id", RID, now=NOW)
-    assert w["verdict"] == "UNDECIDABLE" and any(m.startswith("the gateway frame's registry: the route's parked delivery")
+    # V0684 84-RR: the gateway's side holds either receipt of the refund, its TEG's leg under the route's memo or its parked
+    # delivery
+    assert w["verdict"] == "UNDECIDABLE" and any(m.startswith("the gateway frame's side: the route's refund leg")
                                                 for m in w["missing"]), w["missing"]
     no_send = gateway_side()
     no_send["rows"] = no_send["rows"][:1]
@@ -259,6 +261,9 @@ class _Readers:
         if self.fail_rows:
             raise RuntimeError("TEG rows: the TEG answered HTTP 503")
         return [r for r in gateway_side()["rows"] if r["transaction_id"] in (transaction_ids or [])]
+
+    async def rows_read(self, transaction_ids=None, attached_messages=None):
+        return await self.rows(transaction_ids, attached_messages), {}
 
 
 def test_a_side_reads_the_route_its_legs_and_its_parked_delivery():

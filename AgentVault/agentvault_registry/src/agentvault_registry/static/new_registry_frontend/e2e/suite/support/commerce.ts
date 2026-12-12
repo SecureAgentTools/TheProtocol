@@ -87,17 +87,29 @@ export async function reputation(api: Api, did: string): Promise<any> {
 }
 
 /**
- * A DID homed on the peer FRAME itself, for a cross-currency quote. Not a mirror of ours and not an agent of one of the
- * peer's operators: those carry the frame's DID namespace too, and a quote for a leaf operator's agent reads a reserve
- * the operator does not hold (503 until agentvault2-f4's V0528, measured 16:37Z). A card native to the peer carries no
+ * A DID homed on the peer FRAME itself that THIS frame quotes into another currency. Not a mirror of ours and not an agent of
+ * one of the peer's operators: those carry the frame's DID namespace too, and a quote for a leaf operator's agent reads a
+ * reserve the operator does not hold (503 until agentvault2-f4's V0528, measured 16:37Z). A card native to the peer carries no
  * federation source at all.
+ *
+ * V0684 84-PR: native on the peer is not enough. This frame resolves a receiver from its own mirror card, and a peer-native
+ * card can sit here inactive with no federation source, which answers 400 "Cannot resolve the home frame" (16 of 989 on the
+ * sandbox pair; the V0683 console proof went red when one was listed first). So each candidate is asked of this frame's own
+ * quote route, which moves no money, before it is used.
  */
-export async function peerNativeDid(peerApi: Api, _issuerHint: string): Promise<string | null> {
+export async function peerNativeDid(peerApi: Api, local: Api, token: string, tries = 50): Promise<string> {
   const r = await peerApi.json('GET', '/api/v1/agent-cards/?limit=1000&include_card_data=true')
   const items: any[] = Array.isArray(r.body?.items) ? r.body.items : []
-  const hit = items.find((i) => i?.is_active !== false && i?.agent_did
-    && !(i?.card_data?.federation_metadata?.source_registry))
-  return hit ? String(hit.agent_did) : null
+  const native = items.filter((i) => i?.is_active !== false && i?.agent_did
+    && !(i?.card_data?.federation_metadata?.source_registry)).slice(0, tries)
+  let last = `the peer's listing answered ${r.status} with no native card`
+  for (const i of native) {
+    const did = String(i.agent_did)
+    const q = await local.json('POST', '/api/v1/teg/fx/quote', { token, body: { receiver_did: did, amount: '1' } })
+    if (q.status === 200 && q.body?.same_currency === false) return did
+    last = `${q.status} ${JSON.stringify(q.body?.detail ?? q.body).slice(0, 160)}`
+  }
+  throw new Error(`no agent native to the peer frame that this frame quotes (${native.length} asked; last: ${last})`)
 }
 
 /** Round to the listing's tick (prices are decimal strings on the wire). */

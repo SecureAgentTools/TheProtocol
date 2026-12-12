@@ -889,8 +889,11 @@ async def require_device_presence(db: AsyncSession, developer: Any, *, decision:
                                      facts=challenge_facts(decision, rows, conversation_id, extra=extra_facts))
     await db.commit()   # the phone must find the row the cue names
     title = rows[0].title if len(rows) == 1 else f"{len(rows)} approval requests"
+    # 84-AB: nothing is decided yet, so the notice says so and where to finish it
+    done = "approved" if decision == "approve" else "decided"
     await announce_challenge(int(developer.id), ch.id, action_type=ACTION_TYPE,
-                             title="Confirm an approval", message=f"{decision.capitalize()}: {title}"[:180])
+                             title="Waiting for your confirmation",
+                             message=f"Not {done} yet. Confirm it in Pocket, Approvals: {title}"[:180])
     raise ApprovalError(428, "step_up_required", body={
         "error": "step_up_required",
         "message": "Confirm this decision on your phone (Pocket, Approvals), then send it again with challenge_id.",

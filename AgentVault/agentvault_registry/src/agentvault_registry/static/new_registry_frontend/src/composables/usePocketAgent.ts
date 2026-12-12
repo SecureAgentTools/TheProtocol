@@ -91,6 +91,15 @@ export function usePocketAgent() {
     return [...saved, ...owned]
   })
 
+  /** The agents that are yours (what the account lists, and the saved ones), and the one acting: who "you" are when
+   *  Activity says which way a row moved (V0684 84-PB). */
+  const myAgents = computed<Array<{ did: string; name?: string }>>(() => {
+    const rows = ((auth as any).availableAgents || []) as any[]
+    const listed = rows.filter((r) => r?.did).map((r) => ({ did: String(r.did), name: r.name ? String(r.name) : undefined }))
+    return [...listed, ...credAgents.value.map((a) => ({ did: a.did, name: a.name }))]
+  })
+  const actingDid = computed(() => String((auth as any).activeAgent?.did || ''))
+
   /** Sign in as one listed agent: a saved secret through it, an agent you own here through your session (the store's
    *  own row, which carries what its owner rail needs). */
   async function signIn(a: CredAgent): Promise<boolean> {
@@ -170,5 +179,5 @@ export function usePocketAgent() {
     } catch { return false }
   }
 
-  return { credAgents, sealedLocked, noAgentReason, chooseReason, ensureAgentFor, restoreActing }
+  return { credAgents, myAgents, actingDid, sealedLocked, noAgentReason, chooseReason, ensureAgentFor, restoreActing }
 }

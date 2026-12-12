@@ -55,7 +55,7 @@
               <div class="pv-label">{{ row.label }}</div>
               <div class="pv-sub">{{ row.when }}<span v-if="row.counter"> · {{ row.counter }}</span></div>
             </div>
-            <div v-if="row.amount" class="pv-amt" :class="row.kind">{{ row.sign }}{{ amount(row.amount) }}</div>
+            <div v-if="row.amount" class="pv-amt" :class="row.kind">{{ row.sign }}{{ amount(row.amount) }}<small v-if="row.unit">{{ ' ' }}{{ row.unit }}</small></div>
           </li>
         </ul>
       </section>
@@ -88,28 +88,44 @@ import { describeVerb } from '@/services/bridge/grammar'
 import { usePocketAgent } from '@/composables/usePocketAgent'
 import { useI18n } from '@/composables/useI18n'
 import { liveOld } from '@/services/ledgerNames'
+import { partyName, sideOf, balanceMove, type Side, type Viewer } from '@/services/activityRows'
 
 const { t, tp } = useI18n()
 const ptrEl = ref<HTMLElement | null>(null)
 const ptr = usePullToRefresh(ptrEl, () => { reload() })
-const { amount } = (() => { try { const c = useCurrency(); return { amount: c.amount } } catch { return { amount: (v: any) => String(v ?? '0') } } })()
+const { amount, localUnit } = (() => {
+  try { const c = useCurrency(); return { amount: c.amount, localUnit: () => String(c.localCurrency?.value || '') } }
+  catch { return { amount: (v: any) => String(v ?? '0'), localUnit: () => '' } }
+})()
 
 const loadErr = ref('')
 const sampledWindow = ref(200)
 // §POCKETBRIDGE5 W-G — per-agent scope
-const { credAgents } = usePocketAgent()
+const pocket = usePocketAgent()
+const { credAgents } = pocket
 const scopeDid = ref('')
 const scopeErr = ref('')
 const scopeComplete = ref(false)
 const shownOf = ref<[number, number]>([0, 0])
-function reload() { loadErr.value = ''; loading.value = true; rows.value = []; void boot() }
+function reload() { loadErr.value = ''; loading.value = true; events.value = []; void boot() }
 
-interface Row { id: string; label: string; when: string; ts: number; day: string; counter?: string; amount?: string; sign: string; kind: 'in' | 'out' | 'neutral'; icon: string; security?: boolean }
-const rows = ref<Row[]>([])
+interface Row { id: string; label: string; when: string; ts: number; day: string; counter?: string; amount?: string; unit?: string; sign: string; kind: Side; icon: string; security?: boolean }
+const events = ref<any[]>([])
+/* V0684 84-PB: rows are read from the viewer's side and recomputed when the acting agent or a name arrives later */
+const viewer = computed<Viewer>(() => {
+  const own = pocket.myAgents?.value || credAgents.value
+  const names = new Map(own.filter((a) => a.name).map((a) => [a.did, String(a.name)]))
+  const acting = scopeDid.value || pocket.actingDid?.value || ''
+  return {
+    acting, mine: new Set([...own.map((a) => a.did), ...(acting ? [acting] : [])]), nameOf: (id) => names.get(id),
+    wallet: t('pocket.activity.wallet', 'developer wallet'),
+  }
+})
+const mapped = computed(() => events.value.map((e, i) => mapEvent(e, viewer.value, i)).sort((a, b) => b.ts - a.ts))
+const rows = computed(() => mapped.value.slice(0, 60))
 const loading = ref(true)
 
 function setAdvanced() { rememberUiMode('advanced') }
-const shorten = (s: string | null) => !s ? '' : s.length > 24 ? s.slice(0, 12) + '…' + s.slice(-6) : s
 const fmtTime = (d: Date) => d.toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit' })
 function dayLabel(d: Date): string {
   const today = new Date(); const yd = new Date(); yd.setDate(today.getDate() - 1)
@@ -135,22 +151,47 @@ const TYPE_MAP: Record<string, { key: string; label: string; icon: string; kind:
   GuildBidPlaced: { key: 'pocket.activity.typeGuildBid', label: 'Guild bid', icon: 'mdi:gavel', kind: 'neutral' },
 }
 
-function mapEvent(e: any): Row | null {
+function mapEvent(e: any, v: Viewer, index: number): Row {
   const et = e.event_type || e.type || ''
+  const name = liveOld(et)
   const data = e.data || {}
   // An unmapped type keeps its own de-camel-cased name (a machine fact we do
   // not translate); only the empty case gets a translated word.
-  const m = TYPE_MAP[liveOld(et)] || { key: '', label: et.replace(/([a-z])([A-Z])/g, '$1 $2') || t('pocket.activity.event', 'Event'), icon: 'mdi:history', kind: 'neutral' as const }
+  const m = TYPE_MAP[name] || { key: '', label: et.replace(/([a-z])([A-Z])/g, '$1 $2') || t('pocket.activity.event', 'Event'), icon: 'mdi:history', kind: 'neutral' as const }
   const ts = new Date(e.timestamp || e.created_at || Date.now())
-  const amt = data.amount || data.payout || data.bounty || ''
+  let amt = data.amount || data.payout || data.bounty || (name === 'TransactionFeeCollected' ? data.fee_amount : '') || ''
+  let side: Side = m.kind
+  let second = ''
+  const from = String(data.from || data.sender_did || data.from_did || '')
+  const to = String(data.to || data.receiver_did || data.to_did || '')
+  const toWhom = (id: string) => tp('pocket.activity.to', 'To {name}', { name: partyName(id, v) })
+  const fromWhom = (id: string) => tp('pocket.activity.from', 'From {name}', { name: partyName(id, v) })
+  if (name === 'LedgerBalanceChanged') {
+    const move = balanceMove(data.entries, v)
+    if (move) {
+      amt = move.amount
+      side = move.side
+      if (move.other && partyName(move.other, v)) second = side === 'in' ? fromWhom(move.other) : toWhom(move.other)
+      else second = move.between ? t('pocket.activity.between', 'Between your agents') : partyName(move.self, v)
+    }
+  } else if (partyName(from, v) && partyName(to, v)) {
+    side = sideOf(from, to, v)
+    second = side === 'out' ? toWhom(to) : side === 'in' ? fromWhom(from)
+      : tp('pocket.activity.fromTo', '{from} to {to}', { from: partyName(from, v), to: partyName(to, v) })
+  } else {
+    // whoever the event names, in words; never a bare UUID or ledger id
+    second = [data.receiver_did, data.receiver_agent_id, data.worker, data.bidder, data.agent_did, e.aggregate_id]
+      .map((id) => partyName(id, v)).find(Boolean) || ''
+  }
   return {
-    id: String(e.event_id || e.id || `${et}-${ts.getTime()}-${Math.random().toString(36).slice(2, 7)}`),
+    id: String(e.event_id || e.id || `${et}-${ts.getTime()}-${index}`),
     label: data.message || data.attached_message || (m.key ? t(m.key, m.label) : m.label),
     when: fmtTime(ts), ts: ts.getTime(), day: dayLabel(ts),
-    counter: shorten(data.receiver_did || data.receiver_agent_id || data.worker || data.bidder || e.aggregate_id),
+    counter: second || undefined,
     amount: amt ? String(amt) : undefined,
-    sign: m.kind === 'in' ? '+' : m.kind === 'out' ? '−' : '',
-    kind: m.kind, icon: m.icon, security: m.security,
+    unit: amt ? String(data.unit || data.currency || localUnit()) : undefined,
+    sign: side === 'in' ? '+' : side === 'out' ? '−' : '',
+    kind: side, icon: m.icon, security: m.security,
   }
 }
 
@@ -199,20 +240,19 @@ async function boot() {
     if (scopeDid.value) params.agent_did = scopeDid.value
     const { data } = await apiClient.get('/developers/me/activity', { params })
     if (seq !== bootSeq) return
-    const events = data?.events || []
+    const fetched = data?.events || []
     scopeErr.value = data?.error || ''
     scopeComplete.value = data?.complete === true
     sampledWindow.value = Number(data?.sampled_window || 200)
-    const mapped = events.map(mapEvent).filter(Boolean).sort((a: Row, b: Row) => b.ts - a.ts)
-    shownOf.value = [mapped.length, Math.min(mapped.length, 60)]
-    rows.value = mapped.slice(0, 60)
+    events.value = fetched
+    shownOf.value = [fetched.length, Math.min(fetched.length, 60)]
   } catch (e: any) {
     if (seq !== bootSeq) return
     const m = e?.response?.data?.detail || e?.message || t('pocket.common.requestFailed', 'request failed')
     // A refused per-agent scope (ownership, availability) is an answer about
     // the SCOPE, not an outage: say it at the scope control, not as a page
     // failure — and never leave another scope's rows captioned under it.
-    if (scopeDid.value) { scopeErr.value = m; rows.value = []; shownOf.value = [0, 0] }
+    if (scopeDid.value) { scopeErr.value = m; events.value = []; shownOf.value = [0, 0] }
     else loadErr.value = m
   }
   finally { if (seq === bootSeq) loading.value = false }
@@ -250,6 +290,7 @@ onMounted(boot)
 .pv-label { font-size: 0.85rem; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pv-sub { font-size: 0.68rem; opacity: 0.5; font-variant-numeric: tabular-nums; }
 .pv-amt { font-variant-numeric: tabular-nums; font-weight: 650; font-size: 0.86rem; flex: 0 0 auto; }
+.pv-amt small { font-size: 0.62rem; font-weight: 600; opacity: 0.6; }
 .pv-amt.in { color: #34d399; } .pv-amt.out { color: #ff8a8a; } .pv-amt.neutral { opacity: 0.85; }
 .pv-empty { display: flex; flex-direction: column; align-items: center; gap: 0.7rem; padding: 3rem 1rem 2rem; text-align: center; }
 .pv-empty-ring { width: 3.4rem; height: 3.4rem; border-radius: 50%; display: grid; place-items: center;

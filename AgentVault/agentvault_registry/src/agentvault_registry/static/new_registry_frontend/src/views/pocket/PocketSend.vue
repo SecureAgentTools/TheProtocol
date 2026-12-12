@@ -42,7 +42,7 @@
           </div>
           <p v-if="amountWarn" class="ps-note ps-warn" data-testid="ps-amount-warn">{{ amountWarn }}</p>
 
-          <input v-model.trim="memo" class="ps-in" :placeholder="t('pocket.send.memo', 'Memo (optional)')" maxlength="200" :disabled="sending" />
+          <input v-model.trim="memo" class="ps-in ps-memo" data-testid="ps-memo" :placeholder="t('pocket.send.memo', 'Memo (optional)')" maxlength="200" :disabled="sending" />
 
           <!-- route preview -->
           <div v-if="preview" class="ps-route" :class="{ err: preview.error }">
@@ -469,6 +469,8 @@ watch(fromDid, () => { if (props.open && props.mode === 'receive') makeQr() })
   border-radius: 12px; padding: 0.75rem 0.85rem; color: #e6edf3; font-size: 0.92rem; outline: none; transition: border-color 0.15s; }
 .ps-in:focus { border-color: rgba(0,212,255,0.45); }
 .ps-mono { font-family: ui-monospace, monospace; font-size: 0.8rem; }
+/* 84-PS B10: the memo box sat directly under the amount box (nothing between them); it has the room the labelled fields above it have */
+.ps-memo { margin-top: 0.8rem; }
 .ps-amt-row { position: relative; }
 .ps-amt { font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; padding-right: 3.5rem; }
 .ps-amt-ccy { position: absolute; right: 0.9rem; top: 50%; transform: translateY(-50%); font-size: 0.85rem; font-weight: 600; opacity: 0.55; }

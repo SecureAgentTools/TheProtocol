@@ -30,7 +30,7 @@
           </RouterLink>
           <!-- V0670 70-C6: a cross-frame room no organization owns wears its own logo, if it has one -->
           <img v-else-if="roomLogo" :src="roomLogo" alt="" class="ost-room-logo" data-testid="ost-room-logo" @error="roomLogoBroken = true" />
-          {{ room.title || t('ourstate.rooms.room', 'Org room') }}
+          <span class="ost-room-name" data-testid="ost-room-name">{{ room.title || t('ourstate.rooms.room', 'Org room') }}</span>
           <span v-if="room.mode === 'announce'" class="ost-announce" data-testid="ost-room-announce">{{ t('ourstate.rooms.announce', 'announce') }}</span>
         </span>
         <span v-if="room.topic" class="ost-room-topic" data-testid="ost-room-topic">{{ room.topic }}</span>
@@ -562,7 +562,7 @@
     </div>
 
     <!-- Composer -->
-    <footer v-if="!err && (!room || roomComposer.canPost)" class="ost-composer" data-tour="ourchat-composer">
+    <footer v-if="!err && (!room || roomComposer.canPost)" ref="composerEl" class="ost-composer" data-tour="ourchat-composer">
       <div class="ost-input-wrap" :class="{ dropping }" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
         <!-- V0652 (ac): the message this one answers (it folds under it) -->
         <div v-if="replyTo" class="ost-replying" data-testid="ost-replying">
@@ -1320,6 +1320,7 @@ import { MIN_PX, composerSize, dragHeight, nudgeHeight, parseStoredHeight, type 
 import { applyFormat, shortcutFormat, type FormatKind } from '@/services/chat/composerFormat'
 import { ACCEPT, MAX_FILE_BYTES, MAX_STAGED, classify, filesOf, humanSize, type FileKind, type Refusal } from '@/services/chat/attachments'
 import { cardPayload, composerLift, foldPictures, isPictureMime, planSend } from '@/services/chat/attachmentGroups'
+import { floorOfBox, setNoticeFloor } from '@/composables/useNoticeFloor'
 import ChatPicture from '@/components/ourstate/ChatPicture.vue'
 import { fromOwnAgent, markedOwnAgents } from '@/services/chat/myAgent'
 import { appLocale } from '@/services/appLocale'
@@ -4515,6 +4516,43 @@ function syncKeyboard() {
   if (!vv || !el) { kbLift.value = 0; return }
   kbLift.value = composerLift(window.innerHeight, vv.height, vv.offsetTop, el.getBoundingClientRect().bottom, kbLift.value)
 }
+// 84-PS B11: a note raised while a thread is open must not lie over the composer. The thread says where the composer's top is (from the
+// bottom of the screen: the tab bar and a lifted keyboard are under it), and Pocket's notice stack keeps clear of that. The footer is behind
+// a v-if, so the observer follows the element (a watch on its ref), not onMounted.
+const composerEl = ref<HTMLElement | null>(null)
+function publishNoticeFloor() {
+  const el = composerEl.value
+  if (!el || typeof window === 'undefined') { setNoticeFloor(0); return }
+  const r = el.getBoundingClientRect()
+  setNoticeFloor(floorOfBox(r.top, r.height, window.innerHeight))
+}
+watch(composerEl, (el, _old, onCleanup) => {
+  publishNoticeFloor()
+  if (!el) return
+  const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(publishNoticeFloor) : null
+  ro?.observe(el)
+  // the composer can move without changing size (the room above or the tab bar below it settles by a few px): the thread's own box changes then
+  if (rootEl.value) ro?.observe(rootEl.value)
+  window.addEventListener('resize', publishNoticeFloor)
+  window.visualViewport?.addEventListener('resize', publishNoticeFloor)
+  window.visualViewport?.addEventListener('scroll', publishNoticeFloor)
+  // the page slides in under a transform for about 200 ms, so the first measure is a few px off and no observer sees a transform end:
+  // measure again when an animation or a transition ends (anywhere: a bubbling event from an ancestor never reaches the composer), and
+  // once more a moment later in case one was cancelled
+  document.addEventListener('animationend', publishNoticeFloor, true)
+  document.addEventListener('transitionend', publishNoticeFloor, true)
+  const settle = setTimeout(publishNoticeFloor, 450)
+  onCleanup(() => {
+    clearTimeout(settle)
+    document.removeEventListener('animationend', publishNoticeFloor, true)
+    document.removeEventListener('transitionend', publishNoticeFloor, true)
+    ro?.disconnect()
+    window.removeEventListener('resize', publishNoticeFloor)
+    window.visualViewport?.removeEventListener('resize', publishNoticeFloor)
+    window.visualViewport?.removeEventListener('scroll', publishNoticeFloor)
+  })
+}, { flush: 'post' })
+watch(kbLift, () => publishNoticeFloor(), { flush: 'post' })
 onMounted(() => {
   void loadAssistAvailable()   // V0654 (ap)
   window.addEventListener('keydown', onKey)
@@ -4553,6 +4591,7 @@ onMounted(() => {
   void loadPins()
 })
 onUnmounted(() => {
+  setNoticeFloor(0)
   window.visualViewport?.removeEventListener('resize', syncKeyboard)
   window.visualViewport?.removeEventListener('scroll', syncKeyboard)
   relayHold.dispose()
@@ -5028,8 +5067,11 @@ textarea.ost-sheet-input { resize: vertical; }
 /* §OURSTATE-2 room chrome */
 .ost-room-head { display: flex; flex-direction: column; min-width: 0; }
 .ost-room-title { font-weight: 700; display: inline-flex; align-items: center; gap: 6px; }
-/* V0669 T11 (finding 6): a phone's room title keeps one line (a long one ends in an ellipsis) so the header does not take a third of the screen */
-.ost--narrow .ost-room-title { display: flex; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* V0669 T11 (finding 6): a phone's room title must not take a third of the screen. 84-PS B8: one clipped line cut "Probe 84AB" to "Probe 84A" when the
+   header row left it 92 px; the name now wraps to two lines (a longer one ends in an ellipsis on the second), the settings and Search buttons keep their room. */
+.ost--narrow .ost-room-title { display: flex; min-width: 0; }
+.ost--narrow .ost-room-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+  overflow-wrap: anywhere; min-width: 0; }
 .ost-room-org { display: inline-flex; flex: 0 0 auto; }
 .ost-room-logo { width: 20px; height: 20px; border-radius: 50%; object-fit: cover; }
 .ost-org-mark { flex: 0 1 auto; min-width: 0; }
@@ -5111,6 +5153,7 @@ textarea.ost-sheet-input { resize: vertical; }
    panel is one tap in the room's settings), and the hosting line stays: it is the visibility law and is never hidden. */
 @media (max-height: 560px) {
   .ost-room-title { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ost--narrow .ost-room-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ost-root :deep(.rp-head) { display: none; }
 }
 </style>

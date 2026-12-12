@@ -195,7 +195,8 @@ describe("a new device's approval in the phone's queue", () => {
     expect(items[0].text()).toContain('enrolled')
     expect(items[0].text()).toContain('2026')
     expect(items[0].text()).toContain('last used')
-    expect(items[1].text()).toContain('A key with no name')
+    // V0684 84-DA: a device, as the removal lines and the device list name it
+    expect(items[1].text()).toContain('A device with no name')
     expect(items[1].text()).toContain('phone or desk')
     expect(items[1].text()).toContain('no use recorded')
     const out = w.find('[data-testid="dq-way-out"]')

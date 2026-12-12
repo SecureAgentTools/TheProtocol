@@ -71,15 +71,21 @@ async def admin_forensic_outflow(auth: MCPAuthContext, reason: str, anchor: Opti
 
 async def admin_forensic_made_whole(auth: MCPAuthContext, reason: str, anchor: str, kind: str = "transaction_id",
                                     side_only: bool = False,
-                                    peer_sides: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Was the first transaction fully returned: this frame's side, or the verdict over it and the peer sides given."""
+                                    peer_sides: Optional[List[Dict[str, Any]]] = None,
+                                    found_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Was the first transaction fully returned: this frame's side, or the verdict over it and the peer sides given. A
+    route's side also reads the legs the other sides found (`found_ids`, each side's `found`) by exact id."""
     require_admin_auth(auth)
     refused = _kind(kind)
     if refused:
         return refused
-    return await _post(auth, "/api/v1/admin/forensics/made-whole",
-                       {"reason": reason, "anchor": anchor, "kind": kind, "side_only": bool(side_only),
-                        "peer_sides": list(peer_sides or [])})
+    if found_ids and kind != "route_id":
+        return {"error": "found_ids are a route's legs: pass them only with kind route_id"}
+    body: Dict[str, Any] = {"reason": reason, "anchor": anchor, "kind": kind, "side_only": bool(side_only),
+                            "peer_sides": list(peer_sides or [])}
+    if found_ids:
+        body["found_ids"] = list(found_ids)
+    return await _post(auth, "/api/v1/admin/forensics/made-whole", body)
 
 
 _REASON = {"type": "string", "minLength": 8, "maxLength": 500,
@@ -113,10 +119,12 @@ FORENSICS_ADMIN_TOOL_SCHEMAS: List[Dict[str, Any]] = [
         "name": "theprotocol_adminForensicMadeWhole",
         "description": (
             "Was the first transaction fully returned to its sender: what left, what came back tied to it by id (a "
-            "swap's refund leg, a route's parked-delivery refund, a saga's refund), and the fees the legs kept. "
-            "MADE_WHOLE, NOT_MADE_WHOLE, or UNDECIDABLE naming each side or leg that was not read. A move between "
-            "frames needs both sides: ask the other frame with side_only and pass its side here as peer_sides "
-            "(labelled peer-asserted). Read-only; the query is recorded with its reason first. Admin (admin_platform)."),
+            "swap's refund leg, a route's refund leg or parked-delivery refund and its fee-back, a saga's refund), and "
+            "the fees the legs kept. MADE_WHOLE, NOT_MADE_WHOLE, or UNDECIDABLE naming each side or leg that was not "
+            "read. A move between frames needs both sides: ask the other frame with side_only and pass its side here as "
+            "peer_sides (labelled peer-asserted). A route's sides name the legs they found (`found`): ask again with "
+            "those as found_ids until no side finds a new one. Read-only; the query is recorded with its reason first. "
+            "Admin (admin_platform)."),
         "inputSchema": {"type": "object", "properties": {
             "reason": _REASON,
             "anchor": {"type": "string", "minLength": 1, "maxLength": 160, "description": "The move's id"},
@@ -124,6 +132,9 @@ FORENSICS_ADMIN_TOOL_SCHEMAS: List[Dict[str, Any]] = [
             "side_only": {"type": "boolean", "default": False, "description": "Answer only this frame's side"},
             "peer_sides": {"type": "array", "maxItems": 4, "items": {"type": "object"},
                            "description": "Sides other frames answered with side_only"},
+            "found_ids": {"type": "array", "maxItems": 20, "items": {"type": "string", "minLength": 1, "maxLength": 36},
+                          "description": "A route's legs the sides found (their `found`), read here by exact id "
+                                         "(route_id only)"},
         }, "required": ["reason", "anchor"]},
     },
 ]
