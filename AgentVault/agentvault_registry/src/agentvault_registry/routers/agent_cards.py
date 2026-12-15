@@ -1576,8 +1576,27 @@ async def discover_agent_cards(
                                                               "analog, fpga, cpu, qpu)."),
     compute_format: Optional[str] = Query(None, include_in_schema=_COMPUTE_DOCUMENTED,
                                           description="The number format the agent serves in (fp32, bf16, int8, ...)."),
+    selection: Optional[str] = Query(
+        None, pattern="^landing$",
+        description="landing: the landing page's six, the same for every visitor: the agents the frame's admin pinned, "
+                    "then agents of this registry that are answerable, alive in the last 24 hours and no session, one "
+                    "per developer, in the proven order. Every other filter, the sort and the offset are not applied."),
 ):
     t_start = time.monotonic()
+    # V0685 85-LA2: the landing's selection takes no filter and reads as the public would, whoever asks; the pins and the
+    # rule are read further down, once the population's statement is known (services/landing_selection.py).
+    landing = selection == "landing"
+    if landing:
+        from agentvault_registry.services import landing_selection as _ls
+        q = origins = pricing = tag = None
+        verified_only = active_24h = encircled_only = foreign_only = answerable_only = bonded_only = False
+        include_unbonded = viewer = None
+        quantum_only = quantum_role = quantum_kind = quantum_modality = quantum_min_qubits = None
+        quantum_format = quantum_jurisdiction = quantum_rung = None
+        physical_only = physical_kinematic_class = physical_site = physical_zone = physical_jurisdiction = None
+        physical_min_payload_kg = physical_safe_park = physical_anchored = None
+        compute_only = compute_role = compute_hardware_class = compute_format = None
+        sort, offset, limit = "proven", 0, min(limit, _ls.SIZE)
     # §DISCREFINE: discovery stays PUBLIC — the optional dependency never 401s, it
     # only tells us whether the caller is an admin. Admins see unlisted agents so
     # they can moderate what the public cannot see; every row carries `unlisted`
@@ -1632,6 +1651,8 @@ async def discover_agent_cards(
     # over a page the filter never widened (it binds for admins only). Echo what bound; null = not asked.
     if include_unbonded is not None:
         applied_filters["include_unbonded"] = bool(base_params["include_unbonded"])
+    if landing:
+        applied_filters["selection"] = "landing"
     # V0660 (a): the quantum workload filters, read and echoed only where the frame serves the extension. Under off
     # nothing here runs: no parameter is read, no key joins the echo, the facets or an item.
     _q_served = _qac.served()
@@ -1751,6 +1772,39 @@ async def discover_agent_cards(
         # the statement is the one before V0660, byte for byte.
         # V0683 83-PB: and so for each extension the frame serves (physical, compute), each with its facets CTE.
         _slim_cte = _discover_cte_for(_served)
+        landing_dids: List[str] = []
+        if landing:
+            # V0685 85-LA2: the rule's candidates (this registry's agents, answerable and alive in the last 24 hours, in
+            # the order above) and the pinned agents the public population holds; the page is then exactly the
+            # selection, in its order (services/landing_selection.pick).
+            cand_rows = (await db.execute(text(
+                _slim_cte
+                + "\n            -- the landing selection: the rule's candidates\n"
+                + "            SELECT agent_did, developer_id, is_local, card_data FROM base\n"
+                + "            WHERE is_local AND developer_id IS NOT NULL\n            "
+                + sort_sql + "\n            LIMIT :landing_candidates\n"),
+                {**base_params, **sort_params, "answerable_only": True, "active_24h": True,
+                 "landing_candidates": _ls.CANDIDATES})).mappings().all()
+            landing_pins = await _ls.get_pins(db)
+            pin_rows = []
+            if landing_pins:
+                pin_rows = (await db.execute(text(
+                    _slim_cte
+                    + "\n            -- the landing selection: the pins the public population holds\n"
+                    + "            SELECT agent_did, developer_id, is_local FROM base WHERE agent_did IN :landing_pins\n"
+                ).bindparams(bindparam("landing_pins", expanding=True)),
+                    {**base_params, "landing_pins": landing_pins})).mappings().all()
+            held = {r["agent_did"]: r for r in pin_rows}
+            pinned = [held[d] for d in landing_pins if d in held]
+            landing_dids = _ls.pick(pinned, cand_rows, size=limit)
+            origin_clause = "WHERE agent_did IN :landing_dids" if landing_dids else "WHERE FALSE"
+            sort_params = {f"landing{i}": d for i, d in enumerate(landing_dids)}
+            sort_sql = ("ORDER BY CASE agent_did " + " ".join(f"WHEN :landing{i} THEN {i}" for i in range(len(landing_dids)))
+                        + " END, id DESC") if landing_dids else "ORDER BY id DESC"
+            ranking_meta = {"selection": "landing", "size": _ls.SIZE,
+                            "pinned": min(len(pinned), len(landing_dids)),
+                            "rule": len(landing_dids) - min(len(pinned), len(landing_dids)),
+                            "order": (ranking_meta or {}).get("formula")}
         _q_cte = "".join(f", {_f} AS ({_m.SQL_FACETS})" for _k, _m, _f in _DISCOVER_EXTENSIONS if _k in _served)
         _q_cols = "".join(_DISCOVER_EXTENSION_COLUMNS[_k] for _k in _served)
         page_sql = text(
@@ -1797,9 +1851,12 @@ async def discover_agent_cards(
         )
         if origin_list:
             page_sql = page_sql.bindparams(bindparam("origin_list", expanding=True))
+        if landing_dids:
+            page_sql = page_sql.bindparams(bindparam("landing_dids", expanding=True))
         page_rows = (await db.execute(page_sql, {
             **base_params, **sort_params,
             **({"origin_list": origin_list} if origin_list else {}),
+            **({"landing_dids": landing_dids} if landing_dids else {}),
             "page_limit": limit, "page_offset": offset,
         })).mappings().all()
 
@@ -2015,6 +2072,8 @@ async def discover_agent_cards(
     # a page inside the population: its window total; a page past the last row has no row to carry one, so it answers
     # the population its own facets counted (it used to answer 0 beside the real facets.total)
     total = int(page_rows[0]["full_total"]) if page_rows else _empty_page_total(facet_rows, origin_list)
+    if landing:
+        total = len(items)   # V0685 85-LA2: the selection is the whole answer (an empty one counts none)
     origins_out = []
     facet_total = {"count": 0, "live_24h": 0, "paid": 0}
     for fr in facet_rows:

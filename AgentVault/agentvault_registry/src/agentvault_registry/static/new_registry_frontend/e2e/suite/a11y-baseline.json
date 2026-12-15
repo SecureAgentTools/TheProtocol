@@ -6,5 +6,12 @@
   },
   "visitor-phone-logo": {
     "color-contrast": 0
+  },
+  "_downloads": "visitor-downloads and visitor-phone-downloads: 1 node each, the story header's Register button (dark text on the brand red #dc2626, 4.14:1), the landing's own accent, which waits on the accents decision and is baselined with the landing's (session-lead, work room seq 6489, 2026-12-14). Lower it with the accent; never raise it for another node.",
+  "visitor-downloads": {
+    "color-contrast": 1
+  },
+  "visitor-phone-downloads": {
+    "color-contrast": 1
   }
 }

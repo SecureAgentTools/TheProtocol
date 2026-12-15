@@ -1051,6 +1051,10 @@ class PeerRegistry(Base):
     licence_reason: Mapped[Optional[str]] = mapped_column(String(240), nullable=True)
     # --- END §FEDLICENCE ---
 
+    # V0685 85-B3 (0319_peer_partner_root): the partner root this frame recorded for the peer when it federated with it or
+    # typed its row partner (a frame of that root); a treaty's sever finds the root's rows by it. NULL: never recorded.
+    partner_root: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+
     # Relationships
     owner_developer: Mapped["Developer"] = relationship(
         "Developer", foreign_keys=[owner_developer_id], backref="owned_peer_registries"
@@ -3360,6 +3364,10 @@ class CrossRegistrySettlement(Base):
     auto_approved: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=sa.false()
     )
+    # V0685 85-SR (mig 0321): the attestation reduction of this slash, as the defendant's home computed it from the
+    # attestations the request cited (crud/attestation.SlashReduction.record): the mode, cited and counted, the factor,
+    # the amount before and after. NULL while none was cited or the mode is off.
+    attestation_reduction: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
 
     # OWL25: No relationship — dispute_id references a remote registry's dispute, not a local FK
     # dispute: Mapped["Dispute"] = relationship("Dispute", backref="settlements")  # REMOVED: no FK
@@ -4904,6 +4912,8 @@ class FrameInvitation(Base):
     initiator_licence_certificate: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     initiator_licence_chain: Mapped[Optional[List[str]]] = mapped_column(PG_JSONB, nullable=True)
     initiator_licence_key: Mapped[Optional[Dict[str, Any]]] = mapped_column(PG_JSONB, nullable=True)
+    # --- V0685 85-B1 (0316): the initiator root's signed licence list, carried by a partner root's frame ---
+    initiator_licence_root_list: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # --- Timestamps ---
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -5675,6 +5685,8 @@ class FxRouteDeadLetter(Base):
     closed_by: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     closed_reason: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
     closed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # V0685 85-B2 (migration 0317): the cross-root stamp of a held swap into a frame of a partner root; absent otherwise
+    cross_root: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
 
 
 class FxRouteDelivery(Base):
@@ -7869,6 +7881,81 @@ class FederationLicenceCert(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+    # V0685 85-B1 (mig 0316): the terms document a partner certificate's hash binds (the genesis that issued it keeps it)
+    terms: Mapped[Optional[Dict[str, Any]]] = mapped_column(PG_JSONB, nullable=True)
+
+
+class FederationPartnerOptIn(Base):
+    """V0685 85-B1 (mig 0316): this frame's opt-in to a partner root (its genesis trust domain and the hash of its genesis
+    certificate). One live row per root; a withdrawal stamps the row and keeps it."""
+    __tablename__ = "federation_partner_opt_ins"
+    __table_args__ = (
+        Index("uq_federation_partner_opt_ins_live", "partner_trust_domain", unique=True,
+              postgresql_where=text("withdrawn_at IS NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    partner_trust_domain: Mapped[str] = mapped_column(String(255), nullable=False)
+    partner_genesis_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    opted_in_by: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("developers.id", ondelete="SET NULL"), nullable=True
+    )
+    opted_in_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    withdrawn_by: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("developers.id", ondelete="SET NULL"), nullable=True
+    )
+    withdrawn_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    withdrawn_reason: Mapped[Optional[str]] = mapped_column(String(240), nullable=True)
+    # V0685 85-B3 (mig 0318): the treaty's states on this frame. Active while drain_started_at is NULL; draining from a
+    # signed act (drain_reason withdrawn | emergency | root_revoked | partner_revoked) until severed_at, when the opt-in
+    # is withdrawn (withdrawn_at stamped with the same time) and sever_report says what the sever did
+    drain_started_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    drain_reason: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    drain_by: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("developers.id", ondelete="SET NULL"), nullable=True
+    )
+    drain_note: Mapped[Optional[str]] = mapped_column(String(240), nullable=True)
+    drain_sunset_seconds: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    severed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    sever_reason: Mapped[Optional[str]] = mapped_column(String(240), nullable=True)
+    sever_report: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
+
+
+class FederationPartnerBindingHold(Base):
+    """V0685 85-B3X (mig 0320): a hold for the trust domain of a frame of a partner root, kept BEFORE its bundle is imported
+    into this frame's SPIRE server (services/partner_binding). Every worker reads the holds (core/mtls_auth) and binds every
+    forwarded certificate to a CA of its own trust domain while any is held. One row per trust domain, the first hold kept;
+    never removed."""
+    __tablename__ = "federation_partner_binding_holds"
+
+    trust_domain: Mapped[str] = mapped_column(String(255), primary_key=True)
+    partner_root: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    site: Mapped[str] = mapped_column(String(32), nullable=False)
+    held_by: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("developers.id", ondelete="SET NULL"), nullable=True
+    )
+    held_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class FederationLicenceList(Base):
+    """V0685 85-B1 (mig 0316): the newest verified licence list per issuer (this network's genesis, each partner root):
+    the signed document as received, its signed time, and when this registry verified it."""
+    __tablename__ = "federation_licence_lists"
+    __table_args__ = (UniqueConstraint("issuer_trust_domain", name="uq_federation_licence_lists_issuer"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    issuer_trust_domain: Mapped[str] = mapped_column(String(255), nullable=False)
+    jws: Mapped[str] = mapped_column(Text, nullable=False)
+    generated_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    verified_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    source: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     updated_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )

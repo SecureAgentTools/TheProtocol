@@ -200,4 +200,6 @@ onMounted(() => {
   outline: 2px solid white;
   outline-offset: 2px;
 }
+/* On the sovereign theme the dark text reads 3.87:1 on the red fill; the theme's text on its primary reads 4.83:1 */
+body.theme-sovereign .skip-to-content { color: var(--nc-on-primary); }
 </style>

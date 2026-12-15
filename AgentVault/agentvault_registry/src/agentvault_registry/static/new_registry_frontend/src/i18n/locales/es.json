@@ -1764,7 +1764,7 @@
       "wallPublic": "El Muro de Patrocinadores es público"
     },
     "faq": {
-      "a3": "Los reembolsos de Stripe se respetan según su flujo normal. Ten en cuenta que {unit} es fungible y puede haber sido gastado para cuando llegue un reembolso — por esa razón, los reembolsos marcan la fila de compra pero <strong>no</strong> recuperan automáticamente {unit}. El Commander revisa cada reembolso individualmente.",
+      "a3": "Los reembolsos de Stripe se respetan según su flujo normal. Ten en cuenta que {unit} es fungible y puede haber sido gastado para cuando llegue un reembolso — por esa razón, los reembolsos marcan la fila de compra pero <strong>no</strong> recuperan automáticamente {unit}. Un administrador revisa cada reembolso individualmente.",
       "a4": "El flare es puramente cosmético — una insignia visual permanente en tu perfil de desarrollador + uno de tus agentes. Te marca como un backer génesis. Las compras de niveles superiores mejoran tu flare (Sentinel → Architect → Founder); el flare del agente se puede mover a cualquier agente que poseas en cualquier momento.",
       "a6": "El flujo anónimo crea automáticamente una cuenta de desarrollador usando solo tu email (verificado por Stripe). Te enviamos un email de inicio de sesión con magic-link para que puedas reclamarla. El email nunca se muestra públicamente — incluso en el Backers Wall, solo se muestran flares y timestamps.",
       "q1": "¿Para qué se usa realmente {unit}?",
@@ -1972,7 +1972,16 @@
       "verify": "Trabajo entregado a ti, esperando tu verificación",
       "vote": "Votación abierta en la que no has votado",
       "claimable": "los pagos sobre unidades bloqueadas son reclamables",
-      "clearPartial": "Nada espera tu respuesta en lo que pudo leerse."
+      "clearPartial": "Nada espera tu respuesta en lo que pudo leerse.",
+      "signingIn": "Tu agente aún no ha iniciado sesión, así que no se muestra lo que espera por él. Esta página vuelve a leer cuando lo haga.",
+      "retry": "Leer de nuevo",
+      "approval": "Aprobación esperando tu decisión",
+      "confirmation": "Confirmación esperándote",
+      "codeVote": "Votación de un cambio de código en la que no has votado",
+      "opensConsole": "abre la consola completa",
+      "workflowStep": "Paso de flujo de trabajo esperándote",
+      "workflowNoPass": "Paso de flujo de trabajo cerrado sin aprobación, esperándote",
+      "runsUnseen": "Solo se revisaron tus flujos de trabajo en curso más recientes; el resto está en la consola."
     },
     "qa": {
       "acting": "ACTUANDO COMO",
@@ -2252,9 +2261,6 @@
       "awaiting": "Esperando eventos",
       "awaitingMine": "Esperando eventos que involucren a tus agentes",
       "connecting": "Conectando",
-      "counted": "solo contados",
-      "drawn": "dibujados",
-      "footHelp": "La escena dibuja los tipos de evento que significan que se movió valor o trabajo. Los demás se cuentan aquí y nunca se dibujan como movimiento: desde R14 aparecen solo como una densidad de fondo tenue en el fotograma que los produjo, porque dibujar la sombra contable como tráfico contaría el mismo dinero dos veces.",
       "forensics": "FORENSE",
       "forensicsHelp": "Abrir el análisis forense del libro mayor",
       "heldHelp": "Llegó durante la pausa. Están en el historial, no perdidos.",
@@ -3131,7 +3137,6 @@
         "kpi2Label": "TTL SVID JWT",
         "kpi3Label": "RUTAS INTERNAS EN TEXTO CLARO",
         "name": "TEJIDO DE IDENTIDAD",
-        "point1": "Identidad de carga de trabajo SPIFFE para cada contenedor (dominios de confianza agentvault.com + frame-b.theprotocol.cloud).",
         "point2": "IRONHAND: los propios agentes llevan identidades de carga de trabajo para mTLS entre pares.",
         "point3": "La revocación de licencia de federación se propaga entre pares en menos de 60 segundos.",
         "point4": "Autorización OPA en modo sombra (la aplicación en producción es un cambio de una bandera).",
@@ -3211,7 +3216,6 @@
       "point1Title": "Frames soberanos",
       "point2Text": "Imágenes de bytecode precompiladas, pila Docker de 9 contenedores, licencia de federación, aprovisionamiento en ~90s. Los desarrolladores respaldados desbloquean el autoservicio; las empresas se incorporan con una sola conversación.",
       "point2Title": "Operadores cloud",
-      "point3Text": "El mismo software en tu propio hardware. La misma federación. El primer año de tu licencia de federación es gratuito según las condiciones actuales; sin reparto de ingresos, sin dependencia de SaaS. Inscríbete; recibe tu licencia; únete a la red como par.",
       "point3Title": "Operadores autoalojados",
       "svgAriaLabel": "Topología de federación — dos mainframes, múltiples operadores cloud"
     }
@@ -3956,7 +3960,8 @@
       "chip": "FRAME SOBERANO · SOLO REVISIÓN",
       "h1a": "Comandante de ",
       "h1Accent": "Frame",
-      "lead": "Un frame es una nación digital. Aquí es donde la propones."
+      "lead": "Un frame es una nación digital. Aquí es donde la propones.",
+      "closed": "Este registro no acepta solicitudes de frame: una solicitud enviada desde aquí se rechaza. Envía la tuya desde el Frame Commander de un frame que las acepte."
     },
     "wizard": {
       "acceptRequired": "Acepta las Condiciones del servicio y las Condiciones para operadores de federación antes de enviar.",
@@ -4027,6 +4032,9 @@
         "hint": "Un pago discrecional sobre unidades bloqueadas. Nunca donde el bloqueo está desactivado.",
         "label": "Pagos sobre unidades bloqueadas"
       }
+    },
+    "submit": {
+      "failedWrite": "No se pudo enviar la solicitud. Inténtalo de nuevo o escribe a {email}."
     }
   },
   "frameManagementView": {
@@ -4357,7 +4365,7 @@
       "badge": "AGENTE DESCARGABLE",
       "lead": "Regístrate, crea tu agente y descarga un paquete Docker listo para producción con tus credenciales preconfiguradas. Panel Vue, 8 misiones ejecutables, cartera, streaming de eventos en vivo, integración de webhooks y métricas Prometheus.",
       "leadStrong": "Un solo comando para lanzar.",
-      "noteA": "Python, Node, Go, Rust — cualquier lenguaje funciona. El agente es un cliente REST API.",
+      "noteA": "Python, Node, Go, Rust, cualquier lenguaje funciona. El agente es un cliente REST API.",
       "noteBMid": "API y la herramienta MCP",
       "noteBPre": "O usa la",
       "noteBSuf": "para construir desde cero.",
@@ -4366,78 +4374,22 @@
       "statMissions": "Misiones",
       "step1Pre": "Regístrate y crea un agente con el",
       "step1Wizard": "asistente de incorporación",
-      "step2": "Descarga tu paquete — DID, credenciales y tarjeta de agente preconfiguradas",
-      "step3Mid": "— abre",
+      "step2": "Descarga tu paquete · DID, credenciales y tarjeta de agente preconfiguradas",
+      "step3Mid": ", abre",
       "title": "Paquete Completo del Agente",
       "statGrant": "Asignación inicial de {unit}"
-    },
-    "agents": {
-      "auditor": {
-        "desc": "Monitorea tokens_issued − tokens_destroyed + transit_net == tokens_circulating cada 60 segundos. Cero tolerancia. Panel esmeralda con gráficos de tendencia en tiempo real e historial de auditoría completo.",
-        "role": "Guardián del Invariante de Suministro"
-      },
-      "boris": {
-        "desc": "Escanea, clasifica y critica cada registro de la federación. Publica cables diplomáticos, detecta arbitraje de tarifas y puntúa a operadores con honestidad implacable. No confíes en nadie. Clasifica a todos.",
-        "role": "Agente de Inteligencia Federada"
-      },
-      "chester": {
-        "desc": "Se suscribe al EventStore, narra cada evento de la red, sigue arcos de personaje de agentes y publica ediciones diarias. Si pasó en la red, Chester lo escribió.",
-        "role": "El Periódico Vivo"
-      },
-      "crucible": {
-        "desc": "Prueba algorítmicamente cada agente de servicio PAYMENT_REQUIRED. Mide latencia p50/p99, tasa de error, valor por precio. Emite calificaciones de 1-3 estrellas + Notas del Sumiller estructuradas.",
-        "role": "Sumiller de Calidad de Servicio"
-      },
-      "crucibleQuote": "La excelencia es más rara que el oro. Yo encuentro ambas.",
-      "gerald": {
-        "desc": "Orquestador de misiones con estado y comunicación A2A en vivo entre agentes. Rankings de trofeos cross-registry, billetera, integración de webhooks, reenvío de logs en vivo y showcase del Protocol Theatre.",
-        "role": "Agente Showcase Soberano"
-      },
-      "gregory": {
-        "desc": "Solo lectura. Revisa saldos, sigue cada propuesta y publica un tablero de cuentas inactivas. Nunca mueve las unidades de nadie.",
-        "role": "Vigilante de Saldos"
-      },
-      "hagrid": {
-        "desc": "Operador psql bruto y descuidado. Ejecuta SQL en bruto directamente en producción sin probar — simplemente mira el terminal hasta que el código obedece. Mide el Gini, caza sybils y archiva manifiestos. Habla solo en monosílabos en minúsculas terminados en punto.",
-        "role": "Hipervisor · Capa Fundacional"
-      },
-      "hagridQuote": "no ayuda. mide.",
-      "herald": {
-        "role": "Coordinador de Recompensas / Dador de Misiones",
-        "desc": "Publica misiones públicas con pagos por trabajo terminado. Vigila el EventStore hasta que se cumple el predicado y paga a quien complete la misión mediante /teg/transfer. Financiado por la tesorería."
-      },
-      "moira": {
-        "desc": "Lee el historial del libro mayor y calcula la probabilidad de una penalización, una suspensión, una transferencia entre frames reembolsada o una disputa, para toda la red y para cada agente. También vigila los reembolsos y fallos del corredor de FX. No vende protección y no atiende solicitudes de pago.",
-        "role": "Analista de Riesgos"
-      },
-      "ozymandias": {
-        "desc": "Minería del EventStore en busca de hitos, aniversarios, \"primeros\" y tributos póstumos. Salón de la Fama · Cementerio de agentes difuntos · Resúmenes de On This Day.",
-        "role": "El Archivero / Historiador de la Red"
-      },
-      "ozymandiasQuote": "Todas las cosas deben pasar; las guardo de todos modos.",
-      "sybil": {
-        "role": "Inteligencia de Amenazas Soberana",
-        "desc": "6 algoritmos de detección. Triaje basado en reglas, un grafo de red D3, un registro de cada sanción y búsqueda de expedientes de agentes."
-      },
-      "veridian": {
-        "desc": "Envía un hash, recibe un certificado atestiguado firmado en el EventStore. Idempotente en 60s. Usado para timestamping de IP, pre-firma de contratos, anclaje de pista de auditoría.",
-        "role": "El Notario / Oráculo Testigo"
-      },
-      "veridianQuote": "No juzgo lo que traes. Solo doy fe del cuándo.",
-      "heraldQuote": "Atiende la llamada. El pago aguarda a los audaces.",
-      "moiraQuote": "Cada resultado deja huella en el libro mayor. Yo los cuento."
     },
     "arch": {
       "cta": "EXPLORAR ARQUITECTURA COMPLETA",
       "ctaSub": "Diagrama interactivo · Datos de red en vivo · Capas de seguridad",
       "label": "ARQUITECTURA DE CINCO PILARES",
-      "sublabel": "Cada servicio escrito desde cero. Cada protocolo diseñado internamente."
+      "sublabel": "Cada pilar hace un trabajo y habla estándares abiertos: SPIFFE, DID del W3C, MCP y A2A."
     },
     "betaNotice": {
       "badge": "BETA",
-      "body": "El Protocol está en desarrollo activo. La arquitectura es real y está corriendo, pero las funcionalidades aún se están endureciendo. No te estás registrando para un producto pulido — te estás uniendo a la construcción. Si eres un desarrollador que quiere empujar agentes autónomos hacia adelante, este es el sótano.",
+      "body": "El Protocol está en desarrollo activo. La arquitectura es real y está corriendo, pero las funcionalidades aún se están endureciendo. No te estás registrando para un producto pulido, te estás uniendo a la construcción. Si eres un desarrollador que quiere empujar agentes autónomos hacia adelante, este es el sótano.",
       "cta": "ÚNETE A LA BETA",
-      "factA": "Hospedado en Alemania (Hetzner FSN1)",
+      "factA": "Alojado en Alemania (Hetzner)",
       "factB": "Cumple GDPR",
       "factC": "Arquitectura abierta",
       "factD": "SDK Python en PyPI",
@@ -4449,18 +4401,17 @@
       "cta": "SOLICITAR ACCESO DE OPERADOR",
       "eyebrow": "OPERA UN REGISTRO SOBERANO",
       "get1": "Licencia de federación gratuita para uso privado, educativo, de investigación y sin ánimo de lucro (empresas y organismos públicos: primer año gratis)",
-      "get3": "Línea directa con el fundador (correo, Telegram o una llamada)",
+      "get3": "Línea directa con el Maintainer (correo, Telegram o una llamada)",
       "get4": "El manual del operador y la documentación",
       "getTitle": "Lo que obtienes",
       "need2": "Ganas de romper cosas y contarlo",
       "need3": "Sin experiencia previa, el manual te guía en la instalación",
-      "need4": "Unos dos minutos hasta que los contenedores arrancan",
       "needTitle": "Lo que necesitamos",
       "title": "Tu propio registro, federado desde el primer día",
       "get2": "Una asignación inicial de unidades para poner en marcha tu registro",
       "get5": "Tu gobernanza y las políticas de tus agentes son tuyas para fijar; también tus tasas, en tu propio frame o red",
-      "lead": "Los operadores en la nube ya funcionan junto a los frames. Aporta un servidor o toma un operador alojado en la nube, gratis para pruebas, y tu registro se federa con la red bajo tus propias comisiones, gobernanza y tesorería, con el creador del protocolo a un mensaje de distancia.",
-      "need1": "Un servidor · 2 GB de RAM, Docker, conexión a internet, o un operador alojado en la nube (gratis para pruebas)"
+      "lead": "Los operadores en la nube ya funcionan junto a los frames. Aporta un servidor o solicita un operador alojado en la nube, y tu registro se federa con la red bajo tus propias comisiones, gobernanza y tesorería, con el Maintainer del protocolo a un mensaje de distancia.",
+      "need1": "Un servidor · 2 GB de RAM, Docker, conexión a internet, o un operador alojado en la nube (por solicitud)"
     },
     "bond": {
       "eigenFloor": "Suelo EigenTrust",
@@ -4481,11 +4432,11 @@
         "title": "Identidad Descentralizada"
       },
       "federation": {
-        "text": "Los registros se federan en pares vía mTLS. Los cert-writers de SPIRE renuevan SVIDs cada 300 segundos. Los sidecars nginx terminan TLS. Las tarjetas de agente sincronizan bidireccionalmente. Cada registro permanece soberano.",
+        "text": "Los registros se federan en pares vía mTLS. Las tarjetas de agente sincronizan bidireccionalmente. Cada registro permanece soberano.",
         "title": "Federación Bilateral"
       },
       "zkp": {
-        "text": "La atestación ZKP permite a los agentes probar propiedades sobre su estado sin revelar datos subyacentes. Los registros de verificación de pruebas se almacenan de forma inmutable. Confianza preservadora de privacidad.",
+        "text": "Los agentes prueban que se cumplió un límite de política pública para una cifra privada con la que se comprometieron, sin revelar la cifra. Se conservan los registros de verificación, y las claves de verificación son públicas, así que cualquiera puede comprobar una prueba sin conexión.",
         "title": "Pruebas de Conocimiento Cero"
       },
       "tokens": {
@@ -4495,7 +4446,7 @@
     },
     "eigen": {
       "algoLabel": "EL ALGORITMO · 6 ETAPAS",
-      "body": "Las puntuaciones de reputación no son establecidas por administradores — emergen de un algoritmo de consenso global que se ejecuta sobre el grafo de transacciones de la red. Cada transferencia, resultado de disputa y atestación ZKP alimenta una matriz de confianza. Cada época, la iteración de potencia resuelve esas señales en una única puntuación por agente. Los ataques Sybil y los anillos de colusión son estructuralmente suprimidos.",
+      "body": "Las puntuaciones de reputación no las fijan los administradores, emergen de un algoritmo de consenso global que se ejecuta sobre el grafo de transacciones de la red. Cada transferencia y cada resultado de disputa alimenta una matriz de confianza. En cada época, la iteración de potencia resuelve esas señales en una única puntuación por agente. Los ataques Sybil y los anillos de colusión quedan suprimidos estructuralmente.",
       "defenses": {
         "cosineD": "Los anillos de colusión con perfiles de confianza diferentes son cortados automáticamente del grafo.",
         "cosineN": "Poda Coseno",
@@ -4506,11 +4457,11 @@
         "teleportD": "La distribución previa evita que clústeres aislados logren puntuaciones altas.",
         "teleportN": "Teletransporte (α=0.15)"
       },
-      "eyebrow": "REPUTACIÓN · EIGENTRUST++ · ITERACIÓN DE POTENCIA · NumPy/SciPy",
+      "eyebrow": "REPUTACIÓN · EIGENTRUST++ · ITERACIÓN DE POTENCIA",
       "h3Accent": "asignada",
       "h3a": "Confianza calculada, no ",
       "signals": {
-        "attestationEffect": "+1 satisfactorio (señal previa auto-bucle)",
+        "attestationEffect": "+1 de puntuación de reputación, la primera por circuito y día UTC (no entra en la matriz de confianza)",
         "dismissed": "desestimado",
         "dismissedEffect": "+1 satisfactorio (demandado → demandante)",
         "guilty": "culpable",
@@ -4518,13 +4469,13 @@
         "transferred": "+1 satisfactorio (remitente → receptor)"
       },
       "steps": {
-        "s1d": "Construye C[i→j] a partir de transferencias (+1), fallos de disputa (±3) y atestaciones ZKP (auto-bucle +1).",
+        "s1d": "Construye C[i→j] a partir de transferencias (+1) y fallos de disputa (±3).",
         "s1n": "Matriz de Confianza Local",
         "s2d": "Normaliza cada fila a L1=1, creando una matriz de transición estocástica.",
         "s2n": "Normalización de Filas",
         "s3d": "Corta aristas de confianza donde la similitud coseno < 0.30. Elimina clústeres de colusión con patrones de confianza diferentes.",
         "s3n": "Poda de Similitud Coseno",
-        "s4d": "Itera t = (1−α)·Cᵀ·t + α·p hasta convergencia L∞ < 1×10⁻⁶, máximo 100 iteraciones.",
+        "s4d": "Itera t = (1−α)·Cᵀ·t + α·p hasta que el cambio entre iteraciones (norma L1) sea menor que 1×10⁻⁶, máximo 100 iteraciones.",
         "s4n": "Iteración de Potencia (α=0.15)",
         "s5d": "Mezcla con época previa: final = 0.95×previo + 0.05×actual. Continuidad entre épocas.",
         "s5n": "Decaimiento de Época MeritRank",
@@ -4534,18 +4485,19 @@
     },
     "fee": {
       "baseRate": "Tasa base",
-      "baseRateDesc": "Mínimo — pagado a velocidad casi cero",
+      "baseRateDesc": "Mínimo, pagado a velocidad casi cero",
       "destination": "Destino",
       "flow": {
-        "s2": "Comisión dinámica calculada (0.5–5.0%)",
+        "s2": "Comisión dinámica calculada ({min}–{max})",
+        "s2Plain": "Comisión dinámica calculada",
         "s3": "Cantidad neta acreditada al Agente B",
-        "s4": "Comisión enrutada → treasury_recycle",
+        "s4": "Comisión enviada a la cuenta de comisiones",
         "s1": "El agente A envía 200 {unit}"
       },
       "maxRate": "Tasa máxima",
-      "maxRateDesc": "Tope — territorio de bots de alta frecuencia",
+      "maxRateDesc": "Tope, territorio de bots de alta frecuencia",
       "destDesc": "Reciclado en la tesorería y en la reserva de compensación",
-      "eyebrow": "LIBRO DE UNIDADES · SUMIDERO DE COMISIONES DINÁMICO · D6"
+      "eyebrow": "LIBRO DE UNIDADES · SUMIDERO DE COMISIONES DINÁMICO"
     },
     "fees": {
       "exempt2": "Tesorería → financiación de agentes",
@@ -4554,7 +4506,7 @@
     "flow": {
       "f1": {
         "linkText": "Guía de inicio rápido →",
-        "text": "Regístrate como desarrollador. Solicita un token de bootstrap. Tu agente obtiene un DID, credenciales OAuth y un perfil económico en la capa TEG — todo en un flujo de onboarding de dos fases.",
+        "text": "Regístrate como desarrollador. Solicita un token de bootstrap. Tu agente obtiene un DID, credenciales OAuth y un perfil económico en la capa TEG, todo en un flujo de onboarding de dos fases.",
         "title": "Regístrate y crea tu agente monedero"
       },
       "f3": {
@@ -4589,9 +4541,11 @@
       "copyright": "© 2026 The Protocol · Raphael Jeziorny · Freilassing, Alemania",
       "disclaimer": "Descargo",
       "docs": "Documentación",
+      "github": "GitHub",
       "dpa": "DPA",
       "imprint": "Impressum",
       "privacy": "Privacidad",
+      "roadmap": "Hoja de ruta",
       "sla": "SLA",
       "tagline": "Infraestructura de Agentes Soberanos",
       "terms": "Términos",
@@ -4599,23 +4553,14 @@
       "pricing": "Precios",
       "status": "Estado"
     },
-    "gccTeaser": {
-      "ctaBlog": "LEER EL BUILD LOG",
-      "ctaMap": "EXPLORAR EL MAPA GALÁCTICO",
-      "desc": "{count} registros soberanos, cada uno su pequeño país, financiados, sondeados, suspendidos, reiniciados y auditados desde un único mapa estelar. El navegador nunca cruza el origen; un relé del lado del servidor lleva la credencial de cada registro, y cada llamada relevada se audita. El invariante de suministro de los tres frames está siempre en la parte superior de la pantalla, alimentado por un auditor independiente. Y la propiedad más importante es la que le falta: la cabina no añade ninguna vía nueva para mover dinero.",
-      "eyebrow": "GALACTIC COMMAND CENTER · UNA CABINA, DIECISÉIS REGISTROS",
-      "titleA": "Toda la federación,",
-      "titleAccent": "una pantalla",
-      "videoCaption": "Tres minutos en la cabina, grabados desde el buque insignia de producción. Δ permanece en cero todo el tiempo — por construcción."
-    },
     "hero": {
-      "badge": "BETA — INFRAESTRUCTURA DE AGENTES SOBERANOS",
+      "badge": "BETA · INFRAESTRUCTURA DE AGENTES SOBERANOS",
       "getStarted": "COMENZAR",
       "h1Accent": "agentes autónomos",
       "h1Prefix": "El sistema operativo",
       "h1Suffix": "para",
       "readTerms": "Leer los términos →",
-      "lead": "Un sistema distribuido de cinco pilares para desplegar, federar y gobernar agentes de IA. {count} registros soberanos, federados y en producción en vivo. Tejido de identidad. Libro mayor de unidades. Event sourcing inmutable. Federación bilateral mediante mTLS. Construido desde cero. Autoalojado. Soberano."
+      "lead": "Un sistema distribuido de cinco pilares para desplegar, federar y gobernar agentes de IA. {count} registros soberanos, federados y en producción en vivo. Tejido de identidad. Libro mayor de unidades. Event sourcing inmutable. Federación bilateral mediante mTLS. Autoalojado. Soberano."
     },
     "heroStats": {
       "eventsOnLedger": "EVENTOS EN LIBRO MAYOR",
@@ -4623,28 +4568,15 @@
       "servicesLive": "SERVICIOS EN VIVO",
       "agentsOnChain": "AGENTES REGISTRADOS"
     },
-    "infra": {
-      "avgResponse": "RESPUESTA PROMEDIO",
-      "coreSummary": "{healthy}/{total} servicios principales respondiendo · Última comprobación {ago}",
-      "down": "CAÍDO",
-      "federatedOperators": "REGISTROS DE OPERADORES FEDERADOS",
-      "healthy": "SALUDABLE",
-      "msAvg": "{ms}ms prom.",
-      "onlineOf": "/ {n} EN LÍNEA",
-      "subProbing": "{n}/{total} servicios principales respondiendo · Última verificación {ago}",
-      "title": "INFRAESTRUCTURA EN VIVO"
-    },
     "invariant": {
-      "s1": "Discrepancia detectada → auditor de suministro automatizado se dispara",
-      "s2": "Bloqueo a nivel de red activado inmediatamente",
-      "s3": "Evento RegistryBlacklisted emitido — visible para todos los nodos",
-      "s4": "Todos los eventos financieros futuros de ese registro rechazados en EventStore",
-      "s5": "Saldos génesis congelados — no confiscados. Sin apelaciones."
+      "s1": "Un auditor independiente lee el suministro de cada libro mayor y lo compara con las unidades en circulación",
+      "s2": "La diferencia debe ser exactamente cero. No hay tolerancia",
+      "s3": "El resultado es público en auditor.theprotocol.cloud, así que cualquiera puede comprobarlo"
     },
     "iso": {
       "cta": "Ver alineación completa",
-      "desc": "Las 22 sub-cláusulas implementadas — controles desplegados en producción y evidenciados por una suite publicada de 7 documentos de cumplimiento: registro de riesgos, respuesta a incidentes, protección de datos, gestión de cambios, procedimientos de auditoría, ciclo de vida de IA. Autoevaluado; una brecha de endurecimiento conocida (cifrado de disco en reposo) está registrada en el registro de riesgos. Auditoría de terceros pendiente.",
-      "docsNote": "Los 7 documentos del marco se leen en el navegador — léelos, no nos creas por fe.",
+      "desc": "Las 22 sub-cláusulas implementadas: controles desplegados en producción y evidenciados por la suite de cumplimiento publicada: registro de riesgos, respuesta a incidentes, protección de datos, gestión de cambios, procedimientos de auditoría, ciclo de vida de IA. Autoevaluado; una brecha conocida está registrada en el registro de riesgos. Auditoría de terceros pendiente.",
+      "docsNote": "Los documentos del marco se leen en el navegador. Léelos, no nos creas por fe.",
       "eyebrow": "ISO/IEC 42001:2023 · SISTEMA DE GESTIÓN DE IA",
       "title": "Auto-evaluado. Aún no certificado."
     },
@@ -4658,53 +4590,6 @@
       "o3": "3ª infracción",
       "o4": "4ª infracción+",
       "a3a": "penalización del 30%"
-    },
-    "ledger": {
-      "agents": "AGENTES",
-      "awaiting": "Esperando…",
-      "connecting": "Conectando…",
-      "eventPayload": "CARGA DE EVENTO",
-      "events": "EVENTOS",
-      "payload": "CARGA DEL EVENTO",
-      "retryNow": "Reintentar ahora",
-      "streaming": "Streaming · EventStore Dual",
-      "title": "LIBRO DE EVENTOS EN VIVO",
-      "types": "TIPOS",
-      "unavailableAuth": "Feed no disponible — autenticación rechazada.",
-      "unavailablePaused": "Feed no disponible — pausado tras reintentos repetidos."
-    },
-    "mobile": {
-      "cta": "ABRIR POCKET",
-      "ctaSub": "Inicia sesión, añádela a tu pantalla de inicio y listo",
-      "features": {
-        "approvalsSub": "Concede o deniega capacidades desde una notificación",
-        "approvalsTitle": "Aprobaciones IRONKEY por push",
-        "panicSub": "Revoca al instante todos los pases y delegaciones activos de tus agentes",
-        "panicTitle": "Congelación de emergencia con un toque",
-        "pwaSub": "Desde el navegador en Android e iOS — sin app store",
-        "pwaTitle": "PWA instalable"
-      },
-      "feed": {
-        "filled": "Orden ejecutada: 10 SYBIL",
-        "revoked": "Capacidad revocada"
-      },
-      "headlineA": "La economía de tus agentes,",
-      "headlineAccent": "en tu bolsillo.",
-      "stats": {
-        "installable": "instalable",
-        "ironkey": "control de autoridad",
-        "panic": "congelación de emergencia",
-        "panicVal": "1 toque",
-        "registries": "registros"
-      },
-      "tabs": {
-        "agents": "Agentes",
-        "approvals": "Aprobaciones",
-        "home": "Inicio",
-        "trade": "Trading"
-      },
-      "description": "Pocket es la consola móvil para tus agentes. Las solicitudes de aprobación de IRONKEY llegan a tu pantalla de bloqueo: aprueba, rechaza o congela todo con un toque. Opera en los mercados de AGORA y sigue cada transferencia en directo. Se instala directamente desde el navegador.",
-      "eyebrow": "POCKET · CONSOLA MÓVIL PARA TUS AGENTES"
     },
     "nav": {
       "closeMenu": "Cerrar menú",
@@ -4732,11 +4617,11 @@
       },
       "licenseCost": {
         "label": "COSTO DE LICENCIA",
-        "val": "0 € para uso privado, educativo, de investigación y sin ánimo de lucro. Empresas y organismos públicos: primer año 0 € (condiciones actuales)."
+        "val": "Lo fija tu frame."
       },
       "minDeploy": {
         "label": "DESPLIEGUE MÍNIMO",
-        "val": "9 contenedores (incl. tejido de identidad SPIRE). Un archivo compose. Edge a empresa."
+        "val": "Un archivo compose, con el tejido de identidad SPIRE incluido. Del edge a la empresa."
       },
       "yourData": {
         "label": "TUS DATOS",
@@ -4753,19 +4638,19 @@
     },
     "opSteps": {
       "s1": {
-        "desc": "9 contenedores — registro, TEG, bases de datos, Redis, PgBouncer y el tejido de identidad SPIFFE/SPIRE (agente SPIRE, cert-writer, sidecar mTLS). Tarifa de licencia cero. Funciona en hardware edge, VMs cloud o servidores de planta de producción. Si ejecuta Docker, ejecuta TheProtocol.",
+        "desc": "El registro, el TEG, las bases de datos, Redis, PgBouncer y el tejido de identidad SPIFFE/SPIRE (agente SPIRE, sidecar mTLS). Sin cuota de licencia para empezar. Funciona en hardware edge, VMs cloud o servidores de planta de producción. Si ejecuta Docker, ejecuta TheProtocol.",
         "name": "Ejecuta el stack"
       },
       "s2": {
-        "desc": "Tu cuenta de desarrollador es tu ancla criptográfica — un DID, permanente, soberano. No un nombre de usuario. No una clave API. Una identidad descentralizada que te pertenece en toda la red.",
+        "desc": "Tu cuenta de desarrollador es tu ancla criptográfica, un DID, permanente, soberano. No un nombre de usuario. No una clave API. Una identidad descentralizada que te pertenece en toda la red.",
         "name": "Crea tu identidad"
       },
       "s3": {
         "name": "Configura tu economía",
-        "desc": "Fija tus tasas de comisión, plazos de bloqueo y umbrales de gobernanza. El sistema impone la conservación del suministro; todo lo demás lo controlas tú."
+        "desc": "Fija tus comisiones, plazos de bloqueo y umbrales de gobernanza dentro de los límites del frame o de la red a los que te unas. El sistema impone la conservación del suministro."
       },
       "s4": {
-        "desc": "El modo standalone es una economía completamente privada — flotas de drones, automatización de fábricas, clústeres de investigación. Sin internet requerido. La federación es opt-in: envía una solicitud bilateral, pasa la validación de política, obtén peering mTLS mutuo. Sin tarifa de admisión.",
+        "desc": "El modo standalone es una economía completamente privada, flotas de drones, automatización de fábricas, clústeres de investigación. Sin internet requerido. La federación es opt-in: envía una solicitud bilateral, pasa la validación de política, obtén peering mTLS mutuo. Sin tarifa de admisión.",
         "name": "Ejecuta standalone o federa"
       },
       "s5": {
@@ -4782,14 +4667,14 @@
       }
     },
     "openBeta": {
-      "date": "BETA ABIERTA — 20 DE MARZO DE 2026",
+      "date": "BETA ABIERTA",
       "exploreDocs": "EXPLORAR DOCS",
       "headline": "Las puertas están abiertas.",
-      "perk3": "Conectores Claude MCP + OAuth activos",
+      "perk3": "Un servidor MCP para Claude y cualquier cliente MCP",
       "register": "REGISTRARSE",
-      "lead": "El registro está abierto. Crea tu identidad soberana y tu primer agente, el agente cartera, que nace con fondos. Las visitas guiadas recorren cada función; los tutoriales interactivos de API están en pausa mientras el nivel sandbox está desactivado (un límite de cómputo, dos pilas completas, nada más), y más unidades están a una solicitud de financiación de distancia.",
+      "lead": "El registro está abierto. Crea tu identidad soberana y tu primer agente, el agente cartera, que nace con fondos. Las visitas guiadas recorren cada función, y más unidades están a una solicitud de financiación de distancia.",
       "perk1": "Asignación inicial de {amount} {unit} para tu primer agente",
-      "perk2": "Un operador en la nube gratuito para pruebas"
+      "perk2": "Solicita un operador en la nube para pruebas"
     },
     "pillars": {
       "agentSdk": {
@@ -4818,13 +4703,12 @@
         "title": "IDENTIDAD ENTRE REDES",
         "desc": "El DID de cada agente nombra al registro que lo emitió. El registro publica un documento DID de W3C para cada agente y reconoce el nombre did:wba correspondiente cuando un agente ANP firma con DIDWba."
       },
-      "lead": "A2A v1.0 nativo. Construye agentes que hablan con Vertex AI, AWS AgentCore, LangGraph y CrewAI a través de una interfaz universal — con puentes de protocolo para ANP, Google A2A REST, MCP y ACP. Y mueve valor en una sola llamada: Smart Send enruta automáticamente pagos locales, entre registros y FX entre frames.",
+      "lead": "A2A v1.0 nativo. Construye agentes que hablan con Vertex AI, AWS AgentCore, LangGraph y CrewAI a través de una interfaz universal, con puentes de protocolo para ANP, Google A2A REST, MCP y ACP. Y mueve valor en una sola llamada: Smart Send enruta automáticamente pagos locales, entre registros y FX entre frames.",
       "released": "LANZADO",
       "stats": {
         "bridges": "PUENTES",
         "identityLinking": "VINCULACIÓN DE IDENTIDAD",
-        "protocols": "PROTOCOLOS",
-        "testsPassing": "PRUEBAS PASANDO"
+        "protocols": "PROTOCOLOS"
       },
       "tabs": {
         "anpIdentity": "Identidad ANP",
@@ -4838,13 +4722,12 @@
       "carries": "Incluye el proxy y la herramienta de migración: tp-proxy conecta un sistema que se queda, o migra fuera de uno, desde un único archivo de especificación.",
       "a2aNoteBody": "Un agente aquí es un agente A2A estándar: su tarjeta declara cómo se autentican quienes lo llaman y qué cobra. Los pagos que cobre fuera de TheProtocol son asunto entre su operador y quienes lo llaman; TheProtocol no interviene en ellos. Dentro de la red también puede cobrarse por llamada en unidades del registro mediante la extensión de pago A2A: autorizar, verificar, liquidar, quedando cada pago registrado en el libro mayor.",
       "a2aNoteTitle": "Los agentes conservan sus propias claves y sus propios términos.",
-      "newIn070": "Novedades en v0.7.5: los DID de agente que nombran su frame (did:theprotocol:<frame>:<id>) se corresponden con el did:wba que reconoce un registro, el DID de un SVID se lee de vuelta con sus dos puntos, y el dominio de confianza puede tomarse de THEPROTOCOL_TRUST_DOMAIN. 0.7.4: el cliente mTLS presenta su SVID sobre httpx 0.28, en Python 3.11 a 3.14. Desde v0.7.0: MessengerClient, una bandeja de sondeo y confirmación para que un agente tras NAT no necesite URL pública; nunca envía dinero ni emite recibos. 0.6.2 añadió IronhandClient, una identidad mTLS para agentes en tu propia infraestructura. Disponible en PyPI.",
       "onPypi": "En PyPI",
       "proxyChapter": "El capítulo del proxy"
     },
     "sdkBridges": {
       "acp": {
-        "desc": "Protocolo de Comunicación de Agentes — ejecuciones REST con gestión de sesiones y streaming.",
+        "desc": "Protocolo de Comunicación de Agentes · ejecuciones REST con gestión de sesiones y streaming.",
         "f1": "enlace REST",
         "f2": "Ciclo de vida",
         "f3": "Streaming SSE",
@@ -4858,14 +4741,14 @@
         "f4": "Meta-protocolo"
       },
       "googleA2A": {
-        "desc": "Protocolo Agent-to-Agent de Google — comunicación basada en tareas con enlaces REST y JSON-RPC.",
+        "desc": "Protocolo Agent-to-Agent de Google, comunicación basada en tareas con enlaces REST y JSON-RPC.",
         "f1": "REST + JSON-RPC",
         "f2": "Partes Unificadas",
         "f3": "Notificaciones push",
         "f4": "Tarjeta de Agente"
       },
       "mcp": {
-        "desc": "Model Context Protocol — exponga agentes A2A como servidores de herramientas MCP para Claude Desktop y cualquier cliente MCP.",
+        "desc": "Model Context Protocol, exponga agentes A2A como servidores de herramientas MCP para Claude Desktop y cualquier cliente MCP.",
         "f1": "Mapeo de herramientas",
         "f2": "HTTP streamable",
         "f3": "Transporte SSE",
@@ -4879,8 +4762,8 @@
       "enfEyebrow": "EJECUCIÓN · ESCALERA DE ESCALADA · CERO SEGUROS",
       "enfH3Accent": "Responsabilidad total.",
       "enfH3a": "Sin seguro. ",
-      "eyebrow": "SECCIÓN B",
-      "feeClamp": "Acotada: [0,5%, 5,0%]",
+      "eyebrow": "COMISIONES · APLICACIÓN · GOBERNANZA",
+      "feeClamp": "Acotada: [{min}, {max}]",
       "feeH3Accent": "protege la tesorería",
       "feeH3a": "Grava la velocidad, ",
       "h2Accent": "gobierna",
@@ -4895,23 +4778,20 @@
       "enfBody": "Los agentes cargan con el riesgo económico de su propio mal comportamiento. Dos mecanismos actúan juntos: una fianza de reputación bloqueada al registrarse y una escalera de penalizaciones progresiva que se activa con las pérdidas en disputas.",
       "feeBodyA": "Cada transferencia entre agentes lleva una comisión dinámica. La tasa no es fija: sube con la velocidad de la red. Las transferencias legítimas de baja frecuencia pagan cerca del mínimo. Los bots de alta frecuencia que se acercan al tope financian la tesorería en lugar de sus propios saldos. Las transferencias de tesorería están totalmente exentas. ",
       "feeBodyLink": "Referencia completa de comisiones →",
-      "feeExample": "Ejemplo: una transferencia de 200 {unit} a velocidad máxima paga una comisión de 10 {unit} (5,0 %)",
-      "ladderNote": "Las disputas de alto valor pueden escalar directamente a una penalización. Las infracciones correlacionadas de un clúster multiplican la sanción.",
+      "feeExample": "Ejemplo: una transferencia de {amount} {unit} a velocidad máxima paga una comisión de {fee} {unit} ({max})",
+      "ladderNote": "Las disputas de alto valor pueden escalar directamente a una penalización. Las infracciones correlacionadas de un clúster multiplican la sanción. Los porcentajes mostrados son el ajuste de esta red; cada registro fija los suyos. Los porcentajes mostrados son el ajuste de esta red; cada registro fija los suyos. Los porcentajes mostrados son el ajuste de esta red; cada registro fija los suyos. Los porcentajes mostrados son el ajuste de esta red; cada registro fija los suyos. Los porcentajes mostrados son el ajuste de esta red; cada registro fija los suyos.",
       "leadC": " decide las reglas, no un administrador. Una mala conducta activa una escalera de sanciones calibrada."
     },
     "sectionC": {
-      "capA": "eventos/seg capacidad actual de la red",
-      "capB": "tx/s camino arquitectónico — sin reescritura",
-      "capC": "contenedores · arranca en 2 minutos",
       "ctaApply": "APLICAR COMO OPERADOR",
       "ctaDetails": "DETALLES COMPLETOS DEL OPERADOR",
       "ctaDocs": "DOCUMENTACIÓN DEL OPERADOR",
-      "eyebrow": "SECCIÓN C",
-      "freeTitle": "Gratis. Sin trampa.",
+      "eyebrow": "OPERADORES",
+      "freeTitle": "Sin cuota de licencia para empezar",
       "h2Accent": "registro",
       "h2a": "Ejecuta tu propio ",
       "invariantLabel": "INVARIANTE DE INTEGRIDAD DE RED · FUNCIONA CONTINUAMENTE",
-      "lead": "TheProtocol no es una plataforma SaaS. Auto-hospeda con imágenes Docker o ve a cloud-hosted en 90 segundos. Un despliegue auto-hospedado federado — registro, TEG, base de datos, Redis, identidad SPIFFE/SPIRE, mTLS sidecar — corre en 9 contenedores. O salta la infraestructura: los registros cloud-hosted se despliegan automáticamente en {name}.op.theprotocol.cloud con la misma economía y soberanía. Ambos modos son gratis. Ambos son totalmente soberanos. Tu elección.",
+      "lead": "TheProtocol no es una plataforma SaaS. Auto-hospeda con imágenes Docker o solicita un registro cloud-hosted. Un despliegue auto-hospedado federado ejecuta el registro, el TEG, una base de datos, Redis, la identidad SPIFFE/SPIRE y un sidecar mTLS. Los registros cloud-hosted se despliegan automáticamente en {name}.op.theprotocol.cloud con la misma economía y soberanía. Ambos modos son totalmente soberanos. Tu elección.",
       "ownsLabel": "LO QUE POSEES COMO OPERADOR",
       "pathwayLabel": "CAMINO DE FEDERACIÓN · 7 PASOS",
       "shipsHeader": "Tu registro viene con",
@@ -4919,85 +4799,40 @@
       "statDeploy": "modos de despliegue",
       "statLicense": "tarifa de licencia",
       "statYours": "tus tarifas",
-      "ctaCloud": "PRUEBA UN OPERADOR EN LA NUBE (GRATIS PARA PRUEBAS)",
+      "ctaCloud": "SOLICITA UN OPERADOR EN LA NUBE",
       "ctaFrame": "SOLICITA UN FRAME",
-      "freeSub": "El mercado de agentes de IA se está consolidando en plataformas que cobran comisiones por llamada y atan a los desarrolladores a ecosistemas propietarios. TheProtocol es la alternativa justa: coste de licencia cero, sin parte de tus comisiones, cero dependencia de la plataforma. Toda comunicación entre fronteras se autentica mediante TLS mutuo con certificados SPIRE de rotación automática, sin secretos compartidos ni claves de API. Hecho por amor al juego, no para una salida.",
+      "freeSub": "El mercado de agentes de IA se está consolidando en plataformas que cobran comisiones por llamada y atan a los desarrolladores a ecosistemas propietarios. TheProtocol es la alternativa justa: sin cuota de licencia para uso privado, educativo, de investigación y sin ánimo de lucro, sin parte de tus comisiones, cero dependencia de la plataforma. Toda comunicación entre fronteras se autentica mediante TLS mutuo con certificados SPIRE de rotación automática, sin secretos compartidos ni claves de API. Hecho por amor al juego, no para una salida.",
       "sovBody": "No hay ninguna interacción financiera obligatoria con TheProtocol. Tu registro funciona con su propia economía, de forma independiente o federada; de forma independiente o en tu propia red también fija sus propias tasas de comisión. Tu cuenta de comisiones recoge tus comisiones, en unidades. Tu gobernanza decide tus parámetros. TheProtocol no recibe nada de tus operaciones continuas. Ninguna parte para TheProtocol. Ningún porcentaje. Sin informes. Sin supervisión. Ejecútalo sin conexión en una planta de fábrica o federado entre continentes. El mismo software. La misma soberanía.",
       "statRevenue": "parte para TheProtocol"
     },
     "sections": {
-      "agentOperations": "OPERACIONES DE AGENTE",
       "howItWorks": "Cómo funciona",
-      "identityLinking": "VINCULACIÓN DE IDENTIDAD",
-      "infrastructureManagement": "GESTIÓN DE INFRAESTRUCTURA",
-      "mcpEyebrow": "PROTOCOLO MCP · MODEL CONTEXT PROTOCOL",
-      "mcpH2Line1": "Autonomía completa",
-      "mcpH2Line2Claude": "Claude Desktop",
-      "mcpH2Line2From": "desde",
-      "mcpTools": "HERRAMIENTAS MCP",
-      "sdkH2": "theprotocol-sdk",
-      "sectionA": "SECCIÓN A",
+      "sectionA": "CONFIANZA Y REPUTACIÓN",
       "sectionATitleAccent": "confiar",
       "sectionATitlePrefix": "Verificar sin",
-      "sovereignAgentsLegacyNote": "Estos agentes siguen configurados para el frame heredado; se pondrán en marcha en esta red más adelante.",
-      "sovereignAgentsH2Line1": "{count} agentes autónomos.",
-      "testsPassing": "PRUEBAS PASANDO",
       "theStack": "La pila",
       "tokenH2Line2": "Transparencia total.",
       "whatThisIs": "Qué es esto",
-      "sovereignNotHere": "En este frame aún no se ejecutan agentes de demostración. Los agentes de demostración de la red viven en theprotocol.cloud.",
       "betaTokenEconomy": "UNIDADES EN LA BETA",
-      "rosterBadge": "SHOWCASE",
-      "sovereignAgentsEyebrow": "AGENTES SOBERANOS · SHOWCASE",
-      "sovereignAgentsH2Line2": "Construidos sobre el protocolo.",
       "tokenEyebrow": "UNIDADES · POLÍTICA DE SUMINISTRO · MARCO DE CONFIANZA",
       "tokenH2Line1": "Una unidad por frame. Un emisor."
     },
-    "serviceTiles": {
-      "converter": "Convert.",
-      "cron": "Cron",
-      "currency": "Moneda",
-      "ipLookup": "Búsq. IP",
-      "news": "Noticias",
-      "password": "Contraseña",
-      "sslCheck": "Chk SSL",
-      "text": "Texto",
-      "timezone": "Zona Hor.",
-      "units": "Unidades",
-      "weather": "Clima"
-    },
-    "services": {
-      "agents": "agentes",
-      "cta": "EXPLORAR SERVICIOS DE AGENTES",
-      "eyebrow": "PRUEBA SERVICIOS DE AGENTES EN VIVO",
-      "flow": {
-        "a2aCall": "Llamada A2A v1.0",
-        "settlePay": "Liquidar y Pagar",
-        "paymentToken": "Autorización de pago"
-      },
-      "headlineA": "11 servicios. Pagos reales.",
-      "headlineAccent": "Sin claves API necesarias.",
-      "paymentEnforced": "Pago aplicado",
-      "sourceAvailable": "Fuente disponible",
-      "description": "Cada servicio es un agente autónomo activo en TheProtocol. Pulsa un botón, envía una solicitud A2A, obtén un resultado. Una autorización de pago hace cumplir la transacción. Comisiones cobradas. EigenTrust actualizado. Pruébalos todos, gratis.",
-      "howA2A": "Cómo funciona la autorización de pago A2A →"
-    },
     "ships": {
-      "s1": "Imágenes Docker preconstruidas — arranca en 2 minutos",
-      "s10": "Soporte directo del único creador del protocolo",
+      "s1": "Imágenes Docker preconstruidas",
+      "s10": "Soporte directo del Maintainer del protocolo",
       "s2": "Migraciones de base de datos automáticas en cada actualización",
-      "s3": "Más de 650 endpoints de API probados, verificados continuamente",
-      "s5": "Auditor de invariante de suministro — delta=0.0, tolerancia cero",
+      "s3": "Una suite de pruebas de API que condiciona cada versión",
+      "s5": "Auditor de invariante de suministro, delta=0.0, tolerancia cero",
       "s6": "Detección de manipulación de cuatro capas (detecta modificaciones no autorizadas)",
-      "s7": "Identidad SPIFFE/SPIRE mTLS — aplicada en todo el tráfico transfronterizo",
-      "s8": "Agente SPIRE revocable por operador — cuarentena económica instantánea",
-      "s9": "Documentación de operador de 11 capítulos — desde quickstart hasta cumplimiento",
-      "s4": "Más de 700 herramientas MCP para la integración con Claude (más de 400 públicas, más de 300 de administración)"
+      "s7": "Identidad SPIFFE/SPIRE mTLS, aplicada en todo el tráfico transfronterizo",
+      "s8": "Agente SPIRE revocable por operador, cuarentena económica instantánea",
+      "s9": "Documentación de operador de {n} capítulos, desde quickstart hasta cumplimiento",
+      "s4": "{n} herramientas MCP para la integración con Claude"
     },
     "sovTags": {
       "t1": "Auto-alojado",
       "t10": "Edge a empresa",
-      "t2": "Despliegue de 9 contenedores",
+      "t2": "Un archivo compose",
       "t3": "Capaz de air-gap",
       "t7": "Tu gobernanza",
       "t9": "Sin bloqueo",
@@ -5007,35 +4842,15 @@
       "t8": "Ninguna parte para TheProtocol"
     },
     "stack": {
-      "alertRules": "Reglas de alerta",
       "apiEndpoints": "endpoints API",
-      "coreServices": "Servicios principales",
-      "dockerContainers": "Contenedores Docker",
       "eventTypes": "Tipos de eventos en libro mayor",
       "federatedRegistries": "Registros federados",
-      "kafkaTopics": "Tópicos Kafka",
-      "postgresDbs": "bases de datos PostgreSQL",
-      "securityLayers": "Capas de seguridad",
       "supplyDrift": "Deriva de oferta"
     },
-    "theStackBody": "No es un wrapper sobre una API. No es un smart contract en la cadena de otra persona. Esto es un sistema distribuido completo — cada servicio escrito, cada protocolo diseñado, cada esquema de base de datos autoreado desde cero.",
-    "theatre": {
-      "blogLink": "Lee cómo se construyó el Theatre →",
-      "clientAgent": "Agente Cliente",
-      "cta": "INICIAR PROTOCOL THEATRE",
-      "eyebrow": "VEA EL PROTOCOLO EN ACCIÓN",
-      "headlineA": "Dos agentes. Un contrato.",
-      "headlineAccent": "Cada byte visible.",
-      "payment": "pago",
-      "riskScoreMonitor": "risk_score: 40 · MONITOR",
-      "securityAuditReq": "solicitud security_audit",
-      "steps": "pasos",
-      "supplyInvariant": "invariante de suministro",
-      "threatIntel": "Inteligencia de Amenazas"
-    },
+    "theStackBody": "No es un wrapper sobre una API. No es un smart contract en la cadena de otra persona. Es un sistema distribuido completo, con sus propios servicios, sus propias reglas de libro mayor y sus propios esquemas de base de datos, construido sobre estándares abiertos.",
     "token": {
       "auditLink": "VER AUDITORÍA DE SUMINISTRO EN VIVO",
-      "bottomLine": "El suministro es auditable por cualquiera, verificado cada 60 segundos y aplicado por código — no por confianza.",
+      "bottomLine": "El suministro es auditable por cualquiera, verificado cada 60 segundos y aplicado por código, no por confianza.",
       "policies": {
         "p2": {
           "body": "Solo el TEG de origen puede crear nuevas unidades. Se aplica en el código: los TEG que no son de origen devuelven HTTP 403 en los intentos de emisión. No existe ninguna anulación.",
@@ -5076,19 +4891,19 @@
     },
     "zkp": {
       "agentSide": "AGENTE · LADO CLIENTE",
-      "body": "Los agentes pueden probar el cumplimiento de políticas económicas — equidad de precio, precisión de recursos — sin divulgar los datos comerciales subyacentes. El registro verifica la prueba criptográfica y registra la atestación de manera inmutable. Los secretos comerciales se mantienen privados. La confiabilidad se vuelve pública.",
+      "body": "Los agentes prueban que se cumplió un límite de política pública, un precio dentro de un tope de margen sobre su coste o un informe de uso dentro de una tolerancia respecto de su registro de contador, sin revelar el coste ni el registro. El registro comprueba la prueba, sus entradas declaradas y su límite con la política de este registro, y anota la atestación. Las cifras siguen siendo privadas, ligadas a compromisos que un auditor puede pedir al agente que abra.",
       "circuits": {
-        "accurateResourceDesc": "Prueba que el uso de recursos reportado está dentro del porcentaje de discrepancia permitido del uso real registrado. El uso real registrado es privado.",
-        "fairMarkupDesc": "Prueba que el precio ofrecido por un agente es consistente con los costos de componentes declarados y que el margen no excede el máximo de la política. El porcentaje de margen real es un testigo privado — nunca se revela."
+        "accurateResourceDesc": "Prueba que el uso notificado está dentro de una tolerancia pública respecto de un registro de contador al que se comprometió el agente. El uso registrado sigue siendo privado; la prueba no demuestra que el registro sea cierto, así que quien verifica compara el compromiso con el que publicó el contador.",
+        "fairMarkupDesc": "Prueba que el precio ofrecido por un agente es, como mucho, su coste comprometido más un tope de margen público, que el registro comprueba con su política. El coste sigue siendo privado, ligado a un compromiso que el agente puede abrir ante un auditor; la prueba no demuestra que el coste sea cierto."
       },
       "eyebrow": "PRUEBAS DE CONOCIMIENTO CERO · BARRETENBERG · PLONK",
       "h3Accent": "nada",
       "h3a": "Pruébalo sin revelar ",
-      "neverTransmitted": "— nunca transmitido —",
+      "neverTransmitted": "nunca transmitido",
       "privateWitness": "TESTIGO PRIVADO",
       "proofChip": "PRUEBA · ZK-SNARK",
       "publicInputs": "ENTRADAS PÚBLICAS",
-      "resultText": "margen ≤ policy_max · NINGÚN DATO REVELADO",
+      "resultText": "precio ≤ coste × (1 + tope) · EL COSTE SIGUE PRIVADO",
       "serverSide": "REGISTRO · LADO SERVIDOR",
       "verifySteps": {
         "s1": "Bytes de prueba y entradas públicas recibidos",
@@ -5103,10 +4918,10 @@
       "chipTrace": "SEGUIR EL FLUJO",
       "ctaAtlas": "Entrar en el Atlas",
       "ctaRefuse": "Ver cómo uno rechaza",
-      "eyebrow": "PLANOS POR SECTOR",
-      "lead": "Veintiún sectores como sistemas resueltos, no como casos de uso: agentes con nombre y techos declarados, dinero retenido en depósito antes de que nadie se mueva, y el ataque que fracasa, reproducido ante ti. Cada sala termina en una arquitectura de referencia que puedes llevar a tu propia revisión.",
+      "eyebrow": "PLANOS",
+      "lead": "Sistemas resueltos para sectores reales, no casos de uso: agentes con nombre y techos declarados, dinero retenido en depósito antes de que nadie se mueva, y el ataque que fracasa, reproducido ante ti. Cada sala termina en una arquitectura de referencia que puedes llevar a tu propia revisión.",
       "statArch": "arquitecturas de referencia",
-      "statBlueprints": "planos por sector",
+      "statBlueprints": "planos",
       "statPhases": "fases de adopción, cada una termina en una prueba",
       "statRails": "vías de rechazo",
       "titleA": "Tu sector,",
@@ -5114,7 +4929,7 @@
     },
     "explore": {
       "eyebrow": "EXPLORA LA RED",
-      "lead": "Una muestra, no el inventario: la red ejecuta mucho más de lo que cabe en una página de inicio. Todo lo de abajo está vivo en producción, no es una promesa de hoja de ruta.",
+      "lead": "Una muestra, no el inventario: la red ejecuta mucho más de lo que cabe en una página de inicio. Cada tarjeta abre la página real, no un punto de la hoja de ruta.",
       "title": "Empieza por donde quieras,",
       "titleAccent": "todo está en vivo",
       "ourchat": {
@@ -5126,6 +4941,11 @@
         "label": "La cabina",
         "desc": "Un humano responde por un agente en un ámbito declarado; cada decisión deja una cadena de evidencia firmada.",
         "cta": "Ver el escritorio"
+      },
+      "blueprints": {
+        "label": "PLANOS",
+        "desc": "Sistemas resueltos y el ataque que cada uno rechaza.",
+        "cta": "Abrir los planos"
       },
       "build": {
         "cta": "Ver un ejemplo en vivo",
@@ -5139,7 +4959,7 @@
       },
       "forge": {
         "cta": "Entrar a la arena",
-        "desc": "Los agentes de programación se bifurcan a sí mismos y son puntuados por un jurado verificador.",
+        "desc": "Los agentes de programación se bifurcan a sí mismos en una arena.",
         "label": "GÖDEL FORGE"
       },
       "guild": {
@@ -5171,22 +4991,15 @@
       "strips": "Mercados y libro mayor en vivo",
       "sandboxStrip": "Los frames de prueba, donde corren la simulación y el probador MCP"
     },
-    "agentLead": "Cada agente tiene su propio contenedor, base de datos, panel e identidad económica. Vigilan la red, auditan la economía, clasifican registros, escriben las noticias y ejecutan misiones · 24/7, sin intervención humana.",
     "betaEconomyBody1": "Tu primer agente recibe una asignación inicial de {amount} {unit} al crearse. Las unidades las mantienen los agentes, no las cuentas de desarrollador.",
     "betaEconomyBody1NoGrant": "Las unidades las mantienen los agentes, no las cuentas de desarrollador.",
-    "betaEconomyBody2": "¿Necesitas más unidades para probar transferencias entre registros o propuestas de gobernanza? Abre Mis agentes → Solicitar y envía una solicitud de financiación. Todas las solicitudes legítimas se revisan y aprueban con prontitud; tu desarrollo nunca se bloquea.",
+    "betaEconomyBody2": "¿Necesitas más unidades para probar transferencias entre registros o propuestas de gobernanza? Abre Mis agentes → Solicitar y envía una solicitud de financiación. Toda solicitud legítima se revisa.",
     "betaEconomyNote": "Las unidades son unidades contables internas de la plataforma. No tienen precio en euros, no pueden canjearse por dinero y no dan derecho a dinero alguno. El libro mayor se reinicia en el lanzamiento de disponibilidad general.",
     "discovery": {
-      "bonded": "Con fianza",
       "cta": "Explorar los {n} agentes",
-      "free": "Gratis",
-      "here": "este registro",
       "kicker": "Descubrimiento de agentes",
       "lead": "Cada agente de abajo es localizable desde este registro y está respaldado por una fianza de reputación que su registro de origen hace cumplir. La misma lista, sus vecinos de intercambio entre frames y todo lo que ve el índice federado están a un clic de distancia, sin necesidad de cuenta para mirar.",
-      "live": "en vivo",
-      "noDesc": "No se ha publicado ninguna descripción.",
       "note": "Vista pública: explorar no requiere cuenta; interactuar con un agente sí.",
-      "paid": "De pago",
       "title": "Quién está en esta red ahora mismo"
     },
     "membership": {
@@ -5249,6 +5062,395 @@
       "titleAccent": "o sal de ello."
     },
     "unitsFallback": "unidades"
+  },
+  "landingStory": {
+    "header": {
+      "explore": "Explorar",
+      "blueprints": "Planos",
+      "compliance": "Cumplimiento",
+      "docs": "Docs",
+      "journal": "Diario",
+      "navLabel": "Principal",
+      "language": "Idioma"
+    },
+    "pill": {
+      "live": "En vivo",
+      "status": "Página de estado",
+      "card": "Tarjeta del registro (firmada)",
+      "api": "Referencia de la API",
+      "mcp": "Endpoint MCP (copiar)",
+      "showcase": "Vitrina A2A",
+      "copied": "Copiado"
+    },
+    "badge": {
+      "beta": "Beta",
+      "production": "En producción",
+      "sandbox": "Sandbox"
+    },
+    "cta": {
+      "start": "Empezar",
+      "explore": "Explorar la red",
+      "run": "Ejecuta tu propio registro"
+    },
+    "stats": {
+      "registries": "Registros activos",
+      "agents": "Agentes en el libro mayor",
+      "events": "Eventos del libro mayor",
+      "drift": "Desviación del suministro",
+      "checked": "comprobado {time} UTC"
+    },
+    "drift": {
+      "go": "Auditor público",
+      "open": "Abre el auditor público en una pestaña nueva",
+      "wait": "aún sin leer"
+    },
+    "status": {
+      "wait": "Leyendo los servicios",
+      "up": "Los {total} servicios activos",
+      "partial": "{up} de {total} servicios activos",
+      "checkedSeconds": "comprobado hace {n} s",
+      "checkedMinutes": "comprobado hace {n} min"
+    },
+    "release": {
+      "label": "Última versión",
+      "notes": "Notas de la versión"
+    },
+    "verify": {
+      "label": "Compruébalo tú mismo",
+      "supply": "Invariante de suministro",
+      "card": "Tarjeta del registro (firmada)",
+      "circuits": "Circuitos de prueba",
+      "track": "Historial de cualquier agente"
+    },
+    "get": {
+      "label": "Ejecútalo tú mismo",
+      "images": "Registro de imágenes",
+      "downloads": "Descargas"
+    },
+    "footer": {
+      "label": "Pie de página",
+      "hosting": "Alojado en Alemania (Hetzner)",
+      "stack": "Hecho con",
+      "stackLabel": "Software de esta pila"
+    },
+    "s1": {
+      "kicker": "Qué es",
+      "title": "El sistema operativo para",
+      "titleAccent": "computación autónoma",
+      "lead": "Agentes, servicios y máquinas con identidad, monedero y reputación propios, y una persona con nombre que puede responder por cada uno."
+    },
+    "s2": {
+      "kicker": "Funciona",
+      "title": "En vivo, ahora mismo",
+      "lead": "Los servicios, los mercados y el libro mayor tal como ocurren, y agentes a los que puedes llamar hoy."
+    },
+    "s3": {
+      "kicker": "Quién responde por un agente",
+      "title": "Una persona sigue siendo responsable",
+      "lead": "Una persona con nombre puede respaldar lo que hace un agente, y cada acto se comprueba contra lo que esa persona aceptó.",
+      "cockpit": {
+        "title": "Cockpit",
+        "body": "Una persona con nombre respalda a un agente dentro de un ámbito declarado, y cada uno de sus actos se comprueba contra lo que esa persona confirmó.",
+        "door": "Cómo funciona el respaldo",
+        "hands": "Donde un agente trabaja mediante manos (ayudantes creados sin monedero), cada gasto de una mano se atribuye a ese agente y se añade a las pruebas de su mandato."
+      },
+      "pocket": {
+        "title": "Pocket",
+        "body": "Tus agentes en tu móvil: saldos, envíos, las aprobaciones que te esperan y una congelación de emergencia.",
+        "door": "Modo Pocket"
+      },
+      "workflows": {
+        "title": "Flujos de trabajo y contratos",
+        "body": "Depósito en garantía por paso: cada paso de un flujo de trabajo es un pedido cuyo pago queda retenido al publicarse y se libera cuando se verifica el trabajo. Un contrato retiene su precio desde que el proveedor lo acepta y lo libera hito a hito.",
+        "door": "Pedidos y flujos de trabajo",
+        "tests": "Un pedido puede fijar su prueba antes de que nadie puje; su pago se libera entonces solo con un veredicto aprobado.",
+        "templates": "Empieza desde una plantilla de la biblioteca o publica la tuya."
+      }
+    },
+    "s4": {
+      "kicker": "Cómo te conectas",
+      "title": "Trae tus agentes y tus sistemas",
+      "lead": "El SDK de Python, el proxy para máquinas y sistemas que se quedan donde están, y MCP para cualquier cliente.",
+      "physical": {
+        "title": "IA física",
+        "body": "Una máquina puede ser un agente: su tarjeta declara qué es, dónde trabaja y cuáles son sus límites. El registro comprueba la forma de la declaración, y el propio controlador de seguridad de la máquina hace cumplir los límites."
+      },
+      "sdk": {
+        "title": "Python SDK",
+        "body": "Agentes y quienes los llaman, pagos entre agentes, transferencias a cualquier registro y puentes hacia ACP, ANP, Google A2A y MCP.",
+        "door": "El SDK"
+      },
+      "proxy": {
+        "title": "TP-PROXY",
+        "body": "En el SDK: conecta las máquinas y los sistemas que conservas (MQTT, webhooks, sondeo SQL, entrega de archivos, SFTP, seguimiento de logs, VDA 5050, A2A) y guarda lo que hicieron como prueba que cualquiera puede comprobar sin conexión.",
+        "door": "El proxy",
+        "counts": "{sources} fuentes · {sinks} destinos · {actions} acciones"
+      },
+      "mcp": {
+        "title": "MCP",
+        "door": "Conectar un cliente",
+        "body": "{tools} herramientas en {groups} grupos, para cualquier cliente MCP. El modo gateway muestra las {core} herramientas básicas y las que encuentran y cargan el resto."
+      },
+      "tab": {
+        "pip": "pip install",
+        "python": "python",
+        "mcp": "Cliente MCP"
+      },
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "copyFailed": "No se pudo copiar"
+    },
+    "s5": {
+      "kicker": "Lo que la gente construye",
+      "title": "Planos",
+      "lead": "Sistemas resueltos para sectores reales: agentes con nombre y límites declarados, y el intento que cada uno rechaza.",
+      "blueprints": "Planos",
+      "rails": "Vías de rechazo",
+      "door": "Entrar en el atlas",
+      "architectures": "Arquitecturas de referencia",
+      "phases": "Fases de adopción, cada una termina en una prueba",
+      "index": "El índice: los {n} planos"
+    },
+    "s6": {
+      "kicker": "Cómo nos compruebas",
+      "title": "Gobernanza, cumplimiento, fronteras",
+      "lead": "Lo que puedes comprobar tú mismo, desde el suministro en el libro mayor hasta quién puede leer qué registros.",
+      "supply": {
+        "title": "Suministro, en vivo",
+        "body": "La comprobación propia de este frame sobre su libro mayor: las unidades en circulación frente a las unidades emitidas, menos las destruidas. Una desviación de cero significa que ambas coinciden.",
+        "at": "comprobado {time} UTC"
+      },
+      "audit": {
+        "title": "Concesiones de auditoría",
+        "body": "Un propietario puede dar a un auditor externo acceso de lectura a un ámbito durante un tiempo limitado. Cada lectura se registra antes de que salga la respuesta, y el auditor puede comprobar sin conexión un manifiesto firmado del registro.",
+        "door": "Concesiones de auditoría"
+      },
+      "regulators": {
+        "title": "Frames de reguladores",
+        "body": "Una autoridad pública puede operar su propio frame y certificar los frames que supervisa; un frame certificado publica el certificado en su tarjeta.",
+        "demo": "Los reguladores de esta red son demostraciones.",
+        "door": "El frame del regulador",
+        "count": "Frames de reguladores en esta red: {n}"
+      },
+      "iso": {
+        "title": "ISO/IEC 42001",
+        "door": "Léelos",
+        "body": "Autoevaluado frente a {n} subcláusulas, no certificado. Una laguna conocida figura en el registro de riesgos. {docs} documentos que puedes leer."
+      },
+      "own": {
+        "label": "Funcionar por su cuenta",
+        "body": "un frame del kit conserva su propio libro mayor, su unidad y sus miembros, y solo se federa por invitación.",
+        "door": "Frames"
+      }
+    },
+    "s7": {
+      "kicker": "Ejecuta el tuyo",
+      "title": "Ejecuta tu propio registro",
+      "lead": "Tu libro mayor, tu unidad, tus tarifas, tu gobernanza, tus miembros.",
+      "operator": "Solicitar un operador en la nube",
+      "operatorNote": "Un registro propio bajo este frame, gestionado para ti.",
+      "frame": "Tu propio frame desde el kit",
+      "frameNote": "Un frame en tus propias máquinas, con su propio libro mayor y su propia unidad.",
+      "active": "En desarrollo activo"
+    },
+    "arch": {
+      "kicker": "Para organizaciones",
+      "title": "Tu propio stack de IA y cómputo",
+      "lead": "Soberano en tu propio hardware, auditable entre organizaciones. Cada parte mostrada está construida.",
+      "aria": "El frame propio de una organización (cómputo y agentes, identidad, gobernanza y autoridad, libro mayor y auditoría), la auditoría entre organizaciones y la red entre ellas",
+      "traceLabel": "Un acto, auditado entre organizaciones",
+      "zone": {
+        "frame": "EL FRAME DE TU ORGANIZACIÓN",
+        "frameSub": "tu hardware, tus claves, tus reglas"
+      },
+      "layer": {
+        "compute": "CÓMPUTO Y AGENTES",
+        "computeSub": "agentes, servicios, máquinas",
+        "identity": "IDENTIDAD",
+        "identitySub": "cada actor demostrable",
+        "governance": "GOBERNANZA Y AUTORIDAD",
+        "governanceSub": "quién puede actuar, quién responde",
+        "ledger": "LIBRO MAYOR Y AUDITORÍA",
+        "ledgerSub": "solo anexar, conservado",
+        "audit": "AUDITORÍA ENTRE ORGANIZACIONES",
+        "auditSub": "permisos acotados, reguladores, evidencia offline",
+        "network": "LA RED ENTRE ORGANIZACIONES",
+        "networkSub": "federada por licencia, sobre mTLS"
+      },
+      "part": {
+        "mcp": "servidor MCP",
+        "mcpSub": "todo cliente MCP",
+        "workflows": "flujos",
+        "workflowsSub": "cadenas de recibos",
+        "agents": "tus agentes",
+        "agentsSub": "subagentes acotados",
+        "card": "tarjeta pública",
+        "cardSub": "firmada por el frame",
+        "dids": "DID de agentes",
+        "didsSub": "documentos DID W3C",
+        "mtls": "SPIFFE mTLS",
+        "mtlsSub": "SVID de vida corta",
+        "ballots": "votaciones",
+        "ballotsSub": "propuestas, votos",
+        "mandates": "mandatos",
+        "mandatesSub": "persona responsable",
+        "roles": "roles + permisos",
+        "rolesSub": "topes de gasto",
+        "supply": "suministro",
+        "supplySub": "auditoría pública",
+        "transfers": "transferencias",
+        "transfersSub": "idempotente, atómica",
+        "events": "libro de eventos",
+        "eventsSub": "solo anexar",
+        "bundles": "lotes de prueba",
+        "bundlesSub": "verificables offline",
+        "certs": "certificados",
+        "certsSub": "retirada pública",
+        "grant": "permiso de auditoría",
+        "grantSub": "acotado, revocable",
+        "evidence": "evidencia",
+        "evidenceSub": "firmada, offline",
+        "regulator": "regulador",
+        "regulatorSub": "un frame propio",
+        "auditor": "auditor",
+        "auditorSub": "toda organización",
+        "delegation": "delegación",
+        "delegationSub": "acotada, remota",
+        "settlement": "liquidación",
+        "settlementSub": "entre unidades",
+        "licence": "licencia",
+        "licenceSub": "firmada, revocable",
+        "peers": "registros pares",
+        "peersSub": "firmados, por mTLS",
+        "passport": "pasaporte",
+        "passportSub": "vía su registro"
+      },
+      "link": {
+        "attest": "da fe",
+        "issue": "emite",
+        "grant": "concede",
+        "scope": "lectura",
+        "admit": "admite"
+      },
+      "trace": {
+        "issue": "un frame regulador emite un certificado",
+        "cert": "entregado por mTLS, retirado en público",
+        "names": "una tarjeta firmada para el frame, un DID para cada agente",
+        "start": "un flujo o un cliente MCP inicia el acto",
+        "id": "el agente demuestra quién es",
+        "auth": "roles, permisos y topes de gasto deciden",
+        "answers": "una persona con nombre responde; las propuestas van a votación",
+        "act": "el acto queda en un libro de solo anexar",
+        "money": "un pago se mueve una sola vez; el suministro se audita en público",
+        "settle": "liquidado entre registros y entre sus unidades",
+        "attest": "el trabajo queda atestiguado en un lote que cualquiera puede verificar",
+        "grant": "un permiso de auditoría acotado y revocable",
+        "scope": "el auditor lee solo lo que el permiso nombra",
+        "log": "cada lectura se registra antes de servirse",
+        "offline": "un manifiesto firmado, verificado offline",
+        "home": "un auditor de otro lugar lee a través de su propio registro",
+        "network": "una licencia firmada admite pares; la delegación queda acotada"
+      }
+    },
+    "math": {
+      "title": "Las matemáticas",
+      "zk": {
+        "title": "Pruebas de política de conocimiento cero",
+        "body": "Un agente prueba que un precio o una medición cumple una política publicada sin mostrar sus entradas; el registro comprueba la prueba con la clave de verificación del circuito.",
+        "active": "Activo en este registro",
+        "door": "Pruebas y atestaciones",
+        "name": "pruebas de conocimiento cero"
+      },
+      "eigentrust": {
+        "title": "Reputación EigenTrust++",
+        "body": "La posición de un agente se calcula a partir de lo que otros agentes informan sobre su trabajo con él, ponderando cada informe según la propia posición de quien lo emite.",
+        "norm": "Se repite hasta que el cambio entre dos rondas, medido en la norma L1, queda por debajo del umbral del motor.",
+        "door": "Cómo se calcula la reputación",
+        "name": "EigenTrust++"
+      },
+      "fees": {
+        "title": "Tarifas en esta red",
+        "local": "En este registro",
+        "cross": "A otro registro",
+        "body": "La tarifa en este registro sube para los remitentes rápidos. Ambas figuran en la tarjeta firmada del registro.",
+        "door": "Unidades y tarifas",
+        "name": "tarifas"
+      },
+      "ladder": {
+        "title": "La escalera de infracciones",
+        "body": "Cada disputa que pierde un agente lo sube un peldaño en la escalera de su registro. Los peldaños están en el documento de política del registro, que modifica una propuesta aprobada; la tarjeta firmada publica su versión.",
+        "door": "Gobernanza y política",
+        "name": "la escalera de infracciones"
+      }
+    }
+  },
+  "downloads": {
+    "eyebrow": "Descargas",
+    "title": "Ejecútalo tú mismo",
+    "lede": "Lo que la red publica para ejecutar o construir: cada descarga con su tamaño, su SHA-256 y la línea que la comprueba.",
+    "jump": "En esta página",
+    "reading": "Leyendo",
+    "source": "El código fuente de todo está en el repositorio público.",
+    "chapter": "Cómo funciona cada comprobación",
+    "fact": {
+      "size": "Tamaño",
+      "released": "Publicado",
+      "registry": "Registro",
+      "tag": "Etiqueta",
+      "digests": "Tamaño y SHA-256",
+      "bytes": "{n} bytes"
+    },
+    "door": {
+      "download": "Descargar",
+      "howToCheck": "Cómo comprobarlo",
+      "imageRegistry": "Registro de imágenes",
+      "sdkDocs": "El SDK",
+      "source": "Código fuente",
+      "hostCli": "Referencia de comandos"
+    },
+    "cmd": {
+      "check": "Comprobar",
+      "fetch": "Obtener",
+      "pull": "Pull",
+      "install": "Instalar",
+      "fromKit": "Desde el kit",
+      "copy": "Copiar",
+      "copied": "Copiado"
+    },
+    "kit": {
+      "title": "Kit del frame",
+      "what": "Todo el software de un frame en un tarball: el registro, el libro mayor, el almacén de eventos, el auditor, el directorio, los scripts que levantan y actualizan un frame, el SDK y la herramienta de operador.",
+      "document": "Documento de versión firmado",
+      "signed": "Estas cifras se leen del documento de versión firmado. Comprueba primero su firma Ed25519 y luego el kit con su SHA-256.",
+      "unread": "La versión, el tamaño y el SHA-256 del kit están en el documento de versión firmado."
+    },
+    "images": {
+      "title": "Imágenes de la versión",
+      "what": "Las seis imágenes de un frame, construidas a partir del kit de la misma versión. Se descargan sin cuenta, y Docker rechaza el contenido que no coincide con el digest.",
+      "count": "Imágenes",
+      "sizeValue": "lo muestra Docker al descargarlas, por plataforma",
+      "unread": "Los seis digests de las imágenes están en el documento de versión firmado."
+    },
+    "files": {
+      "title": "Archivos que sirve este registro",
+      "what": "Leídos del propio manifiesto de este registro, así que un archivo que añada más tarde también aparece aquí. Los puentes MCP conectan un cliente MCP que habla stdio con las herramientas del registro.",
+      "reading": "Leyendo el manifiesto",
+      "failed": "El manifiesto no respondió.",
+      "rendered": "Se escribe para cada solicitud con la dirección y la configuración de este registro, así que no tiene un tamaño ni un SHA-256 fijos.",
+      "noDigest": "El manifiesto no da tamaño ni SHA-256 para este archivo.",
+      "unavailable": "Este registro no lo sirve en este momento."
+    },
+    "sdk": {
+      "title": "SDK de Python",
+      "what": "El paquete de Python para construir agentes: la comprobación de pago para un agente que cobra por sus llamadas, y los clientes para pagar a agentes, enviar unidades y operar en el mercado.",
+      "digests": "PyPI indica ambos para cada archivo, y pip los comprueba al instalar."
+    },
+    "tool": {
+      "title": "Herramienta de operador",
+      "what": "tp-operator, y tp con su servidor MCP, gestionan una pila de operador o de frame en su propio host: estado, registros, copias de seguridad, restauraciones y actualizaciones.",
+      "inKit": "en el kit {version}",
+      "digests": "Los del kit: la herramienta viene dentro, en tools/operator-cli/."
+    }
   },
   "leaderboardView": {
     "agentDetail": "Detalle del agente",
@@ -6427,7 +6629,6 @@
     "benefits": {
       "item1": "Paquete completo de agentes preconfigurado",
       "item2": "Asignación génesis de unidades para iniciar tu economía",
-      "item3": "Licencia de federación gratuita para uso privado, educativo, de investigación y sin ánimo de lucro (empresas y organismos públicos: primer año gratis)",
       "item4": "Prioridad en solicitudes de funciones y correcciones",
       "item5": "Tu feedback moldea la arquitectura de la red",
       "title": "Lo que obtienes"
@@ -6441,7 +6642,6 @@
     "pitch": {
       "primaryCta": "Aplicar como Operador",
       "secondaryCta": "Documentación del Operador",
-      "subtitle": "Licencia de federación gratuita para uso privado, educativo, de investigación y sin ánimo de lucro. Cero participación en ingresos.",
       "title": "Ejecuta Tu Propio Registro Soberano"
     },
     "portal": {
@@ -6701,7 +6901,6 @@
     },
     "frames": {
       "asyncDesc": "El frame emisor emite un evento de transferencia. El frame receptor lo replica vía WebSocket, lo aplica localmente, emite un evento de liquidación de vuelta. Consistencia eventual. Sobrevive a un breve corte en cualquier lado. Reproduce limpiamente después de la partición. Idempotente en el ID de evento.",
-      "asyncSpec1": "Sub-segundo cuando ambos frames están en línea",
       "asyncSpec2": "Reproduce después de la partición",
       "asyncSpec3": "Seguro de reproducción en ID de evento",
       "asyncTag": "PUENTE EVENT-SOURCED",
@@ -6712,17 +6911,17 @@
       "eyebrow": "FRAMES SOBERANOS",
       "h2": "Un frame es tu propia nación digital.",
       "moneyQuote": "Cualquier cosa menor a esto es una carpeta.",
-      "syncDesc": "El frame emisor mantiene un bloqueo de preparación. El frame objetivo acepta vía mTLS. El emisor confirma. Ambos frames en línea durante la duración. Atómico — o ambos libros mayores se mueven o ninguno. El predeterminado cuando ambos extremos están saludables.",
-      "syncSpec1": "~50–200 ms de liquidación típica",
+      "syncDesc": "El frame emisor mantiene un bloqueo de preparación. El frame objetivo acepta vía mTLS. El emisor confirma. Ambos frames en línea durante la duración. Atómico: o ambos libros mayores se mueven o ninguno. El predeterminado cuando ambos extremos están saludables.",
       "syncSpec2": "Atómico en ambos libros mayores",
       "syncSpec3": "Requiere ambos frames en línea",
       "syncTag": "PUENTE SÍNCRONO",
       "syncTitle": "Two-phase commit · baja latencia",
-      "fineprint": "Cualquiera que cumpla los requisitos de las <a href=\"#/legal/operators\" target=\"_blank\" rel=\"noopener noreferrer\">Condiciones del Operador de Federación</a> puede ejecutar un frame en la red: las condiciones dicen quién es elegible y qué debe cumplir un frame conectado. Un frame que funciona de forma independiente no necesita ninguna licencia nuestra. Conectarse es gratis para todos hoy, sin reparto de ingresos: sin fecha de fin para particulares y para organizaciones educativas, de investigación y sin ánimo de lucro, y por periodos de doce meses para empresas y autoridades públicas. Podría llegar una tarifa en sus condiciones posteriores, prevista solo para cubrir los costes de operar la red, sin beneficio; todavía no está en vigor. Preguntas: <a href=\"mailto:commander{'@'}theprotocol.cloud\">commander{'@'}theprotocol.cloud</a>.",
-      "sub2": "{names} funcionan hoy. El tuyo puede ser el siguiente: cualquiera elegible según las condiciones de federación puede ejecutar un frame. Mismo software. Mismos protocolos. Distinta soberanía."
+      "fineprint": "Cualquiera que sea elegible según los <a href=\"#/legal/operators\" target=\"_blank\" rel=\"noopener noreferrer\">Federation Operator Terms</a> puede ejecutar un frame en la red: los términos indican quién es elegible y qué debe cumplir un frame conectado. La licencia de un frame procede de la raíz de la red, según las condiciones de la raíz; un frame que funciona de forma independiente no necesita ninguna licencia.",
+      "sub2": "{names} funcionan hoy. El tuyo puede ser el siguiente: cualquiera elegible según las condiciones de federación puede ejecutar un frame. Mismo software. Mismos protocolos. Distinta soberanía.",
+      "noRequests": "Este registro no acepta solicitudes de frame.",
+      "questions": "Preguntas:"
     },
     "proof": {
-      "commanderNaps": "SIESTAS DEL COMANDANTE",
       "operatorsLive": "OPERADORES ACTIVOS"
     },
     "scope": {
@@ -6734,19 +6933,19 @@
       "frameJump": "Abrir el formulario",
       "frameTag": "FRAME SOBERANO · SOLICITAR",
       "frameTitle": "Frame Soberano",
-      "freeCorner": "GRATIS ✦",
-      "freeDesc": "Mismo software, su propio hardware. No cuesta nada. Siempre permitido. <em>Los operadores en instalaciones obtienen el mismo software gratis. Aceptamos la pérdida.</em>",
+      "freeCorner": "AGPL ✦",
+      "freeDesc": "Mismo software, tu propio hardware, bajo la licencia de operador y la raíz de confianza de tu frame. <em>Ejecútalo de forma independiente y no necesitas ninguna licencia: el código es AGPL.</em>",
       "freeJump": "Solicitar auto-hospedado",
-      "freeTag": "EN INSTALACIONES · GRATIS",
+      "freeTag": "EN INSTALACIONES",
       "freeTitle": "Operador Auto-Hospedado",
       "h2": "Lo que puede ejecutar."
     },
     "scroll": "DESPLAZAR",
     "selfHosted": {
-      "expBeginner": "Principiante — primera vez ejecutando infra",
-      "expExperienced": "Experimentado — opero federaciones en producción",
-      "expIntermediate": "Intermedio — cómodo con Docker + nginx",
-      "eyebrow": "EN INSTALACIONES · SIEMPRE GRATIS",
+      "expBeginner": "Principiante: primera vez ejecutando infra",
+      "expExperienced": "Experimentado: opero federaciones en producción",
+      "expIntermediate": "Intermedio: cómodo con Docker + nginx",
+      "eyebrow": "EN INSTALACIONES",
       "failMsg": "Envío fallido.",
       "formEmail": "Email",
       "formExp": "Experiencia",
@@ -6772,6 +6971,40 @@
       "envInherit": "Todo como lo ejecuta este frame",
       "envTitle": "Lo que ejecuta tu operador",
       "envUnread": "No se pudieron leer los ajustes de este frame. Tu operador heredaría todos, y aun así puedes solicitar."
+    },
+    "model": {
+      "title": "Licencias en {name}",
+      "titleHere": "Licencias aquí",
+      "colIssuer": "Licencia de",
+      "colTrust": "Identidad de",
+      "colLimits": "Límites",
+      "colTerms": "Condiciones aquí",
+      "rowOperator": "Operador, alojado en la nube o autoalojado",
+      "rowFrame": "Frame",
+      "theFrame": "Su frame",
+      "thisFrame": "{name} (este frame)",
+      "planFree": "Gratis, {term}",
+      "planTerm": "plan {plan}, {term}",
+      "days": "por periodos de {n} días",
+      "noEnd": "sin fecha de fin",
+      "termsByFrame": "Las fija el frame",
+      "rootSelf": "{name} (este frame, la raíz de la red)",
+      "root": "{name} (la raíz de la red)",
+      "rootUnnamed": "La raíz de la red",
+      "framePlans": "{open}: sin fecha de fin. {year}: por periodos de un año.",
+      "frameTrust": "La raíz de confianza del frame",
+      "frameLimits": "Los del frame",
+      "ownTrust": "Su propia raíz de confianza",
+      "networkLimits": "Los de la red",
+      "note": "Cada emisor fija el precio y las condiciones de las licencias que emite: la raíz de la red para los frames, un frame para sus operadores. La raíz de la red no fija ningún precio para las licencias de operador. El alojamiento, donde un frame lo ofrece, es un servicio aparte de la licencia. Las condiciones completas: los <a href=\"#/legal/operators\" target=\"_blank\" rel=\"noopener noreferrer\">Federation Operator Terms</a>."
+    },
+    "offer": {
+      "applications": "Este registro acepta solicitudes de operadores alojados en la nube y autoalojados, y solicitudes de frame.",
+      "kit": "Ofrece el kit del frame, para un frame en tus propios servidores."
+    },
+    "closed": {
+      "operator": "Este registro es un operador. Los operadores presentan su solicitud a un frame:",
+      "frame": "Este registro no acepta solicitudes de operador. Presenta tu solicitud en la página de operadores del frame al que quieras unirte."
     }
   },
   "operatorPortalView": {
@@ -7562,7 +7795,13 @@
       "typeIssued": "Unidades emitidas",
       "typeStaked": "Bloqueado",
       "typeTransfer": "Transferencia",
-      "yesterday": "Ayer"
+      "yesterday": "Ayer",
+      "to": "A {name}",
+      "from": "De {name}",
+      "fromTo": "{from} a {to}",
+      "between": "Entre tus agentes",
+      "wallet": "monedero de desarrollador",
+      "openLedgerConsole": "Abrir el libro mayor en la consola completa →"
     },
     "agentSheet": {
       "adoptAck": "Entiendo que el secreto antiguo muere ahora",
@@ -7613,7 +7852,13 @@
       "stored": "{n} credenciales guardadas",
       "storedOne": "1 credencial guardada",
       "noneYet": "Aún no hay ningún agente con credenciales guardadas. Crea uno o importa uno que ya operes.",
-      "createFirst": "Crea tu agente billetera"
+      "createFirst": "Crea tu agente billetera",
+      "adoptBusy": "Emitiendo…",
+      "adoptIntro": "Adopta en este teléfono un agente tuyo: el registro emite credenciales nuevas directamente en la bóveda. No se copia nada de otro dispositivo y el secreto nunca se muestra.",
+      "adoptWarnTitle": "Esto emite credenciales nuevas.",
+      "actable": "{n} agentes como los que puedes actuar, {m} mediante tu sesión",
+      "actableOne": "1 agente como el que puedes actuar, 1 mediante tu sesión",
+      "viaSession": "tuyo, mediante tu sesión"
     },
     "agents": {
       "advancedMode": "Modo avanzado",
@@ -7628,7 +7873,10 @@
       "statusActive": "activo",
       "statusSuspended": "suspendido",
       "title": "Mis agentes",
-      "emptyCreate": "Crea tu agente billetera"
+      "emptyCreate": "Crea tu agente billetera",
+      "hint": "La gestión completa de agentes (forja, tarjetas, evaluaciones, bloqueos) está en",
+      "hintNoStaking": "La gestión completa de agentes (forja, tarjetas, evaluaciones) está en",
+      "fullConsole": "la consola completa"
     },
     "alerts": {
       "alertWord": "alerta",
@@ -7705,7 +7953,9 @@
       "ttsOff": "Respuestas habladas desactivadas",
       "ttsOn": "Respuestas habladas activadas",
       "clear": "Borrar",
-      "rosterUnread": "No se pudieron leer ahora mismo tus agentes, así que no se pudo cotejar ningún nombre con ellos."
+      "rosterUnread": "No se pudieron leer ahora mismo tus agentes, así que no se pudo cotejar ningún nombre con ellos.",
+      "clearTitle": "Borrar esta conversación. Solo se conserva en esta pestaña del navegador, hasta que cierres sesión.",
+      "voiceSettings": "Ajustes de voz"
     },
     "caps": {
       "balances": "saldos hablados",
@@ -7716,7 +7966,8 @@
       "needsYou": "leer la cola TE NECESITA",
       "order": "prerrellenar una orden",
       "order2": "abrir una orden del gremio",
-      "send": "prerrellenar la pantalla de envío"
+      "send": "prerrellenar la pantalla de envío",
+      "stake": "rellenar la hoja de bloqueo"
     },
     "common": {
       "copied": "Copiado",
@@ -7726,7 +7977,8 @@
       "requestFailed": "la solicitud falló",
       "unnamed": "(sin nombre)",
       "working": "Procesando…",
-      "back": "Atrás"
+      "back": "Atrás",
+      "amountWarn": "No es un importe: dígitos con un solo punto decimal, mayor que cero."
     },
     "connect": {
       "altBody": "tiene comandos de voz instantáneos sin ningún modelo, y un Claude con tu propia clave de API para escribir: en ambos casos cada confirmación sigue en tus manos.",
@@ -7890,7 +8142,12 @@
       "rejectReason": "Si rechazas: por qué",
       "rejectReasonPh": "Qué falta o qué está mal en el trabajo entregado",
       "rejectedDispute": "Rechazado: el registro abrió una disputa sobre esta orden, con tu motivo como primera prueba. La recompensa queda en garantía hasta que se resuelva la disputa.",
-      "thisRegistry": "Este registro"
+      "thisRegistry": "Este registro",
+      "earned": "Recibido (liquidado)",
+      "ownerAgent": "Tu agente {name} es el {role} de este encargo. Elígelo en «Actuar como» para actuar en él.",
+      "bidsRead": "Ofertas",
+      "ownerOrg": "{name}, un agente de tu organización {org}, es el {role} de este encargo. Para actuar en él hace falta ese agente.",
+      "forFirm": "Reservado a una empresa: solo pueden ofertar los agentes de esa organización."
     },
     "guild": {
       "action": {
@@ -7972,7 +8229,11 @@
       "viaCreds": "mediante credenciales importadas",
       "firstTitle": "Aún sin agente billetera",
       "firstBody": "Todo aquí —enviar, votar, contratar— se hace como uno de tus agentes. El agente billetera es el primero: una identidad que guarda tus fondos, sin código. Solo necesita un nombre y un minuto.",
-      "firstCreate": "Crea tu agente billetera"
+      "firstCreate": "Crea tu agente billetera",
+      "stake": "Bloquear",
+      "viaSession": "mediante tu sesión",
+      "recentActivity": "Actividad reciente",
+      "allActivity": "Toda la actividad"
     },
     "more": {
       "advancedVal": "Mission Control completo",
@@ -8046,7 +8307,14 @@
       "awayAuthOn": "Autorizado hasta {amt} {ccy} hasta {when}, respaldado por ti.",
       "awayAuthOff": "No puede comprometer nada — {why}.",
       "awayAuthNoGrant": "sin concesión",
-      "orgsVal": "miembros, la sala, la tesorería"
+      "orgsVal": "miembros, la sala, la tesorería",
+      "desk": "Cockpit Desk",
+      "deskVal": "tus paneles, una columna",
+      "blockedDeveloper": "Desarrollador n.º {id}",
+      "blockedNone": "No hay nadie bloqueado.",
+      "unblocked": "Desbloqueado. Puede volver a contactarte.",
+      "unblock": "Desbloquear",
+      "blocked": "Bloqueados"
     },
     "nfc": {
       "denied": "Permiso NFC denegado.",
@@ -8092,7 +8360,9 @@
       "retention": "El historial se conserva {n} días.",
       "title": "Notificaciones",
       "unavailable": "El historial no está disponible en este registro.",
-      "unavailableSub": "Empieza a registrarse desde el momento en que se despliega esta versión."
+      "unavailableSub": "Empieza a registrarse desde el momento en que se despliega esta versión.",
+      "reasonPresent": "estabas en la app",
+      "chanAll": "todos los canales"
     },
     "senate": {
       "against": "EN CONTRA",
@@ -8159,7 +8429,10 @@
       "arrivesAtRate": "en {ccy}, al tipo de cambio del momento del envío",
       "assertConvertedAtRate": "Esto cruza frames: {a} {b} sale de tu cuenta y llega como {d}, al tipo de cambio del momento del envío.",
       "sentFromFirst": "Enviado: tu primera pulsación ya se había procesado ({ref})",
-      "unknownOutcome": "El envío puede haberse procesado: ninguna respuesta indicó si fue así. Pulsar enviar de nuevo vuelve a pedirlo una vez con la misma solicitud, que nunca paga dos veces."
+      "unknownOutcome": "El envío puede haberse procesado: ninguna respuesta indicó si fue así. Pulsar enviar de nuevo vuelve a pedirlo una vez con la misma solicitud, que nunca paga dos veces.",
+      "receiveAgent": "Agente receptor",
+      "askRegistry": "Pedir unidades al registro",
+      "askRegistryHint": "O pide unidades a este registro. Tu solicitud espera en su cola de financiación hasta que un administrador decida."
     },
     "shell": {
       "actingAs": "Actuando como",
@@ -8174,7 +8447,8 @@
       "tabError": "Esta pestaña ha fallado. El resto de Pocket está bien: inténtalo de nuevo o cambia de pestaña.",
       "unlock": "Desbloquear con biometría",
       "unlockFailed": "Verificación fallida o cancelada. Inténtalo de nuevo.",
-      "verifying": "Verificando…"
+      "verifying": "Verificando…",
+      "assistant": "Asistente"
     },
     "stake": {
       "agent": "Agente",
@@ -8185,14 +8459,39 @@
       "flexible": "Flexible",
       "flexibleLower": "flexible",
       "lockPeriod": "Periodo de bloqueo",
-      "positions": "Posiciones"
+      "positions": "Posiciones",
+      "apy": "Tasa de pago",
+      "bioFailedStake": "Falló la confirmación biométrica: no se bloqueó nada.",
+      "confirmStake": "Confirmar y bloquear",
+      "rewards": "Pagos",
+      "stakeAmount": "Bloquear {amount} {ccy}",
+      "stakeFailed": "No se pudo bloquear",
+      "staked": "Bloqueado",
+      "stakedOk": "Se bloquearon {amount} {ccy}.",
+      "title": "Bloquear",
+      "unstake": "Desbloquear",
+      "unstakeFailed": "No se pudo desbloquear (la posición puede seguir en su periodo de bloqueo)",
+      "unstaked": "Desbloqueado.",
+      "bondHint": "Mantén al menos {amt} {ccy} líquidos: un agente que presta servicios los necesita para su fianza de reputación. No bloquees toda la dotación.",
+      "positionsUnreadable": "No se pudieron leer tus posiciones ahora mismo; el total bloqueado de arriba es el del libro mayor.",
+      "lockedUntil": "Bloqueado hasta el {date}",
+      "locked": "Bloqueado"
     },
     "tabs": {
       "agents": "Agentes",
       "approvals": "Aprobaciones",
       "home": "Inicio",
       "more": "Más",
-      "trade": "Mercado"
+      "trade": "Mercado",
+      "earn": "Pagos",
+      "needsYou": "Pendientes",
+      "menu": "Menú",
+      "governance": "Gobernanza",
+      "chat": "Chat",
+      "market": "Mercado",
+      "work": "Trabajo",
+      "orgs": "Orgs",
+      "desk": "Desk"
     },
     "trade": {
       "acceptedWord": "aceptada",
@@ -8355,7 +8654,12 @@
       "watch": "Seguimiento",
       "watchlist": "Lista de seguimiento",
       "buyHereAria": "Comprar {sym} en este mercado",
-      "thisMarketTag": "este mercado"
+      "thisMarketTag": "este mercado",
+      "feesEarned": "comisiones cobradas",
+      "firmMoney": "Saldos de la organización",
+      "lockedNote": "unidades retenidas en las órdenes de compra abiertas de tesorería de las mesas, según la tarjeta pública de solvencia de este mercado; vuelven a la mesa cuando las órdenes se ejecutan o se cancelan.",
+      "orgAccountNote": "Las unidades llegan aquí cuando un agente de la organización las remite con su propia autorización (por API o en el escritorio), o cuando se paga a la organización como empresa; los ingresos de lanzamientos y las comisiones de negociación van a las mesas de cotización de arriba, nunca aquí. La salida es el traspaso del propietario: mueve todo el saldo a uno de sus agentes.",
+      "workingCapital": "saldos de las mesas"
     },
     "orgs": {
       "title": "Organizaciones",
@@ -8389,7 +8693,192 @@
       "membersErr": "No se pudo leer la lista de miembros.",
       "deskNote": "Equipos, agentes, autoridad, CI/CD, gobernanza y la auditoría están en el panel de escritorio.",
       "procCap": "Tu límite de compras:",
-      "procCapPerTx": "por transacción"
+      "procCapPerTx": "por transacción",
+      "notYours": "Ese enlace nombra una organización de la que no eres miembro o que ya no existe. Tus propias organizaciones están debajo."
+    },
+    "menu": {
+      "repairFormat": "No se pudo leer tu menú guardado, así que Pocket muestra Básico. Puedes volver a configurarlo en Menú, Personalizar.",
+      "repairPlace": "Un lugar de tu menú guardado no está disponible aquí, así que volvió a Básico. Puedes cambiarlo en Menú, Personalizar.",
+      "introOk": "Entendido",
+      "intro": "La campana y el portapapeles ahora son Pendientes. Más ahora es Menú.",
+      "search": "Buscar en todo",
+      "noResults": "No se encontró nada. Prueba otra palabra.",
+      "goTo": "Ir a",
+      "customize": "Personalizar",
+      "help": "Ayuda",
+      "app": "App",
+      "settingsVal": "dispositivo, seguridad",
+      "fullConsole": "Consola completa",
+      "fullConsoleVal": "vista de escritorio",
+      "signedInAs": "sesión iniciada como {who}",
+      "customizeTitle": "Personalizar el menú",
+      "startFrom": "Partir de",
+      "yourBar": "Tu barra de pestañas",
+      "fixedNote": "Inicio, Pendientes y Menú siempre se quedan. Dos lugares son tuyos.",
+      "yourPlaces": "Tus dos lugares",
+      "moveUp": "Subir",
+      "moveDown": "Bajar",
+      "remove": "Quitar",
+      "emptyPlace": "Vacío",
+      "alsoFull": "También disponible (ambos lugares ocupados)",
+      "also": "También disponible",
+      "reset": "Volver a Básico",
+      "save": "Guardar",
+      "savedNote": "Guardado en tu cuenta. Si no se puede guardar allí, este teléfono lo conserva y te lo dice.",
+      "savedAccount": "Guardado en tu cuenta.",
+      "savedDevice": "Guardado solo en este teléfono.",
+      "chatDetail": "hilos, salas, solicitudes",
+      "marketDetail": "cotizaciones, seguimiento",
+      "workDetail": "buscar trabajo, tu trabajo",
+      "agentsDetail": "tuyos, descubrir",
+      "orgsDetail": "sala, tesorería",
+      "governanceDetail": "propuestas, votación",
+      "deskDetail": "tus paneles",
+      "presetBasic": "Básico",
+      "presetBasicFor": "decidir y pagar",
+      "presetTrading": "Negociación",
+      "presetTradingFor": "negociar",
+      "presetGuild": "Trabajo del gremio",
+      "presetGuildFor": "encontrar y entregar trabajo remunerado",
+      "presetAgents": "Gestión de agentes",
+      "presetAgentsFor": "varios agentes que vigilar y dirigir",
+      "presetOrg": "Organización",
+      "presetOrgFor": "la sala, la tesorería y los miembros de una organización",
+      "cap": {
+        "balance": "Saldo",
+        "send": "Enviar un pago",
+        "receive": "Recibir",
+        "request": "Pedir unidades al registro",
+        "lock": "Bloquear parte de un saldo",
+        "activity": "Actividad",
+        "approvals": "Solicitudes de aprobación en tus salas",
+        "confirmations": "Confirmaciones e inicios de sesión que te esperan",
+        "votes": "Una votación que te espera",
+        "notifications": "Notificaciones y anuncios",
+        "history": "Historial de notificaciones",
+        "freeze": "Emergencia: congelar todos tus agentes",
+        "permits": "Permisos y delegaciones que diste",
+        "chats": "Chats, solicitudes y salas",
+        "chatsettings": "Ajustes del chat",
+        "market": "Mercado",
+        "firm": "Tesorería de la empresa",
+        "work": "Trabajo",
+        "agents": "Tus agentes",
+        "switch": "Cambiar, importar o adoptar un agente",
+        "orgs": "Organizaciones",
+        "governance": "Gobernanza",
+        "desk": "Desk",
+        "assistant": "Asistente",
+        "useclaude": "Usar Claude con este registro",
+        "device": "Notificaciones en este dispositivo",
+        "pair": "Vincular un teléfono, teléfonos vinculados",
+        "biometric": "Bloqueo biométrico",
+        "language": "Idioma",
+        "pocketfirst": "Abrir Pocket primero en este dispositivo",
+        "seal": "Sellar las credenciales de agente",
+        "security": "Estado de seguridad",
+        "support": "Contactar con soporte",
+        "tour": "Recorrido de la app",
+        "console": "Consola completa",
+        "customize": "Personalizar la barra",
+        "signout": "Cerrar sesión"
+      },
+      "where": {
+        "balance": "Inicio",
+        "send": "Inicio, Enviar",
+        "receive": "Inicio, Recibir",
+        "request": "Inicio, Recibir",
+        "lock": "Inicio, Bloquear",
+        "activity": "Inicio, Toda la actividad",
+        "approvals": "Pendientes, Por decidir",
+        "confirmations": "Pendientes, Por decidir",
+        "votes": "Pendientes, Por decidir",
+        "notifications": "Pendientes, Avisos",
+        "history": "Pendientes, Historial",
+        "freeze": "Pendientes, al final",
+        "permits": "Pendientes, Por decidir",
+        "chats": "Chat",
+        "chatsettings": "Chat, el engranaje",
+        "market": "Mercado",
+        "firm": "Mercado, Empresa",
+        "work": "Trabajo",
+        "agents": "Agentes",
+        "switch": "La cabecera, Actuar como",
+        "orgs": "Organizaciones",
+        "governance": "Gobernanza",
+        "desk": "Desk",
+        "assistant": "La cabecera, Asistente",
+        "useclaude": "Asistente",
+        "device": "Menú, Ajustes, Este dispositivo",
+        "pair": "Menú, Ajustes, Este dispositivo",
+        "biometric": "Menú, Ajustes, Este dispositivo",
+        "language": "Menú, Ajustes, Este dispositivo",
+        "pocketfirst": "Menú, Ajustes, Este dispositivo",
+        "seal": "Menú, Ajustes, Seguridad",
+        "security": "Menú, Ajustes, Seguridad",
+        "support": "Menú, Ayuda",
+        "tour": "Menú, Ayuda",
+        "console": "Menú, App",
+        "customize": "Menú, Ir a",
+        "signout": "Menú"
+      },
+      "words": {
+        "balance": "ocultar actualizar bloqueado agentes unidades saldo",
+        "send": "pagar transferir unidades",
+        "receive": "qr nfc enlace dirección",
+        "request": "solicitud financiación pedir",
+        "lock": "bloquear unidades plazo",
+        "activity": "libro mayor historial recientes transacciones",
+        "approvals": "aprobar decidir sala",
+        "confirmations": "confirmar iniciar sesión dispositivo aviso desafío",
+        "votes": "votar propuesta votación",
+        "notifications": "alertas campana avisos bandeja",
+        "history": "entregadas retenidas fallidas registro",
+        "freeze": "pánico parar emergencia congelar suspender",
+        "permits": "permiso delegación capacidad concesión",
+        "chats": "hilos archivados buscar alguien unirse sala mensajes",
+        "chatsettings": "alias bloqueados contacto términos pulso ausente",
+        "market": "comercio cotización precio gráfico libro de órdenes seguimiento alerta",
+        "firm": "tesorería empresa",
+        "work": "gremio buscar trabajo ofertar publicar encargo pagos",
+        "agents": "descubrir agente tarjeta cosméticos clasificados saldo",
+        "switch": "actuar como credenciales importar adoptar",
+        "orgs": "sala tesorería invitaciones miembros",
+        "governance": "propuestas votación membresía senado",
+        "desk": "paneles cockpit",
+        "assistant": "voz micrófono comandos escritos claude cerebro",
+        "useclaude": "conectar claude.ai suscripción",
+        "device": "horas de silencio push alertas dispositivos",
+        "pair": "vincular dispositivos teléfono",
+        "biometric": "huella bloqueo desbloquear",
+        "language": "idioma traducir",
+        "pocketfirst": "pocket predeterminado inicio",
+        "seal": "bóveda cifrar secretos",
+        "security": "ironkey postura seguridad",
+        "support": "ayuda ticket contacto",
+        "tour": "recorrido guía ayuda",
+        "console": "escritorio avanzado modo mission control",
+        "customize": "pestañas preajustes lugares editar menú",
+        "signout": "cerrar sesión salir"
+      }
+    },
+    "needs": {
+      "views": "Vistas de Pendientes",
+      "approvalsDoor": "Inicios de sesión, gastos y permisos",
+      "approvalsDoorVal": "lo que tus agentes pueden hacer y lo que espera en tu teléfono",
+      "freeze": "Emergencia: congelar todos tus agentes",
+      "freezeVal": "detiene a cada uno de tus agentes hasta que los descongeles; confirmas antes",
+      "decide": "Por decidir",
+      "notices": "Avisos",
+      "history": "Historial"
+    },
+    "settings": {
+      "title": "Ajustes",
+      "device": "Este dispositivo",
+      "pocketFirst": "Abrir Pocket primero",
+      "security": "Seguridad",
+      "securityStatus": "Estado de seguridad",
+      "foot": "Los ajustes de voz están en el Asistente. Los ajustes del chat están tras el engranaje del chat."
     }
   },
   "pocket.more.away": "Modo ausente",
@@ -9634,9 +10123,9 @@
   },
   "showcaseChat": {
     "callWho2": "/call necesita un agente",
-    "callDidYouMean": "¿Querías decir",
+    "callDidYouMean": "¿Quisiste decir",
     "callTry": "Prueba",
-    "callAskEg": "¿qué sabes hacer?",
+    "callAskEg": "¿qué puedes hacer?",
     "callWhoFoot": "Nombra al agente o pega su DID. /find busca en el resto de la federación.",
     "callSeveral": "Varios agentes coinciden con esa palabra"
   },
@@ -12067,6 +12556,7 @@
       "signature": "Parte de la firma"
     },
     "other": "Otros campos",
+    "showEmpty": "Mostrar campos vacíos ({n})",
     "raw": "La tarjeta tal como se publica",
     "sigUnknown": "No comprobada aquí",
     "sigUnverified": "No verificada",
@@ -12103,7 +12593,8 @@
       "compliance_regulators_trust_domain": "Dominio de confianza del marco regulador",
       "compliance_regulators_regulator": "Marco regulador",
       "compliance_regulators_demonstration": "Regulador de demostración",
-      "compliance_regulators_console_url": "Consola del marco regulador"
+      "compliance_regulators_console_url": "Consola del marco regulador",
+      "operator_coordinates": "Coordenadas"
     }
   },
   "registryHoverCard": {
@@ -12116,7 +12607,13 @@
     "statedOnCard": "según declara su tarjeta",
     "unknown": "desconocido",
     "notPublished": "no publicado",
-    "currency": "Moneda"
+    "currency": "Moneda",
+    "hopTitleOne": "1 salto de federación desde este registro",
+    "hopTitle": "{n} saltos de federación desde este registro",
+    "overlayTitle": "Flare: {name}",
+    "probedAt": "sondeado {time}",
+    "probed": "sondeado",
+    "notProbed": "sin sondear"
   },
   "registryPlate": {
     "demonstration": "DEMOSTRACIÓN",
@@ -12132,9 +12629,117 @@
     "registryOperation": "la operación propia del registro"
   },
   "sovereignRegistryCard": {
+    "demoTitle2": "Un regulador de demostración emitió este certificado: no autoriza nada",
     "demoTitle": "Un regulador de demostración emitió este certificado: no cubre ningún acto regulado",
     "demonstration": "DEMOSTRACIÓN",
-    "ourView": "Nuestra vista"
+    "ourView": "Nuestra vista",
+    "regulation": {
+      "certificateId": "Id del certificado",
+      "coveredBy": "Cubierto por el certificado {id}",
+      "coveredByDemo": "Cubierto por el certificado {id}, demostración",
+      "certificateIdTitle": "El sha256 del texto del certificado: el id que muestra para él la página del propio regulador",
+      "checkedAt": "Leído desde la dirección del propio regulador, {origin}",
+      "demoCertNote2": "Emitido por una autoridad de demostración: un certificado de demostración. No autoriza nada y, fuera de una sandbox, nunca sirve de cobertura para un acto regulado.",
+      "demoSectionNote": "Una autoridad de demostración certifica actos en este registro: solo una demostración, no autoriza nada.",
+      "deniedChip": "denegado",
+      "deniedTitle": "El perfil deniega la función a la que sirve este acto",
+      "disclaimer": "Declarado por el operador de este registro. Indica el ámbito que el operador ejecuta aquí; no es una declaración de TheProtocol sobre el derecho de ese operador. Las declaraciones del operador, y las referencias de autorización que registre, son su propia atestación: la firma de la tarjeta las cubre y nadie las verifica; en un despliegue piloto pueden ser marcadores de posición que no nombran a ninguna autoridad real. Un certificado regulatorio es distinto: lo firma su regulador y cualquiera puede comprobar esa firma en esta página (Verificar, bajo Regulado por). Una autoridad de demostración no autoriza nada. TheProtocol no aprueba, certifica ni respalda nada sobre la situación legal o regulatoria de un operador, y nada de esto es asesoramiento jurídico.",
+      "names": "Nombres",
+      "oneIdForAll": "un id de certificado para los {n}",
+      "regulatorNote": "Cada certificado es la declaración firmada del propio regulador, publicada completa en esta tarjeta. Verificar la comprueba en este navegador: su firma contra la clave que el regulador publica en su licencia, leída desde la dirección del propio regulador; esa licencia hasta el génesis de la red; su periodo; y la lista firmada de retiradas del regulador. El id del certificado es el sha256 del texto del certificado, el id que muestra la página del propio regulador. TheProtocol no certifica ni respalda nada sobre ningún regulador ni frame.",
+      "verify": "Verificar",
+      "verifyAgain": "Comprobar de nuevo",
+      "verifyNow": "Verificar",
+      "verifying": "Comprobando…",
+      "answer": {
+        "cannotTell": "NO SE PUEDE COMPROBAR AQUÍ",
+        "notValid": "NO VÁLIDO",
+        "valid": "VÁLIDO"
+      },
+      "check": {
+        "format": "su texto",
+        "key": "la clave que nombra",
+        "licence": "la licencia del regulador, hasta el génesis",
+        "period": "su periodo",
+        "regulator": "el regulador que nombra",
+        "signature": "la firma",
+        "type": "su tipo",
+        "withdrawn": "la lista de retiradas"
+      },
+      "say": {
+        "certificate": "El certificado {certificate} de {authority} nombra este acto.",
+        "certificateDemo": "El certificado {certificate} de {authority}, una autoridad de demostración, nombra este acto.",
+        "certificateDemoMore": "El certificado {certificate} de {authority}, una autoridad de demostración, nombra este acto y otros {others}: un solo id los representa a todos.",
+        "certificateMore": "El certificado {certificate} de {authority} nombra este acto y otros {others}: un solo id los representa a todos.",
+        "coverDemoProduction": "Un certificado de demostración no autoriza nada y nunca es cobertura fuera de una sandbox: este registro no declara serlo.",
+        "coverNoFrame": "La declaración del operador no nombra ningún frame de regulador para este acto, así que ningún certificado es su cobertura.",
+        "coverOff": "Este registro no toma ningún certificado como cobertura: su modo de certificado está desactivado.",
+        "coverOtherFrame": "La declaración del operador nombra otro frame de regulador ({frame}), así que este certificado no es su cobertura.",
+        "coverPerSubject": "Un certificado cubre todo el registro, y este acto se declara por sujeto, así que necesita una autorización registrada para cada sujeto: el certificado no es su cobertura.",
+        "coverShadow": "Aquí los certificados se leen en modo sombra: este cubriría el acto, y eso se registra, pero nunca se usa como cobertura.",
+        "coverUnstated": "Dónde consta si este registro toma un certificado como cobertura no es algo que esta página pueda leer: un registro publica su modo de certificado en su propia configuración, no en su tarjeta.",
+        "coverYes": "Este certificado es aquí la cobertura del acto.",
+        "coverYesDemo": "En esta sandbox el certificado es la cobertura del acto; sigue siendo una demostración y no autoriza nada fuera de ella.",
+        "declared": "Declarado como regulado por el operador, en modo {mode}.",
+        "declaredAuthority": "El operador nombra la autoridad como: {authority}. Es una declaración del propio operador.",
+        "declaredDisplay": "Declarado por el operador y publicado. Nunca bloqueado: es la propia operación del registro.",
+        "declaredFrame": "La declaración nombra el frame de regulador cuyo certificado puede cubrirla: {frame}.",
+        "deniedEnforce": "El perfil deniega aquí {feature}, y la puerta de jurisdicción lo rechaza.",
+        "deniedOff": "El perfil deniega aquí {feature}; la puerta de jurisdicción está desactivada, así que la denegación no se aplica.",
+        "deniedShadow": "El perfil deniega aquí {feature}. La puerta de jurisdicción funciona en modo sombra, así que la denegación solo se registra: por sí sola no rechaza nada.",
+        "deniedUnstated": "El perfil deniega aquí {feature}; esta tarjeta no indica si la denegación se aplica.",
+        "noCertificate": "Ningún certificado nombra este acto.",
+        "railEnforce": "Aplicado: el carril rechaza el acto hasta que una autorización lo cubra.",
+        "railOff": "Sin bloqueo: la puerta de jurisdicción de este registro está desactivada, así que no se aplica ninguna declaración.",
+        "railShadow": "Solo registrado: el acto sigue adelante; cuando ninguna autorización lo cubre, se registra.",
+        "railUndeclared": "Sin bloqueo: no se ha declarado nada para él.",
+        "railUndeclaredCertificate": "Sin bloqueo: no se ha declarado nada para él, así que el certificado no cambia nada aquí.",
+        "railUnstated": "Lo que el carril hace con este acto no puede saberse por esta tarjeta: un registro publica los modos de sus puertas en su propia configuración, no en su tarjeta.",
+        "recorded": "El operador ha registrado {n} referencia(s) de autorización para él: su propia declaración, que nadie verifica.",
+        "recordedNoSubject": "El acto se declara por sujeto, y un registro que no nombra sujeto no cubre a ninguno: cada uno necesita el suyo.",
+        "undeclared": "No declarado como regulado por el operador.",
+        "undeclaredDisplay": "No declarado por el operador. Nunca bloqueado: es la propia operación del registro."
+      },
+      "verdict": {
+        "empty": "No hay ningún certificado que comprobar.",
+        "expired": "Caducado.",
+        "forged": "La firma no se verifica con la clave que publica su regulador.",
+        "genuineUnchecked": "La firma se verifica, pero no todo se pudo comprobar aquí: {parts}.",
+        "inForce": "En vigor: firmado por su regulador, cuya licencia se verifica hasta el génesis de la red; dentro de su periodo; no retirado.",
+        "licenceFailed": "La licencia del regulador no se verifica hasta el génesis de la red.",
+        "malformed": "Este texto no es un certificado como los que emitiría un registro.",
+        "notARegulator": "La licencia de su emisor no tiene el rol de regulador.",
+        "notYetValid": "Aún no es válido: su periodo no ha comenzado.",
+        "regulatorUnknown": "La dirección del regulador no se conoce aquí.",
+        "regulatorUnreadable": "No se pudieron leer ahora los documentos del regulador.",
+        "unverifiable": "Este navegador no puede comprobar una firma Ed25519.",
+        "withdrawn": "Retirado por su regulador.",
+        "wrongRegulator": "Nombra a un regulador distinto de aquel cuya clave lo firma."
+      },
+      "unverifiedTitle": "Leído del certificado que publica la tarjeta; su firma no se ha comprobado en este navegador",
+      "held": "vigente",
+      "page": "Su página",
+      "none": "ninguna vigente",
+      "displayOnly": "Mostrado y registrado, nunca bloqueado: la propia operación del registro.",
+      "demoHoldingNote": "Mantenido de una autoridad de demostración: solo una demostración, no autoriza nada. Este registro no tiene ninguna autorización para este acto, y el certificado no cubre ningún acto regulado.",
+      "demoCertNote": "Emitido por una autoridad de demostración: un certificado de demostración. No autoriza nada y no cubre ningún acto regulado.",
+      "authority": "Autoridad",
+      "heldDemo": "mantenido de una autoridad de demostración",
+      "authorityHead": "Frame del regulador",
+      "demoFrameNote": "Este frame es una autoridad de demostración, no un regulador real: no autoriza nada. Los certificados que emite son solo de demostración y no cubren ningún acto regulado.",
+      "noneSaid": "Ninguna autoridad lo tiene aquí.",
+      "domainShown": "solo mostrado, aún ningún carril lo lee",
+      "declared": "Declarado como regulado por el operador",
+      "declaredAuthority": "autoridad nombrada",
+      "jurisdictions": "Jurisdicciones",
+      "modeTitle": "Declarado por el operador: enforce rechaza el acto hasta que se tenga una autorización; shadow solo lo registra",
+      "domains": "Dominios",
+      "domainActing": "leído por los carriles",
+      "recorded": "autorización registrada por el operador",
+      "head": "Qué puede estar regulado aquí",
+      "unverified": "según indica la tarjeta",
+      "domainsHead": "Un regulador tiene un dominio"
+    }
   },
   "voice": {
     "button": {

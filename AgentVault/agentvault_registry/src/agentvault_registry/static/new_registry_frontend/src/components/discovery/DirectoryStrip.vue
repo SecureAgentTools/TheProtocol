@@ -147,7 +147,8 @@ const venues = computed(() => props.listings || [])
 .disc-idx-pulse { position: absolute; inset: 0; }
 .disc-idx-spacer { flex: 1 1 auto; }
 .disc-idx-meta { font-size: 11px; opacity: .7; font-variant-numeric: tabular-nums; }
-.disc-idx-fresh { opacity: .6; }
+/* V0685 85-PM3: inside .disc-idx-meta (.7) this multiplied to .42 of the text, 3.7:1 on the page; .75 makes it .525, 4.7:1 */
+.disc-idx-fresh { opacity: .75; }
 .disc-idx-fail { font-size: 11px; color: #ff6b6b; }
 .disc-idx-venues { flex-basis: 100%; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 10px; margin-top: 2px; }
 .disc-idx-venues-label { opacity: .6; }

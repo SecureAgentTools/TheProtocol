@@ -6,7 +6,7 @@
       <Icon name="mdi:refresh" :class="{ 'pkx-spin': ptr.ptrArmed.value }" />
     </div>
     <div class="pg-head" data-tour="pk-agents">
-      <h1 class="pg-title">{{ t('pocket.agents.title', 'My agents') }}</h1>
+      <h1 class="pg-title">{{ t('pocket.tabs.agents', 'Agents') }}</h1>
       <!-- §FESUITE (V0578): a count is what the read answered; over a failed read it read "0" (or "0 / 100" for a search) -->
       <span v-if="lane === 'mine' && !loading && !listErr" class="pg-count" data-testid="pg-count">{{ filtered.length }}<template v-if="query"> / {{ agents.length }}</template></span>
     </div>
@@ -82,7 +82,7 @@
     <!-- §LEDGERGATE (V0601): the hint names locking only where the registry says locking is open (registry-config), as the
          Pocket home's own lock doors do; EU and ASIA said "staking" here with locking off -->
     <p class="pg-hint" data-testid="pg-hint">{{ stakingOn ? t('pocket.agents.hint', 'Full agent management (forge, cards, evals, locks) lives in') : t('pocket.agents.hintNoStaking', 'Full agent management (forge, cards, evals) lives in') }}
-      <a class="pg-adv" href="#/my-agents" data-testid="pg-adv" @click="setAdvanced">{{ t('pocket.agents.advancedMode', 'Advanced mode') }}</a>.</p>
+      <a class="pg-adv" href="#/my-agents" data-testid="pg-adv" @click="setAdvanced">{{ t('pocket.agents.fullConsole', 'the full console') }}</a>.</p>
     </template>
 
     <component :is="AgentDetailModal" v-if="detailEver" v-model:show="detailOpen" :agent-did="detailDid" />

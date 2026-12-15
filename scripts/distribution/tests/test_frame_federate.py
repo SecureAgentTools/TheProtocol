@@ -179,6 +179,35 @@ def test_federate_entries_updates_services_skips_data_and_agents_counts_already(
     assert len(updates) == 1 and updates[0][4] == "e1"
 
 
+def test_federate_entries_never_federates_the_broker_or_the_data_identity():
+    # V0685: the registry's never_federated (the broker's `service/<frame>-redpanda`, the data identity); a name that only
+    # contains the suffix, or sits deeper, is an entry like any other
+    show = ENTRY_SHOW + """
+Entry ID         : e5
+SPIFFE ID        : spiffe://lantern.example.org/service/lantern-redpanda
+Parent ID        : spiffe://lantern.example.org/spire/agent/x509pop/abc
+Selector         : docker:label:com.agentvault.service:redpanda-lantern
+
+Entry ID         : e6
+SPIFFE ID        : spiffe://lantern.example.org/service/lantern-redpanda-console
+Parent ID        : spiffe://lantern.example.org/spire/agent/x509pop/abc
+Selector         : docker:label:com.agentvault.service:redpanda-console-lantern
+"""
+    updated = []
+
+    def exec_fn(argv):
+        if argv[1:3] == ["entry", "show"]:
+            return 0, show
+        updated.append(argv[4])
+        return 0, "Entry updated"
+
+    d = ff.federate_entries(exec_fn, "peer.example")
+    assert sorted(updated) == ["e1", "e6"] and (d["updated"], d["already"], d["skipped"]) == (2, 1, 3)
+    assert [ff.never_federated(p) for p in ("service/data", "service/lantern-redpanda", "service/-redpanda",
+                                            "service/a/b-redpanda", "operator/x/lantern-redpanda")] == \
+        [True, True, False, False, False]
+
+
 def test_federate_entries_reports_a_failed_update_and_a_failed_show():
     def failing(argv):
         if argv[1:3] == ["entry", "show"]:
@@ -325,31 +354,39 @@ def test_step3_import_runs_cp_set_create_and_entries_in_order(monkeypatch):
         return 200, json.dumps({"keys": [{"use": "x509-svid"}]})
 
     out = ff.step3_import(_facts(), "peer.example", "https://peer-spire.example/", exec_in=exec_in, cp=cp, fetch=fetch,
-                          log=lambda *_: None)
+                          log=lambda *_: None, binding=lambda: {"held": []})
     assert out["format"] == "spiffe" and out["already_held"] is False and out["relationship"] == "create"
     assert copied == [(True, "lantern-spire-server", "/tmp/frame_bundle_peer.example.spiffe")]
     kinds = [tuple(a[1][1:3]) for a in ran]
-    assert kinds[:4] == [("bundle", "list"), ("bundle", "set"), ("federation", "list"), ("federation", "create")]
+    # V0685 85-B3X: SPIRE is read before anything changes (a trust domain it holds is refused before the bundle set)
+    assert kinds[:4] == [("bundle", "list"), ("federation", "list"), ("bundle", "set"), ("federation", "create")]
     assert ("entry", "show") in kinds and ("entry", "update") in kinds
     create = [a for c, a in ran if a[1:3] == ["federation", "create"]][0]
     assert create[create.index("-bundleEndpointURL") + 1] == "https://peer-spire.example"
+
+
+def _no_binding():
+    raise AssertionError("the binding was asked before the peer's bundle was fetched")
 
 
 def test_step3_import_refuses_a_console_answer_and_a_bad_status():
     facts = _facts()
     with pytest.raises(ff.StepFailed, match="not a SPIFFE bundle"):
         ff.step3_import(facts, "peer.example", "https://peer.example/", exec_in=lambda c, a: (0, ""), cp=lambda *a: None,
-                        fetch=lambda m, u, **kw: (200, "<html>console</html>"), log=lambda *_: None)
+                        fetch=lambda m, u, **kw: (200, "<html>console</html>"), log=lambda *_: None, binding=_no_binding)
     with pytest.raises(ff.StepFailed, match="answered 400"):
         ff.step3_import(facts, "peer.example", "https://peer.example:8443/", exec_in=lambda c, a: (0, ""),
-                        cp=lambda *a: None, fetch=lambda m, u, **kw: (400, "No required SSL certificate"), log=lambda *_: None)
+                        cp=lambda *a: None, fetch=lambda m, u, **kw: (400, "No required SSL certificate"), log=lambda *_: None,
+                        binding=_no_binding)
     # §EXTREACH: a terminator behind a client certificate names the way out, and a plain bad status does not claim one
     with pytest.raises(ff.StepFailed, match="--peer-bundle-endpoint"):
         ff.step3_import(facts, "peer.example", "https://peer.example:8443/", exec_in=lambda c, a: (0, ""),
-                        cp=lambda *a: None, fetch=lambda m, u, **kw: (400, "No required SSL certificate"), log=lambda *_: None)
+                        cp=lambda *a: None, fetch=lambda m, u, **kw: (400, "No required SSL certificate"), log=lambda *_: None,
+                        binding=_no_binding)
     with pytest.raises(ff.StepFailed) as plain:
         ff.step3_import(facts, "peer.example", "https://peer.example:8444/", exec_in=lambda c, a: (0, ""),
-                        cp=lambda *a: None, fetch=lambda m, u, **kw: (502, "Bad Gateway"), log=lambda *_: None)
+                        cp=lambda *a: None, fetch=lambda m, u, **kw: (502, "Bad Gateway"), log=lambda *_: None,
+                        binding=_no_binding)
     assert "--peer-bundle-endpoint" not in str(plain.value)
 
 

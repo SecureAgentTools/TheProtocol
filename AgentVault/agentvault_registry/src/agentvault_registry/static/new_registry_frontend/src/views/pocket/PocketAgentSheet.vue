@@ -79,7 +79,7 @@
           <template v-else>
             <p class="ags-done" data-testid="ag-import-done"><Icon name="mdi:check-circle" />
               {{ tp('pocket.agentSheet.importDone', '{n} credentials stored on this device.', { n: impApplied }) }}</p>
-            <p v-if="vaultPlain" class="ags-note ags-warn">{{ t('pocket.agentSheet.sealHint', 'They are unencrypted right now. More → Seal agent credentials puts them behind your fingerprint.') }}</p>
+            <p v-if="vaultPlain" class="ags-note ags-warn">{{ t('pocket.agentSheet.sealHint', 'They are unencrypted right now. Menu → Settings → Seal agent credentials puts them behind your fingerprint.') }}</p>
             <button class="ags-btn" @click="tab = 'switch'">{{ t('pocket.agentSheet.goSwitch', 'Pick the acting agent') }}</button>
           </template>
         </div>
@@ -131,7 +131,7 @@
             <p class="ags-done" data-testid="ag-adopt-done"><Icon name="mdi:check-circle" />
               {{ t('pocket.agentSheet.adoptDone', 'Adopted. Fresh credentials are in the vault; the secret was never shown.') }}</p>
             <p v-if="adWarnSrv" class="ags-note">{{ adWarnSrv }}</p>
-            <p v-if="vaultPlain" class="ags-note ags-warn">{{ t('pocket.agentSheet.sealHint', 'They are unencrypted right now. More → Seal agent credentials puts them behind your fingerprint.') }}</p>
+            <p v-if="vaultPlain" class="ags-note ags-warn">{{ t('pocket.agentSheet.sealHint', 'They are unencrypted right now. Menu → Settings → Seal agent credentials puts them behind your fingerprint.') }}</p>
             <button class="ags-btn" data-testid="ag-adopt-switch" @click="switchToAdopted">
               {{ t('pocket.agentSheet.adoptSwitchNow', 'Act as it now') }}</button>
           </template>

@@ -80,8 +80,10 @@ async def create_agent_card(
         logger.warning(f"A2A v1.0 canonicalization failed (non-fatal, falling back to v0.3 shape): {e}")
     # §TWOAGENT #10: the bond, enforcement and listing extensions are stated by this registry at every read, never
     # by the owner; a copy in the submitted card is dropped here (`services/home_extensions.py`).
-    from ..services.home_extensions import strip_home_extensions
+    from ..services.home_extensions import keep_home_claims, strip_home_extensions
     validated_data = strip_home_extensions(validated_data)
+    # V0685 85-PR: and a new card never says it is a mirror: only the registry's own ingest names a card's home
+    validated_data = keep_home_claims(validated_data)
     # V0660 (a): the quantum workload extension under the frame switch (services/quantum_agent_card.gate): off reads
     # nothing; shadow logs and counts what on would refuse; on refuses with the sentences (the route answers 422).
     from ..services import quantum_agent_card as _qac
@@ -400,8 +402,10 @@ async def update_agent_card(
         except Exception as e:
             logger.warning(f"A2A v1.0 canonicalization on update failed (non-fatal): {e}")
         # §TWOAGENT #10: an update that echoes a read (which states the home extensions) must not persist them.
-        from ..services.home_extensions import strip_home_extensions
+        from ..services.home_extensions import keep_home_claims, strip_home_extensions
         validated_data = strip_home_extensions(validated_data)
+        # V0685 85-PR: an update never moves a card between native and mirror: the held card's claim stands, an owner's is dropped
+        validated_data = keep_home_claims(validated_data, existing_data)
         # V0660 (a): the merged card passes the same quantum workload check as a new one (off reads nothing).
         from ..services import quantum_agent_card as _qac
         _qac.gate(validated_data, where="update", name=db_card.name)

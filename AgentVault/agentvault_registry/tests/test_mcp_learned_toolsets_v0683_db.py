@@ -190,9 +190,9 @@ async def test_rows_go_with_the_developer_and_0309_runs_both_ways(engine, sessio
             step()
 
     shape = text("SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns "
-                 "WHERE table_name = 'mcp_learned_toolsets' ORDER BY column_name")
+                 "WHERE table_schema = 'public' AND table_name = 'mcp_learned_toolsets' ORDER BY column_name")
     keys = text("SELECT c.contype, pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid "
-                "WHERE t.relname = 'mcp_learned_toolsets' ORDER BY c.contype, 2")
+                "WHERE t.relnamespace = 'public'::regnamespace AND t.relname = 'mcp_learned_toolsets' ORDER BY c.contype, 2")
     async with engine.begin() as c:
         model_shape, model_keys = (await c.execute(shape)).all(), (await c.execute(keys)).all()
         await c.run_sync(run, m.downgrade)

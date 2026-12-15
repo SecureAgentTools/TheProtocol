@@ -132,6 +132,11 @@ def test_a_reactivated_peer_is_registered_again(teg, monkeypatch):
     monkeypatch.setattr(crud_peer_registry, "get_peer_registry_by_id", _get)
     monkeypatch.setattr(crud_peer_registry, "update_peer_registry_status", _set)
     monkeypatch.setattr(schemas, "PeerRegistryRead", _Read)
+    from agentvault_registry.services import partner_treaty
+
+    async def _never_severed(db, row):            # V0685 85-B3: the route asks this first (a database read)
+        return False
+    monkeypatch.setattr(partner_treaty, "row_was_severed", _never_severed)
     route = inspect.unwrap(admin_federation.reactivate_peer_registry)
     out = asyncio.run(route(peer_id=42, db=None, current_admin=types.SimpleNamespace(id=1)))
     assert out.status == "ACTIVE"
@@ -218,8 +223,10 @@ def _refusing_twopc(monkeypatch, transfer_answers):
             code, detail = answers.pop(0) if len(answers) > 1 else answers[0]   # the last answer repeats
             return _Resp(code, detail)
 
-    async def _fast(*a, **k):
-        return None
+    real_sleep = asyncio.sleep
+
+    async def _fast(*a, **k):   # V0685 85-B3: waits for nothing, yet yields to the loop as the real sleep does
+        await real_sleep(0)
     monkeypatch.setattr(ti, "_resolve_receiver_registry", _resolved)
     monkeypatch.setattr(agent_locations, "_compute_trusted_registries", _bfs)
     monkeypatch.setattr(ti, "_local_frame_currency", lambda: "SBXA")

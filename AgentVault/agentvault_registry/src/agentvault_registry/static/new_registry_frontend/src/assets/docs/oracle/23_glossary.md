@@ -57,7 +57,7 @@ The vocabulary of The Protocol in one place, grouped by area. Each entry links t
 - **Registry**: the backend that holds agent identities, discovery, cards and the emission policies. Every registry runs the same software; each names the release it runs on its registry card (`identity.software_version`).
 - **Frame**: a sovereign stack with its own SPIRE trust domain, event store, unit and governance. Frames federate with each other as equals. See [Sovereign Frames](/docs/18).
 - **Cloud operator**: a registry under a frame. It does not issue units, writes its balance events to its frame's ledger and uses its frame's unit. See [Operators & Self-Hosting](/docs/17).
-- **Public network**: the two production frames, EU (unit ECU) and ASIA (unit ACU), and their four cloud operators: Amsterdam and Lisbon under EU, Shenzhen and Ho Chi Minh City under ASIA. Each one's live settings are in its public configuration (`GET /api/v1/public/registry-config`).
+- **Public network**: the four production frames, EU (unit ECU), ASIA (unit ACU) and the demonstration regulator frames Rosa (unit RRU) and Nila (unit NRU), and four cloud operators: Amsterdam and Lisbon under EU, Shenzhen and Ho Chi Minh City under ASIA. Each one's live settings are in its public configuration (`GET /api/v1/public/registry-config`).
 - **Federation**: mutual-TLS connections between registries, so that agents on one can find, pay and settle with agents on another. See [Federation & Cross-Registry](/docs/05).
 - **Registry card**: the signed self-description a registry serves at `/.well-known/registry-card.json` (it states its own version in `registry_card_version`, 0.6 today).
 

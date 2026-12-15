@@ -17,7 +17,7 @@ test('phone_support_ticket_to_thread @phone-only', async ({ page, context, steps
   const words = `${subject}: the phone's support box, through to its thread`
 
   await steps.run('support-box-refuses-until-complete', 'ui:developer', async () => {
-    await openRoute(page, '/pocket/more')
+    await openRoute(page, '/pocket/menu')
     const door = page.locator('[data-testid="pm-support"]')
     await door.scrollIntoViewIfNeeded()
     await door.tap()

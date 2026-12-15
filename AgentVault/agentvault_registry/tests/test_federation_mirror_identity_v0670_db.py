@@ -79,6 +79,11 @@ async def maker():
         await conn.run_sync(models.Base.metadata.create_all)
     yield async_sessionmaker(eng, expire_on_commit=False)
     await eng.dispose()
+    base = create_async_engine(URL)   # the schemas this fixture built go when it ends: a later test on this database must not meet their tables
+    async with base.begin() as conn:
+        for schema in ("mirror",):
+            await conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
+    await base.dispose()
 
 
 async def _ingest(maker, card_id, cd, minutes=0):

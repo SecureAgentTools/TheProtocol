@@ -70,9 +70,9 @@ const CASES: Case[] = [
     claim: (p) => p.getByText('Reading the bond…'), claimText: '"Reading the bond…"',
   },
   {
-    name: 'pocket-blocks', path: () => '/pocket/more',
+    name: 'pocket-blocks', path: () => '/pocket/ourchat',
     fail: /^\/api\/v1\/chat\/blocks$/,
-    open: async (p) => { await p.locator('[data-testid="pm-blocks"]').click() },
+    open: async (p) => { await p.locator('[data-testid="os-you-settings"]').click(); await p.locator('[data-testid="pm-blocks"]').click() },
     says: (p) => p.locator('[data-testid="pm-blocks-box"] [data-testid="read-failed"]'),
     claim: (p) => p.getByText('Nobody is blocked.'), claimText: '"Nobody is blocked."',
   },

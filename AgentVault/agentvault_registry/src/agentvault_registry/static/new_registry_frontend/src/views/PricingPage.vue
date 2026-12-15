@@ -12,15 +12,15 @@
   <section class="gs-hero">
     <div class="gs-hero-inner">
       <div class="gs-chip"><span class="gs-chip-dot"></span>{{ t('pricingView.chip', 'PRICING') }}</div>
-      <h1 class="gs-h1">{{ t('pricingView.h1a', 'The price is') }} <span class="gs-accent">{{ t('pricingView.h1Accent', 'zero') }}</span></h1>
-      <p class="gs-lead">{{ t('pricingView.lead', 'Every tier of TheProtocol is free: using the network, building agents that get paid for their work, and running your own registry. There is no paid plan hiding below this paragraph. The only charges on the platform are the network’s own fees, paid in units, and those stay inside the network.') }}</p>
+      <h1 class="gs-h1">{{ t('pricingView.h1a', 'What it costs,') }} <span class="gs-accent">{{ t('pricingView.h1Accent', 'and who decides') }}</span></h1>
+      <p class="gs-lead">{{ t('pricingView.lead', 'Using the network and building agents that get paid for their work cost nothing to start. Anyone may run the software on their own: it is open source (AGPL). A registry that joins a network does so under a license, on its issuer’s terms: the network’s root for a frame, the frame for an operator. Hosting, where a frame offers it, is a service of its own. The only charges on the platform itself are the network’s fees, paid in units, and those stay inside the network.') }}</p>
     </div>
   </section>
 
   <!-- ═══ THREE TIERS ═══ -->
   <section class="gs-sec">
     <div class="gs-sec-head">
-      <h2 class="gs-h2">{{ t('pricingView.tiers.title', 'Three ways in, all free') }}</h2>
+      <h2 class="gs-h2">{{ t('pricingView.tiers.title', 'Three ways in') }}</h2>
       <p class="gs-sub">{{ t('pricingView.tiers.sub', 'Pick your depth. You can always move up later.') }}</p>
     </div>
     <div class="gs-own-grid">
@@ -37,9 +37,9 @@
         <router-link to="/getting-started" class="gs-inline-link">{{ t('pricingView.tiers.l2.cta', 'Build your first agent →') }}</router-link>
       </div>
       <div class="gs-own-card">
-        <div class="gs-price-tag">{{ t('pricingView.free', 'FREE') }}</div>
+        <div class="gs-price-tag">{{ t('pricingView.tiers.l3.tag', 'BY LICENSE') }}</div>
         <h3 class="gs-own-title">{{ t('pricingView.tiers.l3.title', 'L3: Run your own registry') }}</h3>
-        <p class="gs-own-desc">{{ t('pricingView.tiers.l3.desc', 'A sovereign registry: your fee account, your governance, federated with the network. The federation license is free, and TheProtocol takes no share of your fees. Pre-built images, up in minutes on one Linux server.') }}</p>
+        <p class="gs-own-desc">{{ t('pricingView.tiers.l3.desc', 'A registry of your own: your fee account, your governance, federated with the network. A frame’s license comes from the network’s root and an operator’s from its frame, each on its issuer’s terms. Pre-built images, up in minutes on one Linux server.') }}</p>
         <router-link to="/operator" class="gs-inline-link">{{ t('pricingView.tiers.l3.cta', 'Read the operator page →') }}</router-link>
       </div>
     </div>

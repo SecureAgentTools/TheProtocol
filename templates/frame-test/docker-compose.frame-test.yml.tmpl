@@ -755,6 +755,8 @@ services:
       PGSSLCERT: ${FT_PGTLS_CERTS_CERT}
       PGSSLKEY: ${FT_PGTLS_CERTS_KEY}
       INTERNAL_API_KEY: ${EVENT_STORE_INTERNAL_API_KEY}
+      # D6-291 (V0666): the frame's own registry, for the emission policies' skip flags (the address the TEG reads them from)
+      REGISTRY_URL: ${FT_TEG_REGISTRY_URL}
       REDIS_URL: ${FT_ES_REDIS_URL}
       UVICORN_WORKERS: ${FT_ES_UVICORN_WORKERS}
       TRUSTED_SPIFFE_DOMAINS: ${FT_TRUSTED_SPIFFE_DOMAINS}
@@ -867,7 +869,10 @@ services:
       CROSS_TEG_ENABLED: ${FT_TEG_CROSS_TEG_ENABLED}
       SPIFFE_ENDPOINT_SOCKET: ${FT_SPIFFE_ENDPOINT_SOCKET}
       SPIRE_TRUST_DOMAIN: ${FT_SPIRE_TRUST_DOMAIN}
-      TRUSTED_SPIFFE_DOMAINS: ${FT_TRUSTED_SPIFFE_DOMAINS}
+      # V0686 86-PN (85-B4 finding 6): the TEG reads a forwarded certificate only from a trust domain in this list: the shared list
+      # (the rail adds each frame of the own network to it) plus `,<partner trust domain>` for a partner root, in the TEG alone:
+      # the registry and the event store keep the shared list (contract R51).
+      TRUSTED_SPIFFE_DOMAINS: ${FT_TRUSTED_SPIFFE_DOMAINS}${FT_TEG_EXTRA_TRUSTED_SPIFFE_DOMAINS}
       # ── Money baseline (§MONEY-NS, 2026-09-04) ──────────────────────────
       # THE BALANCE OUTBOX IS THE ONLY WRITER OF THE ES BALANCE PROJECTION, and
       # its source default is "false". Absent, balance_ledger_journal fills and
@@ -887,6 +892,9 @@ services:
       # V0682 82-S4: the peer frames that may use this TEG's FX routes, each with a 24-hour cap in this TEG's units
       # (`<trust domain>=<cap>,...`; a cap of 0 reads the reserve and moves nothing). Empty: no FX peer (contract R50).
       TEG_FX_PEERS: ${FT_TEG_TEG_FX_PEERS}
+      # V0686 86-PN (85-B4 findings 3 and 6): the partner roots whose frames may use this TEG's FX routes, `<trust domain>,...`
+      # (a root with a treaty with this frame's root; each also needs its cap in TEG_FX_PEERS above). Empty: no partner (contract R51).
+      TEG_FX_PARTNERS: ${FT_TEG_TEG_FX_PARTNERS}
       # ── the fresh posture, TEG side (D8 + the profile's TEG knobs) ──
       TEG_ONBOARDING_MINT_ENABLED: ${FT_TEG_TEG_ONBOARDING_MINT_ENABLED}
       TEG_STAKING_REWARD_CYCLE_ENABLED: ${FT_TEG_TEG_STAKING_REWARD_CYCLE_ENABLED}
@@ -1107,6 +1115,9 @@ services:
       FX_ENABLED: ${FT_REG_FX_ENABLED}
       FX_RATE_MODE: ${FT_REG_FX_RATE_MODE}
       FX_ROUTE_PEERS: ${FT_REG_FX_ROUTE_PEERS}
+      # V0686 86-PN (85-B4 finding 3): a partner root's TEG address by trust domain, `<trust domain>=https://<name>-nginx-teg:8443,...`
+      # (the swap's reserve read). Empty: no partner (contract R51).
+      FX_PARTNER_TEGS: ${FT_REG_FX_PARTNER_TEGS}
       TEG_SIDECAR_MAP: ${FT_REG_TEG_SIDECAR_MAP}
       FX_RESERVE_KEEPER_ENABLED: ${FT_REG_FX_RESERVE_KEEPER_ENABLED}
       EVENT_STORE_B_URL: ${FT_REG_EVENT_STORE_B_URL}

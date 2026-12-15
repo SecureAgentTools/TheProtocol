@@ -1402,10 +1402,32 @@ def planned_service_entries(trust_domain: str, registry_name: str, public_hostna
     ]
 
 
+# V0685 85-B2: a frame of a partner root is federated with the entries its two lanes need, and with nothing else. The FX
+# lane: this registry's TEG client (its cert-writer identity `service/<frame>-registry`), and this frame's TEG
+# terminator and the TEG that binds the forwarded certificate (`service/<frame>-nginx-teg`, `service/teg-layer`). The
+# federation lane: the registry's Workload API identity (`service/registry`) beside the cert-writer one, and the
+# federation terminator (`service/<frame>-nginx-federation`). Never an operator's entry (an operator holds no partner
+# row, so no binding would guard its terminators), and never the event store or its terminator.
+PARTNER_LANE_SERVICES = ("service/registry", "service/teg-layer")
+PARTNER_LANE_SUFFIXES = ("-registry", "-nginx-teg", "-nginx-federation")
+
+
+def partner_lane_entry(path: str) -> bool:
+    """Is the workload entry at `path` (the SPIFFE id's path) one a frame of a partner root is federated with?"""
+    if path in PARTNER_LANE_SERVICES:
+        return True
+    name = path[len("service/"):] if path.startswith("service/") else ""
+    return bool(name) and "/" not in name and any(name.endswith(s) and len(name) > len(s)
+                                                  for s in PARTNER_LANE_SUFFIXES)
+
+
 def federate_frame_workload_entries(spire_container: str, peer_td: str, *,
-                                    exec_fn=None, include_operators: bool = True) -> tuple:
+                                    exec_fn=None, include_operators: bool = True, partner: bool = False) -> tuple:
     """Add `peer_td` to every service (and operator) workload entry on one SPIRE server —
     the third federation layer, run AFTER that peer's bundle was imported (else SPIRE refuses).
+
+    V0685 85-B2: `partner` (a frame of a partner root) federates only the entries partner_lane_entry names, and no
+    operator entry whatever `include_operators` says.
 
     `exec_fn(cmd) -> (rc, text)`; defaults to docker exec_run on `spire_container`. Returns
     (ok, detail) where detail counts updated / already / failed / skipped and names failures.
@@ -1441,6 +1463,9 @@ def federate_frame_workload_entries(spire_container: str, peer_td: str, *,
     if rc != 0:
         return False, {"error": f"entry show rc={rc}: {text[:200]}"}
     detail: dict = {"peer": peer_td, "updated": 0, "already": 0, "failed": [], "skipped": 0}
+    if partner:
+        include_operators = False
+        detail["partner_lanes_only"] = True
     for e in parse_entry_show(text):
         sid = e.get("spiffe_id", "")
         path = sid.split("://", 1)[-1].split("/", 1)[-1] if "://" in sid else sid
@@ -1451,6 +1476,9 @@ def federate_frame_workload_entries(spire_container: str, peer_td: str, *,
             continue
         if not (is_service or (include_operators and is_operator)):
             detail["skipped"] += 1          # agent identities, the SPIRE agent itself
+            continue
+        if partner and not partner_lane_entry(path):
+            detail["skipped"] += 1          # V0685 85-B2: a partner reaches this frame on its two lanes only
             continue
         if peer_td in e.get("federates_with", []):
             detail["already"] += 1

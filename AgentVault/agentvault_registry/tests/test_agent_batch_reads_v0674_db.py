@@ -82,6 +82,11 @@ async def world(monkeypatch):
         yield SimpleNs(mk=mk, ada=ada, bob=bob, agents=agents)
     finally:
         await eng.dispose()
+        base = create_async_engine(URL)   # the schemas this fixture built go when it ends: a later test on this database must not meet their tables
+        async with base.begin() as conn:
+            for schema in ("batch74am",):
+                await conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        await base.dispose()
 
 
 class SimpleNs:

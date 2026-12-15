@@ -461,8 +461,13 @@ async def self_provision_cloud_operator(
     # — we replay the same call here for the self-service path.
     try:
         from agentvault_registry.services.operator_provisioner import provision_operator
+        from agentvault_registry.core.mtls_auth import partner_domains_for_operator_births
         operator_did = f"did:theprotocol:operator:{safe_name}"
-        provision_result = provision_operator(safe_name, operator_did)
+        # V0685 85-B2: never federated with the frames of partner roots this frame holds a row of (a failed read
+        # builds no bundle, as a failed build does)
+        _fed_excl = await partner_domains_for_operator_births()
+        provision_result = provision_operator(safe_name, operator_did,
+                                              **({"federate_exclude": _fed_excl} if _fed_excl else {}))
         app_record.bundle_path = provision_result.bundle_path
         app_record.bundle_generated_at = now
         app_record.bundle_download_count = 0

@@ -2,7 +2,7 @@
 
 This guide is for a public authority and the people who act for it. It walks the work in the order it happens: binding your frame, giving an official the permission, issuing a certificate under the two-person rule, delivering it, the public page anyone can check it on, and withdrawing it. What a regulator frame **is**, and every rule it follows, is in [chapter 43](/docs/43); this page says how to do the work, and was run end to end on the network's sandbox regulator before it was written.
 
-> **Switched off on the production frames for now.** The regulator role (`REGULATOR_ROLE_ENABLED`), the genesis's claim signing (`REGULATOR_CLAIM_SIGNING_ENABLED`) and a certified frame's reading of certificates (`REGULATORY_CERTIFICATES_MODE`) all default to off, and each is a separate decision on each frame. Today the only regulators on the network are demonstrations: Sandbox Regulator certifies the sandbox frames, and a demonstration regulator for the production frames comes next.
+> **Each frame decides whether it runs this.** The regulator role (`REGULATOR_ROLE_ENABLED`), the genesis's claim signing (`REGULATOR_CLAIM_SIGNING_ENABLED`) and a certified frame's reading of certificates (`REGULATORY_CERTIFICATES_MODE`) all default to off, and each is a separate decision on each frame. A frame's public registry-config says where it stands: `regulator_role_enabled` (the frame holds the role) and `regulatory_certificates_mode` (whether a held certificate stands as cover). Today the only regulators on the network are demonstrations: Sandbox Regulator certifies the sandbox frames, and a demonstration regulator for the production frames comes next.
 
 ## Before you start: two roots
 

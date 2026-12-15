@@ -27,7 +27,7 @@ from cryptography import x509
 from cryptography.x509.oid import ExtensionOID
 from fastapi import HTTPException, Request, status
 
-from . import fx_peers
+from . import fx_peers, partner_fence
 from .config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -327,10 +327,22 @@ def _note_unvouched() -> None:
         _UNVOUCHED["last"] = now
 
 
+def _mark(request: Request, name: str, value) -> None:
+    try:
+        setattr(request.state, name, value)
+    except Exception:  # noqa: BLE001  (a request without state is a direct call)
+        pass
+
+
 def extract_spiffe_from_request(request: Request) -> Optional[str]:
     """SPIFFE URI from the X-SSL-Client-Cert this frame's terminator forwarded, iff it vouched for it (proxy_vouched: the
     marker and SUCCESS), the URI's trust domain is trusted, and (§FEDLICENCE) that domain's network licence is not
     refused by this frame's registry while enforcing (core/licence_gate). The TEG's ONE reader of that header.
+
+    V0685 85-B2 (core/partner_fence): while a partner root's frame is named (TEG_FX_PARTNERS) or reported by the
+    registry, a certificate counts only when a CA of its own trust domain in this TEG's trust bundle signed it directly;
+    and a partner root's frame is an identity on the two FX routes only. A request that carried a partner's certificate, or one refused for its root, is marked
+    (request.state.partner_cert, request.state.partner_refused), so it never authenticates by the shared key.
 
     A licence refusal returns None like any identity this TEG does not accept, never an exception: some callers wrap this
     reader in a broad except and would read an exception as "no answer" and fall through to the shared key. The reason
@@ -343,12 +355,27 @@ def extract_spiffe_from_request(request: Request) -> Optional[str]:
         return None
     try:
         cert = x509.load_pem_x509_certificate(urllib.parse.unquote(cert_header).encode())
+        uris = partner_fence.spiffe_uris(cert)
+        if any(partner_fence.is_partner(u) for u in uris):
+            _mark(request, "partner_cert", True)
+        unbound = partner_fence.issuer_refusal(cert)
+        if unbound:
+            partner_fence.note_issuer_refused(uris[0] if uris else "no SPIFFE ID", unbound)
+            _mark(request, "partner_refused", unbound)
+            return None
+        scope = getattr(request, "scope", None) or {}
+        method, path = scope.get("method") or getattr(request, "method", "") or "", scope.get("path") or ""
         san = cert.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME)
         domains = _trusted_domains()
         for entry in san.value:
             if isinstance(entry, x509.UniformResourceIdentifier):
                 uri = entry.value
                 if any(uri.startswith(f"spiffe://{d}/") for d in domains):
+                    fenced = partner_fence.route_refusal(uri, method, path)
+                    if fenced:
+                        partner_fence.note_route_refused(fenced, method, path)
+                        _mark(request, "partner_refused", fenced)
+                        return None
                     from .licence_gate import refusal
                     why = refusal(uri)
                     if why:
@@ -369,6 +396,23 @@ def licence_refusal_of(request: Request) -> Optional[str]:
         return getattr(request.state, "fedlicence_refused", None)
     except Exception:  # noqa: BLE001
         return None
+
+
+def partner_refusal_of(request: Request) -> Optional[str]:
+    """V0685 85-B2: why extract_spiffe_from_request refused this request's certificate for its partner rule (a partner
+    root's frame off the FX routes, or a certificate not bound to its own root), if it did."""
+    try:
+        return getattr(request.state, "partner_refused", None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def carried_partner_cert(request: Request) -> bool:
+    """V0685 85-B2: True when the request carried a vouched certificate naming a partner root's frame."""
+    try:
+        return bool(getattr(request.state, "partner_cert", False))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _admin_key() -> str:
@@ -422,10 +466,16 @@ def resolve_internal_caller(request: Request, token: str = "", route: str = "") 
 
     if spiffe and is_internal_service_identity(spiffe):
         mode = admin_scope_mode()
-        relation = caller_relation(spiffe, own_spiffe_id()) if mode != "off" else "unscoped"
+        # V0685 85-B2: a partner root's frame is a peer, and its peer rules are enforced, whatever the scope mode
+        partner = partner_fence.is_partner(spiffe)
+        if partner:
+            relation, scoped, enforce = "peer", True, True
+        else:
+            relation = caller_relation(spiffe, own_spiffe_id()) if mode != "off" else "unscoped"
+            scoped, enforce = mode != "off", mode == "enforce"
         method = getattr(request, "method", "") or ""
-        if mode != "off" and not admin_scope_allows(relation, method, path):
-            if mode == "enforce":
+        if scoped and not admin_scope_allows(relation, method, path):
+            if enforce:
                 logger.warning(f"[TEG-AUTH-SCOPE] DENY relation={relation} route={method} {path} spiffe={spiffe}")
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
@@ -434,8 +484,8 @@ def resolve_internal_caller(request: Request, token: str = "", route: str = "") 
                 )
             logger.warning(f"[TEG-AUTH-SCOPE] WOULD-DENY relation={relation} route={method} {path} spiffe={spiffe}")
         # V0682 82-S1 (D32 B): a peer frame reaches the FX routes only when this TEG names it (core/fx_peers, TEG_FX_PEERS)
-        if mode != "off" and relation == "peer" and fx_peers.is_fx_route(method, path) and not fx_peers.names(spiffe):
-            if mode == "enforce":
+        if scoped and relation == "peer" and fx_peers.is_fx_route(method, path) and not fx_peers.names(spiffe):
+            if enforce:
                 logger.warning(f"[TEG-AUTH-SCOPE] DENY relation=peer route={method} {path} spiffe={spiffe}: not an FX peer "
                                f"of this TEG (TEG_FX_PEERS)")
                 raise HTTPException(
@@ -451,6 +501,18 @@ def resolve_internal_caller(request: Request, token: str = "", route: str = "") 
         return ("mtls", spiffe)
     if spiffe:
         logger.warning(f"[TEG-AUTH] cert present but identity not an internal class: {spiffe} route={path}")
+
+    # V0685 85-B2: a request that carried a partner root's certificate, or one refused for its root, authenticates by
+    # its certificate or not at all (never by the shared key, in any TEG_MTLS_REQUIRED mode)
+    partner_why = partner_refusal_of(request)
+    if partner_why or carried_partner_cert(request):
+        logger.warning(f"[TEG-AUTH] DENY route={path} reason=partner_rule cert_present=True")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(f"partner rule: {partner_why}" if partner_why
+                    else "partner rule: a partner root's frame is no internal identity on this route"),
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     if teg_mtls_required():
         licence = licence_refusal_of(request)

@@ -16,7 +16,7 @@ import httpx
 from ..es_ssl_helper import get_httpx_verify  # noqa: F401 (V0658 (k): the TEG moves are services/slash_order's now)
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Dict, Any, Optional, Tuple
+from typing import Annotated, Dict, Any, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, status, Security
 from pydantic import BaseModel, Field, field_validator
@@ -106,6 +106,10 @@ class SlashRequest(BaseModel):
     defendant_did: str = Field(..., max_length=120)
     origin_registry_url: str = Field(..., max_length=500)
     callback_url: str = Field(..., max_length=500)
+    # V0685 85-SR: the attestations the dispute cites (its referenced_attestations). Optional on both sides: an origin
+    # that sends none, and a home that does not read it, behave as before. The home checks each against its own records
+    # (crud/attestation.dispute_slash_reduction).
+    referenced_attestations: Optional[List[Annotated[str, Field(max_length=64)]]] = Field(default=None, max_length=20)
 
 
 class SlashConfirmation(BaseModel):
@@ -115,6 +119,9 @@ class SlashConfirmation(BaseModel):
     slash_event_id: str = ""
     slash_tx_id: str = ""
     error_message: str = ""
+    # V0685 85-SR: the home's attestation reduction of this slash, when it computed one; the origin keeps it on its own
+    # settlement as crud/attestation.reduction_from_peer rebuilds it, so the reduced amount reads as reduced, not short
+    attestation_reduction: Optional[Dict[str, Any]] = None
 
 
 class SettlementApproveBody(BaseModel):
@@ -219,6 +226,28 @@ def _slash_outcome(drained, requested) -> Tuple[int, str, str, int]:
     else:
         kind = "insufficient"
     return moved, kind, drained.teg_error, int(drained.unconfirmed)
+
+
+async def _attestation_reduction(db: AsyncSession, defendant_did: str, cited: Any, amount: Any) -> Tuple[Optional[Dict[str, Any]], Any]:
+    """V0685 85-SR: (the record, the amount to drain) for a slash of `amount` whose dispute cites `cited`
+    (crud/attestation.slash_reduction_for: off or nothing cited reads nothing; shadow records it and drains the amount
+    asked; enforce drains the amount after the reduction)."""
+    from ..crud import attestation as crud_attestation
+    record, target = await crud_attestation.slash_reduction_for(db, defendant_did=defendant_did, cited=cited,
+                                                                amount=amount)
+    if record is not None and "error" not in record and (record["applied"] or record["counted"]):
+        logger.info(f"Attestation reduction ({record['mode']}) for {defendant_did}: {len(record['counted'])} of "
+                    f"{len(record['cited'])} cited counted, factor {record['factor']}, "
+                    f"{record['amount_before']} -> {record['amount_after']}")
+    return record, target
+
+
+def _reduction_words(record: Dict[str, Any]) -> str:
+    """V0685 85-SR: a settlement's line for its attestation reduction."""
+    if "error" in record:
+        return f"Attestation reduction ({record.get('mode')}): {record['error']}"
+    return (f"Attestation reduction ({record['mode']}): factor {record['factor']}, "
+            f"{record['amount_before']} -> {record['amount_after']}")
 
 
 def _partial_words(drained, moved: int, requested) -> str:
@@ -450,6 +479,11 @@ async def receive_slash_request(
             hold_words = _gate.message
             logger.info(f"Auto-slash HELD for settlement {request.settlement_id}: {hold_words}")
 
+    # V0685 85-SR: the attestations the dispute cites, checked against this registry's own records: shadow records the
+    # reduction beside the slash, enforce takes it off before anything moves (_attestation_reduction)
+    reduction_record, slash_target = await _attestation_reduction(
+        db, request.defendant_did, request.referenced_attestations, request.amount)
+
     # Step 3: Create local settlement record for tracking
     initial_status = "SLASHING" if auto_approved else "PENDING_ADMIN_APPROVAL"
     settlement = CrossRegistrySettlement(
@@ -468,6 +502,8 @@ async def receive_slash_request(
         callback_url=request.callback_url,
         # V0682 82-S2 (#37): the daily cap counts the requests auto-slash took, from this moment
         auto_approved=auto_approved,
+        # V0685 85-SR: the attestation reduction as computed now (an approval computes it again from the ids cited)
+        attestation_reduction=reduction_record,
         requested_at=datetime.now(timezone.utc),
         # TITANIUM VAULT D3: Saga state tracking
         saga_state="INITIATED",
@@ -530,7 +566,7 @@ async def receive_slash_request(
     # move: a lost answer is asked once more under the same key, and a move the TEG did not confirm is not counted.
     from agentvault_registry.services import slash_order
     drained = await slash_order.drain(
-        db, defendant, request.amount, ref=f"dispute-slash-{request.settlement_id}",
+        db, defendant, slash_target, ref=f"dispute-slash-{request.settlement_id}",
         liquid_key=f"dispute-slash-{request.settlement_id}", reason="dispute_slash",
         reference_id=f"dispute-{request.dispute_id}", actor="federation_slash_request",
         why=f"dispute {request.dispute_id} slash requested by {request.origin_registry_url}")
@@ -552,10 +588,10 @@ async def receive_slash_request(
             "defendant_new_balance": defendant.liquid_balance,
             "message": f"Slash request for {request.amount} {frame_currency()} requires admin approval.",
         }
-    actual_slash, slash_type, teg_error, unconfirmed = _slash_outcome(drained, request.amount)
+    actual_slash, slash_type, teg_error, unconfirmed = _slash_outcome(drained, slash_target)
     if slash_type == "partial":
         logger.warning(
-            f"Partial slash for {request.defendant_did}: requested {request.amount}, "
+            f"Partial slash for {request.defendant_did}: requested {slash_target}, "
             f"slashed {actual_slash} (shortfall: {drained.shortfall})"
         )
     elif slash_type == "insufficient":
@@ -603,7 +639,7 @@ async def receive_slash_request(
         settlement.saga_state = "SLASH_FAILED"
         settlement.saga_last_step_at = datetime.now(timezone.utc)
     if slash_type == "partial":
-        settlement.error_message = _partial_words(drained, actual_slash, request.amount)
+        settlement.error_message = _partial_words(drained, actual_slash, slash_target)
     elif slash_type == "insufficient":
         settlement.error_message = (
             f"Slash failed: the slash order ({drained.sources()}) held nothing of the defendant's. "
@@ -625,13 +661,15 @@ async def receive_slash_request(
         "slash_event_id": "",
         "slash_tx_id": slash_tx_id if actual_slash > 0 else "",
         "error_message": "" if slash_type == "full" else (
-            f"Partial slash: {actual_slash}/{request.amount} {frame_currency()} available"
+            f"Partial slash: {actual_slash}/{slash_target} {frame_currency()} available"
             if slash_type == "partial" else
             f"The defendant's TEG did not confirm the slash ({teg_error})"
             if slash_type == "unconfirmed" else
             f"Insufficient balance: defendant has 0 {frame_currency()}"
         )
     }
+    if reduction_record is not None:
+        confirmation["attestation_reduction"] = reduction_record   # V0685 85-SR: an older origin ignores it
     
     # Build mTLS client config (same pattern as federation_sync.py)
     callback_client_config = {'timeout': 15.0}
@@ -672,13 +710,14 @@ async def receive_slash_request(
         "slash_type": slash_type,
         "requested_amount": request.amount,
         "slashed_amount": actual_slash,
-        "shortfall": request.amount - actual_slash if actual_slash < request.amount else 0,
+        "shortfall": slash_target - actual_slash if actual_slash < slash_target else 0,
+        "attestation_reduction": reduction_record,
         "slash_tx_id": slash_tx_id if actual_slash > 0 else "",
         "defendant_new_balance": defendant.liquid_balance,
         "message": (
             f"Auto-slashed {actual_slash} {frame_currency()} from {request.defendant_did}"
             if slash_type == "full" else
-            f"Partial slash: {actual_slash}/{request.amount} {frame_currency()} from {request.defendant_did}"
+            f"Partial slash: {actual_slash}/{slash_target} {frame_currency()} from {request.defendant_did}"
             if slash_type == "partial" else
             f"Slash failed: the TEG did not confirm moving {unconfirmed} from {request.defendant_did} ({teg_error})"
             if slash_type == "unconfirmed" else
@@ -793,6 +832,17 @@ async def receive_slash_confirmation(
                     f"so it pays nothing"),
         )
 
+    # V0685 85-SR: the home's attestation reduction of this slash, rebuilt from the fields a record has and checked
+    # against this settlement's request before anything is claimed (kept with whichever end follows), so a reduced slash
+    # reads as reduced here, not as short. A record that is not one is dropped and logged: it never stops the payment.
+    from ..crud import attestation as crud_attestation
+    _reported = (crud_attestation.reduction_from_peer(confirmation.attestation_reduction,
+                                                      requested=settlement.requested_amount)
+                 if confirmation.attestation_reduction is not None else None)
+    if confirmation.attestation_reduction is not None and _reported is None:
+        logger.warning(f"Settlement {confirmation.settlement_id}: the home's attestation reduction record is not kept "
+                       f"(not a record this request can have); the slash reads as it would without one")
+
     # Atomic claim (2026-07-24 $-audit): only ONE concurrent confirmation reaches the money
     # leg. The NOT-IN guard lets a FAILED/mint-pending settlement retry; SETTLED/COMPENSATING
     # block. The prior status is restored on mint failure so the retry path is unchanged.
@@ -826,6 +876,8 @@ async def receive_slash_confirmation(
         }
     
     slashed_amount = confirmation.amount
+    if _reported is not None:
+        settlement.attestation_reduction = _reported
     
     # Step 3: Phase 2 (2026-05-08) — Fund complainant via reward waterfall.
     # Replaces direct treasury/transfer with /admin/reward-fund — fees are
@@ -1059,11 +1111,14 @@ def _steps_of(steps: Any, settlement_id: str) -> Any:
 
 def _serialize_settlement(s: CrossRegistrySettlement, steps: Any = None) -> Dict[str, Any]:
     """Serialize a settlement to a dict. V0683 83-FF: with `steps` (slash_steps.made_for's answer), the steps its slash
-    made (`steps_made`, null when their records could not be read)."""
+    made (`steps_made`, null when their records could not be read). V0685 85-SR: a slash reduced by attestations under
+    enforce is measured against its reduced amount (`attestation_reduction`), so it reads as reduced, not partial."""
+    from ..crud import attestation as crud_attestation
+    target = crud_attestation.applied_target(getattr(s, "attestation_reduction", None), s.requested_amount)
     is_partial = (
         s.slashed_amount is not None
-        and s.requested_amount is not None
-        and 0 < s.slashed_amount < s.requested_amount
+        and target is not None
+        and 0 < s.slashed_amount < target
     )
     return {
         "id": s.id,
@@ -1074,8 +1129,9 @@ def _serialize_settlement(s: CrossRegistrySettlement, steps: Any = None) -> Dict
         "requested_amount": s.requested_amount,
         "slashed_amount": s.slashed_amount,
         "minted_amount": s.minted_amount,
-        "shortfall": max((s.requested_amount or 0) - (s.slashed_amount or 0), 0),
+        "shortfall": max((target or 0) - (s.slashed_amount or 0), 0),
         "is_partial": is_partial,
+        "attestation_reduction": getattr(s, "attestation_reduction", None),
         "ruling": s.ruling,
         "origin_registry_url": s.origin_registry_url,
         "defendant_registry_url": s.defendant_registry_url,
@@ -1200,8 +1256,14 @@ async def _approve_settlement(settlement_id: str, body: SettlementApproveBody | 
     from agentvault_registry.services import slash_order
     admin_id = getattr(current_admin, 'id', '') or ''     # V0683 83-FF: read before a stopped decision's rollback
     defendant_did = settlement.defendant_did
+    # V0685 85-SR: the reduction computed again now, from the ids the request cited (an attestation revoked or expired
+    # since counts nothing); shadow records it, enforce drains the reduced amount
+    _prior = getattr(settlement, "attestation_reduction", None)
+    _prior = _prior if isinstance(_prior, dict) else {}
+    reduction_record, slash_target = await _attestation_reduction(
+        db, defendant_did, _prior.get("cited"), settlement.requested_amount)
     drained = await slash_order.drain(
-        db, defendant, settlement.requested_amount, ref=f"settlement-approve-{settlement.id}",
+        db, defendant, slash_target, ref=f"settlement-approve-{settlement.id}",
         reason="dispute_slash", reference_id=f"dispute-{settlement.dispute_id}",
         actor=f"admin:{admin_id}",
         why=f"dispute {settlement.dispute_id} slash approved by an administrator")
@@ -1241,7 +1303,7 @@ async def _approve_settlement(settlement_id: str, body: SettlementApproveBody | 
         return JSONResponse(status_code=409, content={
             "error": "slash_decision_stopped", "message": stopped, "settlement_id": settlement_id,
             "status": "PENDING_ADMIN_APPROVAL", "slash_ref": f"settlement-approve-{settlement_id}"})
-    actual_slash, slash_type, _teg_error, _unconfirmed = _slash_outcome(drained, settlement.requested_amount)
+    actual_slash, slash_type, _teg_error, _unconfirmed = _slash_outcome(drained, slash_target)
     if slash_type == "unconfirmed":
         # nothing moved and the TEG did not confirm a move: bail out with a clear error, the admin can retry
         logger.error(f"TEG approve-slash unconfirmed: {_teg_error}. Settlement stays PENDING_ADMIN_APPROVAL for retry.")
@@ -1259,14 +1321,18 @@ async def _approve_settlement(settlement_id: str, body: SettlementApproveBody | 
     settlement.slashed_amount = actual_slash
     settlement.status = "SLASHED" if actual_slash > 0 else "FAILED"
     settlement.slashed_at = datetime.now(timezone.utc)
+    # V0685 85-SR: the approval's own record replaces the receipt's (none under off), so this slash is measured against
+    # what this approval drained
+    settlement.attestation_reduction = reduction_record
     _saga_decided(settlement, "SLASH_CONFIRMED" if actual_slash > 0 else "SLASH_FAILED")
 
     slash_tx_id = f"dispute-slash-{settlement.dispute_id}-{uuid.uuid4().hex[:8]}"
     settlement.slash_tx_id = slash_tx_id if actual_slash > 0 else ""
     settlement.error_message = (
         f"Approved by admin {current_admin.email}. "
-        f"Slash type: {slash_type}, amount: {actual_slash}/{settlement.requested_amount}"
-        + (f". {_partial_words(drained, actual_slash, settlement.requested_amount)}" if slash_type == "partial" else "")
+        f"Slash type: {slash_type}, amount: {actual_slash}/{slash_target}"
+        + (f". {_partial_words(drained, actual_slash, slash_target)}" if slash_type == "partial" else "")
+        + (f". {_reduction_words(reduction_record)}" if reduction_record else "")
         + (f". Reason: {admin_reason}" if admin_reason else "")
     )
 
@@ -1296,8 +1362,10 @@ async def _approve_settlement(settlement_id: str, body: SettlementApproveBody | 
         "amount": int(actual_slash),
         "slash_event_id": "",
         "slash_tx_id": slash_tx_id if actual_slash > 0 else "",
-        "error_message": "" if slash_type == "full" else f"Partial: {int(actual_slash)}/{int(settlement.requested_amount)}"
+        "error_message": "" if slash_type == "full" else f"Partial: {int(actual_slash)}/{int(slash_target)}"
     }
+    if reduction_record is not None:
+        confirmation["attestation_reduction"] = reduction_record   # V0685 85-SR: an older origin ignores it
     told, how = await _tell_origin(settlement, confirmation, "Approval")
 
     return {

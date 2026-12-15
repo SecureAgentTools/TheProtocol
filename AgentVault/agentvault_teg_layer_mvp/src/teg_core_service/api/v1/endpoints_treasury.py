@@ -32,6 +32,8 @@ from ...core.move_replay import same_move, refuse_other_move
 from ...core.suspension import refuse_if_suspended  # V0682 82-S1
 from ...core import funds_hold as _funds_hold  # V0682 82-FH
 from ...core import fx_peers  # V0682 82-S1 (D32 B)
+from ...core import partner_fence  # V0685 85-B2
+from ...core import partner_stop  # V0685 85-B3
 from ...database.home_frame_resolver import is_system_account
 from ...core.idempotency import IdempotencyService
 from ...database.db_session import get_db
@@ -2221,7 +2223,13 @@ async def fx_move(
 
     V0682 82-S1 (D32 B): a peer frame (another trusted domain, named in TEG_FX_PEERS) may only move units out of the
     reserve, to an agent or the fee collector, up to its cap per 24 hours (core/fx_peers). This frame's own callers are
-    unchanged."""
+    unchanged.
+
+    V0685 85-B2: a partner root's frame (core/partner_fence) moves only while this TEG's live copy of its registry's
+    partner list is fresh and names it; a replay of a move it already made is answered first, so a swap in flight
+    settles. It is answered about a key only when the move under it is its own (fx_peer_moves), and it pays only an
+    account this TEG already holds: a receiver with no account here is refused before anything moves, so the paying frame
+    refunds its first leg."""
     def _resolve(did: str) -> str:
         d = (did or "").strip()
         if d == "@fx_reserve":
@@ -2258,6 +2266,7 @@ async def fx_move(
             fx_peers.refuse_shape(peer, why)
 
     ref = f"fxref:{request.idempotency_key}"
+    _partner_td = _partner_caller_domain(http_request)
 
     def _replay(txn: TEGTransaction) -> FxMoveResponse:
         # D6-808: a replay is answered from the row the key names, and only when this request is that row's move; a
@@ -2292,6 +2301,9 @@ async def fx_move(
         .order_by(TEGTransaction.timestamp.desc())
         .all()
     )
+    if _partner_td and rows:
+        # V0685 85-B2: before anything about a key is answered to a partner root's frame, the move under it must be its own
+        _refuse_unless_partners_own(db, _partner_td, request.idempotency_key)
     completed = next((r for r in rows if r.status == TransactionStatus.COMPLETED), None)
     if completed is not None:
         return _replay(completed)
@@ -2308,6 +2320,12 @@ async def fx_move(
         pending.error_message = "stale pending fxref leg written down (no balance movement)"
         db.commit()
 
+    # V0685 85-B2: a new move of a partner root's frame needs that frame active on the registry's live partner list
+    _refuse_inactive_partner(http_request, "fx/move", "nothing was moved")
+    # V0685 85-B3: and no stop the registry placed after a withdrawal (core/partner_stop)
+    if _partner_td:
+        _refuse_stopped_partner(db, _partner_td, "fx/move", "nothing was moved")
+
     # §LEDGERGATE: money INTO the reserve starts a movement (a swap's first leg, the keeper's top-up) and waits for a
     # ledger that can record it; a leg OUT of the reserve finishes a swap already paid for and always runs.
     if to_did == _FX_RESERVE_DID:
@@ -2319,6 +2337,14 @@ async def fx_move(
         refuse_if_suspended(db, from_did, "/api/v1/admin/fx/move")
         # V0682 82-FH: nor does a held one (core/funds_hold)
         _funds_hold.refuse_if_held(db, from_did, "/api/v1/admin/fx/move", debit=request.amount)
+
+    # V0685 85-B2: a partner root's frame pays only an account this TEG holds (it pays out of the reserve to an agent or to
+    # the fee collector): a receiver with no account here, a mistyped DID, is refused before anything is recorded or moved
+    if _partner_td and to_did != SystemConfigCRUD.get_fee_collection_address(db) and (
+            db.query(AgentTEGProfile.agent_id).filter(AgentTEGProfile.agent_id == to_did).first() is None):
+        logger.warning(f"[TEG-PARTNER] REFUSED fx/move for {_partner_td}: the receiver holds no account here")
+        raise TEGException(status_code=HTTP_404_NOT_FOUND, error_code=ErrorCode.BIZ_AGENT_NOT_FOUND,
+                           message="fx/move: the receiver holds no account on this TEG; nothing was moved")
 
     # Ensure both accounts exist (system rows are ordinary profiles).
     AgentCRUD.get_or_create(db, from_did)
@@ -2403,14 +2429,102 @@ class FxReserveResponse(BaseModel):
     balance: Decimal
 
 
+def _partner_caller_domain(http_request) -> Optional[str]:
+    """V0685 85-B2: the trust domain of the caller the admin check found, when it is a partner root's frame
+    (core/partner_fence); None for every other caller."""
+    try:
+        caller = getattr(http_request.state, "teg_caller", None) if http_request is not None else None
+    except Exception:  # noqa: BLE001
+        caller = None
+    spiffe = caller.get("spiffe") if isinstance(caller, dict) else None
+    return fx_peers.domain_of(spiffe) if partner_fence.is_partner(spiffe) else None
+
+
+def _refuse_unless_partners_own(db: Session, partner_td: str, key: str) -> None:
+    """V0685 85-B2: 403 unless fx_peer_moves names `partner_td` for the move under `key` (a key this frame's own registry
+    or another frame used is not answered to a partner root's frame); 503 when the record cannot be read."""
+    try:
+        made_by = fx_peers.recorded_by(db, key)
+    except Exception as exc:  # noqa: BLE001  fail closed
+        db.rollback()
+        logger.error(f"[TEG-PARTNER] fx/move: the record of key {key[:40]} could not be read: {type(exc).__name__}")
+        raise TEGException(status_code=503, error_code=ErrorCode.SYS_DATABASE_ERROR,
+                           message="fx/move: the frame that made the move under this key could not be read; nothing "
+                                   "was moved. Try again shortly.")
+    if made_by != partner_td:
+        logger.warning(f"[TEG-PARTNER] REFUSED fx/move for {partner_td}: key {key[:40]} names another frame's move")
+        raise TEGException(status_code=403, error_code=ErrorCode.AUTH_INSUFFICIENT_PERMISSIONS,
+                           message="fx/move: the move under this key is not this frame's; nothing was moved")
+
+
+def _refuse_stopped_partner(db: Session, partner_td: str, route: str, outcome: str) -> None:
+    """V0685 85-B3: 403 while a stop its registry placed after the treaty's withdrawal holds for the partner root's frame
+    `partner_td` (core/partner_stop); a list that cannot be read refuses as well."""
+    why = partner_stop.refusal(db, partner_td)
+    if why:
+        logger.warning(f"[TEG-PARTNER] REFUSED {route} for {partner_td}: {why}")
+        raise TEGException(status_code=403, error_code=ErrorCode.AUTH_INSUFFICIENT_PERMISSIONS,
+                           message=f"{route}: {why}; {outcome}")
+
+
+def _refuse_inactive_partner(http_request, route: str, outcome: str) -> None:
+    """V0685 85-B2: 403 when the caller the admin check found is a partner root's frame that may not move or read here:
+    TEG_FX_PARTNERS does not name it, or this TEG's live copy of its registry's partner list is missing, stale or does
+    not name it (core/partner_fence.active_refusal)."""
+    try:
+        caller = getattr(http_request.state, "teg_caller", None) if http_request is not None else None
+    except Exception:  # noqa: BLE001
+        caller = None
+    spiffe = caller.get("spiffe") if isinstance(caller, dict) else None
+    if not partner_fence.is_partner(spiffe):
+        return
+    why = partner_fence.active_refusal(spiffe)
+    if why:
+        logger.warning(f"[TEG-PARTNER] REFUSED {route} for {spiffe}: {why}")
+        raise TEGException(status_code=403, error_code=ErrorCode.AUTH_INSUFFICIENT_PERMISSIONS,
+                           message=f"{route}: {why}; {outcome}")
+
+
+@router.get("/fx/peers")
+async def fx_peers_usage(
+    is_admin: Annotated[bool, Security(verify_admin_token)],
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """V0685 85-B3: each frame TEG_FX_PEERS names, the cap it has on this TEG's FX reserve per window and what it moved
+    out of the reserve in the last one (core/fx_peers, the cap's own count). Read only. Not a peer route
+    (TEG_PEER_ADMIN_ROUTES): this frame's own registry reads it for its partners page."""
+    def plain(value) -> str:   # 13.000000000000000000 -> 13, 0E-18 -> 0
+        text_ = format(value, "f")
+        return (text_.rstrip("0").rstrip(".") if "." in text_ else text_) or "0"
+
+    out = []
+    for domain, cap in sorted(fx_peers.named().items()):
+        entry: Dict[str, Any] = {"trust_domain": domain, "cap": plain(cap)}
+        try:
+            entry["used"] = plain(fx_peers.used_in_window(db, domain, reserve=_FX_RESERVE_DID))
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            entry["used"], entry["error"] = None, type(exc).__name__
+        out.append(entry)
+    return {"window_hours": fx_peers.WINDOW_HOURS, "peers": out}
+
+
 @router.get("/fx/reserve", response_model=FxReserveResponse)
 async def fx_reserve_balance(
     is_admin: Annotated[bool, Security(verify_admin_token)],
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """Read the FX reserve balance — used by the Phase-2 cross-frame AMM, which
     prices off BOTH frames' reserve balances (the source reads its local reserve
-    + this endpoint on the dest frame's TEG for the counterparty reserve)."""
+    + this endpoint on the dest frame's TEG for the counterparty reserve).
+
+    V0685 85-B2: a partner root's frame reads it only while it is active on the registry's live partner list
+    (V0685 85-B3: and while no stop its registry placed after a withdrawal holds, core/partner_stop)."""
+    _refuse_inactive_partner(http_request, "fx/reserve", "nothing was read")
+    _reserve_partner_td = _partner_caller_domain(http_request)
+    if _reserve_partner_td:
+        _refuse_stopped_partner(db, _reserve_partner_td, "fx/reserve", "nothing was read")
     return FxReserveResponse(
         fx_reserve_did=_FX_RESERVE_DID,
         balance=AgentCRUD.get_balance(db, _FX_RESERVE_DID),

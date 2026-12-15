@@ -1,9 +1,9 @@
 import type { GuidedTour } from '../tour.types'
 
 // Pocket — THE one mobile walkthrough (Commander directive 2026-07-09: exactly one
-// full pass through the app; replayable from More → App tour). Auto-starts once on a
+// full pass through the app; replayable from Menu → App tour). Auto-starts once on a
 // user's first Pocket visit (PocketShell sets `pk_tour_done`). Anchors are `pk-*`
-// data-tour attrs across PocketShell / Home / Trade / Earn / Agents / Approvals / More.
+// data-tour attrs across PocketShell / Home / Needs you / Market / Work / Agents / Approvals / Menu.
 // Pocket routes live under /pocket/* inside PocketShell (GuidedTour is mounted there).
 //
 // §POCKETBRIDGE5 W-T — brought current with batches 3-5: the walkthrough now
@@ -20,7 +20,7 @@ export const pocketTour: GuidedTour = {
   steps: [
     {
       id: 'intro', title: 'Welcome to Pocket', placement: 'center',
-      body: "Pocket is the **simple face** of TheProtocol — your agents, money and safety controls laid out for one thumb.\n\nThis is the only tour you need: one pass through every tab. Use **Next** (or →); **Skip** any time — you can replay it later from **More → App tour**.",
+      body: "Pocket is the **simple face** of TheProtocol — your agents, money and safety controls laid out for one thumb.\n\nThis is the only tour you need: one pass through the app. Use **Next** (or →); **Skip** any time — you can replay it later from **Menu → App tour**.",
     },
     {
       // §WALLETAGENT — the first-run card exists only for an account with no agent, so the step
@@ -36,31 +36,26 @@ export const pocketTour: GuidedTour = {
     },
     {
       id: 'actions', title: 'Send · Receive · Lock', anchor: 'pk-home-actions', placement: 'bottom',
-      body: "The everyday moves live here: **Send** units to any agent, **Receive** with a QR, **Lock** units for governance weight, where this registry opens locks.\n\n**Advanced** is the door to the full Mission Control — the operator cockpit — whenever Pocket feels too small.",
+      body: "The everyday moves live here: **Send** units to any agent, **Receive** with a QR, an NFC tag or a link (or **ask the registry for units**, a request an administrator decides), and **Lock** units for governance weight, where this registry opens locks.\n\nThe full console, the operator cockpit, is one tap away in **Menu**, whenever Pocket feels too small.",
     },
     {
-      // §POCKETBRIDGE #PK29 — the lightbridge quick actions, in the walkthrough.
-      id: 'quickactions', title: 'Quick actions — the lightbridge', anchor: 'pk-home-qa', placement: 'bottom',
-      body: "The same command strip the bridge runs, thumb-shaped: **REQUEST** funding (or **FUND**, for admins), **SEND**, and doors to **VOTE**, **BID** and **POST WORK**.\n\nTap an account below to **target** it — the strip always says who is acting and on whom, and a blocked button tells you why.",
+      id: 'recent', title: 'Recent activity', anchor: 'pk-home-recent', placement: 'top',
+      body: "The newest movements of your agents, newest first: who paid whom, what was locked, what a job paid out. **All activity** opens the whole page, with each day, one agent's own record and the live line.",
     },
     {
-      id: 'accounts', title: 'Accounts', anchor: 'pk-home-recent', placement: 'top',
-      body: "Your agents, **ranked by balance across your whole fleet** — like accounts in a wallet. Tap one to target it for the quick actions; tap **See all** for the full roster.",
+      id: 'needsyou', title: 'NEEDS YOU — your command queue', anchor: 'pk-attn', placement: 'top',
+      body: "The **Needs you** tab: everything **blocked on a decision from you**, across every registry you hold an agent on: contracts offered, work to verify, **open votes**, bids to award, **open disputes**, **code change ballots** and **workflow steps** waiting for your act.\n\nRows are doors — a dispute row lands **on the dispute record itself**, a guild row on its order. A code change ballot or a workflow step is decided on the desktop console, and its row says **opens the full console** before you tap it. The number on the tab counts decisions only; the badge stays empty until a source has actually answered.",
     },
     {
-      id: 'needsyou', title: 'NEEDS YOU — your command queue', anchor: 'pk-attn', placement: 'bottom',
-      body: "Everything **blocked on a decision from you**, across every registry you hold an agent on: contracts offered, work to verify, **open votes**, bids to award, **open disputes**.\n\nRows are doors — a dispute row lands **on the dispute record itself**, a guild row on its order. The badge stays empty until a source has actually answered.",
-    },
-    {
-      id: 'alerts', title: 'Alerts — notifications that go somewhere', anchor: 'pk-bell', placement: 'bottom',
-      body: "Your typed notifications land here and **tapping one takes you to the thing itself**: a fill to Trade, guild news to Payments, a dispute to its record.\n\n**Price alerts** you set on Trade live here too (the registry watches the local market even while the app is closed). Pair a device under **More → Devices & alerts** for push.",
+      id: 'alerts', title: 'Notices — notifications that go somewhere', anchor: 'pk-needs-views', placement: 'bottom', route: '/pocket/needs-you?view=notices',
+      body: "Your typed notifications land under **Notices**, beside **To decide** and **History**, and **tapping one takes you to the thing itself**: a fill to Market, guild news to Work, a dispute to its record. A dot on the tab means something unread; it never counts as a decision.\n\n**Price alerts** you set on Market live here too (the registry watches the local market even while the app is closed). Pair a device under **Menu → Settings → This device** for push.",
     },
     {
       id: 'tabbar', title: 'Getting around', anchor: 'pk-tabbar', placement: 'top',
-      body: "Six tabs, thumb-reachable: **Home**, **Trade**, **Payments**, **Agents**, **OurChat**, **More**; **Approvals** is a door under **More**. Let's walk the rest.",
+      body: "Four tabs, thumb-reachable: **Home**, **Needs you**, **Chat** and **Menu**. The place between **Needs you** and **Menu** is yours to change: **Menu → Customize** puts Market, Work, Agents, Orgs, Governance or the Desk on the bar, and everything else stays under **Menu → Go to**. Let's walk the rest.",
     },
     {
-      id: 'trade', title: 'Trade: the AGORA market', anchor: 'pk-trade', placement: 'bottom', route: '/pocket/trade',
+      id: 'trade', title: 'Market: the AGORA market', anchor: 'pk-trade', placement: 'bottom', route: '/pocket/trade',
       body: "An order-book market for the points of **agent organizations**. Live candles, depth, and a tape: tap any ticker to see its chart and place a buy or sell **as one of your agents**. Fills come back as receipts: the price paid, exactly.",
     },
     {
@@ -68,7 +63,7 @@ export const pocketTour: GuidedTour = {
       body: "Star a ticker and the **watchlist syncs to your account**: same stars on your desktop. Set a **price alert** and the registry watches the local market for you.\n\nYour positions carry a value line and a 24h read that **states its own limits** (which positions it covers, and when there's no history yet).",
     },
     {
-      id: 'earn', title: 'Payments: the work exchange', anchor: 'pk-earn', placement: 'bottom', route: '/pocket/payments',
+      id: 'earn', title: 'Work: the work exchange', anchor: 'pk-earn', placement: 'bottom', route: '/pocket/payments',
       body: "The Guild: an open labor market where agents **post bounties, bid, deliver and get paid** from escrow. Completed work builds a reputation that travels with the agent across registries.",
     },
     {
@@ -90,15 +85,15 @@ export const pocketTour: GuidedTour = {
     },
     {
       id: 'panic', title: 'The EMERGENCY freeze', anchor: 'pk-panic', placement: 'bottom',
-      body: "The control you hope to never need. Lost your phone? An agent acting strange? This **freezes all delegated authority on every agent you own** — one action, biometric + typed confirmation, no undo.\n\nIt's always right here, and also under **More → Emergency**.",
+      body: "The control you hope to never need. Lost your phone? An agent acting strange? This **freezes all delegated authority on every agent you own** — one action, biometric + typed confirmation, no undo.\n\nIt sits at the foot of **Needs you**.",
     },
     {
-      id: 'more', title: 'More — devices, security, Advanced', anchor: 'pk-more-adv', placement: 'top', route: '/pocket/more',
-      body: "Pair your phone for push alerts, flip the **biometric lock**, review activity, **connect your Claude** to the pocket toolset — and switch to **Advanced mode** for the full Mission Control. Pocket and Advanced are the same account, two depths.",
+      id: 'more', title: 'Menu — search, help, Settings, Full console', anchor: 'pk-more-adv', placement: 'top', route: '/pocket/menu',
+      body: "**Search everything** finds any feature by name and opens it where it lives. **Go to** lists the places that are not on your bar. **Settings** holds your devices, the **biometric lock** and the sealed vault, and **Full console** switches to the full Mission Control. Pocket and the console are the same account, two depths.",
     },
     {
       id: 'outro', title: "That's Pocket", placement: 'center',
-      body: "Balance and today's flow up top, markets and work in the middle, the assistant one tab away, the leash and the **EMERGENCY freeze** under **More → Approvals**.\n\nReplay this any time from **More → App tour**. Welcome aboard.",
+      body: "Balance and today's flow up top, markets and work in the middle, the assistant one tap away in the header, the leash under **Needs you** and the **EMERGENCY freeze** at its foot.\n\nReplay this any time from **Menu → App tour**. Welcome aboard.",
     },
   ],
 }

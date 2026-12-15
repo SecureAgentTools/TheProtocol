@@ -21,12 +21,16 @@ import os
 import uuid
 import logging
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, func
 
+from ..core.base_network_params import (FRAME_LOCKED_PATHS, LOCKED_PARAMS, is_federated_frame, same_as_locked,
+                                         setting_bounds)
 from ..es_ssl_helper import get_httpx_verify
 
 logger = logging.getLogger(__name__)
@@ -54,6 +58,150 @@ MAX_ITERATIONS = 100       # Power iteration safety bound
 CONVERGENCE_EPSILON = 1e-6  # L1 norm convergence threshold
 
 
+# ---------------------------------------------------------------------------------------------
+# V0685 85-WI (D6-601): the policy document's reputation settings reach the engine.
+#
+# The factory document declares `reputation.eigentrust.*` and `reputation.epoch_duration_hours`, the compliance
+# monitor checks a frame's document against them, and until now the engine ran on the constants above whatever
+# the document said. The constants stay: they are the fallback and they equal the factory document, so a frame
+# whose document holds the factory settings (or none) computes exactly what it computed before.
+#
+# Order of precedence, per setting: the environment variable where one exists (`EIGENTRUST_EPOCH_DECAY`,
+# `EIGENTRUST_EPOCH_HOURS`), then the frame's resolved policy document (`frame_policy.load`, read once per
+# epoch), then the constant. A document value that is not a number in the engine's safe range, or that sits outside the
+# limits the network declares for the setting (base_network_params.setting_bounds), is NOT used (the constant is, and
+# a warning names the path), so a bad document cannot stop reputation from updating or weaken it past the network's floor.
+# On a FEDERATED frame the three settings the network locks (alpha, epoch decay, volume exponent) are the network's
+# values whatever the document says; the document's value is named in a warning. (`EIGENTRUST_EPOCH_DECAY` is the
+# operator's own variable and still wins, as it did before the document was read at all.)
+# ---------------------------------------------------------------------------------------------
+PATH_ALPHA = "reputation.eigentrust.teleportation_alpha"
+PATH_SIMILARITY = "reputation.eigentrust.cosine_similarity_threshold"
+PATH_VOLUME_EXP = "reputation.eigentrust.volume_weight_exponent"
+PATH_DECAY = "reputation.eigentrust.epoch_decay"
+PATH_MAX_ITER = "reputation.eigentrust.max_iterations"
+PATH_EPSILON = "reputation.eigentrust.convergence_epsilon"
+PATH_EPOCH_HOURS = "reputation.epoch_duration_hours"
+
+ENV_EPOCH_DECAY = "EIGENTRUST_EPOCH_DECAY"
+ENV_EPOCH_HOURS = "EIGENTRUST_EPOCH_HOURS"
+
+# An epoch interval shorter than five minutes would hammer the database; longer than thirty days is a stalled
+# reputation. This is only what the worker accepts from any document at all: the network's own bound (1 to 24 hours,
+# base_network_params) narrows it further for every frame, in _document_setting.
+_EPOCH_HOURS_RANGE = (5.0 / 60.0, 720.0)
+
+
+@dataclass(frozen=True)
+class EngineParams:
+    """What one epoch computes with."""
+    alpha: float = ALPHA
+    similarity_threshold: float = SIMILARITY_THRESHOLD
+    volume_weight_exp: float = VOLUME_WEIGHT_EXP
+    epoch_decay: float = EPOCH_DECAY
+    max_iterations: int = MAX_ITERATIONS
+    convergence_epsilon: float = CONVERGENCE_EPSILON
+
+    def as_dict(self) -> dict:
+        return {
+            "alpha": self.alpha, "similarity_threshold": self.similarity_threshold,
+            "volume_weight_exp": self.volume_weight_exp, "epoch_decay": self.epoch_decay,
+            "max_iterations": self.max_iterations, "convergence_epsilon": self.convergence_epsilon,
+        }
+
+
+def _number(value, lo: float, hi: float, *, lo_open: bool = False, hi_open: bool = False) -> Optional[float]:
+    """A finite real number inside the range, else None. A bool or a string is not a setting."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        return None
+    x = float(value)
+    if not math.isfinite(x):
+        return None
+    if x < lo or (lo_open and x == lo) or x > hi or (hi_open and x == hi):
+        return None
+    return x
+
+
+def _document_setting(policy, path: str, default, lo: float, hi: float, *, federated: bool = False, **open_ends):
+    """The document's number for `path` when it is a safe one, else `default` (and a warning when one was set).
+
+    The network's declared limit for the setting narrows the safe range; on a federated frame a setting the network
+    locks is its locked value."""
+    raw = policy.get(path, None) if policy is not None else None
+    if federated and path in FRAME_LOCKED_PATHS:
+        locked = LOCKED_PARAMS[path]
+        if raw is not None and not same_as_locked(raw, locked):
+            logger.warning("EigenTrust++: the policy document's %s (%r) is locked by the network at %s on a federated "
+                           "frame; the locked value is used", path, raw, locked)
+        return locked
+    declared = setting_bounds().get(path)
+    if declared:
+        if declared["min"] is not None:
+            lo = max(lo, float(declared["min"]))
+        if declared["max"] is not None:
+            hi = min(hi, float(declared["max"]))
+    if raw is None:
+        return default
+    x = _number(raw, lo, hi, **open_ends)
+    if x is None:
+        logger.warning("EigenTrust++: the policy document's %s (%r) is not a number in [%s, %s]; the engine's own "
+                       "setting %s stays in use", path, raw, lo, hi, default)
+        return default
+    return x
+
+
+def engine_params(policy=None, environ=None) -> EngineParams:
+    """The settings of one epoch: environment, then the resolved policy document, then the constants.
+
+    `policy` is a `frame_policy.ResolvedPolicy` (anything with `.get(path, default)`); None means the constants.
+    """
+    env = os.environ if environ is None else environ
+    federated = is_federated_frame(env)
+    decay = EPOCH_DECAY
+    raw = env.get(ENV_EPOCH_DECAY)
+    env_decay = None
+    if raw is not None and str(raw).strip() != "":
+        try:
+            env_decay = float(raw)
+        except ValueError:
+            env_decay = None
+    if env_decay is not None:
+        decay = env_decay          # as before: an operator's variable is used as given
+    else:
+        decay = _document_setting(policy, PATH_DECAY, EPOCH_DECAY, 0.0, 1.0, federated=federated)
+    max_iter = _document_setting(policy, PATH_MAX_ITER, MAX_ITERATIONS, 1.0, 10000.0)
+    return EngineParams(
+        alpha=_document_setting(policy, PATH_ALPHA, ALPHA, 0.0, 1.0, federated=federated, hi_open=True),
+        similarity_threshold=_document_setting(policy, PATH_SIMILARITY, SIMILARITY_THRESHOLD, 0.0, 1.0),
+        volume_weight_exp=_document_setting(policy, PATH_VOLUME_EXP, VOLUME_WEIGHT_EXP, 0.0, 1.0,
+                                            federated=federated),
+        epoch_decay=decay,
+        max_iterations=int(max_iter),
+        convergence_epsilon=_document_setting(policy, PATH_EPSILON, CONVERGENCE_EPSILON, 0.0, 1.0, lo_open=True),
+    )
+
+
+def epoch_hours(policy=None, environ=None) -> float:
+    """The hours between two epochs: `EIGENTRUST_EPOCH_HOURS` when set, else the document's, else one hour."""
+    raw = (os.environ if environ is None else environ).get(ENV_EPOCH_HOURS)      # written so the switch scan sees the read
+    if raw is not None and str(raw).strip() != "":
+        try:
+            return float(raw)      # as before: an operator's variable is used as given
+        except ValueError:
+            pass
+    return _document_setting(policy, PATH_EPOCH_HOURS, 1.0, *_EPOCH_HOURS_RANGE)
+
+
+async def load_policy(db):
+    """The frame's resolved policy document, or None when it cannot be read (the constants then apply)."""
+    try:
+        from . import frame_policy
+        return await frame_policy.load(db)
+    except Exception as e:
+        logger.warning("EigenTrust++: the policy document could not be read (%s); the engine's own settings apply", e)
+        return None
+
+
 def _project(gt_val: float, log_floor: float) -> int:
     """Map a [0,1] trust value onto the published 0-1000 integer.
 
@@ -70,9 +218,11 @@ def _project(gt_val: float, log_floor: float) -> int:
     return max(0, min(1000, int(round(1000.0 * (1.0 - math.log10(gt_val / 1.0) / -decades)))))
 
 
-async def run_epoch(db: AsyncSession) -> dict:
+async def run_epoch(db: AsyncSession, params: Optional[EngineParams] = None) -> dict:
     """
     Full EigenTrust++ epoch computation.
+
+    `params` are the epoch's settings; None reads them once from the frame's policy document (`engine_params`).
 
     Returns dict: {
         epoch, agents_computed, computation_time_ms, iterations, converged
@@ -84,6 +234,8 @@ async def run_epoch(db: AsyncSession) -> dict:
     from ..event_emitter import get_event_emitter
 
     t_start = time.monotonic()
+    if params is None:
+        params = engine_params(await load_policy(db))
 
     # --- Step 0: Check if backfill needed ---
     count_result = await db.execute(
@@ -171,7 +323,7 @@ async def run_epoch(db: AsyncSession) -> dict:
         for j_ptr in range(C.indptr[i], C.indptr[i + 1]):
             j = C.indices[j_ptr]
             sim = float(np.dot(features_norm[i], features_norm[j]))
-            if sim < SIMILARITY_THRESHOLD:
+            if sim < params.similarity_threshold:
                 C_masked[i, j] = 0.0
     C = C_masked.tocsr()
 
@@ -204,12 +356,12 @@ async def run_epoch(db: AsyncSession) -> dict:
     iterations = 0
     C_T = C.T.tocsr()
 
-    for iteration in range(MAX_ITERATIONS):
-        t_new = (1 - ALPHA) * C_T.dot(t) + ALPHA * p
+    for iteration in range(params.max_iterations):
+        t_new = (1 - params.alpha) * C_T.dot(t) + params.alpha * p
         # Handle zero-sum rows: blend uniformly
         if len(zero_rows) > 0:
             for i in zero_rows:
-                t_new += (1 - ALPHA) * (1.0 / n) * t[i]
+                t_new += (1 - params.alpha) * (1.0 / n) * t[i]
         # Normalize to sum=1
         t_sum = t_new.sum()
         if t_sum > 0:
@@ -217,7 +369,7 @@ async def run_epoch(db: AsyncSession) -> dict:
         delta = float(np.sum(np.abs(t_new - t)))
         t = t_new
         iterations = iteration + 1
-        if delta < CONVERGENCE_EPSILON:
+        if delta < params.convergence_epsilon:
             converged = True
             break
 
@@ -230,7 +382,7 @@ async def run_epoch(db: AsyncSession) -> dict:
         # its twin twelve lines up. One default, named once.
         t_prev_aligned = np.array([prev_vectors.get(did, _NEW_AGENT_SEED) for did in all_dids])
         # Blend: new_score = converged * (1-decay) + previous * decay
-        t_final = t * (1 - EPOCH_DECAY) + t_prev_aligned * EPOCH_DECAY
+        t_final = t * (1 - params.epoch_decay) + t_prev_aligned * params.epoch_decay
     else:
         t_final = t  # First epoch: no decay
 
@@ -244,7 +396,7 @@ async def run_epoch(db: AsyncSession) -> dict:
     for i, did in enumerate(all_dids):
         vol = float(volume_map.get(i, 0))   # Decimal ** float raises; the weight is a ratio
         if vol > 0:
-            vol_weights[i] = float(vol ** VOLUME_WEIGHT_EXP)
+            vol_weights[i] = float(vol ** params.volume_weight_exp)
     t_weighted = t_final * vol_weights
     max_weighted = t_weighted.max()
     if max_weighted > 0:
@@ -351,6 +503,7 @@ async def run_epoch(db: AsyncSession) -> dict:
         "iterations": iterations,
         "converged": converged,
         "foreign_scores_cached": foreign_count,
+        "params": params.as_dict(),
     }
 
 

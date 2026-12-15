@@ -6,6 +6,9 @@ maintain the cache.
 """
 from __future__ import annotations
 
+import json
+from typing import Optional
+
 from agentvault_registry.api_tests.federation_suite.decorator import federation_test
 from agentvault_registry.api_tests.federation_suite.rig import (
     FederationTestRig, AssertionResult, PreconditionUnmet,
@@ -42,6 +45,16 @@ def _unwrap_agents(resp):
             if isinstance(v, list):
                 return v
     return []
+
+
+def _answer_error(resp) -> Optional[str]:
+    """V0685 85-PR: the tool's own refusal inside an answer, or None. discoverAgents and its neighbours answer
+    {"error": ..., "agents": [], "total": 0} when a search times out or fails, and an empty list read as a count is zero
+    agents. An error is a failure, never a zero: a row that counts it says "0" of a registry it could not read."""
+    if isinstance(resp, dict) and resp.get("error"):
+        err = resp["error"]
+        return (err if isinstance(err, str) else json.dumps(err, default=str))[:200]
+    return None
 
 
 @federation_test(
@@ -180,10 +193,15 @@ async def _wait_for_mirror(rig: FederationTestRig, operator: str, side: str, did
     seen: dict = {}
 
     async def predicate():
+        seen.clear()                                                     # the state is the last attempt's
         try:
             r = await rig.mcp(operator).call("discoverAgents", {"query": did, "limit": 5})
         except Exception as e:                                           # noqa: BLE001 - asked again until the bound
             seen["error"] = repr(e)[:200]
+            return False
+        refused = _answer_error(r)
+        if refused:                                                      # an error answer is not an empty listing
+            seen["error"] = refused
             return False
         found = [a.get("did") for a in _unwrap_agents(r) if isinstance(a, dict)]
         seen["found"] = len(found)
@@ -238,8 +256,8 @@ async def test_discover_agents_each_registry(rig: FederationTestRig) -> Assertio
         for label in ("sandbox-A", "sandbox-B", "sandboxalpha", "sandboxdelta"):
             try:
                 r = await rig.mcp(label).call("discoverAgents", {"limit": 20})
-                agents = _unwrap_agents(r)
-                counts[label] = len(agents)
+                refused = _answer_error(r)
+                counts[label] = f"error: {refused}" if refused else len(_unwrap_agents(r))
             except Exception as e:
                 counts[label] = f"error: {e!r}"
         return all(isinstance(v, int) and v >= 1 for v in counts.values())
@@ -272,7 +290,10 @@ async def test_listed_federation_registries(rig: FederationTestRig) -> Assertion
             try:
                 r = await rig.mcp(label).call("listFederationRegistries", {})
                 # Response shape: {"registries": [...], "total": N}
-                if isinstance(r, dict):
+                refused = _answer_error(r)
+                if refused:
+                    counts[label] = f"error: {refused}"
+                elif isinstance(r, dict):
                     total = r.get("total")
                     if isinstance(total, int):
                         counts[label] = total

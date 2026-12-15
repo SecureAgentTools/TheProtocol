@@ -3,10 +3,18 @@ TransactionFeeService — Economic Engine §4.8
 
 Calculates and records dynamic transaction fees on agent-to-agent AVT transfers.
 
-Fee model (the rates come from the active policy document's transaction_fees block):
+Fee model (every number comes from the active policy document's transaction_fees block):
   base_rate  = base_rate_percent (0.5% by default)
-  velocity   = if the sender's velocity index > 0.7 the rate rises linearly to max_rate
-  max_rate   = max_rate_percent (5% by default)
+  velocity   = if the sender's velocity index > 0.7 the rate rises linearly to max_rate; the part above the
+               threshold is multiplied by velocity_scaling_factor (1.0 by default: unchanged; 0 turns the rise off)
+  max_rate   = max_rate_percent (5% by default), which the rate never passes, and the rate never falls under the lower
+               of the two rates either
+  fee limits (V0685 85-FL): a federated registry charges the network's locked base rate, maximum rate, velocity factor
+               and destination, and an operator of a standalone frame its frame's own, whatever its document says
+               (core/base_network_params.fee_limits); a standalone registry charges what its document says
+  destination = where the fee moves; the audit row says it. Only "treasury_recycle" has a mover (the fee goes to the
+               registry's fee account with the transfer, and the reward waterfall drains that to the treasury), so a
+               document naming another destination is refused at write (crud_enforcement.validate_policy_json)
 
 Integration point:
   Called from teg_integration.py in the /teg/transfer handler BEFORE the TEG
@@ -21,6 +29,7 @@ Velocity index:
 """
 import logging
 import uuid
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from typing import Tuple, Optional, Dict, Any
@@ -30,6 +39,8 @@ from sqlalchemy import select, and_
 
 from ..models import Agent, TransactionFeeRecord
 from ..event_emitter import get_event_emitter
+from ..core.base_network_params import KIND_NONE, fee_limits, same_as_locked
+from ..crud.crud_enforcement import FEE_DESTINATIONS, finite_number
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +51,78 @@ DEFAULT_BASE_RATE_PCT = 0.5         # 0.5% base fee (was 1.5%)
 DEFAULT_MAX_RATE_PCT = 5.0          # 5% max under velocity scaling (was 7.5%)
 VELOCITY_SCALE_THRESHOLD = 0.7     # velocity_index above this triggers dynamic scaling
 FEE_FLOOR_AVT = 0                  # no minimum floor — pure percentage (was 1 AVT)
+DEFAULT_VELOCITY_SCALING_FACTOR = 1.0
+# The destinations a fee can move to (crud_enforcement.FEE_DESTINATIONS, the list the policy validator holds a
+# document to): one today, treasury_recycle. The TEG sends the fee to the fee account with the transfer and the
+# reward waterfall drains the account to the treasury.
+FEE_DESTINATION = FEE_DESTINATIONS[0]
+
+
+@dataclass(frozen=True)
+class FeePolicy:
+    """The fee numbers of one read of the active policy document."""
+    base_rate_pct: float = DEFAULT_BASE_RATE_PCT
+    max_rate_pct: float = DEFAULT_MAX_RATE_PCT
+    velocity_scaling_factor: float = DEFAULT_VELOCITY_SCALING_FACTOR
+    destination: str = FEE_DESTINATION
+
+
+# V0685 85-FL: a stored fee setting that is not the registry's limit is charged as the limit. The difference is counted
+# here and logged ONCE per distinct difference (the setting, the stored number, the limit) and process, never per
+# transaction: the counter moving says a stored document disagrees with the limits (an operator's edit, a row older than
+# the limits), and the line says which setting and what was stored.
+try:  # pragma: no cover - import guard (a standalone image without prometheus_client stays unaffected)
+    from prometheus_client import Counter as _Counter
+
+    _FEE_LIMIT_DRIFT = _Counter(
+        "registry_fee_limit_drift_total",
+        "Distinct differences between a stored fee setting and the registry's limit seen by a charge (once per difference and process)",
+        ["parameter"],
+    )
+except Exception:  # pragma: no cover
+    _FEE_LIMIT_DRIFT = None
+
+_DRIFT_LOGGED: set = set()
+
+
+def reset_fee_limit_drift_log() -> None:
+    """Forget which differences were logged (a test's; a process keeps its own memory)."""
+    _DRIFT_LOGGED.clear()
+
+
+def _note_fee_limit_drift(path: str, stored, limit, whose: str, why: str) -> None:
+    key = (path, repr(stored), repr(limit))
+    if key in _DRIFT_LOGGED:
+        return
+    _DRIFT_LOGGED.add(key)
+    if _FEE_LIMIT_DRIFT is not None:
+        try:
+            _FEE_LIMIT_DRIFT.labels(parameter=path).inc()
+        except Exception:  # bookkeeping never fails a charge
+            pass
+    logger.warning("[FeeService] %s = %r is locked by %s at %r (%s); the limit is charged, and the stored number is "
+                   "not used", path, stored, whose, limit, why)
+
+
+def _rate_note(pol: FeePolicy) -> str:
+    """The sentence /fees/current-rate carries about how the rate rises, true for this frame's factor.
+
+    At the factor 1.0 (every federated frame, and any frame on the factory document) it is the sentence the route has
+    always carried, word for word."""
+    f = pol.velocity_scaling_factor
+    head = ("The rate a transfer pays depends on its sender's velocity index (0 for most senders): the base rate up "
+            f"to {VELOCITY_SCALE_THRESHOLD:g}, ")
+    if f == DEFAULT_VELOCITY_SCALING_FACTOR:
+        return head + "rising to the maximum at 1.0."
+    if f == 0:
+        return head + "and this frame's velocity factor of 0 turns the rise off, so every transfer pays the base rate."
+    top = pol.base_rate_pct + f * (pol.max_rate_pct - pol.base_rate_pct)
+    if top >= pol.max_rate_pct:
+        reach = VELOCITY_SCALE_THRESHOLD + (1.0 - VELOCITY_SCALE_THRESHOLD) / f
+        return head + (f"then rising {f:g} times as fast as the standard rise (this frame's velocity factor) and "
+                       f"reaching the maximum at a velocity index of {reach:.4g}, which the rate never passes.")
+    return head + (f"then rising {f:g} times as fast as the standard rise (this frame's velocity factor), to "
+                   f"{top:.4g} percent at 1.0, which is under the maximum of {pol.max_rate_pct:g}.")
 
 
 class TransactionFeeService:
@@ -68,22 +151,33 @@ class TransactionFeeService:
         db: AsyncSession,
         amount: Decimal,
         velocity_index: float = 0.0,
+        policy: Optional[FeePolicy] = None,
     ) -> Tuple[Decimal, float]:
         """
         Calculate the fee amount for a given transfer using Decimal precision.
 
+        `policy` is the fee numbers already read for this transfer (apply_fee reads them once and reuses them);
+        None reads the active policy document.
+
         Returns:
             (fee_avt: Decimal, rate_applied_pct: float)
         """
-        base_rate, max_rate = await self._load_rates(db)
+        pol = policy if policy is not None else await self._load_fee_policy(db)
+        base_rate, max_rate = pol.base_rate_pct, pol.max_rate_pct
 
         if velocity_index > VELOCITY_SCALE_THRESHOLD:
             excess = (velocity_index - VELOCITY_SCALE_THRESHOLD) / (1.0 - VELOCITY_SCALE_THRESHOLD)
-            rate_pct = base_rate + excess * (max_rate - base_rate)
+            # V0685 85-WI (D6-393): the document's velocity_scaling_factor multiplies the part above the threshold.
+            # At 1.0 the product is the excess itself, so every fee is what it was; the rate still never passes max.
+            rate_pct = base_rate + excess * pol.velocity_scaling_factor * (max_rate - base_rate)
         else:
             rate_pct = base_rate
 
-        rate_pct = min(max_rate, rate_pct)
+        # The rate stays between the two rates: never over the maximum, never under the lower of the two (a document
+        # whose maximum sits under its base is refused at write; one stored before that charges the maximum, as it did).
+        # A factor near the top of a float over a zero-width rise is infinity times zero, NaN: min() with the maximum
+        # first answers the maximum for it, so the clamp below needs no case of its own.
+        rate_pct = max(min(base_rate, max_rate), min(max_rate, rate_pct))
         # Decimal arithmetic — no int() truncation
         fee = (Decimal(str(amount)) * Decimal(str(rate_pct)) / Decimal("100")).quantize(Decimal("0.000001"))
         fee_floor = Decimal(str(FEE_FLOOR_AVT))
@@ -150,7 +244,8 @@ class TransactionFeeService:
             return 0, 0.0, None
 
         velocity_index = await self._get_velocity_index(db, sender_did)
-        fee_avt, rate_pct = await self.calculate_fee(db, transfer_amount, velocity_index)
+        fee_policy = await self._load_fee_policy(db)
+        fee_avt, rate_pct = await self.calculate_fee(db, transfer_amount, velocity_index, policy=fee_policy)
         if fee_avt <= Decimal("0"):
             return Decimal("0"), rate_pct, None
 
@@ -163,7 +258,7 @@ class TransactionFeeService:
             agent_did=sender_did,
             amount=fee_avt,                  # f029: column is 'amount'
             fee_rate_percent=rate_pct,       # f029: column is 'fee_rate_percent'
-            destination='treasury_recycle',  # f029: default destination
+            destination=fee_policy.destination,  # f029: where the fee moved; only treasury_recycle has a mover
             transfer_amount=transfer_amount,  # f030: extended audit
             velocity_index=velocity_index,    # f030: extended audit
             # created_at: server_default=func.now() — do not set manually
@@ -186,13 +281,16 @@ class TransactionFeeService:
         """
         Return the effective current fee rate info (for the /fees/current-rate endpoint).
         """
-        base_rate, max_rate = await self._load_rates(db)
+        pol = await self._load_fee_policy(db)
+        base_rate, max_rate = pol.base_rate_pct, pol.max_rate_pct
         return {
             "rate_percent": base_rate,
             "base_rate_percent": base_rate,
             "max_rate_percent": max_rate,
+            "velocity_scaling_factor": pol.velocity_scaling_factor,
+            "destination": pol.destination,
             "velocity_index": 0.0,
-            "note": "The rate a transfer pays depends on its sender's velocity index (0 for most senders): the base rate up to 0.7, rising to the maximum at 1.0.",
+            "note": _rate_note(pol),
         }
 
     # ------------------------------------------------------------------
@@ -201,16 +299,93 @@ class TransactionFeeService:
 
     async def _load_rates(self, db: AsyncSession) -> Tuple[float, float]:
         """Return (base_rate_pct, max_rate_pct) from active policy or defaults."""
+        pol = await self._load_fee_policy(db)
+        return pol.base_rate_pct, pol.max_rate_pct
+
+    async def _load_fee_policy(self, db: AsyncSession) -> FeePolicy:
+        """The fee numbers of the active policy document, or the defaults for what it does not carry.
+
+        Every number is parsed here, inside the guard, and one the fee cannot use is read as the default with a
+        warning, never raised out of the reader (a reader that raises makes every transfer free: its callers charge
+        nothing when the fee cannot be computed). The two rates must each be a finite number of zero or more; the
+        factor a finite number of zero or more; the destination one that has a mover. The policy validator refuses
+        all of those at write, so only a row stored before it (or a number gone wrong in storage) gets here.
+
+        On a federated frame the network locks the factor and the destination (core/base_network_params): those two
+        are charged as locked whatever the stored row says, and a row that says otherwise is named in a warning.
+        """
         try:
             from ..crud.crud_enforcement import get_active_policy, DEFAULT_POLICY_JSON
             row = await get_active_policy(db)
             pj = row.policy_json if row else DEFAULT_POLICY_JSON
             fees = pj.get("transaction_fees", {})
-            base = float(fees.get("base_rate_percent", DEFAULT_BASE_RATE_PCT))
-            mx = float(fees.get("max_rate_percent", DEFAULT_MAX_RATE_PCT))
-            return base, mx
+            if not isinstance(fees, dict):
+                raise TypeError("transaction_fees is not an object")
         except Exception:
-            return DEFAULT_BASE_RATE_PCT, DEFAULT_MAX_RATE_PCT
+            # the defaults are the network's locked values (a test holds the two equal); an operator of a standalone
+            # frame is held to its frame's numbers all the same
+            return self._limit_to_registry(FeePolicy(), {})
+        base = finite_number(fees.get("base_rate_percent", DEFAULT_BASE_RATE_PCT), minimum=0.0, strings=True)
+        mx = finite_number(fees.get("max_rate_percent", DEFAULT_MAX_RATE_PCT), minimum=0.0, strings=True)
+        if base is None or mx is None:
+            logger.warning("[FeeService] transaction_fees.base_rate_percent %r or max_rate_percent %r is not a finite "
+                           "number of zero or more; the default rates %s and %s are charged",
+                           fees.get("base_rate_percent"), fees.get("max_rate_percent"),
+                           DEFAULT_BASE_RATE_PCT, DEFAULT_MAX_RATE_PCT)
+            base, mx = DEFAULT_BASE_RATE_PCT, DEFAULT_MAX_RATE_PCT
+        factor = DEFAULT_VELOCITY_SCALING_FACTOR
+        raw_factor = fees.get("velocity_scaling_factor")
+        if raw_factor is not None:
+            parsed = finite_number(raw_factor, minimum=0.0)
+            if parsed is None:
+                logger.warning("[FeeService] transaction_fees.velocity_scaling_factor %r is not a finite number of zero "
+                               "or more; the default %s is charged", raw_factor, DEFAULT_VELOCITY_SCALING_FACTOR)
+            else:
+                factor = parsed
+        destination = FEE_DESTINATION
+        raw_dest = fees.get("destination")
+        if raw_dest is not None:
+            if raw_dest in FEE_DESTINATIONS:
+                destination = raw_dest
+            else:
+                logger.warning("[FeeService] transaction_fees.destination %r has no mover; fees move to %r",
+                               raw_dest, FEE_DESTINATION)
+        return self._limit_to_registry(
+            FeePolicy(base_rate_pct=base, max_rate_pct=mx, velocity_scaling_factor=factor, destination=destination),
+            fees)
+
+    # the fee numbers a registry's limits hold, the policy field each is charged from and the key of the stored document
+    _LIMITED = (("transaction_fees.base_rate_percent", "base_rate_pct", "base_rate_percent"),
+                ("transaction_fees.max_rate_percent", "max_rate_pct", "max_rate_percent"),
+                ("transaction_fees.velocity_scaling_factor", "velocity_scaling_factor", "velocity_scaling_factor"),
+                ("transaction_fees.destination", "destination", "destination"))
+
+    @classmethod
+    def _limit_to_registry(cls, pol: FeePolicy, stored: Dict[str, Any]) -> FeePolicy:
+        """The registry's fee limits over the stored numbers (V0685 85-FL; core/base_network_params.fee_limits).
+
+        A registry with limits (federated, or an operator) charges the limited number for each setting the limits hold
+        whatever the stored document says: the network's locked numbers on a federated registry, the frame's own on an
+        operator of a standalone frame. A stored number that is not the limit is counted and logged once; the fee stays
+        zero-sum and moves through the same rail. A standalone registry has no limits and charges what it stores."""
+        limits = fee_limits()
+        if limits.kind == KIND_NONE:
+            return pol
+        changed: Dict[str, Any] = {}
+        for path, attr, key in cls._LIMITED:
+            if path not in limits.locked:
+                continue
+            want = limits.locked[path]
+            if attr == "destination" and want not in FEE_DESTINATIONS:
+                continue                    # a destination with no mover is never charged to (the write refuses it)
+            if same_as_locked(getattr(pol, attr), want):
+                continue
+            changed[attr] = want
+            if stored.get(key) is not None:
+                _note_fee_limit_drift(path, stored.get(key), want, limits.whose, limits.why)
+        if not changed:
+            return pol
+        return replace(pol, **changed)
 
     async def _get_velocity_index(self, db: AsyncSession, agent_did: str) -> float:
         """

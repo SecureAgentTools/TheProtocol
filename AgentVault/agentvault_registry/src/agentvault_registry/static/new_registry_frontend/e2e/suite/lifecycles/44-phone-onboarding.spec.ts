@@ -99,12 +99,12 @@ test('phone_onboarding_register_login_logout @phone-only @first-visit', async ({
     return seen.length ? seen.join(', ') : 'neither the banner nor a tour appeared'
   })
 
-  await steps.run('sign-out-from-more', 'ui:developer', async () => {
-    await openRoute(page, '/pocket/more')
+  await steps.run('sign-out-from-menu', 'ui:developer', async () => {
+    await openRoute(page, '/pocket/menu')
     const out = page.locator('button.pm-out')
     await out.scrollIntoViewIfNeeded()
     await expectReachable(page, out, 'Sign out is the element a thumb lands on')
-    await a11y(page, 'phone-pocket-more')
+    await a11y(page, 'phone-pocket-menu')
     await out.tap()
     await page.waitForFunction(() => location.hash.startsWith('#/login'), undefined, { timeout: 20_000 })
     expect(await signedIn(page)).toBe(false)

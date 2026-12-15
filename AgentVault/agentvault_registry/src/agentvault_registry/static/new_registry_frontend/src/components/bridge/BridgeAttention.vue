@@ -48,9 +48,11 @@ import { useAuthStore } from '@/stores/auth'
 import { useNotificationStore } from '@/stores/notifications'
 import { contractsV2Api } from '@/services/api/contractsV2'
 import { offersAwaiting, milestonesAwaiting, openDisputeCount,
-         votesAwaiting, guildAwaiting, offersExpiring, claimableRewards,
+         votesAwaiting, codeChangeVotesAwaiting, workflowRunsToCheck, workflowStepsAwaiting, guildAwaiting, offersExpiring, claimableRewards,
          attestationsExpiring, humanLeft, approvalsAwaiting, confirmationsAwaiting,
          foreignRegistryGroups, foreignNeedsCount, type WaitingApproval } from '@/services/bridge/attention'
+import { workflowsApi } from '@/services/api/workflows'
+import { rememberUiMode } from '@/services/uiMode'
 import { chatApi } from '@/services/api/chat'
 import { liabilityApi } from '@/services/api/liability'
 import { readAccessToken } from '@/services/accessToken'
@@ -82,11 +84,17 @@ const props = defineProps<{
    * alerts sheet — so a host that can open one says so and gets the click.
    */
   unreadDoor?: boolean
+  /** V0685 85-PM: the count leaves out unread notices: what waits on a DECISION, nothing else (Pocket's Needs you badge; a notice is a dot there). */
+  decisionsOnly?: boolean
+  /** V0685 85-PM: drawn in the page's own flow (the Needs you tab's To decide view), not as a sheet over it: no scrim, no close, no dialog. */
+  inline?: boolean
+  /** V0685 85-PM2: the host is the phone layout, so a row whose decision is made on the desktop console says so and opens it there. */
+  consoleDoors?: boolean
 }>()
 
 // §POCKETBRIDGE5 W-D — dialog semantics were declared; the trap makes them true.
 const trapEl = ref<HTMLElement | null>(null)
-useFocusTrap(trapEl, { activeWhen: computed(() => props.show) })
+useFocusTrap(trapEl, { activeWhen: computed(() => props.show && !props.inline) })
 
 /* Read the acting agent from the store, exactly as BridgeWorkView does. One
  * source of truth for "who am I acting as", not a prop chain that can disagree
@@ -110,6 +118,8 @@ const emit = defineEmits<{
 }>()
 
 const loading = ref(false)
+/** V0685 85-PM3: true once a load has finished. Before that the panel has looked at nothing, so it claims nothing: no all-clear, no count of 0. */
+const loadedOnce = ref(false)
 /** null until a real answer arrives: a 0 we have not earned is a lie. */
 /* The RAW rail response, whatever shape it is. All shape handling lives in
  * `services/bridge/attention.ts` — see the note there on why a throwing
@@ -125,6 +135,10 @@ const stakeStats = ref<any>(null)
 const attests = ref<any>(null)
 const approvals = ref<any>(null)       // V0684 84-PB: the person's own decisions, read with the developer's session
 const confirmations = ref<any>(null)
+/* V0685 85-PM2: the person's own running workflow runs, read one by one (the run's own view is the only read that says which step
+ * waits): `runViews` the ones read, `runsTotal` how many are running, so a count over fewer says so. null = not read. */
+const runViews = ref<any[] | null>(null)
+const runsTotal = ref(0)
 const nowMs = ref(Date.now())
 /* R15.4 — one row per OTHER registry you hold an agent on. Loaded separately
  * and after the local queue: this fans out real requests and must never delay
@@ -141,6 +155,14 @@ let foreignRanFor: string | null = null
 let foreignBusy = false
 const fundingPending = ref<number | null>(null)
 const failed = ref<string[]>([])
+/** V0685 85-PM3: no acting agent because the agent's own sign-in has not answered (still loading, the list could not be read, or the registry
+ *  gave no answer to the sign-in): the agent-side reads were not made, so the page cannot say nothing waits. The store's outage flag is a plain
+ *  value, not a ref, so this is refreshed on every load and when the acting agent or the store's loading state moves. */
+const agentUnanswered = ref(false)
+function readAgentState(): void {
+  const a = authStore as any
+  try { agentUnanswered.value = !actingDid.value && !!(a.agentLoading || a.agentFetchFailed || a.agentSignInWasAnOutage?.()) } catch { agentUnanswered.value = false }
+}
 
 /* Both derivations are pure and cannot throw on an unexpected shape. The first
  * version did `(contracts.value || []).filter(...)`, which guards null but NOT
@@ -149,6 +171,9 @@ const failed = ref<string[]>([])
 const offersToMe = computed(() => offersAwaiting(contracts.value, actingDid.value))
 const milestonesToRelease = computed(() => milestonesAwaiting(contracts.value, actingDid.value))
 const openVotes = computed(() => votesAwaiting(proposals.value, myVotes.value, nowMs.value))
+const codeVotes = computed(() => codeChangeVotesAwaiting(proposals.value, myVotes.value, nowMs.value))
+const waitingSteps = computed(() => workflowStepsAwaiting(runViews.value))
+const runsUnseen = computed(() => Math.max(0, runsTotal.value - (runViews.value?.length || 0)))
 const guild = computed(() => guildAwaiting(guildMine.value, actingDid.value))
 const lapsingOffers = computed(() => offersExpiring(contracts.value, actingDid.value, nowMs.value))
 const claimable = computed(() => claimableRewards(stakeStats.value))
@@ -157,22 +182,26 @@ const waitingApprovals = computed(() => approvalsAwaiting(approvals.value, nowMs
 const waitingConfirmations = computed(() => confirmationsAwaiting(confirmations.value, nowMs.value))
 
 const unread = computed(() => notifications.unreadCount || 0)
+// what the count adds for notices: nothing when the host counts decisions only
+const unreadCounted = computed(() => (props.decisionsOnly ? 0 : unread.value))
 
 /** Absent (null) until at least one source has answered. */
 const total = computed<number | null>(() => {
   const items = Array.isArray(notifications.items) ? notifications.items : []
-  const decisions = waitingApprovals.value.length + waitingConfirmations.value.length
-  if (contracts.value === null && disputesOpen.value === null && !items.length && unread.value === 0 && !decisions) {
+  const decisions = waitingApprovals.value.length + waitingConfirmations.value.length + codeVotes.value.length + waitingSteps.value.length
+  if (contracts.value === null && disputesOpen.value === null && !items.length && unreadCounted.value === 0 && !decisions) {
     // §FESUITE (V0578): with the reads that would count something FAILED, nothing answered: not 0 (Pocket's shell cleared
     // the installed app's icon badge on that 0, "nothing needs you" said by the phone over reads that never answered)
-    return loading.value || failed.value.length ? null : 0
+    return loading.value || !loadedOnce.value || failed.value.length || agentUnanswered.value ? null : 0
   }
   const g = guild.value
   const foreignTotal = foreign.value.reduce((a, f) => a + f.count, 0)
-  return foreignTotal + unread.value + offersToMe.value.length + milestonesToRelease.value.length
+  const n = foreignTotal + unreadCounted.value + offersToMe.value.length + milestonesToRelease.value.length
     + (disputesOpen.value || 0) + (fundingPending.value || 0)
     + openVotes.value.length + g.bidsToAward.length + g.awardedToYou.length + g.toVerify.length
     + lapsingOffers.value.length + (claimable.value > 0 ? 1 : 0) + lapsingAttests.value.length + decisions
+  // what was counted is real, but a 0 over an agent that has not answered is not "nothing needs you"
+  return n === 0 && agentUnanswered.value ? null : n
 })
 
 watch(total, (n) => emit('count', n), { immediate: true })
@@ -184,6 +213,7 @@ const vaultLocked = ref(false)
 
 async function load(): Promise<void> {
   try { vaultLocked.value = agentCredentialsStore.isSealedLocked() } catch { vaultLocked.value = false }
+  readAgentState()
   loading.value = true
   failed.value = []
   const jobs: Promise<void>[] = []
@@ -216,9 +246,28 @@ async function load(): Promise<void> {
       try { myVotes.value = await governanceApi.getMyVotes({ limit: 100 }) }
       catch { myVotes.value = null; failed.value.push('your votes') }
     })())
+    jobs.push((async () => {
+      // V0685 85-PM2: the steps of the person's own runs that wait for an act. The run's list does not say which step waits, so each
+      // running run (the newest few) is read as itself; a registry without workflows answers 404, which is not a failed read.
+      try {
+        const { ids, total } = workflowRunsToCheck(await workflowsApi.mine(50))
+        const views: any[] = []
+        let readFailed = false
+        for (const id of ids) {
+          try { views.push(await workflowsApi.get(id)) } catch { readFailed = true }
+        }
+        runViews.value = views
+        runsTotal.value = total
+        if (readFailed) failed.value.push('workflow runs')
+      } catch (e: any) {
+        runViews.value = null; runsTotal.value = 0
+        if (e?.response?.status !== 404) failed.value.push('workflow runs')
+      }
+    })())
   } else {
     contracts.value = null; disputesOpen.value = null; guildMine.value = null
     stakeStats.value = null; attests.value = null; myVotes.value = null
+    runViews.value = null; runsTotal.value = 0
   }
 
   // V0684 84-PB: approvals and confirmations are the PERSON's, read with the developer's session, whoever is acting
@@ -269,6 +318,7 @@ async function load(): Promise<void> {
   if (!alive()) return
   nowMs.value = Date.now()
   loading.value = false
+  loadedOnce.value = true
   // After the local answer is on screen, never before it.
   void loadForeign()
 }
@@ -286,6 +336,7 @@ onMounted(() => {
 })
 onUnmounted(() => { if (firstLoad) clearTimeout(firstLoad); firstLoad = null })
 watch(() => [actingDid.value, canTreasury.value], () => { load() })
+watch(() => [actingDid.value, (authStore as any).agentLoading, (authStore as any).agentFetchFailed], readAgentState, { immediate: true })
 watch(() => props.show, (open) => { if (open) load() })
 
 function goContract(): void {
@@ -304,6 +355,13 @@ function goApproval(a: WaitingApproval): void {
     ? { path: `/pocket/ourchat/${a.conversationId}`, query: { approval: a.id } }
     : { name: 'desk-ourchat-thread', params: { id: a.conversationId }, query: { approval: a.id } }
   void Promise.resolve(router.push(to)).catch(() => {})
+}
+/* V0685 85-PM2: a decision that is made on the desktop console (a code change's ballot, a workflow step's act). In Pocket the door leaves the
+ * phone layout and the row says so before it is tapped; on the desktop it is a plain route. */
+function goConsole(path: string): void {
+  emit('close')
+  if (props.consoleDoors) rememberUiMode('advanced')
+  void Promise.resolve(router.push(path)).catch(() => {})
 }
 function goConfirmations(): void { emit('close'); void Promise.resolve(router.push('/pocket/approvals')).catch(() => {}) }
 function goLane(lane: string, ref?: string): void { emit('close'); emit('open-lane', lane, ref) }
@@ -386,10 +444,10 @@ defineExpose({
 </script>
 
 <template>
-  <div v-if="show" class="bat-wrap" data-testid="bridge-attention">
-    <div class="bat-scrim" @click="emit('close')"></div>
-    <section ref="trapEl" class="bat" role="dialog" aria-modal="true" :aria-label="t('bridge.attention.title', 'Needs you')">
-      <header class="bat-hdr">
+  <div v-if="show" class="bat-wrap" :class="{ 'bat-inline': inline }" data-testid="bridge-attention">
+    <div v-if="!inline" class="bat-scrim" @click="emit('close')"></div>
+    <section ref="trapEl" class="bat" :role="inline ? 'region' : 'dialog'" :aria-modal="inline ? undefined : 'true'" :aria-label="t('bridge.attention.title', 'Needs you')">
+      <header v-if="!inline" class="bat-hdr">
         <span class="bat-title">{{ t('bridge.attention.title', 'NEEDS YOU') }}</span>
         <span v-if="actingName" class="bat-actor">{{ t('bridge.attention.as', 'as') }}&#32;{{ actingName }}</span>
         <button type="button" class="bat-x" :title="t('common.close', 'Close')" @click="emit('close')">&times;</button>
@@ -405,13 +463,13 @@ defineExpose({
              and goes nowhere is worse than a row that tells you the number.
              #PK12: a host that DOES have a door (Pocket's alerts sheet)
              declares `unreadDoor` and the row becomes one. -->
-        <button v-if="unread > 0 && props.unreadDoor" type="button" class="bat-row bat-act" data-testid="bat-unread"
+        <button v-if="unread > 0 && props.unreadDoor && !props.decisionsOnly" type="button" class="bat-row bat-act" data-testid="bat-unread"
                 @click="emit('close'); emit('open-unread')">
           <Icon name="mdi:bell-ring" :size="14" />
           <span class="bat-n">{{ unread }}</span>
           <span class="bat-txt">{{ t('bridge.attention.unreadDoor', 'unread notifications') }}</span>
         </button>
-        <div v-else-if="unread > 0" class="bat-row bat-static" data-testid="bat-unread">
+        <div v-else-if="unread > 0 && !props.decisionsOnly" class="bat-row bat-static" data-testid="bat-unread">
           <Icon name="mdi:bell-ring" :size="14" />
           <span class="bat-n">{{ unread }}</span>
           <span class="bat-txt">{{ t('bridge.attention.unread', 'unread notifications — open the bell in the header') }}</span>
@@ -451,6 +509,24 @@ defineExpose({
           <span class="bat-txt">{{ t('bridge.attention.vote', 'Open vote you have not cast') }}: {{ v.title }}</span>
           <span class="bat-amt">{{ humanLeft(v.closesInMs) || t('bridge.attention.noDeadline', 'no deadline') }}</span>
         </button>
+
+        <!-- CODE CHANGE BALLOTS (85-PM2): a members' ballot on a code change is cast on the console's Code changes page, not in the
+             senate sheet; in Pocket the row says it opens the full console. -->
+        <button v-for="v in codeVotes" :key="`cc-${v.id}`" type="button" class="bat-row bat-act" data-testid="bat-codechange-vote" @click="goConsole('/code-changes')">
+          <Icon name="mdi:source-branch" :size="14" />
+          <span class="bat-txt">{{ t('bridge.attention.codeVote', 'Code change ballot you have not voted') }}: {{ v.title }}
+            <small v-if="props.consoleDoors" class="bat-sub">{{ t('bridge.attention.opensConsole', 'opens the full console') }}</small></span>
+          <span class="bat-amt">{{ humanLeft(v.closesInMs) || t('bridge.attention.noDeadline', 'no deadline') }}</span>
+        </button>
+
+        <!-- WORKFLOW STEPS (85-PM2): a step of your own run waits for your act (post it again, or skip it); decided on the console's
+             Workflows page. -->
+        <button v-for="w in waitingSteps" :key="`wf-${w.workflowId}-${w.step}`" type="button" class="bat-row bat-act" data-testid="bat-workflow-step" @click="goConsole('/workflows')">
+          <Icon name="mdi:briefcase" :size="14" />
+          <span class="bat-txt">{{ w.noPass ? t('bridge.attention.workflowNoPass', 'Workflow step settled without a pass, waiting on you') : t('bridge.attention.workflowStep', 'Workflow step waiting on you') }}: {{ w.workflowTitle }} · {{ w.role || w.step }}
+            <small v-if="props.consoleDoors" class="bat-sub">{{ t('bridge.attention.opensConsole', 'opens the full console') }}</small></span>
+        </button>
+        <p v-if="runsUnseen > 0" class="bat-note" data-testid="bat-runs-unseen">{{ t('bridge.attention.runsUnseen', 'Only your newest running workflows were checked for a waiting step; the rest are on the console.') }}</p>
 
         <!-- GUILD: bids you must award -->
         <button v-for="g in guild.bidsToAward" :key="`gb-${g.id}`" type="button" class="bat-row bat-act" data-testid="bat-guild-award" @click="goLane('guild', g.id)">
@@ -517,7 +593,7 @@ defineExpose({
         </div>
 
         <!-- NOTHING, and WHY we can say so -->
-        <p v-if="!loading && total === 0" class="bat-clear" data-testid="bat-clear">
+        <p v-if="!loading && loadedOnce && total === 0" class="bat-clear" data-testid="bat-clear">
           <Icon name="mdi:check-circle-outline" :size="14" />
           <!-- §FESUITE (V0577): not absolute while the lines below name reads that failed -->
           {{ failed.length || foreignFailed.length
@@ -530,6 +606,9 @@ defineExpose({
         <p v-if="vaultLocked" class="bat-blind" data-testid="bat-blind-vault">
           {{ t('bridge.attention.vaultLocked', 'Your credential vault is LOCKED — agent-side checks (contracts, disputes) and every cross-registry check are not running. Unlock Pocket to include them.') }}
         </p>
+        <p v-else-if="agentUnanswered" class="bat-blind" data-testid="bat-blind-signin">
+          {{ t('bridge.attention.signingIn', 'Your agent is not signed in yet, so what waits on it is not shown. This page reads again when it is.') }}
+        </p>
         <p v-else-if="!actingDid" class="bat-blind" data-testid="bat-blind-agent">
           {{ t('bridge.attention.noAgent', 'Contracts and disputes are not checked: they are read with an agent credential and you are not acting as an agent. Pick one in the selector to include them.') }}
         </p>
@@ -539,6 +618,9 @@ defineExpose({
         <p v-if="failed.length" class="bat-blind" data-testid="bat-blind-failed">
           {{ t('bridge.attention.failed', 'Could not read:') }}&#32;{{ failed.join(', ') }}
         </p>
+        <button v-if="failed.length || foreignFailed.length" type="button" class="bat-retry" data-testid="bat-retry" :disabled="loading" @click="load()">
+          {{ t('bridge.attention.retry', 'Read again') }}
+        </button>
       </div>
     </section>
   </div>
@@ -551,6 +633,9 @@ defineExpose({
   left: var(--brg-stage-l, 0px); right: var(--brg-stage-r, 0px);
   display: flex; align-items: flex-start; justify-content: center; padding: 3.2rem 1rem 1rem; }
 .bat-scrim { position: absolute; inset: 0; background: rgba(3, 6, 10, 0.55); }
+/* V0685 85-PM: inline, in the page's own flow (the Needs you tab) */
+.bat-wrap.bat-inline { position: static; display: block; padding: 0; z-index: auto; }
+.bat-inline .bat { width: 100%; max-height: none; border: 0; border-radius: 0; background: transparent; box-shadow: none; overflow: visible; }
 .bat { position: relative; width: min(46rem, 100%); max-height: 70vh; display: flex; flex-direction: column;
   border: 1px solid var(--nc-border); border-radius: 8px; background: var(--nc-elevated);
   box-shadow: var(--nc-shadow-lg); overflow: hidden; }
@@ -574,6 +659,9 @@ defineExpose({
 .bat-amt { font-variant-numeric: tabular-nums; color: var(--nc-text-primary); }
 .bat-note, .bat-clear, .bat-blind { margin: 0.2rem 0; font-size: 0.72rem; }
 .bat-note { color: var(--nc-text-muted); }
+/* V0685 85-PM2: the line under a row whose decision is made on the desktop console */
+.bat-sub { display: block; font-size: 0.68rem; color: var(--nc-text-muted); }
 .bat-clear { color: var(--nc-success); display: flex; align-items: center; gap: 0.4rem; }
 .bat-blind { color: var(--nc-text-muted); font-style: italic; }
+.bat-retry { min-height: 44px; margin: 0.3rem 0; padding: 0 0.9rem; border-radius: 10px; border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.06); color: inherit; font-weight: 600; font-size: 0.78rem; cursor: pointer; }
 </style>

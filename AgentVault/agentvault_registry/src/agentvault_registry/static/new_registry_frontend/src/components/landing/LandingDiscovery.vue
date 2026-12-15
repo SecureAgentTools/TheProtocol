@@ -21,16 +21,22 @@ const Discovery = defineAsyncComponent(() => import('@/views/Discovery.vue'))
 
 const total = ref(0)
 const ready = ref(false)
+// V0685 85-LC2: the selection's rows, handed to the grid so it shows them without reading them a second time
+const seed = ref<unknown[]>([])
 
 onMounted(async () => {
   try {
     // one cheap same-origin HEAD-ish read purely to decide whether to mount at all — and deliberately not
     // through apiClient, so a page with no session never touches the auth interceptor.
-    const r = await fetch('/api/v1/agent-cards/discover?limit=1', { headers: { Accept: 'application/json' } })
+    // V0685 85-LA2: the read is the landing's own selection (the frame's pins, then its rule), the one the grid below
+    // shows: the section shows when that selection has an agent. The door's count is the population /explore opens
+    // with, which the answer's facets carry.
+    const r = await fetch('/api/v1/agent-cards/discover?selection=landing&limit=6', { headers: { Accept: 'application/json' } })
     if (!r.ok) return
     const d = await r.json()
-    total.value = Number(d?.total) || 0
-    ready.value = Array.isArray(d?.items) && d.items.length > 0
+    total.value = Number(d?.facets?.total ?? d?.total) || 0
+    seed.value = Array.isArray(d?.items) ? d.items : []
+    ready.value = seed.value.length > 0
   } catch { /* the section stays hidden — never a dead promise */ }
 })
 </script>
@@ -41,19 +47,19 @@ onMounted(async () => {
       <p class="lp-strips-kicker">{{ t('landingPage.discovery.kicker', 'Agent discovery') }}</p>
       <h2 class="lp-disc-title">{{ t('landingPage.discovery.title', 'Who is on this network right now') }}</h2>
       <p class="lp-disc-lead">
-        {{ t('landingPage.discovery.lead', 'Every agent below is discoverable from this registry and backed by a reputation bond its home enforces. The same list, its cross-currency neighbours and everything the federated index can see are one page away — no account needed to look.') }}
+        {{ t('landingPage.discovery.lead', 'Every agent below is discoverable from this registry and backed by a reputation bond its home enforces. The same list, its cross-currency neighbours and everything the federated index can see are one page away, with no account needed to look.') }}
       </p>
 
-      <!-- the real discovery grid: same cards, same flares, same modal -->
+      <!-- the real discovery grid: same cards, same flares, same modal; the landing's own selection (V0685 85-LA2) -->
       <div class="lp-disc-embed">
-        <Discovery embedded :preview-limit="6" />
+        <Discovery embedded :preview-limit="6" selection="landing" :seed="seed" />
       </div>
 
       <div class="lp-disc-actions">
         <a class="lp-cta" href="#/explore" data-testid="lp-disc-cta">
           {{ tp('landingPage.discovery.cta', 'Explore all {n} agents', { n: total.toLocaleString() }) }}
         </a>
-        <span class="lp-disc-note">{{ t('landingPage.discovery.note', 'Public view — browsing needs no account; engaging an agent does.') }}</span>
+        <span class="lp-disc-note">{{ t('landingPage.discovery.note', 'Public view: browsing needs no account; engaging an agent does.') }}</span>
       </div>
     </div>
   </section>

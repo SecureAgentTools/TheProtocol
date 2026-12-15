@@ -8,7 +8,7 @@ parks, its compute card and its evidence key, and the personal fields its record
 Every value is DECLARED by the machine's owner, and a reader shows it so: never "checked" and never a green mark. What
 this registry knows on its own is said beside it with its source: the evidence key in force and the age of its last
 anchor (services/evidence_anchors, read at the read, never stored on the card), and whether the machine is available
-now (its proxy's status report, read at the read).
+now (its proxy's status report, read at the read: idle or working, recently, and no fatal error reported).
 
 - the schema: static_schemas/physical_profile_v1.0.schema.json, closed, its bytes pinned by SCHEMA_SHA256 here and in a
   test; numbers that are fractions are decimal strings, never floating-point numbers;
@@ -16,8 +16,8 @@ now (its proxy's status report, read at the read).
 - gate(): the frame switch on a card write (core/physical_mode.py): off checks nothing and changes nothing, shadow logs
   and counts what on would refuse and writes the card anyway, on refuses with the sentences;
 - declared(): the values as a reader shows them, each with its source (declared) and the age of the declaration;
-- machine_view(): the machine's state word and its read time to its owner and the parties to an agreement with it;
-  anyone else reads only whether it is available.
+- machine_view(): the machine's state word and its read time to its owner and the parties to an agreement with it, and
+  that a fatal error holds it while its last reading says so; anyone else reads only whether it is available.
 
 Nothing here is a safety function: the declared limits are the machine's own safety controller's to enforce, and no
 software signal replaces a hardware emergency stop. Nothing here moves anything.
@@ -282,9 +282,13 @@ def fresh_seconds() -> int:
 
 
 def available(agent_status: Optional[str], machine: Any, *, now: dt.datetime) -> bool:
-    """Available: the agent is active, and its proxy last read the machine idle or working, recently enough. Anything
-    else, an absent or stale reading included, reads as not available."""
+    """Available: the agent is active, and its proxy last read the machine idle or working, with no fatal error, recently
+    enough. Anything else, an absent or stale reading included, reads as not available. V0685 85-PH: a vehicle stopped on
+    a drive fault still reads idle, so the fault its last reading carries makes it not available by itself; the next
+    reading without one clears it."""
     if agent_status != "active" or not isinstance(machine, dict) or machine.get("state") not in AVAILABLE_STATES:
+        return False
+    if machine.get("fault") is True:
         return False
     t = _parse_ts(machine.get("read_at"))
     return t is not None and t <= now + dt.timedelta(seconds=CLOCK_SKEW_SECONDS) and \
@@ -333,7 +337,8 @@ async def viewer_sees_state(db: Any, machine_did: str, owner_id: Any, viewer: Op
 
 async def machine_view(db: Any, did: str, viewer: Optional[Dict[str, Any]], *,
                        now: Optional[dt.datetime] = None) -> Dict[str, Any]:
-    """{available} to anyone; the owner and the parties also read the state word, its read time and its age."""
+    """{available} to anyone; the owner and the parties also read the state word, its read time and its age, and fault:
+    true while the last reading carries a fatal error (V0685 85-PH: whether one holds, never its text)."""
     from sqlalchemy import text
     now = now or dt.datetime.now(dt.timezone.utc)
     agent = (await db.execute(text("SELECT status, creator_developer_id FROM agents WHERE did = :d"),
@@ -351,6 +356,8 @@ async def machine_view(db: Any, did: str, viewer: Optional[Dict[str, Any]], *,
         t = _parse_ts((machine or {}).get("read_at"))
         out.update({"visible": "state", "state": (machine or {}).get("state"), "read_at": (machine or {}).get("read_at"),
                     "age_seconds": _age(t, now), "source": "proxy status report"})
+        if (machine or {}).get("fault") is True:
+            out["fault"] = True
     else:
         out["visible"] = "available"
     return out

@@ -781,6 +781,10 @@ async def provision_cloud_operator(
         _ok, _why = _opc.may_rebundle(application.status, application.activated_at)
         if not _ok:
             raise RuntimeError(f"this application {_why}. Nothing was built.")
+        # V0685 85-B2: the rebuilt entries never federate with the frames of partner roots this frame holds a row of
+        from agentvault_registry.core.mtls_auth import partner_domains_for_operator_births as _pdob
+        _fed_excl = await _pdob()
+        _excl_kw = {"federate_exclude": _fed_excl} if _fed_excl else {}
         logger.warning(f"[CLOUD-PROV] {safe}: the application carries no readable bundle "
                        f"({application.bundle_path!r}); rebuilding it through "
                        f"{'the runner' if _through_runner else 'this registry'} before provisioning")
@@ -788,7 +792,7 @@ async def provision_cloud_operator(
             _rb = await _opc.bundle_through_runner(
                 frame=_fs(), operator_name=application.name or safe, safe_name=safe,
                 operator_did=f"did:theprotocol:operator:{safe}", application_id=str(application.id),
-                docker_pull_token=docker_pull_token or "", docker_username=docker_username or "")
+                docker_pull_token=docker_pull_token or "", docker_username=docker_username or "", **_excl_kw)
         else:
             # §OPPROV (2026-09-27): the SOCKET route keeps the same promise. Until now only the runner route rebuilt,
             # so on EU, ASIA and the sandbox pair a failed activation bundle (measured on sbx-beta: wp62op, the 640
@@ -803,7 +807,7 @@ async def provision_cloud_operator(
                      if _left < 0 else f"{_left} SPIRE entries of operator {safe} could not be removed")
                     + ", so its bundle was not rebuilt; nothing was built")
             _r = await asyncio.to_thread(operator_provisioner.provision_operator, safe,
-                                         f"did:theprotocol:operator:{safe}", docker_pull_token or "")
+                                         f"did:theprotocol:operator:{safe}", docker_pull_token or "", **_excl_kw)
             _rb = {"bundle_path": _r.bundle_path, "fingerprint": _r.fingerprint,
                    "docker_username": _r.docker_username, "docker_pull_token_hash": _r.docker_pull_token_hash,
                    "docker_pull_token_prefix": _r.docker_pull_token_prefix,
@@ -868,6 +872,7 @@ async def provision_cloud_operator(
     # file from this same dict a thousand lines below: a name bound inside a block someone later makes conditional is a
     # NameError at provision time.
     op_secrets = operator_provisioner.generate_operator_secrets()
+    _frame_fee_lines = await operator_frame_fee_lines(db)    # V0685 85-FL: [] unless this frame is standalone
 
     with _EnvSink(None if _through_runner else env_path) as f:
         f.write(f"\n# Cloud hosting overrides (f051)\n")
@@ -1316,6 +1321,11 @@ async def provision_cloud_operator(
             logger.info(f"[PROVISION] operator {safe}: inherited parent posture {_inherited}")
         if _switched:
             logger.info(f"[PROVISION] operator {safe}: operator switch list ({operator_switches.named_profile()}) wrote {_switched}")
+        if _frame_fee_lines:
+            f.write("\n# V0685 85-FL: this operator's frame is standalone: its fee numbers are the frame's own\n")
+            for _line in _frame_fee_lines:
+                f.write(_line + "\n")
+            logger.info(f"[PROVISION] operator {safe}: standalone frame's fee numbers written ({len(_frame_fee_lines)} keys)")
         # §FESUITE V0595: what the applicant chose (operator_applications.env_choices, mig 0186), written AFTER the
         # inherited posture so it wins (later lines win in a compose env_file)
         _chosen = _write_env_choices(f, getattr(application, "env_choices", None) or {})
@@ -3229,6 +3239,30 @@ def _write_env_choices(f, choices) -> list:
         f.write(f"{name}={value}\n")
         written.append(name)
     return written
+
+
+async def operator_frame_fee_lines(db: AsyncSession) -> List[str]:
+    """V0685 85-FL: the fee numbers an operator of a STANDALONE frame is born holding (its frame's own).
+
+    An operator is held to its frame's fee limits (core/base_network_params.fee_limits): a federated frame's operators to the
+    network's, which they get with no line at all (so a federated provisioning registry writes nothing here, byte for byte as
+    before); a standalone frame's operators to the frame's own numbers, which are these four lines, read from the frame's own
+    charge at provisioning. The four keys are declared with an empty default (an empty one is the network's number)."""
+    from ..core.base_network_params import OPERATOR_FRAME_FEE_ENV, is_federated_frame
+    if is_federated_frame():
+        return []
+    try:
+        from .transaction_fee_service import get_transaction_fee_service
+        rate = await get_transaction_fee_service().get_current_rate(db)
+        numbers = {"transaction_fees.base_rate_percent": float(rate["base_rate_percent"]),
+                   "transaction_fees.max_rate_percent": float(rate["max_rate_percent"]),
+                   "transaction_fees.velocity_scaling_factor": float(rate["velocity_scaling_factor"]),
+                   "transaction_fees.destination": str(rate["destination"])}
+    except Exception as e:  # noqa: BLE001 - the operator is then born with the network's numbers, which is the stricter
+        logger.warning("[CLOUD-PROV] this standalone frame's fee numbers could not be read (%s); the operator is born "
+                       "with none of its own", e)
+        return []
+    return [f"{name}={numbers[path]}" for path, name in OPERATOR_FRAME_FEE_ENV.items()]
 
 
 def _write_operator_posture(f) -> tuple:

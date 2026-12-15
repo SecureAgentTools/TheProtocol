@@ -21,7 +21,8 @@ import { useCurrency } from '@/composables/useCurrency'
 import { useI18n } from '@/composables/useI18n'
 import RegistryPlate from '@/components/registry/RegistryPlate.vue'
 import { topologyFacts } from '@/services/registryCard/topologyFacts'
-import { hoverFacts } from '@/services/registryCard/hoverFacts'
+import { hoverFacts, probeClock } from '@/services/registryCard/hoverFacts'
+import { appLocale } from '@/services/appLocale'
 import { cachedPlates, plateKey } from '@/services/registryCard/usePlate'
 
 interface RegistryVisual {
@@ -43,6 +44,8 @@ export interface RegistryHoverData {
   name: string                      // load-bearing slug (resolution key)
   displayName?: string | null       // §2026-06-14 operator-editable card display name (UI label)
   status?: string | null
+  /** V0685 85-LA3: set when `status` was probed (the globe's fleet probe); absent = the card's lifecycle state, said as not probed */
+  statusProbe?: { at?: number | null } | null
   hopDepth?: number | null
   publicUrl?: string | null
   description?: string | null
@@ -86,23 +89,53 @@ function formatFeedTime(ts: number): string {
 }
 
 const r = computed(() => props.registry)
-const { t } = useI18n()
+const { t, tp } = useI18n()
 const notPublished = computed(() => t('registryHoverCard.notPublished', 'not published'))
 // V0677 77-KP: what is measured and nothing else; the plate only from a verification this browser already made
 const plateEntry = computed(() => cachedPlates(plateKey({ trustDomain: r.value.trustDomain, name: r.value.name })))
 // V0677 77-KH: what the topology row says from the registry's own signed card (display name, unit, stated regulation)
 const rowFacts = computed(() => topologyFacts({ name: r.value.name, trustDomain: r.value.trustDomain }))
 const facts = computed(() => hoverFacts({
-  name: r.value.name, displayName: r.value.displayName || rowFacts.value?.displayName, status: r.value.status, health: r.value.health,
-  agentCount: r.value.agentCount, role: r.value.role, softwareVersion: r.value.softwareVersion,
+  name: r.value.name, displayName: r.value.displayName || rowFacts.value?.displayName, status: r.value.status, statusProbe: r.value.statusProbe, health: r.value.health,
+  agentCount: r.value.agentCount, role: r.value.role,
+  // V0685 85-LA3: the version the topology row carries from the registry's own signed card, so no click is needed to read it
+  softwareVersion: r.value.softwareVersion || rowFacts.value?.softwareVersion || null,
   unit: r.value.fees?.settlementCurrency || rowFacts.value?.unit || props.currency || null,
 }, { unknown: t('registryHoverCard.unknown', 'unknown'), plates: plateEntry.value?.plates, frame: plateEntry.value?.frame, stated: rowFacts.value?.regulatedBy }))
 const accent = computed(() => r.value.visual?.orbColor || '#00d2d2')
 const glow = computed(() => r.value.visual?.orbGlowColor || r.value.visual?.orbColor || '#00ffff')
-const statusClass = computed(() => (facts.value.statusKnown ? String(r.value.status).toLowerCase() : 'unknown'))
+// a probed state wears the colour of its meaning (up is green, degraded amber, down red); a lifecycle state its own
+const PROBE_CLASS: Record<string, string> = { up: 'active', degraded: 'pending', down: 'inactive' }
+const statusClass = computed(() => {
+  if (!facts.value.statusKnown) return 'unknown'
+  const s = String(r.value.status).toLowerCase()
+  return (facts.value.probed && PROBE_CLASS[s]) || s
+})
+// V0685 85-LA3 (design 5.5): the pill says what was measured and when ("UP · probed 22:44"); a state nobody probed is the card's
+// lifecycle state and says so ("ACTIVE · not probed"), never read as if it were measured
+const statusNote = computed(() => {
+  if (!facts.value.probed) return t('registryHoverCard.notProbed', 'not probed')
+  return facts.value.probedAt === null
+    ? t('registryHoverCard.probed', 'probed')
+    : tp('registryHoverCard.probedAt', 'probed {time}', { time: probeClock(facts.value.probedAt, appLocale()) })
+})
 const hopFrame = computed(() => (r.value.frame === 'B' ? 'B' : 'A'))
 const hopHue = computed(() => hopColor(r.value.hopDepth || 0, hopFrame.value))
 const curDesc = computed(() => (facts.value.unit ? describe(facts.value.unit as any) : null))
+// V0685 85-LA3: what the two small badges mean, said in their titles (they read "HOP 2" and a flare overlay's bare name)
+const hopTitle = computed(() => {
+  const n = r.value.hopDepth || 0
+  return n === 1
+    ? t('registryHoverCard.hopTitleOne', '1 federation hop from this registry')
+    : tp('registryHoverCard.hopTitle', '{n} federation hops from this registry', { n })
+})
+// the overlay is a lowercase slug ("manifold"); the badge shouts it, the title says it as a name ("Flare: Manifold")
+const overlayName = computed(() => {
+  const s = String(r.value.visual?.flareEncirclementOverlay || '').replace(/[_-]+/g, ' ').trim()
+  return s.charAt(0).toUpperCase() + s.slice(1)
+})
+const overlayTitle = computed(() => tp('registryHoverCard.overlayTitle', 'Flare: {name}', { name: overlayName.value }))
+const agoraTitle = computed(() => ['AGORA market', r.value.exchange?.currency, r.value.exchange?.passport_enabled ? 'accepts Passport' : null].filter(Boolean).join(' · '))
 const initials = computed(() => (r.value.displayName || r.value.name || '··').slice(0, 2).toUpperCase())
 
 // §2026-06-14 — a PEER registry's icon_url is stored SAME-ORIGIN-relative (the
@@ -147,13 +180,13 @@ const resolvedIconUrl = computed<string | undefined>(() => registryLogo(r.value.
       </span>
       <div class="rhc-name-wrap">
         <span class="rhc-name">{{ facts.title }}</span>
-        <span class="rhc-status-badge" :class="statusClass" data-testid="rhc-status">{{ facts.status }}</span>
+        <span class="rhc-status-badge" :class="[statusClass, { 'rhc-unprobed': !facts.probed }]" :data-probed="facts.probed" data-testid="rhc-status">{{ facts.status }} · {{ statusNote }}</span>
         <span v-if="curDesc" class="rhc-hop-badge" data-testid="rhc-unit"
           :title="`Settlement currency: ${facts.unit}`"
           :style="{ borderColor: curDesc.accent + '88', color: curDesc.accent }">
           <span aria-hidden="true">{{ curDesc.glyph }}</span> {{ facts.unit }}
         </span>
-        <span v-if="(r.hopDepth || 0) > 0" class="rhc-hop-badge"
+        <span v-if="(r.hopDepth || 0) > 0" class="rhc-hop-badge" data-testid="rhc-hop" :title="hopTitle"
           :style="{ borderColor: hopHue + '88', color: hopHue }">
           HOP {{ r.hopDepth }}
         </span>
@@ -161,14 +194,15 @@ const resolvedIconUrl = computed<string | undefined>(() => registryLogo(r.value.
           :style="{ background: 'linear-gradient(90deg, ' + (r.visual.orbColor || '#888') + '44, transparent)', color: r.visual.orbColor || '#fff', borderColor: (r.visual.orbColor || '#888') + '88' }">
           ★ {{ r.visual.sovereignVariant.toUpperCase() }}
         </span>
-        <span v-if="r.visual?.flareEncirclementOverlay" class="rhc-synced-badge"
+        <span v-if="r.visual?.flareEncirclementOverlay" class="rhc-synced-badge" data-testid="rhc-overlay" :title="overlayTitle"
           :style="{ color: '#ff5252', borderColor: '#ff5252', background: 'rgba(255,82,82,0.1)' }">
           <Icon name="mdi:lightning-bolt" /> {{ r.visual.flareEncirclementOverlay.toUpperCase() }}
         </span>
-        <span v-if="r.exchange?.enabled" class="rhc-hop-badge"
-          :title="r.exchange.passport_enabled ? `AGORA market · ${r.exchange.currency} · accepts Passport` : `AGORA market · ${r.exchange.currency}`"
+        <!-- V0685 85-LA3: the badge says what it is (the market), the unit stays on the unit badge; its title holds the unit and the passport -->
+        <span v-if="r.exchange?.enabled" class="rhc-hop-badge" data-testid="rhc-agora"
+          :title="agoraTitle"
           :style="{ borderColor: '#ffd54f88', color: '#ffd54f', background: 'rgba(255,213,79,0.08)' }">
-          <Icon name="mdi:chart-line" /> {{ r.exchange.currency || 'MARKET' }}
+          <Icon name="mdi:chart-line" /> AGORA
         </span>
       </div>
     </div>
@@ -186,7 +220,8 @@ const resolvedIconUrl = computed<string | undefined>(() => registryLogo(r.value.
     <div class="rhc-desc" v-if="r.description">{{ r.description }}</div>
 
     <div class="rhc-stats">
-      <span class="rhc-stat"><span class="rhc-stat-label">{{ t('registryHoverCard.health', 'Health') }}</span><span class="rhc-stat-value" :class="{ 'rhc-v--ok': r.health != null }" data-testid="rhc-health">{{ facts.health }}</span></span>
+      <!-- V0685 85-LA3: no health row unless a number was measured (it never reads "unknown") -->
+      <span v-if="facts.health" class="rhc-stat"><span class="rhc-stat-label">{{ t('registryHoverCard.health', 'Health') }}</span><span class="rhc-stat-value rhc-v--ok" data-testid="rhc-health">{{ facts.health }}</span></span>
       <!-- V0681 80-HV: the card's own facts (currency, agents, software) each stated or "not published", never hidden or "unknown" -->
       <span class="rhc-stat"><span class="rhc-stat-label">{{ t('registryHoverCard.currency', 'Currency') }}</span><span class="rhc-stat-value" :class="{ 'rhc-np': !facts.unit }" data-testid="rhc-currency">{{ facts.unit || notPublished }}</span></span>
       <span class="rhc-stat"><span class="rhc-stat-label">{{ t('registryHoverCard.agents', 'Agents') }}</span><span class="rhc-stat-value" :class="{ 'rhc-np': r.agentCount == null }" data-testid="rhc-agents">{{ r.agentCount == null ? notPublished : facts.agents }}</span></span>
@@ -275,6 +310,7 @@ const resolvedIconUrl = computed<string | undefined>(() => registryLogo(r.value.
 .rhc-stat-value { font-size: 13px; font-weight: 700; color: #e0e0e0; }
 .rhc-v--ok { color: #00e676; }
 .rhc-placed { font-size: 10px; font-style: italic; color: #90a4ae; margin: 2px 0; }
+.rhc-status-badge.rhc-unprobed { border-style: dashed; }
 .rhc-status-badge.unknown { background: rgba(144,164,174,0.15); border: 1px solid rgba(144,164,174,0.4); color: #90a4ae; }
 .rhc-fee-rail { background: rgba(255,255,255,0.03); border-radius: 6px; padding: 5px 8px; margin-top: 5px; }
 .rhc-auth { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 4px; }

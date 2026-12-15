@@ -130,6 +130,8 @@ NO_VALUE: Tuple[Tuple[str, str], ...] = (
     ("POST", "/api/v1/admin/forensics/journal"),                  # V0683 83-TR: reads (a POST for its body), READ ONLY
     ("POST", "/api/v1/admin/forensics/outflows"),
     ("POST", "/api/v1/admin/forensics/rows"),
+    ("POST", "/api/v1/admin/licence/partner-hold"),               # V0685 85-B3X: hold rows only (core/partner_hold)
+    ("POST", "/api/v1/admin/licence/partner-stop"),               # V0685 85-B3: stop rows only (core/partner_stop)
     ("POST", "/api/v1/admin/reputation/recalculate/{agent_id}"),
     ("POST", "/api/v1/agent/{agent_id}/reactivate"),
     ("POST", "/api/v1/agent/bulk-initialize"),

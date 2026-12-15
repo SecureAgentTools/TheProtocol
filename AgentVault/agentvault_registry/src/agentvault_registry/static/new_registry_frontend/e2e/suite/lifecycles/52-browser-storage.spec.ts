@@ -43,7 +43,7 @@ const FLOOR = ['/explore', '/status', '/pricing', '/login', '/register', '/legal
 /** A member's everyday pages, where the router serves them: the desktop console's, and Pocket's on a phone. */
 const MEMBER_PAGES: Record<Device, string[]> = {
   desktop: ['/my-agents', '/settings', '/notifications', '/support'],
-  phone: ['/pocket/home', '/pocket/agents', '/pocket/earn', '/pocket/activity', '/pocket/notifications', '/pocket/assistant', '/pocket/more'],
+  phone: ['/pocket/home', '/pocket/agents', '/pocket/earn', '/pocket/activity', '/pocket/notifications', '/pocket/assistant', '/pocket/needs-you', '/pocket/menu', '/pocket/settings', '/pocket/customize'],
 }
 /** What signing out must remove (§ 1.1 "Signing out removes all of it", § 5 "Until you sign out"), in either storage. */
 const SIGN_OUT_REMOVES = ['sovereign_auth_token', 'sovereign_refresh_token', 'sovereign_user', 'user', 'tp_hub_sessions',
@@ -345,8 +345,8 @@ async function storageCensus({ browser, steps, api, capture }: Fx, device: Devic
       // the control: a removal is only measured where something was there to remove
       expect(before, 'the sign-in this leg made').toContain('session sovereign_auth_token')
       if (device === 'phone') {
-        // a phone signs out from Pocket's More (44-phone-onboarding)
-        await openRoute(page, '/pocket/more')
+        // a phone signs out from Pocket's Menu (44-phone-onboarding)
+        await openRoute(page, '/pocket/menu')
         await clearFirstVisit(page)
         const out = page.locator('button.pm-out')
         await out.scrollIntoViewIfNeeded()

@@ -3737,7 +3737,8 @@ async def lifecycle_dispute_paths(rpc: RpcCall, parse: ParseResult,
     await _ef.refusal_step(rpc, parse, "theprotocol_submitDispute", "2",
                            {"agent_jwt": sentinel_jwt,
                             "defendant_did": "did:theprotocol:phase5-no-such-agent",
-                            "description": "phase-5 lifecycle probe: a defendant no registry knows"},
+                            "description": "phase-5 lifecycle probe: a defendant no registry knows",
+                            "attestation_ids": ["00000000-0000-4000-8000-000000000000"]},   # V0685 85-MD: the route takes the list, then refuses the defendant
                            dev_jwt, outcomes, 'a defendant no registry knows',
                            codes=(404,), text='not know')
     # resolveTegDispute: Tier 2 since §MCPTEST30 V0538 (an agent route; as T3 every call was a 401). V0545: the route

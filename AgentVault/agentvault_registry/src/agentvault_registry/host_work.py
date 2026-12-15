@@ -82,6 +82,9 @@ RESULT_KEYS = RESULT_KEYS_BY_PHASE["full"]
 # only because the CA key was not mounted either: the wrong-frame registration is what a working mount would have
 # bought. A fallback that is right for exactly one frame in the fleet is not a fallback, and nobody finds out.
 SPIRE_IDENTITY_KEYS = ("spire_container", "spire_trust_domain", "spire_server_address", "spire_server_port")
+# V0685 85-B2: the trust domains (the frames of partner roots the frame holds a row of) the operator's SPIRE entries are
+# never federated with, resolved by the registry, which holds the rows; absent when there are none
+FEDERATE_EXCLUDE_KEY = "spire_federate_exclude"
 REQUIRED_BY_PHASE = {
     "bundle": SPIRE_IDENTITY_KEYS,
     "stack": ("bundle_filename", "operator_secrets", "compose"),
@@ -193,6 +196,10 @@ def read_spec(path: str) -> Dict[str, Any]:
     if phase == "bundle" and spec.get("operator_secrets"):
         raise HostWorkRefused("operator_secrets in phase 'bundle': this job opens none of them, so carrying them "
                               "would write four live secrets to disk for nothing. Nothing was done.")
+    _excl = spec.get(FEDERATE_EXCLUDE_KEY)
+    if _excl is not None and not (isinstance(_excl, list) and all(isinstance(t, str) for t in _excl)):
+        raise HostWorkRefused(f"{FEDERATE_EXCLUDE_KEY} must be a list of trust domains (the frames of partner roots the "
+                              "operator is never federated with). Nothing was done.")
     return spec
 
 
@@ -320,8 +327,14 @@ def _bundle_step(spec: Dict[str, Any], notes: List[str]) -> Dict[str, Any]:
         _op.NGINX_TEMPLATES_DIR = str(spec["nginx_templates_dir"])
     notes.append(f"bundle: SPIRE {spec['spire_trust_domain']} via {spec['spire_container']}")
     _side_effect("SPIRE entries and the bundle tar")
-    bundle = _op.provision_operator(spec["operator_name"], spec["operator_did"],
-                                    docker_pull_token=spec["docker_pull_token"])
+    _exclude = list(spec.get(FEDERATE_EXCLUDE_KEY) or [])
+    if _exclude:
+        notes.append(f"bundle: never federated with {len(_exclude)} partner frame(s)")
+        bundle = _op.provision_operator(spec["operator_name"], spec["operator_did"],
+                                        docker_pull_token=spec["docker_pull_token"], federate_exclude=_exclude)
+    else:
+        bundle = _op.provision_operator(spec["operator_name"], spec["operator_did"],
+                                        docker_pull_token=spec["docker_pull_token"])
     notes.append(f"bundle: {bundle.entries_registered} SPIRE entries")
     return {
         "bundle_path": bundle.bundle_path,

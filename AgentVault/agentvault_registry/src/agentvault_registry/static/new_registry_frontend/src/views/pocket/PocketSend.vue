@@ -136,6 +136,12 @@
             <button class="ps-btn ps-ghost" @click="doCopy"><Icon name="mdi:content-copy" /> {{ copied ? t('pocket.common.copied', 'Copied') : t('cta.copy', 'Copy') }}</button>
             <button v-if="canShare" class="ps-btn ps-primary" @click="doShare"><Icon name="mdi:share-variant" /> {{ t('cta.share', 'Share') }}</button>
           </div>
+          <!-- V0685 85-PM2 (design 84-PM section 5): asking the registry for units is the second way to receive; Home opens the request
+               dialog (the same funding request Home's REQUEST button sent) once this sheet has closed -->
+          <div v-if="askRegistry" class="ps-ask" data-testid="ps-ask">
+            <p class="ps-lab">{{ t('pocket.send.askRegistryHint', 'Or ask this registry for units. Your request waits on its funding queue until an administrator decides.') }}</p>
+            <button type="button" class="ps-btn ps-ghost" data-testid="ps-ask-registry" @click="emit('request')"><Icon name="mdi:hand-coin-outline" /> {{ t('pocket.send.askRegistry', 'Ask the registry for units') }}</button>
+          </div>
         </template>
       </div>
     </div>
@@ -170,6 +176,8 @@ const { t, tp } = useI18n()
 // focus enters on open, Tab cycles inside, and RETURNS to the opener on close.
 const trapEl = ref<HTMLElement | null>(null)
 const props = defineProps<{ open: boolean; mode: 'send' | 'receive'; ccy?: string
+  /** V0685 85-PM2: Receive also offers "Ask the registry for units" and emits `request`; only a host that opens that flow sets it. */
+  askRegistry?: boolean
   initialTo?: string; initialAmount?: string; initialMemo?: string; initialPermit?: string; initialPlan?: string }>()
 useFocusTrap(trapEl, { activeWhen: computed(() => props.open) })
 /* `sent` carries the transaction reference. §OURSTATE-5a needs it: a priced
@@ -190,7 +198,7 @@ export interface SentReceipt {
   toDid?: string
   fromDid?: string
 }
-const emit = defineEmits<{ (e: 'close'): void; (e: 'sent', r?: SentReceipt | string): void }>()
+const emit = defineEmits<{ (e: 'close'): void; (e: 'sent', r?: SentReceipt | string): void; (e: 'request'): void }>()
 
 const auth = useAuthStore()
 const ccy = computed(() => props.ccy || currentOwnCurrency())
@@ -503,6 +511,7 @@ watch(fromDid, () => { if (props.open && props.mode === 'receive') makeQr() })
 .ps-route-line span { opacity: 0.6; } .ps-route-line strong { font-variant-numeric: tabular-nums; }
 .ps-fee-note { font-weight: 400; opacity: 0.55; font-size: 0.72em; }
 .ps-route-err { font-size: 0.82rem; color: #ff8a8a; }
+.ps-ask { margin-top: 0.9rem; padding-top: 0.8rem; border-top: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 0.5rem; }
 .ps-actions { display: flex; gap: 0.6rem; margin-top: 1.1rem; }
 .ps-btn { flex: 1 1 0; display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; border-radius: 13px;
   padding: 0.85rem; font-size: 0.9rem; font-weight: 650; cursor: pointer; min-height: 48px; border: 1px solid transparent;

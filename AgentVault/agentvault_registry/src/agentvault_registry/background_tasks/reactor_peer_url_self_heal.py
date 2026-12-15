@@ -155,6 +155,12 @@ class PeerUrlSelfHealReactor(EventStoreReactor):
                     f"[Reactor:{self.name}] peer={peer.name} is a frame — handled by frame_bundle_stale path"
                 )
                 return
+            # V0685 85-B3: a frame of a partner root is never healed here (its row follows its treaty), and a row a
+            # treaty's sever ended (its reason, or a sever's report naming it) is never revived
+            from ..services.partner_treaty import row_was_severed
+            if (peer.peer_type or "") == "partner" or await row_was_severed(db, peer):
+                logger.info(f"[Reactor:{self.name}] peer={peer.name} is a partner root's frame or was severed — left as it is")
+                return
 
             old_url = peer.base_url or ""
             candidates = _candidate_urls_for_peer(peer)

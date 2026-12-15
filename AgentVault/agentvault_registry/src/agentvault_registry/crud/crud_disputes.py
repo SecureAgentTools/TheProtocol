@@ -7,7 +7,7 @@ in the decentralized justice system.
 
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy import select, and_, or_
@@ -379,6 +379,39 @@ def enforcement_amount(dispute) -> int:
         return 0
 
 
+async def ruling_slash_reduction(db: AsyncSession, dispute, slash: Any) -> Tuple[Optional[Dict[str, Any]], Any]:
+    """V0685 85-SR: the attestation reduction of a local ruling's slash: (the record, the slash the enforcement step
+    takes). `slash` is the slash the enforcement engine planned from enforcement_amount as filed (its level, volume tier
+    and correlation are that amount's); the reduction comes off it (the credit whole units rounded down, so a slash of at
+    least one unit stays at least one unit at the 0.5 cap), and the record names the slash before and after. Only for a
+    defendant this registry holds: a foreign defendant's slash is its home's, which computes the reduction from the
+    attestations the slash request cites. Nothing cited, no slash, or the mode off: (None, slash). The cited attestations
+    unreadable: the slash unreduced, and the record says so (crud/attestation.slash_reduction_for)."""
+    from . import attestation as crud_attestation
+    from ..core.slash_attestation_mode import slash_attestation_mode
+    cited = getattr(dispute, "referenced_attestations", None)
+    if slash is None or Decimal(str(slash)) <= 0 or slash_attestation_mode() == "off" or not crud_attestation.cited_ids(cited):
+        return None, slash
+    local = (await db.execute(select(Agent.id).where(Agent.did == dispute.defendant_did))).first()
+    if local is None:
+        return None, slash
+    return await crud_attestation.slash_reduction_for(db, defendant_did=dispute.defendant_did, cited=cited, amount=slash)
+
+
+class RulingReduction:
+    """V0685 85-SR: a local ruling's attestation reduction as the enforcement engine takes it
+    (plan_dispute_outcome(slash_reduction=...)): the engine calls it with the slash it planned, and it keeps the record
+    it made for the dispute's outcome. The ruling and its preview hand the engine the same, so the two agree."""
+
+    def __init__(self, db: AsyncSession, dispute):
+        self.db, self.dispute = db, dispute
+        self.record: Optional[Dict[str, Any]] = None
+
+    async def __call__(self, slash: Any) -> Tuple[Optional[Dict[str, Any]], Any]:
+        self.record, after = await ruling_slash_reduction(self.db, self.dispute, slash)
+        return self.record, after
+
+
 def _jsonable(v):
     """A value for the outcome column: Decimals and datetimes as strings, everything else as it is."""
     import json as _json
@@ -452,17 +485,23 @@ async def update_dispute_ruling(
         try:
             from ..services.enforcement_engine import get_enforcement_engine
             disputed_amount = enforcement_amount(dispute)
+            # V0685 85-SR: the engine plans from the amount as filed; the attestations the dispute cites take their
+            # reduction off the slash it planned (enforce), or are recorded beside it (shadow)
+            reduction = RulingReduction(db, dispute)
             engine = get_enforcement_engine()
             action = await engine.evaluate_dispute_outcome(
                 db=db,
                 defendant_did=dispute.defendant_did,
                 dispute_id=dispute.id,
                 disputed_amount=disputed_amount,
+                slash_reduction=reduction,
             )
             enforcement = {"action_id": getattr(action, "id", None), "action": getattr(action, "action_type", None),
                            "status": getattr(action, "status", None),
                            "escalation_level": getattr(action, "escalation_level", None),
                            "amount": str(getattr(action, "amount", None)) if getattr(action, "amount", None) else None}
+            if reduction.record is not None:
+                enforcement["attestation_reduction"] = reduction.record
             logger.info(
                 f"[DisputeRuling] EnforcementEngine evaluated dispute #{dispute.id}: "
                 f"defendant={dispute.defendant_did}, disputed_amount={disputed_amount}"
@@ -1039,6 +1078,12 @@ async def _process_cross_registry_compensation(
             "origin_registry_url": origin_registry_url,
             "callback_url": settlement.callback_url
         }
+        # V0685 85-SR: the attestations the dispute cites, for the defendant's home to check against its own records
+        # (sent only when there are any, so a home that predates the field sees the request it always saw)
+        from . import attestation as crud_attestation
+        cited = crud_attestation.cited_for_request(getattr(dispute, "referenced_attestations", None))
+        if cited:
+            payload["referenced_attestations"] = cited
 
         try:
             async with httpx.AsyncClient(**client_config) as client:

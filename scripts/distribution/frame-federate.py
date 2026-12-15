@@ -14,17 +14,35 @@ What it does, one printed line per step:
      the SPIRE server container, the registry's loopback port, the terminators that carry /certs/bundle.0.pem);
   2. GETs the peer's /.well-known/registry-card.json and takes identity.trust_domain and federation.spire_bundle_endpoint
      (or --peer-bundle-endpoint); refuses a docker-internal or unresolvable endpoint with a sentence; --dry-run stops here;
-  3. fetches the peer's bundle from that endpoint, stages it into the SPIRE server container (`docker cp`; the SPIRE image
-     is distroless, there is no shell to `cat` into), `spire-server bundle set`, then the federation relationship exactly
-     as the registry's own approve rail derives it (https_spiffe, endpoint spiffe://<td>/spire/server), then every
-     service and operator workload entry gains `-federatesWith spiffe://<td>` (the registry's federate_frame_workload_entries);
-  4. waits until every terminator's /certs/bundle.0.pem carries more roots (the cert-writer's REFRESH_SEC cycle; a peer
-     whose CA is rotating publishes two);
-  5. logs in as the frame admin over loopback and asks the frame's own admin endpoint to create the OUTBOUND invitation
+  3. logs in as the frame admin over loopback, fetches the peer's bundle from that endpoint and reads this frame's SPIRE
+     server: a trust domain it already holds (a federated bundle, or a federation relationship) is refused unless it is
+     the same peer's unchanged bundle (the relationship dials this endpoint and the bundle carries the same roots); then
+     asks the frame's registry to put the issuer binding on before anything is imported
+     (POST /api/v1/admin/federation/partners/binding with the peer's card and the endpoint: the registry refuses a card
+     that does not name the trust domain, a trust domain one of its rows holds for another peer, and a frame of a partner
+     root without a certificate of that root naming the trust domain; for a frame of a partner root, or a peer this
+     network has not verified as one of its frames, it holds the binding here and on its TEG and reads both back; a 409
+     with Retry-After is asked again); then stages the bundle into the SPIRE server container (`docker cp`; the SPIRE
+     image is distroless, there is no shell to `cat` into), `spire-server bundle set`, then the federation relationship
+     exactly as the registry's own approve rail derives it (https_spiffe, endpoint spiffe://<td>/spire/server), then the
+     workload entries of the two lanes gain `-federatesWith spiffe://<td>` (the registry's
+     federate_frame_workload_entries and partner_lane_entry: its registry identities, its TEG, its federation and TEG
+     terminators); every other service and operator entry waits for step 6; a failure after the bundle was set undoes
+     what this run added;
+  4. waits until each lane terminator's /certs/bundle.0.pem carries the peer's root (the cert-writer's REFRESH_SEC
+     cycle; a peer whose CA is rotating publishes two), then has the registry read its trust bundles again at once
+     (POST /api/v1/admin/svid/refresh) and waits until its view by trust domain (bundle_domains on
+     GET /api/v1/federation/licence/verdicts) files the peer's roots, and one view period more, so every worker of the
+     registry verifies the peer's certificates;
+  5. logs in again and asks the frame's own admin endpoint to create the OUTBOUND invitation
      (POST /api/v1/admin/federation/frame-invitations/outbound with spire_bundle_imported=true), printing the id the
      PEER assigned; a re-run resumes an earlier invitation to the same peer instead (--fresh sends a new one);
   6. polls that invitation until the peer's admin approved it and the callback completed it, then prints the peer row
      and the licence prefix (a rejection is mailed to the contact and never reaches this frame: the wait times out);
+     then reads this frame's own rows for the peer (GET /api/v1/admin/federation/licence/status): only when none of
+     them reads partner (the partner type, or the partner or draining verdict) does every other service and operator
+     entry gain the peer, and the other terminators are waited for; a peer of a partner root stays on its two lanes, and
+     rows that cannot be read federate nothing more (the run then ends with exit 3 after step 7);
   7. takes the delivered licence key once (GET .../frame-invitations/<id>/licence-key), writes it into the stack's env
      file as FEDERATION_LICENSE_KEY and recreates the registry alone (--no-licence stops before this).
 The printed lines are [1/7] to [7/7]; PUBLIC_DOCS/FRAME_FEDERATION.md lists every call both frames make, in order.
@@ -279,6 +297,40 @@ def parse_entry_show(text: str) -> List[dict]:
     return out
 
 
+# V0685 85-B3X: a frame of a partner root is federated with the entries its two lanes need and with nothing else (the
+# registry's services/frame_test_provisioner.py: PARTNER_LANE_SERVICES, PARTNER_LANE_SUFFIXES, partner_lane_entry).
+# Before the invitation this frame cannot tell which kind of peer it invites (the approver's licence is judged at
+# finalize), so step 3 federates the lane entries alone and step 6 the others, once this frame's own rows for the peer
+# read not partner (frame_invitations._row_is_partner: the partner type, or the partner or draining verdict).
+PARTNER_LANE_SERVICES = ("service/registry", "service/teg-layer")
+PARTNER_LANE_SUFFIXES = ("-registry", "-nginx-teg", "-nginx-federation")
+PARTNER_TYPE = "partner"
+PARTNER_VERDICTS = ("partner", "draining")
+
+
+def partner_lane_entry(path: str) -> bool:
+    """Is the workload entry at `path` (the SPIFFE id's path) one a frame of a partner root is federated with?"""
+    if path in PARTNER_LANE_SERVICES:
+        return True
+    name = path[len("service/"):] if path.startswith("service/") else ""
+    return bool(name) and "/" not in name and any(name.endswith(s) and len(name) > len(s)
+                                                  for s in PARTNER_LANE_SUFFIXES)
+
+
+def never_federated(path: str) -> bool:
+    """The registry's frame_test_provisioner.never_federated: the data identity and the broker (`service/<f>-redpanda`)
+    keep the frame's own root alone in their bundle, so no peer's SPIRE can mint a certificate they accept."""
+    if path == "service/data":
+        return True
+    name = path[len("service/"):] if path.startswith("service/") else ""
+    return bool(name) and "/" not in name and name.endswith("-redpanda") and len(name) > len("-redpanda")
+
+
+def lane_terminators(terminators: List[str]) -> List[str]:
+    """The terminators whose cert-writer identity (`service/<container>`) is a lane entry."""
+    return [c for c in terminators if partner_lane_entry(f"service/{c}")]
+
+
 def merge_federates_with(existing: List[str], wanted: List[str]) -> List[str]:
     out: List[str] = []
     for td in list(existing or []) + list(wanted or []):
@@ -311,19 +363,28 @@ def entry_update_argv(entry: dict, federates_with: List[str]) -> List[str]:
     return argv
 
 
-def federate_entries(exec_fn: Callable[[List[str]], Tuple[int, str]], peer_td: str) -> dict:
+def federate_entries(exec_fn: Callable[[List[str]], Tuple[int, str]], peer_td: str, *,
+                     lanes_only: bool = False, added: Optional[list] = None) -> dict:
     """Add peer_td to every service and operator workload entry (frame_test_provisioner.federate_frame_workload_entries):
-    the data identity is never federated, agent identities are skipped, an entry already federated counts as `already`."""
+    the data identity and the broker are never federated (never_federated), agent identities are skipped, an entry
+    already federated counts as `already`. V0685 85-B3X: `lanes_only` adds it to the lane entries alone (partner_lane_entry; never an operator's entry); every
+    other entry counts as `held` and is left as it is. V0685 85-B3X: an `added` list gains each entry this call updated,
+    with the federatesWith list it had before (undo_import gives it back)."""
     peer_td = normalize_td(peer_td)
     rc, text = exec_fn([SPIRE_BIN, "entry", "show"])
     if rc != 0:
         raise StepFailed(f"`spire-server entry show` failed (rc={rc}): {text.strip()[:200]}")
     detail = {"peer": peer_td, "updated": 0, "already": 0, "failed": [], "skipped": 0}
+    if lanes_only:
+        detail.update(lanes_only=True, held=0)
     for e in parse_entry_show(text):
         sid = e.get("spiffe_id", "")
         path = sid.split("://", 1)[-1].split("/", 1)[-1] if "://" in sid else sid
-        if path == "service/data" or not (path.startswith("service/") or path.startswith("operator/")):
+        if never_federated(path) or not (path.startswith("service/") or path.startswith("operator/")):
             detail["skipped"] += 1
+            continue
+        if lanes_only and not partner_lane_entry(path):
+            detail["held"] += 1
             continue
         if peer_td in e.get("federates_with", []):
             detail["already"] += 1
@@ -332,6 +393,8 @@ def federate_entries(exec_fn: Callable[[List[str]], Tuple[int, str]], peer_td: s
         rc, out = exec_fn(argv)
         if rc == 0:
             detail["updated"] += 1
+            if added is not None:
+                added.append({"entry": e, "prior": list(e.get("federates_with", []))})
         else:
             detail["failed"].append(f"{sid} rc={rc}: {out.strip()[:160]}")
     return detail
@@ -414,7 +477,7 @@ def roots_held(exec_in: Callable[[str, List[str]], Tuple[int, str]], containers:
 
 
 def wait_for_peer_roots(exec_in, containers: List[str], cert_dir: str, fps: List[str], refresh_sec: int, *,
-                        clock=time.monotonic, sleep=time.sleep, log=print) -> float:
+                        clock=time.monotonic, sleep=time.sleep, log=print, cert_writer: Optional[str] = None) -> float:
     """Wait until every container's bundle carries the peer's roots; returns the seconds it took (0.0 when they were
     already there). Raises TimedOut naming the root and the cert-writer's clock only when the root is really missing."""
     start = clock()
@@ -432,8 +495,8 @@ def wait_for_peer_roots(exec_in, containers: List[str], cert_dir: str, fps: List
                 f"{', '.join(pending)} {'does' if len(pending) == 1 else 'do'} not carry the peer's root "
                 f"(sha256 {', '.join(fp[:16] for fp in fps)}) after {2 * refresh_sec + ROOT_WAIT_MARGIN_SEC} s; "
                 f"the cert-writer copies the bundle every FT_CW_REFRESH_SEC={refresh_sec} s "
-                f"(docker logs {containers[0].rsplit('-', 2)[0]}-cert-writer), check it runs, then re-run this "
-                f"command (every step is idempotent).")
+                f"(docker logs {cert_writer or containers[0].rsplit('-', 2)[0] + '-cert-writer'}), check it runs, then "
+                f"re-run this command (every step is idempotent).")
         line = "    waiting for the peer's root: " + ", ".join(
             f"{c}={'held' if held.get(c) else ('no answer' if held.get(c) is None else 'not yet')}" for c in containers)
         if line != said or clock() - said_at >= 30:
@@ -557,7 +620,9 @@ def docker_cp(src: str, container: str, dest: str) -> None:
 
 
 def http(method: str, url: str, *, body: Optional[dict] = None, form: Optional[dict] = None,
-         headers: Optional[dict] = None, verify: bool = True, timeout: int = HTTP_TIMEOUT) -> Tuple[int, str]:
+         headers: Optional[dict] = None, verify: bool = True, timeout: int = HTTP_TIMEOUT,
+         resp_headers: Optional[dict] = None) -> Tuple[int, str]:
+    """(status, body); a `resp_headers` dict is filled with the answer's headers, by lowercase name."""
     data = None
     hdrs = {"Accept": "application/json", **(headers or {})}
     if form is not None:
@@ -570,8 +635,12 @@ def http(method: str, url: str, *, body: Optional[dict] = None, form: Optional[d
     req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+            if resp_headers is not None:
+                resp_headers.update({k.lower(): v for k, v in r.headers.items()})
             return r.status, r.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as e:
+        if resp_headers is not None and e.headers is not None:
+            resp_headers.update({k.lower(): v for k, v in e.headers.items()})
         return e.code, e.read().decode("utf-8", errors="replace")
     except (urllib.error.URLError, OSError, ssl.SSLError) as e:
         return 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}"
@@ -595,7 +664,8 @@ def step1_facts(stack_dir: str, log=print) -> Facts:
     return f
 
 
-def step2_peer(with_url: str, override_endpoint: Optional[str], own_td: str, log=print) -> Tuple[str, str]:
+def step2_peer(with_url: str, override_endpoint: Optional[str], own_td: str, log=print) -> Tuple[str, str, dict]:
+    """(trust domain, bundle endpoint, the card as read): V0685 85-B3X: the card goes to the binding route (step 3)."""
     base = with_url.strip().rstrip("/")
     if not base.lower().startswith("https://"):
         raise Refused(f"--with must be the peer's https console URL, not {with_url}.")
@@ -622,11 +692,109 @@ def step2_peer(with_url: str, override_endpoint: Optional[str], own_td: str, log
         raise Refused(why)
     log(f"[2/7] peer {td}: bundle endpoint {ep} (from {source}); the relationship will dial "
         f"{spire_endpoint_from_url(ep)} as spiffe://{td}/spire/server")
-    return td, ep
+    return td, ep, card
 
 
-def step3_import(facts: Facts, peer_td: str, endpoint: str, *, exec_in=docker_exec, cp=docker_cp, fetch=http,
-                 log=print) -> dict:
+# V0685 85-B3X: the issuer binding before an import. One call of the binding route waits at most BINDING_WAIT_SEC (its
+# `wait`; the route takes at most 30) for every worker of the registry and of its TEG to honour a new hold; a 409 with
+# Retry-After is asked again until BINDING_TOTAL_SEC have passed.
+BINDING_WAIT_SEC = 15
+BINDING_TOTAL_SEC = 180
+# V0685 85-B3X: how long step 4 waits at least for the registry's view to file the peer's roots
+VIEW_WAIT_MIN_SEC = 120
+
+
+def retry_after_seconds(headers: Optional[dict]) -> Optional[int]:
+    """The Retry-After of an answer in whole seconds (at least 1); None when it carries none, or not a number."""
+    raw = str((headers or {}).get("retry-after") or "").strip()
+    try:
+        return max(1, int(float(raw))) if raw else None
+    except ValueError:
+        return None
+
+
+def held_trust_domain_refusal(peer_td: str, endpoint: str, *, held: bool, relationship: Optional[dict],
+                              held_roots: Optional[List[str]], roots: List[str]) -> Optional[str]:
+    """V0685 85-B3X: one sentence when this frame's SPIRE server already holds `peer_td` and this run cannot show it is
+    the same peer's unchanged bundle, else None. A trust domain it holds (a federated bundle, or a federation
+    relationship) is taken again only when its relationship dials the endpoint this run fetched from and the bundle it
+    holds carries the same roots as the one fetched now. A bundle held without a relationship cannot be told apart from
+    another peer's; a held bundle whose roots differ is left to the relationship's own refresh, which authenticates the
+    endpoint (this script's fetch does not)."""
+    td = normalize_td(peer_td)
+    if not held and relationship is None:
+        return None
+    if relationship is None:
+        return (f"this frame's SPIRE server holds a bundle for {td} and no federation relationship that says whose it "
+                f"is, so nothing was changed. If an earlier run stopped after setting it, remove it by hand "
+                f"(spire-server bundle delete -id spiffe://{td} -mode dissociate) and run again.")
+    have = spire_endpoint_from_url(relationship.get("url") or "").rstrip("/").lower()
+    want = spire_endpoint_from_url(endpoint).rstrip("/").lower()
+    if not have or have != want:
+        return (f"this frame already federates {td} with the bundle endpoint {relationship.get('url') or '(none)'}, not "
+                f"{endpoint}: another peer holds that trust domain here, so nothing was changed.")
+    if held and sorted(set(held_roots or [])) != sorted(set(roots or [])):
+        return (f"the bundle this frame holds for {td} carries other roots than the one {endpoint} serves now; its "
+                f"federation relationship refreshes it from that endpoint itself, so this run sets nothing over it and "
+                f"nothing was changed (run again once the relationship has refreshed it).")
+    return None
+
+
+def step3_binding(facts: Facts, peer_td: str, card: dict, endpoint: str, token: str, *, post=http_json,
+                  clock=time.monotonic, sleep=time.sleep, log=print, total_sec: float = BINDING_TOTAL_SEC) -> dict:
+    """V0685 85-B3X: before this frame's SPIRE server takes the peer's bundle, the frame's registry is asked for the
+    issuer binding (POST /api/v1/admin/federation/partners/binding). It refuses a card that does not name the trust
+    domain, a trust domain one of its rows holds for another peer, and a frame of a partner root without a certificate
+    of that root naming the trust domain; for a frame of a partner root, or a peer this network has not verified as one
+    of its frames, it holds the binding here and on its TEG and reads both back. 200: its answer (what was held, nothing
+    when nothing needs it). 409 with Retry-After: asked again after that many seconds until `total_sec` have passed
+    (TimedOut). 409 without it: Refused. Anything else: StepFailed. Nothing is imported unless this returns."""
+    td = normalize_td(peer_td)
+    url = f"http://127.0.0.1:{facts.registry_port}{API}/admin/federation/partners/binding"
+    body = {"trust_domain": td, "card": card, "bundle_endpoint": endpoint, "wait": BINDING_WAIT_SEC}
+    deadline = clock() + total_sec
+    while True:
+        hdrs: Dict[str, str] = {}
+        st, data = post("POST", url, headers={"Authorization": f"Bearer {token}"}, body=body, resp_headers=hdrs)
+        detail = data.get("detail") if isinstance(data, dict) else data
+        if st == 200:
+            if not isinstance(data, dict) or normalize_td(str(data.get("trust_domain") or "")) != td:
+                raise StepFailed(f"[3/7] the binding route answered 200 without the binding's answer for {td} "
+                                 f"({str(data)[:200]}); nothing was imported")
+            held = [str(h) for h in (data.get("held") or [])]
+            log(f"[3/7] issuer binding for {td}: "
+                + (f"held for {', '.join(held)} here and on this frame's TEG, and read back" if held
+                   else "nothing to hold (a frame this network verified, or no partner root in this network's list)")
+                + (f"; partner root {data.get('partner_root')}" if data.get("partner_root") else ""))
+            return data
+        if st == 409:
+            retry = retry_after_seconds(hdrs)
+            if retry is None:
+                raise Refused(f"[3/7] this frame's registry refuses the import of {td}'s bundle: {str(detail)[:400]}")
+            if clock() + retry > deadline:
+                raise TimedOut(f"[3/7] the issuer binding for {td} was not honoured by every worker of this frame's "
+                               f"registry and TEG within {total_sec:g} s ({str(detail)[:200]}); nothing was imported; "
+                               f"run this command again")
+            log(f"    the issuer binding for {td} is not honoured everywhere yet; asking again in {retry} s")
+            sleep(retry)
+            continue
+        if st == 404:
+            raise StepFailed("[3/7] " + (
+                f"this registry is not a frame's own registry ({str(detail)[:160]}): run this on the frame's host"
+                if "mainframe_only" in str(detail) else
+                "this frame's registry has no binding route (POST /api/v1/admin/federation/partners/binding): its "
+                "image predates it; roll it before federating") + ". Nothing was imported")
+        raise StepFailed(f"[3/7] the binding route answered {st or 'no connection'}: {str(detail)[:300]}; nothing was "
+                         f"imported")
+
+
+def step3_import(facts: Facts, peer_td: str, endpoint: str, *, binding: Callable[[], dict], exec_in=docker_exec,
+                 cp=docker_cp, fetch=http, log=print, refresh: Optional[Callable[[], object]] = None) -> dict:
+    """V0685 85-B3X: the bundle is fetched and this frame's SPIRE server read first (a trust domain it holds and this run
+    cannot show to be the same peer's unchanged bundle is refused: held_trust_domain_refusal); `binding` (step3_binding)
+    puts the issuer binding on before anything is imported; a failure after the bundle was set undoes what this run
+    added (undo_import, then `refresh`)."""
+    peer_td = normalize_td(peer_td)
     st, body = fetch("GET", endpoint, verify=False)   # the approver's posture: a SPIRE-issued cert, no public CA
     if st != 200 or not body.strip():
         hint = ""
@@ -648,66 +816,175 @@ def step3_import(facts: Facts, peer_td: str, endpoint: str, *, exec_in=docker_ex
         if not keys:
             raise StepFailed(f"{endpoint} answered 200 but not a SPIFFE bundle (no `keys`): the address is a console or "
                              f"a lane, not the SPIRE bundle endpoint; pass --peer-bundle-endpoint with the right one.")
+    roots = bundle_root_fingerprints(body, fmt)
     rc, listing = exec_in(facts.spire_container, [SPIRE_BIN, "bundle", "list"])
     if rc != 0:
         raise StepFailed(f"`spire-server bundle list` in {facts.spire_container} failed (rc={rc}): is the container "
                          f"running and is this host the frame's host?")
     already_held = peer_td in parse_bundle_list(listing)
-    staged = bundle_stage_path(peer_td, fmt)
-    with tempfile.NamedTemporaryFile("w", suffix=f".{fmt}", delete=False) as tmp:
-        tmp.write(body)
-        local = tmp.name
-    try:
-        cp(local, facts.spire_container, staged)
-    finally:
-        try:
-            os.unlink(local)
-        except OSError:
-            pass
-    rc, out = exec_in(facts.spire_container, bundle_set_argv(peer_td, staged, fmt))
-    if rc != 0:
-        raise StepFailed(f"`spire-server bundle set` for {peer_td} failed (rc={rc}): {out.strip()[:200]}")
     rc, fl = exec_in(facts.spire_container, [SPIRE_BIN, "federation", "list"])
     if rc != 0:
         raise StepFailed(f"`spire-server federation list` failed (rc={rc}): {fl.strip()[:200]}")
-    decision, argv, detail = plan_relationship(parse_federation_list(fl), peer_td, endpoint)
-    if decision == "create":
-        rc, out = exec_in(facts.spire_container, argv)
+    existing = parse_federation_list(fl)
+    held_roots: Optional[List[str]] = None
+    if already_held:
+        rc, pem = exec_in(facts.spire_container, [SPIRE_BIN, "bundle", "list", "-id", f"spiffe://{peer_td}", "-format", "pem"])
         if rc != 0:
-            raise StepFailed(f"`spire-server federation create` for {peer_td} failed (rc={rc}): {out.strip()[:200]}")
-    elif decision == "skip":
-        raise StepFailed(f"no SPIRE endpoint could be derived from {endpoint}.")
-    entries = federate_entries(lambda argv: exec_in(facts.spire_container, argv), peer_td)
-    log(f"[3/7] bundle for {peer_td}: {len(body)} bytes ({fmt}), set into {facts.spire_container}"
-        f"{' (root already held)' if already_held else ''}; relationship {decision} "
-        f"({detail.get('url') or detail.get('reason') or 'as listed'}, {detail.get('profile') or FEDERATION_PROFILE}); "
-        f"workload entries updated {entries['updated']}, already {entries['already']}, skipped {entries['skipped']}"
-        + (f", FAILED {len(entries['failed'])}: {'; '.join(entries['failed'])[:300]}" if entries["failed"] else ""))
-    if entries["failed"]:
-        raise StepFailed(f"{len(entries['failed'])} workload entry update(s) failed; see the line above.")
-    return {"format": fmt, "already_held": already_held, "relationship": decision, "entries": entries,
-            "roots": bundle_root_fingerprints(body, fmt)}
+            raise StepFailed(f"`spire-server bundle list -id spiffe://{peer_td}` failed (rc={rc}): {pem.strip()[:200]}; "
+                             f"nothing was changed")
+        held_roots = pem_fingerprints(pem)
+    why = held_trust_domain_refusal(peer_td, endpoint, held=already_held, relationship=existing.get(peer_td),
+                                    held_roots=held_roots, roots=roots)
+    if why:
+        raise Refused(f"[3/7] {why}")
+    held = binding()                                   # refuses, fails or times out with nothing imported
+    imported = {"format": fmt, "already_held": already_held, "relationship": None, "bundle_set": False,
+                "entries_added": [], "roots": roots, "binding": held}
+    try:
+        staged = bundle_stage_path(peer_td, fmt)
+        with tempfile.NamedTemporaryFile("w", suffix=f".{fmt}", delete=False) as tmp:
+            tmp.write(body)
+            local = tmp.name
+        try:
+            cp(local, facts.spire_container, staged)
+        finally:
+            try:
+                os.unlink(local)
+            except OSError:
+                pass
+        rc, out = exec_in(facts.spire_container, bundle_set_argv(peer_td, staged, fmt))
+        if rc != 0:
+            raise StepFailed(f"`spire-server bundle set` for {peer_td} failed (rc={rc}): {out.strip()[:200]}")
+        imported["bundle_set"] = True
+        decision, argv, detail = plan_relationship(existing, peer_td, endpoint)
+        if decision == "create":
+            rc, out = exec_in(facts.spire_container, argv)
+            if rc != 0:
+                raise StepFailed(f"`spire-server federation create` for {peer_td} failed (rc={rc}): {out.strip()[:200]}")
+        elif decision == "skip":
+            raise StepFailed(f"no SPIRE endpoint could be derived from {endpoint}.")
+        imported["relationship"] = decision
+        entries = federate_entries(lambda argv: exec_in(facts.spire_container, argv), peer_td, lanes_only=True,
+                                   added=imported["entries_added"])
+        imported["entries"] = entries
+        log(f"[3/7] bundle for {peer_td}: {len(body)} bytes ({fmt}), set into {facts.spire_container}"
+            f"{' (root already held)' if already_held else ''}; relationship {decision} "
+            f"({detail.get('url') or detail.get('reason') or 'as listed'}, {detail.get('profile') or FEDERATION_PROFILE}); "
+            f"the lanes' workload entries updated {entries['updated']}, already {entries['already']}; held until the "
+            f"invitation completed {entries['held']}; skipped {entries['skipped']}"
+            + (f", FAILED {len(entries['failed'])}: {'; '.join(entries['failed'])[:300]}" if entries["failed"] else ""))
+        if entries["failed"]:
+            raise StepFailed(f"{len(entries['failed'])} workload entry update(s) failed; see the line above.")
+    except StepFailed as exc:
+        if not (imported["bundle_set"] or imported["entries_added"]):
+            raise
+        left = undo_import(facts, peer_td, imported, exec_in=exec_in, log=log, tag="[3/7]", refresh=refresh)
+        raise StepFailed(f"{exc} What this run added was undone"
+                         + (f", except what is left to do by hand: {'; '.join(left)}" if left else ".")) from exc
+    return imported
 
 
 def step4_roots(facts: Facts, before: Dict[str, Optional[int]], already_held: bool, *, roots: Optional[List[str]] = None,
-                exec_in=docker_exec, log=print, clock=time.monotonic, sleep=time.sleep) -> None:
+                exec_in=docker_exec, log=print, clock=time.monotonic, sleep=time.sleep,
+                containers: Optional[List[str]] = None, tag: str = "[4/7] roots") -> None:
+    """V0685 85-B3X: the lane terminators (lane_terminators), unless `containers` names others (step 6's)."""
+    if containers is None:
+        containers = lane_terminators(facts.terminators)
+        if not containers:
+            raise StepFailed(f"the compose names none of the lane terminators ({facts.name}-nginx-federation, "
+                             f"{facts.name}-nginx-teg, {facts.name}-registry), so no lane could carry the peer's root; "
+                             f"this does not look like a frame rendered from templates/frame-test.")
     if roots:                                               # V0653 (ao) item 1: the peer's root itself, by fingerprint
-        took = wait_for_peer_roots(exec_in, facts.terminators, facts.cert_dir, roots, facts.refresh_sec,
-                                   clock=clock, sleep=sleep, log=log)
+        took = wait_for_peer_roots(exec_in, containers, facts.cert_dir, roots, facts.refresh_sec,
+                                   clock=clock, sleep=sleep, log=log,
+                                   cert_writer=f"{facts.name}-cert-writer" if getattr(facts, "name", "") else None)
         fp = ", ".join(r[:16] for r in roots)
         if took <= 0:
-            log(f"[4/7] roots: the peer's root (sha256 {fp}) is already in every terminator's bundle "
-                f"({', '.join(facts.terminators)}); nothing to wait for")
+            log(f"{tag}: the peer's root (sha256 {fp}) is already in every terminator's bundle "
+                f"({', '.join(containers)}); nothing to wait for")
         else:
-            log(f"[4/7] roots: the peer's root (sha256 {fp}) reached every terminator's bundle after {int(took)} s")
+            log(f"{tag}: the peer's root (sha256 {fp}) reached every terminator's bundle after {int(took)} s "
+                f"({', '.join(containers)})")
         return
     if already_held:
-        now = root_counts(exec_in, facts.terminators, facts.cert_dir)
-        log(f"[4/7] roots: the peer root was already held, the terminators carry "
+        now = root_counts(exec_in, containers, facts.cert_dir)
+        log(f"{tag}: the peer root was already held, the terminators carry "
             f"{', '.join(f'{c}={n}' for c, n in now.items())}; nothing to wait for")
         return
-    now = wait_for_roots(exec_in, facts.terminators, facts.cert_dir, before, facts.refresh_sec, log=log)
-    log(f"[4/7] roots: {', '.join(f'{c} {before.get(c)}->{now.get(c)}' for c in facts.terminators)}")
+    now = wait_for_roots(exec_in, containers, facts.cert_dir, before, facts.refresh_sec, log=log)
+    log(f"{tag}: {', '.join(f'{c} {before.get(c)}->{now.get(c)}' for c in containers)}")
+
+
+def refresh_view(facts: Facts, token: str, *, post=http_json) -> str:
+    """V0685 85-B3X: the registry reads its SVID and trust bundles again at once (POST /api/v1/admin/svid/refresh): the
+    worker that answers does, every other one at its next view period. Said in a few words; a refusal is not an error
+    (the workers read them on their own)."""
+    st, data = post("POST", f"http://127.0.0.1:{facts.registry_port}{API}/admin/svid/refresh",
+                    headers={"Authorization": f"Bearer {token}"})
+    if st == 200:
+        return "it read its trust bundles again at once"
+    detail = data.get("detail") if isinstance(data, dict) else data
+    return (f"its refresh answered {st or 'no connection'} ({str(detail)[:120]}); its workers read them at their own "
+            f"period")
+
+
+def view_roots(snapshot: object, peer_td: str) -> Optional[List[str]]:
+    """The roots the registry's view files under `peer_td` (bundle_domains of GET /api/v1/federation/licence/verdicts,
+    by the trust domain SPIRE filed each bundle under); None when it holds no view."""
+    bd = snapshot.get("bundle_domains") if isinstance(snapshot, dict) else None
+    if not isinstance(bd, dict):
+        return None
+    td = normalize_td(peer_td)
+    out: List[str] = []
+    for k, fps in bd.items():
+        if normalize_td(str(k)) == td and isinstance(fps, list):
+            out += [str(f).lower() for f in fps]
+    return out
+
+
+def step4_view(facts: Facts, peer_td: str, roots: Optional[List[str]], token: str, *, get=http_json, post=http_json,
+               clock=time.monotonic, sleep=time.sleep, log=print, wait_sec: Optional[float] = None) -> dict:
+    """V0685 85-B3X: after the import, the registry reads its trust bundles again (refresh_view), and the run goes on only
+    once its view (GET /api/v1/federation/licence/verdicts) files every root this run imported under the peer's trust
+    domain, and one view period (bundle_domains_refresh_seconds) more, so every worker has read them: a worker that binds
+    client certificates verifies the peer's only through it. A registry that holds no view and binds no certificate
+    goes on with a note; one that binds certificates and holds no view does not. TimedOut after `wait_sec` (default:
+    two view periods and a margin, at least VIEW_WAIT_MIN_SEC)."""
+    said = refresh_view(facts, token, post=post)
+    url = f"http://127.0.0.1:{facts.registry_port}{API}/federation/licence/verdicts"
+    want = {str(r).lower() for r in (roots or [])}
+    start = clock()
+    deadline = None if wait_sec is None else start + wait_sec
+    last = ""
+    while True:
+        st, snap = get("GET", url)
+        raw = snap.get("bundle_domains_refresh_seconds") if isinstance(snap, dict) else None
+        period = float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0 else None
+        if deadline is None:
+            deadline = start + max(VIEW_WAIT_MIN_SEC, 2 * (period or 60) + ROOT_WAIT_MARGIN_SEC)
+        have = view_roots(snap, peer_td) if st == 200 else None
+        if have is not None and (want <= set(have) if want else bool(have)):
+            if period:
+                sleep(period)
+            log(f"[4/7] view: this frame's registry files the peer's roots under {peer_td} ({said})"
+                + (f"; one view period ({int(period)} s) more, so every worker has read them" if period else ""))
+            return {"listed": True, "period": period}
+        if st == 200 and have is None and isinstance(snap, dict) and snap.get("binding_on") is False:
+            log(f"[4/7] view: this frame's registry holds no view by trust domain and binds no client certificate now "
+                f"({said}); nothing waits on it")
+            return {"listed": None, "period": period}
+        now_what = (f"answered {st or 'no connection'}" if st != 200 else
+                    "holds no view by trust domain and binds client certificates" if have is None else
+                    f"files {len(set(have) & want)} of the {len(want)} root(s) under {peer_td}")
+        if now_what != last:
+            log(f"    the registry's view: {now_what}")
+            last = now_what
+        if clock() >= deadline:
+            raise TimedOut(f"[4/7] this frame's registry does not file the peer's roots under {peer_td} after "
+                           f"{int(clock() - start)} s (it {now_what}); until it does, a worker that binds client "
+                           f"certificates refuses the peer's. `docker logs {facts.name}-registry` says why; re-run this "
+                           f"command (every step is idempotent).")
+        sleep(POLL_SEC)
 
 
 def admin_login(facts: Facts, email: str, password: str, *, post=http_json) -> str:
@@ -741,11 +1018,14 @@ def existing_outbound(facts: Facts, target: str, token: str, *, get=http_json) -
     return pick_resumable(rows, target)
 
 
-def undo_import(facts: Facts, peer_td: str, imported: dict, *, exec_in=docker_exec, log=print) -> List[str]:
-    """Undo what step 3 added in THIS run, after the peer refused: the relationship it created, and the bundle it set when
-    this frame held none before (`-mode dissociate` also takes the peer out of the workload entries step 3 federated;
-    they could federate with it only once the bundle existed, so nothing older is touched). Returns what is left to do
-    by hand (empty when everything was undone)."""
+def undo_import(facts: Facts, peer_td: str, imported: dict, *, exec_in=docker_exec, log=print, tag: str = "[5/7]",
+                refresh: Optional[Callable[[], object]] = None) -> List[str]:
+    """Undo what step 3 added in THIS run, after the peer refused (or, V0685 85-B3X, when step 3 failed after the bundle
+    was set): the relationship it created, and the bundle it set when this frame held none before (`-mode dissociate`
+    also takes the peer out of the workload entries step 3 federated; they could federate with it only once the bundle
+    existed, so nothing older is touched). V0685 85-B3X: a bundle held before the run (the same peer's unchanged bundle)
+    stays, and each workload entry this run federated gets back the list it had; then the registry reads its trust
+    bundles again (`refresh`). Returns what is left to do by hand (empty when everything was undone)."""
     left = []
     td = normalize_td(peer_td)
     if imported.get("relationship") == "create":
@@ -753,10 +1033,23 @@ def undo_import(facts: Facts, peer_td: str, imported: dict, *, exec_in=docker_ex
         if rc != 0:
             left.append(f"docker exec {facts.spire_container} {SPIRE_BIN} federation delete -id spiffe://{td}  ({out.strip()[:120]})")
     if not imported.get("already_held"):
-        rc, out = exec_in(facts.spire_container, [SPIRE_BIN, "bundle", "delete", "-id", f"spiffe://{td}", "-mode", "dissociate"])
-        if rc != 0:
-            left.append(f"docker exec {facts.spire_container} {SPIRE_BIN} bundle delete -id spiffe://{td} -mode dissociate  ({out.strip()[:120]})")
-    log("[5/7] this frame's half undone: " + ("everything step 3 added" if not left else f"{len(left)} step(s) left, by hand: "
+        if imported.get("bundle_set", True):
+            rc, out = exec_in(facts.spire_container, [SPIRE_BIN, "bundle", "delete", "-id", f"spiffe://{td}", "-mode", "dissociate"])
+            if rc != 0:
+                left.append(f"docker exec {facts.spire_container} {SPIRE_BIN} bundle delete -id spiffe://{td} -mode dissociate  ({out.strip()[:120]})")
+    else:
+        for added in imported.get("entries_added") or []:
+            entry, prior = added.get("entry") or {}, added.get("prior") or []
+            rc, out = exec_in(facts.spire_container, entry_update_argv(entry, prior))
+            if rc != 0:
+                left.append(f"docker exec {facts.spire_container} {SPIRE_BIN} entry update -entryID {entry.get('entry_id')} "
+                            f"... with spiffe://{td} taken out of its -federatesWith  ({out.strip()[:120]})")
+    if refresh is not None:
+        try:
+            refresh()
+        except Exception:  # noqa: BLE001  the registry reads its trust bundles again at its own period
+            pass
+    log(f"{tag} this frame's half undone: " + ("everything step 3 added" if not left else f"{len(left)} step(s) left, by hand: "
         + "; ".join(left)) + " (the terminators drop the root at the cert-writers' next cycle)")
     return left
 
@@ -809,6 +1102,62 @@ def step6_wait(facts: Facts, inv_id: str, token: str, timeout_min: float, *, get
                            f"peer's admin has not approved it yet, or its callback to this frame has not landed; re-run "
                            f"this command later (it resumes at the wait).")
         sleep(POLL_SEC)
+
+
+def row_is_partner(row: dict) -> bool:
+    """The registry's frame_invitations._row_is_partner on a row as the licence status lists it."""
+    return (str(row.get("peer_type") or "").strip().lower() == PARTNER_TYPE
+            or str(row.get("licence_state") or "").strip().lower() in PARTNER_VERDICTS)
+
+
+def own_rows_for_peer(facts: Facts, peer_td: str, token: str, *, get=http_json) -> Tuple[Optional[bool], str]:
+    """V0685 85-B3X: what this frame's own ACTIVE rows for the peer's trust domain say, read from its admin licence
+    status (GET /api/v1/admin/federation/licence/status lists every ACTIVE row with its type and verdict). (True, what)
+    when any reads partner, (False, what) when every one reads otherwise, (None, why) when they cannot be read: another
+    answer or shape, or no row names the peer."""
+    st, data = get("GET", f"http://127.0.0.1:{facts.registry_port}{API}/admin/federation/licence/status",
+                   headers={"Authorization": f"Bearer {token}"})
+    if st != 200 or not isinstance(data, dict) or not isinstance(data.get("peers"), list):
+        detail = data.get("detail") if isinstance(data, dict) else data
+        return None, f"GET /api/v1/admin/federation/licence/status answered {st or 'no connection'}: {str(detail)[:200]}"
+    td = normalize_td(peer_td)
+    rows = [r for r in data["peers"] if isinstance(r, dict) and normalize_td(str(r.get("trust_domain") or "")) == td]
+    if not rows:
+        return None, f"no ACTIVE row of this frame names {td}"
+    what = "; ".join(f"{r.get('name')}: type {r.get('peer_type')}, verdict {r.get('licence_state')}" for r in rows)
+    return any(row_is_partner(r) for r in rows), what
+
+
+def step6_rest(facts: Facts, peer_td: str, token: str, *, get=http_json, exec_in=docker_exec, log=print) -> dict:
+    """V0685 85-B3X: once the invitation completed, every other service and operator entry gains the peer, but only when
+    this frame's own rows for it read not partner; a peer of a partner root stays on its two lanes, and rows that cannot
+    be read federate nothing more. Never raises for a row or an entry: the caller applies the licence first, then ends
+    the run on `left`."""
+    partner, what = own_rows_for_peer(facts, peer_td, token, get=get)
+    if partner is None:
+        log(f"[6/7] this frame's rows for {peer_td} could not be read ({what}): no other entry is federated with the peer")
+        return {"partner": None, "what": what,
+                "left": f"this frame's rows for {peer_td} could not be read ({what}), so only the two lanes are federated "
+                        f"with the peer; re-run this command with --no-licence once they can (every step is idempotent)."}
+    if partner:
+        log(f"[6/7] this frame's rows for {peer_td} read partner ({what}): the peer stays on its two lanes, no other entry "
+            f"is federated with it")
+        return {"partner": True, "what": what, "left": None}
+    entries = federate_entries(lambda argv: exec_in(facts.spire_container, argv), peer_td)
+    log(f"[6/7] this frame's rows for {peer_td} read not partner ({what}): the other workload entries updated "
+        f"{entries['updated']}, already {entries['already']}, skipped {entries['skipped']}"
+        + (f", FAILED {len(entries['failed'])}: {'; '.join(entries['failed'])[:300]}" if entries["failed"] else ""))
+    left = None
+    if entries["failed"]:
+        left = (f"{len(entries['failed'])} workload entry update(s) failed after the invitation completed (see the [6/7] "
+                f"line); re-run this command with --no-licence (every step is idempotent).")
+    return {"partner": False, "what": what, "entries": entries, "left": left}
+
+
+def other_terminators(terminators: List[str]) -> List[str]:
+    """The terminators step 4 did not wait for: the ones step 6 federates once the rows read not partner."""
+    lanes = lane_terminators(terminators)
+    return [c for c in terminators if c not in lanes]
 
 
 def upsert_env_line(text: str, key: str, value: str) -> str:
@@ -900,28 +1249,47 @@ def main(argv: Optional[List[str]] = None) -> int:
     a = ap.parse_args(argv)
     try:
         facts = step1_facts(a.stack_dir)
-        peer_td, endpoint = step2_peer(a.with_url, a.peer_bundle_endpoint, facts.trust_domain)
+        peer_td, endpoint, card = step2_peer(a.with_url, a.peer_bundle_endpoint, facts.trust_domain)
         if a.dry_run:
             _, argv_create, _ = plan_relationship({}, peer_td, endpoint)
             print("[dry-run] would run, in this order (the bundle's format, spiffe or pem, is decided at the fetch):")
+            print(f"    POST http://127.0.0.1:{facts.registry_port}{API}/auth/login (the frame admin)")
+            print(f"    GET {endpoint} (the peer's bundle); docker exec {facts.spire_container} {SPIRE_BIN} bundle list / "
+                  f"federation list (a trust domain this frame already holds is refused unless it is the same peer's "
+                  f"unchanged bundle)")
+            print(f"    POST http://127.0.0.1:{facts.registry_port}{API}/admin/federation/partners/binding "
+                  f"trust_domain={peer_td} bundle_endpoint={endpoint} (the issuer binding, here and on the TEG, before "
+                  f"anything is imported)")
             print(f"    docker cp <bundle> {facts.spire_container}:{bundle_stage_path(peer_td, 'spiffe')}")
             print("    docker exec " + facts.spire_container + " " + " ".join(bundle_set_argv(peer_td, bundle_stage_path(peer_td, 'spiffe'), 'spiffe')))
             print("    docker exec " + facts.spire_container + " " + " ".join(argv_create or []))
-            print(f"    docker exec {facts.spire_container} {SPIRE_BIN} entry show / entry update -federatesWith spiffe://{peer_td} ...")
-            print(f"    wait for {', '.join(facts.terminators)} to gain the root ({facts.cert_dir}/{BUNDLE_FILE}, up to "
-                  f"{2 * facts.refresh_sec + ROOT_WAIT_MARGIN_SEC} s)")
+            print(f"    docker exec {facts.spire_container} {SPIRE_BIN} entry show / entry update -federatesWith spiffe://{peer_td} "
+                  f"... (the lanes' entries)")
+            print(f"    wait for {', '.join(lane_terminators(facts.terminators))} to gain the root ({facts.cert_dir}/{BUNDLE_FILE}, "
+                  f"up to {2 * facts.refresh_sec + ROOT_WAIT_MARGIN_SEC} s)")
+            print(f"    POST http://127.0.0.1:{facts.registry_port}{API}/admin/svid/refresh, then GET "
+                  f"http://127.0.0.1:{facts.registry_port}{API}/federation/licence/verdicts until bundle_domains files "
+                  f"the peer's roots under {peer_td}, and one view period more")
             print(f"    POST http://127.0.0.1:{facts.registry_port}{API}/admin/federation/frame-invitations/outbound "
                   f"target_registry_url={a.with_url.rstrip('/')} spire_bundle_imported=true")
+            print(f"    once it completed: GET http://127.0.0.1:{facts.registry_port}{API}/admin/federation/licence/status; "
+                  f"when no row for {peer_td} reads partner, entry update -federatesWith spiffe://{peer_td} on every other "
+                  f"service and operator entry, then wait for {', '.join(other_terminators(facts.terminators)) or 'no other terminator'}")
             return 0
         if not a.admin_secret_file:
             raise Refused("pass --admin-secret-file <the .<frame>_frame_admin.secret.json the standup wrote> "
                           "(or set FRAME_ADMIN_SECRET_FILE); the outbound invitation is an admin action on this frame.")
         email, password = read_admin_secret(a.admin_secret_file)
-        before = root_counts(docker_exec, facts.terminators, facts.cert_dir)
-        imported = step3_import(facts, peer_td, endpoint)
-        step4_roots(facts, before, imported["already_held"], roots=imported.get("roots"))
-        target = a.with_url.strip().rstrip("/")
+        # V0685 85-B3X: the issuer binding is an admin call on this frame, asked before anything is imported
         token = admin_login(facts, email, password)
+        before = root_counts(docker_exec, facts.terminators, facts.cert_dir)
+        imported = step3_import(facts, peer_td, endpoint,
+                                binding=lambda: step3_binding(facts, peer_td, card, endpoint, token),
+                                refresh=lambda: refresh_view(facts, token))
+        step4_roots(facts, before, imported["already_held"], roots=imported.get("roots"))
+        step4_view(facts, peer_td, imported.get("roots"), token)
+        target = a.with_url.strip().rstrip("/")
+        token = admin_login(facts, email, password)          # a fresh session for the invitation and its wait
         prior = None if a.fresh else existing_outbound(facts, target, token)
         if prior:
             inv_id = prior["id"]
@@ -933,7 +1301,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                                         a.description or f"outbound invitation to {target}")
             except PeerRefused:
                 if not a.keep_trust_on_refusal:
-                    undo_import(facts, peer_td, imported)
+                    undo_import(facts, peer_td, imported, refresh=lambda: refresh_view(facts, token))
                 raise
         inv = step6_wait(facts, inv_id, token, a.timeout_min)
         row = peer_row(facts, inv.get("peer_registry_id"))
@@ -941,10 +1309,25 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"[6/7] completed at {inv.get('completed_at')}: peer row id={inv.get('peer_registry_id')}"
               + (f" name={row.get('registry_name')} url={row.get('registry_url')}" if row else " (not in this frame's registry list yet)")
               + (f"; licence prefix {prefix}" if prefix else "; no licence prefix recorded (the peer issued none, or its image predates frame licences)"))
+        # V0685 85-B3X: the other entries only once this frame's own rows for the peer read not partner; the licence is
+        # applied whatever they read (its key is parked for an hour), and the run then ends on what is left
+        rest = step6_rest(facts, peer_td, token)
+        late: Optional[TimedOut] = None
+        others = other_terminators(facts.terminators)
+        if rest.get("partner") is False and not rest.get("left") and others:
+            try:
+                step4_roots(facts, before, imported["already_held"], roots=imported.get("roots"), containers=others,
+                            tag="[6/7] roots")
+            except TimedOut as e:
+                late = e
         if prefix and not a.no_licence:
             step7_licence(facts, inv_id, token)
         elif not prefix:
             print("[7/7] no licence to apply")
+        if rest.get("left"):
+            raise StepFailed(rest["left"])
+        if late is not None:
+            raise TimedOut(f"{late} (the licence step ran; re-run with --no-licence)")
         return 0
     except Refused as e:
         sys.stdout.flush()

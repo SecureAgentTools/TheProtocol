@@ -29,13 +29,15 @@ test('ourchat_handle_request_reply_block_unblock', async ({ page, context, steps
   const blocksOf = async (token: string) => listOf((await readBack(api, '/api/v1/chat/blocks', token)).body, 'blocks')
 
   await steps.run('b-claims-a-handle', 'ui:developer', async () => {
-    await openRoute(pageB, '/pocket/more')
+    // V0685 85-PM: the handle is a chat setting; Pocket's options page is Settings now, and the chat's gear opens these
+    await openRoute(pageB, '/pocket/ourchat')
+    await pageB.locator('[data-testid="os-you-settings"]').click()
     await pageB.locator('[data-testid="pm-handle"]').click()
     await pageB.locator('[data-testid="pm-handle-input"]').fill(handle)
     await pageB.locator('[data-testid="pm-handle-claim"]').click()
     await expect(pageB.locator('[data-testid="pm-handle-msg"]')).toContainText(/claimed/i)
     await steady(pageB)
-    await a11y(pageB, 'pocket-more-handle')
+    await a11y(pageB, 'pocket-chat-settings-handle')
     expect((await readBack(api, '/api/v1/chat/handles/me', devB.token)).body?.handle, 'the API keeps the handle').toBe(handle)
     return `@${handle}`
   })
@@ -105,12 +107,13 @@ test('ourchat_handle_request_reply_block_unblock', async ({ page, context, steps
   })
 
   await steps.run('a-lifts-the-block', 'ui:developer', async () => {
-    await openRoute(page, '/pocket/more')
+    await openRoute(page, '/pocket/ourchat')
+    await page.locator('[data-testid="os-you-settings"]').click()
     await page.locator('[data-testid="pm-blocks"]').click()
     const row = page.locator('[data-testid="pm-block-row"]')
     await expect(row).toHaveCount(1)
     await steady(page)
-    await a11y(page, 'pocket-more-blocks')
+    await a11y(page, 'pocket-chat-settings-blocks')
     await row.locator('[data-testid="pm-unblock"]').click()
     await expect(page.locator('[data-testid="pm-blocks-msg"]')).toContainText(/unblocked/i)
     await expect(row).toHaveCount(0)

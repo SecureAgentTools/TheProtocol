@@ -64,6 +64,25 @@ async function waitForAnchor(sel: string, budgetMs = 5000): Promise<HTMLElement 
 }
 
 /**
+ * Is the router already where a step's route says? A route may carry a query ('/pocket/needs-you?view=notices'): it is at
+ * the route when the PATH is the route's and every query value the route names is the one the address holds. V0685 85-PM3:
+ * the check compared the path with the whole string, so a step with a query was never "landed" after its own push: the
+ * step was shown centred without waiting for its anchor, and the pocket tour's alerts step never anchored in any walk.
+ * A route with no query behaves as before (the path alone).
+ */
+function _atRoute(route: string): boolean {
+  const cur = router.currentRoute.value
+  let want: URL
+  try { want = new URL(route, 'http://tour.invalid') } catch { return cur.path === route }
+  if (cur.path !== want.pathname) return false
+  for (const [k, v] of want.searchParams) {
+    const have = (cur.query as Record<string, unknown> | undefined)?.[k]
+    if (String(Array.isArray(have) ? have[0] : (have ?? '')) !== v) return false
+  }
+  return true
+}
+
+/**
  * Would the router's `requiresAgent` guard block/redirect a push to `path`?
  *
  * Mirrors router/index.ts: the guard fires when the TARGET route carries
@@ -143,7 +162,7 @@ export const useGuidedTourStore = defineStore('guidedTour', () => {
     }
 
     // 1. Route if needed.
-    if (step.route && router.currentRoute.value.path !== step.route) {
+    if (step.route && !_atRoute(step.route)) {
       // §OPGUIDE-7 — ASK THE ROUTE, NOT THE STEP.
       //
       // Five tours (staking, disputes, attestations, governance, token-economics) point at
@@ -174,7 +193,7 @@ export const useGuidedTourStore = defineStore('guidedTour', () => {
       // Verify we actually landed. `router.push` RESOLVES (it does not throw) on an
       // aborted or redirected navigation, so the only trustworthy signal is the current
       // route. Never continue as though we arrived.
-      if (router.currentRoute.value.path !== step.route) {
+      if (!_atRoute(step.route)) {
         if (_routeNeedsAgentButNoneActive(step.route) || step.requireAgent) {
           needsAgent.value = true
         } else {

@@ -187,6 +187,11 @@ async def two(monkeypatch, tmp_path):
         c.close()
     for eng in engines.values():
         await eng.dispose()
+    base = create_async_engine(URL)   # the schemas this fixture built go when it ends: a later test on this database must not meet their tables
+    async with base.begin() as conn:
+        for schema in ("host", "home",):
+            await conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
+    await base.dispose()
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────────────────────────────────────────────

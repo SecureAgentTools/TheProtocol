@@ -1923,7 +1923,10 @@ _PREF_KEYS = {"pocket.watchlist", "pocket.price_alerts", "pocket.assistant",
               "cockpit.dashboard",
               # V0662 sidebar: the paths a person pinned at the top of the console's sidebar ({"paths": [...]}).
               # What they see first, never what anything may do.
-              "console.nav_pins"}
+              "console.nav_pins",
+              # V0685 85-PM: Pocket's tab bar choice ({"v": 1, "places": [two of chat, market, work, agents, orgs, governance, desk, or null]}).
+              # Which two places sit between Needs you and Menu: what a person sees first, never what anything may do.
+              "pocket.menu"}
 _PREF_MAX_BYTES = 16 * 1024
 
 

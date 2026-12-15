@@ -5,9 +5,9 @@ import { hoverFacts } from './hoverFacts'
 const PLATE = { kind: 'regulated' as const, authority: 'Sample Authority', regulator: 'R', regulatorTrustDomain: 'r.example', jurisdiction: 'CH', domain: 'payments', expiresAt: null, demonstration: false }
 
 describe('the hover card\'s facts', () => {
-  it('a health or agent count nobody measured reads unknown, never 100% or 0', () => {
+  it('an agent count nobody measured reads unknown, never 0, and a health nobody measured is no row (null), never 100% or "unknown"', () => {
     const f = hoverFacts({ name: 'asia' })
-    expect(f.health).toBe('unknown')
+    expect(f.health).toBeNull()
     expect(f.agents).toBe('unknown')
     expect(f.status).toBe('UNKNOWN')
     expect(f.statusKnown).toBe(false)

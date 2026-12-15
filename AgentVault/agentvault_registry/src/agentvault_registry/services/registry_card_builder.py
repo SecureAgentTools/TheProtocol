@@ -46,7 +46,7 @@ from .. import models
 from .developer_population import a_developer_of_this_registry
 from ..es_ssl_helper import get_httpx_verify
 from ..config import settings
-from ..core.base_network_params import BOUNDED_PARAMS, LOCKED_PARAMS
+from ..core.base_network_params import BOUNDED_PARAMS, KIND_NETWORK, KIND_NONE, LOCKED_PARAMS, fee_limits
 
 logger = logging.getLogger(__name__)
 
@@ -1329,8 +1329,12 @@ async def _charged_intra_rates(db: AsyncSession) -> Dict[str, float]:
     from . import transaction_fee_service as _tfs
     try:
         rate = await _tfs.get_transaction_fee_service().get_current_rate(db)
+        # V0685 85-WI (D6-393): the velocity factor and the destination are charged from the document too, so the
+        # card states them as charged (1.0 and treasury_recycle on every frame whose document holds the defaults)
         return {"base_rate_percent": float(rate["base_rate_percent"]),
-                "max_rate_percent": float(rate["max_rate_percent"])}
+                "max_rate_percent": float(rate["max_rate_percent"]),
+                "velocity_scaling_factor": float(rate["velocity_scaling_factor"]),
+                "destination": str(rate["destination"])}
     except Exception as e:  # noqa: BLE001 — the fee service charges its own defaults when it cannot read the policy
         logger.warning("[RegistryCardBuilder] the fee service's rates could not be read (%s); "
                        "publishing its defaults", e)
@@ -1344,14 +1348,22 @@ async def _build_fees_block(intra_rates: Optional[Dict[str, float]] = None) -> D
                             "max_rate_percent": float(DEFAULT_MAX_RATE_PCT)}
     fee_cfg = await _fetch_fee_config()
     fee_collector_address = fee_cfg.get("fee_collection_address") or "teg:system:fee_collector"
+    # V0685 85-FL: the two flags are what the registry's fee limits say (core/base_network_params.fee_limits), the one
+    # function the write paths and the charge ask: the network's limits (every federated registry, and an operator whose
+    # frame states nothing) read customizable false and locked_by_network true, as before; an operator of a standalone
+    # frame is held to its frame's numbers (customizable false, locked_by_network false); a standalone registry has no
+    # fee limits (customizable true, locked_by_network false).
+    _lim = fee_limits()
     return {
         "intra_registry": {
             "base_rate_percent":         rates["base_rate_percent"],
             "max_rate_percent":          rates["max_rate_percent"],
-            "velocity_scaling_factor":   LOCKED_PARAMS.get("transaction_fees.velocity_scaling_factor", 1.0),
-            "destination":               LOCKED_PARAMS.get("transaction_fees.destination", "treasury_recycle"),
-            "customizable":              False,
-            "locked_by_network":         True,
+            "velocity_scaling_factor":   rates.get("velocity_scaling_factor",
+                                                   LOCKED_PARAMS.get("transaction_fees.velocity_scaling_factor", 1.0)),
+            "destination":               rates.get("destination",
+                                                   LOCKED_PARAMS.get("transaction_fees.destination", "treasury_recycle")),
+            "customizable":              _lim.kind == KIND_NONE,
+            "locked_by_network":         _lim.kind == KIND_NETWORK,
         },
         "cross_registry": {
             "base_rate_percent":         0.5,  # Hardcoded at cross_teg/protocol.py:270

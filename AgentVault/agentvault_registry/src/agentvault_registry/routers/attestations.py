@@ -81,15 +81,8 @@ _DEFAULT_EIGENTRUST_WEIGHTS: Dict[str, float] = {
     "contentSafetyAttestation/v2.0.0": 0.06,
 }
 
-try:
-    ZKP_DISPUTE_SLASH_REDUCTION = max(0.0, min(0.5, float(
-        os.environ.get("ZKP_DISPUTE_SLASH_REDUCTION", "0.1")
-    )))
-except (TypeError, ValueError):
-    ZKP_DISPUTE_SLASH_REDUCTION = 0.1
-
-# Cumulative cap on slash reduction across all referenced attestations.
-ZKP_DISPUTE_SLASH_REDUCTION_CAP = 0.5
+# V0685 85-SR: what a cited attestation takes off a slash (ZKP_DISPUTE_SLASH_REDUCTION) and the cap live in
+# crud/attestation, the one copy of the arithmetic, read on every call.
 
 try:
     ZKP_GOVERNANCE_BONUS_MULTIPLIER = max(1.0, min(2.0, float(
@@ -955,9 +948,9 @@ async def admin_preview_slash_reduction(
     current_developer: Annotated[Developer, Security(get_current_developer)],
 ):
     """Compute (without applying) the slash-reduction factor a dispute would get from its
-    `referenced_attestations`. Sandbox-only debug endpoint;
-    surfaces the same logic that the federation slash-request path will
-    consume once Phase 3b wiring is hooked into the slash pipeline.
+    `referenced_attestations`. Sandbox-only debug endpoint. V0685 85-SR: the same computation a slash takes
+    (crud/attestation.dispute_slash_reduction); `mode` says whether this registry applies it (enforce), records it
+    beside the slash (shadow) or reads no attestation (off).
     """
     if os.environ.get("SANDBOX_MODE", "false").lower() != "true":
         raise HTTPException(status_code=403, detail="sandbox-only endpoint")
@@ -970,31 +963,19 @@ async def admin_preview_slash_reduction(
     if dispute is None:
         raise HTTPException(status_code=404, detail="Dispute not found")
 
-    refs: List[uuid.UUID] = []
-    raw_refs = getattr(dispute, "referenced_attestations", None) or []
-    for v in raw_refs:
-        try:
-            refs.append(uuid.UUID(str(v)))
-        except (TypeError, ValueError):
-            continue
-
-    eligible = await crud_attestation.list_attestations_for_dispute_reduction(
-        db,
-        defendant_did=dispute.defendant_did,
-        attestation_ids=refs,
-    )
-    raw_reduction = ZKP_DISPUTE_SLASH_REDUCTION * len(eligible)
-    capped_reduction = min(raw_reduction, ZKP_DISPUTE_SLASH_REDUCTION_CAP)
-    factor = max(0.0, 1.0 - capped_reduction)
+    from ..core.slash_attestation_mode import slash_attestation_mode
+    reduction = await crud_attestation.dispute_slash_reduction(
+        db, defendant_did=dispute.defendant_did, cited=getattr(dispute, "referenced_attestations", None))
     return {
         "dispute_id": dispute_id,
         "defendant_did": dispute.defendant_did,
-        "referenced_attestations_total": len(refs),
-        "eligible_attestations": [str(a.id) for a in eligible],
-        "per_attestation_reduction": ZKP_DISPUTE_SLASH_REDUCTION,
-        "raw_reduction": raw_reduction,
-        "capped_reduction": capped_reduction,
-        "slash_factor": factor,
+        "referenced_attestations_total": len(reduction.cited),
+        "eligible_attestations": list(reduction.counted),
+        "per_attestation_reduction": float(reduction.per_attestation),
+        "raw_reduction": float(reduction.raw),
+        "capped_reduction": float(reduction.reduction),
+        "slash_factor": float(reduction.factor),
+        "mode": slash_attestation_mode(),
     }
 
 

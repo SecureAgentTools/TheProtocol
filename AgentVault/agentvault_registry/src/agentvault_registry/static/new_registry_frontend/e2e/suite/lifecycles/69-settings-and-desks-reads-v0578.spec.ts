@@ -81,7 +81,8 @@ test('settings_and_desks_reads_v0578', async ({ page, context, steps, api, captu
       const seen: string[] = []
       const letThrough = await failReads(page, /^\/api\/v1\/(chat\/(pulse|handles|contact-policy)\/me|developers\/me\/prefs\/pocket\.away)$/)
       try {
-        await hashTo(page, '/pocket/more')
+        await hashTo(page, '/pocket/ourchat')
+        await page.locator('[data-testid="os-you-settings"]').click()
         await noticeOrTimeout(page.locator('[data-testid="pm-pulse-unread"]'))
         for (const claim of [/not claimed — you are unreachable by name/, /off — your profile shows no activity/,
           /off — nobody answers for you/, /open to anyone/]) {

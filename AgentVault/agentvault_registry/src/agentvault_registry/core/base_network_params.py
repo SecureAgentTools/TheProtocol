@@ -12,8 +12,11 @@ Imported by:
 Author: OWL-23 / Phase 1 Implementation
 Date: 2026-03-12
 """
+import math
+import os
+from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional, Tuple
 
 
 class DriftSeverity(str, Enum):
@@ -151,3 +154,203 @@ GRACE_PERIOD_HOURS: Dict[DriftSeverity, int] = {
     DriftSeverity.MEDIUM:   168,   # 7 days
     DriftSeverity.LOW:      336,   # 14 days
 }
+
+
+# ── WHAT A FEDERATED FRAME CANNOT CHANGE ON ITS OWN (V0685 85-WI, D6-393 and D6-601) ────────────────
+# The tables above are what the admission validator and the compliance monitor hold a frame's document to. A frame
+# that is federated is bound by them at the places its own code reads and writes the document too: a local write that
+# names another value is refused, and the value the network locks is the one the frame computes and charges, whatever
+# a stored row says. These are the five settings the engine and the fee read:
+
+FRAME_LOCKED_PATHS: Tuple[str, ...] = (
+    "transaction_fees.velocity_scaling_factor",
+    "transaction_fees.destination",
+    "reputation.eigentrust.teleportation_alpha",
+    "reputation.eigentrust.epoch_decay",
+    "reputation.eigentrust.volume_weight_exponent",
+)
+
+# The three bounds above that name a LIMIT ("_min", "_max") and not the setting the engine reads: the document key the
+# limit holds, and the side it limits. (reputation.epoch_duration_hours is bounded under its own name.)
+LIMIT_KEYS: Dict[str, Tuple[str, str]] = {
+    "reputation.eigentrust.max_iterations_min":              ("reputation.eigentrust.max_iterations", "min"),
+    "reputation.eigentrust.convergence_epsilon_max":         ("reputation.eigentrust.convergence_epsilon", "max"),
+    "reputation.eigentrust.cosine_similarity_threshold_min": ("reputation.eigentrust.cosine_similarity_threshold", "min"),
+}
+
+
+def setting_bounds() -> Dict[str, Dict[str, Optional[float]]]:
+    """The declared bound of each setting the EigenTrust++ engine reads, under the document key the engine reads."""
+    out: Dict[str, Dict[str, Optional[float]]] = {}
+    for key, (setting, side) in LIMIT_KEYS.items():
+        limit = BOUNDED_PARAMS[key][side]
+        out[setting] = {"min": limit if side == "min" else None, "max": limit if side == "max" else None}
+    out["reputation.epoch_duration_hours"] = dict(BOUNDED_PARAMS["reputation.epoch_duration_hours"])
+    return out
+
+
+def is_federated_frame(environ=None) -> bool:
+    """True when this frame is a member of the federation: its environment does not say FEDERATION_ENABLED=false.
+
+    It is the answer the frame's registry card publishes as capabilities.federation_enabled (an unset variable reads
+    true there too), so the card and the code that holds the frame to the network's values cannot disagree. A frame
+    that runs on its own (air-gapped, no peers) sets it false and keeps every setting here as a local choice.
+    """
+    env = os.environ if environ is None else environ
+    raw = env.get("FEDERATION_ENABLED", "")
+    if not raw:
+        return True
+    return str(raw).strip().lower() in ("true", "1", "yes", "on")
+
+
+def _dig(doc: Any, path: str) -> Any:
+    cur = doc
+    for key in path.split("."):
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(key)
+    return cur
+
+
+def same_as_locked(value: Any, locked: Any) -> bool:
+    """The admission validator's comparison: a float lock is met within 1e-9, anything else exactly."""
+    if isinstance(locked, float):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        try:
+            return abs(float(value) - locked) <= 1e-9
+        except OverflowError:
+            return False
+    return value == locked
+
+
+# ── THE FEE LIMITS OF A REGISTRY (V0685 85-FL) ────────────────────────────────────────────────────────────────────
+# ONE function answers "what is this registry's fee held to": the write paths of the fee document, the charge, the
+# frame-invitation approve and the registry card all ask it, so they cannot differ.
+#
+#   network  a federated registry (the genesis included) is held to the network's fee limits: every locked fee setting
+#            exactly (LOCKED_PARAMS) and the bounded one inside its range (BOUNDED_PARAMS). So is an operator whose frame
+#            says nothing of its own.
+#   frame    an operator of a STANDALONE frame is held to that frame's own fee numbers: the four OPERATOR_FRAME_FEE_*
+#            variables the cloud provisioner wrote into its environment at provisioning (a number left empty is the
+#            network's number for that setting; the bounded range is the network's).
+#   none     a standalone registry (FEDERATION_ENABLED=false, not an operator) has no fee limits beyond the sanity
+#            checks of the document's own validator.
+
+FEE_PREFIX = "transaction_fees."
+KIND_NETWORK, KIND_FRAME, KIND_NONE = "network", "frame", "none"
+
+# The four variables (declared in config/switches.json with an empty default: empty is the network's number), and the
+# fee setting each states. A tuple of names, so the switch scan finds every one of them.
+OPERATOR_FRAME_FEE_NAMES: Tuple[str, ...] = (
+    "OPERATOR_FRAME_FEE_BASE_RATE_PERCENT",
+    "OPERATOR_FRAME_FEE_MAX_RATE_PERCENT",
+    "OPERATOR_FRAME_FEE_VELOCITY_SCALING_FACTOR",
+    "OPERATOR_FRAME_FEE_DESTINATION",
+)
+OPERATOR_FRAME_FEE_ENV: Dict[str, str] = dict(zip(
+    ("transaction_fees.base_rate_percent", "transaction_fees.max_rate_percent",
+     "transaction_fees.velocity_scaling_factor", "transaction_fees.destination"),
+    OPERATOR_FRAME_FEE_NAMES))
+
+
+@dataclass(frozen=True)
+class FeeLimits:
+    """The fee limits of one registry. `locked` is a setting held to one number, `bounded` a setting held to a range."""
+    kind: str
+    locked: Dict[str, Any]
+    bounded: Dict[str, Dict[str, Optional[float]]]
+    why: str           # the reason a refusal gives: "this frame is federated", ...
+
+    @property
+    def whose(self) -> str:
+        """Whose limit it is, as a refusal names it."""
+        return {KIND_NETWORK: "the network", KIND_FRAME: "this frame"}.get(self.kind, "")
+
+    @property
+    def paths(self) -> Tuple[str, ...]:
+        return tuple(self.locked) + tuple(self.bounded)
+
+
+def _frame_fee_numbers(environ=None) -> Dict[str, Any]:
+    """The fee numbers an operator's environment states for its frame. An empty or unreadable one is not stated: that
+    setting stays the network's (the stricter reading), never a number invented from garbage."""
+    out: Dict[str, Any] = {}
+    path_of = {name: path for path, name in OPERATOR_FRAME_FEE_ENV.items()}
+    for name in OPERATOR_FRAME_FEE_NAMES:
+        path = path_of[name]
+        raw = str((environ if environ is not None else os.environ).get(name, "") or "").strip()
+        if not raw:
+            continue
+        if path == "transaction_fees.destination":
+            out[path] = raw
+            continue
+        try:
+            x = float(raw)
+        except ValueError:
+            continue
+        if math.isfinite(x) and x >= 0:
+            out[path] = x
+    return out
+
+
+def fee_limits(environ=None) -> FeeLimits:
+    """What this registry's fee is held to (see the block above). Reads the environment, never the database, never
+    raises: a registry that cannot say is held to the network's limits."""
+    env = os.environ if environ is None else environ
+    locked = {p: v for p, v in LOCKED_PARAMS.items() if p.startswith(FEE_PREFIX)}
+    bounded = {p: dict(b) for p, b in BOUNDED_PARAMS.items() if p.startswith(FEE_PREFIX)}
+    if str(env.get("OPERATOR_DID", "") or "").strip():
+        own = _frame_fee_numbers(environ)
+        if own:
+            return FeeLimits(KIND_FRAME, {**locked, **own}, bounded,
+                             "this registry is an operator of a standalone frame, which states these numbers")
+        return FeeLimits(KIND_NETWORK, locked, bounded,
+                         "this registry is an operator whose frame states no fee numbers of its own")
+    if is_federated_frame(env):
+        return FeeLimits(KIND_NETWORK, locked, bounded, "this frame is federated")
+    return FeeLimits(KIND_NONE, {}, {}, "this registry is standalone (FEDERATION_ENABLED=false)")
+
+
+def frame_lock_problems(doc: Dict[str, Any]) -> List[str]:
+    """What a federated frame's document says that the network locks otherwise (an unset or null setting is not one).
+
+    The ENGINE constants only: the fee settings of FRAME_LOCKED_PATHS are held by fee_limits() (V0685 85-FL), whose
+    refusals federation_policy_validator.fee_limit_problems words."""
+    problems: List[str] = []
+    for path in FRAME_LOCKED_PATHS:
+        if path.startswith(FEE_PREFIX):
+            continue
+        value = _dig(doc, path)
+        if value is None:
+            continue
+        locked = LOCKED_PARAMS[path]
+        if not same_as_locked(value, locked):
+            problems.append(f"'{path}' = {value!r} is locked by the network at {locked!r}: this frame is federated, "
+                            f"so the value cannot be changed here")
+    return problems
+
+
+def setting_limit_problems(doc: Dict[str, Any]) -> List[str]:
+    """The engine settings a document holds outside the limits the network declares for them (every frame)."""
+    problems: List[str] = []
+    for key, (setting, side) in LIMIT_KEYS.items():
+        value = _dig(doc, setting)
+        if value is None:
+            continue
+        limit = BOUNDED_PARAMS[key][side]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            problems.append(f"'{setting}' = {value!r} must be a number")
+            continue
+        try:
+            x = float(value)
+        except OverflowError:
+            x = float("nan")
+        if not math.isfinite(x):
+            problems.append(f"'{setting}' = {value!r} is not a number the engine can use")
+            continue
+        if (side == "min" and x < limit) or (side == "max" and x > limit):
+            word = "at least" if side == "min" else "at most"
+            problems.append(f"'{setting}' = {value!r} is outside what the network allows: {word} {limit!r} "
+                            f"(the declared bound '{key}')")
+    return problems

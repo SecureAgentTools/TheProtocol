@@ -58,6 +58,7 @@ async def test_the_hosting_text_promises_nothing_the_card_cannot_do():
 
 
 async def test_the_card_states_the_rates_the_fee_service_charges(monkeypatch):
+    monkeypatch.setenv("FEDERATION_ENABLED", "false")      # V0685 85-FL: only a frame on its own charges rates of its own
     _policy_row(monkeypatch, {"transaction_fees": {"base_rate_percent": 0.7, "max_rate_percent": 4.0}})
     rates = await rcb._charged_intra_rates(db=None)
     blk = await rcb._build_fees_block(rates)

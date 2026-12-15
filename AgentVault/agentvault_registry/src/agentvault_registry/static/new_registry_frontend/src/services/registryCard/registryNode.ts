@@ -66,8 +66,10 @@ export function registryPlacement(
 /**
  * The shared hover card's data for a globe registry. Health is not on the globe (a measured site state may be passed as
  * the status), so it is left unknown; an agent count of a registry whose card was never read is unknown, not 0.
+ * V0685 85-LA3: the status pill says what it is: a state that was probed (with the time of the probe when the console has it)
+ * or the card's lifecycle state and that it was not probed. `statusProbe` is set only when a measured state was passed in.
  */
-export function registryHoverData(node: NodeLike, card?: any, measuredStatus?: string | null): RegistryHoverData {
+export function registryHoverData(node: NodeLike, card?: any, measuredStatus?: string | null, probedAtMs?: number | null): RegistryHoverData {
   const ident = card?.identity || {}
   const stats = card?.stats || {}
   // a 0.7 card states agent_count (native + mirrored); an older one has the two parts
@@ -82,6 +84,7 @@ export function registryHoverData(node: NodeLike, card?: any, measuredStatus?: s
     displayName: registryName(node, card) || null,
     // measured first, then the card's own lifecycle status (a 0.7 card says degraded while it is read-only)
     status: word(measuredStatus) || word(card?.lifecycle?.status) || word(node.status),
+    statusProbe: word(measuredStatus) ? { at: typeof probedAtMs === 'number' && Number.isFinite(probedAtMs) && probedAtMs > 0 ? probedAtMs : null } : null,
     hopDepth: num(node.hopDepth),
     publicUrl: word(ident.public_url) || word(node.publicUrl),
     description: word(card?.description) || null,

@@ -7,9 +7,10 @@
         <div class="fc-chip"><span class="fc-chip-dot" aria-hidden="true" />{{ t('frameCommanderView.hero.chip', 'Sovereign frame · review-only') }}</div>
         <h1 class="fc-h1">{{ t('frameCommanderView.hero.h1a', 'Frame ') }}<span class="fc-h1-accent">{{ t('frameCommanderView.hero.h1Accent', 'Commander') }}</span></h1>
         <p class="fc-lead">{{ t('frameCommanderView.hero.lead', 'A frame is a digital nation. This is where you propose one.') }}</p>
-        <p class="fc-sub">{{ t('frameCommanderView.hero.sub', 'Your own registry, treasury, ledger and trust domain, run for you and federated with the network when you choose. Describe it below; a person reviews every request.') }}</p>
+        <p class="fc-sub">{{ t('frameCommanderView.hero.sub', 'Your own registry, treasury, ledger and trust domain, run for you and federated with the network when you choose.') }}</p>
+        <p v-if="model.takesApplications === false" class="fc-closed" role="note" data-testid="fc-closed">{{ t('frameCommanderView.hero.closed', 'This registry takes no frame requests: a request sent from here is refused. Send yours from the Frame Commander of a frame that takes them.') }}</p>
         <div class="fc-hero-actions">
-          <button type="button" class="fc-btn fc-btn--primary" data-testid="fc-start" @click="openForm">
+          <button v-if="model.takesApplications !== false" type="button" class="fc-btn fc-btn--primary" data-testid="fc-start" @click="openForm">
             <Icon name="mdi:rocket-launch" class="fc-btn-icon" />
             {{ hasDraft ? t('frameCommanderView.hero.resume', 'Continue your request') : t('frameCommanderView.hero.start', 'Request a frame') }}
           </button>
@@ -87,8 +88,8 @@
     </div>
   </section>
 
-  <!-- THE REQUEST -->
-  <section id="fc-form" class="fc-sec fc-sec--form" aria-labelledby="fc-form-title">
+  <!-- THE REQUEST: only where this registry takes frame requests (the hero's note says where to send one otherwise) -->
+  <section v-if="model.takesApplications !== false" id="fc-form" class="fc-sec fc-sec--form" aria-labelledby="fc-form-title">
     <div class="fc-wrap">
       <div class="fc-sec-head">
         <span class="fc-eyebrow">{{ t('frameCommanderView.wizard.eyebrow', 'Request a frame') }}</span>
@@ -99,7 +100,7 @@
       <div v-if="result" ref="successRef" class="fc-card fc-success" data-testid="fc-success" role="status" tabindex="-1">
         <div class="fc-success-badge" aria-hidden="true"><Icon name="mdi:check-decagram" /></div>
         <h3 class="fc-success-title">{{ t('frameCommanderView.success.title', 'Your request is in') }}</h3>
-        <p class="fc-success-lead">{{ t('frameCommanderView.success.lead', 'A person reads every frame request. Expect an answer within about seven business days.') }}</p>
+        <p class="fc-success-lead">{{ t('frameCommanderView.success.lead', 'A person reads every frame request.') }}</p>
         <div v-if="result.request_id" class="fc-success-id">
           <span class="fc-success-id-label">{{ t('frameCommanderView.success.requestId', 'Request id') }}</span>
           <code data-testid="fc-request-id">{{ result.request_id }}</code>
@@ -192,7 +193,7 @@
                 <FcField :label="t('frameCommanderView.frame.name', 'Frame name')" required :error="err('frame_name')" :hint="t('frameCommanderView.frame.nameHint', 'Lowercase letters, digits and hyphens, 3 to 31 of them. It cannot change after stand-up.')">
                   <span class="fc-affix">
                     <input :value="draft.frame_name" class="fc-input fc-input--mono" data-testid="fc-f-frame_name" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="31" :placeholder="t('frameCommanderView.frame.namePh', 'harbor')" :aria-invalid="bad('frame_name')" @input="onFrameName" @blur="touch('frame_name')" />
-                    <span v-if="draft.hosting === 'theprotocol'" class="fc-affix-tail">.{{ FRAME_DOMAIN }}</span>
+                    <span v-if="draft.hosting === 'theprotocol'" class="fc-affix-tail">.{{ frameDomain }}</span>
                   </span>
                 </FcField>
                 <button v-if="nameSuggestion" type="button" class="fc-suggest" data-testid="fc-suggest-name" @click="draft.frame_name = nameSuggestion">
@@ -305,10 +306,10 @@
 
             <!-- 5 NETWORK AND SETTINGS -->
             <div v-else-if="current === 'network'" class="fc-fields">
-              <FcField as="div" :label="t('frameCommanderView.network.intent', 'How your frame meets the others')" :hint="t('frameCommanderView.network.licenceNote', 'Federating needs a network license. A frame without one still runs standalone, with its own cloud operators. Licenses are free for now.')" wide>
+              <FcField as="div" :label="t('frameCommanderView.network.intent', 'How your frame meets the others')" :hint="t('frameCommanderView.network.licenceNote', 'Federating needs a network license from the network\'s root, on its terms. A frame without one still runs standalone, with its own cloud operators.')" wide>
                 <FcChoices :model-value="draft.intent" @update:model-value="choose('intent', $event)" :options="intentOptions" :label="t('frameCommanderView.network.intent', 'How your frame meets the others')" testid="fc-intent" :columns="3" />
               </FcField>
-              <FcField v-if="draft.intent === 'federate_later'" as="div" :label="t('frameCommanderView.network.licence', 'Who runs this frame')" :optional-text="optionalText" :hint="t('frameCommanderView.network.licenceHint', 'Decides the network license the frame is issued. Private, educational, research and non-profit frames: free, with no end date. Enterprise and government: free for the first year.')" wide>
+              <FcField v-if="draft.intent === 'federate_later'" as="div" :label="t('frameCommanderView.network.licence', 'Who runs this frame')" :optional-text="optionalText" :hint="t('frameCommanderView.network.licenceHint', 'Decides the network license the frame is issued; each choice names its term. The network\'s root sets the terms.')" wide>
                 <FcChoices :model-value="draft.licence_category" @update:model-value="choose('licence_category', $event)" :options="licenceOptions" :label="t('frameCommanderView.network.licence', 'Who runs this frame')" testid="fc-licence" :columns="3" />
               </FcField>
               <FcField v-if="draft.intent === 'federate_later'" as="div" :label="t('frameCommanderView.network.partners', 'Frames to federate with')" :optional-text="optionalText" :error="err('partners')" :hint="t('frameCommanderView.network.partnersHint', 'After stand-up, the frames you pick receive an invitation. Both sides approve it.')" wide>
@@ -451,9 +452,9 @@
           <p class="fc-faq-a">{{ q.a }}</p>
         </details>
       </div>
-      <p class="fc-footer">
+      <p v-if="model.contact" class="fc-footer" data-testid="fc-contact">
         {{ t('frameCommanderView.footer.question', 'A question this page does not answer?') }}
-        <a href="mailto:commander@theprotocol.cloud">commander@theprotocol.cloud</a>
+        <a :href="'mailto:' + model.contact">{{ model.contact }}</a>
       </p>
     </div>
   </section>
@@ -481,13 +482,14 @@ import FcMapPicker from '@/components/frameCommander/FcMapPicker.vue'
 import FcSwitchBoard from '@/components/frameCommander/FcSwitchBoard.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
+import { useLicenceModel } from '@/composables/useLicenceModel'
 import { apiClient } from '@/services/api/client'
 import { FRAME_FEATURE_SWITCHES } from '@/services/api/frameRequests'
 import { appLocale } from '@/services/appLocale'
 import {
   DRAFT_STORAGE_KEY,
   FIRST_YEAR_CATEGORIES,
-  FRAME_DOMAIN,
+  hostedFrameDomain,
   LICENCE_CATEGORIES,
   LIMITS,
   STEPS,
@@ -519,6 +521,10 @@ import {
 const { t, tp } = useI18n()
 // §HELLOFRAME: the success panel points at the applicant's frame page when this frame offers it (FRAME_KIT_ENABLED)
 const { frameKitEnabled } = useRegistryConfig()
+// V0685 85-OP: whether this registry takes frame requests, and its contact address, from its own reads
+const { model } = useLicenceModel()
+// a hosted frame is named under the serving frame's own domain
+const frameDomain = hostedFrameDomain(typeof window !== 'undefined' ? window.location.hostname : '')
 
 // ── State ─────────────────────────────────────────────────────────────────────────────────────────────────
 const draft = reactive<FrameRequestDraft>(blankDraft())
@@ -550,15 +556,21 @@ const networkState = ref<'loading' | 'ready' | 'failed'>('loading')
 // ── Derived ───────────────────────────────────────────────────────────────────────────────────────────────
 const current = computed<StepId>(() => STEPS[step.value])
 const selfUrl = typeof window === 'undefined' ? '' : window.location.origin
+// An operator is not a frame: the network card lists the frames, and counts an operator with the other registries.
+const selfIsOperator = computed(() => model.value.role === 'operator')
 const partners = computed(() =>
-  partnerOptions(registries.value, selfName.value ? { name: selfName.value, url: selfUrl } : null))
-const otherRegistries = computed(() =>
-  registries.value.filter(r => r.peer_type !== 'frame' && (r.registry_name || '').trim()).length)
+  partnerOptions(registries.value, selfName.value && !selfIsOperator.value ? { name: selfName.value, url: selfUrl } : null))
+const otherRegistries = computed(() => {
+  const others = registries.value.filter(r => r.peer_type !== 'frame' && (r.registry_name || '').trim())
+  const self = (selfName.value || '').trim().toLowerCase()
+  const selfUncounted = !!self && selfIsOperator.value && !others.some(r => (r.registry_name || '').trim().toLowerCase() === self)
+  return others.length + (selfUncounted ? 1 : 0)
+})
 const issues = computed(() => validateDraft(draft, networkNames(registries.value, selfName.value)))
-const addresses = computed(() => frameAddresses(draft))
+const addresses = computed(() => frameAddresses(draft, frameDomain))
 const warnings = computed(() => draftWarnings(draft, { kitOffered: frameKitEnabled.value }))
 const changedCount = computed(() => Object.keys(changedFeatures(draft.features)).length)
-const payloadJson = computed(() => JSON.stringify(buildRequestPayload(draft), null, 2))
+const payloadJson = computed(() => JSON.stringify(buildRequestPayload(draft, frameDomain), null, 2))
 const hasDraft = computed(() => !isPristine(draft))
 const progressPct = computed(() => (step.value / (STEPS.length - 1)) * 100)
 const optionalText = computed(() => t('frameCommanderView.wizard.optional', 'optional'))
@@ -673,7 +685,7 @@ const journey = computed(() => [
   {
     id: 'review',
     title: t('frameCommanderView.journey.reviewTitle', 'We read it'),
-    desc: t('frameCommanderView.journey.reviewDesc', 'A person reviews every request and may write back with questions, usually within seven business days.'),
+    desc: t('frameCommanderView.journey.reviewDesc', 'A person reviews every request and may write back with questions.'),
   },
   {
     id: 'plan',
@@ -683,7 +695,7 @@ const journey = computed(() => [
   {
     id: 'standup',
     title: t('frameCommanderView.journey.standupTitle', 'It stands up'),
-    desc: t('frameCommanderView.journey.standupDesc', 'Ledger, treasury, trust domain, certificates and addresses are created on our infrastructure.'),
+    desc: t('frameCommanderView.journey.standupDesc', 'Ledger, treasury, trust domain, certificates and addresses are created on this frame’s infrastructure.'),
   },
   {
     id: 'federate',
@@ -695,15 +707,15 @@ const journey = computed(() => [
 const hostingOptions = computed(() => [
   {
     id: 'theprotocol', icon: 'mdi:server-network',
-    title: t('frameCommanderView.frame.hostedTitle', 'Hosted by TheProtocol'),
-    desc: tp('frameCommanderView.frame.hostedDesc', 'We run it for you under {domain}.', { domain: FRAME_DOMAIN }),
+    title: t('frameCommanderView.frame.hostedTitle', 'Hosted by this frame'),
+    desc: tp('frameCommanderView.frame.hostedDesc', 'This frame runs it for you under {domain}.', { domain: frameDomain }),
   },
   {
     id: 'self', icon: 'mdi:home',
     title: t('frameCommanderView.frame.selfTitle', 'On your own infrastructure'),
     desc: t('frameCommanderView.frame.selfDesc', 'You run it on your hardware, under your own hostname.'),
-    // §HELLOFRAME: 'Later' only where the frame kit is not offered; where it is, an approved request gets the kit
-    badge: frameKitEnabled.value ? undefined : t('frameCommanderView.frame.selfBadge', 'Later'),
+    // §HELLOFRAME: marked only where the frame kit is not offered; where it is, an approved request gets the kit
+    badge: frameKitEnabled.value ? undefined : t('frameCommanderView.frame.selfBadge', 'Not offered here'),
   },
 ])
 
@@ -731,7 +743,7 @@ const intentOptions = computed(() => [
 ])
 
 // Who runs the frame decides the network licence it is issued when it federates (2026-09-28): the same
-// category list as the server's NETWORK_PLANS, each option naming its term.
+// category list as the server's NETWORK_PLANS, each option naming its term; the network's root sets the terms.
 const firstYear = (c: string): boolean => (FIRST_YEAR_CATEGORIES as readonly string[]).includes(c)
 const licenceOptions = computed(() => {
   const titles: Record<string, string> = {
@@ -750,7 +762,7 @@ const licenceOptions = computed(() => {
     id,
     icon: icons[id],
     title: titles[id],
-    desc: firstYear(id) ? t('frameCommanderView.network.licenceFirstYear', 'Free for the first year') : t('frameCommanderView.network.licencePerpetual', 'Free, with no end date'),
+    desc: firstYear(id) ? t('frameCommanderView.network.licenceFirstYear', 'A year at a time') : t('frameCommanderView.network.licencePerpetual', 'No end date'),
   }))
 })
 
@@ -784,7 +796,7 @@ const faq = computed(() => [
     q: t('frameCommanderView.faq.q4', 'Can I run it on my own hardware?'),
     a: frameKitEnabled.value
       ? t('frameCommanderView.faq.a4Kit', 'Yes. Ask for one here and choose "On your own infrastructure". Once a person approves the request, your frame page gives you the frame kit and the commands that stand it up on your servers.')
-      : t('frameCommanderView.faq.a4', 'Not yet. Self-hosted frames wait for the open-source release. You can already ask for one, and we will write back when it is possible.'),
+      : t('frameCommanderView.faq.a4', 'Not through this frame: it does not offer the frame kit. The code is open source (AGPL), so you can run a frame yourself; joining the network then takes a license from the network\'s root.'),
   },
   {
     q: t('frameCommanderView.faq.q5', 'Does federation happen by itself?'),
@@ -1171,7 +1183,7 @@ async function submit() {
   serverIssues.value = {}
   const email = draft.email.trim()
   try {
-    const { data } = await apiClient.post('/operators/request-frame', buildRequestPayload(draft), { _skipLogoutOn401: true } as Record<string, unknown>)
+    const { data } = await apiClient.post('/operators/request-frame', buildRequestPayload(draft, frameDomain), { _skipLogoutOn401: true } as Record<string, unknown>)
     result.value = {
       request_id: data?.request_id ? String(data.request_id) : null,
       account_created: Boolean(data?.account_created),
@@ -1206,7 +1218,9 @@ async function submit() {
     if (status === 429) submitError.value = t('frameCommanderView.submit.rateLimited', 'Too many requests from this address. Please try again in a few minutes.')
     else if (named.length) submitError.value = t('frameCommanderView.submit.refused', 'The registry refused some answers. They are marked on their step.')
     else if (typeof detail === 'string' && detail) submitError.value = detail
-    else submitError.value = t('frameCommanderView.submit.failed', 'The request could not be sent. Try again, or write to commander@theprotocol.cloud.')
+    else submitError.value = model.value.contact
+      ? tp('frameCommanderView.submit.failedWrite', 'The request could not be sent. Try again, or write to {email}.', { email: model.value.contact })
+      : t('frameCommanderView.submit.failed', 'The request could not be sent. Try again in a moment.')
   } finally {
     submitting.value = false
   }
@@ -1327,6 +1341,8 @@ onBeforeUnmount(() => {
   --fc-mono: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   position: relative; color: var(--fc-text); padding-bottom: 3rem;
 }
+/* sovereign's red reads 4.0:1 as small text on the page's dark; the theme's brighter red reads 5.5:1 */
+body.theme-sovereign .fc { --accent-text: var(--nc-primary-bright); }
 .fc-wrap { max-width: 1180px; margin: 0 auto; padding-inline: clamp(16px, 3vw, 32px); box-sizing: border-box; }
 .fc-card {
   background: linear-gradient(168deg, rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0) 60%), rgba(var(--nc-primary-rgb), 0.035);
@@ -1337,19 +1353,19 @@ onBeforeUnmount(() => {
 .fc-muted { margin: 0; font-size: 13px; color: var(--fc-muted); }
 .fc-eyebrow {
   display: inline-block; font-family: var(--fc-mono); font-size: 11px; font-weight: 700;
-  letter-spacing: 0.16em; text-transform: uppercase; color: var(--nc-primary);
+  letter-spacing: 0.16em; text-transform: uppercase; color: var(--accent-text, var(--nc-primary));
 }
 .fc-pill {
   display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 10px;
   font-family: var(--fc-mono); font-size: 10px; font-weight: 700; letter-spacing: 0.04em;
-  color: var(--nc-primary); background: rgba(var(--nc-primary-rgb), 0.14); border: 1px solid rgba(var(--nc-primary-rgb), 0.3);
+  color: var(--accent-text, var(--nc-primary)); background: rgba(var(--nc-primary-rgb), 0.14); border: 1px solid rgba(var(--nc-primary-rgb), 0.3);
 }
 
 /* Buttons */
 .fc-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
   padding: 10px 18px; border-radius: 8px; cursor: pointer; text-decoration: none;
-  font-size: 14px; font-weight: 600; color: var(--nc-primary);
+  font-size: 14px; font-weight: 600; color: var(--accent-text, var(--nc-primary));
   background: rgba(var(--nc-primary-rgb), 0.12); border: 1px solid rgba(var(--nc-primary-rgb), 0.35);
   transition: background 0.16s, border-color 0.16s, color 0.16s, box-shadow 0.16s, transform 0.08s, filter 0.16s;
 }
@@ -1358,7 +1374,7 @@ onBeforeUnmount(() => {
 .fc-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(var(--nc-primary-rgb), 0.3); }
 .fc-btn:disabled { opacity: 0.55; cursor: default; }
 .fc-btn--primary {
-  color: #041014; background: var(--nc-primary); border-color: var(--nc-primary);
+  color: var(--nc-on-primary, #041014); background: var(--nc-primary); border-color: var(--nc-primary);
   box-shadow: 0 8px 24px -12px rgba(var(--nc-primary-rgb), 0.85);
 }
 .fc-btn--primary:hover:not(:disabled) { background: var(--nc-primary); filter: brightness(1.08); }
@@ -1368,7 +1384,7 @@ onBeforeUnmount(() => {
 .fc-btn-icon { flex: 0 0 auto; font-size: 16px; }
 .fc-link {
   display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none;
-  cursor: pointer; font-size: 12px; font-weight: 600; color: var(--nc-primary);
+  cursor: pointer; font-size: 12px; font-weight: 600; color: var(--accent-text, var(--nc-primary));
 }
 .fc-link:hover { text-decoration: underline; }
 .fc-link:focus-visible { outline: 2px solid rgba(var(--nc-primary-rgb), 0.5); outline-offset: 2px; border-radius: 3px; }
@@ -1385,7 +1401,7 @@ onBeforeUnmount(() => {
 .fc-chip {
   display: inline-flex; align-items: center; gap: 8px; margin-bottom: 1.2rem; padding: 5px 12px; border-radius: 12px;
   font-family: var(--fc-mono); font-size: 10px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
-  color: var(--nc-primary); background: rgba(var(--nc-primary-rgb), 0.08); border: 1px solid rgba(var(--nc-primary-rgb), 0.25);
+  color: var(--accent-text, var(--nc-primary)); background: rgba(var(--nc-primary-rgb), 0.08); border: 1px solid rgba(var(--nc-primary-rgb), 0.25);
 }
 .fc-chip-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--nc-primary); box-shadow: 0 0 8px var(--nc-primary); animation: fc-blink 2.4s ease-in-out infinite; }
 @keyframes fc-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
@@ -1396,6 +1412,7 @@ onBeforeUnmount(() => {
 }
 .fc-lead { margin: 0 0 0.6rem; max-width: 620px; font-size: clamp(16px, 1.7vw, 20px); line-height: 1.5; color: var(--fc-text); }
 .fc-sub { margin: 0 0 1.6rem; max-width: 620px; font-size: 14px; line-height: 1.65; color: var(--fc-text-2); }
+.fc-closed { margin: -0.8rem 0 1.4rem; max-width: 620px; padding: 10px 12px; border-left: 3px solid rgba(255, 196, 76, 0.6); border-radius: 4px; font-size: 13px; line-height: 1.6; color: var(--fc-text-2); background: rgba(255, 196, 76, 0.04); }
 .fc-hero-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 
 /* The live network card */
@@ -1431,7 +1448,7 @@ onBeforeUnmount(() => {
 }
 .fc-pillar:hover { border-color: rgba(var(--nc-primary-rgb), 0.32); transform: translateY(-2px); }
 .fc-pillar--wide { grid-column: 1 / -1; }
-.fc-pillar-icon { margin-bottom: 4px; font-size: 26px; color: var(--nc-primary); }
+.fc-pillar-icon { margin-bottom: 4px; font-size: 26px; color: var(--accent-text, var(--nc-primary)); }
 .fc-pillar-tag { font-family: var(--fc-mono); font-size: 10px; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; color: var(--fc-muted); }
 .fc-pillar-title { margin: 0; font-size: 17px; font-weight: 700; color: #fff; }
 .fc-pillar-desc { margin: 0; font-size: 13px; line-height: 1.65; color: var(--fc-text-2); }
@@ -1447,7 +1464,7 @@ onBeforeUnmount(() => {
 }
 .fc-journey-num {
   display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 50%;
-  font-family: var(--fc-mono); font-size: 13px; font-weight: 700; color: var(--nc-primary);
+  font-family: var(--fc-mono); font-size: 13px; font-weight: 700; color: var(--accent-text, var(--nc-primary));
   background: rgba(var(--nc-primary-rgb), 0.12); border: 1px solid rgba(var(--nc-primary-rgb), 0.35);
 }
 .fc-journey-title { margin: 0 0 4px; font-size: 14px; font-weight: 700; color: #fff; }
@@ -1463,7 +1480,8 @@ onBeforeUnmount(() => {
   transition: background 0.16s, border-color 0.16s, color 0.16s;
 }
 .fc-step:hover:not(:disabled) { color: var(--fc-text); background: rgba(255, 255, 255, 0.03); }
-.fc-step:disabled { cursor: default; opacity: 0.5; }
+.fc-step:disabled { cursor: default; }
+.fc-step:disabled .fc-step-num { opacity: 0.5; }
 .fc-step:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(var(--nc-primary-rgb), 0.3); }
 .fc-step-num {
   display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%;
@@ -1471,8 +1489,8 @@ onBeforeUnmount(() => {
 }
 .fc-step-label { overflow: hidden; font-size: 13px; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
 .fc-step.is-current { color: #fff; background: rgba(var(--nc-primary-rgb), 0.1); border-color: rgba(var(--nc-primary-rgb), 0.35); }
-.fc-step.is-current .fc-step-num { color: #041014; background: var(--nc-primary); border-color: var(--nc-primary); box-shadow: 0 0 12px rgba(var(--nc-primary-rgb), 0.6); }
-.fc-step.is-done .fc-step-num { color: var(--nc-primary); background: rgba(var(--nc-primary-rgb), 0.1); border-color: rgba(var(--nc-primary-rgb), 0.5); }
+.fc-step.is-current .fc-step-num { color: var(--nc-on-primary, #041014); background: var(--nc-primary); border-color: var(--nc-primary); box-shadow: 0 0 12px rgba(var(--nc-primary-rgb), 0.6); }
+.fc-step.is-done .fc-step-num { color: var(--accent-text, var(--nc-primary)); background: rgba(var(--nc-primary-rgb), 0.1); border-color: rgba(var(--nc-primary-rgb), 0.5); }
 .fc-step.is-flagged { color: #fbbf24; }
 .fc-step.is-flagged .fc-step-num { color: #f59e0b; background: rgba(245, 158, 11, 0.1); border-color: rgba(245, 158, 11, 0.5); }
 .fc-steps-track { height: 3px; margin-top: 10px; overflow: hidden; border-radius: 2px; background: rgba(255, 255, 255, 0.06); }
@@ -1490,7 +1508,7 @@ onBeforeUnmount(() => {
   display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 12px; border-radius: 9px;
   font-size: 13px; color: var(--fc-text-2); background: rgba(var(--nc-primary-rgb), 0.07); border: 1px solid rgba(var(--nc-primary-rgb), 0.25);
 }
-.fc-notice-icon { font-size: 18px; color: var(--nc-primary); }
+.fc-notice-icon { font-size: 18px; color: var(--accent-text, var(--nc-primary)); }
 .fc-notice .fc-link { margin-left: auto; }
 
 .fc-panel-head { display: flex; flex-direction: column; gap: 4px; }
@@ -1524,7 +1542,7 @@ onBeforeUnmount(() => {
 }
 .fc-suggest {
   display: inline-flex; align-self: flex-start; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 12px; cursor: pointer;
-  font-family: var(--fc-mono); font-size: 12px; color: var(--nc-primary);
+  font-family: var(--fc-mono); font-size: 12px; color: var(--accent-text, var(--nc-primary));
   background: rgba(var(--nc-primary-rgb), 0.08); border: 1px dashed rgba(var(--nc-primary-rgb), 0.4);
 }
 .fc-suggest:hover { background: rgba(var(--nc-primary-rgb), 0.16); }
@@ -1539,7 +1557,7 @@ onBeforeUnmount(() => {
   display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; width: 20px; height: 20px; margin-top: 1px; border-radius: 5px;
   font-size: 14px; color: transparent; border: 1.5px solid rgba(255, 255, 255, 0.3); transition: background 0.16s, border-color 0.16s, color 0.16s;
 }
-.fc-check-input:checked + .fc-check-box { color: #041014; background: var(--nc-primary); border-color: var(--nc-primary); }
+.fc-check-input:checked + .fc-check-box { color: var(--nc-on-primary, #041014); background: var(--nc-primary); border-color: var(--nc-primary); }
 .fc-check-input:focus-visible + .fc-check-box { box-shadow: 0 0 0 3px rgba(var(--nc-primary-rgb), 0.3); }
 .fc-check-copy { display: flex; flex-direction: column; gap: 3px; }
 .fc-check-title { font-size: 13px; font-weight: 600; color: var(--fc-text); }
@@ -1550,11 +1568,11 @@ onBeforeUnmount(() => {
 .fc-addresses-list { display: grid; gap: 6px; margin: 0; }
 .fc-addresses-list > div { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 10px; align-items: baseline; }
 .fc-addresses-list dt { font-size: 12px; color: var(--fc-muted); }
-.fc-addresses-list dd { margin: 0; font-family: var(--fc-mono); font-size: 12px; color: var(--nc-primary); overflow-wrap: anywhere; }
+.fc-addresses-list dd { margin: 0; font-family: var(--fc-mono); font-size: 12px; color: var(--accent-text, var(--nc-primary)); overflow-wrap: anywhere; }
 
 .fc-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .fc-stat { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 8px; background: rgba(var(--nc-primary-rgb), 0.03); border: 1px solid var(--fc-border); }
-.fc-stat-value { font-family: var(--fc-mono); font-size: 17px; font-weight: 700; color: var(--nc-primary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.fc-stat-value { font-family: var(--fc-mono); font-size: 17px; font-weight: 700; color: var(--accent-text, var(--nc-primary)); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .fc-stat-label { font-size: 11px; line-height: 1.45; color: var(--fc-muted); }
 
 .fc-tags {
@@ -1585,15 +1603,15 @@ onBeforeUnmount(() => {
   display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 5px;
   font-size: 14px; color: transparent; border: 1.5px solid rgba(255, 255, 255, 0.3);
 }
-.fc-partner.is-on .fc-partner-check { color: #041014; background: var(--nc-primary); border-color: var(--nc-primary); }
+.fc-partner.is-on .fc-partner-check { color: var(--nc-on-primary, #041014); background: var(--nc-primary); border-color: var(--nc-primary); }
 .fc-partner-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .fc-partner-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px; font-weight: 700; color: var(--fc-text); }
-.fc-partner-host { font-family: var(--fc-mono); font-size: 11px; color: var(--fc-muted); overflow-wrap: anywhere; }
+.fc-partner-host { font-family: var(--fc-mono); font-size: 11px; color: var(--nc-text-secondary, #9aa0a6); overflow-wrap: anywhere; }
 
 .fc-stepper { display: inline-flex; align-self: flex-start; align-items: center; gap: 4px; padding: 4px; border-radius: 9px; background: rgba(0, 0, 0, 0.35); border: 1px solid var(--fc-border); }
 .fc-stepper-btn {
   display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border: 0; border-radius: 7px; cursor: pointer;
-  font-size: 18px; color: var(--nc-primary); background: rgba(var(--nc-primary-rgb), 0.1);
+  font-size: 18px; color: var(--accent-text, var(--nc-primary)); background: rgba(var(--nc-primary-rgb), 0.1);
 }
 .fc-stepper-btn:disabled { opacity: 0.35; cursor: default; }
 .fc-stepper-btn:focus-visible { outline: 2px solid rgba(var(--nc-primary-rgb), 0.55); }
@@ -1604,7 +1622,7 @@ onBeforeUnmount(() => {
 .fc-advanced-head { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px 16px; border: 0; cursor: pointer; text-align: left; color: inherit; background: transparent; }
 .fc-advanced-head:hover { background: rgba(var(--nc-primary-rgb), 0.04); }
 .fc-advanced-head:focus-visible { outline: 2px solid rgba(var(--nc-primary-rgb), 0.5); outline-offset: -2px; }
-.fc-advanced-icon { font-size: 22px; color: var(--nc-primary); }
+.fc-advanced-icon { font-size: 22px; color: var(--accent-text, var(--nc-primary)); }
 .fc-advanced-copy { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
 .fc-advanced-title { font-size: 15px; font-weight: 700; color: #fff; }
 .fc-advanced-lead { font-size: 12px; line-height: 1.5; color: var(--fc-muted); }
@@ -1621,7 +1639,7 @@ onBeforeUnmount(() => {
 .fc-summary-block { min-width: 0; padding: 12px 14px; border-radius: 10px; background: rgba(0, 0, 0, 0.22); border: 1px solid rgba(255, 255, 255, 0.08); }
 .fc-summary-block:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .fc-summary-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
-.fc-summary-title { margin: 0; font-family: var(--fc-mono); font-size: 11px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--nc-primary); }
+.fc-summary-title { margin: 0; font-family: var(--fc-mono); font-size: 11px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent-text, var(--nc-primary)); }
 .fc-summary-list { display: flex; flex-direction: column; gap: 5px; margin: 0; }
 .fc-summary-row { display: grid; grid-template-columns: minmax(96px, 38%) minmax(0, 1fr); gap: 10px; font-size: 12px; }
 .fc-summary-row dt { color: var(--fc-muted); }
@@ -1653,7 +1671,7 @@ onBeforeUnmount(() => {
   background: rgba(0, 0, 0, 0.3); border: 1px solid var(--fc-border);
 }
 .fc-success-id-label { font-size: 12px; color: var(--fc-muted); }
-.fc-success-id code { font-family: var(--fc-mono); font-size: 13px; color: var(--nc-primary); overflow-wrap: anywhere; }
+.fc-success-id code { font-family: var(--fc-mono); font-size: 13px; color: var(--accent-text, var(--nc-primary)); overflow-wrap: anywhere; }
 .fc-success-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; text-align: left; }
 .fc-success-list li { display: flex; gap: 8px; font-size: 13px; color: var(--fc-text-2); }
 
@@ -1666,11 +1684,11 @@ onBeforeUnmount(() => {
 .fc-faq-q::-webkit-details-marker { display: none; }
 .fc-faq-q:focus-visible { outline: 2px solid rgba(var(--nc-primary-rgb), 0.5); outline-offset: -2px; border-radius: 12px; }
 .fc-faq-chevron { flex: 0 0 auto; font-size: 20px; color: var(--fc-muted); transition: transform 0.2s; }
-.fc-faq-item[open] .fc-faq-chevron { color: var(--nc-primary); transform: rotate(180deg); }
+.fc-faq-item[open] .fc-faq-chevron { color: var(--accent-text, var(--nc-primary)); transform: rotate(180deg); }
 .fc-faq-a { margin: 0; padding: 0 18px 16px; font-size: 13px; line-height: 1.7; color: var(--fc-text-2); }
 .fc-footer { margin: 1.6rem 0 0; font-size: 13px; color: var(--fc-muted); }
 /* §FESUITE: a link inside a sentence is told apart by more than its colour (WCAG 1.4.1) */
-.fc-footer a { color: var(--nc-primary); text-decoration: underline; text-underline-offset: 2px; }
+.fc-footer a { color: var(--accent-text, var(--nc-primary)); text-decoration: underline; text-underline-offset: 2px; }
 
 @media (max-width: 1100px) {
   .fc-wizard-grid { grid-template-columns: minmax(0, 1fr); }

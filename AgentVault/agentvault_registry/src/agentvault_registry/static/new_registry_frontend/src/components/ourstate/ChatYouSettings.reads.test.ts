@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 
 /**
- * §FESUITE V0578 (2026-10-05, agentvault2-09): Pocket → More read four settings with "absence, not an error" catches,
+ * §FESUITE V0578 (2026-10-05, agentvault2-09): Pocket's options read four settings with "absence, not an error" catches,
  * while every route answers 200 for absence, so a thrown error was a FAILED read drawn as an answer:
  *  - the handle: "not claimed — you are unreachable by name";
  *  - Pulse: "off — your profile shows no activity" (a profile may be publishing);
@@ -10,6 +10,8 @@ import { mount, flushPromises } from '@vue/test-utils'
  *  - contact terms: "open to anyone", and Save then wrote "open" over a priced or contacts-only policy.
  * Each says '—' and its read failed (Try again) and writes nothing until a read answers. Answered reads keep their
  * values and their saves (the control).
+ * V0685 85-PM: the four settings are mounted by the chat's own gear (ChatYouPanel) and no longer by Pocket's options page (that page is
+ * Settings now, with the device and security rows); the component is the same, so the test mounts it directly.
  */
 const h = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn() }))
 vi.mock('@/services/api/client', () => ({ apiClient: { get: h.get, put: h.put, post: h.post, delete: vi.fn() } }))
@@ -23,7 +25,7 @@ vi.mock('@/services/agentCredentialsStore', () => ({ agentCredentialsStore: { ge
 vi.mock('@/views/Tutorials/guided/tourStore', () => ({ useGuidedTourStore: () => ({ start: vi.fn() }) }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn().mockResolvedValue(undefined) }), useRoute: () => ({ query: {}, path: '/pocket/more' }) }))
 
-import PocketMore from './PocketMore.vue'
+import ChatYouSettings from './ChatYouSettings.vue'
 
 const opts = { global: { stubs: { Icon: true, PocketFrame: true, RouterLink: true, 'router-link': true, Teleport: true, teleport: true } } }
 const failure = () => Object.assign(new Error('Request failed with status code 502'), { response: { status: 502 } })
@@ -44,12 +46,12 @@ function routes(fail: boolean) {
   })
 }
 
-describe('Pocket → More says what its settings reads answered, and writes nothing over a failed one', () => {
+describe('Your chat settings say what their reads answered, and write nothing over a failed one', () => {
   beforeEach(() => { h.get.mockReset(); h.put.mockReset().mockResolvedValue({ data: {} }); h.post.mockReset() })
 
   it('failed reads: no "not claimed", no "off", no "open to anyone"; each says it failed and nothing is written', async () => {
     routes(true)
-    const w = mount(PocketMore, opts)
+    const w = mount(ChatYouSettings, opts)
     await flushPromises()
     expect(val(w, 'pm-handle')).toBe('—')
     expect(val(w, 'pm-pulse')).toBe('—')
@@ -77,7 +79,7 @@ describe('Pocket → More says what its settings reads answered, and writes noth
 
   it('the terms Save over a failed read writes nothing (it wrote "open" over the policy nobody read)', async () => {
     routes(true)
-    const w = mount(PocketMore, opts)
+    const w = mount(ChatYouSettings, opts)
     await flushPromises()
     await w.find('[data-testid="pm-terms"]').trigger('click')
     await flushPromises()
@@ -89,7 +91,7 @@ describe('Pocket → More says what its settings reads answered, and writes noth
 
   it('control: answered reads keep their values; the away save carries the fields it read (threads_off)', async () => {
     routes(false)
-    const w = mount(PocketMore, opts)
+    const w = mount(ChatYouSettings, opts)
     await flushPromises()
     expect(val(w, 'pm-handle')).toBe('@mira')
     expect(val(w, 'pm-pulse')).toContain('1 moment')

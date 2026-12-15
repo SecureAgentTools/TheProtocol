@@ -23,7 +23,7 @@ const { t: tr } = useI18nTr()
  *   - Entity maps in plain Map (never reactive)
  *   - ArcData/FeedEvent in Vue refs (primitive values only)
  */
-import { ref, shallowRef, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, shallowRef, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useAlive } from '@/composables/useAlive'
 import { esSocketUrl, FRAMES } from '@/config/frames'  // §FEFRAME W2: frames, sockets and stats from the frame manifest
 import { currentFrameManifest } from '@/composables/useFrameManifest'
@@ -322,6 +322,9 @@ function isCrossFrameDomain(domain: string): boolean {
 // ─── Vue Reactive State ────────────────────────────────────────────────────
 
 const viewerContainer = ref<HTMLDivElement | null>(null)
+// Embedded: the button that opens the globe and the one that closes it again (keyboard focus moves between the two)
+const exploreHintEl = ref<HTMLButtonElement | null>(null)
+const exploreCloseEl = ref<HTMLButtonElement | null>(null)
 const isLoading = ref(true)
 const loadError = ref<string | null>(null)
 
@@ -391,8 +394,9 @@ const hoveredRegCurrency = computed<string | null>(() => {
 const hoveredRegistryData = computed(() => {
   const r = hoveredRegistry.value
   if (!r) return null
-  const site = siteHealthOf(r.id)
-  return registryHoverData(r as any, regCardCache.get(r.name), site || null)
+  // V0685 85-LA3: only a state the fleet probe measured is passed as measured, with its time; a demo override (__awHealthDemo) is not a probe
+  const site = siteHealthMap.get(r.id)
+  return registryHoverData(r as any, regCardCache.get(r.name), site || null, site ? siteProbedAtMs : null)
 })
 const hoverPos = ref({ x: 0, y: 0 })
 
@@ -603,6 +607,8 @@ function enableGlobeInteraction() {
   globeInteractive.value = true
   viewerContainer.value.style.pointerEvents = 'auto'
   autoRotate.value = false
+  // the Explore button leaves with its overlay; focus goes to the button that closes the globe, not to the page's start
+  nextTick(() => exploreCloseEl.value?.focus({ preventScroll: true }))
 }
 
 function disableGlobeInteraction() {
@@ -610,6 +616,7 @@ function disableGlobeInteraction() {
   globeInteractive.value = false
   viewerContainer.value.style.pointerEvents = 'none'
   autoRotate.value = true
+  nextTick(() => exploreHintEl.value?.focus({ preventScroll: true }))
 }
 const showSignalFilters = ref(false)
 const showLiveFeed = ref(false)
@@ -673,6 +680,8 @@ function siteHeat01(regId: string): number {
 // 401/403 disables the feature silently and permanently for the session, so
 // non-admin developers see neutral pillars and zero request spam.
 const siteHealthMap = new Map<string, 'up' | 'degraded' | 'down'>()
+// V0685 85-LA3: when the last fleet probe ran (ms): the hover card's status pill says "probed 22:44" from it
+let siteProbedAtMs: number | null = null
 const healthOverride = new Map<string, { state: 'down' | 'degraded'; until: number }>()
 let healthTimer: ReturnType<typeof setInterval> | null = null
 let healthEnabled = true
@@ -711,6 +720,7 @@ async function pollFleetHealth() {
     }
     siteHealthMap.clear()
     next.forEach((v2, k) => siteHealthMap.set(k, v2))
+    siteProbedAtMs = typeof fs.probed_at === 'number' && Number.isFinite(fs.probed_at) && fs.probed_at > 0 ? Math.round(fs.probed_at * 1000) : null
     viewer.value?.scene.requestRender()
   } catch (e: any) {
     const status = e?.response?.status
@@ -4815,18 +4825,18 @@ watch(visualQuality, (q) => applyQualityPreset(q))
     </div>
 
     <!-- CesiumJS Globe Container -->
-    <div v-show="!isLoading && !loadError" data-tour="aw-globe" ref="viewerContainer" class="agentworld-canvas" />
+    <div v-show="!isLoading && !loadError" data-tour="aw-globe" ref="viewerContainer" class="agentworld-canvas" :aria-hidden="embedded ? 'true' : undefined" />
     <!-- The imagery's sources, shown in place of Cesium's hidden credit bar (REVIEW_2026-09-30_LICENSING.md) -->
     <div v-show="!isLoading && !loadError" class="aw-attribution" data-testid="aw-attribution">Map: Natural Earth · Night lights: NASA GIBS, VIIRS Black Marble</div>
 
-    <!-- Embedded: Click to explore overlay -->
+    <!-- Embedded: Click to explore overlay; its Explore hint is a button, so a keyboard (Tab, Enter) and a screen reader reach it -->
     <div v-if="embedded && !globeInteractive" class="aw-explore-overlay" @click="enableGlobeInteraction">
-      <div class="aw-explore-hint">Explore &#8599;</div>
+      <button ref="exploreHintEl" type="button" class="aw-explore-hint" data-testid="aw-explore" @click.stop="enableGlobeInteraction">Explore <span aria-hidden="true">&#8599;</span></button>
     </div>
     <!-- Embedded: Close button when interactive -->
-    <div v-if="embedded && globeInteractive" class="aw-explore-close" @click="disableGlobeInteraction">
-      ✕ Resume auto-rotate
-    </div>
+    <button v-if="embedded && globeInteractive" ref="exploreCloseEl" type="button" class="aw-explore-close" data-testid="aw-explore-close" @click="disableGlobeInteraction">
+      <span aria-hidden="true">✕</span> Resume auto-rotate
+    </button>
 
     <!-- ═══ HOVER TOOLTIP ═══════════════════════════════════════════════ -->
     <Teleport to="body">
@@ -5147,9 +5157,11 @@ watch(visualQuality, (q) => applyQualityPreset(q))
   color: rgba(var(--nc-primary-rgb),0.7); font-size: 0.65rem;
   font-family: 'IBM Plex Mono', monospace; letter-spacing: 0.08em;
   opacity: 0; transition: opacity 0.3s;
-  pointer-events: none;
+  cursor: pointer;
 }
 .aw-explore-overlay:hover .aw-explore-hint { opacity: 1; }
+/* a keyboard reaches the hint too: it shows on focus, with a ring */
+.aw-explore-hint:focus-visible { opacity: 1; outline: 2px solid rgba(var(--nc-primary-rgb),0.9); outline-offset: 2px; }
 /* a device with no hover (a phone): the overlay is still a control, so its hint shows without one */
 @media (hover: none) { .aw-explore-hint { opacity: 1; } }
 .aw-explore-close {
@@ -5162,6 +5174,7 @@ watch(visualQuality, (q) => applyQualityPreset(q))
   transition: all 0.2s;
 }
 .aw-explore-close:hover { background: rgba(var(--nc-primary-rgb),0.1); color: var(--nc-primary); }
+.aw-explore-close:focus-visible { color: var(--nc-primary); outline: 2px solid rgba(var(--nc-primary-rgb),0.9); outline-offset: 2px; }
 
 /* Legacy CSS vignette removed — replaced by the toggleable GLSL vignette
    stage in setupPostProcessing(). Keeping a CSS one on top would stack with

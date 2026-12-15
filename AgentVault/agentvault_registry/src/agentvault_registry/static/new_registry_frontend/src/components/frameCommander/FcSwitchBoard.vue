@@ -205,7 +205,7 @@ const open = reactive<Record<string, boolean>>(Object.fromEntries(FEATURE_GROUPS
 .fsb { display: flex; flex-direction: column; gap: 10px; }
 .fsb-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .fsb-count { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted, #7d8594); }
-.fsb-count.is-changed { color: var(--nc-primary); }
+.fsb-count.is-changed { color: var(--accent-text, var(--nc-primary)); }
 .fsb-count-icon { font-size: 15px; }
 .fsb-reset {
   display: inline-flex; align-items: center; gap: 6px;
@@ -214,7 +214,7 @@ const open = reactive<Record<string, boolean>>(Object.fromEntries(FEATURE_GROUPS
   border: 1px solid var(--border, rgba(255,255,255,0.1));
   transition: border-color 0.16s, color 0.16s;
 }
-.fsb-reset:hover:not(:disabled) { color: var(--nc-primary); border-color: rgba(var(--nc-primary-rgb), 0.4); }
+.fsb-reset:hover:not(:disabled) { color: var(--accent-text, var(--nc-primary)); border-color: rgba(var(--nc-primary-rgb), 0.4); }
 .fsb-reset:disabled { opacity: 0.45; cursor: default; }
 .fsb-row.is-locked .fsb-opt { cursor: not-allowed; }
 .fsb-row.is-locked .fsb-opt:not(.is-on) { opacity: 0.45; }
@@ -233,7 +233,7 @@ const open = reactive<Record<string, boolean>>(Object.fromEntries(FEATURE_GROUPS
 }
 .fsb-group-head:hover { background: rgba(var(--nc-primary-rgb), 0.04); }
 .fsb-group-head:focus-visible { outline: 2px solid rgba(var(--nc-primary-rgb), 0.5); outline-offset: -2px; }
-.fsb-group-icon { font-size: 20px; color: var(--nc-primary); flex: 0 0 auto; }
+.fsb-group-icon { font-size: 20px; color: var(--accent-text, var(--nc-primary)); flex: 0 0 auto; }
 .fsb-group-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .fsb-group-title { font-size: 14px; font-weight: 600; color: #fff; }
 .fsb-group-lead { font-size: 12px; color: var(--muted, #7d8594); }
@@ -241,7 +241,7 @@ const open = reactive<Record<string, boolean>>(Object.fromEntries(FEATURE_GROUPS
   min-width: 22px; height: 22px; padding: 0 7px; border-radius: 11px;
   display: inline-flex; align-items: center; justify-content: center;
   font-family: var(--mono, ui-monospace, monospace); font-size: 11px; font-weight: 700;
-  background: rgba(var(--nc-primary-rgb), 0.16); color: var(--nc-primary);
+  background: rgba(var(--nc-primary-rgb), 0.16); color: var(--accent-text, var(--nc-primary));
 }
 .fsb-chevron { font-size: 18px; color: var(--muted, #7d8594); transition: transform 0.2s; }
 .fsb-group.is-open .fsb-chevron { transform: rotate(180deg); }
@@ -261,7 +261,7 @@ const open = reactive<Record<string, boolean>>(Object.fromEntries(FEATURE_GROUPS
 .fsb-label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; font-weight: 600; color: var(--text, #e6e9ef); }
 .fsb-changed {
   font-family: var(--mono, ui-monospace, monospace); font-size: 9px; font-weight: 700;
-  letter-spacing: 0.1em; text-transform: uppercase; color: var(--nc-primary);
+  letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent-text, var(--nc-primary));
   padding: 1px 6px; border-radius: 4px; background: rgba(var(--nc-primary-rgb), 0.12);
 }
 .fsb-hint { margin: 3px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted, #7d8594); }
@@ -279,7 +279,7 @@ const open = reactive<Record<string, boolean>>(Object.fromEntries(FEATURE_GROUPS
 }
 .fsb-opt:hover:not(.is-on) { color: var(--text, #e6e9ef); background: rgba(255, 255, 255, 0.04); }
 .fsb-opt:focus-visible { outline: 2px solid rgba(var(--nc-primary-rgb), 0.55); outline-offset: 1px; }
-.fsb-opt.is-on { background: rgba(var(--nc-primary-rgb), 0.18); color: var(--nc-primary); box-shadow: inset 0 0 0 1px rgba(var(--nc-primary-rgb), 0.35); }
+.fsb-opt.is-on { background: rgba(var(--nc-primary-rgb), 0.18); color: var(--accent-text, var(--nc-primary)); box-shadow: inset 0 0 0 1px rgba(var(--nc-primary-rgb), 0.35); }
 .fsb-def {
   position: absolute; top: 4px; right: 4px; width: 4px; height: 4px; border-radius: 50%;
   background: rgba(255, 255, 255, 0.35);

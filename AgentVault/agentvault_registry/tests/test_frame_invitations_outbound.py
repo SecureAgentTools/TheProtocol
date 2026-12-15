@@ -59,6 +59,10 @@ class FakeSession:
         self.statements.append(statement)
         return _Result(self.answers.pop(0) if self.answers else None)
 
+    async def get(self, model, ident):
+        # V0685 85-B1: the finalize-retry reads its peer row's type by id; no row here is a partner root's frame
+        return None
+
     def add(self, obj):
         self.added.append(obj)
 

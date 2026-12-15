@@ -22,7 +22,7 @@ import logging
 import uuid
 from decimal import Decimal
 from datetime import datetime, timedelta, timezone
-from typing import Optional, List, Tuple, Dict, Any
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, func, text
@@ -37,6 +37,11 @@ from ..crud.crud_enforcement import (
 from ..event_emitter import get_event_emitter
 
 logger = logging.getLogger(__name__)
+
+# The least a planned slash takes (plan_dispute_outcome), also after an attestation reduction of it.
+MIN_SLASH = Decimal("1")
+# V0685 85-SR: a reduction of a planned slash: called with the slash, it returns (its record or None, the slash after it).
+SlashReduction = Callable[[Decimal], Awaitable[Tuple[Optional[Dict[str, Any]], Any]]]
 
 # §MONEY-R21: how often a "slash" touched only the registry cache and left the TEG
 # untouched. Non-zero here means enforcement is cosmetic — the number an operator
@@ -96,11 +101,18 @@ class EnforcementEngine:
         db: AsyncSession,
         defendant_did: str,
         disputed_amount: int = 0,
+        *,
+        slash_reduction: Optional[SlashReduction] = None,
     ) -> Dict[str, Any]:
         """V0657 (a): what evaluate_dispute_outcome would do, read only (the ruling preview shows it before the click;
         evaluate_dispute_outcome acts on the same plan, so the two cannot disagree): the offense count and the
         escalation level it reaches, the volume tier and the correlation multiplier, the actions, the slash percent and
-        amount, the rewards pause, whether the level suspends, and whether an administrator must approve."""
+        amount, the rewards pause, whether the level suspends, and whether an administrator must approve.
+
+        V0685 85-SR: `slash_reduction` (a dispute's attestation reduction, crud_disputes.RulingReduction) is called with
+        the slash this plan made from the amount as filed: the level, the volume tier and the correlation are that
+        amount's, never a reduced one's. The plan then carries the slash it returned (slash_amount, never below
+        MIN_SLASH), the slash before it (slash_amount_unreduced) and its record (attestation_reduction)."""
         policy = await self._load_policy(db)
 
         # Step 1 — count recent offenses
@@ -146,12 +158,12 @@ class EnforcementEngine:
         if disputed_amount > 0 and slash_percent > 0:
             # §DOCSFIX D6-439: the correlation multiplier is already in slash_percent (step 4, capped at 100%); it was
             # applied here a second time, which squared a correlated slash and took it past the disputed amount
-            slash_amount = max(Decimal("1"), Decimal(str(disputed_amount)) * Decimal(str(slash_percent)) / Decimal("100"))
+            slash_amount = max(MIN_SLASH, Decimal(str(disputed_amount)) * Decimal(str(slash_percent)) / Decimal("100"))
             if "slash_stake" in action_types:
                 primary_action = "slash_stake"
             elif "slash_liquid" in action_types:
                 primary_action = "slash_liquid"
-        return {
+        plan = {
             "offense_count_before": offense_count,
             "escalation_level": escalation_level,
             "correlation_count": corr_count,
@@ -164,6 +176,12 @@ class EnforcementEngine:
             "suspends": escalation_level >= 4 and "suspend" in action_types,
             "admin_review_required": admin_required,
         }
+        if slash_reduction is not None and slash_amount is not None:
+            # V0685 85-SR: the reduction comes off the slash planned above, after the tier and the percent are chosen
+            record, reduced = await slash_reduction(slash_amount)
+            plan.update(slash_amount=max(MIN_SLASH, Decimal(str(reduced))), slash_amount_unreduced=slash_amount,
+                        attestation_reduction=record)
+        return plan
 
     async def evaluate_dispute_outcome(
         self,
@@ -171,15 +189,18 @@ class EnforcementEngine:
         defendant_did: str,
         dispute_id: str,
         disputed_amount: int = 0,
+        *,
+        slash_reduction: Optional[SlashReduction] = None,
     ) -> Optional[EnforcementAction]:
         """
         Called by crud_disputes.update_dispute_ruling() when the ruling
         goes against the defendant.
 
         Returns the created EnforcementAction (status may be
-        'pending_approval' or 'executed').
+        'pending_approval' or 'executed'). `slash_reduction`: as plan_dispute_outcome takes it (the action's amount is
+        the plan's slash after it).
         """
-        plan = await self.plan_dispute_outcome(db, defendant_did, disputed_amount)
+        plan = await self.plan_dispute_outcome(db, defendant_did, disputed_amount, slash_reduction=slash_reduction)
         escalation_level = plan["escalation_level"]
         corr_count, corr_multi = plan["correlation_count"], plan["correlation_multiplier"]
         action_types: List[str] = plan["action_types"]

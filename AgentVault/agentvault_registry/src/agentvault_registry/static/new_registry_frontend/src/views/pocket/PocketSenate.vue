@@ -5,13 +5,16 @@
      useSenateLane — the SAME brain the desktop terminal runs, second consumer,
      zero copies (#PK16). -->
 <template>
-  <transition name="pk-sheet">
-    <div v-if="open" class="pn-scrim" @click.self="close">
-      <div ref="trapEl" class="pn-sheet" role="dialog" aria-modal="true" :aria-label="t('pocket.senate.title', 'Senate')">
-        <div class="pn-grip" aria-hidden="true"></div>
-        <h2 class="pn-title"><Icon name="mdi:gavel" /> {{ t('pocket.senate.title', 'Senate') }}
-          <span v-if="senate.openProposals.value.length" class="pn-count">{{ senate.openProposals.value.length }}</span>
-        </h2>
+  <transition name="pk-sheet" :css="!inline">
+    <div v-if="open" :class="inline ? 'pn-inline-wrap' : 'pn-scrim'" @click.self="!inline && close()">
+      <div ref="trapEl" :class="inline ? 'pn-inline' : 'pn-sheet'" :role="inline ? 'region' : 'dialog'" :aria-modal="inline ? undefined : 'true'" :aria-label="t('pocket.senate.title', 'Senate')">
+        <!-- V0685 85-PM: `inline` is the Governance page (a place on the tab bar or in the Menu): the page has its own title, no grip, no scrim -->
+        <template v-if="!inline">
+          <div class="pn-grip" aria-hidden="true"></div>
+          <h2 class="pn-title"><Icon name="mdi:gavel" /> {{ t('pocket.senate.title', 'Senate') }}
+            <span v-if="senate.openProposals.value.length" class="pn-count">{{ senate.openProposals.value.length }}</span>
+          </h2>
+        </template>
 
         <label for="pocketsenate-sel-17" class="pn-lab">{{ t('pocket.senate.votingAs', 'Voting as') }}</label>
         <select id="pocketsenate-sel-17" v-if="credAgents.length" v-model="agentDid" class="pn-in" :disabled="senate.busy.value" @change="reload">
@@ -85,11 +88,11 @@ const { t, tp } = useI18n()
 // §POCKETBRIDGE5 W-D — the dialog role was already declared; the trap makes it TRUE:
 // focus enters on open, Tab cycles inside, and RETURNS to the opener on close.
 const trapEl = ref<HTMLElement | null>(null)
-const props = defineProps<{ open: boolean }>()
+const props = defineProps<{ open: boolean; inline?: boolean }>()
 // §MEMBERSHIP: the step-up dialog renders outside the sheet; the trap pauses while it is open, or its code field
 // could not take focus
 const stepUpOpen = ref(false)
-useFocusTrap(trapEl, { activeWhen: computed(() => props.open && !stepUpOpen.value) })
+useFocusTrap(trapEl, { activeWhen: computed(() => props.open && !props.inline && !stepUpOpen.value) })
 const emit = defineEmits<{ (e: 'close'): void }>()
 
 const { credAgents, noAgentReason, ensureAgentFor } = usePocketAgent()
@@ -186,6 +189,8 @@ watch(() => props.open, (o) => {
 </script>
 
 <style scoped>
+.pn-inline-wrap { display: block; }
+.pn-inline { width: 100%; }
 .pn-scrim { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,0.55); backdrop-filter: blur(3px); display: flex; align-items: flex-end; }
 .pn-sheet { width: 100%; max-width: 560px; margin: 0 auto; background: #0c0f15; border: 1px solid rgba(255,255,255,0.09);
   border-radius: 22px 22px 0 0; padding: 0.8rem 1.1rem calc(1.4rem + env(safe-area-inset-bottom, 0px));

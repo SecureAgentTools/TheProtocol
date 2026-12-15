@@ -672,7 +672,7 @@ def presence_max_fails() -> int:
 async def _remote_grantee(db: Any, body: Dict[str, Any]) -> Optional[Tuple[str, Optional[str], str]]:
     """V0671 71-A3: an auditor on another registry, named by that registry and their id there: (the peer's own name, its trust domain, the id).
     The registry must be an ACTIVE peer whose licence verdict is not refused; their reads arrive over the passport lane with their home's card."""
-    from .federation_licence import REFUSED_STATES
+    from .federation_licence import PARTNER, REFUSED_STATES, is_partner_verdict
     reg = str(body.get("grantee_remote_registry") or "").strip()
     ident = _text(body.get("grantee_remote_identity"), 255)
     if not reg and not ident:
@@ -687,6 +687,10 @@ async def _remote_grantee(db: Any, body: Dict[str, Any]) -> Optional[Tuple[str, 
         raise AuditRefusal(404, "no_peer", f"{reg} is not an active peer of this registry")
     if str(getattr(peer, "licence_state", "") or "") in REFUSED_STATES:
         raise AuditRefusal(403, "licence_refused", f"{peer.name}'s federation licence is {peer.licence_state}")
+    # V0685 85-B1: an auditor's home that is a frame of a partner root: an audit grant does not cross roots
+    if (str(getattr(peer, "peer_type", "") or "").lower() == PARTNER
+            or is_partner_verdict(getattr(peer, "licence_state", None))):
+        raise AuditRefusal(403, "partner_root", f"{peer.name} is a frame of a partner root: an audit grant does not cross roots")
     return str(peer.name), (getattr(peer, "trust_domain", None) or None), ident
 
 

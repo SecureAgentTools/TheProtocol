@@ -18,6 +18,12 @@ vi.mock('@/composables/useFrameManifest', async () => {
     }),
   }
 })
+// V0685 85-OP: the licence table's reads are not this test's subject
+vi.mock('@/composables/useLicenceModel', async () => {
+  const { computed } = await import('vue')
+  return { useLicenceModel: () => ({ model: computed(() => ({ role: null, isRoot: false, selfName: '', frameName: '', frameUrl: null, rootName: '',
+    takesApplications: null, operatorPlan: null, contact: null })), frameKit: computed(() => false) }) }
+})
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }), useRoute: () => ({ query: {} }) }))
 
 import OperatorPage from './OperatorPage.vue'

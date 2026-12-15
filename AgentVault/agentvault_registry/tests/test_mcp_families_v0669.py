@@ -295,13 +295,19 @@ def test_a_read_only_preset_makes_the_whole_selection_read_only_in_any_combinati
 
 
 def test_the_landing_pages_bucket_count_is_the_real_one():
+    """The landing card's bucket count is not typed in the page: the console's build reads it from this module's PUBLIC_BUCKETS into
+    src/data/landingAtlas.generated.json (`docs.mcpBuckets`), and the page binds that number. Counted here with the module itself, a second road to the same fact."""
+    import json
     import pathlib
-    src = pathlib.Path(tc.__file__).resolve().parents[1] / "static/new_registry_frontend/src/views/LandingPage.vue"
-    if not src.is_file():
+    fe = pathlib.Path(tc.__file__).resolve().parents[1] / "static/new_registry_frontend"
+    src, data = fe / "src/views/LandingPage.vue", fe / "src/data/landingAtlas.generated.json"
+    if not src.is_file() or not data.is_file():
         pytest.skip("the console source is not in this image")
-    m = re.search(r"mcpc-endpoint-count\">(\d+) buckets<", src.read_text(encoding="utf-8"))
-    assert m, "the landing card's bucket count"
-    assert int(m.group(1)) == len(tc.PUBLIC_BUCKETS), (m.group(1), len(tc.PUBLIC_BUCKETS))
+    docs = json.loads(data.read_text(encoding="utf-8"))["docs"]
+    assert docs["mcpBuckets"] == len(tc.PUBLIC_BUCKETS), (docs["mcpBuckets"], len(tc.PUBLIC_BUCKETS))
+    page = src.read_text(encoding="utf-8")
+    assert re.search(r"mcpc-endpoint-count\">\{\{ mcpN\.buckets \}\} buckets<", page), "the landing card binds the bucket count"
+    assert not re.search(r"mcpc-endpoint-count\">\d+ buckets<", page), "the landing card does not type it"
 
 
 def test_no_module_reads_the_fiat_env_var_itself_but_the_one_helper():

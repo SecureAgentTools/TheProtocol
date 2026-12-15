@@ -9,9 +9,10 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 const h = vi.hoisted(() => ({
   getProposals: vi.fn(), getMyVotes: vi.fn(), mine: vi.fn(), guildMine: vi.fn(), getMyStakingStats: vi.fn(),
-  getAttestationsByDid: vi.fn(), getAgentDisputes: vi.fn(), listPending: vi.fn(),
+  getAttestationsByDid: vi.fn(), getAgentDisputes: vi.fn(), listPending: vi.fn(), workflowsMine: vi.fn(),
 }))
 vi.mock('@/services/api/governance', () => ({ governanceApi: { getProposals: h.getProposals, getMyVotes: h.getMyVotes } }))
+vi.mock('@/services/api/workflows', () => ({ workflowsApi: { mine: h.workflowsMine, get: async () => ({ steps: [] }) } }))   // V0685 85-PM2: the workflow runs are a source too
 vi.mock('@/services/api/contractsV2', () => ({ contractsV2Api: { mine: h.mine } }))
 vi.mock('@/services/api/guild', () => ({ guildApi: { mine: h.guildMine } }))
 vi.mock('@/services/api/staking', () => ({ stakingApi: { getMyStakingStats: h.getMyStakingStats } }))

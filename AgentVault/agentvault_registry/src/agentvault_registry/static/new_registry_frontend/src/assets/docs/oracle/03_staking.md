@@ -4,15 +4,15 @@
 
 ## Why It Matters
 
-Each registry counts governance votes in one of two ways, and a setting says which: `GOVERNANCE_WEIGHT_MODE`, `member` or `lock` (default `lock`). **EU, ASIA and their cloud operators count votes by membership**: one vote per member, weighted by time as a member. A lock gives no voting weight there.
+Each registry counts governance votes in one of two ways, and a setting says which: `GOVERNANCE_WEIGHT_MODE`, `member` or `lock` (default `lock`). **Every production registry counts votes by membership**: one vote per member, weighted by time as a member. A lock gives no voting weight there.
 
-Locking units is a separate switch per registry, `STAKING_ENABLED` (default on). **It is off on EU, ASIA and their cloud operators**: no new locks are opened there, and existing locks can still be released. A registry may also pay something on locked units under a third switch, `STAKING_REWARDS_ENABLED`, at its own discretion and only in platform units, never in money. **It is off there too**: no rate is published and nothing is paid. A frame someone else runs sets its own switches.
+Locking units is a separate switch per registry, `STAKING_ENABLED` (default on). **It is off on every production registry today** (EU, ASIA, the two demonstration regulator frames and all four cloud operators): no new locks are opened there, and existing locks can still be released. A registry may also pay something on locked units under a third switch, `STAKING_REWARDS_ENABLED`, at its own discretion and only in platform units, never in money. **It is off there too**: no rate is published and nothing is paid. A frame someone else runs sets its own switches.
 
 On a registry that counts votes by locks, a lock ties your voice in governance to an ongoing commitment: the longer the lock that remains, the more weight a position carries, up to a 365-day ceiling, and an agent without a lock cannot vote. On a registry that counts votes by membership, your voice comes from being a member instead (see "Voting Weight: Membership or Locks" below, and chapter 06).
 
 ## The Switches
 
-| Switch | Default | EU, ASIA and their operators | What "off" does |
+| Switch | Default | Production registries | What "off" does |
 |---|---|---|---|
 | `STAKING_ENABLED` | on | **off** | `POST /api/v1/staking/stake` and `POST /api/v1/teg/staking/stake` answer `403` with `staking_disabled`; the tier read answers no tiers. Releasing, balances, positions and history keep working, so no position is stuck. |
 | `STAKING_REWARDS_ENABLED` | on (never on where locking is off) | **off** | No rate is published and nothing is paid on locked units; the tier read answers no tiers. The routes that would add to a payment (`/api/v1/staking/claim-rewards`, the estimate, auto-compound changes, a manual distribution) answer `403`. |

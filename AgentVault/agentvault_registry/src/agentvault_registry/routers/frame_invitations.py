@@ -65,6 +65,7 @@ from agentvault_registry.services.frame_trust_manager import (
 )
 from agentvault_registry.services import frame_data_plane_sync
 from agentvault_registry.services import federation_licence as _fedlic
+from agentvault_registry.services import frame_fee_check as _fee_check
 # §pass66 (2026-05-22) — Mainframe-only gate for admin endpoints.
 from agentvault_registry.core.mainframe_gate import require_mainframe_only
 from pydantic import Field as _Field
@@ -81,6 +82,9 @@ class FrameInvitationCreateLicensed(FrameInvitationCreate):
     licence_key: Optional[Dict[str, Any]] = None
     licence_certificate: Optional[str] = _Field(None, max_length=8192)
     licence_chain: Optional[List[str]] = _Field(None, max_length=4)
+    # V0685 85-B1: the initiator's network's signed licence list, read by an approver whose network holds a treaty with
+    # that network (kept only when it verifies under this network's partner certificate for it)
+    licence_root_list: Optional[str] = _Field(None, max_length=_fedlic.ROOT_LIST_CARRY_MAX)
 
 
 class FrameInvitationApproveLicensed(FrameInvitationApprove):
@@ -94,6 +98,11 @@ class FrameInvitationFinalizeLicensed(FrameInvitationFinalize):
     """The approver hands over the network licence it issued, with the chain up to the genesis."""
     licence_certificate: Optional[str] = _Field(None, max_length=8192)
     licence_chain: Optional[List[str]] = _Field(None, max_length=4)
+    # V0685 85-B1: the approver's OWN network licence, its chain and its network's signed list, so that a frame of a
+    # partner root judges the approver by the same partner verdict before it records it
+    approver_licence_certificate: Optional[str] = _Field(None, max_length=8192)
+    approver_licence_chain: Optional[List[str]] = _Field(None, max_length=4)
+    approver_licence_root_list: Optional[str] = _Field(None, max_length=_fedlic.ROOT_LIST_CARRY_MAX)
 
 
 def _store_trust_value(peer) -> float:
@@ -232,6 +241,12 @@ def _peer_console_verify():
 
 def _local_trust_domain() -> str:
     return _normalize_trust_domain(os.getenv("SPIRE_TRUST_DOMAIN", "agentvault.com"))
+
+
+def _sent_here(inv: "models.FrameInvitation") -> bool:
+    """V0685 85-FD: whether this registry sent the invitation. The outbound route records this registry's own trust domain
+    as the initiator, and the public create refuses that trust domain, so only a row the outbound route wrote names it."""
+    return _normalize_trust_domain(inv.initiator_trust_domain or "") == _local_trust_domain()
 
 
 def _local_bundle_endpoint_url() -> str:
@@ -427,7 +442,17 @@ async def _federation_relationship_after_bundle(mgr: FrameTrustManager, peer_td:
         return {"ok": False, "error": repr(exc)}
 
 
-async def _federate_entries_after_bundle(mgr: FrameTrustManager, peer_td: str, *, site: str) -> Dict[str, Any]:
+def _row_is_partner(peer) -> bool:
+    """V0685 85-B2: a peer row of a frame of a partner root (typed partner, or holding the partner verdict or, V0685
+    85-B3, the draining one)."""
+    if peer is None:
+        return False
+    return ((getattr(peer, "peer_type", "") or "").lower() == _fedlic.PARTNER
+            or _fedlic.is_partner_verdict(getattr(peer, "licence_state", None)))
+
+
+async def _federate_entries_after_bundle(mgr: FrameTrustManager, peer_td: str, *, site: str,
+                                         partner: bool = False) -> Dict[str, Any]:
     """§FRAMEFED (2026-09-04) — the THIRD federation layer, run right after a peer bundle lands.
 
     Federation is three layers: the bundle IMPORT (`add_peer_bundle`, done just before this),
@@ -438,15 +463,23 @@ async def _federate_entries_after_bundle(mgr: FrameTrustManager, peer_td: str, *
     a peer whose bundle does not exist yet, so the approve rail does it here, once the bundle does.
 
     Best-effort by design: an invitation approval must not fail on an entry update, but the
-    outcome travels in the response and the log — numbers, never a silent pass."""
+    outcome travels in the response and the log — numbers, never a silent pass.
+
+    V0685 85-B2: a frame of a partner root (`partner`) is federated with the entries its two lanes need, never with an
+    operator's (frame_test_provisioner.partner_lane_entry)."""
     if not _federate_entries_on_approve_enabled():
         logger.info("[frame_invitations.%s] entry federation with %s SKIPPED (kill switch)", site, peer_td)
         return {"ok": None, "skipped": "FRAME_FEDERATE_ENTRIES_ON_APPROVE=false"}
     try:
         from ..services.frame_test_provisioner import federate_frame_workload_entries
-        ok, detail = await asyncio.to_thread(
-            federate_frame_workload_entries, mgr.spire_container, peer_td
-        )
+        if partner:
+            ok, detail = await asyncio.to_thread(
+                federate_frame_workload_entries, mgr.spire_container, peer_td, partner=True
+            )
+        else:
+            ok, detail = await asyncio.to_thread(
+                federate_frame_workload_entries, mgr.spire_container, peer_td
+            )
         out: Dict[str, Any] = dict(detail or {})
         out["ok"] = bool(ok)
         (logger.info if ok else logger.warning)(
@@ -555,6 +588,14 @@ async def create_frame_invitation(
     if payload.licence_certificate:
         invitation.initiator_licence_certificate = payload.licence_certificate.strip()
         invitation.initiator_licence_chain = [c for c in (payload.licence_chain or []) if isinstance(c, str)][:2]
+    if payload.licence_root_list:
+        # V0685 85-B1: kept only when a partner root this network holds a treaty with signed it (a public request never
+        # stores an arbitrary document); the approve reads it beside the copy this registry holds
+        _itd, _why = await _fedlic.verify_carried_list(db, payload.licence_root_list.strip())
+        if _itd:
+            invitation.initiator_licence_root_list = payload.licence_root_list.strip()
+        else:
+            logger.info("[fedlicence] the licence list carried by %s's invitation is not kept: %s", initiator_td, _why)
     db.add(invitation)
     await db.commit()
     await db.refresh(invitation)
@@ -649,6 +690,93 @@ async def _peer_row_for(db: AsyncSession, *, trust_domain: str, base_url: Option
     return target
 
 
+# V0685 85-B3X: how long the rail waits for every worker of this registry and of its TEG to honour a new binding hold
+# before it imports a bundle (services/partner_binding.ensure). The finalize answers the approving frame's callback, which
+# gives up after _CALLBACK_TIMEOUT_SECONDS, so it waits less and otherwise answers 409 with Retry-After (finalize-retry).
+APPROVE_BINDING_WAIT_SECONDS = float(os.environ.get("PARTNER_BINDING_APPROVE_WAIT_SECONDS", "15"))
+FINALIZE_BINDING_WAIT_SECONDS = float(os.environ.get("PARTNER_BINDING_FINALIZE_WAIT_SECONDS", "8"))
+
+
+async def _binding_before_import(db: AsyncSession, *, trust_domain: str, partner: bool, partner_root: Optional[str],
+                                 same_network: bool, site: str, by: Optional[int], wait_max: float,
+                                 refuse: bool = True) -> Optional[Dict[str, Any]]:
+    """V0685 85-B3X: before a peer's bundle is imported, the issuer binding is on here and on this frame's TEG
+    (services/partner_binding): for a peer of a partner root its trust domain is held, and for a peer this network has
+    not verified as one of its frames, each partner root this network's list names. Whatever the licence mode. A binding
+    that cannot be shown on refuses the step (409 with Retry-After when it is only a matter of time, 503 otherwise) unless
+    `refuse` is False (the bundle is already in: the holds are kept and the failure is logged)."""
+    from ..services import partner_binding as _pb
+    targets = _pb.binding_targets(trust_domain=trust_domain, partner=partner, partner_root=partner_root,
+                                  same_network=same_network, partner_roots=await _fedlic.partner_root_domains(db))
+    if not targets:
+        return None
+    try:
+        return await _pb.ensure(targets, site=site, by=by, wait_max=wait_max)
+    except _pb.BindingNotReady as exc:
+        if not refuse:
+            logger.warning("[frame_invitations.%s] the issuer binding for %s could not be shown on: %s", site,
+                           trust_domain, exc)
+            return {"held": [td for td, _r in targets], "not_ready": str(exc)}
+        raise HTTPException(
+            status_code=409 if exc.retry_after else 503,
+            detail=(f"the issuer binding must be on here and on this frame's TEG before the bundle of {trust_domain} is "
+                    f"imported, and it is not yet: {exc}. Nothing was imported"
+                    + (f"; try again in {exc.retry_after} s" if exc.retry_after else "")),
+            headers=({"Retry-After": str(exc.retry_after)} if exc.retry_after else None))
+
+
+APPROVE_VIEW_WAIT_SECONDS = float(os.environ.get("TRUST_VIEW_APPROVE_WAIT_SECONDS", "10"))
+
+
+async def _refresh_trust_view(site: str, trust_domain: str, *, present: bool, wait_max: float = 0.0,
+                              sleep=asyncio.sleep, clock=None) -> Dict[str, Any]:
+    """V0685 85-B3X: after a bundle change in this frame's SPIRE server, this worker re-reads its SVID and the trust
+    bundles at once (svid_client.refresh_now), and again each second for up to `wait_max` seconds until its view lists
+    `trust_domain` (`present`) or no longer does; every other worker re-reads the bundles within
+    svid_client.view_refresh_seconds(). Never raises: what it saw is returned and logged."""
+    import time as _time
+    from ..identity.svid_client import svid_client
+    clock = clock or _time.monotonic
+    td = _normalize_trust_domain(trust_domain)
+    deadline = clock() + max(0.0, wait_max)
+    while True:
+        try:
+            ok, message = await asyncio.to_thread(svid_client.refresh_now)
+        except Exception as exc:  # noqa: BLE001 - a refresh never costs the step
+            ok, message = False, type(exc).__name__
+        view = svid_client.domain_authorities() if ok else None
+        listed = (td in view) if isinstance(view, dict) else None
+        if not ok or listed is None or listed == present or clock() >= deadline:
+            break
+        await sleep(1.0)
+    if not ok or listed is not present:
+        logger.warning("[frame_invitations.%s] this worker's trust view %s %s yet (%s); every worker re-reads it within "
+                       "%s s", site, "does not list" if present else "still lists", td, message,
+                       svid_client.view_refresh_seconds())
+    return {"ok": ok, "listed": listed, "message": message,
+            "every_worker_within_seconds": svid_client.view_refresh_seconds()}
+
+
+async def _refuse_severed_row(db: AsyncSession, row: Optional[models.PeerRegistry], *, partner_root: Optional[str],
+                              verdict: Any, site: str) -> None:
+    """V0685 85-B3: a row a treaty's sever ended (services/partner_treaty.row_was_severed) is adopted only by a new
+    federation through the partner path with a live opt-in (the partner verdict), whatever the licence mode; anything
+    else is refused with 409 before any bundle is imported or any row changes."""
+    from ..services import partner_treaty as _pt
+    if row is None or not await _pt.row_was_severed(db, row):
+        return
+    if partner_root and verdict is not None and verdict.state == _fedlic.PARTNER:
+        logger.warning("[frame_invitations.%s] peer row %s ('%s'), whose treaty was severed, federates again through the "
+                       "partner path of %s with a live opt-in", site, row.id, row.name, partner_root)
+        return
+    why = (f"its verdict reads {verdict.state} ({verdict.reason})" if verdict is not None
+           else "it presents no licence certificate of a partner root")
+    raise HTTPException(status_code=409, detail=(
+        f"peer row {row.id} ('{row.name}', {row.trust_domain}) was ended by a severed treaty with a partner root: it "
+        f"federates again only through the partner path with a live opt-in to its root, and {why}. The {site} adopts no "
+        "row and imports no bundle."))
+
+
 def _adopt_peer_row(row: models.PeerRegistry, *, trust_domain: str, approved_by: Optional[int], now: datetime, site: str) -> None:
     """V0673 73-F1: the row _peer_row_for found becomes this frame's federated peer: typed `frame`, the invitation's trust domain, a direct
     peer (hop_distance 1), active with any deactivation cleared; a row adopted from another type gets the federated description and, if it
@@ -666,6 +794,45 @@ def _adopt_peer_row(row: models.PeerRegistry, *, trust_domain: str, approved_by:
     row.deactivated_reason = None
     row.deactivated_at = None
     row.hop_distance = 1
+
+
+def _mark_partner_row(row: models.PeerRegistry, verdict: Any, *, now: datetime, site: str) -> None:
+    """V0685 85-B1: the row of a frame of a partner root, a new row or the one held: its own type (the trust check's route
+    list, the fan-out and the discovery walks read it) and the verdict that admitted it, so the trust check reads it
+    before the next cycle. The one place such a row is typed, before the transaction commits."""
+    if row.peer_type != _fedlic.PARTNER:
+        logger.info("[frame_invitations.%s] peer row %s ('%s') typed partner: a frame of the partner root %s", site,
+                    row.id, row.name, _fedlic.took_partner_path(verdict))
+    row.peer_type = _fedlic.PARTNER
+    # V0685 85-B3: the root it was federated under, recorded on the row (a treaty's sever finds the root's rows by it)
+    _root = _fedlic.normalize_trust_domain(_fedlic.took_partner_path(verdict) or "")
+    if _root:
+        row.partner_root = _root
+    row.licence_state = verdict.state
+    row.licence_reason = (verdict.reason or "")[:240] or None
+    row.licence_hash = verdict.hash
+    row.licence_checked_at = now
+
+
+async def _approver_own_licence(db: AsyncSession) -> Dict[str, Any]:
+    """V0685 85-B1: what the approver hands the initiator at finalize so the initiator judges it before it records it
+    (a frame of a partner root as a partner, by the same partner verdict): this frame's own network licence, its chain,
+    and this network's signed list. Sent to every initiator: one of a network that holds a partner certificate refuses
+    a finalize without it. Empty when this frame holds no licence; a list that cannot be read is left out (the other
+    side then reads the copy it holds)."""
+    try:
+        held = await _fedlic.get_cert(db, "held")
+        if held is None or held.type not in ("frame", "genesis"):
+            return {}
+        out: Dict[str, Any] = {"approver_licence_certificate": held.jws,
+                               "approver_licence_chain": list(held.chain or [])}
+        lst = await _fedlic.own_root_list_jws(db, public_name=_local_name())
+        if lst:
+            out["approver_licence_root_list"] = lst
+        return out
+    except Exception as exc:  # noqa: BLE001 - the finalize still lands; the other side's cycle judges this frame
+        logger.warning("[fedlicence] this frame's own licence could not be read for the finalize: %s", type(exc).__name__)
+        return {}
 
 
 def _refuse_bad_namespace(trust_domain: str, *, site: str) -> None:
@@ -696,9 +863,9 @@ async def finalize_frame_invitation(
     """Called BY the approving frame TO the initiator's side to complete the
     bilateral handshake.
 
-    When WE initiated an outbound invitation (future flow, currently only
-    applies to synthetic/bootstrap cases), this endpoint lands the approver's
-    bundle on our side and inserts a peer_registries row. Nonce-verified.
+    Completes an invitation this registry sent (the outbound route's row): lands
+    the approver's bundle on our side and inserts or adopts its peer_registries
+    row. Nonce-verified; an invitation another frame sent here is answered 409.
     Single-use: once completed, further calls return 409.
     """
     inv = (await db.execute(
@@ -713,6 +880,15 @@ async def finalize_frame_invitation(
         (payload.nonce_echo or "").lower(),
     ):
         raise HTTPException(status_code=403, detail="Nonce mismatch.")
+
+    # V0685 85-FD: only an invitation this registry sent is completed here. Any other row was sent to this registry by
+    # another frame and is approved or rejected by its federation admin: answered before anything is installed, parked,
+    # imported or written.
+    if not _sent_here(inv):
+        raise HTTPException(status_code=409, detail=(
+            "This invitation was sent to this registry, not by it: the finalize completes only an invitation this registry "
+            "sent (POST /api/v1/admin/federation/frame-invitations/outbound). An invitation another frame sent here is "
+            "approved or rejected by this registry's federation admin."))
 
     if inv.status == "completed":
         raise HTTPException(status_code=409, detail="Invitation already completed.")
@@ -762,6 +938,42 @@ async def finalize_frame_invitation(
     # Import approver bundle into our SPIRE
     approver_td = _normalize_trust_domain(payload.approver_trust_domain)
     _refuse_bad_namespace(approver_td, site="finalize")
+    # V0685 85-B1: when the approver hands over its own licence, a frame of a partner root is recorded as a partner, and
+    # in enforce one whose verdict does not read `partner` is refused here, before any bundle is imported
+    _approver_verdict = None
+    _approver_partner: Optional[str] = None
+    if payload.approver_licence_certificate:
+        _approver_verdict = await _fedlic.presented_verdict_db(
+            db, payload.approver_licence_certificate, list(payload.approver_licence_chain or []),
+            expect_trust_domain=approver_td, carried_root_list=payload.approver_licence_root_list)
+        _approver_partner = _fedlic.took_partner_path(_approver_verdict)
+        if _approver_partner and _approver_verdict.details.get("held_trust_domain"):
+            raise HTTPException(status_code=409, detail=(
+                f"{approver_td} hands over a certificate of the partner root {_approver_partner} for a trust domain "
+                "this network holds (an ACTIVE frame row here, or this network's list names it): the finalize adopts "
+                "no row and imports no bundle"))
+        if _approver_partner and _approver_verdict.state != _fedlic.PARTNER:
+            _fmode = _fedlic.licence_mode()
+            if _fmode == "enforce":
+                raise HTTPException(status_code=403, detail=(
+                    f"partner verdict required: {approver_td} is a frame of the partner root {_approver_partner}, and "
+                    f"its verdict here reads {_approver_verdict.state} ({_approver_verdict.reason})"))
+            if _fmode == "observe":
+                logger.warning("[fedlicence] WOULD REFUSE the finalize from %s, a frame of the partner root %s, in "
+                               "enforce: %s (%s)", approver_td, _approver_partner, _approver_verdict.state,
+                               _approver_verdict.reason)
+    else:
+        # without the approver's own certificate a frame of a partner root cannot be told from any other frame: while
+        # this network holds a partner certificate, enforce refuses such a finalize before any bundle is imported
+        _fmode = _fedlic.licence_mode()
+        if _fmode in ("observe", "enforce") and await _fedlic.partner_root_domains(db):
+            if _fmode == "enforce":
+                raise HTTPException(status_code=403, detail=(
+                    f"the approver {approver_td} hands over no licence certificate of its own, and this network holds "
+                    "a partner certificate: a frame of a partner root is recorded only as a partner, so the finalize "
+                    "needs the approver's certificate (an approver hands it over from V0685 on)"))
+            logger.warning("[fedlicence] WOULD REFUSE the finalize from %s in enforce: it hands over no licence "
+                           "certificate of its own, and this network holds a partner certificate", approver_td)
     # §HELLOFRAME: the row's base_url is the lane peers DIAL (card pulls, fan-out): the approver's federation lane
     # when it says so; the pre-09-18 derivation from its bundle endpoint otherwise (Phase 1 surprise 1).
     approver_base_url = (payload.approver_federation_endpoint_url or "").strip().rstrip("/") or (
@@ -769,6 +981,17 @@ async def finalize_frame_invitation(
         or payload.approver_bundle_endpoint_url)
     # V0673 73-F1: the row this frame already holds for the approver (any type), found (or refused) before SPIRE is touched
     existing_peer = await _peer_row_for(db, trust_domain=approver_td, base_url=approver_base_url, site="finalize")
+    await _refuse_severed_row(db, existing_peer, partner_root=_approver_partner, verdict=_approver_verdict, site="finalize")
+    _peer_is_partner = bool(_approver_partner) or _row_is_partner(existing_peer)
+    # V0685 85-B3X: the binding on before the import; when the host script imported the bundle already, it showed the
+    # binding on before it did (POST /api/v1/admin/federation/partners/binding) and the holds are only kept here
+    binding = await _binding_before_import(
+        db, trust_domain=approver_td, partner=_peer_is_partner,
+        partner_root=_approver_partner or getattr(existing_peer, "partner_root", None),
+        same_network=bool(_approver_verdict is not None and _approver_verdict.passes and not _approver_partner),
+        site="finalize", by=None,
+        wait_max=(0.0 if inv.spire_bundle_imported_at is not None else FINALIZE_BINDING_WAIT_SECONDS),
+        refuse=inv.spire_bundle_imported_at is None)
     if inv.spire_bundle_imported_at is not None:
         # §HELLOFRAME (2026-09-18): the host CLI (`frame federate`) put the approver's bundle into this frame's SPIRE
         # and created the relationship BEFORE it posted the invitation, and said so on the outbound row. Every SPIRE
@@ -776,6 +999,7 @@ async def finalize_frame_invitation(
         # this branch records the federation and touches SPIRE not at all: a socket-less initiator completes.
         entries_federated = {"ok": None, "skipped": "the host CLI imported the bundle and federated the entries before the invitation"}
         federation_relationship = {"ok": None, "skipped": "created by the host CLI before the invitation"}
+        trust_view = {"ok": None, "skipped": "the host CLI waited for the trust view before the invitation"}
         logger.info("[frame_invitations.finalize] bundle for %s pre-imported by the host CLI at %s; SPIRE untouched here",
                     approver_td, inv.spire_bundle_imported_at.isoformat())
     else:
@@ -787,10 +1011,14 @@ async def finalize_frame_invitation(
             logger.error(f"[frame_invitations.finalize] bundle import failed: {result.message}")
             raise HTTPException(status_code=502, detail=f"SPIRE bundle import failed: {result.message}")
         # §FRAMEFED: the bundle is in; now every workload entry must federate with it.
-        entries_federated = await _federate_entries_after_bundle(mgr, approver_td, site="finalize")
+        # V0685 85-B2: a frame of a partner root gets the entries of its two lanes only; any other peer, every entry
+        entries_federated = await _federate_entries_after_bundle(
+            mgr, approver_td, site="finalize", **({"partner": True} if _peer_is_partner else {}))
         # §MONEY-R52: and the SPIRE relationship, so the imported bundle keeps refreshing.
         federation_relationship = await _federation_relationship_after_bundle(
             mgr, approver_td, payload.approver_bundle_endpoint_url, site="finalize")
+        # V0685 85-B3X: the trust view follows the import at once (the approver's callback waits: one read here)
+        trust_view = await _refresh_trust_view("finalize", approver_td, present=True)
 
     # Insert / update peer_registries row for the approver (existing_peer: found above, before the bundle)
     now = datetime.now(timezone.utc)
@@ -816,6 +1044,7 @@ async def finalize_frame_invitation(
         db.add(peer)
         await db.flush()
         peer_id = peer.id
+        _approver_row = peer
     else:
         _adopt_peer_row(existing_peer, trust_domain=approver_td, approved_by=owner_dev_id, now=now, site="finalize")
         existing_peer.spiffe_bundle_endpoint_url = payload.approver_bundle_endpoint_url
@@ -823,6 +1052,9 @@ async def finalize_frame_invitation(
             existing_peer.base_url = approver_base_url
         existing_peer.last_seen_in_topology_at = now
         peer_id = existing_peer.id
+        _approver_row = existing_peer
+    if _approver_partner:
+        _mark_partner_row(_approver_row, _approver_verdict, now=now, site="finalize")
 
     # Flip invitation to completed
     inv.status = "completed"
@@ -849,7 +1081,11 @@ async def finalize_frame_invitation(
             # §FRAMELIC — echoed ONCE so the joining side can seed FEDERATION_LICENSE_KEY.
             "federation_license_key": issued_license_key,
             "federation_relationship": federation_relationship,
-            "licence_install": licence_install}
+            "licence_install": licence_install,
+            "approver_licence": (_approver_verdict.as_dict() if _approver_verdict else None),
+            "partner_root": _approver_partner,
+            "partner_binding": binding,
+            "trust_view": trust_view}
 
 
 # ---------------------------------------------------------------------------
@@ -1003,9 +1239,15 @@ async def create_outbound_frame_invitation(
             _key_row, _priv = await _fedlic.get_or_create_key(_ldb)
             payload["licence_key"] = dict(_key_row.public_jwk)
             _held = await _fedlic.get_cert(_ldb, "held")
-            if _held is not None and _held.type == "frame":
+            # V0685 85-B1: a genesis presents its own certificate too (the partner verdict judges a partner root's genesis)
+            if _held is not None and _held.type in ("frame", "genesis"):
                 payload["licence_certificate"] = _held.jws
                 payload["licence_chain"] = list(_held.chain or [])
+            if _held is not None:
+                # V0685 85-B1: this network's signed list, so an approver of a partner root can judge this frame
+                _rl = await _fedlic.own_root_list_jws(_ldb, public_name=_local_name())
+                if _rl:
+                    payload["licence_root_list"] = _rl
             await _ldb.commit()
     except Exception as _lic_exc:  # noqa: BLE001 — a licence problem never costs the invitation; it is logged
         logger.warning("[frame_invitations.outbound] licence facts not attached: %s", _lic_exc)
@@ -1283,6 +1525,9 @@ async def _post_bilateral_finalize(
     initiator_bundle_body: Optional[str] = None,
     licence_certificate: Optional[str] = None,
     licence_chain: Optional[List[str]] = None,
+    approver_licence_certificate: Optional[str] = None,
+    approver_licence_chain: Optional[List[str]] = None,
+    approver_licence_root_list: Optional[str] = None,
 ) -> tuple[bool, str, Optional[dict]]:
     """POST to the initiator's /finalize endpoint. Returns (ok, error, response_json).
 
@@ -1311,6 +1556,11 @@ async def _post_bilateral_finalize(
     if licence_certificate:  # §FEDLICENCE: the network licence the genesis issued at this approve
         body["licence_certificate"] = licence_certificate
         body["licence_chain"] = list(licence_chain or [])
+    if approver_licence_certificate:  # V0685 85-B1: this frame's own licence, for a frame of a partner root
+        body["approver_licence_certificate"] = approver_licence_certificate
+        body["approver_licence_chain"] = list(approver_licence_chain or [])
+        if approver_licence_root_list:
+            body["approver_licence_root_list"] = approver_licence_root_list
     last_err = ""
     for leg, finalize_url, client_kwargs in legs:
         try:
@@ -1377,12 +1627,34 @@ async def approve_frame_invitation(
                                                      f"(FEDERATION_GENESIS_TRUST_DOMAIN={_gtd or 'unset'})"))
     _presented = None
     if inv.initiator_licence_certificate:
-        _root_row = await _fedlic.get_cert(db, "root")
-        _presented = _fedlic.presented_verdict(
-            inv.initiator_licence_certificate, inv.initiator_licence_chain or [],
-            expect_trust_domain=inv.initiator_trust_domain, root_jws=(_root_row.jws if _root_row else None))
+        # V0685 85-B1: judged from what every worker reads (the stored lists), with the list the initiator carried
+        _presented = await _fedlic.presented_verdict_db(
+            db, inv.initiator_licence_certificate, inv.initiator_licence_chain or [],
+            expect_trust_domain=inv.initiator_trust_domain,
+            carried_root_list=getattr(inv, "initiator_licence_root_list", None))
+    # V0685 85-B1: a frame of a partner root (its certificate chains to another network's genesis this network's list holds
+    # a partner certificate for) is admitted by the partner verdict alone, typed `partner`, and issued nothing here: no
+    # network licence, no admission key, no registration with the store
+    _partner_root = _fedlic.took_partner_path(_presented)
+    if _partner_root:
+        if _presented.details.get("held_trust_domain"):
+            raise HTTPException(status_code=409, detail=(
+                f"{inv.initiator_trust_domain} presents a certificate of the partner root {_partner_root} for a trust "
+                "domain this network holds (an ACTIVE frame row here, or this network's list names it): the approve "
+                "adopts no row and imports no bundle"))
+        if _plan:
+            raise HTTPException(status_code=409, detail=(
+                f"{inv.initiator_trust_domain} is a frame of the partner root {_partner_root}: it holds its own "
+                "network's licence, and this network issues it none (approve without network_licence_plan)"))
+        if _presented.state != _fedlic.PARTNER and _lic_mode in ("observe", "enforce"):
+            if _lic_mode == "enforce":
+                raise HTTPException(status_code=403, detail=(
+                    f"partner verdict required: {inv.initiator_trust_domain} is a frame of the partner root "
+                    f"{_partner_root}, and its verdict reads {_presented.state} ({_presented.reason})"))
+            logger.warning("[fedlicence] WOULD REFUSE the approve of %s, a frame of the partner root %s, in enforce: %s (%s)",
+                           inv.initiator_trust_domain, _partner_root, _presented.state, _presented.reason)
     _licensed_in = bool(_plan) or bool(_presented and _presented.passes)
-    if not _licensed_in and _lic_mode in ("observe", "enforce"):
+    if not _partner_root and not _licensed_in and _lic_mode in ("observe", "enforce"):
         _why = (f"presented licence: {_presented.state} ({_presented.reason})" if _presented
                 else "no network licence presented")
         if _lic_mode == "enforce":
@@ -1390,6 +1662,24 @@ async def approve_frame_invitation(
                 f"federation licence required: {inv.initiator_trust_domain} holds no network licence this frame can "
                 f"verify ({_why}). The network's genesis issues one (approve there with network_licence_plan)."))
         logger.warning("[fedlicence] WOULD REFUSE the approve of %s in enforce: %s", inv.initiator_trust_domain, _why)
+
+    # V0685 85-FL: the fee settings the joining frame DECLARES (its verified public card: what it charges and what its policy
+    # declares) are held to this network's fee limits (core/base_network_params.fee_limits) BEFORE any licence is issued and
+    # before any SPIRE work, so a refusal leaves nothing behind. A frame of a partner root keeps its own network's limits (the
+    # partner verdict admits it, nothing is issued here), and a card that cannot be read or verified is not a refusal (the
+    # answer says the check was not made; every later card pull is judged by the compliance monitor).
+    _fee_problems: List[str] = []
+    _fee_not_checked: Optional[str] = None
+    if not _partner_root:
+        _fee_problems, _fee_not_checked = await _fee_check.joining_frame_fee_check(inv.initiator_federation_endpoint_url)
+        if _fee_problems:
+            raise HTTPException(status_code=409, detail=(
+                f"{inv.initiator_trust_domain} declares fee settings outside this network's limits: "
+                + "; ".join(_fee_problems) + ". Nothing was issued: the frame sets its fee to the network's limits and "
+                "presents its card again, then the invitation can be approved."))
+        if _fee_not_checked:
+            logger.warning("[fee_limits] the fee settings of %s were not checked at the approve: %s",
+                           inv.initiator_trust_domain, _fee_not_checked)
 
     # §FEDLICENCE (agentvault2-41's review): the genesis ISSUES the network licence here, BEFORE any SPIRE work and in
     # the same uncommitted transaction, so a plan that cannot be honoured (an initiator older than V0478 sends no key,
@@ -1426,6 +1716,13 @@ async def approve_frame_invitation(
     # V0673 73-F1: the row this frame already holds for the initiator (any type), found (or refused) before SPIRE is touched
     existing_peer = await _peer_row_for(db, trust_domain=inv.initiator_trust_domain,
                                         base_url=inv.initiator_federation_endpoint_url, site="approve")
+    await _refuse_severed_row(db, existing_peer, partner_root=_partner_root, verdict=_presented, site="approve")
+    _peer_is_partner = bool(_partner_root) or _row_is_partner(existing_peer)
+    binding = await _binding_before_import(
+        db, trust_domain=inv.initiator_trust_domain, partner=_peer_is_partner,
+        partner_root=_partner_root or getattr(existing_peer, "partner_root", None),
+        same_network=bool(_plan) or bool(_presented is not None and _presented.passes and not _partner_root),
+        site="approve", by=current_admin.id, wait_max=APPROVE_BINDING_WAIT_SECONDS)
 
     mgr: FrameTrustManager = get_frame_trust_manager()
 
@@ -1447,10 +1744,15 @@ async def approve_frame_invitation(
             detail=f"SPIRE bundle import failed: {set_result.message}",
         )
     # §FRAMEFED: the bundle is in; now every workload entry must federate with it.
-    entries_federated = await _federate_entries_after_bundle(mgr, inv.initiator_trust_domain, site="approve")
+    # V0685 85-B2: a frame of a partner root gets the entries of its two lanes only; any other peer, every entry
+    entries_federated = await _federate_entries_after_bundle(
+        mgr, inv.initiator_trust_domain, site="approve", **({"partner": True} if _peer_is_partner else {}))
     # §MONEY-R52: and the SPIRE relationship, so the imported bundle keeps refreshing.
     federation_relationship = await _federation_relationship_after_bundle(
         mgr, inv.initiator_trust_domain, inv.initiator_bundle_endpoint_url, site="approve")
+    # V0685 85-B3X: the trust view follows the import at once (every other worker within its view refresh)
+    trust_view = await _refresh_trust_view("approve", inv.initiator_trust_domain, present=True,
+                                           wait_max=APPROVE_VIEW_WAIT_SECONDS)
 
     # Step 2 — insert peer_registries (or update the row found above, before the bundle)
     now = datetime.now(timezone.utc)
@@ -1475,6 +1777,7 @@ async def approve_frame_invitation(
         db.add(peer)
         await db.flush()
         peer_id = peer.id
+        _partner_row = peer
     else:
         sf5_trust = _store_trust_value(existing_peer)
         _adopt_peer_row(existing_peer, trust_domain=inv.initiator_trust_domain, approved_by=current_admin.id, now=now, site="approve")
@@ -1485,6 +1788,9 @@ async def approve_frame_invitation(
             existing_peer.base_url = inv.initiator_federation_endpoint_url.strip().rstrip("/")
         existing_peer.last_seen_in_topology_at = now
         peer_id = existing_peer.id
+        _partner_row = existing_peer
+    if _partner_root:
+        _mark_partner_row(_partner_row, _presented, now=now, site="approve")
 
     # Update invitation → approved (awaiting finalize callback)
     inv.status = "approved"
@@ -1501,7 +1807,11 @@ async def approve_frame_invitation(
     # §HELLOFRAME Phase 3, measured: a NEW invitation from a trust domain that already holds a licence (a reprovisioned
     # frame, or one whose first callback died) got the existing id and NO plain key, so the handoff had nothing to
     # deliver. An approved invitation is a new handshake: the licence is rotated and the callback carries the new key.
-    license_id, license_key, license_err = await _issue_frame_license(db, inv, current_admin.id, rotate=True)
+    if _partner_root:
+        # V0685 85-B1: a frame of a partner root holds no admission key here (so no peer licence row either)
+        license_id, license_key, license_err = None, None, None
+    else:
+        license_id, license_key, license_err = await _issue_frame_license(db, inv, current_admin.id, rotate=True)
 
     await db.commit()
     await db.refresh(inv)
@@ -1530,6 +1840,7 @@ async def approve_frame_invitation(
         }
 
     _deliver = {"licence_certificate": _net_cert, "licence_chain": _net_chain} if _net_cert else {}
+    _deliver.update(await _approver_own_licence(db))
     ok, err, _resp = await _post_bilateral_finalize(inv, our_bundle_result[0], license_key, initiator_bundle_body=bundle_body,
                                                     **_deliver)
     if ok:
@@ -1559,7 +1870,9 @@ async def approve_frame_invitation(
     # logged and folded into the response as warnings; admin can Resync later.
     sf4_ok = False
     sf4_detail = None
-    if inv.initiator_event_store_url:
+    if _partner_root:
+        sf4_detail = "a frame of a partner root: no cross-frame store peer (outside the treaty's scope)"
+    elif inv.initiator_event_store_url:
         sf4 = await frame_data_plane_sync.register_cross_frame_peer(
             frame_id=inv.initiator_trust_domain,
             event_store_url=inv.initiator_event_store_url,
@@ -1572,15 +1885,18 @@ async def approve_frame_invitation(
     else:
         sf4_detail = "event_store_url not provided in invitation — admin can Resync after updating"
 
-    sf5 = await frame_data_plane_sync.register_federation_operator(
-        spiffe_id=f"spiffe://{inv.initiator_trust_domain}",
-        operator_name=inv.initiator_name,
-        bayesian_discount=sf5_trust,  # SEC-20: derived from the peer row's record (a new peer: the prior, 0.5)
-    )
-    sf5_ok = sf5.ok
-    sf5_detail = sf5.detail if not sf5.ok else None
-    if not sf5_ok:
-        logger.warning(f"[frame_invitations.approve] SF-5 register failed: {sf5.detail}")
+    if _partner_root:
+        sf5_ok, sf5_detail = False, "a frame of a partner root: no federation operator in the store (outside the treaty's scope)"
+    else:
+        sf5 = await frame_data_plane_sync.register_federation_operator(
+            spiffe_id=f"spiffe://{inv.initiator_trust_domain}",
+            operator_name=inv.initiator_name,
+            bayesian_discount=sf5_trust,  # SEC-20: derived from the peer row's record (a new peer: the prior, 0.5)
+        )
+        sf5_ok = sf5.ok
+        sf5_detail = sf5.detail if not sf5.ok else None
+        if not sf5_ok:
+            logger.warning(f"[frame_invitations.approve] SF-5 register failed: {sf5.detail}")
 
     # Email notifications
     if inv.initiator_contact_email:
@@ -1636,7 +1952,13 @@ async def approve_frame_invitation(
         "network_licence": {"issued_hash": _net_hash, "plan": _plan, "error": _net_err,
                             "installed_by_peer": ((_resp or {}).get("licence_install") if isinstance(_resp, dict) else None)},
         "presented_licence": (_presented.as_dict() if _presented else None),
+        "partner_root": _partner_root,
         "licence_mode": _lic_mode,
+        # V0685 85-FL: null = the declared fee settings were read from a verified card and are inside the limits; a text =
+        # the check was not made (the card was not read or did not verify), the approve went ahead
+        "fee_check_not_made": _fee_not_checked,
+        "partner_binding": binding,
+        "trust_view": trust_view,
         "warning": warning,
         # WS3.5 data-plane auto-wire results
         "sf4_registered": sf4_ok,
@@ -1749,7 +2071,14 @@ async def finalize_retry_frame_invitation(
     # as its hash, so a retry that re-posts without one leaves the joining frame licensed on our books and keyless on
     # its own (Phase 1 surprise 10). The retry ROTATES the licence: a new key rides this callback, the old one (never
     # delivered, never used) is gone.
-    license_id, license_key, license_err = await _issue_frame_license(db, inv, actor_id=0, rotate=True)
+    # V0685 85-B1: a frame of a partner root holds no admission key here; the retry hands every initiator this frame's
+    # own licence (below), as the approve does
+    _prow = (await db.get(models.PeerRegistry, inv.peer_registry_id)) if inv.peer_registry_id else None
+    _partner_retry = bool(_prow is not None and (_prow.peer_type or "") == _fedlic.PARTNER)
+    if _partner_retry:
+        license_id, license_key, license_err = None, None, None
+    else:
+        license_id, license_key, license_err = await _issue_frame_license(db, inv, actor_id=0, rotate=True)
     if license_err:
         logger.warning("[frame_invitations.finalize-retry] licence rotation for %s failed: %s", inv.initiator_trust_domain, license_err)
     await db.commit()
@@ -1765,8 +2094,9 @@ async def finalize_retry_frame_invitation(
             _rc, _rch = _issued[0].jws, [_rt.jws]
     except Exception as _re:  # noqa: BLE001
         logger.warning("[fedlicence] finalize-retry could not read the issued licence: %s", _re)
-    ok, err, _resp = await _post_bilateral_finalize(inv, bundle_body, license_key,
-                                                    **({"licence_certificate": _rc, "licence_chain": _rch} if _rc else {}))
+    _extra: Dict[str, Any] = {"licence_certificate": _rc, "licence_chain": _rch} if _rc else {}
+    _extra.update(await _approver_own_licence(db))
+    ok, err, _resp = await _post_bilateral_finalize(inv, bundle_body, license_key, **_extra)
     if not ok:
         raise HTTPException(status_code=502, detail=f"Remote finalize still failing: {err}")
 
@@ -1798,6 +2128,8 @@ async def revoke_spire_federation(mgr, trust_domain: str):
     reported on its own, and the peer row is flipped either way (the caller's rule)."""
     relationship = await mgr.delete_federation_relationship(trust_domain)
     bundle = await mgr.remove_peer_bundle(trust_domain)
+    # V0685 85-B3X: the trust view follows the removal at once (every other worker within its view refresh)
+    await _refresh_trust_view("revoke", trust_domain, present=False)
     return relationship, bundle
 
 
@@ -1819,7 +2151,7 @@ async def revoke_frame_federation(
     )).scalar_one_or_none()
     if peer is None:
         raise HTTPException(status_code=404, detail="Peer not found.")
-    if peer.peer_type != "frame":
+    if peer.peer_type not in ("frame", _fedlic.PARTNER):
         raise HTTPException(status_code=422, detail=f"Peer {peer_id} is not a frame (peer_type={peer.peer_type}).")
     if (peer.status or "").upper() != "ACTIVE":
         raise HTTPException(status_code=409, detail=f"Peer is already {peer.status}.")
@@ -1958,10 +2290,28 @@ async def resync_frame_eventstore(
     )).scalar_one_or_none()
     if peer is None:
         raise HTTPException(404, "Peer not found")
-    if peer.peer_type != "frame":
+    if peer.peer_type not in ("frame", _fedlic.PARTNER):
         raise HTTPException(422, f"Peer {peer_id} is not a frame (peer_type={peer.peer_type})")
     if not peer.trust_domain:
         raise HTTPException(422, "Peer has no trust_domain — cannot resync")
+    if peer.peer_type == _fedlic.PARTNER:
+        # V0685 85-B1: a frame of a partner root holds no registration with this frame's store (its approve and finalize
+        # make none); a row typed partner after it was registered as a frame loses that registration here
+        sf4 = await frame_data_plane_sync.suspend_cross_frame_peer(peer.trust_domain)
+        sf5 = await frame_data_plane_sync.suspend_federation_operator_by_spiffe(f"spiffe://{peer.trust_domain}")
+        logger.info(f"[frame_invitations.resync] peer_id={peer_id} td={peer.trust_domain} is a partner row: "
+                    f"sf4 suspended={sf4.ok} sf5 suspended={sf5.ok}")
+        return {
+            "peer_id": peer_id,
+            "trust_domain": peer.trust_domain,
+            "partner": True,
+            "sf4_registered": False,
+            "sf4_suspended": sf4.ok,
+            "sf4_detail": sf4.detail,
+            "sf5_registered": False,
+            "sf5_suspended": sf5.ok,
+            "sf5_detail": sf5.detail,
+        }
 
     # Resolve EventStore URL — prefer the invitation's stored hint; fall back
     # to convention: https://events-<subdomain>:8201 (Frame-B uses events-b.theprotocol.cloud)

@@ -85,12 +85,14 @@ describe('a certificate, once, verifiable on the page (point 1)', () => {
     expect(acts.map((a) => a.text())).toEqual(['AGORA listing', 'AGORA launch', 'the purchase lane', "the registry's own operation"])
     expect(rows[0].find('[data-testid="rcm-certificate-one-id"]').text()).toMatch(/one certificate id for all 4/)
   })
-  it('each act\'s box names the same certificate id', async () => {
+  // V0685 85-LA4: the certificate is drawn once (the test above); each act it covers carries one line that names it, not the certificate again
+  it('each act it covers carries one line naming the same certificate id', async () => {
     const w = await open()
     const id = (await jwsHash(ROSA_CERT)).slice(0, 12)
-    const boxes = w.findAll('[data-testid="rcm-regholding-certificate"]')
-    expect(boxes).toHaveLength(4)
-    expect(boxes.every((b) => b.text().includes(id))).toBe(true)
+    const refs = w.findAll('[data-testid="rcm-regholding-ref"]')
+    expect(refs).toHaveLength(4)
+    expect(refs.every((b) => b.text().includes(id) && /^Covered by certificate/.test(b.text()))).toBe(true)
+    expect(w.findAll('[data-testid="rcm-regholding-certificate"]')).toHaveLength(0)
   })
   it.each([
     [{ answer: 'valid', verdict: 'in_force', hash: 'h', checks: [{ id: 'signature', ok: true }], origin: 'https://rosa.theprotocol.cloud' }, 'VALID', /In force/],

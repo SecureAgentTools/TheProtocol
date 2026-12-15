@@ -65,22 +65,6 @@ export function sdkSnippetHost(base: string, trustDomain?: string | null): SdkSn
   return { registryUrl, host, trustDomain: td || host }
 }
 
-export type RosterDecision = 'unknown' | 'here' | 'absent'
-
-/**
- * Does this deployment publish the flagship showcase roster? The server's own answer decides
- * (`/api/v1/public/showcase/agents`: `enabled:false` with a reason on a deployment whose public host
- * is not the catalog's, the §SHOWCASEGATE `foreign_catalog` rule; the flagship answers with its agents
- * and no `enabled` key). `unknown` until the rail has answered: a fresh frame must never flash the
- * flagship's roster, and the flagship loses nothing but one round trip.
- */
-export function rosterDecision(rail: { enabled?: boolean; agents?: unknown[]; count?: number } | null | undefined): RosterDecision {
-  if (rail == null) return 'unknown'
-  if (rail.enabled === false) return 'absent'
-  const n = Array.isArray(rail.agents) ? rail.agents.length : Number(rail.count || 0)
-  return n > 0 ? 'here' : 'absent'
-}
-
 export type TickerState = 'loading' | 'live' | 'empty' | 'unreachable'
 
 /**

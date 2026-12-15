@@ -26,6 +26,7 @@ describe('§FESUITE discover(): every filter the page sets reaches the registry,
       encircled_only: true, foreign_only: true, answerable_only: true, bonded_only: true, include_unbonded: true,
       quantum: { quantum_modality: 'superconducting' },
       physical: { physical_kinematic_class: 'forklift' }, compute: { compute_role: 'provider' },
+      selection: 'landing',
       sort: 'newest', limit: 5, offset: 10,
     }
     answer({ items: [] })

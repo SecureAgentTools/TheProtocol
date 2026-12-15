@@ -78,6 +78,11 @@ export interface RegistryConfig {
   /** §HELLOFRAME ("Ship without it") — does this frame carry the journal? True where the served console holds the
    *  journal's media; an export frame ships none. Absent (an older registry) or unreadable reads false. */
   journal_enabled?: boolean
+  /** V0685 85-LB1: which landing page the root route shows (LANDING_PAGE: classic or story; any other word reads classic).
+   *  Absent (an older registry) or unreadable reads classic. */
+  landing_page?: 'classic' | 'story' | string
+  /** The environment this registry states (REGISTRY_ENVIRONMENT: production, sandbox, ...). Absent on an older registry. */
+  environment?: string
   /** §FEFRAME W2 — the FRAME MANIFEST (core/federation_view.py): who this registry is and who its federation peers
    *  are. Read through composables/useFrameManifest.ts; `manifest_version` 0 = the server could not build one. */
   manifest_version?: number

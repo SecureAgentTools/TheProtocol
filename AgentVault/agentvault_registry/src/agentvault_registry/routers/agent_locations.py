@@ -807,11 +807,20 @@ async def _run_bfs_and_union(db: AsyncSession) -> list:
     registries = []
     visited: set = set()
     queue: list = []
+    # V0685 85-B1: a frame of a partner root is listed (hop 1) but never crawled (its address joins `visited` below), and
+    # nothing a peer lists as one, or under its trust domain, is walked into: a treaty is not transitive
+    partner_tds: set = set()
+    for p in direct_peers:
+        if (getattr(p, "peer_type", "") or "").lower() == "partner" and (getattr(p, "trust_domain", None) or "").strip():
+            partner_tds.add((p.trust_domain or "").strip().lower())
 
     for p in direct_peers:
         pub = _get_public_url(p.base_url)
         registries.append({"name": p.name, "url": p.base_url, "public_url": pub, "hop": 1,
                            "peer_type": getattr(p, "peer_type", None)})
+        if (getattr(p, "peer_type", "") or "").lower() == "partner":
+            visited.add((p.base_url or "").rstrip('/'))
+            continue
         # BFS crawl target must preserve the federation port — Frame B and
         # some operator nginxes only listen on :8443, not 443. Use the raw
         # base_url for crawling; pub (port-stripped) is kept only for display.
@@ -850,6 +859,9 @@ async def _run_bfs_and_union(db: AsyncSession) -> list:
                     source, peers = res
                     for peer in peers:
                         raw_url = (peer.get("base_url", "") or "").rstrip('/')
+                        if (str(peer.get("peer_type") or peer.get("type") or "").lower() == "partner"
+                                or str(peer.get("trust_domain") or "").strip().lower() in partner_tds):
+                            continue
                         pub = _get_public_url(raw_url)
                         # Key visited set + crawl queue on the RAW url (with
                         # port) so we can actually reach nginxes that don't
@@ -1084,6 +1096,24 @@ async def _filter_locally_inactive_peers(db: AsyncSession, regs: list) -> list:
             _sel(_models.PeerRegistry.name).where(_models.PeerRegistry.status == "ACTIVE")
         )).all()
         active_names = {(r[0] or "").strip().lower() for r in rows}
+        # V0685 85-B1: the row of a frame of a partner root (typed partner, or its card naming a root this network's list
+        # holds a partner certificate for) is listed only while its verdict reads `partner`: that root's treaty active,
+        # this frame opted in, its licence active on its own root's list. Withheld by the registry's public host
+        # (core.peer_group.identity_key, the rule this list tells two entries apart by), never by its name: an entry
+        # carries no trust domain, and an operator shares its frame's. With no treaty no card names a partner root
+        from ..core.peer_group import identity_key as _identity_key
+        from ..services.federation_licence import (PARTNER as _PARTNER, partner_root_domains as _partner_roots,
+                                                   partner_root_of_card as _partner_root_of_card)
+        _proots = await _partner_roots(db)
+        withheld: set = set()
+        for r in (await db.execute(
+            _sel(_models.PeerRegistry.peer_type, _models.PeerRegistry.licence_state,
+                 _models.PeerRegistry.cached_registry_card, _models.PeerRegistry.base_url)
+            .where(_models.PeerRegistry.status == "ACTIVE")
+        )).all():
+            if ((r[0] or "").lower() == "partner" or _partner_root_of_card(r[2], _proots)) and (r[1] or "") != _PARTNER:
+                if (r[3] or "").strip():
+                    withheld.add(_identity_key({"url": r[3]}))
         # Always pass through our OWN identity (no peer_registries row for self).
         for env_key in ("REGISTRY_NAME", "REGISTRY_FEDERATION_NAME", "REGISTRY_DISPLAY_NAME"):
             v = (_os_fp.environ.get(env_key) or "").strip().lower()
@@ -1095,12 +1125,12 @@ async def _filter_locally_inactive_peers(db: AsyncSession, regs: list) -> list:
         filtered = [
             r for r in regs
             if (r.get("name") or "").strip().lower() in active_names
+            and not (withheld and _identity_key(r) in withheld)
         ]
         dropped = len(regs) - len(filtered)
         if dropped > 0:
             dropped_names = [
-                (r.get("name") or "?") for r in regs
-                if (r.get("name") or "").strip().lower() not in active_names
+                (r.get("name") or "?") for r in regs if r not in filtered
             ]
             logger.info(
                 f"[trusted-registries] filtered {dropped} stale peer(s) from cache view: {dropped_names}"

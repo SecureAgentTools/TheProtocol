@@ -57,6 +57,7 @@ from ..es_ssl_helper import get_httpx_verify
 from ..security import create_access_token
 from .auth_bridge import MCPAuthContext, MCPAuthError, format_tool_exception
 from .refusal import http_refusal, refusal_reason  # §MCPTEST30: a refusal carries its reason
+from .tool_result import is_failure
 from ..core.path_segment import seg  # §MCPTEST30 V0523: a caller's value is one path segment, encoded
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
 
@@ -1750,11 +1751,24 @@ async def set_forensic_finding_state(auth: MCPAuthContext, finding_key: str, sta
     return await _forensics_call(auth, "POST", f"/api/v1/admin/forensics/findings/{seg(finding_key)}/state", body)
 
 
+def _read_failed(answer: Any) -> bool:
+    """`_forensics_call`'s two failure shapes: {"error": ...} (the call raised) and an upstream refusal
+    ({"status_code": ..., "upstream_error": ...})."""
+    if is_failure(answer):
+        return True
+    up = answer.get("upstream_error") if isinstance(answer, dict) else None
+    return isinstance(up, str) and bool(up.strip())
+
+
 async def get_swarm_scanner_settings(auth: MCPAuthContext) -> Dict[str, Any]:
     """The swarm scanner's settings in force, its saved versions, the day's reading of small and new, and the accounts
     it leaves out. Admin only."""
     config = await _forensics_call(auth, "GET", "/api/v1/admin/forensics/swarm/config")
+    if _read_failed(config):                  # V0685 85-PR: one read that failed is the answer, never a success around it
+        return config
     exclusions = await _forensics_call(auth, "GET", "/api/v1/admin/forensics/swarm/exclusions")
+    if _read_failed(exclusions):
+        return exclusions
     return {"settings": config, "exclusions": exclusions}
 
 

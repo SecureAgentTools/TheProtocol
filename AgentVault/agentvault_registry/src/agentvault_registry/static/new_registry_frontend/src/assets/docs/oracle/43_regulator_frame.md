@@ -1,6 +1,6 @@
 # The Regulator Frame: A Role, And A Certificate A Frame Can Hold
 
-> **Switched off on the production frames for now.** The regulator role and certificates are built (V0671, with the public and the regulator's pages in V0674 and the officials' narrow permission in V0675), and every switch below defaults to off: each is a separate decision on each frame. The regulators on the network today are demonstrations. How an authority's officials do the work, step by step: [chapter 44](/docs/44).
+> **Each frame decides whether it holds the regulator role or honours a certificate.** The regulator role and certificates are built (V0671, with the public and the regulator's pages in V0674 and the officials' narrow permission in V0675), and every switch below defaults to off: each is a separate decision on each frame. A frame's public registry-config says where it stands: `regulator_role_enabled` (the frame holds the role) and `regulatory_certificates_mode` (whether a held certificate stands as cover). The regulators on the network today are demonstrations. How an authority's officials do the work, step by step: [chapter 44](/docs/44).
 
 A frame can be a **regulator frame**: the frame of a public authority that certifies other frames. A frame it certifies can hold that certificate, publish it on its card, and let it stand as cover for a regulated act. This chapter covers the role, the certificate, and what a certified frame does with one. Giving an outside party read access is a different rail, [chapter 42](/docs/42); the two are separate on purpose.
 

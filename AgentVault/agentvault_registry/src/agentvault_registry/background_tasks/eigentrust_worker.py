@@ -1,7 +1,8 @@
 """
 EigenTrust++ background worker — Phase 2
 
-Periodic task: runs eigentrust_engine.run_epoch() every EIGENTRUST_EPOCH_HOURS.
+Periodic task: runs eigentrust_engine.run_epoch() every EIGENTRUST_EPOCH_HOURS, else the policy document's
+reputation.epoch_duration_hours, else hourly.
 Follows the same pattern as staking_distributor.py.
 
 Registration in main.py startup_event:
@@ -15,7 +16,6 @@ And in shutdown_event:
 """
 import asyncio
 import logging
-import os
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -24,9 +24,22 @@ from ..services import eigentrust_engine
 
 logger = logging.getLogger(__name__)
 
-# Configurable epoch interval (default 1 hour; set EIGENTRUST_EPOCH_HOURS env var to override)
-_EPOCH_HOURS = float(os.environ.get("EIGENTRUST_EPOCH_HOURS", "1"))
+# The epoch interval: the EIGENTRUST_EPOCH_HOURS variable when set, else the frame's policy document
+# (reputation.epoch_duration_hours, V0685 85-WI), else one hour. These two are the boot-time answer without the
+# document (the fallback if the document cannot be read); each cycle asks again, see `_epoch_seconds`.
+_EPOCH_HOURS = eigentrust_engine.epoch_hours(None)
 _EPOCH_SECONDS = _EPOCH_HOURS * 3600
+
+
+async def _epoch_seconds() -> float:
+    """Seconds until the next epoch, read once per epoch: the variable, else the policy document, else the boot answer."""
+    try:
+        async with get_db_context() as db:
+            policy = await eigentrust_engine.load_policy(db)
+        return eigentrust_engine.epoch_hours(policy) * 3600
+    except Exception as e:
+        logger.warning(f"EigenTrust++ worker: the epoch interval could not be read ({e}); keeping {_EPOCH_SECONDS}s")
+        return _EPOCH_SECONDS
 
 
 class EigenTrustWorker:
@@ -49,9 +62,10 @@ class EigenTrustWorker:
 
     async def run_forever(self):
         """Loop: sleep epoch_seconds then compute."""
+        interval = await _epoch_seconds()
         logger.info(
             f"EigenTrust++ worker started "
-            f"(epoch every {_EPOCH_HOURS}h = {_EPOCH_SECONDS}s)"
+            f"(epoch every {interval / 3600.0}h = {interval}s)"
         )
         self.running = True
 
@@ -61,11 +75,12 @@ class EigenTrustWorker:
         from .leader import try_acquire_leadership
         from . import vitals as _vitals
         await _vitals.register("eigentrust_worker", module=__name__, pattern="hand-rolled",
-                               interval_sec=_EPOCH_SECONDS, enabled=True)
+                               interval_sec=interval, enabled=True)
         while self.running:
             try:
+                interval = await _epoch_seconds()
                 if not await try_acquire_leadership("eigentrust_worker"):
-                    await asyncio.sleep(_EPOCH_SECONDS)
+                    await asyncio.sleep(interval)
                     continue
                 logger.info("EigenTrust++ epoch starting...")
                 async with _vitals.cycle("eigentrust_worker") as _ctx:
@@ -82,10 +97,10 @@ class EigenTrustWorker:
                 )
 
                 # Schedule next
-                next_at = datetime.now(timezone.utc) + timedelta(seconds=_EPOCH_SECONDS)
+                next_at = datetime.now(timezone.utc) + timedelta(seconds=interval)
                 await eigentrust_engine.set_next_scheduled_at(next_at)
 
-                await asyncio.sleep(_EPOCH_SECONDS)
+                await asyncio.sleep(interval)
 
             except asyncio.CancelledError:
                 logger.info("EigenTrust++ worker cancelled")

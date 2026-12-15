@@ -42,6 +42,12 @@ const BENIGN_CONSOLE: Array<[RegExp, string]> = [
     'axe-core injecting itself into a script-less sandboxed preview frame (the suite\'s instrument, not the page)'],
 ]
 
+/** V0685 85-LC8: the Downloads page's second read of the signed release document, from the apex's address. A browser that cannot
+ *  reach the apex (the proof host has no route to its own public name) logs the transport failure of that one fetch; the page
+ *  goes on without it ("where the numbers are"). Only that URL, and only an unreachable address or a connection that timed out. */
+export const APEX_RELEASE_DOC_URL = 'https://theprotocol.cloud/downloads/frame-kit/latest.json'
+export const APEX_RELEASE_DOC_UNREACHED = /^Failed to load resource: net::ERR_(ADDRESS_UNREACHABLE|CONNECTION_TIMED_OUT)$/
+
 /** Transport failures that are not the product's: a navigation cancels its page's in-flight calls. */
 const BENIGN_FAILURE = /net::ERR_ABORTED|NS_BINDING_ABORTED/
 /** The host's docker churn makes Chromium drop in-flight calls; it is the environment, counted apart. */
@@ -199,6 +205,8 @@ export class Capture {
     const cors = text.match(/^Access to (?:fetch|XMLHttpRequest) at '([^']+)' from origin '[^']+' has been blocked by CORS policy/)
     if (cors && this.peer(cors[1])) return
     if (/^Failed to load resource: net::ERR_FAILED/.test(text) && loc?.url && this.peer(loc.url)) return
+    // the apex's copy of the signed release document, from a browser with no route to the apex (the page reads on without it)
+    if (APEX_RELEASE_DOC_UNREACHED.test(text) && loc?.url === APEX_RELEASE_DOC_URL) return
     // the route the page showed (2026-10-11: a console error named only its script, so the operators' render error
     // "translate(undefined, NaN)" could not say which page drew it)
     const row = { type, text, where: loc?.url ? pathOf(loc.url) : '', route: this.routeNow(), at: Date.now() }

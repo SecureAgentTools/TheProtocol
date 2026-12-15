@@ -75,11 +75,29 @@ try:
         "Agent-card pulls skipped or deferred by the per-peer backoff, by reason",
         labelnames=["registry", "reason", "action"],
     )
+    # 85-HG (V0685, F20): the most recent cycle, as the worker that LEADS reported it. It was a multiprocess "max", so a
+    # worker that ran one long cycle and then lost the lead kept that figure on the scrape until it led again: sbx-alpha and
+    # sbx-beta read 8-41 s beside log cycles of 0.3 s. FederationSyncCycleSlow compares this gauge with twice the interval,
+    # which a stale maximum would make a false alarm; livemostrecent is the newest write of a live worker.
     FEDERATION_SYNC_LAST_CYCLE_DURATION_MS = _FedGauge(
         "federation_sync_last_cycle_duration_ms",
         "Wall-clock duration of the most recent cycle, ms",
         labelnames=["registry"],
+        multiprocess_mode="livemostrecent",
+    )
+    # 85-HG (V0685, F17): the two series the hang alerts read. The interval is a constant of the process (every worker
+    # reports the same), so the rule can compare a cycle with twice of it on any frame, whatever FEDERATION_SYNC_INTERVAL_SECONDS
+    # says there; the counter is per peer (the peer set is the frame's own, small and bounded, as on the attempts counter).
+    FEDERATION_SYNC_INTERVAL_SECONDS = _FedGauge(
+        "federation_sync_interval_seconds",
+        "The federation sync interval this registry runs, seconds",
+        labelnames=["registry"],
         multiprocess_mode="max",
+    )
+    FEDERATION_SYNC_PEER_TIMEOUTS_TOTAL = _FedCounter(
+        "federation_sync_peer_timeouts_total",
+        "Federation syncs with a peer that ended at the per-peer timeout (the peer accepted the connection and sent no answer)",
+        labelnames=["registry", "peer"],
     )
     # §SYNCPAGE (2026-08-03) — a FULL page means the delta window overflowed the
     # page limit: we are behind and the cursor walk is active. Before the walk
@@ -119,6 +137,8 @@ except ImportError:  # pragma: no cover
     FEDERATION_SYNC_PEER_ATTEMPTS_TOTAL = None  # type: ignore[assignment]
     FEDERATION_SYNC_ERRORS_TOTAL = None  # type: ignore[assignment]
     FEDERATION_SYNC_LAST_CYCLE_DURATION_MS = None  # type: ignore[assignment]
+    FEDERATION_SYNC_INTERVAL_SECONDS = None  # type: ignore[assignment]
+    FEDERATION_SYNC_PEER_TIMEOUTS_TOTAL = None  # type: ignore[assignment]
     FEDERATION_CARD_PULL_BACKOFF_TOTAL = None  # type: ignore[assignment]
     FEDERATION_SYNC_WINDOW_OVERFLOW_TOTAL = None  # type: ignore[assignment]
     FEDERATION_CARD_DID_CONFLICT_TOTAL = None  # type: ignore[assignment]
@@ -451,6 +471,79 @@ async def _clear_card_pull_backoff(peer_name: str) -> None:
 
 def _fed_registry_label() -> str:
     return os.getenv("REGISTRY_NAME", "registry")
+
+
+# 85-HG (V0685, F17): THE PER-PEER TIMEOUT IS A FRACTION OF THE INTERVAL, NOT A CONSTANT.
+# The network suite hung one frame's federation door (a paused nginx accepts the connection and never answers, the worst a
+# slow peer does) and read what the others paid: one full timeout per back-off period (30 s on the sandbox frames, 60 s on
+# a runner frame, against a 30 s interval), in cycles that held up the next ones. A constant 30 s is well under a 600 s
+# interval and exactly one interval on a frame that runs a 30 s one. So the default is a third of the interval, never above
+# the old 30 s (a frame on the source default 600 s or on 300 s reads what it read before) and never under 5 s (a loaded
+# peer's first byte on a cold mTLS connection). FEDERATION_SYNC_PEER_TIMEOUT_SECONDS names it outright.
+PEER_SYNC_TIMEOUT_CAP_S = 30.0
+PEER_SYNC_TIMEOUT_FLOOR_S = 5.0
+_PEER_SYNC_TIMEOUT_ENV = "FEDERATION_SYNC_PEER_TIMEOUT_SECONDS"
+
+
+def peer_sync_timeout_seconds(interval: Any, environ: Optional[Dict[str, str]] = None) -> float:
+    """The per-peer HTTP timeout of the federation sync, in seconds (see the block above)."""
+    env = os.environ if environ is None else environ
+    raw = str(env.get(_PEER_SYNC_TIMEOUT_ENV) or "").strip()
+    if raw:
+        try:
+            named = float(raw)
+        except ValueError:
+            named = float("nan")
+        if named > 0 and named != float("inf"):
+            return named
+        logger.warning(f"[FED-SYNC] {_PEER_SYNC_TIMEOUT_ENV}={raw!r} is not a positive number of seconds; "
+                       f"the timeout follows the interval instead")
+    try:
+        span = float(interval)
+    except (TypeError, ValueError):
+        span = float("nan")
+    if not (span > 0) or span == float("inf"):
+        span = 600.0
+    return min(PEER_SYNC_TIMEOUT_CAP_S, max(PEER_SYNC_TIMEOUT_FLOOR_S, span / 3.0))
+
+
+def _publish_sync_shape(registry_label: str, interval_s: Any, peer_names: List[str]) -> None:
+    """85-HG: say the interval and open each peer's timeout series at ZERO, once per cycle.
+
+    The rule counts timeouts with increase(), which cannot see a series that is first scraped at 1 (the sample before the
+    first has nothing to be subtracted from): a peer that has never timed out has no series, and the first hang would be
+    invisible. Never fatal: a metric must not break the cycle."""
+    try:
+        if FEDERATION_SYNC_INTERVAL_SECONDS is not None:
+            FEDERATION_SYNC_INTERVAL_SECONDS.labels(registry=registry_label).set(float(interval_s))
+        if FEDERATION_SYNC_PEER_TIMEOUTS_TOTAL is not None:
+            for name in peer_names:
+                FEDERATION_SYNC_PEER_TIMEOUTS_TOTAL.labels(registry=registry_label, peer=(name or "unknown")[:64]).inc(0)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def _note_peer_timeout(peer: Any, timeout_s: float) -> None:
+    """85-HG: a sync with `peer` ended at the per-peer timeout. Count it, and write it on the peer's row.
+
+    The row is what the peer-state gauge and the compliance view read, and a timeout wrote nothing there: `_sync_with_peer`
+    returns False from this path and only a card-processing or paging failure called the status writer, so a peer that
+    never answered stayed OK until its last answer was six hours old. The text carries services.federation_reachability's
+    SYNC_TIMEOUT_MARK, which classify() reads. Never fatal."""
+    try:
+        if FEDERATION_SYNC_PEER_TIMEOUTS_TOTAL is not None:
+            FEDERATION_SYNC_PEER_TIMEOUTS_TOTAL.labels(registry=_fed_registry_label(), peer=(peer.name or "unknown")[:64]).inc()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from agentvault_registry.services import federation_reachability
+        async with AsyncSessionLocal() as db:
+            await federation_reachability.record_outcome(
+                db, peer.id, ok=False,
+                error=f"{federation_reachability.SYNC_TIMEOUT_MARK} no answer within {timeout_s:g} s",
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"[FED-SYNC] record_outcome(timeout) failed: {exc}")
 
 
 # ----------------------------------------------------------------------
@@ -882,13 +975,25 @@ async def _peer_get_json(url: str) -> Tuple[int, Any]:
 async def licence_cycle() -> Dict[str, Any]:
     """§FEDLICENCE (2026-09-28): one verdict cycle. A FRAME refreshes the network root and the genesis's list and writes
     its own verdict and one per ACTIVE peer (services/federation_licence.refresh_frame_cycle) while its
-    FEDERATION_LICENCE_MODE is not `off`. An OPERATOR asks its parent frame for its licence every cycle (the parent's own
+    FEDERATION_LICENCE_MODE is not `off`; while it is off, a frame that holds a treaty steps its treaties alone (V0685
+    85-B3, federation_licence.treaty_cycle). An OPERATOR asks its parent frame for its licence every cycle (the parent's own
     mode decides: it answers 409 while licensing is off there), so operators follow their frame with no env of their own."""
     from ..services import federation_licence as fl
     is_operator = bool((os.getenv("OPERATOR_DID") or "").strip())
-    if not is_operator and fl.licence_mode() == "off":
-        return {"skipped": "FEDERATION_LICENCE_MODE=off"}
+    off = not is_operator and fl.licence_mode() == "off"
     async with AsyncSessionLocal() as db:
+        if off:
+            # V0685 85-B3: a frame that holds a treaty still steps it (a drain, its sunset, an emergency sever) while
+            # licensing is off; no verdict is written (federation_licence.treaty_cycle)
+            try:
+                held = await fl.holds_a_treaty(db)
+            except Exception as exc:  # noqa: BLE001
+                await db.rollback()
+                return {"skipped": "FEDERATION_LICENCE_MODE=off",
+                        "notes": [f"whether this frame holds a treaty could not be read: {type(exc).__name__}"]}
+            if not held:
+                await db.rollback()
+                return {"skipped": "FEDERATION_LICENCE_MODE=off"}
         peers = list((await db.execute(
             select(models.PeerRegistry).where(models.PeerRegistry.status == "ACTIVE")
         )).scalars().all())
@@ -905,8 +1010,20 @@ async def licence_cycle() -> Dict[str, Any]:
             out = await fl.install_from_parent(db, body)
             await db.commit()
             return {"mode": "operator", "self": {"state": (body.get("network") or {}).get("state")}, "installed": out}
-        summary = await fl.refresh_frame_cycle(db, peers=peers, fetch_json=peer_fetch_json)
+        if off:
+            summary = await fl.treaty_cycle(db, peers=peers, fetch_json=peer_fetch_json)
+        else:
+            summary = await fl.refresh_frame_cycle(db, peers=peers, fetch_json=peer_fetch_json)
         await db.commit()
+        # V0685 85-B3: a treaty this cycle moved to draining or severed stops the partner's frames on this frame's TEG
+        # at once (services/partner_treaty.after_commit); never costs the cycle
+        try:
+            from ..services.partner_treaty import after_commit
+            teg_stop = await after_commit(summary)
+            if teg_stop is not None:
+                summary["teg_stop"] = teg_stop
+        except Exception as exc:  # noqa: BLE001
+            summary.setdefault("notes", []).append(f"the TEG was not asked to stop: {type(exc).__name__}")
         await fl.save_summary(summary)
         return summary
 
@@ -933,6 +1050,14 @@ def is_own_reachable_op(peer) -> bool:
         return bool(own_td) and host.startswith("op-") and host.endswith("." + own_td)
     except Exception:  # noqa: BLE001 — a predicate must never break a sync cycle
         return False
+
+
+async def registry_card_peers(db) -> Tuple[list, list]:
+    """(every ACTIVE peer the registry card pull considers, the ones it dials directly): every ACTIVE peer row but a
+    `discovered` one (the fan-out's), unless that one is our own reachable operator (is_own_reachable_op). V0685 85-B1:
+    frames of a partner root are pulled too: their card carries the licence the licence cycle reads about them."""
+    all_active = await crud_peer_registry.list_active_peer_registries_all(db, skip=0, limit=1000, include_partner=True)
+    return all_active, [p for p in all_active if (p.peer_type or "").lower() != "discovered" or is_own_reachable_op(p)]
 
 
 def is_my_parent_frame(peer) -> bool:
@@ -1259,7 +1384,8 @@ class FederationSyncWorker(BackgroundWorker):
         # Wire the base class's interval to the runtime-resolved one (must be
         # done in __init__ since the class attr is a static default).
         self.interval_sec = self.sync_interval
-        self.httpx_timeout = 30.0  # Longer timeout for sync operations
+        # 85-HG: a third of the interval (5-30 s) unless FEDERATION_SYNC_PEER_TIMEOUT_SECONDS names it; was a constant 30 s.
+        self.httpx_timeout = peer_sync_timeout_seconds(self.sync_interval)
 
         # P3-004: Use the existing async session factory instead of fragile URL string manipulation
         logger.info(f"FederationSyncWorker initialized: interval={self.sync_interval}s")
@@ -1648,6 +1774,8 @@ class FederationSyncWorker(BackgroundWorker):
                     max(1, int(os.getenv("FEDERATION_SYNC_MAX_CONCURRENCY", "2")))
                 )
 
+                _publish_sync_shape(registry_label, self.sync_interval, [p.name for p in active_peers])
+
                 async def _bounded_sync(_peer):
                     async with _sync_sem:
                         return await self._sync_with_peer(_peer, our_spiffe_id)
@@ -1746,9 +1874,7 @@ class FederationSyncWorker(BackgroundWorker):
                 # mTLS/header config so we can hit URLs that agent-card sync wouldn't
                 # touch.
                 try:
-                    all_active_peers = await crud_peer_registry.list_active_peer_registries_all(
-                        db, skip=0, limit=1000
-                    )
+                    all_active_peers, rc_peers = await registry_card_peers(db)
                     # §2026-05-30 — the DIRECT standalone RC dial only works for peers
                     # THIS registry can reach directly (our own frame / direct_peer /
                     # cloud_operator children). `discovered` peers are cross-frame /
@@ -1768,9 +1894,7 @@ class FederationSyncWorker(BackgroundWorker):
                     # NOT match our trust domain → stay excluded → fan-out (their designed path).
                     # §FANOUTFIX (2026-08-05) — predicate hoisted to module scope
                     # (is_own_reachable_op) so the fan-out guard can ask the SAME
-                    # question. They must never disagree again.
-                    rc_peers = [p for p in all_active_peers
-                                if (p.peer_type or "").lower() != "discovered" or is_own_reachable_op(p)]
+                    # question. They must never disagree again. (registry_card_peers, since V0685 85-B1.)
                     _skipped_disc = len(all_active_peers) - len(rc_peers)
                     logger.info(
                         f"[RegistryCardSync] iterating {len(rc_peers)} directly-reachable peers"
@@ -2085,6 +2209,11 @@ class FederationSyncWorker(BackgroundWorker):
                                 await _clear_card_pull_backoff(peer.name)
                                 await _record_corridor_ok(peer.id)
                                 return "watermark"
+                    except httpx.TimeoutException:
+                        # 85-HG: fail-open is for a peer that answers badly (404 on an old release, a body that does not
+                        # parse), never for one that does not answer: falling through asked the same dead door a second
+                        # time and doubled the cost of a hang (60 s on a runner frame, 30 + 30 s of two timeouts).
+                        raise
                     except Exception as _wm_e:  # noqa: BLE001 — fail-open
                         logger.debug(f"Watermark probe failed for {peer.name} (falling through): {_wm_e}")
 
@@ -2209,6 +2338,7 @@ class FederationSyncWorker(BackgroundWorker):
             except httpx.TimeoutException:
                 logger.warning(f"Timeout syncing with peer {peer.name}")
                 await _note_card_pull_refusal(peer.name, "unreachable")
+                await _note_peer_timeout(peer, self.httpx_timeout)
                 return False
             except httpx.ConnectError:
                 # §2026-07-26 — this fired for the same 5 cross-frame ops every single
@@ -2469,6 +2599,8 @@ class FederationSyncWorker(BackgroundWorker):
         """
         if (os.getenv("STOCK_CARD_SYNC_ENABLED", "false") or "false").strip().lower() not in ("1", "true", "yes", "on"):
             return
+        if (getattr(peer, "peer_type", "") or "").lower() == "partner":
+            return  # V0685 85-B1: a frame of a partner root: its market is outside the treaty's scope (and its URL is its own)
         try:
             sc = (((card or {}).get("fees") or {}).get("exchange") or {}).get("stock_card")
             if not isinstance(sc, dict):
@@ -2625,6 +2757,15 @@ class FederationSyncWorker(BackgroundWorker):
 
         total_received = 0
         total_upserted = 0
+        # V0685 85-B1: the partner roots this network's list names (none without a treaty, and then no card is withheld)
+        from ..services.federation_licence import (partner_root_domains as _partner_roots,
+                                                   partner_root_of_card as _partner_root_of_card)
+        try:
+            async with AsyncSessionLocal() as _pdb:
+                _proots = await _partner_roots(_pdb)
+        except Exception as _pexc:  # noqa: BLE001 - the fan-out goes on as it did before any treaty
+            logger.warning(f"[RegistryCardFanout] the partner roots could not be read: {type(_pexc).__name__}")
+            _proots = frozenset()
         # V0674 74-X2 (design 3, 3.2): in mode own the pull stores the dialled peer's OWN card only (into that peer's row) and inserts no
         # name; a peer still in mode full sends its whole cache, and every other entry is passed over (counted, never stored).
         from ..services import registry_card_fanout as _fanout
@@ -2759,6 +2900,14 @@ class FederationSyncWorker(BackgroundWorker):
                         trust_domain=_os_se.environ.get("SPIRE_TRUST_DOMAIN"), own_federation_name=_fed_name_se())
                     if _is_self:
                         logger.debug(f"[RegistryCardFanout] Skipping self-echo peer={peer_name} ({_self_why})")
+                        continue
+                    # V0685 85-B1: a relayed card of a partner root's frame is not ingested: this frame learns a partner
+                    # root's frames only by federating with them itself (keyed on the trust domain the card's
+                    # certificate or licence block names)
+                    _fnet = _partner_root_of_card(card, _proots)
+                    if _fnet:
+                        logger.info(f"[RegistryCardFanout] not ingesting peer={peer_name}: its card belongs to the partner "
+                                    f"root {_fnet}")
                         continue
 
                     async with AsyncSessionLocal() as db:

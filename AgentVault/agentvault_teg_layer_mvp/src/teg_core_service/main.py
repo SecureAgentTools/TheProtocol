@@ -339,6 +339,17 @@ async def lifespan(app: FastAPI):
         logger.info("licence_verdict_refresh_loop_started")
     except Exception as e:  # noqa: BLE001
         logger.warning(f"licence_verdict_refresh_loop_not_started - {type(e).__name__}: {e}")
+    # V0685 85-B3X: the binding holds the registry keeps here before it imports a partner root's frame's bundle
+    # (core/partner_hold): read once before the TEG serves, then every TEG_PARTNER_HOLD_READ_SECONDS. A worker that has
+    # not read them, or whose copy is stale, binds every forwarded certificate.
+    try:
+        from .core import partner_hold as _partner_hold
+        _partner_hold.arm()
+        await asyncio.to_thread(_partner_hold.read_once)
+        asyncio.create_task(_partner_hold.read_loop())
+        logger.info("partner_binding_hold_loop_started")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"partner_binding_hold_loop_not_started - {type(e).__name__}: {e}")
 
     yield
 
@@ -576,6 +587,12 @@ app.openapi = _custom_openapi
 from .core.ledger_gate import LedgerGate, LedgerUnavailableError, problem_response as _ledger_problem
 
 app.add_middleware(LedgerGate)
+
+# V0685 85-B2: a partner root's frame (TEG_FX_PARTNERS) reaches only GET fx/reserve and POST fx/move: 403 before any
+# route runs (core/partner_fence). Inside the Host check and the security headers, outside the ledger gate.
+from .core.partner_fence import PartnerFence
+
+app.add_middleware(PartnerFence)
 
 # Add security headers middleware
 app.add_middleware(SecurityHeadersMiddleware)

@@ -49,6 +49,7 @@ from ..config import settings
 from ..database import get_db
 from ..email_utils import send_themed_email
 from ..event_emitter import get_event_emitter
+from ..services.home_extensions import is_native
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/account")
@@ -483,6 +484,37 @@ async def get_deletion_status(
 ANONYMIZED_PASSWORD_SENTINEL = "anonymized:account-disabled"
 
 
+async def _redact_agent_cards(db: AsyncSession, developer_id: int, report: dict) -> None:
+    """Step 5 of the erasure: the cards the account PUBLISHED are redacted; a MIRROR on it is left alone.
+
+    V0685 85-PR. Before the per-peer shadow account (7da4a8090, 2026-11-07) a federated mirror was inserted owned by
+    whichever local account held the remote developer's id, so an ordinary account could hold another registry's cards.
+    Redacting such a card is not an erasure of anything the account published: it cut the card to a DID and a capability
+    list, dropped its federation provenance, and left a card with no source, which the card ingest takes for a native one
+    and never refreshes again (the home's agent stayed active, and a payee on that card answered "Cannot resolve the
+    home frame"). A mirror's content is its home's; the home's own erasure reaches it by the ingest's rail
+    (`_apply_home_erasure`).
+    """
+    cards_res = await db.execute(
+        select(models.AgentCard).where(models.AgentCard.developer_id == developer_id)
+    )
+    for card in cards_res.scalars().all():
+        if not is_native(card.card_data):
+            report["cards_mirrors_left"] = int(report.get("cards_mirrors_left", 0)) + 1
+            continue
+        original = card.card_data or {}
+        redacted = {
+            "did": original.get("did") or original.get("agent_did"),
+            "capabilities": original.get("capabilities", []),
+            "anonymized": True,
+        }
+        card.card_data = redacted
+        card.name = f"deleted-card-{card.id}"
+        card.description = None
+        card.is_active = False
+        report["cards_redacted"] = int(report["cards_redacted"]) + 1
+
+
 async def anonymize_developer(
     db: AsyncSession,
     developer: models.Developer,
@@ -519,6 +551,7 @@ async def anonymize_developer(
         "last_known_email": last_known_email,
         "agents_revoked": 0,
         "cards_redacted": 0,
+        "cards_mirrors_left": 0,
         "api_keys_deleted": 0,
         "webhooks_deleted": 0,
         "webhook_deliveries_deleted": 0,
@@ -624,21 +657,7 @@ async def anonymize_developer(
 
     # Step 5 — Redact agent_cards. Keep DID + capabilities (non-PII protocol
     # surface), wipe everything else. Mark inactive.
-    cards_res = await db.execute(
-        select(models.AgentCard).where(models.AgentCard.developer_id == developer_id)
-    )
-    for card in cards_res.scalars().all():
-        original = card.card_data or {}
-        redacted = {
-            "did": original.get("did") or original.get("agent_did"),
-            "capabilities": original.get("capabilities", []),
-            "anonymized": True,
-        }
-        card.card_data = redacted
-        card.name = f"deleted-card-{card.id}"
-        card.description = None
-        card.is_active = False
-        report["cards_redacted"] = int(report["cards_redacted"]) + 1
+    await _redact_agent_cards(db, developer_id, report)
 
     # Step 6 — Wipe Developer PII in-place. The row stays so FKs hold.
     # Note on the email format: we use a sub-domain of theprotocol.cloud

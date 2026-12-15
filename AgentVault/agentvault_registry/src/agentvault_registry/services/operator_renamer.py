@@ -241,6 +241,17 @@ async def rename_operator(application: models.OperatorApplication, new_slug: str
         _phase8_unquiesce(old)
         return RENAME_STATUS[old]
 
+    # V0685 85-B2: the re-issued entries never federate with the frames of partner roots this frame holds a row of; a
+    # failed read renames nothing
+    try:
+        from agentvault_registry.core.mtls_auth import partner_domains_for_operator_births
+        _fed_excl = await partner_domains_for_operator_births()
+    except Exception as e:
+        _set_status(old, "failed", error=f"the peer rows could not be read ({type(e).__name__}), so the re-issued "
+                                         f"entries' federation could not be checked; nothing was renamed")
+        _phase8_unquiesce(old)
+        return RENAME_STATUS[old]
+
     try:
         # ── Phase 2: STOP (keep volumes) ────────────────────────────────
         _set_status(old, "stopping")
@@ -248,7 +259,7 @@ async def rename_operator(application: models.OperatorApplication, new_slug: str
 
         # ── Phase 3: SPIRE re-issue ─────────────────────────────────────
         _set_status(old, "spire_reissue")
-        await asyncio.to_thread(_phase3_spire_reissue, old, new, application)
+        await asyncio.to_thread(_phase3_spire_reissue, old, new, application, _fed_excl)
 
         # ── Phase 4: infra recreate under new slug ──────────────────────
         _set_status(old, "infra_recreate")
@@ -273,7 +284,7 @@ async def rename_operator(application: models.OperatorApplication, new_slug: str
     except Exception as e:
         logger.error(f"[OP-RENAME {old}] cascade failed: {e} — attempting rollback")
         try:
-            await _rollback(old, new, application, snap)
+            await _rollback(old, new, application, snap, federate_exclude=_fed_excl)
             _set_status(old, "rolled_back", error=str(e)[:300])
         except Exception as re:
             _set_status(old, "failed", error=str(e)[:200], rollback_error=str(re)[:200],
@@ -405,9 +416,10 @@ def _phase2_stop(old: str) -> None:
                 f"(phase-4 force-recreate restarts it after the op-DB identity writes)")
 
 
-def _phase3_spire_reissue(old: str, new: str, application: models.OperatorApplication) -> None:
+def _phase3_spire_reissue(old: str, new: str, application: models.OperatorApplication, federate_exclude=()) -> None:
     """Register operator/{new}/{registry,svid-writer,teg} on this frame's SPIRE,
-    then delete operator/{old}/* . Reuses operator_provisioner.register_spire_entries."""
+    then delete operator/{old}/* . Reuses operator_provisioner.register_spire_entries.
+    V0685 85-B2: `federate_exclude`, the frames of partner roots the entries never federate with."""
     from agentvault_registry.services import operator_provisioner as _op
     fp = application.spire_fingerprint or ""
     # §2026-06-15: cross-frame federation mTLS dials the CURRENT `{slug}.op.theprotocol.cloud`
@@ -416,7 +428,7 @@ def _phase3_spire_reissue(old: str, new: str, application: models.OperatorApplic
     # Issuing the legacy SAN alone froze every renamed frame-b op's cross-frame card cache
     # (peers got CERTIFICATE_VERIFY_FAILED hostname mismatch). Superset both.
     domain = [f"{new}.op.theprotocol.cloud", f"{new}.{_prov.CLOUD_DOMAIN_SUFFIX}"]
-    _op.register_spire_entries(new, fp, domain)   # creates /operator/{new}/*
+    _op.register_spire_entries(new, fp, domain, federate_exclude=tuple(federate_exclude or ()))   # creates /operator/{new}/*
     # delete old entries (frame-aware via the teardown helper)
     _prov._delete_op_spire_entries(old)
 
@@ -752,7 +764,7 @@ def _phase7_verify(new: str, application: models.OperatorApplication) -> Dict[st
 
 
 async def _rollback(old: str, new: str, application: models.OperatorApplication,
-                    snap: Dict[str, Any]) -> None:
+                    snap: Dict[str, Any], *, federate_exclude=()) -> None:
     """Reverse a failed cascade back to {old} — idempotent + best-effort per step
     (each isolated; rollback never raises). The cascade may have reached Phase 5/6
     (home rows + ES flipped to {new}, OperatorRenamed emitted, peers fanned), so
@@ -837,7 +849,8 @@ async def _rollback(old: str, new: str, application: models.OperatorApplication,
         from agentvault_registry.services import operator_provisioner as _op
         try:
             _op.register_spire_entries(old, application.spire_fingerprint or "",
-                                       [f"{old}.op.theprotocol.cloud", f"{old}.{_prov.CLOUD_DOMAIN_SUFFIX}"])
+                                       [f"{old}.op.theprotocol.cloud", f"{old}.{_prov.CLOUD_DOMAIN_SUFFIX}"],
+                                       federate_exclude=tuple(federate_exclude or ()))
         except Exception as e:
             logger.warning(f"[OP-RENAME {old}] rollback SPIRE re-register {old} failed: {e}")
         try:

@@ -7,8 +7,8 @@
   "scripts": {
     "dev": "vite",
     "build": "run-p type-check \"build-only {@}\" --",
-    "build-only": "vite build && node scripts/gen_third_party_notices.mjs",
-    "build-quick": "vite build",
+    "build-only": "node scripts/gen-landing-atlas.mjs && vite build && node scripts/gen_third_party_notices.mjs",
+    "build-quick": "node scripts/gen-landing-atlas.mjs && vite build",
     "preview": "vite preview",
     "test:unit": "vitest",
     "test:e2e": "playwright test -c playwright.suite.config.ts",

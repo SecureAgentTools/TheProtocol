@@ -558,6 +558,130 @@ def port_free(p):
         s.close()
 
 
+# ── 85-WK: the worker counts a frame is born with, and the memory they cost ──────────────────────────────────────────
+# sessionlogs2026/ANALYSIS_2026-11-29_FRAME_WORKERS.md section 5. A worker is a process: the registry's (gunicorn), the
+# TEG's and the event store's (uvicorn). Leader election runs each background task once whatever the count, so one worker
+# per service is a frame that works, with less throughput. Bounds: the registry 1-16 (this driver's own since §NIGHTPROV),
+# the TEG 1-8 (a request server: twice today's), the event store 1-4 (its pool is 10 + 5 a worker against max_connections
+# 100). A count left at 0 is the provisioner's default (FRAME_TEST_WORKERS_REG / _TEG / _ES, else 4 / 4 / 2).
+WORKER_FLAGS = (("registry_workers", "workers_reg", "--registry-workers", "a registry", "gunicorn", 16),
+                ("teg_workers", "workers_teg", "--teg-workers", "a TEG", "uvicorn", 8),
+                ("event_store_workers", "workers_es", "--event-store-workers", "an event store", "uvicorn", 4))
+# The estimate, in GiB: the frame's fixed part (1.3 measured, 1.6 with the monitoring containers and the containerd shims)
+# plus the planning figure of a worker (the measured size plus the growth half an hour of use adds). Section 3 and 5.
+WORKER_FIXED_GIB = 1.6
+WORKER_GIB = {"registry": 0.55, "teg": 0.15, "event_store": 0.25}
+WORKER_MEMORY_SHARE = 0.75   # refused above this share of what the host (or its cgroup) has available
+WORKER_SIZES = ((1, 1, 1), (2, 2, 1), (4, 4, 2), (8, 4, 2))   # the sizes a refusal names, smallest first
+
+
+def worker_bounds_refusals(args):
+    """85-WK: a worker count outside its bounds, as sentences (the standing 0 = the provisioner's default stays)."""
+    out = []
+    for attr, _field, flag, what, kind, high in WORKER_FLAGS:
+        n = getattr(args, attr, 0) or 0
+        if n and not 1 <= n <= high:
+            out.append(f"{flag} {n}: {what} runs 1 to {high} {kind} workers (0 = the provisioner's default)")
+    return out
+
+
+def worker_estimate_gib(registry, teg, event_store):
+    """85-WK: what a frame at these counts needs of unreclaimable memory, in GiB (an estimate from measured parts)."""
+    return round(WORKER_FIXED_GIB + registry * WORKER_GIB["registry"] + teg * WORKER_GIB["teg"]
+                 + event_store * WORKER_GIB["event_store"], 2)
+
+
+def cgroup_available_gib(root="/sys/fs/cgroup"):
+    """85-WK: the memory a cgroup limit leaves this process, in GiB, or None when it runs under no limit. Reads cgroup v2
+    (memory.max, memory.current less the inactive file cache) and v1 (limit_in_bytes, usage_in_bytes). A limit above the
+    host's own memory needs no case of its own: it leaves more room than the host reports, and the host's figure wins."""
+    def num(path):
+        try:
+            txt = open(path).read().strip()
+        except OSError:
+            return None
+        return int(txt) if txt.isdigit() else None
+
+    limit = num(os.path.join(root, "memory.max"))
+    used = num(os.path.join(root, "memory.current"))
+    stat = os.path.join(root, "memory.stat")
+    if limit is None:
+        limit = num(os.path.join(root, "memory", "memory.limit_in_bytes"))
+        used = num(os.path.join(root, "memory", "memory.usage_in_bytes"))
+        stat = os.path.join(root, "memory", "memory.stat")
+    if limit is None or used is None:
+        return None
+    cache = 0
+    try:
+        for line in open(stat):
+            k, _, v = line.partition(" ")
+            if k in ("inactive_file", "total_inactive_file") and v.strip().isdigit():
+                cache = int(v)
+    except OSError:
+        pass
+    return max(0.0, (limit - max(0, used - cache)) / 1024 ** 3)
+
+
+def host_memory_gib(meminfo="/proc/meminfo", cgroup_root="/sys/fs/cgroup"):
+    """85-WK: (available GiB, what it was read from): MemAvailable, or the cgroup's room when that is smaller."""
+    avail_kb = 0
+    with open(meminfo) as f:
+        for line in f:
+            if line.startswith("MemAvailable"):
+                avail_kb = int(line.split()[1])
+    host = avail_kb / 1024 / 1024
+    cg = cgroup_available_gib(cgroup_root)
+    if cg is not None and cg < host:
+        return cg, "the cgroup limit"
+    return host, "MemAvailable"
+
+
+def worker_guard(registry, teg, event_store, available_gib, source="MemAvailable"):
+    """85-WK: the memory check before a standup. -> (refusals, report). The report is printed either way, so an owner sees
+    what the counts cost; the refusal names the sizes that would fit (1 / 1 / 1 fits, 2 / 2 / 1 does not)."""
+    est = worker_estimate_gib(registry, teg, event_store)
+    budget = round(available_gib * WORKER_MEMORY_SHARE, 2)
+    report = {"workers": {"registry": registry, "teg": teg, "event_store": event_store}, "estimate_gib": est,
+              "available_gib": round(available_gib, 2), "available_from": source,
+              "budget_gib": budget, "share": WORKER_MEMORY_SHARE, "fits": est <= budget}
+    if est <= budget:
+        return [], report
+    fit = [f"{r} / {t} / {e} " + ("fits" if worker_estimate_gib(r, t, e) <= budget else "does not")
+           for r, t, e in WORKER_SIZES]
+    smallest = WORKER_SIZES[0]
+    if worker_estimate_gib(*smallest) > budget:
+        advice = f"not even {smallest[0]} / {smallest[1]} / {smallest[2]} fits: this host is too small for a frame"
+    else:
+        advice = ", ".join(fit)
+    return ([f"worker counts {registry} / {teg} / {event_store} (registry / TEG / event store) need an estimated {est} GiB, "
+             f"above {int(WORKER_MEMORY_SHARE * 100)} % of the {report['available_gib']} GiB this host has available "
+             f"({source}), which is {budget} GiB: {advice} (--registry-workers, --teg-workers, --event-store-workers)"],
+            report)
+
+
+def worker_counts(ctx):
+    """85-WK: the counts the provisioner context will render: (registry, TEG, event store)."""
+    return (int(ctx.workers_reg), int(ctx.workers_teg), int(ctx.workers_es))
+
+
+def worker_memory_check(ctx):
+    """85-WK: the guard over the counts the context will render, on this host. -> (refusals, report)."""
+    avail, source = host_memory_gib()
+    return worker_guard(*worker_counts(ctx), avail, source)
+
+
+def worker_gate(ctx):
+    """85-WK: the run's memory check: print what the counts are estimated to cost, either way, and stop above 75 % of what
+    the host has available. Called before anything is pulled or written."""
+    refusals, report = worker_memory_check(ctx)
+    wk = report["workers"]
+    log(f"workers: registry {wk['registry']}, TEG {wk['teg']}, event store {wk['event_store']}: an estimated "
+        f"{report['estimate_gib']} GiB of memory; this host has {report['available_gib']} GiB available "
+        f"({report['available_from']}), the budget is {report['budget_gib']} GiB")
+    for refusal in refusals:
+        die(refusal)
+
+
 # ── stages ────────────────────────────────────────────────────────────────
 
 def preflight(args):
@@ -2463,8 +2587,13 @@ def build_ctx(args, ts, prov):
     ctx.stack_dir_host = f"{args.stack_root}/{args.name}-{ts}"
     ctx.stack_dir_container = ctx.stack_dir_host
     ctx.cert_writer_image = args.cert_writer_image
-    if getattr(args, "registry_workers", 0):   # §NIGHTPROV: the nightly pair takes its tester host's count (the runner's policy)
-        ctx.workers_reg = int(args.registry_workers)
+    # §NIGHTPROV: the nightly pair takes its tester host's registry count (the runner's policy); 85-WK: and any frame its own
+    # three. A count left at 0 leaves the provisioner's default, so a standup that names none renders what it always did.
+    for _attr, _field, _flag, *_ in WORKER_FLAGS:
+        if getattr(args, _attr, 0):
+            if not hasattr(ctx, _field):
+                die(f"{_flag}: the provisioner of this release has no {_field}, so the count would reach no compose")
+            setattr(ctx, _field, int(getattr(args, _attr)))
     if getattr(args, "bundle_public_url", ""):
         # §HELLOFRAME: the bundle endpoint a FOREIGN peer fetches and the approver hands back in its callback (Phase 3
         # measurement 4: every frame advertised the docker-internal name); the provisioner keeps a value already set
@@ -3351,9 +3480,7 @@ def validate_args(args):
         if getattr(args, "wire_prod", False):
             refusals.append("--wire-prod and --wire-only name two wirings for one frame; give one (--wire-prod is every piece)")
     # §NIGHTPROV: a worker count the registry's command line carries as written; 0 leaves the provisioner's default
-    _rw = getattr(args, "registry_workers", 0) or 0
-    if _rw and not 1 <= _rw <= 16:
-        refusals.append(f"--registry-workers {_rw}: a registry runs 1 to 16 gunicorn workers (0 = the provisioner's default)")
+    refusals += worker_bounds_refusals(args)   # 85-WK: the registry's, the TEG's and the event store's, each in its own bounds
     # §FRAMEPROV P4 (2026-09-13): the label is carried in MAINFRAME_REGISTRY_NAMES, which the issuance gate splits on ",", so a
     # label with a comma boots a frame that refuses its own issuance and operator provisioning.
     if "," in (args.frame_label or ""):
@@ -3653,6 +3780,12 @@ def plan(args):
                                 "and FRAME_MAIL_TOKEN, or plan a sandbox posture")
             except Exception as exc:  # noqa: BLE001 — a plan reports what it could not build, it does not crash
                 refusals.append(f"the provisioner context could not be built: {type(exc).__name__}: {str(exc)[:200]}")
+            if ctx is not None:   # 85-WK: the memory the counts cost, reported either way
+                try:
+                    _w_refusals, derived["workers"] = worker_memory_check(ctx)
+                    refusals += _w_refusals
+                except (OSError, ValueError, AttributeError) as exc:
+                    warnings.append(f"the worker counts' memory was not checked ({type(exc).__name__}: {str(exc)[:120]})")
             dns = dns_readiness(args)
             refusals += dns["refusals"]
             warnings += dns["warnings"]
@@ -3920,6 +4053,12 @@ def build_parser():
     ap.add_argument("--registry-workers", type=int, default=0, metavar="N",
                     help="§NIGHTPROV: the registry's gunicorn workers (1-16); 0 = the provisioner's default "
                          "(FRAME_TEST_WORKERS_REG, else 4). The runner passes a nightly pair's from its policy")
+    ap.add_argument("--teg-workers", type=int, default=0, metavar="N",
+                    help="85-WK: the TEG's uvicorn workers (1-8); 0 = the provisioner's default (FRAME_TEST_WORKERS_TEG, else 4). "
+                         "A frame that takes no load runs 1")
+    ap.add_argument("--event-store-workers", type=int, default=0, metavar="N",
+                    help="85-WK: the event store's uvicorn workers (1-4); 0 = the provisioner's default "
+                         "(FRAME_TEST_WORKERS_ES, else 2)")
     ap.add_argument("--wire-only", default="", metavar="PIECES",
                     help="§NIGHTPROV: wire only these host sidecar pieces (comma list of " + ", ".join(WIRE_PIECES) + "); "
                          "a nightly sandbox pair takes sni,bundle. Not with --wire-prod (every piece)")
@@ -4099,6 +4238,7 @@ def main():
     ts = int(time.time())
     ctx = build_ctx(args, ts, prov)
     log(f"stack dir: {ctx.stack_dir_host}")
+    worker_gate(ctx)   # 85-WK: before any image is pulled or any file written
     # 80-TF: the kit's and the template's images, pulled when a registry names them, refused before anything is written when missing
     _still = pull_missing(list(frame_images(ctx).values()))
     if _still:

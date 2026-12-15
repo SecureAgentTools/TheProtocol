@@ -8,6 +8,8 @@ A proxy (theprotocol-sdk, tp-proxy) whose spec says `service: {report_every_s: N
 
 V0683 83-PH adds four optional fields, each closed like the rest:
     machine: {state, read_at}           state: idle | working | park_requested | parked | offline (the owner sees it)
+             + fault: true              V0685 85-PH: while the machine reports a fatal error (a boolean only: the error's
+                                        text stays on the proxy); the machine then reads not available
     park:    {outcome, at}              the last park request's outcome: requested | acknowledged | declined | unreachable |
                                         parked (information beside a suspension; a reported park clears the park
                                         requests made before it, services/safe_park)
@@ -91,13 +93,16 @@ def _stamp_ok(v: Any) -> bool:
 
 
 def machine_problem(v: Any, path: str) -> Optional[Refusal]:
-    """V0683 83-PH: a machine's state word and the time it was read, or the refusal naming what is wrong."""
-    if not isinstance(v, dict) or set(v) != {"state", "read_at"}:
-        return _bad(path, "an object with exactly state and read_at")
+    """V0683 83-PH: a machine's state word and the time it was read, or the refusal naming what is wrong. V0685 85-PH: and
+    fault, true or false, where the proxy says whether the machine reports a fatal error (never the error itself)."""
+    if not isinstance(v, dict) or not ({"state", "read_at"} <= set(v) <= {"state", "read_at", "fault"}):
+        return _bad(path, "an object with exactly state and read_at, and fault where the machine reports a fatal error")
     if v["state"] not in MACHINE_STATES:
         return _bad(f"{path}.state", "one of " + ", ".join(MACHINE_STATES))
     if not _stamp_ok(v["read_at"]):
         return _bad(f"{path}.read_at", "a UTC time as YYYY-MM-DDTHH:MM:SSZ")
+    if "fault" in v and not isinstance(v["fault"], bool):
+        return _bad(f"{path}.fault", "true or false")
     return None
 
 

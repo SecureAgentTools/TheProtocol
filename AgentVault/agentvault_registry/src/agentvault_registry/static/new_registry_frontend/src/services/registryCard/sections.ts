@@ -307,6 +307,43 @@ export function fieldLabelKey(path: string): string {
   return 'registryCardView.fields.' + path.replace(/\[\d+\]/g, '').replace(/\./g, '_')
 }
 
+/** V0685 85-LA4: a place as one reading: "22.54° N, 114.06° E" (two decimals, about a kilometre; the card's own digits are the hover text) */
+export function formatCoordinates(lat: number, lng: number): string {
+  return `${Math.abs(lat).toFixed(2)}° ${lat < 0 ? 'S' : 'N'}, ${Math.abs(lng).toFixed(2)}° ${lng < 0 ? 'W' : 'E'}`
+}
+
+const COORD_PATHS = ['operator.latitude', 'operator.longitude']
+const isCoord = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)
+const isBlank = (x: unknown): boolean => x === null || x === undefined || x === ''
+
+/**
+ * V0685 85-LA4: the operator's latitude and longitude are one place, so they are one row. Both read and in range: the formatted place,
+ * the card's own digits on hover. Both blank: one empty row (it folds with the other empty fields). Anything else (one missing, a text,
+ * out of range) is NOT put together: each leaf keeps its own row and shows what the card says.
+ */
+function coordinateField(c: Record<string, unknown>, leaves: [string, unknown][], translate: (key: string, fallback: string) => string, fmt: Formatters): CardField | null {
+  const paths = new Set(leaves.map(([p]) => p))
+  if (!COORD_PATHS.every((p) => paths.has(p))) return null
+  const op = isPlainObject(c.operator) ? c.operator : {}
+  const lat = op.latitude
+  const lng = op.longitude
+  const labelKey = fieldLabelKey('operator.coordinates')
+  const base = { path: 'operator.coordinates', labelKey, label: translate(labelKey, 'Coordinates'), origin: fieldOrigin(COORD_PATHS[0]), covers: [...COORD_PATHS] }
+  if (isCoord(lat) && isCoord(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+    return { ...base, value: formatCoordinates(lat, lng), full: `${lat}, ${lng}`, kind: 'text' }
+  }
+  if (isBlank(lat) && isBlank(lng)) return { ...base, value: fmt.empty, kind: 'empty' }
+  return null
+}
+
+/**
+ * V0685 85-LA4: what a view draws and what it folds. A field the card leaves empty says nothing, and a dash on its own row is noise
+ * above the fields that do: the empty ones are counted and kept behind one fold, so every leaf is still on the page.
+ */
+export function splitEmpty(fields: CardField[]): { shown: CardField[]; empty: CardField[] } {
+  return { shown: fields.filter((f) => f.kind !== 'empty'), empty: fields.filter((f) => f.kind === 'empty') }
+}
+
 /**
  * The card as sections. `translate` resolves a key with its English fallback (the console's t()); a plain call returns
  * the fallback. Every leaf lands once: in the first section that claims it, else under "Other fields".
@@ -338,7 +375,16 @@ export function cardSections(
     fields: [],
   }))
   const other: CardField[] = []
+  const coords = coordinateField(c, leaves, translate, fmt)
+  let coordsDrawn = false
   for (const [path, v] of leaves) {
+    if (coords && COORD_PATHS.includes(path)) {
+      if (!coordsDrawn) {
+        coordsDrawn = true
+        sections[SECTION_DEFS.findIndex(d => d.prefixes.some(p => claims(p, COORD_PATHS[0])))].fields.push(coords)
+      }
+      continue
+    }
     const act = actOf(path, actIds)
     if (act !== null) {
       if (emitted.has(act)) continue

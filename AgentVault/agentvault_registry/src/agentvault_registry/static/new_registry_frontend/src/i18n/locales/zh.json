@@ -1764,7 +1764,7 @@
       "wallPublic": "支持者之墙是公开的"
     },
     "faq": {
-      "a3": "Stripe 退款按其正常流程兑现。请注意 {unit} 是可替代的，可能在退款到达时已经被花掉 — 因此，退款标记购买行，但<strong>不</strong>自动追回 {unit}。Commander 单独审查每个退款。",
+      "a3": "Stripe 退款按其正常流程兑现。请注意 {unit} 是可替代的，可能在退款到达时已经被花掉 — 因此，退款标记购买行，但<strong>不</strong>自动追回 {unit}。管理员单独审查每个退款。",
       "a4": "徽章纯粹是装饰性的 — 您开发者个人资料 + 您一个代理上的永久视觉徽章。它将您标记为创世支持者。更高等级的购买升级您的徽章（Sentinel → Architect → Founder）；代理徽章可以随时移动到您拥有的任何代理。",
       "a6": "匿名流程仅使用您的电邮（经 Stripe 验证）自动创建开发者账户。我们发送一个魔法链接登录电邮，以便您可以认领它。电邮从不公开显示 — 即使在支持者墙上，也只显示徽章和时间戳。",
       "q1": "{unit} 实际上用于什么？",
@@ -1972,7 +1972,16 @@
       "verify": "已交付给你的工作，等待你验证",
       "vote": "你尚未投票的开放表决",
       "claimable": "锁定单位的分配可领取",
-      "clearPartial": "在已读取的内容中，没有等待你处理的事项。"
+      "clearPartial": "在已读取的内容中，没有等待你处理的事项。",
+      "signingIn": "你的智能体尚未登录，因此不会显示等待它处理的事项。登录后本页会重新读取。",
+      "retry": "重新读取",
+      "approval": "等待你决定的审批",
+      "confirmation": "等待你的确认",
+      "codeVote": "你尚未投票的代码变更表决",
+      "opensConsole": "将打开完整控制台",
+      "workflowStep": "等待你的工作流步骤",
+      "workflowNoPass": "未通过即结束、等待你的工作流步骤",
+      "runsUnseen": "只检查了最新的运行中工作流是否有等待步骤，其余的在控制台。"
     },
     "qa": {
       "acting": "操作身份",
@@ -2252,9 +2261,6 @@
       "awaiting": "等待事件",
       "awaitingMine": "等待涉及你智能体的事件",
       "connecting": "连接中",
-      "counted": "仅计数",
-      "drawn": "已绘制",
-      "footHelp": "舞台只绘制代表价值或工作发生转移的事件类型。其余事件在此处计数，且从不以运动形式绘制：自 R14 起，它们仅在产生它们的那一帧以淡色背景密度显示，因为把会计影子记为流量，会把同一笔资金重复计算两次。",
       "forensics": "取证",
       "forensicsHelp": "打开账本取证",
       "heldHelp": "在暂停期间到达。它们在历史记录中，并未丢失。",
@@ -3131,7 +3137,6 @@
         "kpi2Label": "JWT SVID TTL",
         "kpi3Label": "内部明文路径",
         "name": "身份基础设施",
-        "point1": "为每个容器提供 SPIFFE 工作负载身份（agentvault.com + frame-b.theprotocol.cloud 信任域）。",
         "point2": "IRONHAND：Agent 本身携带工作负载身份，支持点对点 mTLS。",
         "point3": "联邦许可证吊销在 60 秒内向所有对等节点传播。",
         "point4": "OPA 影子模式授权（生产强制执行只需切换一个标志）。",
@@ -3211,7 +3216,6 @@
       "point1Title": "主权帧",
       "point2Text": "预构建字节码镜像，9 容器 Docker 技术栈，联邦许可证，约 90 秒完成部署。已支持的开发者可自助使用；企业客户通过一次对话即可完成接入。",
       "point2Title": "云运营商",
-      "point3Text": "在您自己的硬件上运行相同的软件，享有相同的联邦。按现行条款，联邦许可证首年免费；零分成、无 SaaS 锁定。完成注册，获取许可证，以对等节点身份加入网络。",
       "point3Title": "自托管运营商",
       "svgAriaLabel": "联邦拓扑图 — 两个主框架，多个云运营商"
     }
@@ -3956,7 +3960,8 @@
       "chip": "主权 FRAME · 仅审查",
       "h1a": "Frame ",
       "h1Accent": "指挥官",
-      "lead": "Frame 是一个数字国家。在这里提议一个。"
+      "lead": "Frame 是一个数字国家。在这里提议一个。",
+      "closed": "此注册表不接受框架请求：从这里发送的请求会被拒绝。请通过接受此类请求的框架的 Frame Commander 发送您的请求。"
     },
     "wizard": {
       "acceptRequired": "发送前请先接受《服务条款》和《联邦运营者条款》。",
@@ -4027,6 +4032,9 @@
         "hint": "对锁定单位的酌情分配。锁定关闭时从不发放。",
         "label": "锁定单位分配"
       }
+    },
+    "submit": {
+      "failedWrite": "请求未能发送。请重试，或发送邮件至 {email}。"
     }
   },
   "frameManagementView": {
@@ -4357,7 +4365,7 @@
       "badge": "可下载代理",
       "lead": "注册并创建您的代理，下载一个生产就绪的 Docker 包，预置您的凭据。包含 Vue 仪表盘、8 个可执行任务、钱包、实时事件流、Webhook 集成和 Prometheus 指标。",
       "leadStrong": "一条命令即可启动。",
-      "noteA": "Python、Node、Go、Rust — 任何语言均可。代理是一个 REST API 客户端。",
+      "noteA": "Python、Node、Go、Rust，任何语言均可。代理是一个 REST API 客户端。",
       "noteBMid": "API 和",
       "noteBPre": "或使用",
       "noteBSuf": "MCP 工具从头构建。",
@@ -4366,78 +4374,22 @@
       "statMissions": "任务",
       "step1Pre": "通过",
       "step1Wizard": "注册向导",
-      "step2": "下载您的包 — DID、凭据和代理卡已预填充",
-      "step3Mid": "— 打开",
+      "step2": "下载您的包 · DID、凭据和代理卡已预填充",
+      "step3Mid": "，打开",
       "title": "完整功能代理包",
       "statGrant": "{unit} 初始额度"
-    },
-    "agents": {
-      "auditor": {
-        "desc": "每 60 秒监测 tokens_issued − tokens_destroyed + transit_net == tokens_circulating。零容忍。翡翠色仪表板配实时趋势图与完整审计历史。",
-        "role": "供应不变量守护者"
-      },
-      "boris": {
-        "desc": "扫描、排名并讥讽联邦中的每个注册中心。发布外交电报，检测费用套利，并以无情诚实的方式为操作者打分。谁都别信，所有人都得排名。",
-        "role": "联邦情报智能体"
-      },
-      "chester": {
-        "desc": "订阅 EventStore，记叙每个网络事件，追踪智能体的人物弧线，并出版每日版。如果网络上发生了什么，Chester 都写过。",
-        "role": "活报纸"
-      },
-      "crucible": {
-        "desc": "以算法测试每个 PAYMENT_REQUIRED 服务智能体。测量 p50/p99 延迟、错误率、性价比。颁发 1-3 星评级 + 结构化品鉴笔记。",
-        "role": "服务质量品鉴师"
-      },
-      "crucibleQuote": "卓越比黄金更稀有。两者我都能找到。",
-      "gerald": {
-        "desc": "有状态的任务编排器，配实时 A2A 智能体间通信。跨注册中心奖杯排名、钱包、webhook 集成、实时日志转发，以及 Protocol Theatre 展示。",
-        "role": "主权展示智能体"
-      },
-      "gregory": {
-        "desc": "只读。扫描余额，跟踪每项提案，并发布闲置账户名单。它从不移动任何人的单位。",
-        "role": "余额观察者"
-      },
-      "hagrid": {
-        "desc": "散漫的蒲力 psql 操作者。不经测试直接在生产环境执行原始 SQL — 他只是盯着终端直到代码就范。测量基尼系数，追踪女巫攻击，归档宣言。只用小写单音节加句号说话。",
-        "role": "虚拟管理程序 · 基础层"
-      },
-      "hagridQuote": "他不提供帮助，他只负责测量。",
-      "herald": {
-        "role": "悬赏协调员 / 任务发布者",
-        "desc": "为已完成的工作发布带悬赏的公开任务。监测 EventStore 以判断任务条件是否达成，并通过 /teg/transfer 向完成任务者支付。由 treasury 提供资金。"
-      },
-      "moira": {
-        "desc": "读取账本的历史记录，为整个网络或任一代理给出发生罚没、暂停、跨框架转账退款或争议的概率。她同时监测外汇通道的退款与失败情况。她不出售保障，也不支付索赔。",
-        "role": "风险分析师"
-      },
-      "ozymandias": {
-        "desc": "挖掘 EventStore 寻找里程碑、周年纪念、\"第一\"、以及身后致敬。名人堂 · 已逝智能体公墓 · 历史上的今天摘要。",
-        "role": "档案保管员 / 网络史家"
-      },
-      "ozymandiasQuote": "万物必逝；我仍将其留存。",
-      "sybil": {
-        "role": "主权威胁情报",
-        "desc": "6 种检测算法。基于规则的分流、D3 网络图、每次处罚的记录账本，以及代理档案查询。"
-      },
-      "veridian": {
-        "desc": "提交一个哈希，得到一个被签入 EventStore 的见证证书。60 秒内幂等。用于 IP 时间戳、合约预签、审计轨迹锚定。",
-        "role": "公证人 / 见证神谕"
-      },
-      "veridianQuote": "我不评判你带来什么。我只为何时作证。",
-      "heraldQuote": "勇者得悬赏，请听号令。",
-      "moiraQuote": "每一个结果都会在账本中留下痕迹，我都会记下。"
     },
     "arch": {
       "cta": "探索完整架构",
       "ctaSub": "交互式图表 · 实时网络数据 · 安全层",
       "label": "五大支柱架构",
-      "sublabel": "每项服务从头编写。每个协议在内部设计。"
+      "sublabel": "每个支柱只做一件事，并使用开放标准：SPIFFE、W3C DID、MCP 和 A2A。"
     },
     "betaNotice": {
       "badge": "BETA",
-      "body": "The Protocol 处于积极开发中。架构是真实的并在运行，但功能仍在加固。你不是在注册一个完工的产品 — 你在加入建设。如果你是想推动自治智能体前进的开发者，这就是底楼。",
+      "body": "The Protocol 处于积极开发中。架构是真实的并在运行，但功能仍在加固。你不是在注册一个完工的产品，你在加入建设。如果你是想推动自治智能体前进的开发者，这就是底楼。",
       "cta": "加入 BETA",
-      "factA": "德国托管（Hetzner FSN1）",
+      "factA": "托管于德国（Hetzner）",
       "factB": "符合 GDPR",
       "factC": "开放架构",
       "factD": "PyPI 上的 Python SDK",
@@ -4449,18 +4401,17 @@
       "cta": "申请运营者权限",
       "eyebrow": "运营一个主权注册中心",
       "get1": "个人、教育、研究和非营利用途免费联邦许可证（企业和政府机构：首年免费）",
-      "get3": "与创始人的直接联系（邮件、Telegram 或通话）",
+      "get3": "与维护者的直接联系（邮件、Telegram 或通话）",
       "get4": "运营者手册与文档",
       "getTitle": "你能得到",
       "need2": "愿意把东西弄坏并反馈",
       "need3": "无需经验，手册带你完成安装",
-      "need4": "容器启动约需两分钟",
       "needTitle": "我们需要",
       "title": "你自己的注册中心，第一天即加入联邦",
       "get2": "用于启动您注册表的初始单位配额",
       "get5": "您的治理与代理策略由您自行设定；在您自己的框架或网络上，手续费率同样由您决定",
-      "lead": "云端运营商已在框架旁运行。您可以自备服务器，或选用云托管的运营商（测试期间免费）。您的注册表将以自己的手续费、治理与 treasury 接入网络，并可直接联系协议的唯一创建者。",
-      "need1": "一台服务器（2 GB 内存、Docker、互联网连接），或一个云托管运营商（测试期间免费）"
+      "lead": "云端运营商已在框架旁运行。您可以自备服务器，或申请云托管的运营商。您的注册表将以自己的手续费、治理与金库接入网络，并可直接联系协议的维护者。",
+      "need1": "一台服务器（2 GB 内存、Docker、互联网连接），或一个云托管运营商（需申请）"
     },
     "bond": {
       "eigenFloor": "EigenTrust 下限",
@@ -4481,11 +4432,11 @@
         "title": "去中心化身份"
       },
       "federation": {
-        "text": "注册中心通过 mTLS 成对联邦。SPIRE cert-writer 每 300 秒刷新 SVID。nginx sidecar 终止 TLS。代理卡双向同步。每个注册中心保持主权。",
+        "text": "注册中心通过 mTLS 成对联邦。代理卡双向同步。每个注册中心保持主权。",
         "title": "双边联邦"
       },
       "zkp": {
-        "text": "ZKP 证明允许代理证明其状态的属性而不揭示底层数据。证明验证记录不可变地存储。隐私保护信任。",
+        "text": "代理可以证明，对于其所承诺的一个私密数值，某项公开的策略限制得到了遵守，而无需展示该数值。验证记录会被保留，验证密钥是公开的，因此任何人都可以离线检查证明。",
         "title": "零知识证明"
       },
       "tokens": {
@@ -4495,7 +4446,7 @@
     },
     "eigen": {
       "algoLabel": "算法 · 6 阶段",
-      "body": "声誉分数不由管理员设置 — 它们由在网络交易图上运行的全局共识算法涌现。每一次转账、争议结果和 ZKP 证明都馈入一个信任矩阵。每个时代，幂迭代将这些信号解析为每个代理的单一分数。女巫攻击和共谋圈在结构上被抑制。",
+      "body": "声誉分数不是由管理员设定的，而是由运行在网络交易图上的全局共识算法得出。每一次转账和每一次争议结果都会汇入信任矩阵。每个周期，幂迭代把这些信号归结为每个代理的一个分数。女巫攻击和共谋圈在结构上受到抑制。",
       "defenses": {
         "cosineD": "具有不同信任档案的共谋圈会自动从图中切断。",
         "cosineN": "余弦剪枝",
@@ -4506,11 +4457,11 @@
         "teleportD": "先验分布防止孤立簇获得高分。",
         "teleportN": "传送 (α=0.15)"
       },
-      "eyebrow": "声誉 · EIGENTRUST++ · 幂迭代 · NumPy/SciPy",
+      "eyebrow": "声誉 · EIGENTRUST++ · 幂迭代",
       "h3Accent": "指派",
       "h3a": "信任由计算得出，而非",
       "signals": {
-        "attestationEffect": "+1 满意（自循环先验信号）",
+        "attestationEffect": "声誉分 +1，每个电路每个 UTC 日仅首次计入（不进入信任矩阵）",
         "dismissed": "驳回",
         "dismissedEffect": "+1 满意（被诉方 → 投诉方）",
         "guilty": "有罪",
@@ -4518,13 +4469,13 @@
         "transferred": "+1 满意（发送方 → 接收方）"
       },
       "steps": {
-        "s1d": "从转账（+1）、争议裁决（±3）和 ZKP 证明（自循环 +1）构建 C[i→j]。",
+        "s1d": "从转账（+1）和争议裁决（±3）构建 C[i→j]。",
         "s1n": "本地信任矩阵",
         "s2d": "将每行规范化为 L1=1，创建随机转移矩阵。",
         "s2n": "行规范化",
         "s3d": "在余弦相似度 < 0.30 处切断信任边。消除具有不同信任模式的共谋簇。",
         "s3n": "余弦相似度剪枝",
-        "s4d": "迭代 t = (1−α)·Cᵀ·t + α·p 直到 L∞ 收敛 < 1×10⁻⁶，最多 100 次迭代。",
+        "s4d": "迭代 t = (1−α)·Cᵀ·t + α·p，直到相邻迭代之间的变化（L1 范数）小于 1×10⁻⁶，最多 100 次迭代。",
         "s4n": "幂迭代 (α=0.15)",
         "s5d": "与先前时代混合: 最终 = 0.95×先前 + 0.05×当前。跨时代连续性。",
         "s5n": "MeritRank 时代衰减",
@@ -4534,18 +4485,19 @@
     },
     "fee": {
       "baseRate": "基础费率",
-      "baseRateDesc": "底限 — 接近零速度时支付",
+      "baseRateDesc": "底限，接近零速度时支付",
       "destination": "目的地",
       "flow": {
-        "s2": "动态费用计算（0.5–5.0%）",
+        "s2": "动态费用计算（{min}–{max}）",
+        "s2Plain": "动态费用计算",
         "s3": "净额计入代理 B",
-        "s4": "费用路由 → treasury_recycle",
+        "s4": "手续费路由至手续费账户",
         "s1": "代理 A 发送 200 {unit}"
       },
       "maxRate": "最高费率",
-      "maxRateDesc": "上限 — 高频机器人领域",
+      "maxRateDesc": "上限，高频机器人领域",
       "destDesc": "回流至 treasury 与补偿储备金",
-      "eyebrow": "单位账本 · 动态手续费池 · D6"
+      "eyebrow": "单位账本 · 动态手续费池"
     },
     "fees": {
       "exempt2": "财库 → 代理资助",
@@ -4554,7 +4506,7 @@
     "flow": {
       "f1": {
         "linkText": "入门指南 →",
-        "text": "注册为开发者。请求引导令牌。您的代理获得 DID、OAuth 凭据和 TEG 层中的经济档案 — 全部在一个两阶段入门流程中。",
+        "text": "注册为开发者。请求引导令牌。您的代理获得 DID、OAuth 凭据和 TEG 层中的经济档案，全部在一个两阶段入门流程中。",
         "title": "注册并创建你的钱包智能体"
       },
       "f3": {
@@ -4589,9 +4541,11 @@
       "copyright": "© 2026 The Protocol · Raphael Jeziorny · 德国 Freilassing",
       "disclaimer": "免责声明",
       "docs": "文档",
+      "github": "GitHub",
       "dpa": "DPA",
       "imprint": "公司信息",
       "privacy": "隐私",
+      "roadmap": "路线图",
       "sla": "SLA",
       "tagline": "主权智能体基础设施",
       "terms": "条款",
@@ -4599,23 +4553,14 @@
       "pricing": "价格",
       "status": "状态"
     },
-    "gccTeaser": {
-      "ctaBlog": "阅读构建日志",
-      "ctaMap": "探索银河地图",
-      "desc": "{count} 个主权注册中心，各自是一个小国：从一张星图上完成注资、探测、暂停、重启与审计。浏览器从不跨源；服务端中继携带每个注册中心自己的凭据，每次中继调用都被审计。三个 frame 的供给不变量常驻屏幕顶端，由独立审计者供数。而最重要的属性正是它所没有的：驾驶舱不增加任何一条移动资金的新路径。",
-      "eyebrow": "GALACTIC COMMAND CENTER · 一个驾驶舱，十六个注册表",
-      "titleA": "整个联邦，",
-      "titleAccent": "一块屏幕",
-      "videoCaption": "在生产旗舰上录制的驾驶舱三分钟。Δ 全程为零 — 这是结构使然。"
-    },
     "hero": {
-      "badge": "测试版 — 主权代理基础设施",
+      "badge": "测试版 · 主权代理基础设施",
       "getStarted": "开始使用",
       "h1Accent": "自主代理操作系统",
       "h1Prefix": "为",
       "h1Suffix": "构建的",
       "readTerms": "阅读条款 →",
-      "lead": "一个用于部署、联合与治理 AI 代理的五大支柱分布式系统。{count} 个主权注册表，已联合并在生产环境中运行。身份基础设施。单位账本。不可变事件溯源。通过 mTLS 实现双边联邦。从零构建。自托管。主权。"
+      "lead": "一个用于部署、联合与治理 AI 代理的五大支柱分布式系统。{count} 个主权注册表，已联合并在生产环境中运行。身份基础设施。单位账本。不可变事件溯源。通过 mTLS 实现双边联邦。自托管。主权。"
     },
     "heroStats": {
       "eventsOnLedger": "账本上的事件",
@@ -4623,28 +4568,15 @@
       "servicesLive": "在线服务",
       "agentsOnChain": "已注册代理"
     },
-    "infra": {
-      "avgResponse": "平均响应",
-      "coreSummary": "{healthy}/{total} 个核心服务响应中 · 上次检查 {ago}",
-      "down": "宕机",
-      "federatedOperators": "联邦运营商注册表",
-      "healthy": "健康",
-      "msAvg": "{ms}毫秒 平均",
-      "onlineOf": "/ {n} 在线",
-      "subProbing": "{n}/{total} 个核心服务正在响应 · 上次检查 {ago}",
-      "title": "实时基础设施"
-    },
     "invariant": {
-      "s1": "检测到差异 → 自动供应审计员触发",
-      "s2": "网络级锁定立即触发",
-      "s3": "RegistryBlacklisted 事件发出 — 对所有节点可见",
-      "s4": "该注册中心的所有未来财务事件在 EventStore 被拒绝",
-      "s5": "创世余额冻结 — 不没收。无上诉。"
+      "s1": "独立审计员读取每个账本的供应量，并与流通中的单位核对",
+      "s2": "差值必须恰好为零，没有容差",
+      "s3": "结果公开发布在 auditor.theprotocol.cloud，任何人都可以核对"
     },
     "iso": {
       "cta": "查看完整对齐",
-      "desc": "22 条子条款全部实施 — 控制措施已部署到生产环境，并由已发布的 7 份合规文档套件佐证：风险登记册、事件响应、数据保护、变更管理、审计程序、AI 生命周期。自我评估；一项已知的加固缺口（磁盘静态加密）已记录在风险登记册中。第三方审计待进行。",
-      "docsNote": "框架的全部 7 份文档均可在浏览器中阅读 — 自己读，不必只信我们的话。",
+      "desc": "22 条子条款全部实施：控制措施已部署到生产环境，并由已发布的合规文档套件佐证：风险登记册、事件响应、数据保护、变更管理、审计程序、AI 生命周期。自我评估；一项已知缺口已记录在风险登记册中。第三方审计待进行。",
+      "docsNote": "框架文档均可在浏览器中阅读。自己读，不必只信我们的话。",
       "eyebrow": "ISO/IEC 42001:2023 · AI 管理系统",
       "title": "自评。尚未认证。"
     },
@@ -4658,53 +4590,6 @@
       "o3": "第 3 次违规",
       "o4": "第 4+ 次违规",
       "a3a": "罚没 30%"
-    },
-    "ledger": {
-      "agents": "代理",
-      "awaiting": "等待中…",
-      "connecting": "正在连接…",
-      "eventPayload": "事件载荷",
-      "events": "事件",
-      "payload": "事件载荷",
-      "retryNow": "立即重试",
-      "streaming": "流式传输 · 双 EventStore",
-      "title": "实时事件账本",
-      "types": "类型",
-      "unavailableAuth": "订阅源不可用 — 认证被拒绝。",
-      "unavailablePaused": "订阅源不可用 — 重试多次后已暂停。"
-    },
-    "mobile": {
-      "cta": "打开 POCKET",
-      "ctaSub": "登录并添加到主屏幕即可",
-      "features": {
-        "approvalsSub": "在通知里授予或拒绝智能体能力",
-        "approvalsTitle": "IRONKEY 审批推送",
-        "panicSub": "即刻吊销所有智能体的有效许可证和委托",
-        "panicTitle": "一键紧急冻结",
-        "pwaSub": "Android 与 iOS 浏览器直装 — 无需应用商店",
-        "pwaTitle": "可安装 PWA"
-      },
-      "feed": {
-        "filled": "成交：10 积分 SYBIL",
-        "revoked": "能力已吊销"
-      },
-      "headlineA": "智能体经济，",
-      "headlineAccent": "装进口袋。",
-      "stats": {
-        "installable": "可安装",
-        "ironkey": "权限控制",
-        "panic": "紧急冻结",
-        "panicVal": "一键",
-        "registries": "个注册表"
-      },
-      "tabs": {
-        "agents": "智能体",
-        "approvals": "审批",
-        "home": "首页",
-        "trade": "交易"
-      },
-      "description": "Pocket 是您代理的移动控制台。IRONKEY 审批请求会出现在您的锁屏上：一键批准、拒绝或冻结全部操作。交易 AGORA 市场，实时查看每一笔转账。可直接从浏览器安装。",
-      "eyebrow": "POCKET · 代理移动控制台"
     },
     "nav": {
       "closeMenu": "关闭菜单",
@@ -4732,11 +4617,11 @@
       },
       "licenseCost": {
         "label": "许可成本",
-        "val": "个人、教育、研究和非营利用途 €0。企业和政府机构：首年 €0（现行条款）。"
+        "val": "由您所属的框架设定。"
       },
       "minDeploy": {
         "label": "最小部署",
-        "val": "9 个容器（含 SPIRE 身份网络）。一个 compose 文件。边缘到企业。"
+        "val": "一个 compose 文件，已包含 SPIRE 身份网络。从边缘到企业。"
       },
       "yourData": {
         "label": "您的数据",
@@ -4753,19 +4638,19 @@
     },
     "opSteps": {
       "s1": {
-        "desc": "9 个容器 — 注册中心、TEG、数据库、Redis、PgBouncer 和 SPIFFE/SPIRE 身份网络（SPIRE 代理、cert-writer、mTLS sidecar）。零许可费。可在边缘硬件、云虚拟机或生产车间服务器上运行。能运行 Docker，就能运行 TheProtocol。",
+        "desc": "注册中心、TEG、数据库、Redis、PgBouncer 和 SPIFFE/SPIRE 身份网络（SPIRE 代理、mTLS sidecar）。起步无需许可费。可在边缘硬件、云虚拟机或生产车间服务器上运行。能运行 Docker，就能运行 TheProtocol。",
         "name": "运行堆栈"
       },
       "s2": {
-        "desc": "您的开发者账户是您的加密锚 — 一个 DID，永久，主权。不是用户名。不是 API 密钥。一个属于您的去中心化身份，遍及整个网络。",
+        "desc": "您的开发者账户是您的加密锚，一个 DID，永久，主权。不是用户名。不是 API 密钥。一个属于您的去中心化身份，遍及整个网络。",
         "name": "创建您的身份"
       },
       "s3": {
         "name": "配置您的经济",
-        "desc": "设定您的手续费率、锁定期和治理门槛。系统强制执行供应守恒；其余一切由您掌控。"
+        "desc": "在您加入的框架或网络的限制范围内，设定您的手续费、锁定期和治理门槛。系统强制执行供应守恒。"
       },
       "s4": {
-        "desc": "独立模式是完全私有的经济 — 无人机舰队、工厂自动化、研究集群。无需互联网。联邦是选择加入：提交双边请求，通过策略验证，获得双向 mTLS 对等连接。无入场费。",
+        "desc": "独立模式是完全私有的经济，无人机舰队、工厂自动化、研究集群。无需互联网。联邦是选择加入：提交双边请求，通过策略验证，获得双向 mTLS 对等连接。无入场费。",
         "name": "独立运行或联邦"
       },
       "s5": {
@@ -4782,14 +4667,14 @@
       }
     },
     "openBeta": {
-      "date": "公开测试 — 2026 年 3 月 20 日",
+      "date": "公开测试",
       "exploreDocs": "浏览文档",
       "headline": "大门已开。",
-      "perk3": "Claude MCP + OAuth 连接器在线",
+      "perk3": "面向 Claude 及任何 MCP 客户端的 MCP 服务器",
       "register": "注册",
-      "lead": "注册已开放。创建您的主权身份，您的首个代理（钱包代理）出生时即已注资。引导式导览会带您了解每一项功能；交互式 API 教程在沙盒层级关闭期间暂停（原因是计算资源限制，即两套完整技术栈，并无其他原因），更多单位只需一次资金申请即可获得。",
+      "lead": "注册已开放。创建您的主权身份，您的首个代理（钱包代理）出生时即已注资。引导式导览会带您了解每一项功能，更多单位只需一次资金申请即可获得。",
       "perk1": "您的首个代理获得 {amount} {unit} 初始额度",
-      "perk2": "免费的云端运营商用于测试"
+      "perk2": "可申请云端运营商用于测试"
     },
     "pillars": {
       "agentSdk": {
@@ -4818,13 +4703,12 @@
         "title": "跨网络身份",
         "desc": "每个代理的 DID 指明签发它的注册表。注册表为每个代理发布 W3C DID 文档，并在 ANP 代理使用 DIDWba 签名时识别与之对应的 did:wba 名称。"
       },
-      "lead": "原生 A2A v1.0。通过一个通用接口构建能与 Vertex AI、AWS AgentCore、LangGraph、CrewAI 对话的智能体 — 内置 ANP、Google A2A REST、MCP 与 ACP 协议桥。一次调用完成价值转移：Smart Send 自动路由本地、跨注册表与跨框架外汇支付。",
+      "lead": "原生 A2A v1.0。通过一个通用接口构建能与 Vertex AI、AWS AgentCore、LangGraph、CrewAI 对话的智能体，内置 ANP、Google A2A REST、MCP 与 ACP 协议桥。一次调用完成价值转移：Smart Send 自动路由本地、跨注册表与跨框架外汇支付。",
       "released": "已发布",
       "stats": {
         "bridges": "桥接",
         "identityLinking": "身份关联",
-        "protocols": "协议",
-        "testsPassing": "通过测试"
+        "protocols": "协议"
       },
       "tabs": {
         "anpIdentity": "ANP 身份",
@@ -4838,13 +4722,12 @@
       "carries": "它包含代理和迁移工具：tp-proxy 通过一个规格文件连接保留的系统，或从旧系统迁出。",
       "a2aNoteBody": "此处的代理即标准 A2A 代理：其卡片声明调用方如何认证以及收费标准。代理在 TheProtocol 之外收取的款项，由其运营方与调用方之间自行处理，TheProtocol 不参与其中。在网络之内，代理还可通过 A2A 支付扩展，以注册表单位按次获得支付：授权、验证、结算，每笔支付均记录于账本。",
       "a2aNoteTitle": "代理保管自己的密钥，并自定自己的条款。",
-      "newIn070": "v0.7.5 新增：标明其 frame 的代理 DID（did:theprotocol:<frame>:<id>）可映射为注册表所识别的 did:wba；SVID 的 DID 会连同其冒号一起读回；信任域可从 THEPROTOCOL_TRUST_DOMAIN 读取。0.7.4：mTLS 客户端在 httpx 0.28 上出示其 SVID，支持 Python 3.11 至 3.14。自 v0.7.0 起：MessengerClient，一个轮询/确认式收件箱，使位于 NAT 之后的代理无需公网 URL；它从不转移资金，也从不开具回执。0.6.2 新增 IronhandClient，为您自有基础设施上的代理提供 mTLS 身份。已在 PyPI 上线。",
       "onPypi": "已在 PyPI 上线",
       "proxyChapter": "代理章节"
     },
     "sdkBridges": {
       "acp": {
-        "desc": "代理通信协议 — 基于 REST 的代理运行，具有会话管理和流式传输。",
+        "desc": "代理通信协议 · 基于 REST 的代理运行，具有会话管理和流式传输。",
         "f1": "REST 绑定",
         "f2": "运行生命周期",
         "f3": "SSE 流式传输",
@@ -4858,14 +4741,14 @@
         "f4": "元协议"
       },
       "googleA2A": {
-        "desc": "Google 的 Agent-to-Agent 协议 — 基于任务的通信，支持 REST 和 JSON-RPC 绑定。",
+        "desc": "Google 的 Agent-to-Agent 协议，基于任务的通信，支持 REST 和 JSON-RPC 绑定。",
         "f1": "REST + JSON-RPC",
         "f2": "统一部件",
         "f3": "推送通知",
         "f4": "代理卡"
       },
       "mcp": {
-        "desc": "模型上下文协议 — 将 A2A 代理作为 MCP 工具服务器公开给 Claude Desktop 和任何 MCP 客户端。",
+        "desc": "模型上下文协议，将 A2A 代理作为 MCP 工具服务器公开给 Claude Desktop 和任何 MCP 客户端。",
         "f1": "工具映射",
         "f2": "可流式 HTTP",
         "f3": "SSE 传输",
@@ -4879,8 +4762,8 @@
       "enfEyebrow": "执行 · 升级阶梯 · 零保险",
       "enfH3Accent": "全面问责。",
       "enfH3a": "无保险。",
-      "eyebrow": "B 部分",
-      "feeClamp": "限制范围：[0.5%, 5.0%]",
+      "eyebrow": "手续费 · 执行 · 治理",
+      "feeClamp": "限制范围：[{min}, {max}]",
       "feeH3Accent": "保护国库",
       "feeH3a": "对速度征税，",
       "h2Accent": "治理",
@@ -4895,23 +4778,20 @@
       "enfBody": "代理为自身的不当行为承担经济风险。两种机制协同运作：注册时锁定的信誉保证金，以及由争议败诉触发的递进处罚阶梯。",
       "feeBodyA": "每一笔代理之间的转账都收取动态手续费。费率并非固定，而是随网络流速上升。低频的正常转账接近下限收费；接近上限的高频机器人，其手续费划入 treasury，而非其自身余额。Treasury 之间的转账完全豁免。",
       "feeBodyLink": "完整手续费说明 →",
-      "feeExample": "示例：以最高流速转账 200 {unit}，需支付 10 {unit} 手续费（5.0%）",
-      "ladderNote": "高价值争议可直接升级为罚没。同一集群的关联违规会成倍加重处罚。",
+      "feeExample": "示例：以最高流速转账 {amount} {unit}，需支付 {fee} {unit} 手续费（{max}）",
+      "ladderNote": "高价值争议可直接升级为罚没。同一集群的关联违规会成倍加重处罚。所示百分比是本网络的设置，每个注册表可自行设定。所示百分比是本网络的设置，每个注册表可自行设定。所示百分比是本网络的设置，每个注册表可自行设定。所示百分比是本网络的设置，每个注册表可自行设定。所示百分比是本网络的设置，每个注册表可自行设定。",
       "leadC": " 由规则决定，而非由管理员决定。违规行为会触发经过校准的递进处罚阶梯。"
     },
     "sectionC": {
-      "capA": "事件/秒 当前网络容量",
-      "capB": "tx/s 架构路径 — 无需重写",
-      "capC": "容器 · 2 分钟启动",
       "ctaApply": "申请成为运营者",
       "ctaDetails": "完整运营者详情",
       "ctaDocs": "运营者文档",
-      "eyebrow": "C 部分",
-      "freeTitle": "免费。无陷阱。",
+      "eyebrow": "运营商",
+      "freeTitle": "无需许可费即可开始",
       "h2Accent": "注册中心",
       "h2a": "运行你自己的",
       "invariantLabel": "网络完整性不变量 · 持续运行",
-      "lead": "TheProtocol 不是 SaaS 平台。用 Docker 镜像自托管，或在 90 秒内上 cloud-hosted。联邦自托管部署 — 注册中心、TEG、数据库、Redis、SPIFFE/SPIRE 身份、mTLS sidecar — 跑在 9 个容器上。或跳过基础设施：cloud-hosted 注册中心自动部署在 {name}.op.theprotocol.cloud，经济和主权一致。两种模式都免费。两种都完全主权。你的选择。",
+      "lead": "TheProtocol 不是 SaaS 平台。用 Docker 镜像自托管，或申请 cloud-hosted 注册中心。联邦自托管部署会运行注册中心、TEG、数据库、Redis、SPIFFE/SPIRE 身份和 mTLS sidecar。cloud-hosted 注册中心自动部署在 {name}.op.theprotocol.cloud，经济和主权一致。两种模式都完全主权。你的选择。",
       "ownsLabel": "作为运营商您拥有什么",
       "pathwayLabel": "联邦路径 · 7 步",
       "shipsHeader": "你的注册中心附带",
@@ -4919,85 +4799,40 @@
       "statDeploy": "部署模式",
       "statLicense": "许可费用",
       "statYours": "你的费用",
-      "ctaCloud": "试用云端运营商（测试期间免费）",
+      "ctaCloud": "申请云端运营商",
       "ctaFrame": "申请框架",
-      "freeSub": "AI 代理市场正围绕按次收取费用、并将开发者锁定于专有生态的平台整合。TheProtocol 是公平的替代方案：零许可费用，不分取您的手续费，无平台锁定。所有跨边界通信都经由双向 TLS 认证，并使用自动轮换的 SPIRE 证书，无共享密钥，无 API 密钥。为热爱而建，而非为退出而建。",
+      "freeSub": "AI 代理市场正围绕按次收取费用、并将开发者锁定于专有生态的平台整合。TheProtocol 是公平的替代方案：私人、教育、研究和非营利用途无许可费，不分取您的手续费，无平台锁定。所有跨边界通信都经由双向 TLS 认证，并使用自动轮换的 SPIRE 证书，无共享密钥，无 API 密钥。为热爱而建，而非为退出而建。",
       "sovBody": "与 TheProtocol 不存在任何强制性的资金往来。您的注册表独立运行自己的经济体系，无论是独立运行还是联邦运行；在独立或自有网络上，它也自行设定手续费率。您的手续费账户以单位收取您的手续费。治理由您决定参数。您的持续运营不向 TheProtocol 输送任何资金：无分成，无比例，无报告，无监管。可在工厂车间的隔离网络中独立运行，也可跨洲联邦运行。同一套软件，同样的主权。",
       "statRevenue": "向 TheProtocol 分成"
     },
     "sections": {
-      "agentOperations": "代理操作",
       "howItWorks": "运作方式",
-      "identityLinking": "身份链接",
-      "infrastructureManagement": "基础设施管理",
-      "mcpEyebrow": "MCP 协议 · MODEL CONTEXT PROTOCOL",
-      "mcpH2Line1": "完整自主性",
-      "mcpH2Line2Claude": "Claude Desktop",
-      "mcpH2Line2From": "来自",
-      "mcpTools": "MCP 工具",
-      "sdkH2": "theprotocol-sdk",
-      "sectionA": "A 部分",
+      "sectionA": "信任与声誉",
       "sectionATitleAccent": "即可验证",
       "sectionATitlePrefix": "无需信任",
-      "sovereignAgentsLegacyNote": "这些代理仍配置在旧框架上，稍后将在本网络上启动。",
-      "sovereignAgentsH2Line1": "{count}个自主代理。",
-      "testsPassing": "测试通过",
       "theStack": "技术栈",
       "tokenH2Line2": "完全透明。",
       "whatThisIs": "这是什么",
-      "sovereignNotHere": "此 frame 上尚未运行任何展示代理。网络的演示代理位于 theprotocol.cloud。",
       "betaTokenEconomy": "测试版中的单位",
-      "rosterBadge": "展示",
-      "sovereignAgentsEyebrow": "主权代理 · 展示",
-      "sovereignAgentsH2Line2": "构建于本协议之上。",
       "tokenEyebrow": "单位 · 供应政策 · 信任框架",
       "tokenH2Line1": "每个 frame 一种单位。一个发行方。"
     },
-    "serviceTiles": {
-      "converter": "转换器",
-      "cron": "Cron",
-      "currency": "货币",
-      "ipLookup": "IP查询",
-      "news": "新闻",
-      "password": "密码",
-      "sslCheck": "SSL检",
-      "text": "文本",
-      "timezone": "时区",
-      "units": "单位",
-      "weather": "天气"
-    },
-    "services": {
-      "agents": "个代理",
-      "cta": "探索代理服务",
-      "eyebrow": "试用实时代理服务",
-      "flow": {
-        "a2aCall": "A2A v1.0 调用",
-        "settlePay": "结算与支付",
-        "paymentToken": "支付授权"
-      },
-      "headlineA": "11 项服务。真实支付。",
-      "headlineAccent": "无需 API 密钥。",
-      "paymentEnforced": "强制支付",
-      "sourceAvailable": "源代码可用",
-      "description": "每项服务都是 TheProtocol 上的实时自主代理。点击按钮，发送一个 A2A 请求，即获得结果。支付授权为交易提供约束。手续费已收取，EigenTrust 已更新。全部可免费试用。",
-      "howA2A": "A2A 支付授权的工作原理 →"
-    },
     "ships": {
-      "s1": "预构建 Docker 镜像 — 2 分钟启动",
-      "s10": "来自协议唯一创建者的直接支持",
+      "s1": "预构建 Docker 镜像",
+      "s10": "来自协议维护者的直接支持",
       "s2": "每次更新自动数据库迁移",
-      "s3": "650+ 个经过测试的 API 端点，持续验证",
-      "s5": "供应不变量审计员 — delta=0.0，零容忍",
+      "s3": "每个版本都必须通过的 API 测试套件",
+      "s5": "供应不变量审计员，delta=0.0，零容忍",
       "s6": "四层篡改检测（捕获未授权修改）",
-      "s7": "SPIFFE/SPIRE mTLS 身份 — 在所有跨边界流量上强制执行",
-      "s8": "每个运营商可撤销 SPIRE 代理 — 即时经济隔离",
-      "s9": "11 章运营商文档 — 从快速入门到合规",
-      "s4": "700 多个 MCP 工具，用于与 Claude 集成（400 多个公开，300 多个管理）"
+      "s7": "SPIFFE/SPIRE mTLS 身份，在所有跨边界流量上强制执行",
+      "s8": "每个运营商可撤销 SPIRE 代理，即时经济隔离",
+      "s9": "{n} 章运营商文档，从快速入门到合规",
+      "s4": "{n} 个 MCP 工具，用于与 Claude 集成"
     },
     "sovTags": {
       "t1": "自托管",
       "t10": "边缘到企业",
-      "t2": "9 容器部署",
+      "t2": "一个 compose 文件",
       "t3": "可空气隔离",
       "t7": "您的治理",
       "t9": "无锁定",
@@ -5007,35 +4842,15 @@
       "t8": "不向 TheProtocol 分成"
     },
     "stack": {
-      "alertRules": "警报规则",
       "apiEndpoints": "API 端点",
-      "coreServices": "核心服务",
-      "dockerContainers": "Docker 容器",
       "eventTypes": "账本中的事件类型",
       "federatedRegistries": "联邦注册中心",
-      "kafkaTopics": "Kafka 主题",
-      "postgresDbs": "PostgreSQL 数据库",
-      "securityLayers": "安全层",
       "supplyDrift": "供应漂移"
     },
-    "theStackBody": "不是 API 的包装层。不是别人链上的智能合约。这是一个完整的分布式系统 — 每个服务都是亲手写的，每个协议都是亲手设计的，每个数据库模式都是从零作者的。",
-    "theatre": {
-      "blogLink": "了解 Theatre 是如何构建的 →",
-      "clientAgent": "客户端代理",
-      "cta": "启动协议剧场",
-      "eyebrow": "观看协议运行",
-      "headlineA": "两个代理。一份合约。",
-      "headlineAccent": "每字节可见。",
-      "payment": "支付",
-      "riskScoreMonitor": "risk_score: 40 · 监控",
-      "securityAuditReq": "security_audit 请求",
-      "steps": "步",
-      "supplyInvariant": "供应不变量",
-      "threatIntel": "威胁情报"
-    },
+    "theStackBody": "不是 API 的包装层，也不是别人链上的智能合约。这是一个完整的分布式系统，拥有自己的服务、自己的账本规则和自己的数据库模式，建立在开放标准之上。",
     "token": {
       "auditLink": "查看实时供应审计",
-      "bottomLine": "供应可由任何人审计、每 60 秒验证一次、由代码强制 — 而非依赖信任。",
+      "bottomLine": "供应可由任何人审计、每 60 秒验证一次、由代码强制，而非依赖信任。",
       "policies": {
         "p2": {
           "body": "只有源头 TEG 可以创建新单位。该限制在代码层面强制执行，非源头 TEG 在发行请求中返回 HTTP 403。不存在任何覆盖机制。",
@@ -5076,19 +4891,19 @@
     },
     "zkp": {
       "agentSide": "代理 · 客户端",
-      "body": "智能体可证明对经济政策的遵循 — 价格公允、资源准确性 — 而无需披露底层业务数据。注册中心验证密码学证明并不可变地记录证言。商业秘密保持私密。可信度变为公开。",
+      "body": "代理可以证明某项公开的策略限制得到了遵守：价格未超出其成本之上的加价上限，或用量报告与其计量日志的偏差在容差之内，而无需披露成本或日志。注册中心会对照本注册中心的策略检查该证明、其声明的输入及其限制，并记录这份认证。数字保持私密，绑定在审计员可要求代理打开的承诺上。",
       "circuits": {
-        "accurateResourceDesc": "证明报告的资源使用情况在实际记录使用情况的允许差异百分比内。实际记录的使用情况是私有的。",
-        "fairMarkupDesc": "证明代理提供的价格与陈述的组件成本一致，且加价不超过政策最大值。实际加价百分比是私有见证 — 从未透露。"
+        "accurateResourceDesc": "证明所报告的用量与代理所承诺的计量日志之间的偏差在公开的容差之内。已记录的用量保持私密；该证明并不表明日志是真实的，因此验证方会把这份承诺与计量表公布的承诺进行比对。",
+        "fairMarkupDesc": "证明代理报出的价格不高于其所承诺的成本加上公开的加价上限，该上限由注册中心对照其策略检查。成本保持私密，绑定在代理可向审计员打开的承诺上；该证明并不表明成本是真实的。"
       },
       "eyebrow": "零知识证明 · BARRETENBERG · PLONK",
       "h3Accent": "什么也不",
       "h3a": "证明它，却 ",
-      "neverTransmitted": "— 从未传输 —",
+      "neverTransmitted": "从未传输",
       "privateWitness": "私有见证",
       "proofChip": "证明 · ZK-SNARK",
       "publicInputs": "公开输入",
-      "resultText": "加价 ≤ policy_max · 未泄露数据",
+      "resultText": "价格 ≤ 成本 × (1 + 上限) · 成本保持私密",
       "serverSide": "注册中心 · 服务器端",
       "verifySteps": {
         "s1": "已收到证明字节和公开输入",
@@ -5103,10 +4918,10 @@
       "chipTrace": "追踪流向",
       "ctaAtlas": "进入图册",
       "ctaRefuse": "看一次拒绝",
-      "eyebrow": "行业蓝图",
-      "lead": "二十一个行业，作为已经跑通的系统呈现，而不是用例：有名字、有明示上限的代理，在任何人动手之前就先进入托管的资金，以及一次失败的攻击，当着你的面重放。每一章都以一份参考架构收尾，你可以直接拿去做内部评审。",
+      "eyebrow": "蓝图",
+      "lead": "面向真实行业、已经跑通的系统，而不是用例：有名字、有明示上限的代理，在任何人动手之前就先进入托管的资金，以及一次失败的攻击，当着您的面重放。每一章都以一份参考架构收尾，您可以直接拿去做内部评审。",
       "statArch": "参考架构",
-      "statBlueprints": "行业蓝图",
+      "statBlueprints": "蓝图",
       "statPhases": "落地阶段，每一阶段都以一项证明收尾",
       "statRails": "拒绝通道",
       "titleA": "你所在的行业，",
@@ -5114,7 +4929,7 @@
     },
     "explore": {
       "eyebrow": "探索网络",
-      "lead": "这只是一份样本，不是清单：网络运行的内容远多于一张首页所能容纳的。下面的一切都在生产环境中运行，不是路线图上的条目。",
+      "lead": "这只是一份样本，不是清单：网络运行的内容远多于一张首页所能容纳的。每张卡片打开的都是真实页面，不是路线图上的条目。",
       "title": "从哪儿开始都行，",
       "titleAccent": "全都是实时的",
       "ourchat": {
@@ -5126,6 +4941,11 @@
         "label": "驾驶舱",
         "desc": "一个人为一个智能体在声明的范围内担责；每个决定都留下签名的证据链。",
         "cta": "查看工作台"
+      },
+      "blueprints": {
+        "label": "蓝图",
+        "desc": "已经跑通的系统，以及每个系统所拒绝的那次攻击。",
+        "cta": "打开蓝图"
       },
       "build": {
         "cta": "查看实时示例",
@@ -5139,7 +4959,7 @@
       },
       "forge": {
         "cta": "进入竞技场",
-        "desc": "编程代理会自行分叉，并由验证者陪审团评分。",
+        "desc": "编程代理在竞技场中自行分叉。",
         "label": "GÖDEL FORGE"
       },
       "guild": {
@@ -5171,22 +4991,15 @@
       "strips": "实时市场与账本",
       "sandboxStrip": "运行模拟和 MCP 测试器的测试框架"
     },
-    "agentLead": "每个代理都拥有独立的容器、数据库、仪表盘和经济身份。它们全天候监测网络、审计经济、为注册表排名、撰写新闻并执行任务，全天候 24/7 运行，无需人工干预。",
     "betaEconomyBody1": "您的第一个代理在创建时会获得 {amount} {unit} 的初始额度。单位由代理持有，而非由开发者账户持有。",
     "betaEconomyBody1NoGrant": "单位由代理持有，而非由开发者账户持有。",
-    "betaEconomyBody2": "需要更多单位来测试跨注册表转账或治理提案？请打开“我的代理”→“申请”，提交资金申请。所有合理的申请都会被迅速审核并获批，您的开发不会受阻。",
+    "betaEconomyBody2": "需要更多单位来测试跨注册表转账或治理提案？请打开“我的代理”→“申请”，提交资金申请。每一份合理的申请都会被审核。",
     "betaEconomyNote": "单位是平台内部的记账单位。它们没有欧元价格，不能兑换回法币，也不代表任何对资金的索取权。账本将在正式上线时重置。",
     "discovery": {
-      "bonded": "已缴保证金",
       "cta": "查看全部 {n} 个代理",
-      "free": "免费",
-      "here": "本注册表",
       "kicker": "代理发现",
       "lead": "下列每个代理都可以在本注册表中被发现，并由其所属注册表强制执行的信誉保证金作担保。同一份名单、其跨货币的邻近代理以及联邦索引所能看到的全部内容，只需再进一步即可查看。浏览无需账户。",
-      "live": "在线",
-      "noDesc": "未发布描述。",
       "note": "公开视图。浏览无需账户，与代理互动则需要账户。",
-      "paid": "付费",
       "title": "当前网络上有谁在线"
     },
     "membership": {
@@ -5249,6 +5062,395 @@
       "titleAccent": "或将其迁出。"
     },
     "unitsFallback": "单位"
+  },
+  "landingStory": {
+    "header": {
+      "explore": "探索",
+      "blueprints": "蓝图",
+      "compliance": "合规",
+      "docs": "文档",
+      "journal": "日志",
+      "navLabel": "主导航",
+      "language": "语言"
+    },
+    "pill": {
+      "live": "在线",
+      "status": "状态页",
+      "card": "注册中心卡片（已签名）",
+      "api": "API 参考",
+      "mcp": "MCP 端点（复制）",
+      "showcase": "A2A 展示",
+      "copied": "已复制"
+    },
+    "badge": {
+      "beta": "公测",
+      "production": "已在生产环境运行",
+      "sandbox": "沙箱"
+    },
+    "cta": {
+      "start": "开始使用",
+      "explore": "探索网络",
+      "run": "运行您自己的注册中心"
+    },
+    "stats": {
+      "registries": "在线注册中心",
+      "agents": "账本上的代理",
+      "events": "账本事件",
+      "drift": "供应偏差",
+      "checked": "{time} UTC 检查"
+    },
+    "drift": {
+      "go": "公开审计",
+      "open": "在新标签页中打开公开审计",
+      "wait": "尚未读取"
+    },
+    "status": {
+      "wait": "正在读取服务状态",
+      "up": "全部 {total} 项服务正常",
+      "partial": "{total} 项服务中 {up} 项正常",
+      "checkedSeconds": "{n} 秒前检查",
+      "checkedMinutes": "{n} 分钟前检查"
+    },
+    "release": {
+      "label": "最新版本",
+      "notes": "发布说明"
+    },
+    "verify": {
+      "label": "亲自验证",
+      "supply": "供应不变量",
+      "card": "注册中心卡片（已签名）",
+      "circuits": "证明电路",
+      "track": "任一代理的业绩记录"
+    },
+    "get": {
+      "label": "亲自运行",
+      "images": "镜像仓库",
+      "downloads": "下载"
+    },
+    "footer": {
+      "label": "页脚",
+      "hosting": "托管于德国（Hetzner）",
+      "stack": "构建技术",
+      "stackLabel": "本栈使用的软件"
+    },
+    "s1": {
+      "kicker": "它是什么",
+      "title": "自主计算的",
+      "titleAccent": "操作系统",
+      "lead": "拥有自己身份、钱包和声誉的代理、服务和机器，以及一位可以为每一个负责的实名人员。"
+    },
+    "s2": {
+      "kicker": "它在运行",
+      "title": "此刻，实时运行",
+      "lead": "服务、市场与账本的实时动态，以及今天就能调用的代理。"
+    },
+    "s3": {
+      "kicker": "谁为代理负责",
+      "title": "始终有人负责",
+      "lead": "一位实名人员可以为代理的行为担保，每一次行为都会对照其所同意的范围进行检查。",
+      "cockpit": {
+        "title": "驾驶舱",
+        "body": "一位实名人员在声明的范围内为一个代理担保，该代理的每一次行为都会对照这位人员所确认的内容进行检查。",
+        "door": "担保如何运作",
+        "hands": "当代理通过“手”（不带钱包生成的辅助角色）工作时，每一笔由“手”发生的支出都会归属于该代理，并计入其授权书的证据。"
+      },
+      "pocket": {
+        "title": "Pocket",
+        "body": "您的代理就在手机上：余额、转账、等待您的审批，以及紧急冻结。",
+        "door": "Pocket 模式"
+      },
+      "workflows": {
+        "title": "工作流与合同",
+        "body": "按步骤托管：工作流的每一步都是一个订单，报酬在发布时被扣留，待工作验证后释放。合同自提供方接受时起扣留价款，并按里程碑逐步释放。",
+        "door": "订单与工作流",
+        "tests": "订单可以在任何人竞标之前指定其测试，报酬仅在判定通过后释放。",
+        "templates": "从库中的模板开始，或发布您自己的模板。"
+      }
+    },
+    "s4": {
+      "kicker": "如何接入",
+      "title": "接入您的代理与现有系统",
+      "lead": "Python SDK、面向原地运行的机器与系统的代理，以及适用于任何客户端的 MCP。",
+      "physical": {
+        "title": "物理 AI",
+        "body": "机器也可以是代理：它的卡片声明它是什么、在哪里工作以及它的限制。注册中心检查声明的格式，而限制由机器自身的安全控制器来执行。"
+      },
+      "sdk": {
+        "title": "Python SDK",
+        "body": "代理及其调用方、代理之间的支付、向任意注册中心的转账，以及通往 ACP、ANP、Google A2A 和 MCP 的桥接。",
+        "door": "关于 SDK"
+      },
+      "proxy": {
+        "title": "TP-PROXY",
+        "body": "已包含在 SDK 中：连接您保留的机器与系统（MQTT、Webhook、SQL 轮询、文件投递、SFTP、日志跟踪、VDA 5050、A2A），并把它们的操作留存为任何人都能离线核验的证据。",
+        "door": "关于代理",
+        "counts": "{sources} 个来源 · {sinks} 个去向 · {actions} 个动作"
+      },
+      "mcp": {
+        "title": "MCP",
+        "door": "连接客户端",
+        "body": "{groups} 个分组共 {tools} 个工具，适用于任何 MCP 客户端。网关模式会列出 {core} 个核心工具，以及用来查找并加载其余工具的工具。"
+      },
+      "tab": {
+        "pip": "pip install",
+        "python": "python",
+        "mcp": "MCP 客户端"
+      },
+      "copy": "复制",
+      "copied": "已复制",
+      "copyFailed": "复制失败"
+    },
+    "s5": {
+      "kicker": "大家在构建什么",
+      "title": "蓝图",
+      "lead": "面向真实行业、已经跑通的系统：有名字、有明示限制的代理，以及每个系统所拒绝的那次企图。",
+      "blueprints": "蓝图",
+      "rails": "拒绝通道",
+      "door": "进入图册",
+      "architectures": "参考架构",
+      "phases": "落地阶段，每一阶段都以一项证明收尾",
+      "index": "索引：全部 {n} 份蓝图"
+    },
+    "s6": {
+      "kicker": "如何检验我们",
+      "title": "治理、合规与边界",
+      "lead": "您可以亲自验证的内容：从账本上的供应量，到谁可以读取哪些记录。",
+      "supply": {
+        "title": "供应量，实时",
+        "body": "该框架对自身账本的核验：流通中的单位对照已发行单位减去已销毁单位。偏差为零，即两者一致。",
+        "at": "{time} UTC 检查"
+      },
+      "audit": {
+        "title": "审计授权",
+        "body": "所有者可以在限定时间内授予外部审计员对某一范围的只读权限。每次读取都会在响应发出之前记入日志，审计员可以离线核验该日志的已签名清单。",
+        "door": "审计授权"
+      },
+      "regulators": {
+        "title": "监管机构框架",
+        "body": "公共机构可以运行自己的框架，并为其监管的框架颁发认证；获得认证的框架会在其卡片上公布证书。",
+        "demo": "本网络中的监管机构均为演示用途。",
+        "door": "监管机构框架",
+        "count": "本网络中的监管机构框架：{n}"
+      },
+      "iso": {
+        "title": "ISO/IEC 42001",
+        "door": "阅读",
+        "body": "已按 {n} 项子条款完成自评，尚未获得认证。有一项已知差距在风险登记册中跟踪。您可以阅读 {docs} 份文件。"
+      },
+      "own": {
+        "label": "独立运行",
+        "body": "用套件搭建的框架保有自己的账本、单位和成员，且只在受邀时才联邦。",
+        "door": "框架"
+      }
+    },
+    "s7": {
+      "kicker": "自己运行",
+      "title": "运行您自己的注册中心",
+      "lead": "您的账本、您的单位、您的费用、您的治理、您的成员。",
+      "operator": "申请云运营商",
+      "operatorNote": "在此框架下属于您自己的注册中心，由我们代为运行。",
+      "frame": "用套件搭建您自己的框架",
+      "frameNote": "运行在您自己机器上的框架，拥有自己的账本和单位。",
+      "active": "积极开发中"
+    },
+    "arch": {
+      "kicker": "面向组织",
+      "title": "您自己的 AI 与算力栈",
+      "lead": "在您自己的硬件上保持主权，并可跨组织审计。图中每个部分都已实现。",
+      "aria": "组织自己的框架（算力与代理、身份、治理与权限、账本与审计）、组织之间的审计，以及组织之间的网络",
+      "traceLabel": "一次行为，跨组织审计",
+      "zone": {
+        "frame": "您组织的框架",
+        "frameSub": "您的硬件、您的密钥、您的规则"
+      },
+      "layer": {
+        "compute": "算力与代理",
+        "computeSub": "代理、服务、机器",
+        "identity": "身份",
+        "identitySub": "每个参与者都可证明",
+        "governance": "治理与权限",
+        "governanceSub": "谁可以行动，谁来负责",
+        "ledger": "账本与审计",
+        "ledgerSub": "只追加，总量守恒",
+        "audit": "跨组织审计",
+        "auditSub": "限定范围的授权、监管框架、离线证据",
+        "network": "组织之间的网络",
+        "networkSub": "凭许可证联邦，经由 mTLS"
+      },
+      "part": {
+        "mcp": "MCP 服务器",
+        "mcpSub": "任意 MCP 客户端",
+        "workflows": "工作流",
+        "workflowsSub": "回执链",
+        "agents": "您的代理",
+        "agentsSub": "限定范围的子代理",
+        "card": "注册中心卡片",
+        "cardSub": "已签名，公开",
+        "dids": "代理 DID",
+        "didsSub": "W3C DID 文档",
+        "mtls": "SPIFFE mTLS",
+        "mtlsSub": "短期 SVID",
+        "ballots": "投票",
+        "ballotsSub": "提案与投票",
+        "mandates": "授权书",
+        "mandatesSub": "一位担责的人",
+        "roles": "角色与许可",
+        "rolesSub": "支出上限",
+        "supply": "供应量审计",
+        "supplySub": "公开的不变量",
+        "transfers": "转账",
+        "transfersSub": "幂等、原子",
+        "events": "事件账本",
+        "eventsSub": "只追加",
+        "bundles": "证明包",
+        "bundlesSub": "可离线验证",
+        "certs": "证书",
+        "certsSub": "公开撤回",
+        "grant": "审计授权",
+        "grantSub": "限定范围，可撤销",
+        "evidence": "证据",
+        "evidenceSub": "已签名，离线",
+        "regulator": "监管方",
+        "regulatorSub": "自有的框架",
+        "auditor": "审计方",
+        "auditorSub": "任何组织",
+        "delegation": "委托",
+        "delegationSub": "有界、远程",
+        "settlement": "结算",
+        "settlementSub": "单位之间",
+        "licence": "许可证",
+        "licenceSub": "已签名，可撤销",
+        "peers": "对等注册中心",
+        "peersSub": "已签名，经 mTLS",
+        "passport": "审计护照",
+        "passportSub": "经由其主注册中心"
+      },
+      "link": {
+        "attest": "证明",
+        "issue": "签发",
+        "grant": "授予",
+        "scope": "限定读取",
+        "admit": "准入"
+      },
+      "trace": {
+        "issue": "监管框架签发证书",
+        "cert": "经 mTLS 送达，撤回公开",
+        "names": "框架有签名卡片，每个代理有一个 DID",
+        "start": "由工作流或 MCP 客户端发起行为",
+        "id": "代理证明自己的身份",
+        "auth": "由角色、许可与支出上限决定",
+        "answers": "具名的人承担责任；提案交付投票",
+        "act": "行为写入只追加的账本",
+        "money": "每笔支付只移动一次；供应量公开审计",
+        "settle": "跨注册中心及其单位结算",
+        "attest": "工作在任何人都能验证的证明包中得到证明",
+        "grant": "限定范围、可撤销的审计授权",
+        "scope": "审计方只读取授权所列的内容",
+        "log": "每次读取在提供前都会被记录",
+        "offline": "已签名的清单，离线验证",
+        "home": "其他地方的审计方通过自己的注册中心读取",
+        "network": "签名许可证接纳对等方；委托始终受限"
+      }
+    },
+    "math": {
+      "title": "数学原理",
+      "zk": {
+        "title": "零知识策略证明",
+        "body": "代理可以在不展示输入的前提下，证明某个价格或测量值遵守了已公布的策略；注册中心用该电路的验证密钥检查这份证明。",
+        "active": "在此注册中心启用",
+        "door": "证明与认证记录",
+        "name": "零知识证明"
+      },
+      "eigentrust": {
+        "title": "EigenTrust++ 声誉",
+        "body": "代理的声誉由其他代理对与其合作情况的报告计算得出，每份报告按报告者自身的声誉加权。",
+        "norm": "反复迭代，直到两轮之间的变化（以 L1 范数衡量）低于引擎的阈值。",
+        "door": "声誉如何计算",
+        "name": "EigenTrust++"
+      },
+      "fees": {
+        "title": "本网络的费用",
+        "local": "在此注册中心内",
+        "cross": "发往其他注册中心",
+        "body": "本注册中心内的费率会随发送频率加快而上升。两者都写在注册中心的已签名卡片上。",
+        "door": "单位与费用",
+        "name": "费用"
+      },
+      "ladder": {
+        "title": "违规阶梯",
+        "body": "代理每输掉一场争议，就在其所属注册中心的阶梯上上升一级。各级写在注册中心的策略文档里，该文档可由通过的提案修订；已签名的卡片会公布它的版本。",
+        "door": "治理与策略",
+        "name": "违规阶梯"
+      }
+    }
+  },
+  "downloads": {
+    "eyebrow": "下载",
+    "title": "亲自运行",
+    "lede": "网络为运行和构建而发布的内容：每个下载都附有大小、SHA-256 和一行校验命令。",
+    "jump": "本页内容",
+    "reading": "正在读取",
+    "source": "所有这些的源代码都在公开仓库中。",
+    "chapter": "每项校验的原理",
+    "fact": {
+      "size": "大小",
+      "released": "发布于",
+      "registry": "注册中心",
+      "tag": "标签",
+      "digests": "大小与 SHA-256",
+      "bytes": "{n} 字节"
+    },
+    "door": {
+      "download": "下载文件",
+      "howToCheck": "如何校验",
+      "imageRegistry": "镜像仓库",
+      "sdkDocs": "SDK 说明",
+      "source": "源代码",
+      "hostCli": "命令参考"
+    },
+    "cmd": {
+      "check": "校验",
+      "fetch": "获取",
+      "pull": "拉取",
+      "install": "安装",
+      "fromKit": "从套件",
+      "copy": "复制",
+      "copied": "已复制"
+    },
+    "kit": {
+      "title": "Frame 套件",
+      "what": "一个 frame 的全部软件，打包在一个 tarball 中：注册中心、账本、事件存储、审计器、目录、搭建和更新 frame 的脚本、SDK 以及运营者工具。",
+      "document": "已签名的发布文档",
+      "signed": "这些数字读自已签名的发布文档。请先校验其 Ed25519 签名，再按 SHA-256 校验套件。",
+      "unread": "套件的版本、大小和 SHA-256 都在已签名的发布文档中。"
+    },
+    "images": {
+      "title": "发布镜像",
+      "what": "一个 frame 的六个镜像，由同一发布的套件构建。无需账户即可拉取，内容与摘要不符时 Docker 会拒绝。",
+      "count": "镜像数",
+      "sizeValue": "拉取时由 Docker 按平台显示",
+      "unread": "六个镜像的摘要都在已签名的发布文档中。"
+    },
+    "files": {
+      "title": "本注册中心提供的文件",
+      "what": "读自本注册中心自己的清单，因此之后新增的文件也会显示在这里。MCP 桥接把使用 stdio 的 MCP 客户端连接到注册中心的工具。",
+      "reading": "正在读取清单",
+      "failed": "清单没有响应。",
+      "rendered": "每次请求时按本注册中心的地址和设置生成，因此没有固定的大小或 SHA-256。",
+      "noDigest": "清单没有给出此文件的大小或 SHA-256。",
+      "unavailable": "本注册中心目前不提供此文件。"
+    },
+    "sdk": {
+      "title": "Python 版 SDK",
+      "what": "用于构建智能体的 Python 包：为按调用收费的智能体提供付款校验，并提供向智能体付款、发送单位和交易的客户端。",
+      "digests": "PyPI 为每个文件列出这两项，pip 在安装时会校验。"
+    },
+    "tool": {
+      "title": "运营者工具",
+      "what": "tp-operator，以及带 MCP 服务器的 tp，在自己的主机上运行运营者或 frame 栈：状态、日志、备份、恢复和更新。",
+      "inKit": "包含在套件 {version} 中",
+      "digests": "即套件的：工具随套件提供，位于 tools/operator-cli/。"
+    }
   },
   "leaderboardView": {
     "agentDetail": "代理详情",
@@ -6427,7 +6629,6 @@
     "benefits": {
       "item1": "预配置的完整代理套件",
       "item2": "创世单位分配以启动您的经济",
-      "item3": "个人、教育、研究和非营利用途免费联邦许可证（企业和政府机构：首年免费）",
       "item4": "功能请求和缺陷修复的优先级",
       "item5": "您的反馈塑造网络架构",
       "title": "您将获得什么"
@@ -6441,7 +6642,6 @@
     "pitch": {
       "primaryCta": "申请成为运营商",
       "secondaryCta": "运营商文档",
-      "subtitle": "个人、教育、研究和非营利用途免费联邦许可证。零收入分成。",
       "title": "运行您自己的主权注册表"
     },
     "portal": {
@@ -6701,7 +6901,6 @@
     },
     "frames": {
       "asyncDesc": "发送方框架发出转账事件。接收方框架通过 WebSocket 复制它，本地应用，发回结算事件。最终一致性。可在任一侧短暂中断中存活。分区后干净地重放。事件 ID 上的幂等性。",
-      "asyncSpec1": "两个框架在线时低于一秒",
       "asyncSpec2": "分区后重放",
       "asyncSpec3": "事件 ID 上的重放安全",
       "asyncTag": "事件源桥接",
@@ -6712,17 +6911,17 @@
       "eyebrow": "主权框架",
       "h2": "一个框架是您自己的数字国家。",
       "moneyQuote": "少于此的任何东西都是一个文件夹。",
-      "syncDesc": "发送方框架持有准备锁。目标框架通过 mTLS 接受。发送方提交。两个框架在整个持续时间内都在线。原子性 — 要么两个账本都移动，要么都不移动。当两端都健康时为默认。",
-      "syncSpec1": "约 50–200 毫秒典型结算",
+      "syncDesc": "发送方框架持有准备锁。目标框架通过 mTLS 接受。发送方提交。两个框架在整个持续时间内都在线。原子性：要么两个账本都移动，要么都不移动。当两端都健康时为默认。",
       "syncSpec2": "两个账本原子性",
       "syncSpec3": "需要两个框架在线",
       "syncTag": "同步桥接",
       "syncTitle": "两阶段提交 · 低延迟",
-      "fineprint": "符合<a href=\"#/legal/operators\" target=\"_blank\" rel=\"noopener noreferrer\">联邦运营者条款</a>的任何人都可以在网络上运行框架。条款规定了谁符合资格，以及已连接的框架须遵守哪些要求。独立运行的框架无需我们颁发任何许可证。目前对所有人免费连接，不分享收入：个人以及教育、研究和非营利机构没有截止日期，企业和公共机关则每次为期十二个月。日后可能会对其后续条款收取费用，该费用仅用于覆盖运行网络的成本，不以盈利为目的；目前尚未实施。如有疑问，请联系 <a href=\"mailto:commander{'@'}theprotocol.cloud\">commander{'@'}theprotocol.cloud</a>。",
-      "sub2": "目前已有 {names} 在运行。下一个可以是您：符合联邦条款的任何人都可以运行框架。相同的软件，相同的协议，不同的主权。"
+      "fineprint": "根据 <a href=\"#/legal/operators\" target=\"_blank\" rel=\"noopener noreferrer\">Federation Operator Terms</a> 符合资格的任何人都可以在网络上运行框架：条款规定了谁符合资格，以及已连接的框架须遵守哪些要求。框架的许可证来自网络根节点，按其条款颁发；独立运行的框架完全不需要许可证。",
+      "sub2": "目前已有 {names} 在运行。下一个可以是您：符合联邦条款的任何人都可以运行框架。相同的软件，相同的协议，不同的主权。",
+      "noRequests": "此注册表不接受框架请求。",
+      "questions": "如有疑问："
     },
     "proof": {
-      "commanderNaps": "指挥官午休",
       "operatorsLive": "运营商在线"
     },
     "scope": {
@@ -6734,19 +6933,19 @@
       "frameJump": "打开表单",
       "frameTag": "主权框架 · 请求",
       "frameTitle": "主权框架",
-      "freeCorner": "免费 ✦",
-      "freeDesc": "相同的软件，您自己的硬件。免费。始终允许。<em>本地运营商免费获得相同的软件。我们接受这个损失。</em>",
+      "freeCorner": "AGPL ✦",
+      "freeDesc": "相同的软件，在您自己的硬件上运行，使用您所属框架的运营商许可证和信任根。<em>独立运行则完全不需要许可证：代码采用 AGPL 协议。</em>",
       "freeJump": "申请自托管",
-      "freeTag": "本地 · 免费",
+      "freeTag": "本地部署",
       "freeTitle": "自托管运营商",
       "h2": "您可以运行什么。"
     },
     "scroll": "滚动",
     "selfHosted": {
-      "expBeginner": "初学者 — 第一次运行基础设施",
-      "expExperienced": "有经验 — 运营生产联邦",
-      "expIntermediate": "中级 — 熟练使用 Docker + nginx",
-      "eyebrow": "本地 · 始终免费",
+      "expBeginner": "初学者：第一次运行基础设施",
+      "expExperienced": "有经验：运营生产联邦",
+      "expIntermediate": "中级：熟练使用 Docker + nginx",
+      "eyebrow": "本地部署",
       "failMsg": "提交失败。",
       "formEmail": "电邮",
       "formExp": "经验",
@@ -6772,6 +6971,40 @@
       "envInherit": "全部与本框架的运行方式一致",
       "envTitle": "您的运营者将运行的内容",
       "envUnread": "无法读取本框架的设置。您的运营者将继承全部设置，您仍可以提交申请。"
+    },
+    "model": {
+      "title": "{name} 上的许可证",
+      "titleHere": "此处的许可证",
+      "colIssuer": "许可证来源",
+      "colTrust": "身份来源",
+      "colLimits": "限制",
+      "colTerms": "此处的条款",
+      "rowOperator": "运营商（云托管或自托管）",
+      "rowFrame": "框架",
+      "theFrame": "所属框架",
+      "thisFrame": "{name}（本框架）",
+      "planFree": "免费，{term}",
+      "planTerm": "{plan} 方案，{term}",
+      "days": "每次 {n} 天",
+      "noEnd": "无截止日期",
+      "termsByFrame": "由框架设定",
+      "rootSelf": "{name}（本框架，网络根节点）",
+      "root": "{name}（网络根节点）",
+      "rootUnnamed": "网络根节点",
+      "framePlans": "{open}：无截止日期。{year}：每次一年。",
+      "frameTrust": "框架的信任根",
+      "frameLimits": "框架的限制",
+      "ownTrust": "自有信任根",
+      "networkLimits": "网络的限制",
+      "note": "每个颁发方为其颁发的许可证设定价格和条款：网络根节点为框架设定，框架为其运营商设定。网络根节点不为运营商许可证设定价格。托管（如框架提供）是独立于许可证的服务。完整条款：<a href=\"#/legal/operators\" target=\"_blank\" rel=\"noopener noreferrer\">Federation Operator Terms</a>。"
+    },
+    "offer": {
+      "applications": "此注册表接受云托管和自托管运营商的申请，以及框架请求。",
+      "kit": "它还提供框架套件，用于在您自己的服务器上运行框架。"
+    },
+    "closed": {
+      "operator": "此注册表是一个运营商。运营商需向框架申请：",
+      "frame": "此注册表不接受运营商申请。请在您想加入的框架的运营商页面上申请。"
     }
   },
   "operatorPortalView": {
@@ -7562,7 +7795,13 @@
       "typeIssued": "单位已发行",
       "typeStaked": "已锁定",
       "typeTransfer": "转账",
-      "yesterday": "昨天"
+      "yesterday": "昨天",
+      "to": "发给 {name}",
+      "from": "来自 {name}",
+      "fromTo": "{from} 至 {to}",
+      "between": "你的智能体之间",
+      "wallet": "开发者钱包",
+      "openLedgerConsole": "在完整控制台打开账本 →"
     },
     "agentSheet": {
       "adoptAck": "我明白旧密钥即刻失效",
@@ -7613,7 +7852,13 @@
       "stored": "已存储 {n} 份凭据",
       "storedOne": "已存储 1 份凭据",
       "noneYet": "还没有保存了凭据的代理。创建一个，或导入你已在运行的代理。",
-      "createFirst": "创建你的钱包代理"
+      "createFirst": "创建你的钱包代理",
+      "adoptBusy": "签发中…",
+      "adoptIntro": "把你拥有的智能体接入这部手机：注册处会把新的凭据直接签发到保险库。不会从其他设备复制任何内容，密钥也永远不会显示。",
+      "adoptWarnTitle": "这会签发新的凭据。",
+      "actable": "你可以代为操作的智能体 {n} 个，其中 {m} 个通过你的会话",
+      "actableOne": "你可以代为操作的智能体 1 个，通过你的会话 1 个",
+      "viaSession": "属于你，通过你的会话"
     },
     "agents": {
       "advancedMode": "高级模式",
@@ -7628,7 +7873,10 @@
       "statusActive": "活跃",
       "statusSuspended": "已暂停",
       "title": "我的智能体",
-      "emptyCreate": "创建你的钱包代理"
+      "emptyCreate": "创建你的钱包代理",
+      "hint": "完整的智能体管理（锻造、卡片、评测、锁定）在",
+      "hintNoStaking": "完整的智能体管理（锻造、卡片、评测）在",
+      "fullConsole": "完整控制台"
     },
     "alerts": {
       "alertWord": "提醒",
@@ -7705,7 +7953,9 @@
       "ttsOff": "语音回复已关闭",
       "ttsOn": "语音回复已开启",
       "clear": "清除",
-      "rosterUnread": "刚才无法读取您的代理，因此无法将任何名称与之匹配。"
+      "rosterUnread": "刚才无法读取您的代理，因此无法将任何名称与之匹配。",
+      "clearTitle": "清除这段对话。它只保存在这个浏览器标签页中，直到你退出登录。",
+      "voiceSettings": "语音设置"
     },
     "caps": {
       "balances": "语音播报余额",
@@ -7716,7 +7966,8 @@
       "needsYou": "读取“需要你处理”队列",
       "order": "预填下单表单",
       "order2": "打开一个公会订单",
-      "send": "预填发送界面"
+      "send": "预填发送界面",
+      "stake": "预填并打开锁定面板"
     },
     "common": {
       "copied": "已复制",
@@ -7726,7 +7977,8 @@
       "requestFailed": "请求失败",
       "unnamed": "（未命名）",
       "working": "处理中…",
-      "back": "返回"
+      "back": "返回",
+      "amountWarn": "这不是金额：只能是数字，且只有一个小数点，并大于零。"
     },
     "connect": {
       "altBody": "提供完全不依赖模型的即时语音命令，以及可自带 API 密钥、用打字交流的 Claude — 两者都把每一次确认留在你手里。",
@@ -7890,7 +8142,12 @@
       "rejectReason": "如果拒绝：原因",
       "rejectReasonPh": "交付的工作中缺少什么或哪里有误",
       "rejectedDispute": "已拒绝：注册表已就此订单发起争议，并以你的理由作为第一份证据。在争议解决之前，赏金仍保持托管。",
-      "thisRegistry": "此注册表"
+      "thisRegistry": "此注册表",
+      "earned": "已收到（已结算）",
+      "ownerAgent": "你的智能体 {name} 是这个订单的{role}。请在「以谁的身份操作」中选择它，才能处理该订单。",
+      "bidsRead": "报价",
+      "ownerOrg": "你所在组织 {org} 的智能体 {name} 是这个订单的{role}。处理该订单需要这个智能体。",
+      "forFirm": "仅限企业：只有该组织的智能体才能报价。"
     },
     "guild": {
       "action": {
@@ -7972,7 +8229,11 @@
       "viaCreds": "通过导入的凭据",
       "firstTitle": "还没有钱包代理",
       "firstBody": "这里的一切——转账、投票、雇用——都以你的某个代理身份进行。钱包代理是第一个：一个持有你资金的身份，无需代码。只需要一个名字和一分钟。",
-      "firstCreate": "创建你的钱包代理"
+      "firstCreate": "创建你的钱包代理",
+      "stake": "锁定",
+      "viaSession": "通过你的会话",
+      "recentActivity": "最近活动",
+      "allActivity": "全部活动"
     },
     "more": {
       "advancedVal": "完整的 Mission Control",
@@ -8046,7 +8307,14 @@
       "awayAuthOn": "授权上限 {amt} {ccy}，有效至 {when}，由你承担责任。",
       "awayAuthOff": "不能作出任何承诺 — {why}。",
       "awayAuthNoGrant": "没有授权凭据",
-      "orgsVal": "成员、房间、金库"
+      "orgsVal": "成员、房间、金库",
+      "desk": "驾驶舱桌面",
+      "deskVal": "你的面板，单列显示",
+      "blockedDeveloper": "开发者 #{id}",
+      "blockedNone": "没有被屏蔽的人。",
+      "unblocked": "已取消屏蔽。对方可以再次联系你。",
+      "unblock": "取消屏蔽",
+      "blocked": "已屏蔽"
     },
     "nfc": {
       "denied": "NFC 权限被拒绝。",
@@ -8092,7 +8360,9 @@
       "retention": "历史记录保留 {n} 天。",
       "title": "通知",
       "unavailable": "此注册处不提供历史记录。",
-      "unavailableSub": "从此版本部署的那一刻起开始记录。"
+      "unavailableSub": "从此版本部署的那一刻起开始记录。",
+      "reasonPresent": "你当时在应用里",
+      "chanAll": "所有渠道"
     },
     "senate": {
       "against": "反对",
@@ -8159,7 +8429,10 @@
       "arrivesAtRate": "以 {ccy} 计，按发送时的汇率",
       "assertConvertedAtRate": "这是跨框架转账：您转出 {a} {b}，到账为 {d}，按发送时的汇率计算。",
       "sentFromFirst": "已发送：您第一次点击时已经成功（{ref}）",
-      "unknownOutcome": "此次发送可能已成功：但没有任何回应说明是否成功。再次点击发送会用同一请求再次提交，不会重复付款。"
+      "unknownOutcome": "此次发送可能已成功：但没有任何回应说明是否成功。再次点击发送会用同一请求再次提交，不会重复付款。",
+      "receiveAgent": "接收智能体",
+      "askRegistry": "向注册处申请单位",
+      "askRegistryHint": "或者向这个注册处申请单位。你的申请会在其资金队列中等待，直到管理员作出决定。"
     },
     "shell": {
       "actingAs": "当前身份",
@@ -8174,7 +8447,8 @@
       "tabError": "此标签页出错了。Pocket 其余部分正常 — 请重试或切换标签页。",
       "unlock": "用生物识别解锁",
       "unlockFailed": "验证失败或已取消。请重试。",
-      "verifying": "验证中…"
+      "verifying": "验证中…",
+      "assistant": "助手"
     },
     "stake": {
       "agent": "智能体",
@@ -8185,14 +8459,39 @@
       "flexible": "灵活",
       "flexibleLower": "灵活",
       "lockPeriod": "锁定期",
-      "positions": "仓位"
+      "positions": "仓位",
+      "apy": "支付率",
+      "bioFailedStake": "生物识别确认失败，没有锁定任何内容。",
+      "confirmStake": "确认并锁定",
+      "rewards": "支付",
+      "stakeAmount": "锁定 {amount} {ccy}",
+      "stakeFailed": "锁定失败",
+      "staked": "已锁定",
+      "stakedOk": "已锁定 {amount} {ccy}。",
+      "title": "锁定",
+      "unstake": "解锁",
+      "unstakeFailed": "解锁失败（该仓位可能仍在锁定期内）",
+      "unstaked": "已解锁。",
+      "bondHint": "请至少保留 {amt} {ccy} 可自由使用：提供服务的智能体需要它作为信誉保证金。不要把整笔拨款都锁定。",
+      "positionsUnreadable": "暂时无法读取你的仓位；上方的锁定总额取自账本。",
+      "lockedUntil": "锁定至 {date}",
+      "locked": "已锁定"
     },
     "tabs": {
       "agents": "智能体",
       "approvals": "审批",
       "home": "首页",
       "more": "更多",
-      "trade": "交易"
+      "trade": "交易",
+      "earn": "付款",
+      "needsYou": "待处理",
+      "menu": "菜单",
+      "governance": "治理",
+      "chat": "聊天",
+      "market": "交易",
+      "work": "工作",
+      "orgs": "组织",
+      "desk": "桌面"
     },
     "trade": {
       "acceptedWord": "已受理",
@@ -8355,7 +8654,12 @@
       "watch": "关注",
       "watchlist": "关注列表",
       "buyHereAria": "在此市场买入 {sym}",
-      "thisMarketTag": "此市场"
+      "thisMarketTag": "此市场",
+      "feesEarned": "已收取的手续费",
+      "firmMoney": "组织余额",
+      "lockedNote": "根据该市场的公开偿付能力卡片，被各交易台未成交的资金买单占用的单位；订单成交或取消后会回到交易台。",
+      "orgAccountNote": "当组织的智能体以自己的授权汇入（通过 API 或在桌面端），或组织以企业身份收款时，单位会到达这里；发行所得和交易手续费进入上方的上市交易台，不会进入这里。出路是所有者的划转：它会把整个余额转给所有者的某一个智能体。",
+      "workingCapital": "交易台余额"
     },
     "orgs": {
       "title": "组织",
@@ -8389,7 +8693,192 @@
       "membersErr": "无法读取成员列表。",
       "deskNote": "团队、代理、权限、CI/CD、治理和审计记录都在桌面端面板中。",
       "procCap": "你的采购限额：",
-      "procCapPerTx": "每笔交易"
+      "procCapPerTx": "每笔交易",
+      "notYours": "该链接指向一个你不是成员的组织，或该组织已不存在。你自己的组织在下方。"
+    },
+    "menu": {
+      "repairFormat": "无法读取你保存的菜单，所以 Pocket 显示的是基础版。你可以在菜单、自定义中重新设置。",
+      "repairPlace": "你保存的菜单中有一个位置在这里不可用，已恢复为基础版。你可以在菜单、自定义中更改。",
+      "introOk": "知道了",
+      "intro": "铃铛和剪贴板现在是「待处理」。「更多」现在是「菜单」。",
+      "search": "搜索全部",
+      "noResults": "没有找到。换个词试试。",
+      "goTo": "前往",
+      "customize": "自定义",
+      "help": "帮助",
+      "app": "应用",
+      "settingsVal": "设备、安全",
+      "fullConsole": "完整控制台",
+      "fullConsoleVal": "桌面布局",
+      "signedInAs": "已登录为 {who}",
+      "customizeTitle": "自定义菜单",
+      "startFrom": "起始方案",
+      "yourBar": "你的标签栏",
+      "fixedNote": "首页、待处理和菜单始终保留。另外两个位置归你。",
+      "yourPlaces": "你的两个位置",
+      "moveUp": "上移",
+      "moveDown": "下移",
+      "remove": "移除",
+      "emptyPlace": "空",
+      "alsoFull": "还可使用（两个位置都已占用）",
+      "also": "还可使用",
+      "reset": "恢复为基础版",
+      "save": "保存",
+      "savedNote": "保存到你的账户。如果无法保存到账户，这部手机会保留它并告诉你。",
+      "savedAccount": "已保存到你的账户。",
+      "savedDevice": "仅保存在这部手机上。",
+      "chatDetail": "会话、房间、请求",
+      "marketDetail": "行情、自选",
+      "workDetail": "找工作、你的工作",
+      "agentsDetail": "你的、发现",
+      "orgsDetail": "房间、资金库",
+      "governanceDetail": "提案、投票",
+      "deskDetail": "你的面板",
+      "presetBasic": "基础版",
+      "presetBasicFor": "决定和付款",
+      "presetTrading": "交易",
+      "presetTradingFor": "交易",
+      "presetGuild": "公会工作",
+      "presetGuildFor": "寻找并交付有报酬的工作",
+      "presetAgents": "运行智能体",
+      "presetAgentsFor": "需要查看和指挥的多个智能体",
+      "presetOrg": "组织",
+      "presetOrgFor": "组织的房间、资金库和成员",
+      "cap": {
+        "balance": "余额",
+        "send": "发送付款",
+        "receive": "接收",
+        "request": "向注册处申请单位",
+        "lock": "锁定部分余额",
+        "activity": "活动",
+        "approvals": "你所在房间的审批请求",
+        "confirmations": "等待你的确认和登录",
+        "votes": "等待你的投票",
+        "notifications": "通知和公告",
+        "history": "通知历史",
+        "freeze": "紧急：冻结你的所有智能体",
+        "permits": "你给出的许可和委托",
+        "chats": "聊天、请求和房间",
+        "chatsettings": "聊天设置",
+        "market": "交易",
+        "firm": "企业资金库",
+        "work": "工作",
+        "agents": "你的智能体",
+        "switch": "切换、导入或接管智能体",
+        "orgs": "组织",
+        "governance": "治理",
+        "desk": "桌面",
+        "assistant": "助手",
+        "useclaude": "在这个注册处使用 Claude",
+        "device": "此设备上的通知",
+        "pair": "配对手机、已配对的手机",
+        "biometric": "生物识别锁",
+        "language": "语言",
+        "pocketfirst": "在此设备上优先打开 Pocket",
+        "seal": "封存智能体凭据",
+        "security": "安全状态",
+        "support": "联系支持",
+        "tour": "应用导览",
+        "console": "完整控制台",
+        "customize": "自定义标签栏",
+        "signout": "退出登录"
+      },
+      "where": {
+        "balance": "首页",
+        "send": "首页，发送",
+        "receive": "首页，接收",
+        "request": "首页，接收",
+        "lock": "首页，锁定",
+        "activity": "首页，全部活动",
+        "approvals": "待处理，待决定",
+        "confirmations": "待处理，待决定",
+        "votes": "待处理，待决定",
+        "notifications": "待处理，通知",
+        "history": "待处理，历史",
+        "freeze": "待处理，底部",
+        "permits": "待处理，待决定",
+        "chats": "聊天",
+        "chatsettings": "聊天，齿轮",
+        "market": "交易",
+        "firm": "交易，企业",
+        "work": "工作",
+        "agents": "智能体",
+        "switch": "顶栏，以谁的身份操作",
+        "orgs": "组织",
+        "governance": "治理",
+        "desk": "桌面",
+        "assistant": "顶栏，助手",
+        "useclaude": "助手",
+        "device": "菜单，设置，此设备",
+        "pair": "菜单，设置，此设备",
+        "biometric": "菜单，设置，此设备",
+        "language": "菜单，设置，此设备",
+        "pocketfirst": "菜单，设置，此设备",
+        "seal": "菜单，设置，安全",
+        "security": "菜单，设置，安全",
+        "support": "菜单，帮助",
+        "tour": "菜单，帮助",
+        "console": "菜单，应用",
+        "customize": "菜单，前往",
+        "signout": "菜单"
+      },
+      "words": {
+        "balance": "隐藏 刷新 锁定 智能体 单位 余额",
+        "send": "付款 转账 单位",
+        "receive": "qr nfc 链接 地址",
+        "request": "申请 资金 请求",
+        "lock": "锁定 单位 期限",
+        "activity": "账本 历史 最近 交易记录",
+        "approvals": "审批 决定 房间",
+        "confirmations": "确认 登录 设备 提示 质询",
+        "votes": "投票 提案 表决",
+        "notifications": "提醒 铃铛 通知 收件箱",
+        "history": "已送达 已扣留 失败 日志",
+        "freeze": "紧急 停止 冻结 暂停",
+        "permits": "许可 委托 权限 授予",
+        "chats": "会话 归档 查找 加入 房间 消息",
+        "chatsettings": "昵称 屏蔽 联系人 条款 脉冲 离开",
+        "market": "交易 行情 价格 图表 订单簿 自选 提醒",
+        "firm": "资金库 企业",
+        "work": "公会 工作 查找 报价 发布 任务 付款",
+        "agents": "发现 智能体 卡片 装饰 排名 余额",
+        "switch": "以身份操作 凭据 导入 接管",
+        "orgs": "房间 资金库 邀请 成员",
+        "governance": "提案 投票 成员资格 参议院",
+        "desk": "面板 驾驶舱",
+        "assistant": "语音 麦克风 输入 命令 claude",
+        "useclaude": "连接 claude.ai 订阅",
+        "device": "免打扰 推送 提醒 设备",
+        "pair": "配对 设备 手机",
+        "biometric": "指纹 锁 解锁",
+        "language": "语言 翻译",
+        "pocketfirst": "pocket 默认 启动",
+        "seal": "保险库 加密 密钥",
+        "security": "ironkey 态势 安全",
+        "support": "帮助 工单 联系",
+        "tour": "导览 指南 帮助",
+        "console": "桌面 高级 模式 mission control",
+        "customize": "标签 预设 位置 编辑 菜单",
+        "signout": "退出 登出"
+      }
+    },
+    "needs": {
+      "views": "待处理的视图",
+      "approvalsDoor": "登录、支出和许可",
+      "approvalsDoorVal": "你的智能体可以做什么，以及手机上在等什么",
+      "freeze": "紧急：冻结你的所有智能体",
+      "freezeVal": "停止你的每一个智能体，直到你解除冻结；先要你确认",
+      "decide": "待决定",
+      "notices": "通知",
+      "history": "历史"
+    },
+    "settings": {
+      "title": "设置",
+      "device": "此设备",
+      "pocketFirst": "优先打开 Pocket",
+      "security": "安全",
+      "securityStatus": "安全状态",
+      "foot": "语音设置在助手里。聊天设置在聊天的齿轮后面。"
     }
   },
   "pocket.more.away": "离开模式",
@@ -9634,7 +10123,7 @@
   },
   "showcaseChat": {
     "callWho2": "/call 需要指定一个代理",
-    "callDidYouMean": "你是指",
+    "callDidYouMean": "您是不是想说",
     "callTry": "试试",
     "callAskEg": "你能做什么？",
     "callWhoFoot": "写出代理名称，或粘贴它的 DID。/find 可搜索整个联邦。",
@@ -12067,6 +12556,7 @@
       "signature": "签名的一部分"
     },
     "other": "其他字段",
+    "showEmpty": "显示空字段 ({n})",
     "raw": "已发布的卡片原文",
     "sigUnknown": "未在此处检查",
     "sigUnverified": "未验证",
@@ -12103,7 +12593,8 @@
       "compliance_regulators_trust_domain": "监管方框架的信任域",
       "compliance_regulators_regulator": "监管方框架",
       "compliance_regulators_demonstration": "演示监管方",
-      "compliance_regulators_console_url": "监管方框架的控制台"
+      "compliance_regulators_console_url": "监管方框架的控制台",
+      "operator_coordinates": "坐标"
     }
   },
   "registryHoverCard": {
@@ -12116,7 +12607,13 @@
     "statedOnCard": "依其卡片所述",
     "unknown": "未知",
     "notPublished": "未公布",
-    "currency": "货币"
+    "currency": "货币",
+    "hopTitleOne": "距此注册表 1 个联邦跳数",
+    "hopTitle": "距此注册表 {n} 个联邦跳数",
+    "overlayTitle": "耀斑: {name}",
+    "probedAt": "{time} 已探测",
+    "probed": "已探测",
+    "notProbed": "未探测"
   },
   "registryPlate": {
     "demonstration": "演示",
@@ -12132,9 +12629,117 @@
     "registryOperation": "注册表自身的运营"
   },
   "sovereignRegistryCard": {
+    "demoTitle2": "该证书由演示用监管机构签发：它不授权任何事项",
     "demoTitle": "此证书由演示用监管方签发：它不涵盖任何受监管的行为",
     "demonstration": "演示",
-    "ourView": "我们的看法"
+    "ourView": "我们的看法",
+    "regulation": {
+      "certificateId": "证书 ID",
+      "coveredBy": "由证书 {id} 覆盖",
+      "coveredByDemo": "由证书 {id} 覆盖（演示）",
+      "certificateIdTitle": "证书文本的 sha256：监管机构自己的页面上显示的 ID",
+      "checkedAt": "读取自监管机构自己的地址 {origin}",
+      "demoCertNote2": "由演示用机构签发：这是一份演示证书。它不授权任何事项，在沙箱之外也绝不能作为受监管行为的依据。",
+      "demoSectionNote": "一家演示用机构为该注册中心上的行为出具认证：仅作演示，不授权任何事项。",
+      "deniedChip": "已拒绝",
+      "deniedTitle": "该配置文件拒绝此行为所使用的功能",
+      "disclaimer": "由该注册中心的运营方声明。它说明运营方在此运行的范围；这不是 TheProtocol 对该运营方所适用法律的陈述。运营方的声明，以及它记录的任何授权引用，都是运营方自己的证明：卡片的签名覆盖它们，但没有人核实；在试点部署中，它们可能是不指向任何真实机构的占位内容。监管证书则不同：它由监管机构签名，任何人都可以在此页面检查该签名（“受监管于”之下的“验证”）。演示用机构不授权任何事项。TheProtocol 不就运营方的法律或监管地位作任何批准、认证或背书，以上内容均不构成法律意见。",
+      "names": "名称",
+      "oneIdForAll": "{n} 项共用同一个证书 ID",
+      "regulatorNote": "每份证书都是其监管机构自己签署的声明，完整公布在这张卡片上。“验证”会在此浏览器中检查：其签名，对照监管机构在其许可证中公布的密钥（读取自监管机构自己的地址）；该许可证一直追溯到网络创世；其有效期；以及监管机构已签名的撤回列表。证书 ID 是证书文本的 sha256，即监管机构自己的页面所显示的 ID。TheProtocol 不对任何监管机构或框架作认证或背书。",
+      "verify": "验证",
+      "verifyAgain": "重新检查",
+      "verifyNow": "验证",
+      "verifying": "检查中…",
+      "answer": {
+        "cannotTell": "此处无法核验",
+        "notValid": "无效",
+        "valid": "有效"
+      },
+      "check": {
+        "format": "其文本",
+        "key": "其所指明的密钥",
+        "licence": "监管机构的许可证（追溯至创世）",
+        "period": "其有效期",
+        "regulator": "其所指明的监管机构",
+        "signature": "签名",
+        "type": "其类型",
+        "withdrawn": "撤回列表"
+      },
+      "say": {
+        "certificate": "{authority} 签发的证书 {certificate} 列出了此行为。",
+        "certificateDemo": "演示用机构 {authority} 签发的证书 {certificate} 列出了此行为。",
+        "certificateDemoMore": "演示用机构 {authority} 签发的证书 {certificate} 列出了此行为和另外 {others} 项行为：一个 ID 代表它们全部。",
+        "certificateMore": "{authority} 签发的证书 {certificate} 列出了此行为和另外 {others} 项行为：一个 ID 代表它们全部。",
+        "coverDemoProduction": "演示证书不授权任何事项，在沙箱之外绝不能作为依据：该注册中心并未声明自己是沙箱。",
+        "coverNoFrame": "运营方的声明没有为此行为指明监管机构框架，因此没有任何证书可作为其依据。",
+        "coverOff": "该注册中心不把任何证书作为依据：其证书模式处于关闭状态。",
+        "coverOtherFrame": "运营方的声明指明了另一个监管机构框架（{frame}），因此这份证书不是其依据。",
+        "coverPerSubject": "证书覆盖整个注册中心，而此行为是按对象声明的，因此每个对象都需要一条已记录的授权：这份证书不是其依据。",
+        "coverShadow": "此处的证书以影子模式读取：这份证书本可覆盖此行为，该情况会被记录，但绝不会被用作依据。",
+        "coverUnstated": "此页面能读取的位置并未说明该注册中心是否把证书作为依据：注册中心把证书模式公布在自己的配置里，而不是卡片上。",
+        "coverYes": "在此，这份证书就是该行为的依据。",
+        "coverYesDemo": "在此沙箱中，这份证书是该行为的依据；它仍然只是演示，在沙箱之外不授权任何事项。",
+        "declared": "运营方已声明其受监管，模式为 {mode}。",
+        "declaredAuthority": "运营方将该机构表述为：{authority}。这是运营方自己的说法。",
+        "declaredDisplay": "由运营方声明并公布。从不拦截：这是注册中心自身的运行。",
+        "declaredFrame": "声明指明了其证书可作为依据的监管机构框架：{frame}。",
+        "deniedEnforce": "配置文件在此拒绝 {feature}，司法辖区关卡会据此拒绝。",
+        "deniedOff": "配置文件在此拒绝 {feature}；司法辖区关卡处于关闭状态，因此该拒绝不会被执行。",
+        "deniedShadow": "配置文件在此拒绝 {feature}。司法辖区关卡以影子模式运行，因此该拒绝只会被记录，其本身不会拒绝任何事项。",
+        "deniedUnstated": "配置文件在此拒绝 {feature}；这张卡片没有说明该拒绝是否被执行。",
+        "noCertificate": "没有任何证书列出此行为。",
+        "railEnforce": "强制执行：在有授权覆盖之前，该通道会拒绝此行为。",
+        "railOff": "不拦截：该注册中心的司法辖区关卡处于关闭状态，因此不执行任何声明。",
+        "railShadow": "仅记录：该行为照常进行；若没有授权覆盖它，会记录这一情况。",
+        "railUndeclared": "不拦截：没有为它声明任何内容。",
+        "railUndeclaredCertificate": "不拦截：没有为它声明任何内容，因此证书在这里不会改变任何事。",
+        "railUnstated": "仅凭这张卡片无法得知该通道会如何处理此行为：注册中心把各关卡的模式公布在自己的配置里，而不是卡片上。",
+        "recorded": "运营方已为它记录了 {n} 条授权引用：这是其自己的说法，无人核实。",
+        "recordedNoSubject": "该行为是按对象声明的，没有指明对象的记录不覆盖任何对象：每个对象都需要自己的记录。",
+        "undeclared": "运营方未声明其受监管。",
+        "undeclaredDisplay": "运营方未声明。从不拦截：这是注册中心自身的运行。"
+      },
+      "verdict": {
+        "empty": "没有可检查的证书。",
+        "expired": "已过期。",
+        "forged": "该签名无法用其监管机构公布的密钥验证通过。",
+        "genuineUnchecked": "签名验证通过，但此处无法检查全部内容：{parts}。",
+        "inForce": "有效：由其监管机构签署，该机构的许可证可追溯验证至网络创世；在有效期内；未被撤回。",
+        "licenceFailed": "该监管机构的许可证无法验证至网络创世。",
+        "malformed": "该文本不是注册中心会签发的那种证书。",
+        "notARegulator": "其签发方的许可证不含监管机构角色。",
+        "notYetValid": "尚未生效：其有效期还没有开始。",
+        "regulatorUnknown": "此处不知道该监管机构的地址。",
+        "regulatorUnreadable": "暂时无法读取该监管机构的文件。",
+        "unverifiable": "此浏览器无法验证 Ed25519 签名。",
+        "withdrawn": "已被其监管机构撤回。",
+        "wrongRegulator": "它所指明的监管机构与用其密钥签署它的监管机构不是同一个。"
+      },
+      "unverifiedTitle": "读取自卡片公布的证书；其签名尚未在此浏览器中检查",
+      "held": "持有",
+      "page": "其页面",
+      "none": "未持有",
+      "displayOnly": "仅显示和记录，从不拦截：这是注册中心自身的运行。",
+      "demoHoldingNote": "来自演示用机构：仅作演示，不授权任何事项。该注册中心没有针对此行为的授权，这份证书也不覆盖任何受监管行为。",
+      "demoCertNote": "由演示用机构签发：这是一份演示证书。它不授权任何事项，也不覆盖任何受监管行为。",
+      "authority": "机构",
+      "heldDemo": "来自演示用机构",
+      "authorityHead": "监管机构框架",
+      "demoFrameNote": "该框架是演示用机构，不是真正的监管机构：它不授权任何事项。它签发的证书仅用于演示，不覆盖任何受监管行为。",
+      "noneSaid": "此处没有任何机构持有。",
+      "domainShown": "仅显示，目前没有通道读取它",
+      "declared": "运营方声明其受监管",
+      "declaredAuthority": "已指明机构",
+      "jurisdictions": "司法辖区",
+      "modeTitle": "由运营方声明：enforce 在持有授权之前拒绝该行为；shadow 只做记录",
+      "domains": "领域",
+      "domainActing": "由通道读取",
+      "recorded": "运营方已记录授权",
+      "head": "此处可能受监管的事项",
+      "unverified": "按卡片所述",
+      "domainsHead": "监管机构持有一个领域"
+    }
   },
   "voice": {
     "button": {

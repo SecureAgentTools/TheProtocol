@@ -84,6 +84,12 @@ const props = defineProps<{
    * behavior, byte-identical.
    */
   sendMode?: 'modal' | 'emit'
+  /**
+   * V0685 85-PM2: a host that keeps only the REQUEST flow (Pocket's Home: Request is the second option inside Receive, the pad and its
+   * doors left) mounts this with `padless`: no buttons, no ACTING AS line, no hand line; the outcome line and the amount dialog stay,
+   * and REQUEST is available to an admin too (the host opens it by key). Default false = the bridge, byte-identical.
+   */
+  padless?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -163,6 +169,13 @@ const actions = computed<QuickAction[]>(() => {
     || t('bridge.qa.blockTarget', 'Nothing is targeted yet. Right-click an agent on the map, or in the fleet log, and it becomes the target.')
   const noAdmin = t('bridge.qa.blockAdmin', 'Treasury funding is an admin action.')
   const handBlock = t('bridge.qa.blockHand', 'This is a hand — its principal holds the wallet. Use "pay the principal" below.')
+  const requestAction: QuickAction = {
+    key: 'request' as ActionKey,
+    label: t('bridge.qa.request', 'REQUEST'),
+    help: t('bridge.qa.requestHelp', 'Ask an admin to fund your active agent from the treasury. Goes on the funding queue for approval.'),
+    blocked: !hasAgent.value ? noAgent : null,
+    needsTarget: false,
+  }
   return [
     /*
      * §BRIDGE R13 #4 — "FUND should be only available for admin accounts. others
@@ -182,13 +195,8 @@ const actions = computed<QuickAction[]>(() => {
       help: t('bridge.qa.fundHelp', 'Fund the agent you are following, from the registry treasury.'),
       blocked: !props.targetDid ? noTarget : (isHand.value && !payVia.value ? handBlock : null),
       needsTarget: true,
-    }] : [{
-      key: 'request' as ActionKey,
-      label: t('bridge.qa.request', 'REQUEST'),
-      help: t('bridge.qa.requestHelp', 'Ask an admin to fund your active agent from the treasury. Goes on the funding queue for approval.'),
-      blocked: !hasAgent.value ? noAgent : null,
-      needsTarget: false,
-    }]),
+    }] : [requestAction]),
+    ...(props.padless && isAdmin.value ? [requestAction] : []),
     {
       key: 'send',
       label: t('bridge.qa.send', 'SEND'),
@@ -406,8 +414,8 @@ defineExpose({ open(key: ActionKey) { const a = actions.value.find(x => x.key ==
 </script>
 
 <template>
-  <div class="brg-qa" data-testid="quick-actions">
-    <div class="brg-qa-row">
+  <div class="brg-qa" :class="{ 'brg-qa--padless': padless }" data-testid="quick-actions">
+    <div v-if="!padless" class="brg-qa-row">
       <button
         v-for="a in actions"
         :key="a.key"
@@ -434,7 +442,7 @@ defineExpose({ open(key: ActionKey) { const a = actions.value.find(x => x.key ==
          ACTED ON) and nothing on screen said so, so two different names in two
          different places read as a conflict. Now it is one sentence with an
          arrow, and the target half says how to set it. -->
-    <p class="brg-qa-roles" data-testid="qa-actor">
+    <p v-if="!padless" class="brg-qa-roles" data-testid="qa-actor">
       <!-- ⚠ `gap` separates these visually but NOT in the accessible text run.
            R13 used `&#32;` entities for the spaces — and Vue's whitespace
            CONDENSE eats an entity-space at an element boundary, so the run
@@ -456,7 +464,7 @@ defineExpose({ open(key: ActionKey) { const a = actions.value.find(x => x.key ==
     </p>
 
     <!-- §BRIDGE R9 — a hand says what it is, and offers the wallet that exists. -->
-    <p v-if="isHand" class="brg-qa-hand" data-testid="qa-hand">
+    <p v-if="isHand && !padless" class="brg-qa-hand" data-testid="qa-hand">
       <span class="brg-qa-hand-k">{{ t('bridge.qa.handIs', 'HAND') }}</span>
       {{ t('bridge.qa.handWhy', 'walletless sub-agent — its principal holds the purse') }}
       <button type="button" class="brg-qa-hand-btn" data-testid="qa-pay-principal"
@@ -474,7 +482,7 @@ defineExpose({ open(key: ActionKey) { const a = actions.value.find(x => x.key ==
          inherited from: these actions execute AS the selected agent, which the
          api client sends to THAT agent's home registry, while the panel showed
          the viewer's currency. Renders nothing for a local agent. -->
-    <ActingContextNotice strong />
+    <ActingContextNotice v-if="!padless || openAction" strong />
 
     <AmountActionModal
       :show="openAction === 'fund' || openAction === 'send' || openAction === 'request'"
@@ -496,6 +504,7 @@ defineExpose({ open(key: ActionKey) { const a = actions.value.find(x => x.key ==
 
 <style scoped>
 .brg-qa { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.brg-qa--padless { margin-top: 0; gap: 0; }
 /* §FESUITE (2026-10-10, axe on the everything-on sandbox): the acting-as strip drew at 3.0:1 and 3.23:1 on its panel
    (#131825; --nc-text-dim is defined nowhere, so the fallback always renders, then dimmed again by opacity). #7a8cab
    is 5.2:1, no opacity below. */

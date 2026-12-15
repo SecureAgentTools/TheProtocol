@@ -17,7 +17,29 @@ before the TEG serves), so a refused frame stays refused from the first request 
 until the registry is read. The first good read replaces the kept copy; a missing or unreadable copy, or a database that
 cannot be read at start, starts as before (no copy).
 
+V0685 85-B2: the registry's answer also lists the frames of a partner root it holds ACTIVE (`partner`, beside
+`refused`, which names every partner root's frame, active or not, so a TEG without the partner fence refuses them all).
+A partner root's frame passes the refused list here only while the live list holds it active and TEG_FX_PARTNERS names
+it; it moves and reads only while that list is fresh and names it (partner_refusal). The list counts only from a live read of the registry: the copy kept in the
+database never carries it, so after a restart no partner passes until the registry has been read; a missing, stale or
+unreadable list refuses partners (the opposite of the refused list, which refuses nobody without a copy).
+The answer's `binding` names every trust domain the registry holds a partner root's frame row for, in any status: the
+partner fence keeps its certificate binding and its route fence on for them while such a row exists, even after the row
+leaves ACTIVE (core/partner_fence). It only ever refuses more, so the kept copy carries it.
+V0685 85-B3: the answer's `draining` lists the frames of partner roots whose treaty with this frame drains. Like
+`partner` it counts only from a live read (the kept copy never carries it). A draining frame passes the refused list
+only while the live list naming it is fresh and TEG_FX_PARTNERS names it, so it reaches the FX move to have a move it
+already made answered (core/partner_fence); every new move and every reserve read is refused (partner_refusal).
+V0685 85-B3X: the answer's `bundle_domains` is the registry's view of this frame's trust bundles by trust domain: the
+SHA-256 of each CA certificate, under the trust domain SPIRE filed its bundle under. While a partner is named, the
+partner fence binds a forwarded certificate to a CA of its own trust domain only when this view lists that CA there
+(core/partner_fence.issuer_refusal). Only a live read carries it (the kept copy never does); an answer without it keeps
+the last one, and a view of the wrong shape is set aside with a warning while the rest of the answer applies. The CAs a
+live view lists under this frame's own trust domain are kept with the copy (`own_cas`), so a certificate of this frame's
+own trust domain is bound to them after a restart before the registry is read (core/partner_fence.own_ca_fingerprints).
+
 TEG_FEDERATION_LICENCE_MODE: follow (default, the registry's mode) | off | observe | enforce.
+TEG_PARTNER_LIST_MAX_AGE_SECONDS: how old the live partner list may be (default 180, at least two refresh periods).
 """
 from __future__ import annotations
 
@@ -45,6 +67,12 @@ _STATE: Dict[str, Any] = {
     "last_error": "",
     # V0682 82-S1: "registry" (the last good read) or "stored" (the copy kept in the database, loaded at start);
     # stored_at is when that copy was kept; kept is the content last written or loaded (a write only when it changes)
+    "partner": frozenset(),  # V0685 85-B2: the partner root frames the registry holds active, as last read
+    "partner_read_at": 0.0,  # monotonic time of the last LIVE read that carried the list (0 = never)
+    "binding": frozenset(),  # V0685 85-B2: every partner root frame the registry holds a row of, in any status
+    "draining": frozenset(),  # V0685 85-B3: the partner root frames whose treaty drains, as last read live
+    "bundle_view": None,     # V0685 85-B3X: {trust domain: SHA-256 of its CAs}, from the last live answer carrying it
+    "own_cas": frozenset(),  # V0685 85-B3X: SHA-256 of this frame's own trust domain's CAs, as a live view last listed them
 }
 _WARNED: Dict[str, float] = {}
 
@@ -80,12 +108,62 @@ def effective_mode() -> str:
     return _STATE["mode"] if _STATE["loaded_at"] else "off"
 
 
+def _bundle_view_of(raw: Any) -> Optional[Dict[str, frozenset]]:
+    """V0685 85-B3X: the registry's view of the trust bundles by trust domain, or None when the answer carries none or
+    one of the wrong shape (the last view then stands)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or not all(isinstance(v, list) for v in raw.values()):
+        _warn_once("_view", "[TEG-LICENCE] the registry's view of the trust bundles by trust domain has the wrong "
+                            "shape: the last one stands")
+        return None
+    out: Dict[str, frozenset] = {}
+    for k, v in raw.items():
+        td = _norm_td(k)
+        if td:
+            out[td] = frozenset(x.strip().lower() for x in v if isinstance(x, str) and x.strip())
+    return out
+
+
+def bundle_view() -> Optional[Dict[str, frozenset]]:
+    """V0685 85-B3X: SHA-256 of each CA by the trust domain SPIRE filed its bundle under, as this TEG's registry last
+    answered; None until an answer carried one."""
+    return _STATE.get("bundle_view")
+
+
+def own_cas() -> frozenset:
+    """V0685 85-B3X: SHA-256 of the CAs the registry's view last listed under this frame's own trust domain (kept with
+    the copy)."""
+    return frozenset(_STATE.get("own_cas") or ())
+
+
 def apply_payload(payload: Any, *, now: float) -> bool:
-    """Take the registry's answer. A payload of the wrong shape changes nothing and says so (False)."""
+    """Take the registry's answer. A payload of the wrong shape changes nothing and says so (False). An answer without
+    `partner` lists no partner."""
     if not isinstance(payload, dict) or not isinstance(payload.get("verdicts"), dict) \
             or not isinstance(payload.get("refused"), list):
         _STATE["last_error"] = "the registry's answer has no verdicts/refused"
         return False
+    if not isinstance(payload.get("partner", []), list):
+        _STATE["last_error"] = "the registry's answer has a partner list of the wrong shape"
+        return False
+    if not isinstance(payload.get("binding", []), list):
+        _STATE["last_error"] = "the registry's answer has a binding list of the wrong shape"
+        return False
+    if not isinstance(payload.get("draining", []), list):
+        _STATE["last_error"] = "the registry's answer has a draining list of the wrong shape"
+        return False
+    view = _bundle_view_of(payload.get("bundle_domains"))
+    if view is not None:
+        _STATE["bundle_view"] = view
+    _local = _norm_td(payload.get("local_trust_domain"))
+    if view is not None and _local and view.get(_local):
+        _STATE["own_cas"] = frozenset(view[_local])
+    elif isinstance(payload.get("own_cas"), list) and not _STATE.get("own_cas"):   # the kept copy's, at a start
+        _STATE["own_cas"] = frozenset(x.strip().lower() for x in payload["own_cas"] if isinstance(x, str) and x.strip())
+    _STATE["draining"] = frozenset(td for td in (_norm_td(x) for x in payload.get("draining") or []) if td)
+    _STATE["partner"] = frozenset(td for td in (_norm_td(x) for x in payload.get("partner") or []) if td)
+    _STATE["binding"] = frozenset(td for td in (_norm_td(x) for x in payload.get("binding") or []) if td)
     mode = str(payload.get("mode") or "off").strip().lower()
     _STATE["mode"] = mode if mode in _MODES else "off"
     _STATE["local"] = _norm_td(payload.get("local_trust_domain"))
@@ -112,6 +190,20 @@ def refusal(spiffe_id: Optional[str]) -> Optional[str]:
             return None
         verdict = _STATE["verdicts"].get(td) or "unevaluated"
         refused = td in _STATE["refused"]
+        if refused and td in (_STATE.get("partner") or ()):
+            # V0685 85-B2: the registry lists every partner root's frame as refused (a TEG without the partner fence
+            # must refuse it) and the active ones in its partner list; this TEG lets an active one through only when
+            # TEG_FX_PARTNERS names it and the live list naming it is fresh, so the partner fence holds it to the two FX
+            # routes (core/partner_fence)
+            from .partner_fence import active_refusal
+            if active_refusal(td) is None:
+                refused = False
+        elif refused and td in (_STATE.get("draining") or ()):
+            # V0685 85-B3: a frame whose treaty drains passes only to have a move it already made answered on the FX
+            # move (the partner fence holds it to the two FX routes; the routes refuse every new move and every read)
+            from .partner_fence import draining_refusal
+            if draining_refusal(td) is None:
+                refused = False
         outcome = ("refused" if mode == "enforce" else "would_refuse") if refused else "allowed"
         if TEG_LICENCE_CROSSINGS_TOTAL is not None:
             try:
@@ -131,6 +223,64 @@ def refusal(spiffe_id: Optional[str]) -> Optional[str]:
         return None
 
 
+def partner_max_age() -> float:
+    try:
+        value = float(os.getenv("TEG_PARTNER_LIST_MAX_AGE_SECONDS", "180"))
+    except ValueError:
+        value = 180.0
+    return max(value, 2 * refresh_seconds())
+
+
+def partner_refusal(caller: Optional[str], *, now=time.monotonic) -> Optional[str]:
+    """V0685 85-B2: None only while this TEG's live copy of the registry's partner list is fresh and names the caller's
+    trust domain (a SPIFFE id or a bare trust domain); else why the partner root's frame may not move or read here.
+    Fails closed: an error is a refusal."""
+    try:
+        raw = str(caller or "")
+        td = _norm_td(raw[len("spiffe://"):].split("/", 1)[0] if raw.startswith("spiffe://") else raw)
+        if not td:
+            return "the caller names no trust domain"
+        read_at = float(_STATE.get("partner_read_at") or 0.0)
+        if not read_at:
+            return f"this TEG has not read its registry's partner list yet, so {td} is no active partner here"
+        age = now() - read_at
+        limit = partner_max_age()
+        if age > limit:
+            return (f"this TEG's copy of its registry's partner list is {int(age)} s old (the limit is {int(limit)} s), "
+                    f"so {td} is no active partner here")
+        if td not in _STATE.get("partner", frozenset()):
+            if td in _STATE.get("draining", frozenset()):
+                return (f"{td}'s treaty with this frame is draining: no new move starts and nothing is read here; a move "
+                        f"it already made is still answered")
+            return f"{td} is no active partner of this frame's registry"
+        return None
+    except Exception as exc:  # noqa: BLE001  fail closed
+        return f"the partner list could not be read ({type(exc).__name__})"
+
+
+def draining_list_refusal(caller: Optional[str], *, now=time.monotonic) -> Optional[str]:
+    """V0685 85-B3: None only while this TEG's live copy of the registry's lists is fresh and names the caller's trust
+    domain as draining; else why it may not even have a move it made answered here. Fails closed."""
+    try:
+        raw = str(caller or "")
+        td = _norm_td(raw[len("spiffe://"):].split("/", 1)[0] if raw.startswith("spiffe://") else raw)
+        if not td:
+            return "the caller names no trust domain"
+        read_at = float(_STATE.get("partner_read_at") or 0.0)
+        if not read_at:
+            return f"this TEG has not read its registry's lists yet, so {td} is no draining partner here"
+        age = now() - read_at
+        limit = partner_max_age()
+        if age > limit:
+            return (f"this TEG's copy of its registry's lists is {int(age)} s old (the limit is {int(limit)} s), "
+                    f"so {td} is no draining partner here")
+        if td not in _STATE.get("draining", frozenset()):
+            return f"{td} is no draining partner of this frame's registry"
+        return None
+    except Exception as exc:  # noqa: BLE001  fail closed
+        return f"the draining list could not be read ({type(exc).__name__})"
+
+
 def status() -> Dict[str, Any]:
     """What the TEG holds, for /health and the proofs (no secrets: trust domains and states only)."""
     return {
@@ -143,13 +293,23 @@ def status() -> Dict[str, Any]:
         "last_error": _STATE["last_error"] or None,
         "source": _STATE.get("source"),
         "stored_at": _STATE.get("stored_at"),
+        "partner": sorted(_STATE.get("partner") or ()),
+        "partner_read_seconds_ago": (round(time.monotonic() - _STATE["partner_read_at"], 1)
+                                     if _STATE.get("partner_read_at") else None),
+        "binding": sorted(_STATE.get("binding") or ()),
+        "draining": sorted(_STATE.get("draining") or ()),
+        "bundle_view": (sorted(_STATE["bundle_view"]) if _STATE.get("bundle_view") is not None else None),
+        "own_cas": len(_STATE.get("own_cas") or ()),
     }
 
 
 def _content() -> Dict[str, Any]:
-    """The copy this worker holds, in the registry's answer's shape (apply_payload takes it back)."""
+    """The copy this worker holds, in the registry's answer's shape (apply_payload takes it back). Never the partner list
+    (V0685 85-B2): it counts only from a live read. The binding list, which only refuses more, is kept, and (V0685
+    85-B3X) the CAs of this frame's own trust domain."""
     return {"mode": _STATE["mode"], "local_trust_domain": _STATE["local"], "refused": sorted(_STATE["refused"]),
-            "verdicts": dict(sorted(_STATE["verdicts"].items()))}
+            "verdicts": dict(sorted(_STATE["verdicts"].items())), "binding": sorted(_STATE.get("binding") or ()),
+            "own_cas": sorted(_STATE.get("own_cas") or ())}
 
 
 def _session_factory():
@@ -215,6 +375,10 @@ def load_stored_verdicts(*, now=time.monotonic) -> bool:
         data = json.loads(value)
     except ValueError:
         data = None
+    if isinstance(data, dict):
+        data.pop("partner", None)   # V0685 85-B2: a kept copy never lists a partner (only a live read does)
+        data.pop("draining", None)  # V0685 85-B3: nor a draining one
+        data.pop("bundle_domains", None)  # V0685 85-B3X: nor the view of the trust bundles (only a live read)
     if not isinstance(data, dict) or not apply_payload(data, now=now()):
         _STATE["last_error"] = ""
         logger.warning("[TEG-LICENCE] the kept verdicts are unreadable, starting without them")
@@ -248,9 +412,11 @@ async def _fetch_payload() -> Any:
 async def refresh_once(*, fetch=_fetch_payload, now=time.monotonic) -> bool:
     """One read. A failure keeps the last copy and is logged at most once per window."""
     try:
-        ok = apply_payload(await fetch(), now=now())
+        read_at = now()
+        ok = apply_payload(await fetch(), now=read_at)
         if ok:
             _STATE["source"], _STATE["stored_at"] = "registry", None
+            _STATE["partner_read_at"] = read_at   # V0685 85-B2: only a live read makes the partner list fresh
         return ok
     except Exception as exc:  # noqa: BLE001
         _STATE["last_error"] = f"{type(exc).__name__}: {str(exc)[:160]}"

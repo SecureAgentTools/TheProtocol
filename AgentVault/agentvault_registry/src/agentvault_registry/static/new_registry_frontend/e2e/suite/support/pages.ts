@@ -8,6 +8,7 @@ import type { Page } from '@playwright/test'
 import { pinia } from './ui'
 import type { Capture, Checkpoint, PageRefusal } from './capture'
 import { OPEN_ADMIN_CALLS, describeOpen } from './adminCalls'
+import { BASE_URL } from './env'
 
 export interface RouteInfo {
   path: string
@@ -41,6 +42,25 @@ export const NOT_DRIVEN: Record<string, string> = {
   '/ironhand/theatre': 'an embedded GalacticMap (WebGL)',
 }
 
+/** The suite's target is the apex (https://theprotocol.cloud): the one console that serves the signed release document itself. */
+export function onTheApex(base: string = BASE_URL): boolean {
+  try { return new URL(base).host === 'theprotocol.cloud' } catch { return false }
+}
+
+/** V0685 85-LC8: the Downloads page reads the signed release document from its own origin first, then from the apex. Only the
+ *  apex serves it beside the console (nginx), so a console off the apex answers its own read with a 404 by design and the page
+ *  goes on to the apex's copy. On the apex a 404 here is a finding, so EXPECTED_REFUSALS holds this entry only off the apex. */
+export const FRAME_KIT_DOC_REFUSAL: PageRefusal = {
+  route: /^\/downloads$/, call: /^GET \/downloads\/frame-kit\/latest\.json$/, status: 404, everyTest: true,
+  reason: 'a console off the apex has no copy of the signed release document (the apex serves it); the Downloads page asks its own origin first and reads the apex next',
+}
+
+/** Pages that set a brand theme of their own when they mount and put nothing back when they are left (V0685: the Downloads page
+ *  sets the sovereign theme, the landing's own colours at rest; the product's fix, leaving a landing-family page restores the
+ *  theme, is V0686's). A sweep that walks on from one of them reads every later page in that theme, where --cyan is #dc2626
+ *  (3.85 to 4.16:1 on the dark ground), not in the frame's own. The sweep leaves such a page by a reload (routes.spec.ts). */
+export const SETS_THEME_ON_MOUNT: ReadonlySet<string> = new Set(['/downloads'])
+
 /**
  * Refusals a page earns honestly, each with its reason: the API answers "not here" with a 404 by design, and the page
  * reads that as "nothing to show". Anything not listed is a finding. The list is short on purpose. The sweeps and tours
@@ -58,6 +78,7 @@ export const EXPECTED_REFUSALS: PageRefusal[] = [
     reason: 'the mail console exists only on a registry that holds mail credentials (admin_mail_fleet.py answers 404 elsewhere, by design); the page says this registry does not manage mail' },
   { route: /^\/operator-portal$/, call: /GET \/api\/v1\/operators\/me\/lifecycle$/, status: 404,
     reason: 'the rail answers "you are not an operator" with 404 by design (operator_lifecycle.py); the portal shows the apply path' },
+  ...(onTheApex() ? [] : [FRAME_KIT_DOC_REFUSAL]),
 ]
 
 /** What the sweeps of this worker asked of OPEN_ADMIN_CALLS, for the run's log (reset by each spec's beforeEach). */

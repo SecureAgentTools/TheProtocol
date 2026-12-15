@@ -256,7 +256,7 @@
       <div class="arch-layer" :class="{ 'arch-layer--open': expanded === 'identity', 'arch-layer--lit': flowLights('identity') }" @click="toggle('identity')">
         <div class="arch-layer-bar">
           <span class="arch-layer-num">01</span>
-          <span class="arch-layer-label">ZERO-TRUST IDENTITY</span>
+          <span class="arch-layer-label">SERVICE IDENTITY</span>
           <span class="arch-layer-tech">SPIFFE / SPIRE / OPA / mTLS / DIDs</span>
           <span class="arch-layer-chevron">{{ expanded === 'identity' ? '−' : '+' }}</span>
         </div>
@@ -450,7 +450,7 @@ const tiers = [
   },
   {
     id: 'enterprise', name: 'Production HQ', icon: '⬢',
-    specs: ['Every frame and operator in its own stack', '128 GB ECC RAM', '4 workers per service, Redis coordination', 'Two production frames (EU, ASIA), a sandbox pair and their cloud operators', 'Prometheus + Grafana + Alertmanager', 'SPIFFE/SPIRE identity fabric + EventStore mTLS'],
+    specs: ['Every frame and operator in its own stack', '128 GB ECC RAM', '4 workers per service, Redis coordination', 'Four production frames (EU, ASIA, Rosa, Nila), a sandbox pair and their cloud operators', 'Prometheus + Grafana + Alertmanager', 'SPIFFE/SPIRE identity fabric + EventStore mTLS'],
     tag: 'TheProtocol genesis server',
   },
 ]

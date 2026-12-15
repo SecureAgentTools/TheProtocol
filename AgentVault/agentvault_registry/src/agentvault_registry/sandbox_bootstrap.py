@@ -139,7 +139,8 @@ async def _seed_peer_registry_row(
     session: AsyncSession, ctx: dict, admin_dev_id: int
 ) -> Optional[int]:
     """Insert or update the single peer_registries row for the partner frame.
-    Returns the peer_registries.id."""
+    Returns the peer_registries.id, or None when the row was ended by a severed treaty with a partner root (V0685 85-B3:
+    such a row is never revived, and its invitation is left as the sever left it)."""
     result = await session.execute(
         select(models.PeerRegistry).where(
             models.PeerRegistry.name == ctx["peer_name"]
@@ -147,6 +148,11 @@ async def _seed_peer_registry_row(
     )
     existing = result.scalar_one_or_none()
     if existing is not None:
+        from .services.partner_treaty import row_was_severed
+        if await row_was_severed(session, existing):
+            logger.warning(f"peer_registries row for {ctx['peer_name']} (id={existing.id}) was ended by a severed treaty "
+                           "with a partner root: left as it is, with its invitation")
+            return None
         # Keep trust-domain + bundle endpoint fresh (cheap re-alignment).
         existing.trust_domain = ctx["peer_td"]
         existing.spiffe_bundle_endpoint_url = ctx["peer_bundle_endpoint"]
@@ -362,6 +368,7 @@ async def run_bootstrap() -> int:
     logger.info(f"Bootstrapping as {ctx['self_name']} ({ctx['self_td']}) — partner {ctx['peer_name']}")
 
     # --- DB phase ---
+    severed = False
     engine = create_async_engine(settings.DATABASE_URL)
     SessionLocal = sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
     try:
@@ -375,7 +382,9 @@ async def run_bootstrap() -> int:
                     )
                 else:
                     peer_id = await _seed_peer_registry_row(session, ctx, admin_dev_id)
-                    await _seed_frame_invitation_row(session, ctx, admin_dev_id, peer_id)
+                    severed = peer_id is None
+                    if not severed:
+                        await _seed_frame_invitation_row(session, ctx, admin_dev_id, peer_id)
                     await _seed_synthetic_pending_invitation(session, admin_dev_id)
     except Exception as e:
         logger.warning(f"DB seeding hit an error (non-fatal): {e}")
@@ -383,6 +392,10 @@ async def run_bootstrap() -> int:
         await engine.dispose()
 
     # --- EventStore phase ---
+    if severed:
+        logger.warning("the partner frame's row was ended by a severed treaty: the EventStore is not seeded for it")
+        logger.info("Sandbox bootstrap complete.")
+        return 0
     try:
         await _seed_eventstore(ctx)
     except Exception as e:

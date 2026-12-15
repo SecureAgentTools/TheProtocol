@@ -240,9 +240,14 @@ async def submit_dispute(
     complainant_did: str = "",
     evidence: Optional[Dict[str, Any]] = None,
     amount_claimed: Optional[str] = None,
+    attestation_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     File a dispute against another agent, as the calling agent. Routes through /disputes/.
+
+    V0685 85-MD: `attestation_ids` (at most 20, the route's own bound) names the defendant's verified attestations the
+    complainant cites as exculpatory evidence; the route stores them on the dispute. They are passed to the route as
+    given and the route decides what it accepts, as it does for a caller of POST /disputes/.
 
     V0657 recut: `amount_claimed` is the claim a ruling for the complainant may move and the offence's slash is computed
     from (V0657 (a) item 2: set at filing, never read from evidence). It is passed to the route as written, and the
@@ -266,6 +271,8 @@ async def submit_dispute(
     body: Dict[str, Any] = {"defendant_did": defendant_did}
     if amount_claimed is not None and str(amount_claimed).strip():
         body["amount_claimed"] = str(amount_claimed).strip()
+    if attestation_ids is not None:
+        body["attestation_ids"] = attestation_ids
 
     try:
         async with mcp_http_client(timeout=HTTPX_TIMEOUT_MUTATE) as client:
@@ -2447,7 +2454,7 @@ async def activate_operator(auth: MCPAuthContext, activation_code: str) -> Dict[
 
 
 async def request_frame(auth: MCPAuthContext, request_data: Dict[str, Any]) -> Dict[str, Any]:
-    """DESTRUCTIVE: submit a sovereign-frame request (review-only — Commander reviews). Goes through public-review pipeline."""
+    """DESTRUCTIVE: submit a sovereign-frame request (review-only: an administrator reviews). Goes through public-review pipeline."""
     if not isinstance(request_data, dict):
         return {"error": "request_data must be an object"}
     return await _dev_request(auth, "POST", "/api/v1/operators/request-frame", json_body=request_data)
@@ -2981,7 +2988,8 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
                 "defendant_did": {"type": "string", "description": "DID of the accused agent"},
                 "description": {"type": "string", "description": "Optional: the grievance in your words. The dispute itself has no description field, so it is recorded as the dispute's first evidence"},
                 "evidence": {"type": "object", "description": "Optional additional evidence data, recorded with the description", "default": {}},
-                "amount_claimed": {"type": ["string", "number"], "description": "Optional: the amount you claim, in the frame's units (a numeric string such as '12.5', or a number). A ruling in your favour may move it from the defendant's wallet, and the offence's slash is computed from it. Only this moves money: an amount named in the description or the evidence moves nothing"}
+                "amount_claimed": {"type": ["string", "number"], "description": "Optional: the amount you claim, in the frame's units (a numeric string such as '12.5', or a number). A ruling in your favour may move it from the defendant's wallet, and the offence's slash is computed from it. Only this moves money: an amount named in the description or the evidence moves nothing"},
+                "attestation_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 20, "description": "Optional: the IDs (UUID strings, at most 20) of the defendant's verified attestations you cite as exculpatory evidence. They are stored on the dispute; the route decides what it accepts"}
             },
             "required": ["defendant_did"]
         }
@@ -3786,7 +3794,7 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_getOperatorMyBundle", "description": "Download your operator bundle.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getOperatorMyLifecycle", "description": "Your operator's full lifecycle stack.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_activateOperator", "description": "DESTRUCTIVE: activate your operator with the activation code from its approval (approved -> active).", "inputSchema": {"type": "object", "properties": {"activation_code": {"type": "string", "minLength": 10, "maxLength": 100}}, "required": ["activation_code"]}},
-    {"name": "theprotocol_requestFrame", "description": "DESTRUCTIVE: submit sovereign-frame request (Commander reviews). request_data.accept_terms must be true: the caller accepts the Terms of Service and the Federation Operator Terms for the developer it acts for (recorded).", "inputSchema": {"type": "object", "properties": {"request_data": {"type": "object"}}, "required": ["request_data"]}},
+    {"name": "theprotocol_requestFrame", "description": "DESTRUCTIVE: submit sovereign-frame request (an administrator reviews). request_data.accept_terms must be true: the caller accepts the Terms of Service and the Federation Operator Terms for the developer it acts for (recorded).", "inputSchema": {"type": "object", "properties": {"request_data": {"type": "object"}}, "required": ["request_data"]}},
     {"name": "theprotocol_selfProvisionOperator", "description": "HIGHLY DESTRUCTIVE: self-service cloud-op provisioning (flare-gated: requires the Architect tier or above). Spins up real infra. provisioning_data is the request body: name (required), organization, use_case, latitude, longitude, location_label, card_overrides.", "inputSchema": {"type": "object", "properties": {"provisioning_data": {"type": "object"}}, "required": ["provisioning_data"]}},
     # ─── §pass70 Sprint 18 (Tier 3 — 7 new) ───────────────────────────────
     {"name": "theprotocol_importAgent", "description": "DESTRUCTIVE: import an agent from its export (creates the agent). Requires developer JWT. agent_config is the export JSON (or a body already carrying export_data).", "inputSchema": {"type": "object", "properties": {"agent_config": {"type": "object"}, "options": {"type": "object"}}, "required": ["agent_config"]}},

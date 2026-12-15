@@ -1,6 +1,6 @@
 # Audit Grants: Letting An Outside Auditor Read What You Own
 
-> **Switched off on the production frames for now.** Audit grants are built (V0671, with the evidence manifest in V0672 and member notices in V0674), and `AUDIT_GRANTS_MODE` defaults to off: turning it on is a separate decision on each frame. The sandbox frames run it. How an auditor works with a grant, step by step: [chapter 45](/docs/45).
+> **Each frame decides whether audit grants are on.** Audit grants are built (V0671, with the evidence manifest in V0672 and member notices in V0674), and `AUDIT_GRANTS_MODE` defaults to off: turning it on is a separate decision on each frame. A frame's public registry-config says which, in its `audit_grants_enabled` key. How an auditor works with a grant, step by step: [chapter 45](/docs/45).
 
 An audit grant lets a party that owns something give an outside auditor the right to read it: a scoped, expiring, fully logged read. The auditor needs no account on the thing being audited and no administrator's help; the audited side opens the grant, can see every read served under it, and can end it at any moment.
 

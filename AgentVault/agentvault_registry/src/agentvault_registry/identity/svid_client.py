@@ -52,6 +52,29 @@ except Exception:  # pragma: no cover — no prometheus, no gauges
     _SVID_LAST_POLL = _SVID_BUNDLE_ROOTS = _SVID_POLLS = _Noop()
 
 
+def domain_authorities_of(bundle_set) -> Dict[str, Tuple[Any, ...]]:
+    """V0685 85-B3X: the CA certificates of each trust domain in a Workload API bundle set, keyed by the trust domain
+    the set files each bundle under. The SPIRE agent delivers this frame's own bundle under the SVID's own trust domain
+    and each federated bundle under the trust domain this frame's SPIRE server federated it for: each CA counts for the
+    trust domain its bundle was filed under. Pure."""
+    raw = getattr(bundle_set, "_bundles", None)
+    if isinstance(raw, dict):
+        items = [(str(name), b) for name, b in raw.items()]
+    else:
+        items = [(str(getattr(getattr(b, "trust_domain", None), "name", "") or ""), b)
+                 for b in (getattr(bundle_set, "bundles", None) or ())]
+    out: Dict[str, Tuple[Any, ...]] = {}
+    for name, b in items:
+        td = name.strip().lower().removeprefix("spiffe://").strip("/")
+        if not td:
+            continue
+        cas = getattr(b, "x509_authorities", None)
+        if cas is None:
+            cas = getattr(b, "_x509_authorities", None)
+        out[td] = tuple(cas or ())
+    return out
+
+
 class SVIDClient:
     """Manages SPIFFE SVIDs for the Registry backend client connections"""
     
@@ -67,6 +90,10 @@ class SVIDClient:
         self.cert_path: Optional[Path] = None
         self.key_path: Optional[Path] = None
         self.bundle_path: Optional[Path] = None
+        # V0685 85-B3X: {trust domain: its CA certificates} from the last Workload API fetch (domain_authorities_of)
+        self.bundle_domains: Optional[Dict[str, Tuple[Any, ...]]] = None
+        self.bundle_domains_at: float = 0.0
+        self.view_error: str = ""
         self._lock = threading.Lock()
         self._update_thread: Optional[threading.Thread] = None
         self._running = False
@@ -375,7 +402,15 @@ class SVIDClient:
                 os.chmod(self.cert_path, 0o600)
                 os.chmod(self.key_path, 0o600)
                 os.chmod(self.bundle_path, 0o600)
-                
+
+                # V0685 85-B3X: the CAs of each trust domain as this frame's SPIRE federated them; while this frame
+                # holds a partner, a client certificate binds only to a CA of its own trust domain's bundle (mtls_auth)
+                try:
+                    self.bundle_domains = domain_authorities_of(bundle_set)
+                    self.bundle_domains_at = time.time()
+                except Exception as e:  # noqa: BLE001 - the last view stands; a binding without one refuses
+                    logger.warning(f"[SVID] the trust bundles could not be read by trust domain: {e}")
+
                 return True
                 
         except SpiffeError as e:
@@ -443,6 +478,46 @@ class SVIDClient:
                 if self._running:
                     time.sleep(30)  # Wait before retrying
     
+    def domain_authorities(self) -> Optional[Dict[str, Tuple[Any, ...]]]:
+        """V0685 85-B3X: {trust domain: its CA certificates} from the last Workload API fetch; None while this process
+        holds none (a mock SVID, or the client was never initialised)."""
+        if self._using_mock:
+            return None
+        return self.bundle_domains
+
+    @staticmethod
+    def view_refresh_seconds() -> int:
+        """V0685 85-B3X: how often each worker re-reads the trust bundles by trust domain from the Workload API between
+        the SVID polls (SVID_VIEW_REFRESH_SECONDS, 15 to 900, default 60)."""
+        try:
+            return max(15, min(900, int(os.getenv("SVID_VIEW_REFRESH_SECONDS", "60"))))
+        except ValueError:
+            return 60
+
+    def refresh_view(self, *, fetch=None) -> bool:
+        """V0685 85-B3X: re-read only the trust bundles by trust domain (fetch_x509_bundles: no new SVID, no file written)
+        into bundle_domains. A failed read keeps the last view and records why; a read that began before the view was
+        last stored (refresh_now meanwhile) keeps that view. Never raises."""
+        if self._using_mock:
+            return False
+        started = time.time()
+        try:
+            if fetch is None:
+                if not PYSPIFFE_AVAILABLE or not default_workload_api_client:
+                    return False
+
+                def fetch():
+                    with default_workload_api_client() as client:
+                        return client.fetch_x509_bundles(timeout=10)
+            view = domain_authorities_of(fetch())
+        except Exception as e:  # noqa: BLE001 - the last view stands
+            self.view_error = f"{type(e).__name__}: {e}"[:200]
+            return False
+        if started < self.bundle_domains_at:
+            return True
+        self.bundle_domains, self.bundle_domains_at, self.view_error = view, time.time(), ""
+        return True
+
     def refresh_now(self) -> Tuple[bool, str]:
         """Synchronously force-refresh SVID + trust bundle from the Workload API.
 
@@ -510,11 +585,16 @@ class SVIDClient:
 
         while self._running:
             try:
-                # Sleep first — initial SVID was already fetched during init
-                for _ in range(poll_interval):
+                # Sleep first — initial SVID was already fetched during init. V0685 85-B3X: meanwhile the trust bundles
+                # by trust domain are re-read every view_refresh_seconds(), so a bundle this frame's SPIRE gained or lost
+                # reaches every worker's view within that time, not at the next SVID poll
+                view_every = self.view_refresh_seconds()
+                for tick in range(1, poll_interval + 1):
                     if not self._running:
                         return
                     time.sleep(1)
+                    if tick % view_every == 0 and tick < poll_interval:
+                        self.refresh_view()
                 
                 if not self._running:
                     break

@@ -4122,7 +4122,9 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         arguments={"agent_jwt": "${sentinel_jwt}",
                    "complainant_did": "${sentinel_did}",
                    "defendant_did": "${sentinel_did}",
-                   "description": "apitest contract probe — must never be filed"},
+                   "description": "apitest contract probe — must never be filed",
+                   # V0685 85-MD: the cited attestations ride the same call; the self-dispute guard still refuses it first
+                   "attestation_ids": ["00000000-0000-4000-8000-000000000000"]},
         expect_status="error_4xx",
         expect_error_message_contains=["cannot be the same agent"],
         notes=("§EVTYPES6: the old reason quoted a truncated 401 as 'no stable "

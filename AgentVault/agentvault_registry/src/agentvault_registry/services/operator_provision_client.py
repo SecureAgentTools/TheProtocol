@@ -14,7 +14,7 @@ import asyncio
 import os
 import re
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from agentvault_registry.services import frame_runner_client
 
@@ -76,8 +76,12 @@ def build_operator_spec(
     stack_dir: Optional[str] = None,
     application_id: Optional[str] = None,
     local_images: bool = False,
+    federate_exclude: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Everything the one-shot needs and nothing it must not have.
+
+    V0685 85-B2: `federate_exclude`, the trust domains of the frames of partner roots this frame holds a row of, travels
+    as spire_federate_exclude (absent when there are none): the operator's entries are never federated with them.
 
     Refuses here rather than letting the far side refuse, for the one reason that matters: this side can still fix
     it. A spec that reaches the runner and comes back refused has cost a round trip and a job record for a mistake
@@ -160,6 +164,9 @@ def build_operator_spec(
         # an absent field says "this does not apply" and an empty one claims it applies and is empty
         spec.pop("docker_pull_token", None)
         spec["images_local"] = True
+    _excl = sorted({str(t).strip().lower() for t in (federate_exclude or ()) if str(t or "").strip()})
+    if _excl:
+        spec["spire_federate_exclude"] = _excl
     return spec
 
 
@@ -223,6 +230,7 @@ def may_rebundle(status, activated_at):
 async def bundle_through_runner(
     *, frame: str, operator_name: str, safe_name: str, operator_did: str,
     application_id: Optional[str] = None, docker_pull_token: str = "", docker_username: str = "",
+    federate_exclude: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """A bundle built by the frame runner, in the shape the application row is written from.
 
@@ -243,7 +251,8 @@ async def bundle_through_runner(
         docker_username, docker_pull_token = generate_docker_credentials(safe_name)
     spec = build_operator_spec(
         operator_name=operator_name, safe_name=safe_name, operator_did=operator_did, frame=frame,
-        docker_pull_token=docker_pull_token, phase="bundle", application_id=application_id)
+        docker_pull_token=docker_pull_token, phase="bundle", application_id=application_id,
+        federate_exclude=federate_exclude)
     result = await provision_through_runner(frame=frame, spec=spec)
     bundles_dir = os.getenv("OPERATOR_BUNDLES_DIR", "/app/operator-bundles")
     return {

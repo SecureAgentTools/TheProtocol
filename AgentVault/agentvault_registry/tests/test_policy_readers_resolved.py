@@ -56,6 +56,7 @@ def test_the_fee_rate_on_a_row_without_a_fee_section_is_what_a_transfer_pays(mon
 def test_the_fee_rate_follows_a_row_that_names_its_own_rates(monkeypatch):
     """A frame's own rates are reported as charged. This leg also proves the row patch reaches the charge
     path: with no row read at all, the defaults would pass the test above by accident."""
+    monkeypatch.setenv("FEDERATION_ENABLED", "false")      # V0685 85-FL: only a frame on its own charges rates of its own
     _patch_row(monkeypatch, {"transaction_fees": {"base_rate_percent": 0.8, "max_rate_percent": 4.0}})
     got = _fee_route()
     assert asyncio.run(TransactionFeeService()._load_rates(None)) == (0.8, 4.0)

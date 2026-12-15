@@ -210,6 +210,13 @@ async def reactivate_peer_registry(
             status_code=400, 
             detail=f"Cannot reactivate peer registry with status '{db_peer.status}'"
         )
+    # V0685 85-B3: a row a treaty's sever ended is never reactivated: a new federation with its root goes through the
+    # partner path with a live opt-in (the invitation rail)
+    from ..services.partner_treaty import row_was_severed
+    if await row_was_severed(db, db_peer):
+        raise HTTPException(status_code=409, detail=(
+            f"peer registry {peer_id} was ended by a severed treaty with a partner root: it is never reactivated; a new "
+            "federation with its root goes through the frame invitation rail, on the partner path, with a live opt-in"))
     
     # Update status to ACTIVE
     updated_peer = await crud_peer_registry.update_peer_registry_status(

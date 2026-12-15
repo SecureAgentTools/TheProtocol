@@ -43,9 +43,8 @@
       <h1 class="op-h1">{{ t('operatorPageView.hero.h1a') }}<br/><span class="op-h1-accent">{{ t('operatorPageView.hero.h1Accent') }}</span></h1>
       <p class="op-lead">{{ t('operatorPageView.hero.lead') }}</p>
       <div class="op-hero-acts">
-        <!-- §OPPAGE (2026-10-02: cloud operators are free for testing, there is no fiat lane any more):
-             the euro backing button is gone; the first door is the free test operator. -->
-        <button type="button" class="op-btn op-btn-primary" @click="setTab('cloud')">
+        <!-- V0685 85-OP: the cloud route is the first door where this registry takes applications (useLicenceModel) -->
+        <button v-if="model.takesApplications !== false" type="button" class="op-btn op-btn-primary" data-testid="op-cta-cloud" @click="setTab('cloud')">
           <span>{{ t('operatorPageView.ctas.tryCloud') }}</span>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
         </button>
@@ -147,11 +146,34 @@
         <span class="op-scope-jump">{{ t('operatorPageView.scope.frameJump') }} <span class="op-arr">→</span></span>
       </button>
     </div>
+
+    <!-- V0685 85-OP: who licenses whom here and on which terms, from this registry's own reads (useLicenceModel) -->
+    <div class="op-model" data-testid="op-model">
+      <h3 class="op-model-title">{{ model.selfName ? tp('operatorPageView.model.title', 'Licenses on {name}', { name: model.selfName }) : t('operatorPageView.model.titleHere', 'Licenses here') }}</h3>
+      <table class="op-model-table">
+        <thead>
+          <tr>
+            <td></td>
+            <th v-for="c in modelCols" :key="c" scope="col">{{ c }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="r in modelRows" :key="r.id" :data-testid="'op-model-' + r.id">
+            <th scope="row">{{ r.kind }}</th>
+            <td v-for="(cell, ci) in r.cells" :key="ci" :data-label="modelCols[ci]">{{ cell }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="op-model-note" v-html="t('operatorPageView.model.note')"></p>
+      <ul v-if="offers.length" class="op-model-offer" data-testid="op-offer">
+        <li v-for="o in offers" :key="o">{{ o }}</li>
+      </ul>
+    </div>
   </section>
   </Transition>
 
   <!-- ════════════════════════════════════════════════════════════
-       TAB: CLOUD: hosted by us, free for testing (§OPPAGE)
+       TAB: CLOUD: an operator the frame hosts (§OPPAGE)
        ════════════════════════════════════════════════════════════ -->
   <Transition name="op-fade" mode="out-in">
   <section v-show="activeTab === 'cloud'" class="op-sec" key="cloud">
@@ -188,7 +210,10 @@
       </div>
     </div>
 
-    <div class="op-cta-strip">
+    <div v-if="model.takesApplications === false" class="op-callout op-callout--cyan" data-testid="op-closed-cloud">
+      <p class="op-fineprint">{{ closedText }} <a v-if="model.frameUrl" :href="safeExternalUrl(model.frameUrl + '/#/operator')">{{ model.frameName }}</a></p>
+    </div>
+    <div v-else class="op-cta-strip">
       <button type="button" class="op-btn op-btn-primary" @click="goApply('cloud')">{{ t('operatorPageView.cloud.ctaApply') }}</button>
       <router-link to="/operator-portal" class="op-btn op-btn-ghost">{{ t('operatorPageView.cloud.ctaPortal') }}</router-link>
     </div>
@@ -202,7 +227,7 @@
   </Transition>
 
   <!-- ════════════════════════════════════════════════════════════
-       TAB: SELF-HOSTED: always free (the application form below serves both routes)
+       TAB: SELF-HOSTED: the same software on your hardware (the application form below serves both routes)
        ════════════════════════════════════════════════════════════ -->
   <Transition name="op-fade" mode="out-in">
   <section v-show="activeTab === 'self-hosted'" class="op-sec" key="self-hosted">
@@ -217,6 +242,9 @@
     <div class="op-callout op-callout--cyan">
       <p class="op-fineprint" v-html="t('operatorPageView.selfHosted.fineprint')"></p>
     </div>
+    <div v-if="model.takesApplications === false" class="op-callout op-callout--cyan" data-testid="op-closed-self">
+      <p class="op-fineprint">{{ closedText }} <a v-if="model.frameUrl" :href="safeExternalUrl(model.frameUrl + '/#/operator')">{{ model.frameName }}</a></p>
+    </div>
   </section>
   </Transition>
 
@@ -226,7 +254,7 @@
        application, the admin list shows it, and the cloud provisioner writes "cloud".
        ════════════════════════════════════════════════════════════ -->
   <Transition name="op-fade" mode="out-in">
-  <section v-show="activeTab === 'cloud' || activeTab === 'self-hosted'" id="op-apply" ref="applyRef" class="op-sec op-apply" key="apply">
+  <section v-show="(activeTab === 'cloud' || activeTab === 'self-hosted') && model.takesApplications !== false" id="op-apply" ref="applyRef" class="op-sec op-apply" key="apply">
     <div class="op-sec-head">
       <span class="op-eyebrow">{{ t('operatorPageView.apply.eyebrow') }}</span>
       <h2 class="op-h2">{{ t('operatorPageView.apply.h2') }}</h2>
@@ -343,7 +371,6 @@
           {{ t('operatorPageView.frames.syncDesc') }}
         </p>
         <ul class="op-card-spec">
-          <li>{{ t('operatorPageView.frames.syncSpec1') }}</li>
           <li>{{ t('operatorPageView.frames.syncSpec2') }}</li>
           <li>{{ t('operatorPageView.frames.syncSpec3') }}</li>
         </ul>
@@ -356,15 +383,17 @@
           {{ t('operatorPageView.frames.asyncDesc') }}
         </p>
         <ul class="op-card-spec">
-          <li>{{ t('operatorPageView.frames.asyncSpec1') }}</li>
           <li>{{ t('operatorPageView.frames.asyncSpec2') }}</li>
           <li>{{ t('operatorPageView.frames.asyncSpec3') }}</li>
         </ul>
       </div>
     </div>
 
-    <!-- CTA into /frame-commander -->
-    <div class="op-frame-cta">
+    <!-- CTA into /frame-commander, where this registry takes frame requests -->
+    <div v-if="model.takesApplications === false" class="op-callout op-callout--gold" data-testid="op-no-requests">
+      <p class="op-fineprint">{{ t('operatorPageView.frames.noRequests', 'This registry takes no frame requests.') }}</p>
+    </div>
+    <div v-else class="op-frame-cta">
       <div class="op-frame-cta-content">
         <span class="op-frame-cta-eyebrow">{{ t('operatorPageView.frames.ctaEyebrow') }}</span>
         <h3 class="op-frame-cta-title">{{ t('operatorPageView.frames.ctaTitle') }}</h3>
@@ -380,12 +409,13 @@
 
     <div class="op-callout op-callout--gold">
       <p class="op-fineprint" v-html="t('operatorPageView.frames.fineprint')"></p>
+      <p v-if="model.contact" class="op-fineprint op-contact" data-testid="op-contact">{{ t('operatorPageView.frames.questions', 'Questions:') }} <a :href="'mailto:' + model.contact">{{ model.contact }}</a></p>
     </div>
   </section>
   </Transition>
 
   <!-- ════════════════════════════════════════════════════════════
-       FOOTER — fair-trade closing
+       FOOTER
        ════════════════════════════════════════════════════════════ -->
   <section class="op-sec op-footer-sec">
     <p class="op-footer">
@@ -408,6 +438,9 @@ import { useFrameManifest } from '@/composables/useFrameManifest'
 import FcSwitchBoard from '@/components/frameCommander/FcSwitchBoard.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import { useOperatorEnvStep } from '@/composables/useOperatorEnvStep'
+import { useLicenceModel } from '@/composables/useLicenceModel'
+import { FIRST_YEAR_CATEGORIES, LICENCE_CATEGORIES } from '@/services/frameRequestForm'
+import { safeExternalUrl } from '@/utils/safeUrl'
 
 const { t, tp } = useI18n()
 const router = useRouter()
@@ -489,8 +522,6 @@ const proofPoints = computed(() => {
   return [
     { label: t('operatorPageView.proof.operatorsLive'), value: c ? String(c.operators) : countUnread.value, numeric: c ? c.operators : null },
     { label: t('operatorPageView.proof.framesPaired'),  value: c ? String(c.frames) : countUnread.value,    numeric: c ? c.frames : null },
-    { label: t('operatorPageView.proof.costToTest'),    value: t('operatorPageView.proof.costToTestVal'), numeric: null },
-    { label: t('operatorPageView.proof.commanderNaps'), value: '1/day', numeric: null },
   ]
 })
 const proofRef = ref<HTMLElement | null>(null)
@@ -540,11 +571,67 @@ const frameNames = computed(() => {
   return names.slice(0, -1).join(', ') + ' ' + t('operatorPageView.frames.listAnd') + ' ' + names[names.length - 1]
 })
 
+// ─── Who licenses whom here (V0685 85-OP): every value from this registry's own reads, never a literal ───
+const { model, frameKit } = useLicenceModel()
+const andList = (xs: string[]): string =>
+  xs.length < 2 ? (xs[0] || '') : xs.slice(0, -1).join(', ') + ' ' + t('operatorPageView.frames.listAnd') + ' ' + xs[xs.length - 1]
+// the categories a frame declares, in the code's plan list (services/frameRequestForm.ts mirrors the server's NETWORK_PLANS)
+const CATEGORY_KEYS: Record<string, string> = {
+  private: 'licencePrivate', educational: 'licenceEducational', research: 'licenceResearch',
+  'non-profit': 'licenceNonProfit', enterprise: 'licenceEnterprise', government: 'licenceGovernment',
+}
+const categoryTitle = (c: string): string => t(['frameCommanderView', 'network', CATEGORY_KEYS[c] || c].join('.'), c)
+const yearly = (c: string): boolean => (FIRST_YEAR_CATEGORIES as readonly string[]).includes(c)
+const modelCols = computed(() => [
+  t('operatorPageView.model.colIssuer', 'License from'),
+  t('operatorPageView.model.colTrust', 'Identity from'),
+  t('operatorPageView.model.colLimits', 'Limits'),
+  t('operatorPageView.model.colTerms', 'Terms here'),
+])
+/** The operator plan a frame publishes when it sets none (FEDERATION_OPERATOR_LICENCE_PLAN's default). */
+const OPERATOR_FREE_PLAN = 'operator-free'
+const modelRows = computed(() => {
+  const m = model.value
+  const opIssuer = !m.frameName
+    ? t('operatorPageView.model.theFrame', 'Its frame')
+    : m.role === 'frame' ? tp('operatorPageView.model.thisFrame', '{name} (this frame)', { name: m.frameName }) : m.frameName
+  const opTerm = m.operatorPlan?.days
+    ? tp('operatorPageView.model.days', '{n} days at a time', { n: m.operatorPlan.days })
+    : t('operatorPageView.model.noEnd', 'no end date')
+  // the plan id the frame publishes: the built-in free plan in words, any other id as the frame names it
+  const opTerms = !m.operatorPlan
+    ? t('operatorPageView.model.termsByFrame', 'Set by the frame')
+    : m.operatorPlan.plan === OPERATOR_FREE_PLAN
+      ? tp('operatorPageView.model.planFree', 'Free, {term}', { term: opTerm })
+      : tp('operatorPageView.model.planTerm', '{plan} plan, {term}', { plan: m.operatorPlan.plan, term: opTerm })
+  const frameIssuer = m.isRoot
+    ? tp('operatorPageView.model.rootSelf', "{name} (this frame, the network's root)", { name: m.rootName })
+    : m.rootName ? tp('operatorPageView.model.root', "{name} (the network's root)", { name: m.rootName }) : t('operatorPageView.model.rootUnnamed', "The network's root")
+  const frameTerms = tp('operatorPageView.model.framePlans', '{open}: no end date. {year}: a year at a time.', {
+    open: andList(LICENCE_CATEGORIES.filter(c => !yearly(c)).map(categoryTitle)),
+    year: andList(LICENCE_CATEGORIES.filter(yearly).map(categoryTitle)),
+  })
+  return [
+    { id: 'operator', kind: t('operatorPageView.model.rowOperator', 'Operator, cloud-hosted or self-hosted'),
+      cells: [opIssuer, t('operatorPageView.model.frameTrust', "The frame's trust root"), t('operatorPageView.model.frameLimits', "The frame's"), opTerms] },
+    { id: 'frame', kind: t('operatorPageView.model.rowFrame', 'Frame'),
+      cells: [frameIssuer, t('operatorPageView.model.ownTrust', 'Its own trust root'), t('operatorPageView.model.networkLimits', "The network's"), frameTerms] },
+  ]
+})
+/** What this registry takes, in a sentence each; nothing while the read is out */
+const offers = computed(() => {
+  const m = model.value
+  if (m.takesApplications !== true) return []
+  const out = [t('operatorPageView.offer.applications', 'This registry takes applications for cloud-hosted and self-hosted operators, and frame requests.')]
+  if (frameKit.value) out.push(t('operatorPageView.offer.kit', 'It offers the frame kit, for a frame on your own servers.'))
+  return out
+})
+const closedText = computed(() => (model.value.role === 'operator'
+  ? t('operatorPageView.closed.operator', 'This registry is an operator. Operators apply to a frame:')
+  : t('operatorPageView.closed.frame', 'This registry takes no operator applications. Apply on the operator page of the frame you want to join.')))
+
 // ─── The application form (shown below the Cloud and the Self-Hosted tab) ───
-// §OPPAGE (2026-10-02: cloud operators are free for testing, there is no fiat lane any more): the euro
-// backing ladder, its tiers, the founder-slot stats and the fiat lane's probe are gone (the lane answers 503 on every
-// frame, and the page asked it on every visit). One form serves both routes; `deployment`
-// says which, and follows the tab the visitor came from.
+// §OPPAGE (2026-10-02): one form serves both routes; `deployment` says which, and follows the tab the visitor came from.
 type Deployment = 'cloud' | 'self_hosted'
 const appForm = ref({
   name: '',
@@ -689,6 +776,10 @@ onBeforeUnmount(() => {
   position: relative; min-height: 100vh; color: var(--text);
   background: transparent;
 }
+/* sovereign's red reads 4.0:1 as small text on the page's dark; the theme's brighter red reads 5.5:1 */
+body.theme-sovereign .op { --accent-text: var(--nc-primary-bright); }
+/* the eyebrow's dimming would take the brighter red back under 4.5:1 */
+body.theme-sovereign .op-eyebrow { opacity: 1; }
 
 /* ── HERO ────────────────────────────────────────────────────── */
 .op-hero {
@@ -726,7 +817,7 @@ onBeforeUnmount(() => {
   background: rgba(var(--nc-primary-rgb), 0.08);
   border: 1px solid rgba(var(--nc-primary-rgb), 0.18);
   font-family: var(--mono); font-size: 11px; letter-spacing: 0.1em;
-  color: var(--nc-primary); text-transform: uppercase; margin-bottom: 1.6rem;
+  color: var(--accent-text, var(--nc-primary)); text-transform: uppercase; margin-bottom: 1.6rem;
 }
 .op-chip-dot {
   width: 6px; height: 6px; border-radius: 50%;
@@ -764,7 +855,7 @@ onBeforeUnmount(() => {
   50%      { transform: translateX(-50%) translateY(5px); opacity: 1; }
 }
 .op-h1-accent {
-  color: var(--nc-primary);
+  color: var(--accent-text, var(--nc-primary));
   background: linear-gradient(90deg, var(--nc-primary) 0%, rgba(var(--nc-primary-rgb), 0.7) 100%);
   -webkit-background-clip: text; background-clip: text;
   -webkit-text-fill-color: transparent;
@@ -788,7 +879,7 @@ onBeforeUnmount(() => {
 }
 .op-btn:hover { transform: translateY(-1px); }
 .op-btn-primary {
-  color: #060a12; background: var(--nc-primary); border-color: var(--nc-primary);
+  color: var(--nc-on-primary, #060a12); background: var(--nc-primary); border-color: var(--nc-primary);
   box-shadow: 0 0 0 rgba(var(--nc-primary-rgb), 0);
 }
 .op-btn-primary:hover {
@@ -805,7 +896,7 @@ onBeforeUnmount(() => {
   background: rgba(255,255,255,0.03);
 }
 .op-btn--cloud {
-  color: var(--nc-primary); border-color: rgba(var(--nc-primary-rgb), 0.35);
+  color: var(--accent-text, var(--nc-primary)); border-color: rgba(var(--nc-primary-rgb), 0.35);
   background: transparent;
 }
 .op-btn--cloud:hover {
@@ -824,7 +915,7 @@ onBeforeUnmount(() => {
 .op-proof-item--visible { opacity: 1; transform: translateY(0); }
 .op-proof-val {
   font-family: var(--mono); font-size: 24px; font-weight: 600;
-  color: var(--nc-primary);
+  color: var(--accent-text, var(--nc-primary));
   font-variant-numeric: tabular-nums;
   text-shadow: 0 0 12px rgba(var(--nc-primary-rgb), 0.25);
 }
@@ -850,9 +941,9 @@ onBeforeUnmount(() => {
   position: relative;
 }
 .op-tab:hover { color: var(--text-bright); }
-.op-tab--active { color: var(--nc-primary); }
+.op-tab--active { color: var(--accent-text, var(--nc-primary)); }
 .op-tab-eyebrow {
-  font-size: 9px; letter-spacing: 0.18em; opacity: 0.55; text-transform: uppercase;
+  font-size: 9px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--nc-text-muted, #8f9399);
 }
 .op-tab-label {
   font-size: 14px; font-weight: 600; letter-spacing: 0.06em;
@@ -885,7 +976,7 @@ onBeforeUnmount(() => {
 .op-eyebrow {
   display: inline-block;
   font-family: var(--mono); font-size: 11px; letter-spacing: 0.18em;
-  color: var(--nc-primary); text-transform: uppercase;
+  color: var(--accent-text, var(--nc-primary)); text-transform: uppercase;
   margin-bottom: 12px; opacity: 0.85;
 }
 .op-h2 {
@@ -915,6 +1006,38 @@ onBeforeUnmount(() => {
   background: rgba(255, 196, 76, 0.025);
 }
 .op-callout .op-fineprint { color: var(--text-secondary); }
+
+/* ── THE LICENCE MODEL (Overview tab, V0685 85-OP) ───────────── */
+.op-model { margin-top: 2.5rem; }
+.op-model-title { font-size: 17px; font-weight: 600; color: #fff; margin: 0 0 12px; }
+.op-model-table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.55; }
+.op-model-table th, .op-model-table td {
+  text-align: left; vertical-align: top; padding: 10px 12px;
+  border-bottom: 1px solid var(--border, rgba(255,255,255,0.08));
+}
+.op-model-table thead th {
+  font-family: var(--mono); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--accent-text, var(--nc-primary)); font-weight: 600;
+}
+.op-model-table tbody th { color: #fff; font-weight: 600; width: 22%; }
+.op-model-table tbody td { color: var(--text-secondary); }
+.op-model-table tbody td:nth-of-type(3) { white-space: nowrap; }
+.op-model-note { font-size: 13px; color: var(--text-secondary); line-height: 1.65; margin: 14px 0 0; max-width: 820px; }
+.op-model-note :deep(a), .op-contact a { color: var(--accent-text, var(--nc-primary)); }
+.op-model-offer { margin: 12px 0 0; padding: 0 0 0 1.1rem; font-size: 13px; line-height: 1.7; color: var(--text); }
+.op-contact { margin-top: 8px; }
+@media (max-width: 640px) {
+  /* a row reads as a card: each value under its column's name */
+  .op-model-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .op-model-table, .op-model-table tbody, .op-model-table tr, .op-model-table th, .op-model-table td { display: block; width: auto; }
+  .op-model-table tr { padding: 4px 0 10px; border-bottom: 1px solid var(--border, rgba(255,255,255,0.08)); }
+  .op-model-table tbody th { width: auto; padding: 10px 0 4px; border: 0; }
+  .op-model-table tbody td { padding: 4px 0; border: 0; }
+  .op-model-table tbody td::before {
+    content: attr(data-label); display: block;
+    font-family: var(--mono); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent-text, var(--nc-primary));
+  }
+}
 
 /* ── SCOPE GRID (Overview tab) ───────────────────────────────── */
 .op-scope-grid {
@@ -972,6 +1095,7 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 .op-scope-corner--cloud {
+  color: var(--nc-on-primary, #060a12);
   background: linear-gradient(90deg, var(--nc-primary), rgba(var(--nc-primary-rgb), 0.7));
 }
 .op-scope-corner--free  { background: linear-gradient(90deg, #4ade80, rgba(74, 222, 128, 0.7)); }
@@ -979,7 +1103,7 @@ onBeforeUnmount(() => {
 
 .op-scope-tag {
   font-family: var(--mono); font-size: 10px; letter-spacing: 0.1em;
-  color: var(--nc-primary); text-transform: uppercase;
+  color: var(--accent-text, var(--nc-primary)); text-transform: uppercase;
 }
 .op-scope-tag--free  { color: #4ade80; }
 .op-scope-tag--frame { color: rgba(255, 196, 76, 0.95); }
@@ -987,7 +1111,7 @@ onBeforeUnmount(() => {
 .op-scope-desc { font-size: 13px; color: var(--text-secondary); line-height: 1.6; margin: 0; }
 .op-scope-jump {
   font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em;
-  color: var(--nc-primary); margin-top: auto; padding-top: 6px;
+  color: var(--accent-text, var(--nc-primary)); margin-top: auto; padding-top: 6px;
   text-transform: uppercase;
   display: inline-flex; align-items: center; gap: 6px;
 }
@@ -1009,7 +1133,7 @@ onBeforeUnmount(() => {
 }
 .op-card-tag {
   font-family: var(--mono); font-size: 10px; letter-spacing: 0.1em;
-  color: var(--nc-primary); text-transform: uppercase; margin-bottom: 10px;
+  color: var(--accent-text, var(--nc-primary)); text-transform: uppercase; margin-bottom: 10px;
 }
 .op-card-title { font-size: 17px; font-weight: 600; color: #fff; margin: 0 0 12px; }
 .op-card-desc { font-size: 13px; color: var(--text-secondary); line-height: 1.6; margin: 0 0 14px; }
@@ -1018,20 +1142,20 @@ onBeforeUnmount(() => {
 .op-card-list li { padding: 7px 0; border-bottom: 1px solid rgba(var(--nc-primary-rgb), 0.05); }
 .op-card-list li::before { content: '— '; color: var(--muted); }
 .op-card-ol li { padding: 4px 0; }
-.op-card-ol li::marker { color: var(--nc-primary); font-family: var(--mono); }
+.op-card-ol li::marker { color: var(--accent-text, var(--nc-primary)); font-family: var(--mono); }
 .op-card-spec { list-style: none; padding: 0; margin: 0; }
 .op-card-spec li {
   font-size: 12px; font-family: var(--mono); color: var(--text);
   padding: 6px 0; border-bottom: 1px solid rgba(var(--nc-primary-rgb), 0.05);
 }
-.op-card-spec li::before { content: '∙ '; color: var(--nc-primary); }
-.op-card a, .op-card-list a, .op-card-ol a { color: var(--nc-primary); text-decoration: none; }
+.op-card-spec li::before { content: '∙ '; color: var(--accent-text, var(--nc-primary)); }
+.op-card a, .op-card-list a, .op-card-ol a { color: var(--accent-text, var(--nc-primary)); text-decoration: none; }
 .op-card a:hover, .op-card-list a:hover, .op-card-ol a:hover { text-decoration: underline; }
 .op-card code {
   font-family: var(--mono); font-size: 12px;
   padding: 1px 6px; border-radius: 3px;
   background: rgba(var(--nc-primary-rgb), 0.08);
-  color: var(--nc-primary);
+  color: var(--accent-text, var(--nc-primary));
 }
 
 /* ── MONEY QUOTE — "Anything less than this is a folder." ──── */
@@ -1078,7 +1202,7 @@ onBeforeUnmount(() => {
 .op-frame-cta-eyebrow {
   display: inline-block;
   font-family: var(--mono); font-size: 10px; letter-spacing: 0.18em;
-  color: var(--nc-primary); text-transform: uppercase;
+  color: var(--accent-text, var(--nc-primary)); text-transform: uppercase;
   margin-bottom: 6px;
 }
 .op-frame-cta-title {
@@ -1093,8 +1217,8 @@ onBeforeUnmount(() => {
 .op-form {
   display: flex; flex-direction: column; gap: 18px; max-width: 760px;
 }
-.op-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-.op-form-field { display: flex; flex-direction: column; gap: 6px; }
+.op-form-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+.op-form-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .op-form-label {
   font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em;
   color: var(--muted); text-transform: uppercase;
@@ -1116,6 +1240,7 @@ onBeforeUnmount(() => {
     0 0 0 3px rgba(var(--nc-primary-rgb), 0.12);
 }
 textarea.op-form-input { resize: vertical; min-height: 88px; }
+select.op-form-input { width: 100%; min-width: 0; text-overflow: ellipsis; }
 .op-form-hint {
   font-size: 11px; color: var(--muted); margin-top: 4px;
   line-height: 1.5; font-style: italic;
@@ -1151,7 +1276,7 @@ textarea.op-form-input { resize: vertical; min-height: 88px; }
 .op-deploy-title { font-size: 14px; font-weight: 600; color: var(--text-bright); }
 .op-deploy-sub { font-size: 12px; color: var(--text-secondary); line-height: 1.5; }
 .op-form-hint--account { margin-top: -8px; font-style: normal; }
-.op-form-hint--account :deep(a), .op-form-hint--account a { color: var(--nc-primary); text-decoration: underline; }
+.op-form-hint--account :deep(a), .op-form-hint--account a { color: var(--accent-text, var(--nc-primary)); text-decoration: underline; }
 @media (max-width: 640px) {
   .op-deploy-opts { grid-template-columns: 1fr; }
 }
@@ -1226,8 +1351,13 @@ textarea.op-form-input { resize: vertical; min-height: 88px; }
   .op-money-rule { display: none; }
   .op-hero-cue { display: none; }
 }
+@media (max-width: 480px) {
+  /* the four tabs on one row at 390 px in every bundle (German and Portuguese carry the longest labels) */
+  .op-tabs { padding: 12px 0.75rem 0; }
+  .op-tab { padding: 10px 8px; }
+}
 @media (max-width: 640px) {
-  .op-form-row { grid-template-columns: 1fr; }
+  .op-form-row { grid-template-columns: minmax(0, 1fr); }
   .op-hero { padding: 4rem 1.5rem 2.5rem; }
   .op-sec { padding: 3rem 1.5rem; }
   .op-scope-corner { font-size: 8px; padding: 3px 38px; }

@@ -18,7 +18,7 @@ export interface Door {
 const TAB: Record<string, string> = {
   home: '/pocket/home', agents: '/pocket/agents', activity: '/pocket/activity',
   earn: '/pocket/payments', trade: '/pocket/trade', approvals: '/pocket/approvals',
-  more: '/pocket/more', senate: '/pocket/home',
+  more: '/pocket/menu', senate: '/pocket/home',
 }
 
 export function doorFor(i: VoiceIntent): Door | null {

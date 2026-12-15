@@ -283,11 +283,52 @@ class EventStore:
         db_events = result.scalars().all()
         return [_db_event_to_pydantic(e) for e in db_events]
 
+    async def single_writer(self) -> bool:
+        """D6-202: projection_config.single_writer, the trigger's own switch (materialized_balances.sql): under it
+        LedgerBalanceChanged is the one balance writer and the typed events are audit-only. False where the row or the
+        table is missing (a fresh store's default)."""
+        from sqlalchemy import text as _text
+        try:
+            row = (await self.db.execute(_text("SELECT single_writer FROM projection_config WHERE id = 1"))).first()
+        except Exception:  # noqa: BLE001 - a store without the table: the trigger's default
+            return False
+        return bool(row[0]) if row is not None else False
+
+    async def ledger_deltas(self, agent_did: str, until) -> tuple:
+        """D6-202: (delta_liquid, delta_staked, entries, last timestamp) of every LedgerBalanceChanged entry for the agent
+        up to `until`, keyed as the trigger keys a row: a system singleton (teg:system:*, did:theprotocol:teg_system_*)
+        is one row per emitting TEG, `<did>@<frame>` (the event's data.frame, else 'unknown-frame'); any other DID is
+        one row across every TEG feeding this store."""
+        import json as _json
+        from sqlalchemy import text as _text
+        base, frame = agent_did, None
+        if "@" in agent_did and (agent_did.startswith("teg:system:") or agent_did.startswith("did:theprotocol:teg_system_")):
+            base, _, frame = agent_did.rpartition("@")
+        sql = ("SELECT COALESCE(SUM(COALESCE((e->>'delta_liquid')::numeric, 0)), 0), "
+               "COALESCE(SUM(COALESCE((e->>'delta_staked')::numeric, 0)), 0), COUNT(*), MAX(ev.timestamp) "
+               "FROM events ev, jsonb_array_elements(COALESCE(ev.data->'entries', '[]'::jsonb)) e "
+               "WHERE ev.event_type = 'LedgerBalanceChanged' AND ev.timestamp <= :until "
+               "AND ev.data->'entries' @> CAST(:probe AS jsonb) AND e->>'agent_did' = :base")
+        params = {"until": until, "probe": _json.dumps([{"agent_did": base}]), "base": base}
+        if frame is not None:
+            sql += " AND COALESCE(NULLIF(ev.data->>'frame', ''), 'unknown-frame') = :frame"
+            params["frame"] = frame
+        elif base.startswith("teg:system:") or base.startswith("did:theprotocol:teg_system_"):
+            return Decimal(0), Decimal(0), 0, None          # the trigger keeps no un-suffixed system row
+        row = (await self.db.execute(_text(sql), params)).first()
+        return Decimal(str(row[0])), Decimal(str(row[1])), int(row[2] or 0), row[3]
+
     async def get_latest_snapshot(self) -> Optional[Event]:
-        """Get the most recent ProjectionSnapshot event."""
+        """The most recent ProjectionSnapshot this frame's own registry wrote: the all-balances fallback replay's baseline.
+
+        D6-296 (V0666): it took the latest snapshot in the store whoever wrote it, and a cloud operator writes to its
+        frame's store with snapshots on (its agents only), so an operator's snapshot could become the frame's baseline. A
+        federated operator's write carries its source_operator_id (routers/events: set from the authenticated context);
+        this frame's own services carry none."""
         query = (
             select(EventModel)
             .where(EventModel.event_type == "ProjectionSnapshot")
+            .where(EventModel.source_operator_id.is_(None))
             .order_by(EventModel.timestamp.desc())
             .limit(1)
         )

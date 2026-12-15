@@ -8,15 +8,18 @@ DEFAULT_POLICY_JSON is the canonical factory-default enforcement policy
 used when no DB row exists. It is also seeded by f029_enforcement_foundation.
 """
 import copy
+import math
 import uuid
 import logging
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Optional, List, Dict, Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, func
 
 from ..models import RegistryEnforcementPolicy, EnforcementAction, ReputationBond
+from ..core.base_network_params import frame_lock_problems, is_federated_frame, setting_limit_problems
 
 logger = logging.getLogger(__name__)
 
@@ -84,9 +87,12 @@ DEFAULT_POLICY_JSON: Dict[str, Any] = {
             {"days": 365, "label": "365d",  "premium_percent": 5.2, "ve_multiplier": 1.00},
         ],
     },
-    # §FRAMEPOLICY. The fee is charged from this block: services/transaction_fee_service._load_rates reads
-    # base_rate_percent and max_rate_percent (the active policy's, else these defaults); velocity_scaling_factor and
-    # destination are declared and published on the card, and no charge path reads them (§DOCSFIX D6-462, D6-393).
+    # §FRAMEPOLICY. The fee is charged from this block: services/transaction_fee_service._load_fee_policy reads
+    # base_rate_percent, max_rate_percent, velocity_scaling_factor (it multiplies the rise above the velocity
+    # threshold: 1.0 leaves every fee as it was, 0 turns the rise off) and destination (recorded on each fee row;
+    # FEE_DESTINATIONS below lists the ones that have a mover), the active policy's, else these defaults. Read by the
+    # fee since V0685 85-WI (before that the last two were declared and published and no charge path read them:
+    # §DOCSFIX D6-462, D6-393).
     # The block was aligned with LOCKED_PARAMS (2026-09-11) because our own factory default FAILED our own admission
     # validator on two HIGH violations: velocity_scaling_factor 0.1 against a locked 1.0, and a `destination` the
     # locked set requires and the document never carried. A frame submitting its real running policy would have been
@@ -241,6 +247,35 @@ async def get_policy_defaults() -> Dict[str, Any]:
 
 
 SLASH_WATERFALL_SOURCES = ("bond", "stake", "liquid", "cascade")
+# V0685 85-WI (D6-393): where a fee can move. The TEG takes the fee with the transfer into the fee account and the
+# reward waterfall drains that account to the treasury ("treasury_recycle"); no other destination has a mover, so a
+# document naming one is refused at write, with that reason, rather than recorded on fee rows that never went there.
+# The design of 2026-04 (PRODUCTION_DOCS/ARCHIVE/2026-07-10/ROADMAP/Federated_Registry_Economics_And_Policy_Enforcement.md
+# 6.1) lists only this one, locked for a federated frame.
+FEE_DESTINATIONS = ("treasury_recycle",)
+
+
+def finite_number(raw: Any, *, minimum: Optional[float] = None, strings: bool = False) -> Optional[float]:
+    """`raw` as a finite float, or None when it is not one the fee or the engine can use.
+
+    A bool is not a number here; neither is NaN, an infinity, a value under `minimum`, or an integer too large for a
+    float (`float(10**400)` raises OverflowError, which a plain `float()` call lets out of whatever it sits in).
+    `strings=True` also takes a numeric string, as the fee's two rates always were read.
+    """
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, str):
+        if not strings:
+            return None
+    elif not isinstance(raw, (int, float, Decimal)):
+        return None
+    try:
+        x = float(raw)
+    except (OverflowError, ValueError, TypeError):
+        return None
+    if not math.isfinite(x) or (minimum is not None and x < minimum):
+        return None
+    return x
 
 
 def validate_policy_json(policy_json: Dict[str, Any]) -> List[str]:
@@ -250,6 +285,36 @@ def validate_policy_json(policy_json: Dict[str, Any]) -> List[str]:
     errs: List[str] = []
     if not isinstance(policy_json, dict):
         return ["policy_json must be an object"]
+    fees = policy_json.get("transaction_fees")
+    if fees is not None:
+        if not isinstance(fees, dict):
+            errs.append("transaction_fees must be an object")
+        else:
+            dest = fees.get("destination")
+            if dest is not None and dest not in FEE_DESTINATIONS:
+                errs.append(f"transaction_fees.destination {dest!r} has no mover: a fee moves only to "
+                            f"{' or '.join(repr(d) for d in FEE_DESTINATIONS)} (the fee account, which the reward "
+                            f"waterfall drains to the treasury), so a document naming another destination is refused")
+            vsf = fees.get("velocity_scaling_factor")
+            if vsf is not None and finite_number(vsf, minimum=0.0) is None:
+                errs.append("transaction_fees.velocity_scaling_factor must be a finite number of zero or more "
+                            "(it multiplies the rise above the velocity threshold; 1.0 changes nothing)")
+            # V0685 85-WI (D6-393, F2): a rate below zero is a free transfer and a maximum under the base is a rate
+            # that runs backwards, so each rate is a finite number of zero or more and the maximum is not under the base.
+            rates = {}
+            for key in ("base_rate_percent", "max_rate_percent"):
+                raw = fees.get(key)
+                if raw is None:
+                    continue
+                rate = finite_number(raw, minimum=0.0)
+                if rate is None:
+                    errs.append(f"transaction_fees.{key} must be a finite number of zero or more")
+                else:
+                    rates[key] = rate
+            if len(rates) == 2 and rates["max_rate_percent"] < rates["base_rate_percent"]:
+                errs.append(f"transaction_fees.max_rate_percent ({fees.get('max_rate_percent')!r}) is below "
+                            f"base_rate_percent ({fees.get('base_rate_percent')!r}): the maximum is the most a "
+                            f"transfer pays, so it cannot be under the base")
     wf = policy_json.get("slash_waterfall")
     if wf is not None:
         if not isinstance(wf, list) or not wf:
@@ -317,6 +382,17 @@ def validate_policy_json(policy_json: Dict[str, Any]) -> List[str]:
             amt = rb.get("amount_avt")
             if amt is not None and (not isinstance(amt, (int, float)) or isinstance(amt, bool) or amt < 0):
                 errs.append("reputation_bond.amount_avt must be a number >= 0")
+    # V0685 85-WI (F3, F4): the limits the network declares for the engine's settings bind every frame; the values it
+    # locks bind a federated frame (the card says `locked_by_network`), at write here and at read where they are used.
+    errs.extend(setting_limit_problems(policy_json))
+    if is_federated_frame():
+        errs.extend(frame_lock_problems(policy_json))
+    # V0685 85-FL: the fee settings are held to this registry's fee limits (core/base_network_params.fee_limits: the
+    # network's on a federated registry, the frame's own on an operator of a standalone frame, none on a standalone
+    # registry). This function is the one door of every write of the policy document: the admin edit, a governance
+    # policy_change at propose and at execute, and the standup/seed writers all pass here.
+    from ..services.federation_policy_validator import fee_limit_problems
+    errs.extend(fee_limit_problems(policy_json))
     return errs
 
 

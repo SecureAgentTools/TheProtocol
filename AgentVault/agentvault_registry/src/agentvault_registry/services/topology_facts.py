@@ -11,6 +11,9 @@ The hover card names a registry, its unit and who regulates it (DESIGN_2026-11-2
                  domain, the end date and the demonstration mark; and whether THIS registry holds a passing verdict about
                  that regulator's licence. A certificate is the regulator's signed statement: verifying it is the
                  console's plate (services/registryCard/plate.ts), so every entry says `stated: true`.
+  software_version  (V0685 85-LA3) the card's identity.software_version, as the card publishes it, from a card whose
+                 signature verified only. The hover card showed "not published" for every registry nobody had clicked,
+                 because the version reached the console only with a full card fetch; the card itself publishes it.
 
 A card that is missing or whose signature did not verify yields no facts at all (None each), never a guess about another
 registry. PURE: dicts in, dicts out (tests/test_topology_facts_v0677.py).
@@ -21,10 +24,23 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional
 
 MAX_STATED = 8
+MAX_VERSION_LEN = 64
 
 
 def _s(v: Any) -> Optional[str]:
     return v.strip() if isinstance(v, str) and v.strip() else None
+
+
+def software_version(card: Mapping[str, Any] | None, *, verified: bool = False) -> Optional[str]:
+    """The software version a card publishes (identity.software_version), or None: no card, a card whose signature did
+    not verify, a value that is not a short printable string. Never a guess about another registry."""
+    if not verified or not isinstance(card, Mapping):
+        return None
+    ident = card.get("identity") if isinstance(card.get("identity"), Mapping) else {}
+    v = _s(ident.get("software_version"))
+    if not v or len(v) > MAX_VERSION_LEN or not v.isprintable():
+        return None
+    return v
 
 
 def _td(v: Any) -> str:
@@ -84,9 +100,9 @@ def stated_certificates(card: Mapping[str, Any] | None, *, regulators: Mapping[s
 def card_facts(card: Mapping[str, Any] | None, *, name: str, base_url: Optional[str] = None, peer_type: Optional[str] = None,
                verified: bool = False, regulators: Mapping[str, Mapping[str, Any]] | None = None,
                now: Optional[datetime] = None) -> Dict[str, Any]:
-    """{display_name, unit, regulated_by} for one topology row; all None unless the card is present and verified."""
+    """{display_name, unit, regulated_by, software_version} for one topology row; all None unless the card is present and verified."""
     if not isinstance(card, Mapping) or not verified:
-        return {"display_name": None, "unit": None, "regulated_by": None}
+        return {"display_name": None, "unit": None, "regulated_by": None, "software_version": None}
     from ..core.federation_view import entry_from_card
     try:
         e = entry_from_card(card, name=name, base_url=base_url, peer_type=peer_type, verified=True)
@@ -94,9 +110,10 @@ def card_facts(card: Mapping[str, Any] | None, *, name: str, base_url: Optional[
             "display_name": e.get("display_name"),
             "unit": e.get("currency"),
             "regulated_by": stated_certificates(card, regulators=regulators, now=now),
+            "software_version": software_version(card, verified=True),
         }
     except Exception:  # noqa: BLE001  (a card of an unexpected shape yields no facts; it never fails the topology row)
-        return {"display_name": None, "unit": None, "regulated_by": None}
+        return {"display_name": None, "unit": None, "regulated_by": None, "software_version": None}
 
 
 def regulator_index(peers: List[Any]) -> Dict[str, Dict[str, Any]]:

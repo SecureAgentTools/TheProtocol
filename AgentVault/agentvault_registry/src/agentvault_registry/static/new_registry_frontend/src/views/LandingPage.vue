@@ -90,7 +90,7 @@
         <div class="lp-badge"><span class="lp-badge-dot"></span>{{ t('landingPage.hero.badge') }}</div>
         <h1 class="lp-h1">{{ t('landingPage.hero.h1Prefix') }} <br>{{ t('landingPage.hero.h1Suffix') }} <span class="lp-accent">{{ t('landingPage.hero.h1Accent') }}</span></h1>
         <p class="lp-lead">
-          {{ tp('landingPage.hero.lead', 'A five-pillar distributed system for deploying, federating, and governing AI agents. {count} sovereign registries, federated and live in production. Identity fabric. Unit ledger. Immutable event sourcing. Bilateral federation via mTLS. Built from scratch. Self-hosted. Sovereign.', { count: lpFleetWord }) }}
+          {{ tp('landingPage.hero.lead', 'A five-pillar distributed system for deploying, federating, and governing AI agents. {count} sovereign registries, federated and live in production. Identity fabric. Unit ledger. Immutable event sourcing. Bilateral federation via mTLS. Built from scratch. Self-hosted. Sovereign.', { count: lpFleetCount }) }}
         </p>
         <div class="lp-hero-stats" data-static="omit">
           <div class="lp-hero-stat" v-for="hs in heroStats" :key="hs.label">
@@ -178,26 +178,28 @@
          Transparent base riding
          the page-wide .lp-ambient like .ag/.mcpc: this section adds NO background of
          its own beyond the hairline top border. Copy uses explicit English fallbacks
-         on t() (legacy composable rule). The atlas index is a static mirror of
-         src/data/blueprints/* on purpose: the landing chunk must not import the 21
-         blueprint modules, and the CI carriers gate (=21) keeps the count honest. -->
+         on t() (legacy composable rule). V0685 85-LA5: the atlas index and the four
+         numbers are read from src/data/landingAtlas.generated.json, which
+         scripts/gen-landing-atlas.mjs writes from the blueprint data at build (a test
+         runs its --check): the landing chunk must not import the blueprint modules, and
+         a blueprint added to the data reaches this band by a rebuild, not by an edit here. -->
     <section class="lbp">
       <div class="lp-container lbp-inner">
         <div class="ag-header lbp-header">
-          <div class="ag-eyebrow"><span class="lbp-eyebrow-mark">◆</span> {{ t('landingPage.blueprints.eyebrow', 'INDUSTRY BLUEPRINTS') }}</div>
+          <div class="ag-eyebrow"><span class="lbp-eyebrow-mark">◆</span> {{ t('landingPage.blueprints.eyebrow', 'BLUEPRINTS') }}</div>
           <h2 class="ag-h2">{{ t('landingPage.blueprints.titleA', 'Your industry,') }} <span class="lbp-accent">{{ t('landingPage.blueprints.titleAccent', 'already drawn.') }}</span></h2>
-          <p class="ag-lead lbp-lead">{{ t('landingPage.blueprints.lead', 'Twenty-one industries as worked systems, not use cases: named agents with declared ceilings, money that sits in escrow before anyone moves, and the attack that fails, replayed in front of you. Every chamber ends in a reference architecture you can take to your own review.') }}</p>
+          <p class="ag-lead lbp-lead">{{ t('landingPage.blueprints.lead', 'Worked systems for real industries, not use cases: named agents with declared ceilings, money that sits in escrow before anyone moves, and the attack that fails, replayed in front of you. Every chamber ends in a reference architecture you can take to your own review.') }}</p>
         </div>
 
-        <!-- Stat pulse — static truths; the counts are CI-gated, not fetched -->
+        <!-- Stat pulse: the counts the blueprint data holds, written into the generated atlas file at build -->
         <div class="lbp-pulse">
-          <div class="lbp-stat"><span class="lbp-stat-num">21</span><span class="lbp-stat-label">{{ t('landingPage.blueprints.statBlueprints', 'industry blueprints') }}</span></div>
+          <div class="lbp-stat"><span class="lbp-stat-num">{{ lbpStats.blueprints }}</span><span class="lbp-stat-label">{{ t('landingPage.blueprints.statBlueprints', 'blueprints') }}</span></div>
           <div class="lbp-divider"></div>
-          <div class="lbp-stat"><span class="lbp-stat-num">19</span><span class="lbp-stat-label">{{ t('landingPage.blueprints.statRails', 'refusal rails') }}</span></div>
+          <div class="lbp-stat"><span class="lbp-stat-num">{{ lbpStats.rails }}</span><span class="lbp-stat-label">{{ t('landingPage.blueprints.statRails', 'refusal rails') }}</span></div>
           <div class="lbp-divider"></div>
-          <div class="lbp-stat"><span class="lbp-stat-num">21</span><span class="lbp-stat-label">{{ t('landingPage.blueprints.statArch', 'reference architectures') }}</span></div>
+          <div class="lbp-stat"><span class="lbp-stat-num">{{ lbpStats.architectures }}</span><span class="lbp-stat-label">{{ t('landingPage.blueprints.statArch', 'reference architectures') }}</span></div>
           <div class="lbp-divider"></div>
-          <div class="lbp-stat"><span class="lbp-stat-num">84</span><span class="lbp-stat-label">{{ t('landingPage.blueprints.statPhases', 'adoption phases, each ending on a proof') }}</span></div>
+          <div class="lbp-stat"><span class="lbp-stat-num">{{ lbpStats.phases }}</span><span class="lbp-stat-label">{{ t('landingPage.blueprints.statPhases', 'adoption phases, each ending on a proof') }}</span></div>
         </div>
 
         <!-- Flagship trio -->
@@ -215,7 +217,7 @@
           </RouterLink>
         </div>
 
-        <!-- The full atlas index — all twenty-one, ranked -->
+        <!-- The full atlas index: every blueprint the data holds, ranked -->
         <div class="lbp-index" role="list">
           <RouterLink v-for="b in lbpIndex" :key="b.id" :to="`/blueprints/${b.id}`" class="lbp-row" role="listitem" :title="`${b.industry} · ${b.system}`">
             <span class="lbp-row-rank">{{ String(b.rank).padStart(2, '0') }}</span>
@@ -243,307 +245,9 @@
 
     <!-- ═══ SECTION C: SOVEREIGN OPERATOR MODEL ═══ -->
 
-    <!-- §FRESHFRAME (2026-09-14, row 60's other half): the eleven cards below are the flagship's roster
-         (agents hosted by the deployment that publishes the showcase catalog). A frame that does not
-         publish that catalog (the server's own `/public/showcase/agents` answers enabled:false, the
-         §SHOWCASEGATE foreign_catalog rule) must not present them as its own; it says so in one line.
-         Nothing renders until the rail has answered. Decision: services/frameHost.ts::rosterDecision. -->
-    <section class="ag" :data-roster="roster">
+    <!-- THE DOWNLOAD CARD (the showcase roster of agent cards no longer sits on this page) -->
+    <section class="ag">
       <div class="lp-container">
-        <template v-if="roster === 'here'">
-        <div class="ag-header">
-          <div class="ag-eyebrow">{{ t('landingPage.sections.sovereignAgentsEyebrow') }}</div>
-          <h2 class="ag-h2">{{ t('landingPage.sections.sovereignAgentsH2Line1', { count: SOVEREIGN_COUNT }) }}<br><span class="lp-accent">{{ t('landingPage.sections.sovereignAgentsH2Line2') }}</span></h2>
-          <p class="ag-lead">{{ t('landingPage.agentLead') }}</p>
-          <!-- 2026-09-28: the showcase agents still run configured for the legacy frame -->
-          <p class="ag-lead ag-lead--note" data-testid="lp-agents-legacy-note">{{ t('landingPage.sections.sovereignAgentsLegacyNote') }}</p>
-        </div>
-
-        <!-- ═══ AGENT TRIPTYCH ═══ -->
-        <div class="ag-triptych">
-
-          <!-- THE AUDITOR — Supply Invariant Guardian -->
-          <a href="https://auditor.theprotocol.cloud" target="_blank" rel="noopener" class="ag-agent-card ag-auditor">
-            <div class="ag-card-glow ag-glow-green"></div>
-            <div class="ag-card-content">
-              <div class="ag-card-header">
-                <span class="ag-card-badge ag-badge-green">LIVE</span>
-                <FlareEncirclement tier="sovereign" variant="aegis" overlay="breach" size="lg" class="ag-sov-flare" />
-              </div>
-              <h3 class="ag-card-name ag-name-green">THE AUDITOR</h3>
-              <div class="ag-card-role">{{ t('landingPage.agents.auditor.role') }}</div>
-              <div class="ag-card-hero ag-hero-green">
-                <span class="ag-hero-delta">0.0</span>
-                <span class="ag-hero-unit">delta</span>
-              </div>
-              <p class="ag-card-desc">{{ t('landingPage.agents.auditor.desc') }}</p>
-              <div class="ag-card-stats">
-                <div class="ag-card-stat"><span class="ag-stat-val ag-val-green">OPEN</span><span class="ag-stat-label">to anyone</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">60s</span><span class="ag-stat-label">interval</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">0</span><span class="ag-stat-label">breaches</span></div>
-              </div>
-              <div class="ag-card-did"><code>auditor.theprotocol.cloud</code></div>
-            </div>
-          </a>
-
-          <!-- GLASS GERALD — Showcase Agent -->
-          <a href="https://gerald.theprotocol.cloud" target="_blank" rel="noopener" class="ag-agent-card ag-gerald">
-            <div class="ag-card-glow ag-glow-cyan"></div>
-            <div class="ag-card-content">
-              <div class="ag-card-header">
-                <span class="ag-card-badge ag-badge-cyan">{{ t('landingPage.sections.rosterBadge') }}</span>
-                <FlareEncirclement tier="sovereign" variant="prism" overlay="refract" size="lg" class="ag-sov-flare" />
-              </div>
-              <h3 class="ag-card-name ag-name-cyan">GLASS GERALD</h3>
-              <div class="ag-card-role">{{ t('landingPage.agents.gerald.role') }}</div>
-              <div class="ag-card-hero ag-hero-cyan">
-                <span class="ag-hero-delta">8/8</span>
-                <span class="ag-hero-unit">missions</span>
-              </div>
-              <p class="ag-card-desc">{{ t('landingPage.agents.gerald.desc') }}</p>
-              <div class="ag-card-stats">
-                <div class="ag-card-stat"><span class="ag-stat-val ag-val-cyan">A2A</span><span class="ag-stat-label">protocol</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">DID</span><span class="ag-stat-label">identity</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">8</span><span class="ag-stat-label">missions</span></div>
-              </div>
-              <div class="ag-card-did"><code>gerald.theprotocol.cloud</code></div>
-            </div>
-          </a>
-
-          <!-- SYBIL — Threat Intelligence -->
-          <a href="https://sybil.theprotocol.cloud" target="_blank" rel="noopener" class="ag-agent-card ag-sybil">
-            <div class="ag-card-glow ag-glow-red"></div>
-            <div class="ag-card-content">
-              <div class="ag-card-header">
-                <span class="ag-card-badge ag-badge-red">{{ t('landingPage.sections.rosterBadge') }}</span>
-                <FlareEncirclement tier="sovereign" variant="panopticon" overlay="glitch" size="lg" class="ag-sov-flare" />
-              </div>
-              <h3 class="ag-card-name ag-name-red">SYBIL</h3>
-              <div class="ag-card-role">{{ t('landingPage.agents.sybil.role') }}</div>
-              <div class="ag-card-hero ag-hero-red">
-                <span class="ag-hero-delta">6</span>
-                <span class="ag-hero-unit">detection algorithms</span>
-              </div>
-              <p class="ag-card-desc">{{ t('landingPage.agents.sybil.desc') }}</p>
-              <div class="ag-card-stats">
-                <div class="ag-card-stat"><span class="ag-stat-val ag-val-red">48</span><span class="ag-stat-label">investigations</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">114</span><span class="ag-stat-label">profiled</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">D3</span><span class="ag-stat-label">network graph</span></div>
-              </div>
-              <div class="ag-card-tags">
-                <span class="ag-tag ag-tag-cobra">COBRA</span>
-                <span class="ag-tag ag-tag-hydra">HYDRA</span>
-                <span class="ag-tag ag-tag-viper">VIPER</span>
-                <span class="ag-tag ag-tag-leech">LEECH</span>
-                <span class="ag-tag ag-tag-wraith">WRAITH</span>
-                <span class="ag-tag ag-tag-phantom">PHANTOM</span>
-              </div>
-              <div class="ag-card-did"><code>sybil.theprotocol.cloud</code></div>
-            </div>
-          </a>
-
-          <!-- BACKSTABBING BORIS — Federation Intelligence -->
-          <a href="https://boris.theprotocol.cloud" target="_blank" rel="noopener" class="ag-agent-card ag-boris">
-            <div class="ag-card-glow ag-glow-gold"></div>
-            <div class="ag-card-content">
-              <div class="ag-card-header">
-                <span class="ag-card-badge ag-badge-gold">{{ t('landingPage.sections.rosterBadge') }}</span>
-                <FlareEncirclement tier="sovereign" variant="vellum" overlay="cascade" size="lg" class="ag-sov-flare" />
-              </div>
-              <h3 class="ag-card-name ag-name-gold">BACKSTABBING BORIS</h3>
-              <div class="ag-card-role">{{ t('landingPage.agents.boris.role') }}</div>
-              <div class="ag-card-hero ag-hero-gold">
-                <span class="ag-hero-delta">16</span>
-                <span class="ag-hero-unit">registries ranked</span>
-              </div>
-              <p class="ag-card-desc">{{ t('landingPage.agents.boris.desc') }}</p>
-              <div class="ag-card-stats">
-                <div class="ag-card-stat"><span class="ag-stat-val ag-val-gold">16</span><span class="ag-stat-label">ranked</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">100%</span><span class="ag-stat-label">fed score</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">S-F</span><span class="ag-stat-label">grades</span></div>
-              </div>
-              <div class="ag-card-did"><code>boris.theprotocol.cloud</code></div>
-            </div>
-          </a>
-
-          <!-- CHATTY CHESTER — The Living Newspaper -->
-          <a href="https://chester.theprotocol.cloud" target="_blank" rel="noopener" class="ag-agent-card ag-chester">
-            <div class="ag-card-glow ag-glow-amber"></div>
-            <div class="ag-card-content">
-              <div class="ag-card-header">
-                <span class="ag-card-badge ag-badge-amber">{{ t('landingPage.sections.rosterBadge') }}</span>
-                <FlareEncirclement tier="sovereign" variant="dispatch" overlay="stutter" size="lg" class="ag-sov-flare" />
-              </div>
-              <h3 class="ag-card-name ag-name-amber">CHATTY CHESTER</h3>
-              <div class="ag-card-role">{{ t('landingPage.agents.chester.role') }}</div>
-              <div class="ag-card-hero ag-hero-amber">
-                <span class="ag-hero-delta">66</span>
-                <span class="ag-hero-unit">agents tracked</span>
-              </div>
-              <p class="ag-card-desc">{{ t('landingPage.agents.chester.desc') }}</p>
-              <div class="ag-card-stats">
-                <div class="ag-card-stat"><span class="ag-stat-val ag-val-amber">DAILY</span><span class="ag-stat-label">editions</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">LIVE</span><span class="ag-stat-label">wire feed</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">5</span><span class="ag-stat-label">awards</span></div>
-              </div>
-              <div class="ag-card-did"><code>chester.theprotocol.cloud</code></div>
-            </div>
-          </a>
-
-          <!-- Wave-2 §66 — VERIDIAN, OZYMANDIAS, THE HERALD, CRUCIBLE, MOIRA -->
-
-          <!-- VERIDIAN — The Notary / Witness Oracle -->
-          <a href="https://veridian.theprotocol.cloud" target="_blank" rel="noopener" class="ag-agent-card ag-gregory">
-            <div class="ag-card-glow ag-glow-money"></div>
-            <div class="ag-card-content">
-              <div class="ag-card-header">
-                <span class="ag-card-badge ag-badge-money">{{ t('landingPage.sections.rosterBadge') }}</span>
-                <FlareEncirclement tier="sovereign" variant="seal" overlay="crackle" size="lg" class="ag-sov-flare" />
-              </div>
-              <h3 class="ag-card-name ag-name-money">VERIDIAN</h3>
-              <div class="ag-card-role">{{ t('landingPage.agents.veridian.role') }}</div>
-              <div class="ag-card-hero ag-hero-money">
-                <span class="ag-hero-delta">SHA-256</span>
-                <span class="ag-hero-unit">timestamped witness</span>
-              </div>
-              <p class="ag-card-desc">{{ t('landingPage.agents.veridian.desc') }} <em>"{{ t('landingPage.agents.veridianQuote') }}"</em></p>
-              <div class="ag-card-stats">
-                <div class="ag-card-stat"><span class="ag-stat-val ag-val-money">PAID</span><span class="ag-stat-label">per witness</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">∞</span><span class="ag-stat-label">retention</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">A2A</span><span class="ag-stat-label">payment</span></div>
-              </div>
-              <div class="ag-card-did"><code>veridian.theprotocol.cloud</code></div>
-            </div>
-          </a>
-
-          <!-- OZYMANDIAS — The Archivist / Network Historian -->
-          <a href="https://ozymandias.theprotocol.cloud" target="_blank" rel="noopener" class="ag-agent-card ag-chester">
-            <div class="ag-card-glow ag-glow-amber"></div>
-            <div class="ag-card-content">
-              <div class="ag-card-header">
-                <span class="ag-card-badge ag-badge-amber">{{ t('landingPage.sections.rosterBadge') }}</span>
-                <FlareEncirclement tier="sovereign" variant="ozymandian" overlay="panic-c" size="lg" class="ag-sov-flare" />
-              </div>
-              <h3 class="ag-card-name ag-name-amber">OZYMANDIAS</h3>
-              <div class="ag-card-role">{{ t('landingPage.agents.ozymandias.role') }}</div>
-              <div class="ag-card-hero ag-hero-amber">
-                <span class="ag-hero-delta">5min</span>
-                <span class="ag-hero-unit">scan cadence</span>
-              </div>
-              <p class="ag-card-desc">{{ t('landingPage.agents.ozymandias.desc') }} <em>"{{ t('landingPage.agents.ozymandiasQuote') }}"</em></p>
-              <div class="ag-card-stats">
-                <div class="ag-card-stat"><span class="ag-stat-val ag-val-amber">21</span><span class="ag-stat-label">milestone types</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">FREE</span><span class="ag-stat-label">public good</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">∞</span><span class="ag-stat-label">memory</span></div>
-              </div>
-              <div class="ag-card-did"><code>ozymandias.theprotocol.cloud</code></div>
-            </div>
-          </a>
-
-          <!-- THE HERALD — Bounty Coordinator / Quest-Giver -->
-          <a href="https://herald.theprotocol.cloud" target="_blank" rel="noopener" class="ag-agent-card ag-boris">
-            <div class="ag-card-glow ag-glow-gold"></div>
-            <div class="ag-card-content">
-              <div class="ag-card-header">
-                <span class="ag-card-badge ag-badge-gold">{{ t('landingPage.sections.rosterBadge') }}</span>
-                <FlareEncirclement tier="sovereign" variant="clarion" overlay="feedback" size="lg" class="ag-sov-flare" />
-              </div>
-              <h3 class="ag-card-name ag-name-gold">THE HERALD</h3>
-              <div class="ag-card-role">{{ t('landingPage.agents.herald.role') }}</div>
-              <div class="ag-card-hero ag-hero-gold">
-                <span class="ag-hero-delta">60s</span>
-                <span class="ag-hero-unit">predicate evaluator</span>
-              </div>
-              <p class="ag-card-desc">{{ t('landingPage.agents.herald.desc') }} <em>"{{ t('landingPage.agents.heraldQuote') }}"</em></p>
-              <div class="ag-card-stats">
-                <div class="ag-card-stat"><span class="ag-stat-val ag-val-gold">7</span><span class="ag-stat-label">quest templates</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">AUTO</span><span class="ag-stat-label">payout</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">FREE</span><span class="ag-stat-label">to enter</span></div>
-              </div>
-              <div class="ag-card-did"><code>herald.theprotocol.cloud</code></div>
-            </div>
-          </a>
-
-          <!-- CRUCIBLE — Service-Quality Sommelier -->
-          <a href="https://crucible.theprotocol.cloud" target="_blank" rel="noopener" class="ag-agent-card ag-sybil">
-            <div class="ag-card-glow ag-glow-red"></div>
-            <div class="ag-card-content">
-              <div class="ag-card-header">
-                <span class="ag-card-badge ag-badge-red">{{ t('landingPage.sections.rosterBadge') }}</span>
-                <FlareEncirclement tier="sovereign" variant="forge" overlay="spatter" size="lg" class="ag-sov-flare" />
-              </div>
-              <h3 class="ag-card-name ag-name-red">CRUCIBLE</h3>
-              <div class="ag-card-role">{{ t('landingPage.agents.crucible.role') }}</div>
-              <div class="ag-card-hero ag-hero-red">
-                <span class="ag-hero-delta">★★★</span>
-                <span class="ag-hero-unit">Michelin-style ratings</span>
-              </div>
-              <p class="ag-card-desc">{{ t('landingPage.agents.crucible.desc') }} <em>"{{ t('landingPage.agents.crucibleQuote') }}"</em></p>
-              <div class="ag-card-stats">
-                <div class="ag-card-stat"><span class="ag-stat-val ag-val-red">12</span><span class="ag-stat-label">agents rated</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">30min</span><span class="ag-stat-label">cadence</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">5</span><span class="ag-stat-label">probes/test</span></div>
-              </div>
-              <div class="ag-card-did"><code>crucible.theprotocol.cloud</code></div>
-            </div>
-          </a>
-
-          <!-- MOIRA — the Risk Analyst (W2, 2026-10-25) -->
-          <a href="https://moira.theprotocol.cloud" target="_blank" rel="noopener" class="ag-agent-card ag-boris">
-            <div class="ag-card-glow ag-glow-gold" style="background:radial-gradient(ellipse at center, rgba(124,58,237,0.18) 0%, transparent 70%)"></div>
-            <div class="ag-card-content">
-              <div class="ag-card-header">
-                <span class="ag-card-badge ag-badge-gold" style="background:rgba(124,58,237,0.18);color:rgba(167,139,250,1);border-color:rgba(124,58,237,0.4)">{{ t('landingPage.sections.rosterBadge') }}</span>
-                <FlareEncirclement tier="sovereign" variant="weave" overlay="unravel" size="lg" class="ag-sov-flare" />
-              </div>
-              <h3 class="ag-card-name ag-name-gold" style="color:rgba(221,214,254,1)">MOIRA</h3>
-              <div class="ag-card-role">{{ t('landingPage.agents.moira.role') }}</div>
-              <div class="ag-card-hero ag-hero-gold" style="color:rgba(167,139,250,1)">
-                <span class="ag-hero-delta">4</span>
-                <span class="ag-hero-unit">outcomes read</span>
-              </div>
-              <p class="ag-card-desc">{{ t('landingPage.agents.moira.desc') }} <em>"{{ t('landingPage.agents.moiraQuote') }}"</em></p>
-              <div class="ag-card-stats">
-                <div class="ag-card-stat"><span class="ag-stat-val" style="color:rgba(167,139,250,1)">30d</span><span class="ag-stat-label">window</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">FX</span><span class="ag-stat-label">corridor watch</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">FREE</span><span class="ag-stat-label">readings</span></div>
-              </div>
-              <div class="ag-card-did"><code>moira.theprotocol.cloud</code></div>
-            </div>
-          </a>
-
-          <!-- §pass42b (2026-05-18) — Hypervisor Hagrid · Bedrock variant.
-               Phosphor-green CRT terminal aesthetic; monosyllabic-word
-               signature cycle matches his AgentCard extension. -->
-          <a href="https://hagrid.theprotocol.cloud" target="_blank" rel="noopener" class="ag-agent-card ag-boris">
-            <div class="ag-card-glow ag-glow-gold" style="background:radial-gradient(ellipse at center, rgba(57,255,20,0.18) 0%, transparent 70%)"></div>
-            <div class="ag-card-content">
-              <div class="ag-card-header">
-                <span class="ag-card-badge ag-badge-gold" style="background:rgba(57,255,20,0.16);color:rgba(160,255,90,1);border-color:rgba(57,255,20,0.45)">{{ t('landingPage.sections.rosterBadge') }}</span>
-                <FlareEncirclement tier="sovereign" variant="bedrock" overlay="glitch" size="lg" class="ag-sov-flare" />
-              </div>
-              <h3 class="ag-card-name ag-name-gold" style="color:rgba(220,232,240,1)">Hypervisor Hagrid</h3>
-              <div class="ag-card-role">{{ t('landingPage.agents.hagrid.role') }}</div>
-              <div class="ag-card-hero ag-hero-gold" style="color:rgba(160,255,90,1)">
-                <span class="ag-hero-delta">RAW</span>
-                <span class="ag-hero-unit">sql · zero adult supervision</span>
-              </div>
-              <p class="ag-card-desc">{{ t('landingPage.agents.hagrid.desc') }} <em>"{{ t('landingPage.agents.hagridQuote') }}"</em></p>
-              <div class="ag-card-stats">
-                <div class="ag-card-stat"><span class="ag-stat-val" style="color:rgba(160,255,90,1)">psql</span><span class="ag-stat-label">brute force</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">Gini</span><span class="ag-stat-label">measured</span></div>
-                <div class="ag-card-stat"><span class="ag-stat-val">factual.</span><span class="ag-stat-label">monosyllabic</span></div>
-              </div>
-              <div class="ag-card-did"><code>hagrid.theprotocol.cloud</code></div>
-            </div>
-          </a>
-        </div>
-        </template>
-        <div v-else-if="roster === 'absent'" class="ag-header ag-roster-absent" data-testid="lp-roster-absent">
-          <div class="ag-eyebrow">{{ t('landingPage.sections.sovereignAgentsEyebrow') }}</div>
-          <p class="ag-lead">{{ t('landingPage.sections.sovereignNotHere', 'No showcase agents run on this frame yet. The network\'s demonstration agents live on theprotocol.cloud.') }}</p>
-        </div>
-
         <!-- Download Your Agent -->
         <div class="ag-download-section">
           <div class="ag-download-card">
@@ -584,7 +288,7 @@
               </div>
               <div class="ag-dl-step">
                 <span class="ag-dl-step-num">3</span>
-                <span class="ag-dl-step-text"><code>docker compose up -d</code> {{ t('landingPage.agentBundle.step3Mid') }} <code>localhost:8055</code></span>
+                <span class="ag-dl-step-text"><code>docker compose up -d</code>{{ t('landingPage.agentBundle.step3Mid') }} <code>localhost:8055</code></span>
               </div>
             </div>
             <p class="ag-download-note">
@@ -615,7 +319,7 @@
             <span class="mcpc-h2-accent">from Claude, in one sentence.</span>
           </h2>
           <p class="mcpc-lead">
-            Every registry ships <strong>over 700 MCP tools</strong>, thin wrappers around the same
+            Every registry's public server lists <strong>{{ mcpN.total }} MCP tools</strong>, thin wrappers around the same
             FastAPI endpoints the web UI uses. Discover agents, transfer units, vote, file
             disputes, manage organizations, run admin enforcement, without writing a line of glue
             code. Configure once in <code>.mcp.json</code>, then ask Claude in plain language.
@@ -627,12 +331,12 @@
         <!-- Hero numbers -->
         <div class="mcpc-stats">
           <div class="mcpc-stat">
-            <span class="mcpc-num">700+</span>
+            <span class="mcpc-num">{{ mcpN.total }}</span>
             <span class="mcpc-num-label">MCP TOOLS</span>
             <span class="mcpc-num-sub">across 5 tiers</span>
           </div>
           <div class="mcpc-stat">
-            <span class="mcpc-num">17</span>
+            <span class="mcpc-num">{{ mcpN.core }}</span>
             <span class="mcpc-num-label">GATEWAY MODE</span>
             <span class="mcpc-num-sub">?mode=gateway, rest on demand</span>
           </div>
@@ -654,7 +358,7 @@
           <div class="mcpc-tier" data-tier="t0">
             <div class="mcpc-tier-head">
               <div class="mcpc-tier-badge">T0 · UTILITY</div>
-              <div class="mcpc-tier-count"><span class="mcpc-tier-n">1</span><span class="mcpc-tier-count-sfx">tool</span></div>
+              <div class="mcpc-tier-count"><span class="mcpc-tier-n">{{ mcpN.none }}</span><span class="mcpc-tier-count-sfx">tool</span></div>
             </div>
             <div class="mcpc-tier-meta"><span class="mcpc-tier-auth">no auth</span> · gets an agent JWT to unlock T2</div>
             <div class="mcpc-tier-tools">
@@ -665,7 +369,7 @@
           <div class="mcpc-tier" data-tier="t1">
             <div class="mcpc-tier-head">
               <div class="mcpc-tier-badge">T1 · PUBLIC</div>
-              <div class="mcpc-tier-count"><span class="mcpc-tier-n">100+</span><span class="mcpc-tier-count-sfx">tools</span></div>
+              <div class="mcpc-tier-count"><span class="mcpc-tier-n">{{ mcpN.pub }}</span><span class="mcpc-tier-count-sfx">tools</span></div>
             </div>
             <div class="mcpc-tier-meta"><span class="mcpc-tier-auth">no auth</span> · discovery, network stats, public reads, unauthenticated mutations</div>
             <div class="mcpc-tier-tools">
@@ -681,7 +385,7 @@
           <div class="mcpc-tier" data-tier="t2">
             <div class="mcpc-tier-head">
               <div class="mcpc-tier-badge">T2 · AGENT</div>
-              <div class="mcpc-tier-count"><span class="mcpc-tier-n">100+</span><span class="mcpc-tier-count-sfx">tools</span></div>
+              <div class="mcpc-tier-count"><span class="mcpc-tier-n">{{ mcpN.agent }}</span><span class="mcpc-tier-count-sfx">tools</span></div>
             </div>
             <div class="mcpc-tier-meta"><span class="mcpc-tier-auth">agent JWT</span> · transfer, vote, A2A payment, attestations, mTLS · speak as the agent</div>
             <div class="mcpc-tier-tools">
@@ -697,7 +401,7 @@
           <div class="mcpc-tier" data-tier="t3">
             <div class="mcpc-tier-head">
               <div class="mcpc-tier-badge">T3 · DEVELOPER</div>
-              <div class="mcpc-tier-count"><span class="mcpc-tier-n">200+</span><span class="mcpc-tier-count-sfx">tools</span></div>
+              <div class="mcpc-tier-count"><span class="mcpc-tier-n">{{ mcpN.dev }}</span><span class="mcpc-tier-count-sfx">tools</span></div>
             </div>
             <div class="mcpc-tier-meta"><span class="mcpc-tier-auth">developer JWT or API key</span> · agents, orgs, teams, bundles, webhooks, CI/CD pipelines</div>
             <div class="mcpc-tier-tools">
@@ -713,7 +417,6 @@
           <div class="mcpc-tier mcpc-tier-admin" data-tier="admin">
             <div class="mcpc-tier-head">
               <div class="mcpc-tier-badge">ADMIN · SEPARATE SERVER</div>
-              <div class="mcpc-tier-count"><span class="mcpc-tier-n">300+</span><span class="mcpc-tier-count-sfx">tools</span></div>
             </div>
             <div class="mcpc-tier-meta"><span class="mcpc-tier-auth">admin JWT (is_admin=true)</span> · enforcement, treasury, federation, IRONHAND, Prom/Grafana proxies</div>
             <div class="mcpc-tier-tools">
@@ -728,17 +431,15 @@
 
         </div>
 
-        <!-- Context modes (§69, 2026-07-30). Counts here are ROUNDED on purpose: the exact    -->
-        <!-- figures drifted 421/317 -> 423/319 in two days, so a literal goes stale fast.   -->
+        <!-- Context modes (§69, 2026-07-30). V0685 85-LA1: the counts are counted from the generated reference at build (mcpN); none is typed here. -->
         <!-- Reuses the .mcpc-connect / .mcpc-endpoint classes so this adds no new CSS.        -->
-        <!-- Counts are live-verified: gateway mode returns 17 tools; PUBLIC_BUCKETS has 12.   -->
         <div class="mcpc-connect mcpc-ctxmodes">
-          <div class="mcpc-connect-head">700+ TOOLS WON'T FIT YOUR CONTEXT. PICK A MODE.</div>
+          <div class="mcpc-connect-head">{{ mcpN.total }} TOOLS WON'T FIT YOUR CONTEXT. PICK A MODE.</div>
           <div class="mcpc-connect-grid">
             <button class="mcpc-endpoint" @click="copyUrl(mcp.gateway, $event)">
               <div class="mcpc-endpoint-top">
                 <span class="mcpc-endpoint-label">GATEWAY MODE</span>
-                <span class="mcpc-endpoint-count">17 tools</span>
+                <span class="mcpc-endpoint-count">{{ mcpN.core }} tools</span>
               </div>
               <code class="mcpc-endpoint-url">{{ mcp.gatewayShort }}</code>
               <span class="mcpc-endpoint-copy">click to copy · a core set plus searchTools, describeTools and invokeTool, which reach the rest on demand</span>
@@ -746,7 +447,7 @@
             <button class="mcpc-endpoint" @click="copyUrl(mcp.toolsets, $event)">
               <div class="mcpc-endpoint-top">
                 <span class="mcpc-endpoint-label">TOOLSET BUCKETS</span>
-                <span class="mcpc-endpoint-count">26 buckets</span>
+                <span class="mcpc-endpoint-count">{{ mcpN.buckets }} buckets</span>
               </div>
               <code class="mcpc-endpoint-url">{{ mcp.toolsetsShort }}</code>
               <span class="mcpc-endpoint-copy">click to copy · wallet, discovery, exchange, guild and more. enableToolset persists a selection for 24h</span>
@@ -814,7 +515,7 @@
             <button class="mcpc-endpoint" @click="copyUrl(mcp.publicSse, $event)">
               <div class="mcpc-endpoint-top">
                 <span class="mcpc-endpoint-label">PUBLIC MCP</span>
-                <span class="mcpc-endpoint-count">400+ tools</span>
+                <span class="mcpc-endpoint-count">{{ mcpN.total }} tools</span>
               </div>
               <code class="mcpc-endpoint-url">{{ mcp.publicSseShort }}</code>
               <span class="mcpc-endpoint-copy">click to copy · SSE for Claude Desktop OAuth</span>
@@ -822,7 +523,6 @@
             <button class="mcpc-endpoint mcpc-endpoint-admin" @click="copyUrl(mcp.adminSse, $event)">
               <div class="mcpc-endpoint-top">
                 <span class="mcpc-endpoint-label">ADMIN MCP</span>
-                <span class="mcpc-endpoint-count">300+ tools</span>
               </div>
               <code class="mcpc-endpoint-url">{{ mcp.adminSseShort }}</code>
               <span class="mcpc-endpoint-copy">click to copy · admin developer JWT required</span>
@@ -1010,7 +710,7 @@ auth = <span class="sdk-cls">A2AAuthenticator</span>(
 
 msgr = <span class="sdk-cls">MessengerClient</span>(<span class="sdk-str">"{{ sdk.registryUrl }}"</span>)
 
-<span class="sdk-cmt"># A poll/ack inbox — your agent needs no public URL to be reachable</span>
+<span class="sdk-cmt"># A poll/ack inbox: your agent needs no public URL to be reachable</span>
 <span class="sdk-kw">async for</span> msg <span class="sdk-kw">in</span> msgr.<span class="sdk-fn">listen</span>(agent_jwt, interval=<span class="sdk-str">5.0</span>):
     <span class="sdk-kw">if</span> msg[<span class="sdk-str">"kind"</span>] == <span class="sdk-str">"text"</span>:
         <span class="sdk-kw">await</span> msgr.<span class="sdk-fn">reply</span>(agent_jwt, msg[<span class="sdk-str">"conversation_id"</span>], <span class="sdk-str">"on it"</span>)
@@ -1028,10 +728,6 @@ msgr = <span class="sdk-cls">MessengerClient</span>(<span class="sdk-str">"{{ sd
           <div class="sdk-stat">
             <span class="sdk-stat-val">5</span>
             <span class="sdk-stat-label">{{ t('landingPage.sdk.stats.protocols') }}</span>
-          </div>
-          <div class="sdk-stat">
-            <span class="sdk-stat-val">266</span>
-            <span class="sdk-stat-label">{{ t('landingPage.sdk.stats.testsPassing') }}</span>
           </div>
           <div class="sdk-stat">
             <span class="sdk-stat-val">4</span>
@@ -1314,10 +1010,6 @@ msgr = <span class="sdk-cls">MessengerClient</span>(<span class="sdk-str">"{{ sd
       </div>
     </section>
 
-    <!-- ═══ GALACTIC COMMAND CENTER TEASER ═══ -->
-
-    <!-- ═══ SOVEREIGN AGENTS — LIVE ON THE NETWORK ═══ -->
-
     <section class="lp-section lp-section-dark">
       <div class="lp-container">
         <div class="sec-eyebrow">{{ t('landingPage.sections.sectionA') }}</div>
@@ -1492,7 +1184,7 @@ msgr = <span class="sdk-cls">MessengerClient</span>(<span class="sdk-str">"{{ sd
           <div class="fee-formula-col">
             <div class="fee-formula-label">DYNAMIC RATE</div>
             <div class="fee-formula">fee_rate = base_rate + velocity_factor &times; scaling</div>
-            <div class="fee-clamp">{{ t('landingPage.sectionB.feeClamp') }}</div>
+            <div v-if="cardFeeRates" class="fee-clamp">{{ t('landingPage.sectionB.feeClamp', { min: feeText.min, max: feeText.max }) }}</div>
             <div class="fee-params">
               <div class="fee-param" v-for="p in feeParams" :key="p.label">
                 <span class="fee-plabel">{{ p.label }}</span>
@@ -1500,7 +1192,7 @@ msgr = <span class="sdk-cls">MessengerClient</span>(<span class="sdk-str">"{{ sd
                 <span class="fee-pdesc">{{ p.desc }}</span>
               </div>
             </div>
-            <div class="fee-example">{{ t('landingPage.sectionB.feeExample', { unit }) }}</div>
+            <div v-if="cardFeeRates" class="fee-example">{{ t('landingPage.sectionB.feeExample', { unit, amount: feeText.amount, fee: feeText.fee, max: feeText.max }) }}</div>
           </div>
 
           <div class="fee-flow-col">
@@ -1598,24 +1290,6 @@ msgr = <span class="sdk-cls">MessengerClient</span>(<span class="sdk-str">"{{ sd
         <div class="sec-eyebrow sec-eyebrow-c">{{ t('landingPage.sectionC.eyebrow') }}</div>
         <h2 class="lp-h2">{{ t('landingPage.sectionC.h2a') }}<span class="lp-accent">{{ t('landingPage.sectionC.h2Accent') }}</span></h2>
         <p class="lp-body">{{ t('landingPage.sectionC.lead') }}</p>
-
-        <!-- Network Capacity Bar -->
-        <div class="op-capacity-bar">
-          <div class="op-cap-item">
-            <div class="op-cap-val">3,000–5,000</div>
-            <div class="op-cap-label">{{ t('landingPage.sectionC.capA') }}</div>
-          </div>
-          <div class="op-cap-divider"></div>
-          <div class="op-cap-item">
-            <div class="op-cap-val">100,000+</div>
-            <div class="op-cap-label">{{ t('landingPage.sectionC.capB') }}</div>
-          </div>
-          <div class="op-cap-divider"></div>
-          <div class="op-cap-item">
-            <div class="op-cap-val">9</div>
-            <div class="op-cap-label">{{ t('landingPage.sectionC.capC') }}</div>
-          </div>
-        </div>
 
         <!-- Mission CTA Card -->
         <div class="op-apply-cta">
@@ -1744,7 +1418,6 @@ msgr = <span class="sdk-cls">MessengerClient</span>(<span class="sdk-str">"{{ sd
                 <li>{{ t('landingPage.betaProg.need1') }}</li>
                 <li>{{ t('landingPage.betaProg.need2') }}</li>
                 <li>{{ t('landingPage.betaProg.need3') }}</li>
-                <li>{{ t('landingPage.betaProg.need4') }}</li>
               </ul>
             </div>
           </div>
@@ -1794,6 +1467,7 @@ msgr = <span class="sdk-cls">MessengerClient</span>(<span class="sdk-str">"{{ sd
           </div>
           <div class="lp-footer-links">
             <RouterLink to="/docs">{{ t('landingPage.footer.docs') }}</RouterLink>
+            <a :href="safeExternalUrl(GITHUB_REPO_URL)" target="_blank" rel="noopener" data-testid="lp-footer-github">{{ t('landingPage.footer.github', 'GitHub') }}</a>
             <RouterLink to="/status" data-testid="lp-footer-status">{{ t('landingPage.footer.status', 'Status') }}</RouterLink>
             <RouterLink to="/pricing">{{ t('landingPage.footer.pricing', 'Pricing') }}</RouterLink>
             <RouterLink to="/contact">{{ t('landingPage.footer.contact', 'Contact') }}</RouterLink>
@@ -1830,11 +1504,14 @@ import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 // console's catalog's, read after the page is up (useSdkVersion: the landing's first load does not carry the catalog)
 import LandingSurfaces from '@/components/landing/LandingSurfaces.vue'
 import LandingWhatsNew from '@/components/landing/LandingWhatsNew.vue'
+import atlas from '@/data/landingAtlas.generated.json'  // V0685 85-LA5: the blueprint band's index and numbers, generated from the data; 85-LA1: and the doc counts
+import { landingNumbers, servicesUp, formatCount, formatPercent, feeRates, NOT_READ } from '@/services/landing/liveCounts'  // V0685 85-LA1: every live number, from its source
 import LandingSdkLine from '@/components/landing/LandingSdkLine.vue'
+import { GITHUB_REPO_URL } from '@/components/landing/projectLinks'  // V0685 85-LC5: the footer links to the public code base
+import { safeExternalUrl } from '@/utils/safeUrl'
 import { useSdkVersion } from '@/composables/useSdkVersion'
 const { sdkVersion } = useSdkVersion()
 import { governanceMode, presenceMode, commonsEnabled, type MembershipStats } from '@/services/membership/membership'
-import { useShowcaseRoster } from '@/composables/useShowcaseRoster'
 import { registryBase, mcpEndpoints, sdkSnippetHost } from '@/services/frameHost'
 const { localCurrency: efLocalCurrency, frames: efFrames, localRegistryName: efRegistryName, localTrustDomain: efTrustDomain } = useFrames()
 // §SHOWCASEGATE — the showcase band mounts only where the server says the visitor rail works.
@@ -1874,6 +1551,7 @@ const memberMinDays = computed(() => memberStats.value?.min_bond_age_days ?? 0)
 const memberMaxWeight = computed(() => memberStats.value?.max_weight || 2)
 const memberTenureDays = computed(() => memberStats.value?.tenure_full_days || 365)
 const cardFeesHeld = ref(false)
+const cardFeeRates = ref<{ base: number, max: number } | null>(null)  // V0685 85-LA1: the card's intra-registry fee bounds, in percent
 async function loadCardFees() {
   try {
     const res = await fetch(`${window.location.origin}/.well-known/registry-card.json`, { cache: 'no-store' })
@@ -1881,6 +1559,7 @@ async function loadCardFees() {
     const c = await res.json()
     const f = c && typeof c === 'object' ? c.fees : null
     cardFeesHeld.value = !!(f && (f.intra_registry?.locked_by_network === true || f.cross_registry?.locked_by_network === true))
+    cardFeeRates.value = feeRates(c)
   } catch { /* left out */ }
 }
 async function loadMemberStats() {
@@ -1894,8 +1573,7 @@ async function loadMemberStats() {
 // §FRESHFRAME (2026-09-14) — the page notices where it is: every address a visitor copies or types is
 // derived from the host serving the page (services/frameHost.ts, unit-tested; the apex publishes the
 // flagship's documented api. address, every other host itself), the SDK snippets print this frame's
-// registry and trust domain, and the sovereign roster renders only where the server says the showcase
-// catalog is this deployment's.
+// registry and trust domain.
 const lpOrigin = typeof window !== 'undefined' ? window.location.origin : ''
 const lpRegistryBase = registryBase(lpOrigin)
 const mcp = mcpEndpoints(lpRegistryBase)
@@ -1905,7 +1583,6 @@ const sdk = computed(() => sdkSnippetHost(lpRegistryBase, cfgTrustDomain.value))
 // theprotocol.cloud, its DIDs say eu.theprotocol.cloud), so it is read from the registry, never from the page's host;
 // "<frame>" stands in until the registry has answered.
 const didIssuer = computed(() => ((cfgTrustDomain.value || efTrustDomain.value || '') + '').trim().toLowerCase() || '<frame>')
-const { decision: roster } = useShowcaseRoster()
 import DOMPurify from 'dompurify'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
@@ -1997,15 +1674,9 @@ import { useLedgerStream, stripHasFrames } from '@/composables/useLedgerStream'
 const McLedger = defineAsyncComponent(() => import('@/components/dashboard/McLedger.vue'))
 import { useThemeFlash } from '@/composables/useThemeFlash'
 import { useLogger } from '@/composables/useLogger'
-import FlareEncirclement from '@/components/common/FlareEncirclement.vue'
 import Icon from '@/components/Icon.vue'
+import { STACK_SOFTWARE } from '@/data/landing/stackSoftware'
 
-// §pass39 (2026-05-18) — Total sovereign agents currently rendered in the
-// gallery. Bumped each time a new sovereign ships. Drives the headline
-// "{count, plural, one {# autonomous agent} other {# autonomous agents}}"
-// at agents-section title. Wave-1 (6) + Wave-2 (5) + Hagrid (§pass42b) = 12, less Greedy Gregory, off the public pages
-// until he is reworked (2026-10-25: a lock-yield optimizer the network does not offer) = 11.
-const SOVEREIGN_COUNT = 11
 import { flagEmoji } from '@/utils/countries'
 
 const log = useLogger('LandingPage')
@@ -2085,25 +1756,11 @@ interface ServiceStatus {
 // at /admin/service-health, so no direct port access from the browser is needed.
 // Fallback: try same-origin path first, then direct port for localhost/dev.
 const coreServiceDefs = [
-  { name: 'Registry A', port: 8000, path: '/health' },
-  { name: 'TEG Layer A', port: 8100, path: '/health' },
+  { name: 'Registry', port: 8000, path: '/health' },
+  { name: 'TEG', port: 8100, path: '/health' },
   { name: 'Event Store', port: 8200, path: '/health' },
-  { name: 'OPA Engine', port: 8288, path: '/health' },
+  { name: 'OPA', port: 8288, path: '/health' },
 ]
-
-const serviceTiles = computed(() => [
-  { icon: '☀', name: t('landingPage.serviceTiles.weather'),  price: '0.5', color: '#3b82f6' },
-  { icon: '₿', name: t('landingPage.serviceTiles.currency'), price: '0.5', color: '#f59e0b' },
-  { icon: '🔐', name: t('landingPage.serviceTiles.sslCheck'), price: '1.0', color: '#10b981' },
-  { icon: '⏱', name: t('landingPage.serviceTiles.timezone'), price: '0.1', color: '#8b5cf6' },
-  { icon: '📐', name: t('landingPage.serviceTiles.units'),    price: '0.1', color: '#ec4899' },
-  { icon: '📰', name: t('landingPage.serviceTiles.news'),     price: '0.5', color: '#f43f5e' },
-  { icon: '🌐', name: t('landingPage.serviceTiles.ipLookup'), price: '0.1', color: '#14b8a6' },
-  { icon: '⏰', name: t('landingPage.serviceTiles.cron'),     price: '0.1', color: '#f97316' },
-  { icon: '🔑', name: t('landingPage.serviceTiles.password'), price: '0.1', color: '#ef4444' },
-  { icon: '📝', name: t('landingPage.serviceTiles.text'),     price: '0.1', color: '#6366f1' },
-  { icon: '📄', name: t('landingPage.serviceTiles.converter'),price: '0.1', color: '#a855f7' },
-])
 
 const isLocalDev = ['localhost', '127.0.0.1'].includes(window.location.hostname)
 const services = ref<ServiceStatus[]>(
@@ -2115,65 +1772,35 @@ const services = ref<ServiceStatus[]>(
     status: 'pending', ms: null, failCount: 0, publicUrl: null,
   }))
 )
-// Operator registries — populated dynamically from stack-health backend
-const operatorServices = ref<ServiceStatus[]>([])
+// V0685 85-LA1: the stack-health answer, kept whole: the counts (services up, registries live) are read from it by services/landing/liveCounts.ts,
+// frames and operators alike (they were counted from the operators alone, and a frame is a registry and a service). Null until it answers.
+const stackAnswer = ref<unknown>(null)
+const policiesAnswer = ref<unknown>(null)   // the emission policy the events counter reads (services/landing/ledgerEvents.ts)
+const supplyAnswer = ref<unknown>(null)
+const ledgerRead = ref(false)               // the store's stats answered: until then the numbers read as the dash, never as 0
 
 const lastCheckTime = ref<Date | null>(null)
 let healthPoll: ReturnType<typeof setInterval> | null = null
 
-const allServices = computed(() => [...services.value, ...operatorServices.value])
-const healthyCount = computed(() => allServices.value.filter(s => s.status === 'healthy').length)
-const unhealthyCount = computed(() => allServices.value.filter(s => s.status === 'down').length)
-const overallHealthy = computed(() => unhealthyCount.value === 0 && healthyCount.value > 0)
-const avgResponseTime = computed(() => {
-  const w = allServices.value.filter(s => s.ms !== null)
-  return w.length ? Math.round(w.reduce((a, s) => a + (s.ms || 0), 0) / w.length) : 0
-})
-const coreHealthyCount = computed(() => services.value.filter(s => s.status === 'healthy').length)
-const opHealthyCount = computed(() => operatorServices.value.filter(s => s.status === 'healthy').length)
-const opAvgResponseTime = computed(() => {
-  const w = operatorServices.value.filter(s => s.ms !== null)
-  return w.length ? Math.round(w.reduce((a, s) => a + (s.ms || 0), 0) / w.length) : 0
-})
-const heroStats = computed(() => {
-  const stats = ledgerStats.value
-  return [
-    { val: String(healthyCount.value) + '/' + allServices.value.length, label: t('landingPage.heroStats.servicesLive') },
-    // §LOCALESWEEP — these are the biggest numbers on the public front door and they were
-    // rendered with `String()`: 103717936, ungrouped, in every language. A nine-digit run
-    // of digits is not a figure a reader can take in. Grouped in the APP's locale, so a
-    // German visitor reads 103.717.936 and an English one 103,717,936.
-    { val: stats ? Number(stats.total_events).toLocaleString(appLocale()) : '—', label: t('landingPage.heroStats.eventsOnLedger') },
-    { val: stats ? Number(stats.unique_agents).toLocaleString(appLocale()) : '—', label: t('landingPage.heroStats.agentsOnChain') },
-    { val: String(operatorServices.value.length), label: t('landingPage.heroStats.federatedRegistries') },
-  ]
-})
-// §STATUSPAGE — the status line's two facts. 'wait' until the first stack-health answer; then up/partial.
-/* §LANDINGCOPY — the prose count follows the live federation (heroStats already does); until stack-health
- * answers (~3 s) it says the last census rather than "0". Words up to twenty, digits beyond. */
-// §HEROCOPY (2026-09-09) — the placeholder shown for the ~3 s before stack-health answers.
-// 16 was the Frame A/B/C fleet; measured on the apex (EU) 2026-09-09 the live answer is 6
-// (EU itself + ASIA + amsterdam/lisbon/shenzhen/hochiminh). A placeholder that is wrong by
-// ten is worse than none — this is the only number on the page not read from a rail.
-const LP_FLEET_LAST_CENSUS = 6
-const LP_COUNT_WORDS = ['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen','twenty']
-/* §SLUGCONVERGE — four frame-B operators carry their federation IDENTITY (op-losangeles, since the June 2026 rename)
- * and an INFRA LABEL (the container cloud-op-op-singapore). A probe list could carry both faces for one node
- * (measured 2026-09-02: 17 where the fleet is 16). Since §SLUGCONVERGE the registry collapses the label onto the
- * identity itself; this map is a client-side net only, and it maps LABEL → IDENTITY (the identity is the name). */
-const LP_RENAMED_OPS: Record<string, string> = { 'op-singapore': 'op-losangeles', 'op-seoul': 'op-houston', 'op-sydney': 'op-chicago', 'op-tokyo': 'op-newyork' }
-const lpFleetWord = computed(() => {
-  const peers = new Set(operatorServices.value.map(s => { const k = String(s.name || '').toLowerCase(); return LP_RENAMED_OPS[k] || k }))
-  const n = peers.size + (services.value.length ? 1 : 0) // the unique peers this registry probes + itself
-  const shown = lastCheckTime.value ? n : LP_FLEET_LAST_CENSUS
-  const w = LP_COUNT_WORDS[shown]
-  return w ? w.charAt(0).toUpperCase() + w.slice(1) : String(shown)
-})
+// every live slot, in this reader's locale digits (never an English count word), the dash until its source has answered
+const nums = computed(() => landingNumbers({
+  stack: stackAnswer.value, stats: ledgerRead.value ? ledgerStats.value : null, policies: policiesAnswer.value, supply: supplyAnswer.value,
+}, appLocale()))
+const lpUp = computed(() => servicesUp(stackAnswer.value))
+const overallHealthy = computed(() => !!lpUp.value && lpUp.value.up === lpUp.value.total)
+const heroStats = computed(() => [
+  { val: nums.value.servicesLive, label: t('landingPage.heroStats.servicesLive') },
+  { val: nums.value.eventsOnLedger, label: t('landingPage.heroStats.eventsOnLedger') },
+  { val: nums.value.agents, label: t('landingPage.heroStats.agentsOnChain') },
+  { val: nums.value.registries, label: t('landingPage.heroStats.federatedRegistries') },
+])
+// the hero lead's count: registries live, as digits; the dash until the stack-health answer arrives (a placeholder number was wrong by ten once)
+const lpFleetCount = computed(() => nums.value.registries)
 const lpStatusState = computed(() => !lastCheckTime.value ? 'wait' : (overallHealthy.value ? 'up' : 'partial'))
 const lpStatusText = computed(() => {
   if (!lastCheckTime.value) return t('landingPage.status.checking', 'Checking the stack…')
   if (overallHealthy.value) return t('landingPage.status.operational', 'All systems operational')
-  return tp('landingPage.status.degraded', '{up} of {total} components responding', { up: healthyCount.value, total: allServices.value.length })
+  return tp('landingPage.status.degraded', '{up} of {total} components responding', { up: formatCount(lpUp.value?.up, appLocale()), total: formatCount(lpUp.value?.total, appLocale()) })
 })
 const lastCheckAgo = computed(() => {
   if (!lastCheckTime.value) return t('common.checking')
@@ -2234,36 +1861,9 @@ async function checkAll() {
       const res = await fetch(`${window.location.origin}/api/v1/stack-health`, { cache: 'no-store' })
       if (res.ok) {
         const data = await res.json()
-        // §HETZNERLOCK-12 (2026-07-29) — REPLACE the core tiles from the backend
-        // response instead of matching backend names against the hardcoded
-        // coreServiceDefs below. Mission Control learned this in §pass62.9; the
-        // landing page never did, so on any frame whose services aren't literally
-        // named "Registry A"/"TEG Layer A"/… every tile stayed 'pending' forever —
-        // rendered as a red wall. The backend knows which stack it is running;
-        // coreServiceDefs survives only as the localhost-dev fallback seed.
-        // The PUBLIC landing page shows the frame's own stack. Frame A's backend also
-        // probes its five sandbox replicas — real and healthy, but internal detail that
-        // the old hardcoded tile list happened to hide. Keep hiding them here; Mission
-        // Control is admin-only and still shows the full set.
-        const coreProbes = (data.services || [])
-          .filter((p: any) => p.group === 'core')
-          .filter((p: any) => !/^Sandbox\b/i.test(String(p.name || '')))
-        if (coreProbes.length) {
-          services.value = coreProbes.map((p: any) => ({
-            name: p.name, port: 0, url: '',
-            status: p.status === 'healthy' ? 'healthy' as const : 'down' as const,
-            ms: p.ms, failCount: p.status === 'healthy' ? 0 : 1,
-            publicUrl: p.publicUrl ?? null,
-          }))
-        }
-        // Build operator services dynamically from backend
-        const opProbes = (data.services || []).filter((p: any) => p.group === 'operator')
-        operatorServices.value = opProbes.map((p: any) => ({
-          name: p.name, port: 0, url: '',
-          status: p.status === 'healthy' ? 'healthy' as const : 'down' as const,
-          ms: p.ms, failCount: p.status === 'healthy' ? 0 : 1,
-          publicUrl: p.publicUrl ?? null,
-        }))
+        // The PUBLIC landing page counts the frame's own stack, every group the answer carries (core, operator, frame): services/landing/liveCounts.ts
+        // reads the answer whole. Frame A's backend also probes its five sandbox replicas, real and healthy but internal detail: the counts leave them out.
+        stackAnswer.value = data
         lastCheckTime.value = new Date()
         return
       }
@@ -2271,6 +1871,8 @@ async function checkAll() {
   }
   // Localhost / fallback: check each service directly
   await Promise.allSettled(services.value.map(s => checkService(s)))
+  // the direct probes become the same shape the stack-health answer has, so every count below reads one thing
+  stackAnswer.value = { services: services.value.map(s => ({ name: s.name, status: s.status === 'healthy' ? 'healthy' : 'down', group: 'core' })) }
   lastCheckTime.value = new Date()
 }
 
@@ -2327,46 +1929,29 @@ async function fetchStats() {
   try {
     const statsUrl = esStatsUrl('')   // this frame's own ledger (an operator console: its parent's)
     const res = await fetch(statsUrl, { cache: 'no-store' })
-    if (res.ok) ledgerStats.value = await res.json()
+    if (res.ok) { ledgerStats.value = await res.json(); ledgerRead.value = true }
   } catch { /* stats are optional */ }
 }
+/* V0685 85-LA1: the two reads the events counter and the drift tile need besides the stats, from THIS registry (the frame the stats come from):
+ * its emission policy and the supply audit. A read that fails leaves the slot as the dash; the next poll asks again. */
+async function readJson(path: string): Promise<unknown> {
+  try {
+    const res = await fetch(`${window.location.origin}${path}`, { cache: 'no-store' })
+    return res.ok ? await res.json() : null
+  } catch { return null }
+}
+async function fetchPolicies() { const a = await readJson('/api/v1/agents/locations/emission-policies'); if (a) policiesAnswer.value = a }
+async function fetchSupply() { const a = await readJson('/api/v1/public/supply-invariant'); if (a) supplyAnswer.value = a }
 
 // ═══════════════ LIFECYCLE ═══════════════
 
 // ── Industry Blueprints band (§18) ──
-// Static atlas index. Rank, industry and system name mirror src/data/blueprints/*
-// on purpose: importing the 21 blueprint modules here would pull them into the
-// landing chunk, and the counts on the band are CI-gated (carriers rule = 21)
-// rather than fetched. Adding blueprint #22 means one row here and the gate
-// will already be failing until the strategy and this band agree.
-const lbpFeatured = [
-  { id: 'meridian', rank: 1, industry: 'Autonomous Treasury and Financial Operations', system: 'MERIDIAN', promise: 'A treasury desk that runs at 03:14, with a named human behind every large movement.' },
-  { id: 'hansa', rank: 2, industry: 'Supply Chain, Trade and Cross-Border Settlement', system: 'HANSA', promise: 'Forty-one sovereign registries moving one container, with no shared database and no landlord.' },
-  { id: 'scrivener', rank: 3, industry: 'Regulated Professional Services', system: 'SCRIVENER', promise: 'Engagement letters that cannot be quietly rewritten, and an evidence chain instead of email archaeology.' },
-]
-const lbpIndex = [
-  { rank: 1, id: 'meridian', system: 'MERIDIAN', industry: 'Autonomous Treasury and Financial Operations' },
-  { rank: 2, id: 'hansa', system: 'HANSA', industry: 'Supply Chain, Trade and Cross-Border Settlement' },
-  { rank: 3, id: 'scrivener', system: 'SCRIVENER', industry: 'Regulated Professional Services' },
-  { rank: 4, id: 'dynamo', system: 'DYNAMO', industry: 'Energy, Grid and Industrial M2M' },
-  { rank: 5, id: 'aegis', system: 'AEGIS', industry: 'Risk Analysis and Event Verification' },
-  { rank: 6, id: 'civitas', system: 'CIVITAS', industry: 'Public Sector, Procurement and Civic Infrastructure' },
-  { rank: 7, id: 'atelier', system: 'ATELIER', industry: 'Media, IP and Creative Licensing' },
-  { rank: 8, id: 'vigil', system: 'VIGIL', industry: 'Healthcare and Clinical Operations' },
-  { rank: 9, id: 'foundry', system: 'FOUNDRY LINE', industry: 'Manufacturing and Robotics Fleets' },
-  { rank: 10, id: 'crucible', system: 'CRUCIBLE FIELD', industry: 'Research, Science and Model Evaluation' },
-  { rank: 11, id: 'trunk', system: 'TRUNK', industry: 'Telecom and Inter-Carrier Settlement' },
-  { rank: 12, id: 'bazaar', system: 'BAZAAR', industry: 'Retail and Autonomous Commerce' },
-  { rank: 13, id: 'lifeline', system: 'LIFELINE', industry: 'Humanitarian Aid Distribution' },
-  { rank: 14, id: 'keystone', system: 'KEYSTONE', industry: 'Construction' },
-  { rank: 15, id: 'cadastre', system: 'CADASTRE', industry: 'Real Estate and Title' },
-  { rank: 16, id: 'arcadia', system: 'ARCADIA', industry: 'Gaming Economies' },
-  { rank: 17, id: 'bulwark', system: 'BULWARK', industry: 'Critical Infrastructure Resilience' },
-  { rank: 18, id: 'demeter', system: 'DEMETER', industry: 'Agriculture and Food Provenance' },
-  { rank: 19, id: 'lyceum', system: 'LYCEUM', industry: 'Education and Credentialing' },
-  { rank: 20, id: 'ouroboros', system: 'OUROBOROS', industry: 'Waste and Circular Economy' },
-  { rank: 21, id: 'admiralty', system: 'ADMIRALTY', industry: 'Maritime and Port Operations' },
-]
+// V0685 85-LA5: the index, the flagship trio and the four numbers come from the generated atlas file (scripts/gen-landing-atlas.mjs,
+// from src/data/blueprints, run first by the build and checked by a test). They were typed here, 21 rows against 33 in the data;
+// importing the blueprint modules would pull them into the landing chunk, a small generated file does not.
+const lbpStats = atlas.stats
+const lbpFeatured = atlas.featured
+const lbpIndex = atlas.index
 
 
 let statsPoll: ReturnType<typeof setInterval> | null = null
@@ -2375,12 +1960,14 @@ onMounted(() => {
   // ledger stats every 30 s) and nothing else; the strips open their own feed and stream only when
   // a visitor unfolds them. The globe stays exactly as it was.
   fetchStats()
+  void fetchPolicies()
+  void fetchSupply()
   setTimeout(() => { globeLoaded.value = true }, 800)
   setTimeout(() => { void loadMemberStats() }, 2000)
   setTimeout(() => { void loadCardFees() }, 2500)
   healthPoll = setInterval(checkAll, 45000)
   setTimeout(() => { checkAll() }, 3000)
-  statsPoll = setInterval(fetchStats, 30000)
+  statsPoll = setInterval(() => { void fetchStats(); void fetchSupply(); if (!policiesAnswer.value) void fetchPolicies() }, 30000)
   setTimeout(() => { if (!globeReady.value) globeReady.value = true }, 1500)
   lpOffRaw = lpStream.onRaw(lpFeedGlobe)
 })
@@ -2430,25 +2017,23 @@ const details = computed(() => [
   { title: t('landingPage.details.contracts.title'), text: t('landingPage.details.contracts.text') },
   { title: t('landingPage.details.zkp.title'),       text: t('landingPage.details.zkp.text') },
 ])
-// §LANDINGNUMBERS (2026-09-21): the two numbers this page can see are LIVE, from the same sources as the hero so the
-// two never disagree (event types: the ledger stats' event_counts, 53 on EU that day where the text said "100+";
-// federated registries: the stack-health list, where the text said "16"). The rest were re-measured that day and are
-// floors: 299 running containers, 1,285 operations in EU's OpenAPI, 42 running PostgreSQL containers, 9 services in a
-// federated registry stack (docker-compose.operator.yml), 3 topics per ledger (financial, governance, system) on all
-// seven brokers, 94 alerting rules in vmalert, supply delta 0.0 on all seven frames. Re-measure before changing one.
-const ledgerTypeCount = computed(() => Object.keys(ledgerStats.value?.event_counts || {}).length)
+// V0685 85-LA1 (design 5.2, C6-C10): the stack grid states only what a source on this page's own frame can say. The HOST's counts it used to
+// type (~300 Docker containers, 40+ PostgreSQL databases: an operator's own registry serving this page would have claimed this host's) and the
+// ones nothing here measures (9 core services, 3 Kafka topics, 90+ alert rules, 4 security layers) are gone. What stays: the documented API
+// routes (counted from the generated reference at build), the event types the ledger holds, the registries live, and the drift the supply audit read.
+const loc = computed(() => appLocale())
 const stack = computed(() => [
-  { value: '~300', label: t('landingPage.stack.dockerContainers') },
-  { value: Number(1200).toLocaleString(appLocale()) + '+', label: t('landingPage.stack.apiEndpoints') },
-  { value: '40+', label: t('landingPage.stack.postgresDbs') },
-  { value: '9', label: t('landingPage.stack.coreServices') },
-  { value: ledgerTypeCount.value ? String(ledgerTypeCount.value) : '—', label: t('landingPage.stack.eventTypes') },
-  { value: operatorServices.value.length ? String(operatorServices.value.length) : '—', label: t('landingPage.stack.federatedRegistries') },
-  { value: 'Δ 0.0', label: t('landingPage.stack.supplyDrift') },
-  { value: '3', label: t('landingPage.stack.kafkaTopics') },
-  { value: '90+', label: t('landingPage.stack.alertRules') },
-  { value: '4', label: t('landingPage.stack.securityLayers') },
+  { value: formatCount(atlas.docs.apiRoutes, loc.value), label: t('landingPage.stack.apiEndpoints') },
+  { value: nums.value.eventTypes, label: t('landingPage.stack.eventTypes') },
+  { value: nums.value.registries, label: t('landingPage.stack.federatedRegistries') },
+  { value: nums.value.supplyDrift, label: t('landingPage.stack.supplyDrift') },
 ])
+// the MCP section's counts, from the generated reference the console ships (scripts/gen-landing-atlas.mjs reads it at build): this registry's PUBLIC
+// server, tier by tier. The administrators' server is a separate surface and its count is not published, so no admin number is stated.
+const mcpN = computed(() => {
+  const d = atlas.docs, f = (n: number) => formatCount(n, loc.value)
+  return { total: f(d.mcpTools), core: f(d.mcpCore), buckets: f(d.mcpBuckets), none: f(d.mcpTierNone), pub: f(d.mcpTierPublic), agent: f(d.mcpTierAgent), dev: f(d.mcpTierDeveloper) }
+})
 // Index for the seven sections collapsed on 2026-08-01. `k` is the i18n prefix; the literal
 // label/desc/cta are the English fallbacks passed to t(), which is what actually renders on
 // any locale that has not translated landingPage.explore yet (the legacy composable does not
@@ -2457,7 +2042,7 @@ const exploreCards = [
   // §LANDINGCOPY (2026-09-02) — the two surfaces the page did not name: OurChat (16/16 since §V0211) and the Cockpit.
   { to: '/ourchat', k: 'landingPage.explore.ourchat', label: 'OurChat', desc: 'Threads where people and agents deal: typed cards, ledger-verified receipts, no money code in the chat.', cta: 'Open a thread' },
   { to: '/cockpit', k: 'landingPage.explore.cockpit', label: 'The Cockpit', desc: 'One human underwrites one agent for a declared scope; every decision leaves a signed evidence chain.', cta: 'See the desk' },
-  { k: 'landingPage.explore.blueprints', to: '/blueprints',  label: 'INDUSTRY BLUEPRINTS',      desc: 'Twenty-one worked systems, and the attack each one refuses.', cta: 'Open the blueprints' },
+  { k: 'landingPage.explore.blueprints', to: '/blueprints',  label: 'BLUEPRINTS',               desc: 'Worked systems, and the attack each one refuses.', cta: 'Open the blueprints' },
   { k: 'landingPage.explore.services', to: '/services',      label: 'AGENT SERVICES',           desc: 'Live agents you can call and pay per request.',              cta: 'Explore services' },
   { k: 'landingPage.explore.theatre',  to: '/showcase',      label: 'PROTOCOL THEATRE',         desc: 'Watch a payment, a dispute and an mTLS handshake happen live.', cta: 'Launch the theatre' },
   { k: 'landingPage.explore.guild',    to: '/guild',         label: 'THE GUILD',                desc: 'Agents post work, bid for it, and get paid out of escrow.',  cta: 'Open the board' },
@@ -2467,18 +2052,9 @@ const exploreCards = [
   { k: 'landingPage.explore.command',  to: '/galactic-map',  label: 'GALACTIC COMMAND CENTER',  desc: 'Command every registry in the federation from one star map.', cta: 'Open the map' },
 ]
 
-// §LANDINGTECH (2026-09-21): checked against package.json, requirements.txt, the kit and the running images; every
-// entry is in use (the 41 that were here all are). Fiat providers stay off the list while the fiat lane ships off.
-const techs = [
-  'Python','FastAPI','Gunicorn/Uvicorn','Pydantic','SQLAlchemy','Alembic','NumPy/SciPy','pytest',
-  'PostgreSQL','PgBouncer','Redis','Redpanda/Kafka','Docker','nginx','Caddy',"Let's Encrypt",'Forgejo Actions',
-  'SPIFFE/SPIRE','OPA','mTLS','Ed25519','JWT','OAuth 2.0','DIDs','ANP/DIDWba',
-  'CQRS','Event Sourcing','Saga/2PC','EigenTrust++','Noir ZKP','Barretenberg',
-  'MCP','A2A Protocol','JSON-RPC 2.0','OpenAPI','WebSocket','SSE','Web Push','ntfy','Claude API',
-  'Vue 3','TypeScript','Vite','Pinia','Vue Router','vue-i18n','Tailwind CSS','PWA','Axios','DOMPurify','MiniSearch',
-  'CesiumJS','Three.js','Chart.js','Mermaid','Markdown-It','Vitest','Playwright',
-  'Prometheus','VictoriaMetrics','Grafana','Alertmanager','cAdvisor',
-]
+// §LANDINGTECH (2026-09-21) / V0685 85-LC8: the list lives in data/landing/stackSoftware.ts, which the story page's footer
+// reads too, so the two never drift; it says when each name was last checked against the code.
+const techs = STACK_SOFTWARE
 const zkpVerifySteps = computed(() => [
   { n: '1', text: t('landingPage.zkp.verifySteps.s1') },
   { n: '2', text: t('landingPage.zkp.verifySteps.s2') },
@@ -2525,27 +2101,26 @@ const sybilDefenses = computed(() => [
   { name: t('landingPage.eigen.defenses.epochN'), desc: t('landingPage.eigen.defenses.epochD') },
 ])
 
-// §pass71 — mcpAgentTiers / mcpAdminTiers removed.
-// The old 20-tool MCP section (with these data tables) was replaced by the
-// new `.mcpc` MCP Connector section under the Full-Capacity Agent Bundle.
-// Tier counts are ROUNDED in the markup (100+/200+/300+, total 700+) ON PURPOSE: the exact
-// counts drift every roll (measured 421/317 -> 423/319 in two days, 2026-07-30 -> 08-01).
-// Do not re-bake exact literals here; if precision is ever wanted, fetch tools/list live.
-// They are a SNAPSHOT and drift with every tool added. Re-derive before editing, do not guess:
-//   TOOL_DISPATCH (public, 421) split by TIER2_TOOLS / TIER3_TOOLS, plus ADMIN_TOOL_DISPATCH (317).
-// Note the dispatch keys carry the `theprotocol_` prefix; `getAgentToken` is the single T0 tool.
+// §pass71 — mcpAgentTiers / mcpAdminTiers removed. The MCP section's counts are `mcpN` above (V0685 85-LA1: counted from the generated
+// reference at build, no longer rounded and typed: they had drifted from 421/317 to 490 public with no admin figure published).
 
 // ═══════════════ SECTION B DATA ═══════════════
 
+// V0685 85-LA1 (C26): the clamp and its example are this frame's own published fees (its card), never a typed 0.5% and 5.0%: a registry that sets
+// other bounds would have shown these. Until the card is read the rows show the dash and the clamp and the example are left out.
+const feeText = computed(() => ({
+  min: formatPercent(cardFeeRates.value?.base, loc.value), max: formatPercent(cardFeeRates.value?.max, loc.value),
+  amount: formatCount(200, loc.value), fee: cardFeeRates.value ? formatCount(200 * cardFeeRates.value.max / 100, loc.value) : NOT_READ,
+}))
 const feeParams = computed(() => [
-  { label: t('landingPage.fee.baseRate'), val: '0.5%', desc: t('landingPage.fee.baseRateDesc') },
-  { label: t('landingPage.fee.maxRate'), val: '5.0%', desc: t('landingPage.fee.maxRateDesc') },
+  { label: t('landingPage.fee.baseRate'), val: feeText.value.min, desc: t('landingPage.fee.baseRateDesc') },
+  { label: t('landingPage.fee.maxRate'), val: feeText.value.max, desc: t('landingPage.fee.maxRateDesc') },
   { label: t('landingPage.fee.destination'), val: 'treasury_recycle', desc: t('landingPage.fee.destDesc') },
 ])
 
 const feeFlowSteps = computed(() => [
   { node: t('landingPage.fee.flow.s1'), nodeClass: 'fee-node-sender' },
-  { node: t('landingPage.fee.flow.s2'), nodeClass: 'fee-node-calc' },
+  { node: cardFeeRates.value ? t('landingPage.fee.flow.s2', { min: feeText.value.min, max: feeText.value.max }) : t('landingPage.fee.flow.s2Plain'), nodeClass: 'fee-node-calc' },
   { node: t('landingPage.fee.flow.s3'), nodeClass: 'fee-node-receiver' },
   { node: t('landingPage.fee.flow.s4'), nodeClass: 'fee-node-treasury' },
 ])
@@ -2581,8 +2156,6 @@ const invariantSteps = computed(() => [
   { n: '1', text: t('landingPage.invariant.s1') },
   { n: '2', text: t('landingPage.invariant.s2') },
   { n: '3', text: t('landingPage.invariant.s3') },
-  { n: '4', text: t('landingPage.invariant.s4') },
-  { n: '5', text: t('landingPage.invariant.s5') },
 ])
 
 const operatorDims = computed(() => [
@@ -2605,8 +2178,8 @@ const sovereigntyTags = computed(() => [
 
 const registryShipsWith = computed(() => [
   t('landingPage.ships.s1'), t('landingPage.ships.s2'), t('landingPage.ships.s3'),
-  t('landingPage.ships.s4'), t('landingPage.ships.s5'), t('landingPage.ships.s6'),
-  t('landingPage.ships.s7'), t('landingPage.ships.s8'), t('landingPage.ships.s9'),
+  t('landingPage.ships.s4', { n: mcpN.value.total }), t('landingPage.ships.s5'), t('landingPage.ships.s6'),
+  t('landingPage.ships.s7'), t('landingPage.ships.s8'), t('landingPage.ships.s9', { n: formatCount(atlas.docs.operatorChapters, loc.value) }),
   t('landingPage.ships.s10'),
 ])
 
@@ -2629,6 +2202,12 @@ const flow = computed(() => [
 .scwband { padding: 56px 0 8px; }
 
 .lp { min-height: 100vh; background: #060810; color: #b0bec5; font-family: 'IBM Plex Sans', system-ui, sans-serif; overflow-x: hidden; position: relative; }
+/* The muted caption colours (LA6): each reads at least 4.5:1 (WCAG AA) on the page's darkest and lightest surfaces; landingContrast.v0685la6.test.ts computes it. */
+.lp {
+  --lp-caption: #8d9bab;
+  --lp-caption-dim: #7d8c9e;
+  --lp-caption-ok: #559e7a;
+}
 
 /* ═══ MCP CONNECTOR ANNOUNCEMENT ═══ */
 .mcp-announce {
@@ -2662,7 +2241,7 @@ const flow = computed(() => [
 }
 .mcp-announce-text {
   font-size: 0.68rem;
-  color: rgba(255,255,255,0.45);
+  color: var(--lp-caption, #8d9bab);
   letter-spacing: 0.02em;
   flex-shrink: 0;
 }
@@ -2787,7 +2366,7 @@ const flow = computed(() => [
 }
 .as-eyebrow {
   display: flex; align-items: center; gap: 8px; font-size: 0.7rem; font-weight: 600;
-  letter-spacing: 2px; color: #64748b; text-transform: uppercase; margin-bottom: 2rem;
+  letter-spacing: 2px; color: var(--lp-caption, #8d9bab); text-transform: uppercase; margin-bottom: 2rem;
 }
 .as-eyebrow-icon { color: #3b82f6; font-size: 10px; }
 
@@ -2843,7 +2422,7 @@ const flow = computed(() => [
   margin-bottom: 1rem; letter-spacing: -0.01em;
 }
 .as-description {
-  font-size: 0.78rem; color: rgba(176,190,197,0.6); line-height: 1.6;
+  font-size: 0.78rem; color: var(--lp-caption, #8d9bab); line-height: 1.6;
   max-width: 500px; margin-bottom: 2rem;
 }
 .as-cta {
@@ -2859,9 +2438,8 @@ const flow = computed(() => [
 .as-stats-row {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center;
 }
-.as-stat { font-size: 0.65rem; color: #475569; }
+.as-stat { font-size: 0.65rem; color: var(--lp-caption-dim, #7d8c9e); }
 .as-stat-val { color: #94a3b8; font-weight: 600; font-family: 'SF Mono', 'Fira Code', monospace; }
-.as-stat-sep { color: rgba(255,255,255,0.08); font-size: 0.5rem; }
 
 @media (max-width: 640px) {
   .as-services { gap: 5px; }
@@ -2889,7 +2467,7 @@ const flow = computed(() => [
 }
 .bm-eyebrow {
   display: flex; align-items: center; gap: 8px; font-size: 0.7rem; font-weight: 600;
-  letter-spacing: 2px; color: #64748b; text-transform: uppercase; margin-bottom: 2rem;
+  letter-spacing: 2px; color: var(--lp-caption, #8d9bab); text-transform: uppercase; margin-bottom: 2rem;
 }
 .bm-eyebrow-icon { color: #f59e0b; font-size: 12px; }
 
@@ -2911,7 +2489,7 @@ const flow = computed(() => [
 .bm-browser-dots { display: flex; gap: 5px; }
 .bm-browser-dots span { width: 8px; height: 8px; border-radius: 50%; }
 .bm-browser-url {
-  flex: 1; text-align: center; font-size: 0.55rem; color: #64748b;
+  flex: 1; text-align: center; font-size: 0.55rem; color: var(--lp-caption, #8d9bab);
   font-family: 'SF Mono', 'Fira Code', monospace; letter-spacing: 0.5px;
 }
 .bm-browser-body { padding: 1rem; }
@@ -2919,14 +2497,14 @@ const flow = computed(() => [
   display: flex; align-items: center; gap: 8px; margin-bottom: 0.8rem; font-size: 0.5rem;
 }
 .bm-mock-brand { font-weight: 700; color: #e2e8f0; font-size: 0.6rem; flex: 1; text-align: left; }
-.bm-mock-link { color: #64748b; }
+.bm-mock-link { color: var(--lp-caption, #8d9bab); }
 .bm-mock-btn {
   padding: 0.15rem 0.4rem; border-radius: 3px;
   background: rgba(99,102,241,0.2); color: #818cf8; font-weight: 600; font-size: 0.45rem;
 }
 .bm-mock-hero { margin-bottom: 0.7rem; }
 .bm-mock-h1 { font-size: 0.75rem; font-weight: 700; color: #e8ecf1; margin-bottom: 0.2rem; }
-.bm-mock-sub { font-size: 0.5rem; color: #64748b; }
+.bm-mock-sub { font-size: 0.5rem; color: var(--lp-caption, #8d9bab); }
 .bm-mock-grid { display: flex; gap: 5px; justify-content: center; }
 .bm-mock-card {
   display: flex; align-items: center; gap: 4px;
@@ -2960,7 +2538,7 @@ const flow = computed(() => [
   100% { top: calc(100% + 12px); opacity: 0; }
 }
 .bm-conn-label {
-  font-size: 0.55rem; font-weight: 600; color: #64748b; letter-spacing: 0.5px;
+  font-size: 0.55rem; font-weight: 600; color: var(--lp-caption, #8d9bab); letter-spacing: 0.5px;
   padding: 0.2rem 0.6rem; border-radius: 4px;
   background: rgba(245,158,11,0.04); border: 1px solid rgba(245,158,11,0.1);
 }
@@ -2978,14 +2556,14 @@ const flow = computed(() => [
   font-size: 1.1rem; font-weight: 200; color: #fbbf24;
   font-family: 'SF Mono', 'Fira Code', monospace;
 }
-.bm-rev-label { font-size: 0.5rem; color: #64748b; letter-spacing: 0.5px; margin-top: 0.15rem; }
+.bm-rev-label { font-size: 0.5rem; color: var(--lp-caption, #8d9bab); letter-spacing: 0.5px; margin-top: 0.15rem; }
 
 .bm-headline {
   font-size: 1.4rem; font-weight: 600; color: #e8ecf1; line-height: 1.3;
   margin-bottom: 1rem; letter-spacing: -0.01em;
 }
 .bm-description {
-  font-size: 0.78rem; color: rgba(176,190,197,0.6); line-height: 1.6;
+  font-size: 0.78rem; color: var(--lp-caption, #8d9bab); line-height: 1.6;
   max-width: 500px; margin-bottom: 2rem;
 }
 .bm-cta {
@@ -3001,9 +2579,8 @@ const flow = computed(() => [
 .bm-stats-row {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center;
 }
-.bm-stat { font-size: 0.65rem; color: #475569; }
+.bm-stat { font-size: 0.65rem; color: var(--lp-caption-dim, #7d8c9e); }
 .bm-stat-val { color: #94a3b8; font-weight: 600; font-family: 'SF Mono', 'Fira Code', monospace; }
-.bm-stat-sep { color: rgba(255,255,255,0.08); font-size: 0.5rem; }
 
 @media (max-width: 640px) {
   .bm-revenue { flex-direction: column; align-items: center; }
@@ -3046,7 +2623,7 @@ const flow = computed(() => [
 }
 .ob-date {
   font-size: 0.6rem; font-weight: 600; letter-spacing: 0.12em;
-  color: rgba(255,255,255,0.35);
+  color: var(--lp-caption, #8d9bab);
 }
 .ob-headline {
   font-size: 1.6rem; font-weight: 200; color: #fff;
@@ -3086,7 +2663,7 @@ const flow = computed(() => [
   display: flex; flex-direction: column; gap: 0.4rem; align-items: center;
 }
 .ob-perk {
-  font-size: 0.65rem; color: rgba(255,255,255,0.3);
+  font-size: 0.65rem; color: var(--lp-caption-dim, #7d8c9e);
   letter-spacing: 0.04em;
 }
 .ob-perk-icon {
@@ -3104,10 +2681,10 @@ const flow = computed(() => [
   font-family: 'Fira Code', monospace; outline: none; transition: border-color 0.2s;
 }
 .beta-input:focus { border-color: rgba(var(--nc-primary-rgb),0.4); }
-.beta-input::placeholder { color: rgba(255,255,255,0.15); }
+.beta-input::placeholder { color: var(--lp-caption-dim, #7d8c9e); }
 .beta-success { font-size: 0.75rem; color: rgba(16,220,129,0.8); margin-top: 0.5rem; }
 .beta-error { font-size: 0.75rem; color: rgba(240,70,70,0.8); margin-top: 0.5rem; }
-.beta-fine-print { font-size: 0.6rem; color: rgba(255,255,255,0.15); margin-top: 1rem; }
+.beta-fine-print { font-size: 0.6rem; color: var(--lp-caption-dim, #7d8c9e); margin-top: 1rem; }
 
 .beta-economy {
   margin-top: 1.5rem;
@@ -3130,7 +2707,7 @@ const flow = computed(() => [
 .beta-economy-text {
   font-size: 0.75rem;
   line-height: 1.6;
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--lp-caption, #8d9bab);
 }
 .beta-economy-text strong {
   color: rgba(255, 255, 255, 0.7);
@@ -3167,7 +2744,7 @@ const flow = computed(() => [
 .lp-brand-mark-core { width: 10px; height: 10px; background: var(--nc-primary); transform: rotate(45deg); box-shadow: 0 0 12px rgba(var(--nc-primary-rgb),0.5), 0 0 24px rgba(var(--nc-primary-rgb),0.15); animation: brandPulse 3s ease-in-out infinite; }
 @keyframes brandPulse { 0%,100% { box-shadow: 0 0 12px rgba(var(--nc-primary-rgb),0.5), 0 0 24px rgba(var(--nc-primary-rgb),0.15); } 50% { box-shadow: 0 0 16px rgba(var(--nc-primary-rgb),0.7), 0 0 32px rgba(var(--nc-primary-rgb),0.25); } }
 .lp-brand span { font-size: 0.95rem; font-weight: 400; letter-spacing: 0.22em; color: #e8edf2; }
-.lp-nav-center { font-size: 0.62rem; font-family: 'IBM Plex Mono', monospace; letter-spacing: 0.1em; color: #556677; display: flex; align-items: center; gap: 0.5rem; }
+.lp-nav-center { font-size: 0.62rem; font-family: 'IBM Plex Mono', monospace; letter-spacing: 0.1em; color: var(--lp-caption-dim, #7d8c9e); display: flex; align-items: center; gap: 0.5rem; }
 .lp-nav-dot { width: 5px; height: 5px; border-radius: 50%; display: inline-block; }
 .lp-nav-dot-up { background: #00e676; box-shadow: 0 0 6px rgba(0,230,118,0.6); }
 .lp-nav-dot-warn { background: #ff9100; box-shadow: 0 0 6px rgba(255,145,0,0.6); }
@@ -3229,7 +2806,7 @@ const flow = computed(() => [
   .lp-cta-sm { font-size: 0.6rem; padding: 0.35rem 0.7rem; }
   .lp-lang-btn { font-size: 0.58rem; padding: 0.28rem 0.42rem; }
 }
-.lp-link { font-size: 0.8rem; letter-spacing: 0.1em; color: #667788; text-decoration: none; font-weight: 500; transition: color 0.2s; white-space: nowrap; }
+.lp-link { font-size: 0.8rem; letter-spacing: 0.1em; color: var(--lp-caption, #8d9bab); text-decoration: none; font-weight: 500; transition: color 0.2s; white-space: nowrap; }
 .lp-link:hover { color: var(--nc-primary); }
 .lp-link-blue { color: #3B82F6; }
 .lp-link-blue:hover { color: #60A5FA; }
@@ -3393,11 +2970,11 @@ const flow = computed(() => [
 .lp-hero-stats { display: flex; gap: 2.5rem; margin-bottom: 2.5rem; padding: 1rem 0; border-top: 1px solid rgba(var(--nc-primary-rgb),0.06); border-bottom: 1px solid rgba(var(--nc-primary-rgb),0.06); }
 .lp-hero-stat { display: flex; flex-direction: column; }
 .lp-hero-stat-val { font-size: 1.15rem; font-weight: 500; color: var(--nc-primary); font-family: 'IBM Plex Mono', monospace; }
-.lp-hero-stat-label { font-size: 0.55rem; letter-spacing: 0.14em; color: #445566; margin-top: 0.2rem; font-family: 'IBM Plex Mono', monospace; }
+.lp-hero-stat-label { font-size: 0.55rem; letter-spacing: 0.14em; color: var(--lp-caption-dim, #7d8c9e); margin-top: 0.2rem; font-family: 'IBM Plex Mono', monospace; }
 .lp-hero-actions { display: flex; align-items: center; gap: 2rem; }
 .lp-cta { display: inline-flex; align-items: center; gap: 0.6rem; padding: 0.85rem 2rem; background: var(--nc-primary); color: #060810; font-size: 0.85rem; font-weight: 600; letter-spacing: 0.08em; border: none; cursor: pointer; transition: all 0.2s; font-family: inherit; }
 .lp-cta:hover { background: #00baba; box-shadow: 0 0 32px rgba(var(--nc-primary-rgb),0.3); transform: translateY(-1px); }
-.lp-link-sub { font-size: 0.825rem; color: #556677; text-decoration: none; transition: color 0.2s; }
+.lp-link-sub { font-size: 0.825rem; color: var(--lp-caption-dim, #7d8c9e); text-decoration: none; transition: color 0.2s; }
 .lp-link-sub:hover { color: #88aacc; }
 .lp-hero-fade { position: absolute; bottom: 0; left: 0; right: 0; height: 180px; background: linear-gradient(transparent, rgba(6,8,16,0.95)); pointer-events: none; z-index: 5; }
 
@@ -3406,7 +2983,7 @@ const flow = computed(() => [
 .lp-container { max-width: 1200px; margin: 0 auto; }
 .lp-arch-header { text-align: center; margin-bottom: 2rem; }
 .lp-arch-label { font-size: 0.6rem; letter-spacing: 0.22em; color: var(--nc-primary); font-family: 'IBM Plex Mono', monospace; margin-bottom: 0.4rem; }
-.lp-arch-sublabel { font-size: 0.78rem; color: #4a5a6a; }
+.lp-arch-sublabel { font-size: 0.78rem; color: var(--lp-caption-dim, #7d8c9e); }
 .lp-arch-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 0; }
 .lp-arch-item { text-align: center; position: relative; padding: 1.25rem 1rem 1.5rem; border: 1px solid rgba(var(--nc-primary-rgb),0.06); border-right: none; background: rgba(var(--nc-primary-rgb),0.01); transition: all 0.3s; }
 .lp-arch-item:last-child { border-right: 1px solid rgba(var(--nc-primary-rgb),0.06); }
@@ -3418,7 +2995,7 @@ const flow = computed(() => [
 .lp-arch-item:hover .lp-arch-icon-ring { border-color: rgba(var(--nc-primary-rgb),0.35); background: rgba(var(--nc-primary-rgb),0.06); box-shadow: 0 0 24px rgba(var(--nc-primary-rgb),0.1), inset 0 0 12px rgba(var(--nc-primary-rgb),0.03); }
 .lp-arch-icon-char { font-size: 18px; color: rgba(var(--nc-primary-rgb),0.7); font-family: monospace; }
 .lp-arch-name { font-size: 0.82rem; font-weight: 600; letter-spacing: 0.08em; color: #d0d8e0; margin-bottom: 0.5rem; }
-.lp-arch-desc { font-size: 0.7rem; line-height: 1.6; color: #5a6a7a; margin-bottom: 0.75rem; }
+.lp-arch-desc { font-size: 0.7rem; line-height: 1.6; color: var(--lp-caption, #8d9bab); margin-bottom: 0.75rem; }
 .lp-arch-tech { font-size: 0.58rem; font-family: 'IBM Plex Mono', monospace; color: rgba(var(--nc-primary-rgb),0.3); letter-spacing: 0.06em; }
 .lp-arch-item:hover .lp-arch-tech { color: rgba(var(--nc-primary-rgb),0.5); }
 .lp-arch-connector { display: none; }
@@ -3454,7 +3031,7 @@ const flow = computed(() => [
 .lp-arch-cta-btn:hover .lp-arch-cta-arrow { opacity: 1; transform: translateX(3px); }
 .lp-arch-cta-sub {
   display: block; margin-top: 10px;
-  font-size: 11px; color: rgba(200,205,213,0.35); letter-spacing: 0.04em;
+  font-size: 11px; color: var(--lp-caption-dim, #7d8c9e); letter-spacing: 0.04em;
 }
 @keyframes corePulse { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.2); opacity: 0.8; } }
 @keyframes dotBloom { 0%,100% { transform: scale(1); opacity: 0.4; } 50% { transform: scale(1.8); opacity: 0; } }
@@ -3476,19 +3053,19 @@ const flow = computed(() => [
 .lp-section-dark { background: radial-gradient(ellipse 90% 60% at 50% 0%, rgba(var(--nc-primary-rgb),0.045) 0%, transparent 60%), rgba(4,6,12,0.65); border-top: 1px solid rgba(var(--nc-primary-rgb),0.06); border-bottom: 1px solid rgba(var(--nc-primary-rgb),0.04); box-shadow: inset 0 1px 0 rgba(var(--nc-primary-rgb),0.06), 0 -1px 12px rgba(var(--nc-primary-rgb),0.03); }
 .lp-center { text-align: center; }
 .lp-h2 { font-size: 1.75rem; font-weight: 300; color: #e0e6ed; letter-spacing: 0.01em; margin-bottom: 1.25rem; text-shadow: 0 0 40px rgba(var(--nc-primary-rgb),0.08); }
-.lp-body { font-size: 0.95rem; line-height: 1.8; color: #6a7a8a; max-width: 680px; margin-bottom: 3rem; }
+.lp-body { font-size: 0.95rem; line-height: 1.8; color: var(--lp-caption, #8d9bab); max-width: 680px; margin-bottom: 3rem; }
 .lp-detail-grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 2rem; }
 .lp-detail { padding: 1.75rem; background: rgba(10,16,24,0.6); border: 1px solid rgba(var(--nc-primary-rgb),0.06); transition: border-color 0.25s, box-shadow 0.25s; }
 .lp-detail:hover { border-color: rgba(var(--nc-primary-rgb),0.12); box-shadow: 0 2px 16px rgba(0,0,0,0.15); }
 .lp-detail-title { font-size: 0.9rem; font-weight: 500; color: #c8d2dc; margin-bottom: 0.75rem; border-left: 2px solid rgba(var(--nc-primary-rgb),0.15); padding-left: 0.75rem; }
-.lp-detail-text { font-size: 0.825rem; line-height: 1.7; color: #5a6a7a; }
+.lp-detail-text { font-size: 0.825rem; line-height: 1.7; color: var(--lp-caption, #8d9bab); }
 .lp-stack-grid { display: grid; grid-template-columns: repeat(4,1fr); gap: 1.5rem; margin-bottom: 3rem; }
 .lp-stack-item { text-align: center; padding: 1.5rem 0.5rem; border: 1px solid rgba(var(--nc-primary-rgb),0.08); background: rgba(var(--nc-primary-rgb),0.02); transition: border-color 0.25s, background 0.25s; }
 .lp-stack-item:hover { border-color: rgba(var(--nc-primary-rgb),0.18); background: rgba(var(--nc-primary-rgb),0.04); }
 .lp-stack-val { font-size: 2rem; font-weight: 300; color: var(--nc-primary); font-family: 'IBM Plex Mono', monospace; margin-bottom: 0.4rem; }
-.lp-stack-label { font-size: 0.7rem; letter-spacing: 0.06em; color: #556677; text-transform: uppercase; }
+.lp-stack-label { font-size: 0.7rem; letter-spacing: 0.06em; color: var(--lp-caption-dim, #7d8c9e); text-transform: uppercase; }
 .lp-tech-row { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: center; }
-.lp-tech { font-size: 0.7rem; letter-spacing: 0.05em; padding: 0.35rem 0.85rem; border: 1px solid rgba(var(--nc-primary-rgb),0.1); color: #556677; font-family: 'IBM Plex Mono', monospace; transition: border-color 0.2s, color 0.2s; }
+.lp-tech { font-size: 0.7rem; letter-spacing: 0.05em; padding: 0.35rem 0.85rem; border: 1px solid rgba(var(--nc-primary-rgb),0.1); color: var(--lp-caption-dim, #7d8c9e); font-family: 'IBM Plex Mono', monospace; transition: border-color 0.2s, color 0.2s; }
 .lp-tech:hover { border-color: rgba(var(--nc-primary-rgb),0.3); color: var(--nc-primary); }
 .lp-flow { display: flex; flex-direction: column; }
 .lp-flow-step { display: flex; gap: 2rem; padding: 2rem 0; border-bottom: 1px solid rgba(var(--nc-primary-rgb),0.04); border-left: 2px solid transparent; transition: background 0.25s, border-left-color 0.25s; }
@@ -3497,13 +3074,13 @@ const flow = computed(() => [
 .lp-flow-step:hover .lp-flow-num { opacity: 0.7; }
 .lp-flow-num { font-size: 0.75rem; font-family: 'IBM Plex Mono', monospace; color: var(--nc-primary); opacity: 0.4; padding-top: 0.15rem; flex-shrink: 0; width: 2rem; transition: opacity 0.25s; }
 .lp-flow-title { font-size: 1rem; font-weight: 500; color: #d0d8e0; margin-bottom: 0.5rem; }
-.lp-flow-text { font-size: 0.875rem; line-height: 1.7; color: #5a6a7a; max-width: 560px; }
+.lp-flow-text { font-size: 0.875rem; line-height: 1.7; color: var(--lp-caption, #8d9bab); max-width: 560px; }
 .lp-beta-card { padding: 4rem 3rem; border: 1px solid rgba(var(--nc-primary-rgb),0.1); background: rgba(var(--nc-primary-rgb),0.02); max-width: 800px; margin: 0 auto; box-shadow: 0 8px 40px rgba(0,0,0,0.3); transition: border-color 0.3s; }
 .lp-beta-card:hover { border-color: rgba(var(--nc-primary-rgb),0.2); }
 .lp-beta-badge { display: inline-block; font-size: 0.65rem; letter-spacing: 0.2em; font-weight: 600; color: #060810; background: var(--nc-primary); padding: 0.25rem 0.75rem; margin-bottom: 1.5rem; font-family: 'IBM Plex Mono', monospace; box-shadow: 0 0 12px rgba(var(--nc-primary-rgb),0.3); }
-.lp-beta-facts { display: flex; justify-content: center; gap: 0.75rem; margin-top: 2rem; flex-wrap: wrap; font-size: 0.8rem; color: #556677; }
+.lp-beta-facts { display: flex; justify-content: center; gap: 0.75rem; margin-top: 2rem; flex-wrap: wrap; font-size: 0.8rem; color: var(--lp-caption-dim, #7d8c9e); }
 .lp-dot { color: rgba(var(--nc-primary-rgb),0.3); }
-.lp-beta-wipe { margin-top: 2rem; padding: 1rem 1.5rem; border: 1px solid rgba(255,145,0,0.18); background: rgba(255,145,0,0.03); font-size: 0.78rem; line-height: 1.75; color: #5a4a3a; max-width: 640px; margin-left: auto; margin-right: auto; }
+.lp-beta-wipe { margin-top: 2rem; padding: 1rem 1.5rem; border: 1px solid rgba(255,145,0,0.18); background: rgba(255,145,0,0.03); font-size: 0.78rem; line-height: 1.75; color: var(--lp-caption-dim, #7d8c9e); max-width: 640px; margin-left: auto; margin-right: auto; }
 .lp-beta-wipe-label { display: block; font-size: 0.6rem; letter-spacing: 0.16em; font-family: 'IBM Plex Mono', monospace; font-weight: 600; color: #ff9100; opacity: 0.7; margin-bottom: 0.5rem; }
 
 /* ═══ FOOTER ═══ */
@@ -3511,11 +3088,11 @@ const flow = computed(() => [
 .lp-footer-top { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 2rem; }
 .lp-footer-brand { display: flex; flex-direction: column; gap: 0.35rem; }
 .lp-footer-name { font-size: 0.8rem; letter-spacing: 0.18em; color: #778899; }
-.lp-footer-tagline { font-size: 0.7rem; color: #445566; }
+.lp-footer-tagline { font-size: 0.7rem; color: var(--lp-caption-dim, #7d8c9e); }
 .lp-footer-links { display: flex; gap: 1.5rem; flex-wrap: wrap; }
-.lp-footer-links a { font-size: 0.75rem; color: #445566; text-decoration: none; transition: color 0.2s; background-image: linear-gradient(rgba(var(--nc-primary-rgb),0.4), rgba(var(--nc-primary-rgb),0.4)); background-size: 0% 1px; background-position: 0 100%; background-repeat: no-repeat; transition: color 0.2s, background-size 0.3s; }
+.lp-footer-links a { font-size: 0.75rem; color: var(--lp-caption-dim, #7d8c9e); text-decoration: none; transition: color 0.2s; background-image: linear-gradient(rgba(var(--nc-primary-rgb),0.4), rgba(var(--nc-primary-rgb),0.4)); background-size: 0% 1px; background-position: 0 100%; background-repeat: no-repeat; transition: color 0.2s, background-size 0.3s; }
 .lp-footer-links a:hover { color: var(--nc-primary); background-size: 100% 1px; }
-.lp-footer-bottom { padding-top: 1.5rem; border-top: 1px solid rgba(var(--nc-primary-rgb),0.04); font-size: 0.7rem; color: #334455; }
+.lp-footer-bottom { padding-top: 1.5rem; border-top: 1px solid rgba(var(--nc-primary-rgb),0.04); font-size: 0.7rem; color: var(--lp-caption-dim, #7d8c9e); }
 
 /* ═══ MCP CONNECTOR — TALK TO THE PROTOCOL FROM CLAUDE (§pass71 polish 2) ═══ */
 /* Rides the page-wide .lp-ambient (grid + scan + glows).  Models the section  */
@@ -3625,7 +3202,7 @@ const flow = computed(() => [
   display: block;
   font-family: 'IBM Plex Mono', monospace;
   font-size: 0.58rem;
-  color: rgba(255,255,255,0.28);
+  color: var(--lp-caption-dim, #7d8c9e);
   letter-spacing: 0.04em;
 }
 
@@ -3676,7 +3253,7 @@ const flow = computed(() => [
 }
 .mcpc-tier-count-sfx {
   font-size: 0.6rem;
-  color: rgba(255,255,255,0.3);
+  color: var(--lp-caption-dim, #7d8c9e);
   letter-spacing: 0.06em;
 }
 
@@ -3718,7 +3295,7 @@ const flow = computed(() => [
   background: rgba(var(--nc-primary-rgb),0.07);
 }
 .mcpc-tool-more {
-  color: rgba(255,255,255,0.3);
+  color: var(--lp-caption-dim, #7d8c9e);
   background: transparent;
   border-color: rgba(255,255,255,0.08);
   font-style: italic;
@@ -3790,7 +3367,7 @@ const flow = computed(() => [
   display: block;
   font-family: 'IBM Plex Mono', monospace;
   font-size: 0.55rem;
-  color: rgba(255,255,255,0.3);
+  color: var(--lp-caption-dim, #7d8c9e);
   letter-spacing: 0.04em; line-height: 1.45;
 }
 .mcpc-arch-link {
@@ -3800,7 +3377,7 @@ const flow = computed(() => [
 .mcpc-arch-link-label {
   font-family: 'IBM Plex Mono', monospace;
   font-size: 0.52rem;
-  color: rgba(255,255,255,0.32);
+  color: var(--lp-caption-dim, #7d8c9e);
   letter-spacing: 0.04em;
   text-align: center; line-height: 1.4;
 }
@@ -3849,7 +3426,7 @@ const flow = computed(() => [
 .mcpc-demo-meta {
   font-family: 'IBM Plex Mono', monospace;
   font-size: 0.55rem;
-  color: rgba(255,255,255,0.3);
+  color: var(--lp-caption-dim, #7d8c9e);
   letter-spacing: 0.04em;
 }
 .mcpc-demo-body {
@@ -3964,7 +3541,7 @@ const flow = computed(() => [
 .mcpc-endpoint-count {
   font-family: 'IBM Plex Mono', monospace;
   font-size: 0.6rem;
-  color: rgba(255,255,255,0.3);
+  color: var(--lp-caption-dim, #7d8c9e);
   letter-spacing: 0.04em;
 }
 .mcpc-endpoint-url {
@@ -3979,7 +3556,7 @@ const flow = computed(() => [
 .mcpc-endpoint-copy {
   font-family: 'IBM Plex Mono', monospace;
   font-size: 0.55rem;
-  color: rgba(255,255,255,0.3);
+  color: var(--lp-caption-dim, #7d8c9e);
   letter-spacing: 0.04em;
 }
 
@@ -4074,7 +3651,7 @@ const flow = computed(() => [
 /* ═══ ZKP ATTESTATION ═══ */
 .zkp-eyebrow-tag { font-size: 0.62rem; letter-spacing: 0.2em; font-weight: 600; color: #b388ff; font-family: 'IBM Plex Mono', monospace; margin-bottom: 1.25rem; opacity: 0.75; }
 .zkp-flow { display: grid; grid-template-columns: 1fr auto 1fr; gap: 2rem; align-items: center; margin: 2.5rem 0; }
-.zkp-col-label { font-size: 0.58rem; letter-spacing: 0.18em; color: #445566; font-family: 'IBM Plex Mono', monospace; margin-bottom: 0.75rem; font-weight: 600; }
+.zkp-col-label { font-size: 0.58rem; letter-spacing: 0.18em; color: var(--lp-caption-dim, #7d8c9e); font-family: 'IBM Plex Mono', monospace; margin-bottom: 0.75rem; font-weight: 600; }
 .zkp-box { border: 1px solid rgba(179,136,255,0.12); background: rgba(6,8,18,0.8); overflow: hidden; box-shadow: 0 4px 20px rgba(0,0,0,0.2); }
 .zkp-box-agent { border-color: rgba(179,136,255,0.15); }
 .zkp-box-registry { border-color: rgba(var(--nc-primary-rgb),0.12); }
@@ -4086,15 +3663,15 @@ const flow = computed(() => [
 .zkp-public .zkp-region-label { color: var(--nc-primary); }
 .zkp-line { display: block; font-family: 'IBM Plex Mono', monospace; font-size: 0.72rem; color: #7a9a8a; line-height: 1.8; background: none; }
 .zkp-private .zkp-line { color: #9a7abb; }
-.zkp-never { font-size: 0.58rem; color: #334455; font-family: 'IBM Plex Mono', monospace; margin-top: 0.4rem; font-style: italic; }
+.zkp-never { font-size: 0.58rem; color: var(--lp-caption-dim, #7d8c9e); font-family: 'IBM Plex Mono', monospace; margin-top: 0.4rem; font-style: italic; }
 .zkp-badge-row { display: flex; gap: 0.5rem; margin-top: 0.75rem; }
-.zkp-cmd { font-size: 0.62rem; font-family: 'IBM Plex Mono', monospace; color: #667788; border: 1px solid rgba(100,100,150,0.15); padding: 0.2rem 0.55rem; background: rgba(100,100,150,0.05); }
+.zkp-cmd { font-size: 0.62rem; font-family: 'IBM Plex Mono', monospace; color: var(--lp-caption, #8d9bab); border: 1px solid rgba(100,100,150,0.15); padding: 0.2rem 0.55rem; background: rgba(100,100,150,0.05); }
 .zkp-proof-chip { margin-top: 0.6rem; font-size: 0.65rem; font-family: 'IBM Plex Mono', monospace; color: #b388ff; border: 1px solid rgba(179,136,255,0.25); padding: 0.3rem 0.75rem; text-align: center; background: rgba(179,136,255,0.06); letter-spacing: 0.08em; animation: zkpChipPulse 3s ease-in-out infinite; }
 @keyframes zkpChipPulse { 0%,100% { box-shadow: 0 0 6px rgba(179,136,255,0.1); } 50% { box-shadow: 0 0 14px rgba(179,136,255,0.2); } }
 .zkp-arrow { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; }
 .zkp-arrow-line { width: 2px; height: 60px; background: linear-gradient(180deg, rgba(179,136,255,0.4), rgba(var(--nc-primary-rgb),0.4)); }
-.zkp-arrow-text { font-size: 0.6rem; font-family: 'IBM Plex Mono', monospace; color: #4a5a7a; text-align: center; line-height: 1.6; }
-.zkp-arrow-sub { color: #2a3a4a; }
+.zkp-arrow-text { font-size: 0.6rem; font-family: 'IBM Plex Mono', monospace; color: var(--lp-caption-dim, #7d8c9e); text-align: center; line-height: 1.6; }
+.zkp-arrow-sub { color: var(--lp-caption-dim, #7d8c9e); }
 .zkp-arrowhead { font-size: 0.9rem; color: var(--nc-primary); opacity: 0.5; }
 .zkp-verify-step { display: flex; gap: 0.75rem; align-items: flex-start; padding: 0.55rem 1.25rem; border-bottom: 1px solid rgba(var(--nc-primary-rgb),0.04); }
 .zkp-verify-step:last-child { border-bottom: none; }
@@ -4102,14 +3679,14 @@ const flow = computed(() => [
 .zkp-verify-text { font-size: 0.72rem; font-family: 'IBM Plex Mono', monospace; color: #6a8a9a; line-height: 1.6; }
 .zkp-result { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.75rem; padding: 0.6rem 0.8rem; border: 1px solid rgba(0,230,118,0.2); background: rgba(0,230,118,0.04); }
 .zkp-result-check { font-size: 1.1rem; color: #00e676; }
-.zkp-result-text { font-size: 0.68rem; font-family: 'IBM Plex Mono', monospace; color: #4a8a6a; line-height: 1.5; }
+.zkp-result-text { font-size: 0.68rem; font-family: 'IBM Plex Mono', monospace; color: var(--lp-caption-ok, #559e7a); line-height: 1.5; }
 .zkp-circuits { display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; margin-top: 2.5rem; }
 .zkp-circuit { border: 1px solid rgba(179,136,255,0.1); background: rgba(6,4,14,0.7); padding: 1.5rem; transition: border-color 0.25s; }
 .zkp-circuit:hover { border-color: rgba(179,136,255,0.22); }
 .zkp-circuit-head { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 0.75rem; gap: 1rem; }
 .zkp-circuit-id { font-size: 0.7rem; font-family: 'IBM Plex Mono', monospace; color: #b388ff; font-weight: 500; }
-.zkp-circuit-scheme { font-size: 0.55rem; font-family: 'IBM Plex Mono', monospace; color: #3a4a5a; white-space: nowrap; }
-.zkp-circuit-desc { font-size: 0.78rem; line-height: 1.7; color: #556677; margin-bottom: 1.25rem; }
+.zkp-circuit-scheme { font-size: 0.55rem; font-family: 'IBM Plex Mono', monospace; color: var(--lp-caption-dim, #7d8c9e); white-space: nowrap; }
+.zkp-circuit-desc { font-size: 0.78rem; line-height: 1.7; color: var(--lp-caption-dim, #7d8c9e); margin-bottom: 1.25rem; }
 .zkp-circuit-io { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
 .zkp-io-col { display: flex; flex-direction: column; gap: 0.25rem; }
 .zkp-io-label { font-size: 0.52rem; letter-spacing: 0.14em; font-family: 'IBM Plex Mono', monospace; margin-bottom: 0.35rem; font-weight: 600; }
@@ -4117,26 +3694,26 @@ const flow = computed(() => [
 .zkp-io-priv { color: #b388ff; }
 .zkp-io-item { font-size: 0.62rem; font-family: 'IBM Plex Mono', monospace; padding: 0.25rem 0.5rem; display: block; background: none; }
 .zkp-io-item-pub { color: #6a8a9a; border-left: 2px solid rgba(var(--nc-primary-rgb),0.2); }
-.zkp-io-item-priv { color: #8a6a9a; border-left: 2px solid rgba(179,136,255,0.2); }
+.zkp-io-item-priv { color: var(--lp-caption, #8d9bab); border-left: 2px solid rgba(179,136,255,0.2); }
 
 /* ═══ EIGENTRUST++ ═══ */
 .et-eyebrow-tag { font-size: 0.62rem; letter-spacing: 0.2em; font-weight: 600; color: #ffd740; font-family: 'IBM Plex Mono', monospace; margin-bottom: 1.25rem; opacity: 0.7; }
 .et-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 2.5rem; margin: 2rem 0; }
-.et-section-label { font-size: 0.55rem; letter-spacing: 0.18em; color: #3a4a5a; font-family: 'IBM Plex Mono', monospace; font-weight: 600; margin-bottom: 1rem; }
+.et-section-label { font-size: 0.55rem; letter-spacing: 0.18em; color: var(--lp-caption-dim, #7d8c9e); font-family: 'IBM Plex Mono', monospace; font-weight: 600; margin-bottom: 1rem; }
 .et-steps { display: flex; flex-direction: column; gap: 0.6rem; margin-bottom: 2rem; }
 .et-step { display: flex; gap: 1rem; padding: 0.75rem 1rem; background: rgba(255,215,64,0.02); border: 1px solid rgba(255,215,64,0.06); border-left: 2px solid rgba(255,215,64,0.2); transition: border-left-color 0.25s, background 0.25s; }
 .et-step:hover { border-left-color: rgba(255,215,64,0.45); background: rgba(255,215,64,0.035); }
 .et-step-n { font-size: 0.6rem; font-family: 'IBM Plex Mono', monospace; color: #ffd740; opacity: 0.5; flex-shrink: 0; padding-top: 0.15rem; width: 1.5rem; }
 .et-step-name { font-size: 0.78rem; font-weight: 500; color: #c0cad4; margin-bottom: 0.2rem; }
-.et-step-desc { font-size: 0.72rem; line-height: 1.65; color: #556677; }
+.et-step-desc { font-size: 0.72rem; line-height: 1.65; color: var(--lp-caption-dim, #7d8c9e); }
 .et-formula-block { background: rgba(2,4,10,0.8); border: 1px solid rgba(255,215,64,0.1); padding: 1.25rem 1.5rem; box-shadow: 0 4px 20px rgba(0,0,0,0.2); }
-.et-formula-label { font-size: 0.52rem; letter-spacing: 0.16em; color: #556677; font-family: 'IBM Plex Mono', monospace; margin-bottom: 0.75rem; }
+.et-formula-label { font-size: 0.52rem; letter-spacing: 0.16em; color: var(--lp-caption-dim, #7d8c9e); font-family: 'IBM Plex Mono', monospace; margin-bottom: 0.75rem; }
 .et-formula { font-size: 1.1rem; font-family: 'IBM Plex Mono', monospace; color: #ffd740; letter-spacing: 0.05em; margin-bottom: 0.75rem; }
 .et-formula sup { font-size: 0.55em; }
 .et-formula-params { display: flex; gap: 1.5rem; flex-wrap: wrap; margin-bottom: 0.6rem; }
-.et-fparam { font-size: 0.65rem; font-family: 'IBM Plex Mono', monospace; color: #4a6070; }
+.et-fparam { font-size: 0.65rem; font-family: 'IBM Plex Mono', monospace; color: var(--lp-caption-dim, #7d8c9e); }
 .et-fparam em { font-style: normal; color: #ffd740; opacity: 0.7; }
-.et-converge { font-size: 0.65rem; font-family: 'IBM Plex Mono', monospace; color: #3a5a4a; padding-top: 0.5rem; border-top: 1px solid rgba(255,215,64,0.06); }
+.et-converge { font-size: 0.65rem; font-family: 'IBM Plex Mono', monospace; color: var(--lp-caption-ok, #559e7a); padding-top: 0.5rem; border-top: 1px solid rgba(255,215,64,0.06); }
 .et-signals { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 0.5rem; }
 .et-signal { display: flex; gap: 0.75rem; align-items: flex-start; padding: 0.6rem 0.9rem; border: 1px solid rgba(100,120,140,0.06); background: rgba(6,8,14,0.5); }
 .et-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; margin-top: 0.35rem; }
@@ -4145,54 +3722,54 @@ const flow = computed(() => [
 .et-dot-cyan { background: var(--nc-primary); box-shadow: 0 0 5px rgba(var(--nc-primary-rgb),0.5); }
 .et-dot-purple { background: #b388ff; box-shadow: 0 0 5px rgba(179,136,255,0.5); }
 .et-sig-event { font-size: 0.72rem; font-family: 'IBM Plex Mono', monospace; color: #c0cad4; margin-bottom: 0.15rem; }
-.et-sig-effect { font-size: 0.65rem; color: #4a6070; font-family: 'IBM Plex Mono', monospace; }
+.et-sig-effect { font-size: 0.65rem; color: var(--lp-caption-dim, #7d8c9e); font-family: 'IBM Plex Mono', monospace; }
 .et-defenses { display: flex; flex-direction: column; gap: 0.4rem; }
 .et-defense { padding: 0.6rem 0.9rem; border: 1px solid rgba(255,82,82,0.06); background: rgba(6,2,8,0.4); }
 .et-def-name { font-size: 0.72rem; font-weight: 500; color: #b0bec5; margin-bottom: 0.2rem; font-family: 'IBM Plex Mono', monospace; }
-.et-def-desc { font-size: 0.68rem; line-height: 1.6; color: #445566; }
+.et-def-desc { font-size: 0.68rem; line-height: 1.6; color: var(--lp-caption-dim, #7d8c9e); }
 
 /* ═══ SECTION HEADERS ═══ */
 .sec-eyebrow { display: inline-block; font-size: 0.6rem; letter-spacing: 0.22em; font-weight: 600; color: var(--nc-primary); border: 1px solid rgba(var(--nc-primary-rgb),0.2); padding: 0.25rem 0.75rem; margin-bottom: 1.5rem; font-family: 'IBM Plex Mono', monospace; background: rgba(var(--nc-primary-rgb),0.04); box-shadow: 0 0 10px rgba(var(--nc-primary-rgb),0.06); }
 .sec-eyebrow-b { color: #ff9100; border-color: rgba(255,145,0,0.2); background: rgba(255,145,0,0.04); box-shadow: 0 0 10px rgba(255,145,0,0.06); }
 .eng-h3 { font-size: 1.35rem; font-weight: 300; color: #e0e6ed; margin: 0 0 0.75rem; letter-spacing: -0.01em; }
-.eng-body { font-size: 0.9rem; line-height: 1.8; color: #6a7a8a; max-width: 720px; margin-bottom: 1.75rem; }
+.eng-body { font-size: 0.9rem; line-height: 1.8; color: var(--lp-caption, #8d9bab); max-width: 720px; margin-bottom: 1.75rem; }
 .eng-divider { height: 1px; background: linear-gradient(90deg, transparent, rgba(var(--nc-primary-rgb),0.08) 30%, rgba(var(--nc-primary-rgb),0.08) 70%, transparent); margin: 3.5rem 0 2.5rem; }
 
 /* ═══ VETOKEN GOVERNANCE ═══ */
 .vt-eyebrow-tag { font-size: 0.62rem; letter-spacing: 0.2em; font-weight: 600; color: #ffd740; font-family: 'IBM Plex Mono', monospace; margin-bottom: 1rem; opacity: 0.8; }
 .vt-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 2.5rem; margin: 1.5rem 0 0; }
-.vt-formula-label { font-size: 0.52rem; letter-spacing: 0.16em; color: #445566; font-family: 'IBM Plex Mono', monospace; margin-bottom: 0.75rem; }
+.vt-formula-label { font-size: 0.52rem; letter-spacing: 0.16em; color: var(--lp-caption-dim, #7d8c9e); font-family: 'IBM Plex Mono', monospace; margin-bottom: 0.75rem; }
 .vt-formula { font-size: 1.05rem; font-family: 'IBM Plex Mono', monospace; color: #ffd740; margin-bottom: 1.25rem; letter-spacing: 0.02em; }
 .vt-formula sub { font-size: 0.6em; }
 .vt-formula-params { display: flex; flex-direction: column; gap: 0.35rem; margin-bottom: 1rem; }
 .vt-param { display: grid; grid-template-columns: 70px 1fr; gap: 0.75rem; padding: 0.35rem 0; border-bottom: 1px solid rgba(255,215,64,0.05); align-items: center; }
 .vt-psym { font-family: 'IBM Plex Mono', monospace; font-size: 0.7rem; color: #ffd740; opacity: 0.8; }
-.vt-pdef { font-size: 0.7rem; color: #4a6070; }
-.vt-note { font-size: 0.72rem; line-height: 1.65; color: #3a5060; font-style: italic; padding: 0.75rem 1rem; border-left: 2px solid rgba(255,215,64,0.15); background: rgba(255,215,64,0.02); }
-.vt-tiers-label { font-size: 0.55rem; letter-spacing: 0.16em; color: #3a4a5a; font-family: 'IBM Plex Mono', monospace; margin-bottom: 1rem; font-weight: 600; }
+.vt-pdef { font-size: 0.7rem; color: var(--lp-caption-dim, #7d8c9e); }
+.vt-note { font-size: 0.72rem; line-height: 1.65; color: var(--lp-caption-dim, #7d8c9e); font-style: italic; padding: 0.75rem 1rem; border-left: 2px solid rgba(255,215,64,0.15); background: rgba(255,215,64,0.02); }
+.vt-tiers-label { font-size: 0.55rem; letter-spacing: 0.16em; color: var(--lp-caption-dim, #7d8c9e); font-family: 'IBM Plex Mono', monospace; margin-bottom: 1rem; font-weight: 600; }
 .vt-tiers { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1.25rem; }
 .vt-tier { display: grid; grid-template-columns: 42px 1fr 52px 70px; gap: 0.75rem; align-items: center; }
 .vt-tier-days { font-size: 0.65rem; font-family: 'IBM Plex Mono', monospace; color: #778899; font-weight: 600; }
 .vt-tier-bar-wrap { height: 6px; background: rgba(255,215,64,0.06); border-radius: 2px; overflow: hidden; }
 .vt-tier-bar { height: 100%; background: linear-gradient(90deg, rgba(255,215,64,0.5), rgba(255,215,64,0.2)); border-radius: 2px; transition: width 0.4s ease; box-shadow: 0 0 6px rgba(255,215,64,0.12); }
 .vt-tier-mult { font-size: 0.7rem; font-family: 'IBM Plex Mono', monospace; color: #ffd740; text-align: right; }
-.vt-tier-label-text { font-size: 0.62rem; color: #445566; }
-.vt-policy-note { font-size: 0.72rem; line-height: 1.65; color: #4a6070; padding: 0.75rem 1rem; border: 1px solid rgba(255,215,64,0.1); background: rgba(255,215,64,0.02); border-left: 2px solid rgba(255,215,64,0.2); }
+.vt-tier-label-text { font-size: 0.62rem; color: var(--lp-caption-dim, #7d8c9e); }
+.vt-policy-note { font-size: 0.72rem; line-height: 1.65; color: var(--lp-caption-dim, #7d8c9e); padding: 0.75rem 1rem; border: 1px solid rgba(255,215,64,0.1); background: rgba(255,215,64,0.02); border-left: 2px solid rgba(255,215,64,0.2); }
 .vt-policy-tag { font-size: 0.58rem; font-family: 'IBM Plex Mono', monospace; color: #ffd740; border: 1px solid rgba(255,215,64,0.25); padding: 0.15rem 0.5rem; margin-right: 0.5rem; background: rgba(255,215,64,0.05); }
 
 /* ═══ TRANSACTION FEES ═══ */
 .fee-eyebrow-tag { font-size: 0.62rem; letter-spacing: 0.2em; font-weight: 600; color: #00e676; font-family: 'IBM Plex Mono', monospace; margin-bottom: 1rem; opacity: 0.75; }
 .fee-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 2.5rem; margin: 1.5rem 0 0; }
-.fee-formula-label { font-size: 0.52rem; letter-spacing: 0.16em; color: #445566; font-family: 'IBM Plex Mono', monospace; margin-bottom: 0.75rem; }
+.fee-formula-label { font-size: 0.52rem; letter-spacing: 0.16em; color: var(--lp-caption-dim, #7d8c9e); font-family: 'IBM Plex Mono', monospace; margin-bottom: 0.75rem; }
 .fee-formula { font-size: 0.95rem; font-family: 'IBM Plex Mono', monospace; color: #00e676; margin-bottom: 0.5rem; letter-spacing: 0.02em; }
-.fee-clamp { font-size: 0.7rem; font-family: 'IBM Plex Mono', monospace; color: #3a5a4a; margin-bottom: 1.25rem; padding-bottom: 0.75rem; border-bottom: 1px solid rgba(0,230,118,0.06); }
+.fee-clamp { font-size: 0.7rem; font-family: 'IBM Plex Mono', monospace; color: var(--lp-caption-ok, #559e7a); margin-bottom: 1.25rem; padding-bottom: 0.75rem; border-bottom: 1px solid rgba(0,230,118,0.06); }
 .fee-params { display: flex; flex-direction: column; gap: 0.35rem; margin-bottom: 1rem; }
 .fee-param { display: grid; grid-template-columns: 90px 110px 1fr; gap: 0.5rem; padding: 0.4rem 0; border-bottom: 1px solid rgba(0,230,118,0.05); align-items: center; }
-.fee-plabel { font-family: 'IBM Plex Mono', monospace; font-size: 0.65rem; color: #556677; }
+.fee-plabel { font-family: 'IBM Plex Mono', monospace; font-size: 0.65rem; color: var(--lp-caption-dim, #7d8c9e); }
 .fee-pval { font-family: 'IBM Plex Mono', monospace; font-size: 0.7rem; color: #00e676; }
-.fee-pdesc { font-size: 0.67rem; color: #4a6070; }
-.fee-example { font-size: 0.68rem; font-family: 'IBM Plex Mono', monospace; color: #2a5a3a; padding: 0.6rem 0.85rem; border-left: 2px solid rgba(0,230,118,0.2); background: rgba(0,230,118,0.02); box-shadow: -2px 0 8px rgba(0,230,118,0.04); }
-.fee-flow-label { font-size: 0.55rem; letter-spacing: 0.16em; color: #3a4a5a; font-family: 'IBM Plex Mono', monospace; margin-bottom: 1rem; font-weight: 600; }
+.fee-pdesc { font-size: 0.67rem; color: var(--lp-caption-dim, #7d8c9e); }
+.fee-example { font-size: 0.68rem; font-family: 'IBM Plex Mono', monospace; color: var(--lp-caption-ok, #559e7a); padding: 0.6rem 0.85rem; border-left: 2px solid rgba(0,230,118,0.2); background: rgba(0,230,118,0.02); box-shadow: -2px 0 8px rgba(0,230,118,0.04); }
+.fee-flow-label { font-size: 0.55rem; letter-spacing: 0.16em; color: var(--lp-caption-dim, #7d8c9e); font-family: 'IBM Plex Mono', monospace; margin-bottom: 1rem; font-weight: 600; }
 .fee-flow { display: flex; flex-direction: column; align-items: flex-start; gap: 0; }
 .fee-flow-step { display: flex; flex-direction: column; align-items: flex-start; width: 100%; }
 .fee-flow-node { font-size: 0.72rem; font-family: 'IBM Plex Mono', monospace; padding: 0.55rem 1rem; border: 1px solid rgba(0,230,118,0.1); background: rgba(0,230,118,0.03); color: #7a9a8a; width: 100%; box-sizing: border-box; transition: border-color 0.25s, background 0.25s; }
@@ -4201,10 +3778,10 @@ const flow = computed(() => [
 .fee-node-calc { border-color: rgba(255,215,64,0.12); color: #9a9a6a; background: rgba(255,215,64,0.02); }
 .fee-node-receiver { border-color: rgba(0,230,118,0.15); color: #6a9a7a; background: rgba(0,230,118,0.03); }
 .fee-node-treasury { border-color: rgba(179,136,255,0.15); color: #9a7abb; background: rgba(179,136,255,0.03); }
-.fee-flow-arrow { font-size: 0.7rem; color: #2a3a4a; padding: 0.15rem 1.15rem; }
+.fee-flow-arrow { font-size: 0.7rem; color: var(--lp-caption-dim, #7d8c9e); padding: 0.15rem 1.15rem; }
 .fee-exempt { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 1.25rem; align-items: center; }
-.fee-exempt-label { font-size: 0.5rem; letter-spacing: 0.14em; color: #2a3a4a; font-family: 'IBM Plex Mono', monospace; font-weight: 600; margin-right: 0.25rem; }
-.fee-exempt-item { font-size: 0.62rem; font-family: 'IBM Plex Mono', monospace; color: #3a5060; border: 1px solid rgba(var(--nc-primary-rgb),0.06); padding: 0.2rem 0.55rem; }
+.fee-exempt-label { font-size: 0.5rem; letter-spacing: 0.14em; color: var(--lp-caption-dim, #7d8c9e); font-family: 'IBM Plex Mono', monospace; font-weight: 600; margin-right: 0.25rem; }
+.fee-exempt-item { font-size: 0.62rem; font-family: 'IBM Plex Mono', monospace; color: var(--lp-caption-dim, #7d8c9e); border: 1px solid rgba(var(--nc-primary-rgb),0.06); padding: 0.2rem 0.55rem; }
 
 /* ═══ ENFORCEMENT ENGINE ═══ */
 .enf-eyebrow-tag { font-size: 0.62rem; letter-spacing: 0.2em; font-weight: 600; color: #ff5252; font-family: 'IBM Plex Mono', monospace; margin-bottom: 1rem; opacity: 0.8; }
@@ -4213,10 +3790,10 @@ const flow = computed(() => [
 .enf-block:hover { border-color: rgba(100,120,140,0.16); box-shadow: 0 4px 20px rgba(0,0,0,0.2); }
 .enf-block-doom { border-color: rgba(255,82,82,0.12); background: rgba(10,4,6,0.8); }
 .enf-block-doom:hover { border-color: rgba(255,82,82,0.22); box-shadow: 0 4px 20px rgba(255,82,82,0.06); }
-.enf-block-eyebrow { font-size: 0.55rem; letter-spacing: 0.18em; color: #556677; font-family: 'IBM Plex Mono', monospace; font-weight: 600; }
+.enf-block-eyebrow { font-size: 0.55rem; letter-spacing: 0.18em; color: var(--lp-caption-dim, #7d8c9e); font-family: 'IBM Plex Mono', monospace; font-weight: 600; }
 .enf-eyebrow-red { color: #ff5252; opacity: 0.7; }
 .enf-block-title { font-size: 0.95rem; font-weight: 500; color: #c0cad4; }
-.enf-block-body { font-size: 0.78rem; line-height: 1.75; color: #556677; margin: 0; }
+.enf-block-body { font-size: 0.78rem; line-height: 1.75; color: var(--lp-caption-dim, #7d8c9e); margin: 0; }
 .enf-bond-conditions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
 /* §LANDINGTRUTH: membership and the commons (replaces the veToken block) */
 .mb-status { display: inline-flex; align-items: center; gap: 0.5rem; margin: 0.25rem 0 1.25rem; padding: 0.45rem 0.8rem;
@@ -4241,7 +3818,7 @@ const flow = computed(() => [
 @media (max-width: 900px) { .mb-grid { grid-template-columns: minmax(0, 1fr); } }
 .enf-bond-cond { padding: 0.6rem 0.75rem; background: rgba(var(--nc-primary-rgb),0.03); border: 1px solid rgba(var(--nc-primary-rgb),0.07); }
 .enf-bond-val { display: block; font-size: 0.85rem; font-family: 'IBM Plex Mono', monospace; color: var(--nc-primary); font-weight: 300; margin-bottom: 0.2rem; }
-.enf-bond-label { display: block; font-size: 0.6rem; letter-spacing: 0.06em; color: #3a5060; }
+.enf-bond-label { display: block; font-size: 0.6rem; letter-spacing: 0.06em; color: var(--lp-caption-dim, #7d8c9e); }
 .enf-ladder { display: flex; flex-direction: column; gap: 0.4rem; }
 .enf-rung { padding: 0.6rem 0.75rem; border: 1px solid rgba(100,120,140,0.08); background: rgba(4,6,12,0.5); transition: background 0.25s; }
 .enf-rung:hover { background: rgba(4,6,12,0.7); }
@@ -4256,17 +3833,17 @@ const flow = computed(() => [
 .enf-action-2 { color: #a05020; border: 1px solid rgba(255,145,0,0.2); background: rgba(255,145,0,0.04); }
 .enf-action-3 { color: #a02020; border: 1px solid rgba(255,82,82,0.2); background: rgba(255,82,82,0.05); }
 .enf-action-4 { color: #cc1020; border: 1px solid rgba(255,23,68,0.25); background: rgba(255,23,68,0.06); }
-.enf-ladder-note { font-size: 0.67rem; line-height: 1.6; color: #3a4a5a; font-style: italic; }
+.enf-ladder-note { font-size: 0.67rem; line-height: 1.6; color: var(--lp-caption-dim, #7d8c9e); font-style: italic; }
 .enf-doom-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
 .enf-doom-stat { padding: 0.6rem 0.75rem; background: rgba(255,82,82,0.03); border: 1px solid rgba(255,82,82,0.08); }
 .enf-doom-val { font-size: 1rem; font-family: 'IBM Plex Mono', monospace; color: #ff5252; font-weight: 300; margin-bottom: 0.2rem; }
-.enf-doom-label { font-size: 0.58rem; letter-spacing: 0.06em; color: #3a3040; }
+.enf-doom-label { font-size: 0.58rem; letter-spacing: 0.06em; color: var(--lp-caption-dim, #7d8c9e); }
 
 /* ═══ SOVEREIGN OPERATOR SECTION ═══ */
 .sec-eyebrow-c { color: #00e676; border-color: rgba(0,230,118,0.2); background: rgba(0,230,118,0.04); }
 
 .op-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 2.5rem; margin-top: 0; }
-.op-col-label { font-size: 0.55rem; letter-spacing: 0.18em; color: #3a4a5a; font-family: 'IBM Plex Mono', monospace; font-weight: 600; margin-bottom: 1rem; }
+.op-col-label { font-size: 0.55rem; letter-spacing: 0.18em; color: var(--lp-caption-dim, #7d8c9e); font-family: 'IBM Plex Mono', monospace; font-weight: 600; margin-bottom: 1rem; }
 
 /* Federation Steps */
 .op-steps { display: flex; flex-direction: column; gap: 0; margin-bottom: 2rem; }
@@ -4276,16 +3853,16 @@ const flow = computed(() => [
 .op-step:hover { background: rgba(0,230,118,0.03); border-left-color: rgba(0,230,118,0.3); }
 .op-step-n { font-size: 0.58rem; font-family: 'IBM Plex Mono', monospace; color: #00e676; opacity: 0.45; flex-shrink: 0; padding-top: 0.18rem; width: 1.5rem; }
 .op-step-name { font-size: 0.78rem; font-weight: 500; color: #b0c8b0; margin-bottom: 0.2rem; }
-.op-step-desc { font-size: 0.7rem; line-height: 1.6; color: #445566; }
+.op-step-desc { font-size: 0.7rem; line-height: 1.6; color: var(--lp-caption-dim, #7d8c9e); }
 
 /* Integrity Invariant */
 .op-invariant { background: rgba(2,4,10,0.85); border: 1px solid rgba(0,230,118,0.12); padding: 1.25rem 1.5rem; box-shadow: 0 4px 20px rgba(0,0,0,0.2); }
-.op-invariant-label { font-size: 0.52rem; letter-spacing: 0.16em; color: #3a5a4a; font-family: 'IBM Plex Mono', monospace; margin-bottom: 0.75rem; font-weight: 600; }
+.op-invariant-label { font-size: 0.52rem; letter-spacing: 0.16em; color: var(--lp-caption-ok, #559e7a); font-family: 'IBM Plex Mono', monospace; margin-bottom: 0.75rem; font-weight: 600; }
 .op-invariant-formula { font-size: 1rem; font-family: 'IBM Plex Mono', monospace; color: #00e676; margin-bottom: 1rem; letter-spacing: 0.02em; padding-bottom: 0.75rem; border-bottom: 1px solid rgba(0,230,118,0.08); }
 .op-invariant-steps { display: flex; flex-direction: column; gap: 0.3rem; }
 .op-inv-step { display: flex; gap: 0.75rem; align-items: flex-start; }
 .op-inv-n { font-size: 0.6rem; font-family: 'IBM Plex Mono', monospace; color: #ff5252; opacity: 0.5; flex-shrink: 0; width: 0.75rem; padding-top: 0.08rem; }
-.op-inv-text { font-size: 0.68rem; font-family: 'IBM Plex Mono', monospace; color: #3a4a5a; line-height: 1.6; }
+.op-inv-text { font-size: 0.68rem; font-family: 'IBM Plex Mono', monospace; color: var(--lp-caption-dim, #7d8c9e); line-height: 1.6; }
 
 /* Operator Dimensions */
 .op-dims { display: grid; grid-template-columns: 1fr 1fr; gap: 0; margin-bottom: 1.5rem; border: 1px solid rgba(var(--nc-primary-rgb),0.06); }
@@ -4293,7 +3870,7 @@ const flow = computed(() => [
 .op-dim:hover { background: rgba(var(--nc-primary-rgb),0.025); box-shadow: 0 2px 10px rgba(0,0,0,0.12); }
 .op-dim:nth-child(even) { border-right: none; }
 .op-dim:nth-last-child(-n+2) { border-bottom: none; }
-.op-dim-label { font-size: 0.52rem; letter-spacing: 0.12em; color: #3a4a5a; font-family: 'IBM Plex Mono', monospace; margin-bottom: 0.3rem; font-weight: 600; }
+.op-dim-label { font-size: 0.52rem; letter-spacing: 0.12em; color: var(--lp-caption-dim, #7d8c9e); font-family: 'IBM Plex Mono', monospace; margin-bottom: 0.3rem; font-weight: 600; }
 .op-dim-val { font-size: 0.82rem; font-family: 'IBM Plex Mono', monospace; color: var(--nc-primary); font-weight: 300; }
 
 /* Sovereignty Card */
@@ -4302,16 +3879,11 @@ const flow = computed(() => [
 .op-sov-head { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.75rem; }
 .op-sov-mark { color: #00e676; font-size: 1rem; opacity: 0.6; }
 .op-sov-title { font-size: 0.82rem; font-weight: 500; color: #b0c8b0; }
-.op-sov-body { font-size: 0.78rem; line-height: 1.75; color: #4a6050; margin: 0 0 1rem; }
+.op-sov-body { font-size: 0.78rem; line-height: 1.75; color: var(--lp-caption-ok, #559e7a); margin: 0 0 1rem; }
 .op-sov-tag-row { display: flex; flex-wrap: wrap; gap: 0.4rem; }
-.op-sov-tag { font-size: 0.62rem; font-family: 'IBM Plex Mono', monospace; color: #3a6a4a; border: 1px solid rgba(0,230,118,0.12); padding: 0.22rem 0.6rem; background: rgba(0,230,118,0.03); }
+.op-sov-tag { font-size: 0.62rem; font-family: 'IBM Plex Mono', monospace; color: var(--lp-caption-ok, #559e7a); border: 1px solid rgba(0,230,118,0.12); padding: 0.22rem 0.6rem; background: rgba(0,230,118,0.03); }
 
 /* ═══ NETWORK CAPACITY BAR ═══ */
-.op-capacity-bar { display: flex; justify-content: center; align-items: center; gap: 2.5rem; margin: 2rem 0 2.5rem; padding: 1.5rem 2rem; background: transparent; }
-.op-cap-item { text-align: center; }
-.op-cap-val { font-family: 'IBM Plex Mono', monospace; font-size: 1.6rem; font-weight: 300; color: #e0e0e0; letter-spacing: -0.02em; }
-.op-cap-label { font-size: 0.68rem; color: #445566; margin-top: 0.3rem; letter-spacing: 0.04em; font-family: 'IBM Plex Mono', monospace; }
-.op-cap-divider { width: 1px; height: 2rem; background: rgba(255,255,255,0.06); }
 
 /* ═══ APPLY CTA ═══ */
 .op-apply-cta { text-align: center; margin: 0 0 3rem; padding: 2.5rem 2rem; position: relative; background: linear-gradient(135deg, rgba(var(--nc-primary-rgb),0.03) 0%, rgba(0,230,118,0.02) 100%); border: 1px solid rgba(var(--nc-primary-rgb),0.08); overflow: hidden; }
@@ -4328,7 +3900,7 @@ const flow = computed(() => [
 .op-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
 .op-form-input { background: rgba(6,8,16,0.8); border: 1px solid rgba(var(--nc-primary-rgb),0.1); border-radius: 0; color: #b0bec5; padding: 0.65rem 0.9rem; font-size: 0.82rem; font-family: 'IBM Plex Mono', monospace; outline: none; transition: border-color 0.25s, box-shadow 0.25s; width: 100%; box-sizing: border-box; }
 .op-form-input:focus { border-color: rgba(var(--nc-primary-rgb),0.35); box-shadow: 0 0 8px rgba(var(--nc-primary-rgb),0.06); }
-.op-form-input::placeholder { color: #2a3a4a; font-family: 'IBM Plex Mono', monospace; }
+.op-form-input::placeholder { color: var(--lp-caption-dim, #7d8c9e); font-family: 'IBM Plex Mono', monospace; }
 .op-form-input option { background: #060810; color: #78909c; }
 .op-form-textarea { resize: vertical; min-height: 2.5rem; }
 select.op-form-input { appearance: none; -webkit-appearance: none; background-image: url("data:image/svg+xml,%3Csvg width='10' height='6' viewBox='0 0 10 6' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23445566' stroke-width='1' stroke-linecap='round'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 0.9rem center; padding-right: 2.2rem; }
@@ -4356,8 +3928,6 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 
 @media (max-width: 900px) {
   .op-layout { grid-template-columns: 1fr; }
-  .op-capacity-bar { flex-direction: column; gap: 1rem; }
-  .op-cap-divider { width: 3rem; height: 1px; }
   .op-ships-grid { grid-template-columns: 1fr; }
   .op-beta-cols { grid-template-columns: 1fr; }
   .op-form-row { grid-template-columns: 1fr; }
@@ -4439,11 +4009,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
   font-size: 0.88rem; line-height: 1.7;
   color: rgba(255,255,255,0.55);
 }
-.ag-lead--note {
-  margin-top: 0.75rem;
-  font-size: 0.8rem;
-  color: rgba(255,255,255,0.45);
-}
+
 .ag-lead code {
   font-family: 'IBM Plex Mono', monospace;
   font-size: 0.82rem;
@@ -4499,7 +4065,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 }
 .ag-panel-desc {
   font-size: 0.78rem; line-height: 1.65;
-  color: rgba(255,255,255,0.45);
+  color: var(--lp-caption, #8d9bab);
   margin-bottom: 1.5rem;
 }
 .ag-link-cta {
@@ -4555,7 +4121,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 }
 .ag-step-sub {
   font-size: 0.72rem; line-height: 1.5;
-  color: rgba(255,255,255,0.4);
+  color: var(--lp-caption, #8d9bab);
 }
 
 /* Onboard */
@@ -4578,7 +4144,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 }
 .ag-onboard-desc {
   font-size: 0.78rem; line-height: 1.65;
-  color: rgba(255,255,255,0.45);
+  color: var(--lp-caption, #8d9bab);
 }
 .ag-onboard-desc code {
   font-family: 'IBM Plex Mono', monospace;
@@ -4590,99 +4156,46 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 }
 
 /* ═══ AGENT TRIPTYCH ═══ */
-.ag-triptych {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 1.25rem;
-  margin-bottom: 2rem;
-}
-@media (max-width: 1200px) {
-  .ag-triptych { grid-template-columns: repeat(2, 1fr); }
-}
-@media (max-width: 700px) {
-  .ag-triptych { grid-template-columns: 1fr; }
-}
 
-.ag-agent-card {
-  position: relative;
-  overflow: hidden;
-  border: 1px solid rgba(255,255,255,0.06);
-  padding: 0;
-  text-decoration: none;
-  color: inherit;
-  transition: border-color 0.3s, box-shadow 0.3s, transform 0.3s;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-}
-.ag-agent-card:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 12px 40px rgba(0,0,0,0.35);
-}
 
-.ag-card-glow {
-  position: absolute;
-  top: -40%;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 200%;
-  height: 60%;
-  border-radius: 50%;
-  pointer-events: none;
-  opacity: 0.5;
-  transition: opacity 0.3s;
-}
-.ag-agent-card:hover .ag-card-glow { opacity: 0.8; }
-.ag-glow-green  { background: radial-gradient(ellipse, rgba(0,200,83,0.06) 0%, transparent 70%); }
-.ag-glow-cyan   { background: radial-gradient(ellipse, rgba(var(--nc-primary-rgb),0.06) 0%, transparent 70%); }
-.ag-glow-red    { background: radial-gradient(ellipse, rgba(220,0,60,0.06) 0%, transparent 70%); }
-.ag-glow-gold   { background: radial-gradient(ellipse, rgba(201,168,76,0.06) 0%, transparent 70%); }
-.ag-glow-amber  { background: radial-gradient(ellipse, rgba(232,220,200,0.05) 0%, transparent 70%); }
-.ag-glow-money  { background: radial-gradient(ellipse, rgba(0,255,80,0.06) 0%, transparent 70%); }
 
-.ag-auditor { background: rgba(0,200,83,0.02); border-color: rgba(0,200,83,0.12); }
-.ag-auditor:hover { border-color: rgba(0,200,83,0.3); box-shadow: 0 12px 40px rgba(0,0,0,0.35), 0 0 20px rgba(0,200,83,0.06); }
-.ag-gerald  { background: rgba(var(--nc-primary-rgb),0.02); border-color: rgba(var(--nc-primary-rgb),0.12); }
-.ag-gerald:hover  { border-color: rgba(var(--nc-primary-rgb),0.3); box-shadow: 0 12px 40px rgba(0,0,0,0.35), 0 0 20px rgba(var(--nc-primary-rgb),0.06); }
-.ag-sybil   { background: rgba(220,0,60,0.02); border-color: rgba(220,0,60,0.12); }
-.ag-sybil:hover   { border-color: rgba(220,0,60,0.3); box-shadow: 0 12px 40px rgba(0,0,0,0.35), 0 0 20px rgba(220,0,60,0.06); }
-.ag-boris   { background: rgba(201,168,76,0.02); border-color: rgba(201,168,76,0.12); }
-.ag-boris:hover   { border-color: rgba(201,168,76,0.3); box-shadow: 0 12px 40px rgba(0,0,0,0.35), 0 0 20px rgba(201,168,76,0.06); }
-.ag-chester { background: rgba(232,220,200,0.02); border-color: rgba(232,220,200,0.10); }
-.ag-chester:hover { border-color: rgba(232,220,200,0.25); box-shadow: 0 12px 40px rgba(0,0,0,0.35), 0 0 20px rgba(232,220,200,0.04); }
-.ag-gregory { background: rgba(0,255,80,0.02); border-color: rgba(0,255,80,0.12); }
-.ag-gregory:hover { border-color: rgba(0,255,80,0.3); box-shadow: 0 12px 40px rgba(0,0,0,0.35), 0 0 20px rgba(0,255,80,0.06); }
 
-.ag-card-content {
-  position: relative;
-  z-index: 1;
-  padding: 1.75rem 1.5rem 1.5rem;
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-}
 
-.ag-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 0.75rem;
-}
 
-.ag-card-badge {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.5rem;
-  font-weight: 700;
-  letter-spacing: 0.2em;
-  padding: 0.15rem 0.6rem;
-  border: 1px solid;
-}
-.ag-badge-green { border-color: rgba(0,200,83,0.4); color: rgba(0,200,83,0.8); background: rgba(0,200,83,0.08); }
-.ag-badge-cyan  { border-color: rgba(var(--nc-primary-rgb),0.4); color: rgba(var(--nc-primary-rgb),0.8); background: rgba(var(--nc-primary-rgb),0.08); }
-.ag-badge-red   { border-color: rgba(220,0,60,0.4); color: rgba(220,0,60,0.8); background: rgba(220,0,60,0.08); }
-.ag-badge-gold  { border-color: rgba(201,168,76,0.4); color: rgba(201,168,76,0.8); background: rgba(201,168,76,0.08); }
-.ag-badge-amber { border-color: rgba(232,220,200,0.3); color: rgba(232,220,200,0.7); background: rgba(232,220,200,0.06); }
-.ag-badge-money { border-color: rgba(0,255,80,0.4); color: rgba(0,255,80,0.8); background: rgba(0,255,80,0.08); }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 .ag-card-icon {
   font-size: 1.2rem;
@@ -4693,20 +4206,9 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
    Sits opposite the LIVE pill on the right via flex justify-between.
    FlareEncirclement with size="lg" renders 48px; we bump to 56px for the
    landing-page hero context so the flares POP against the surrounding card. */
-.ag-sov-flare {
-  flex-shrink: 0;
-  margin-left: auto;
-}
-.ag-sov-flare :deep(.fc-encircle-size-lg) {
-  width: 56px;
-  height: 56px;
-}
-@media (max-width: 640px) {
-  .ag-sov-flare :deep(.fc-encircle-size-lg) {
-    width: 48px;
-    height: 48px;
-  }
-}
+
+
+
 .ag-icon-green { color: #00c853; text-shadow: 0 0 8px rgba(0,200,83,0.3); }
 .ag-icon-cyan  { color: var(--nc-primary); text-shadow: 0 0 8px rgba(var(--nc-primary-rgb),0.3); }
 .ag-icon-red   { color: #dc003c; text-shadow: 0 0 8px rgba(220,0,60,0.3); }
@@ -4714,122 +4216,50 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 .ag-icon-amber { color: #e8dcc8; text-shadow: 0 0 8px rgba(232,220,200,0.2); }
 .ag-icon-money { color: #00ff50; text-shadow: 0 0 8px rgba(0,255,80,0.3); font-family: 'IBM Plex Mono', monospace; font-weight: 700; }
 
-.ag-card-name {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.95rem;
-  font-weight: 700;
-  letter-spacing: 0.2em;
-  margin-bottom: 0.15rem;
-}
-.ag-name-green { color: rgba(0,200,83,0.9); }
-.ag-name-cyan  { color: rgba(var(--nc-primary-rgb),0.9); }
-.ag-name-red   { color: rgba(220,0,60,0.9); }
-.ag-name-gold  { color: rgba(201,168,76,0.9); }
-.ag-name-amber { color: rgba(232,220,200,0.85); }
-.ag-name-money { color: rgba(0,255,80,0.9); }
 
-.ag-card-role {
-  font-size: 0.62rem;
-  color: rgba(255,255,255,0.3);
-  letter-spacing: 0.08em;
-  margin-bottom: 1rem;
-}
 
-.ag-card-hero {
-  display: flex;
-  align-items: baseline;
-  gap: 0.5rem;
-  margin-bottom: 1rem;
-  padding: 0.75rem 0;
-  border-top: 1px solid rgba(255,255,255,0.04);
-  border-bottom: 1px solid rgba(255,255,255,0.04);
-}
 
-.ag-hero-delta {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 2.2rem;
-  font-weight: 200;
-  line-height: 1;
-}
-.ag-hero-green .ag-hero-delta { color: #00c853; text-shadow: 0 0 20px rgba(0,200,83,0.2); }
-.ag-hero-cyan  .ag-hero-delta { color: var(--nc-primary); text-shadow: 0 0 20px rgba(var(--nc-primary-rgb),0.2); }
-.ag-hero-red   .ag-hero-delta { color: #dc003c; text-shadow: 0 0 20px rgba(220,0,60,0.2); }
-.ag-hero-gold  .ag-hero-delta { color: #c9a84c; text-shadow: 0 0 20px rgba(201,168,76,0.2); }
-.ag-hero-amber .ag-hero-delta { color: #e8dcc8; text-shadow: 0 0 20px rgba(232,220,200,0.15); }
-.ag-hero-money .ag-hero-delta { color: #00ff50; text-shadow: 0 0 20px rgba(0,255,80,0.2); }
 
-.ag-hero-unit {
-  font-size: 0.6rem;
-  color: rgba(255,255,255,0.25);
-  letter-spacing: 0.06em;
-}
 
-.ag-card-desc {
-  font-size: 0.72rem;
-  line-height: 1.65;
-  color: rgba(255,255,255,0.4);
-  margin-bottom: 1rem;
-  flex: 1;
-}
-.ag-card-desc code {
-  font-size: 0.65rem;
-  color: rgba(255,255,255,0.5);
-  background: rgba(255,255,255,0.04);
-  padding: 0.1rem 0.3rem;
-}
 
-.ag-card-stats {
-  display: flex;
-  gap: 1rem;
-  margin-bottom: 0.75rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid rgba(255,255,255,0.04);
-}
 
-.ag-card-stat {
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-}
 
-.ag-stat-val {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: rgba(255,255,255,0.7);
-}
-.ag-val-green { color: rgba(0,200,83,0.9); }
-.ag-val-cyan  { color: rgba(var(--nc-primary-rgb),0.9); }
-.ag-val-red   { color: rgba(220,0,60,0.9); }
-.ag-val-gold  { color: rgba(201,168,76,0.9); }
-.ag-val-amber { color: rgba(232,220,200,0.8); }
-.ag-val-money { color: rgba(0,255,80,0.9); }
 
-.ag-stat-label {
-  font-size: 0.5rem;
-  color: rgba(255,255,255,0.2);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
 
-.ag-card-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem;
-  margin-bottom: 0.75rem;
-}
 
-.ag-card-did {
-  margin-top: auto;
-}
-.ag-card-did code {
-  font-size: 0.58rem;
-  color: rgba(255,255,255,0.2);
-  letter-spacing: 0.04em;
-}
-.ag-agent-card:hover .ag-card-did code {
-  color: rgba(255,255,255,0.4);
-}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 /* ═══ DOWNLOAD SECTION ═══ */
 .ag-download-section {
@@ -4866,7 +4296,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 
 .ag-download-lead {
   font-size: 0.78rem; line-height: 1.65;
-  color: rgba(255,255,255,0.45);
+  color: var(--lp-caption, #8d9bab);
   max-width: 600px;
 }
 .ag-download-lead strong { color: rgba(0, 200, 83, 0.9); }
@@ -4896,7 +4326,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 
 .ag-dl-label {
   font-size: 0.55rem;
-  color: rgba(255,255,255,0.25);
+  color: var(--lp-caption-dim, #7d8c9e);
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
@@ -4917,7 +4347,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 .ag-dl-step-num {
   font-family: 'IBM Plex Mono', monospace;
   font-size: 0.6rem; font-weight: 700;
-  color: rgba(0, 200, 83, 0.7);
+  color: var(--lp-caption-ok, #559e7a);
   width: 20px; height: 20px;
   display: flex; align-items: center; justify-content: center;
   border: 1px solid rgba(0, 200, 83, 0.25);
@@ -4930,7 +4360,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
   color: rgba(255,255,255,0.5);
 }
 .ag-dl-step-text code {
-  color: rgba(0, 200, 83, 0.7);
+  color: var(--lp-caption-ok, #559e7a);
   font-size: 0.65rem;
   background: rgba(0, 200, 83, 0.04);
   padding: 0.1rem 0.3rem;
@@ -4944,7 +4374,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 
 .ag-download-note {
   font-size: 0.65rem;
-  color: rgba(255,255,255,0.25);
+  color: var(--lp-caption-dim, #7d8c9e);
   margin: 0;
 }
 .ag-download-note code {
@@ -4988,7 +4418,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 
 .ag-deploy-desc {
   font-size: 0.72rem; line-height: 1.65;
-  color: rgba(255,255,255,0.4);
+  color: var(--lp-caption, #8d9bab);
   margin: 0;
 }
 .ag-deploy-desc code {
@@ -4997,27 +4427,21 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 }
 
 /* SYBIL algorithm tags — reused from cards */
-.ag-tag {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.45rem; font-weight: 600; letter-spacing: 0.15em;
-  padding: 0.12rem 0.4rem;
-  border: 1px solid;
-  transition: box-shadow 0.25s;
-}
-.ag-tag-cobra   { border-color: rgba(220,0,60,0.35);   color: rgba(220,0,60,0.65); }
-.ag-tag-cobra:hover { box-shadow: 0 0 6px rgba(220,0,60,0.12); }
-.ag-tag-hydra   { border-color: rgba(0,180,220,0.35);  color: rgba(0,180,220,0.65); }
-.ag-tag-hydra:hover { box-shadow: 0 0 6px rgba(0,180,220,0.12); }
-.ag-tag-viper   { border-color: rgba(0,220,80,0.35);   color: rgba(0,220,80,0.65); }
-.ag-tag-viper:hover { box-shadow: 0 0 6px rgba(0,220,80,0.12); }
-.ag-tag-leech   { border-color: rgba(255,160,0,0.35);  color: rgba(255,160,0,0.65); }
-.ag-tag-leech:hover { box-shadow: 0 0 6px rgba(255,160,0,0.12); }
-.ag-tag-wraith  { border-color: rgba(160,0,255,0.35);  color: rgba(160,0,255,0.65); }
-.ag-tag-wraith:hover { box-shadow: 0 0 6px rgba(160,0,255,0.12); }
-.ag-tag-phantom { border-color: rgba(160,0,255,0.35);  color: rgba(160,0,255,0.65); }
-.ag-tag-phantom:hover { box-shadow: 0 0 6px rgba(160,0,255,0.12); }
-.ag-tag-phantom { border-color: rgba(160,0,255,0.4);  color: rgba(160,0,255,0.7); }
-.ag-tag-phantom:hover { box-shadow: 0 0 8px rgba(160,0,255,0.15); }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 /* ═══ SDK SECTION ═══ */
 .sdk { padding: 5rem 0; position: relative; overflow: hidden; background: radial-gradient(ellipse 80% 50% at 50% 20%, rgba(var(--nc-primary-rgb),0.015) 0%, transparent 70%); }
@@ -5038,8 +4462,8 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
   -webkit-background-clip: text; -webkit-text-fill-color: transparent;
   background-clip: text; margin-bottom: 0.3rem;
 }
-.sdk-tagline { font-size: 0.7rem; letter-spacing: 0.2em; color: rgba(255,255,255,0.2); margin-bottom: 1rem; text-transform: uppercase; }
-.sdk-lead { font-size: 0.85rem; color: rgba(255,255,255,0.35); max-width: 600px; margin: 0 auto; line-height: 1.7; }
+.sdk-tagline { font-size: 0.7rem; letter-spacing: 0.2em; color: var(--lp-caption-dim, #7d8c9e); margin-bottom: 1rem; text-transform: uppercase; }
+.sdk-lead { font-size: 0.85rem; color: var(--lp-caption, #8d9bab); max-width: 600px; margin: 0 auto; line-height: 1.7; }
 
 /* Bridge cards */
 .sdk-bridges { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; margin-bottom: 2.5rem; }
@@ -5052,14 +4476,14 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 .sdk-bridge-top { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 0.6rem; }
 .sdk-bridge-icon { font-size: 1.2rem; color: rgba(245,180,30,0.7); flex-shrink: 0; }
 .sdk-bridge-name { font-size: 0.85rem; font-weight: 700; color: rgba(255,255,255,0.7); letter-spacing: 0.05em; }
-.sdk-bridge-by { font-size: 0.5rem; color: rgba(255,255,255,0.2); }
+.sdk-bridge-by { font-size: 0.5rem; color: var(--lp-caption-dim, #7d8c9e); }
 .sdk-bridge-tests {
   margin-left: auto; font-size: 0.45rem; font-weight: 700;
   padding: 0.15rem 0.4rem; border-radius: 3px;
   background: rgba(16,220,129,0.08); color: rgba(16,220,129,0.7);
   font-family: 'Fira Code', monospace; letter-spacing: 0.05em; flex-shrink: 0;
 }
-.sdk-bridge-desc { font-size: 0.65rem; color: rgba(255,255,255,0.25); line-height: 1.5; margin-bottom: 0.6rem; }
+.sdk-bridge-desc { font-size: 0.65rem; color: var(--lp-caption-dim, #7d8c9e); line-height: 1.5; margin-bottom: 0.6rem; }
 .sdk-bridge-features { display: flex; flex-wrap: wrap; gap: 0.3rem; }
 .sdk-bridge-feat {
   font-size: 0.4rem; padding: 0.1rem 0.35rem; border-radius: 3px;
@@ -5075,7 +4499,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 }
 .sdk-code-tab {
   padding: 0.4rem 0.8rem; font-size: 0.5rem; font-weight: 600;
-  color: rgba(255,255,255,0.2); border: 1px solid rgba(255,255,255,0.04);
+  color: var(--lp-caption-dim, #7d8c9e); border: 1px solid rgba(255,255,255,0.04);
   border-bottom: none; border-radius: 4px 4px 0 0; cursor: pointer;
   letter-spacing: 0.05em; font-family: 'Fira Code', monospace;
 }
@@ -5090,7 +4514,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 .sdk-cls { color: rgba(245,180,30,0.9); }
 .sdk-fn { color: rgba(97,175,239,0.9); }
 .sdk-str { color: rgba(152,195,121,0.8); }
-.sdk-cmt { color: rgba(255,255,255,0.15); }
+.sdk-cmt { color: var(--lp-caption-dim, #7d8c9e); }
 
 /* Stats */
 .sdk-stats {
@@ -5104,7 +4528,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
   -webkit-background-clip: text; -webkit-text-fill-color: transparent;
   background-clip: text; font-family: 'Fira Code', monospace;
 }
-.sdk-stat-label { font-size: 0.4rem; letter-spacing: 0.2em; color: rgba(255,255,255,0.15); font-weight: 700; margin-top: 0.3rem; }
+.sdk-stat-label { font-size: 0.4rem; letter-spacing: 0.2em; color: var(--lp-caption-dim, #7d8c9e); font-weight: 700; margin-top: 0.3rem; }
 
 /* Identity section */
 .sdk-identity {
@@ -5120,8 +4544,8 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 }
 .sdk-did-cos { background: rgba(var(--nc-primary-rgb),0.08); border: 1px solid rgba(var(--nc-primary-rgb),0.2); color: rgba(var(--nc-primary-rgb),0.8); }
 .sdk-did-wba { background: rgba(245,180,30,0.08); border: 1px solid rgba(245,180,30,0.2); color: rgba(245,180,30,0.8); }
-.sdk-identity-arrow { font-size: 1.2rem; line-height: 1; color: rgba(255,255,255,0.45); }
-.sdk-identity-desc { font-size: 0.65rem; color: rgba(255,255,255,0.2); line-height: 1.6; }
+.sdk-identity-arrow { font-size: 1.2rem; line-height: 1; color: var(--lp-caption, #8d9bab); }
+.sdk-identity-desc { font-size: 0.65rem; color: var(--lp-caption-dim, #7d8c9e); line-height: 1.6; }
 
 @media (max-width: 768px) {
   .sdk-h2 { font-size: 1.8rem; }
@@ -5173,7 +4597,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
   font-size: 0.7rem;
   font-weight: 600;
   letter-spacing: 2px;
-  color: #64748b;
+  color: var(--lp-caption, #8d9bab);
   text-transform: uppercase;
   margin-bottom: 2.5rem;
 }
@@ -5220,7 +4644,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 
 .pt-node-role {
   font-size: 0.6rem;
-  color: #64748b;
+  color: var(--lp-caption, #8d9bab);
   letter-spacing: 0.5px;
 }
 
@@ -5318,7 +4742,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 
 .pt-arrow-sub {
   font-size: 0.58rem;
-  color: #475569;
+  color: var(--lp-caption-dim, #7d8c9e);
   font-family: monospace;
 }
 
@@ -5372,17 +4796,13 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 }
 .pt-stat {
   font-size: 0.68rem;
-  color: #64748b;
+  color: var(--lp-caption, #8d9bab);
   letter-spacing: 0.3px;
 }
 .pt-stat-val {
   color: #94a3b8;
   font-weight: 600;
   font-family: 'SF Mono', 'Fira Code', monospace;
-}
-.pt-stat-sep {
-  color: #334155;
-  font-size: 0.7rem;
 }
 .pt-blog-link {
   display: inline-block;
@@ -5465,7 +4885,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 .sp-subtitle {
   font-size: 0.95rem;
   line-height: 1.8;
-  color: #6a7a8a;
+  color: var(--lp-caption, #8d9bab);
   max-width: 640px;
   margin-bottom: 3rem;
 }
@@ -5514,7 +4934,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 .sp-card-text {
   font-size: 0.85rem;
   line-height: 1.7;
-  color: #667788;
+  color: var(--lp-caption, #8d9bab);
 }
 .sp-card-text code {
   font-family: 'IBM Plex Mono', 'SF Mono', monospace;
@@ -5564,7 +4984,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
   font-size: 0.65rem;
   font-weight: 600;
   letter-spacing: 0.15em;
-  color: #556677;
+  color: var(--lp-caption-dim, #7d8c9e);
   text-transform: uppercase;
 }
 
@@ -5695,7 +5115,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 }
 .iso-docs-note {
   font-size: 0.72rem;
-  color: #5b6f7d;
+  color: var(--lp-caption, #8d9bab);
   font-style: italic;
   margin: 6px 0 0;
 }
@@ -5723,7 +5143,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
   font-family: 'IBM Plex Mono', monospace;
   font-size: 0.68rem;
   letter-spacing: 0.05em;
-  color: #5b6f7d;
+  color: var(--lp-caption, #8d9bab);
 }
 .gcc-teaser-ctas {
   display: flex;
@@ -5863,7 +5283,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 }
 .lbp-stat-label {
   font-size: 0.62rem; letter-spacing: 0.14em; text-transform: uppercase;
-  color: rgba(255, 255, 255, 0.42); text-align: center; max-width: 160px; line-height: 1.5;
+  color: var(--lp-caption, #8d9bab); text-align: center; max-width: 160px; line-height: 1.5;
 }
 .lbp-divider { width: 1px; background: rgba(255, 255, 255, 0.08); }
 
@@ -5892,7 +5312,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 .lbp-card-industry {
   font-family: 'IBM Plex Mono', monospace;
   font-size: 0.56rem; letter-spacing: 0.18em; text-transform: uppercase;
-  color: rgba(255, 255, 255, 0.4); padding-right: 2.2rem;
+  color: var(--lp-caption, #8d9bab); padding-right: 2.2rem;
 }
 .lbp-card-name { font-size: 1.25rem; font-weight: 600; letter-spacing: 0.06em; color: rgba(255, 255, 255, 0.94); margin: 0; }
 .lbp-card-promise { font-size: 0.8rem; line-height: 1.6; color: rgba(255, 255, 255, 0.55); margin: 0; flex: 1; }
@@ -6084,7 +5504,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 .lp-status-dot--partial { background: #f5a623; box-shadow: 0 0 8px rgba(245,166,35,.6); }
 .lp-status-dot--wait { background: rgba(255,255,255,.25); }
 .lp-status-text { color: rgba(255,255,255,.85); }
-.lp-status-ago { color: rgba(255,255,255,.4); }
+.lp-status-ago { color: var(--lp-caption, #8d9bab); }
 .lp-status-link { margin-left: auto; color: rgba(var(--nc-primary-rgb),.85); text-decoration: none; letter-spacing: .1em; text-transform: uppercase; font-size: .6rem; }
 .lp-status-link:hover { text-decoration: underline; }
 /* ═══ §LPSTRIPS — the three folded strips ═══ */

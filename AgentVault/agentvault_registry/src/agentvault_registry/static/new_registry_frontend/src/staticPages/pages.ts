@@ -12,6 +12,7 @@ export interface Instance {
   phrases: string[]            // two phrases the page's source renders
   minText: number              // the least text a reader without JavaScript must get
   absent?: string[]            // live data that must never reach the static page (its region is marked data-static="omit")
+  noPlaceholder?: boolean      // no figure left as its placeholder dash (the story page's stat cells)
 }
 
 export interface StaticPage {
@@ -23,7 +24,9 @@ export interface StaticPage {
 
 /** Paths the apex already serves otherwise (CLAUDE.md, the apex rules): a static page never takes one. */
 export const RESERVED = ['/api/', '/assets/', '/static/', '/.well-known/', '/blog/', '/blueprints/', '/docs', '/redoc', '/openapi.json',
-  '/mcp/', '/ws/', '/ui', '/ui/', '/directory/', '/push-sw.js', '/sitemap.xml', '/robots.txt', '/ppaoshowcase']
+  '/mcp/', '/ws/', '/ui', '/ui/', '/directory/', '/push-sw.js', '/sitemap.xml', '/robots.txt', '/ppaoshowcase',
+  // V0685 85-LC8: the frame kit's folder (its signed release document and tarballs), served from disk
+  '/downloads/']
 
 /** '/compliance' -> '/compliance/'; '/legal/:page' with {page: 'terms'} -> '/legal/terms/'; an optional parameter left out is dropped. */
 export function plainPath(route: string, params: Record<string, string> = {}): string {
@@ -57,7 +60,7 @@ const TABLE: Omit<StaticPage, 'paths'>[] = [
   { route: '/logo', instances: one(['Brand Reference', 'Lockups'], 1000) },
   { route: '/migrate', instances: one(['Migrate a system', 'Replace a legacy system'], 600) },
   { route: '/operator', instances: one(['Run a registry', 'Three ways in'], 3000) },
-  { route: '/pricing', instances: one(['The price is zero', 'Every tier of TheProtocol is free'], 1000) },
+  { route: '/pricing', instances: one(['What it costs', 'A registry that joins a network does so under a license'], 1000) },
   { route: '/proxy', instances: one(['TheProtocol Proxy', 'It runs beside a system you keep'], 5000) },
   { route: '/roadmap', instances: one(['Roadmap', 'The reactor ships with its control rods'], 3000) },
   { route: '/services', instances: one(['Developer Showcase', 'real agent services running on TheProtocol'], 1500, ['free calls remaining']) },
@@ -67,6 +70,17 @@ const TABLE: Omit<StaticPage, 'paths'>[] = [
     { params: {}, phrases: ['Cite as', 'TheProtocol'], minText: 3000 },
     { params: { paper: 'quantum' }, phrases: ['Accountable quantum compute', 'Cite as'], minText: 3000 }] },
 ]
+
+/** V0685 85-LC3: the STORY landing page (views/landing/LandingStory.vue), written beside the classic one as index.story.html for a frame whose
+ *  landing page reads story. Its own gate: text that only the story page carries, and none of the live figures its regions leave out. */
+export const STORY_LANDING: Instance = {
+  params: {},
+  phrases: ['The operating system for', 'A person stays answerable'],
+  minText: 3000,
+  absent: ['Registries live', 'Agents on the ledger', 'Ledger events', 'Supply drift', 'Reading the services', 'AGORA · LISTINGS',
+    'Self-assessed against', 'Status page'],
+  noPlaceholder: true,
+}
 
 export const PAGES: StaticPage[] = TABLE.map((p) => ({ ...p, paths: p.instances.map((i) => plainPath(p.route, i.params)) }))
 
@@ -86,6 +100,7 @@ export const SKIPPED: Record<string, string> = {
   '/code-changes/track': "the contributor track reads each contributor's unlocks when the page opens",
   '/device-removal/cancel': "a security link: it answers one device removal's notice mail",
   '/docs/:chapter?': 'docs.theprotocol.cloud publishes the same documentation as static pages',
+  '/downloads': "live data only: each download's version, size and SHA-256, read when the page opens (the docs' Downloads chapter holds the text; /downloads/ on the apex is the frame kit's folder)",
   '/email-verification': 'a sign-in step: it answers one verification link',
   '/explore/agent/:did': "one agent's live card",
   '/firms': 'live data only: the organizations that chose full transparency, read when the page opens',

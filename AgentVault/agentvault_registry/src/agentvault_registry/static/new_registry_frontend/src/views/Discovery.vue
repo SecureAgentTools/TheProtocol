@@ -451,7 +451,7 @@
 
         <!-- §FIRMHIRE (H3.2) — FIRMS, proof-ranked; engage opens the intake agent
              through the SAME agent modal every other row uses (one engage brain). -->
-        <FirmsLane v-if="!firmsHidden" @engage="viewAgentByDID" />
+        <FirmsLane v-if="!firmsHidden" :quiet="embedded" :max="embedded ? 3 : 0" @engage="viewAgentByDID" />
         <!-- V0658 (v), item 2: a strip the filter removed says so and carries the way back (a gate that removes a whole
              section must not read as an empty one; the filter panel is not on screen below desktop width) -->
         <p v-else-if="!embedded" class="disc-firms-hidden" data-testid="disc-firms-hidden" role="status">
@@ -483,8 +483,8 @@
           <span v-if="indexFailed" class="disc-mix-warn">{{ t('discoveryView.mix.indexDown', 'the index is unreachable — this list is this registry only') }}</span>
         </div>
 
-        <!-- Loading — skeleton shimmer grid (perceived perf on heavy frames) -->
-        <div v-if="loading" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4" role="status" aria-busy="true" aria-label="Loading agents">
+        <!-- Loading — skeleton shimmer grid (perceived perf on heavy frames); a preview draws no empty cards (V0685 85-LC2) -->
+        <div v-if="loading && !embedded" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4" role="status" aria-busy="true" aria-label="Loading agents">
           <div v-for="n in 9" :key="'skel-'+n" class="disc-skel-card">
             <div class="disc-skel-row">
               <div class="disc-skel-avatar disc-shimmer"></div>
@@ -714,7 +714,7 @@
                 </span>
                 <!-- §AGENTDISC #191 — why-ranked-here (proven sort only) -->
                 <button
-                  v-if="filters.sort_by === 'proven'"
+                  v-if="filters.sort_by === 'proven' && !selection"
                   class="disc-why-chip"
                   :data-testid="`disc-why-${agent.agent_did || agent.did}`"
                   :title="t('discoveryView.rank.whyHint', 'How this ranking position is computed')"
@@ -1048,7 +1048,7 @@ const loadMoreFailed = ref(false)   // §FESUITE (V0576): the last Load More got
  * the detail modal, capped to `previewLimit`. Everything that is page furniture (hero, both strips, stat
  * tiles, filter rail, the results heading) is gated off; nothing about a card changes.
  */
-const props = withDefaults(defineProps<{ embedded?: boolean; previewLimit?: number }>(), {
+const props = withDefaults(defineProps<{ embedded?: boolean; previewLimit?: number; selection?: 'landing'; seed?: unknown[] }>(), {
   embedded: false,
   previewLimit: 6,
 })
@@ -1404,6 +1404,8 @@ const foreignExtras = computed(() => folded.value.foreign)
 
 const filteredResults = computed(() => {
   if (searchQuery.value.trim()) return searchResults.value   // a query is the user's own filter; do not pad it
+  // V0685 85-LA2: a selection is the whole answer (the frame's pins, then its rule): nothing is folded in after it
+  if (props.selection) return searchResults.value.slice(0, props.previewLimit)
   const all = [...searchResults.value, ...foreignExtras.value, ...indexOnlyAgents.value]
   return props.embedded ? all.slice(0, props.previewLimit) : all
 })
@@ -1724,6 +1726,18 @@ onMounted(async () => {
   // §pass62.1 — hydrate frame filter from ?frames= BEFORE first search so the
   // initial render matches Commander's intent when navigating from drawer links.
   hydrateFramesFromUrl()
+  // V0685 85-LC2: a preview handed the rows its caller already read (the landing's selection) shows them at once and reads
+  // nothing more: before, the landing's grid waited behind two bands it never shows and then read the same answer again,
+  // its empty cards up for 15 s and more on a slow frame
+  if (props.embedded && props.seed) {
+    exchangeService.equityByDid().then(m => { equityByDid.value = m }).catch(() => {})
+    searchResults.value = discoveryService.resultsFromItems(props.seed)
+    totalResults.value = searchResults.value.length
+    readFailed.value = false
+    loading.value = false
+    lastRefreshedAt.value = Date.now()
+    return
+  }
   // B9 — showcases are tiny, fast server-filtered calls. AWAIT them first so they
   // paint before the heavy main browse fetch (which on a 12k-card frame downloads
   // megabytes + parses thousands of cards, blocking the event loop). This makes
@@ -1826,6 +1840,8 @@ function buildDiscoverParams(offset: number) {
     sort: sortMap[filters.sort_by] || filters.sort_by,
     limit: pageSize,
     offset,
+    // V0685 85-LA2: only a view mounted with a selection asks for one (the landing's); /explore never does
+    ...(props.selection === 'landing' ? { selection: 'landing' as const } : {}),
   }
 }
 

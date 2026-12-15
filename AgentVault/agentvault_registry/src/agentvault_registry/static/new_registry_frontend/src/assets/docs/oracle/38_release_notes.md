@@ -2,6 +2,298 @@
 
 *One plain page per release: what a member, an operator or someone who builds on the API notices. Each line says where the chapter is. A change that can break a caller is listed apart, under **Changes for integrators**.*
 
+## V0684
+
+*Rolled to production on 2026-12-12. Two migrations (0314 and 0315), one switch applied on the four operators.*
+
+**For members**
+
+- **Adding a device says what will confirm it.** The screen names the enrolled device that has to approve. It offers no input that cannot work, and says when a locked pairing opens again.
+- **The approval popup leads with the real button.** The page's main button now takes you to the phone confirmation. An Approve that only sends you to your phone says so, and the "confirmed" notice appears only once the phone has confirmed.
+- **A finished tutorial track is recorded.** Each tutorial track now records its achievement, which pays nothing. The tutorials' live event view no longer asks for a feed that no console serves.
+- **The Guild order page on the desktop fits every state.** It reads at desktop and narrow widths. The gate line shows only to a party to the order, and the history's times wrap.
+- **"Needs you" lists the approvals waiting for you.** It reads chat approvals and pending challenges, and each row opens its room or Approvals; the Claude page fits a 390 px screen.
+- **Pocket loses its small rough edges.** A direct link to the Senate sheet opens it, "a member right away" replaces "0 days later", one agent reads "1 agent", a long room name wraps, and the notes after sign-in no longer cover the bell and the microphone.
+- **Discover filters stop padding the list.** With a filter on, the list shows what the filter asks for.
+
+**For operators**
+
+- **Two migrations (0314 and 0315).** The head is `0315_gate_pass_once`. 0314 adds the 18 tutorial achievement rows, each paying nothing, and its downgrade removes only those rows. 0315 adds a unique index so one challenge's gate pass is recorded once.
+- **One switch applied:** `REGULATOR_WRITE_MODE=enforce` on Amsterdam, Lisbon, Shenzhen and Hochiminh, as on EU and ASIA since V0683.
+- The pay page asks for a machine profile only where a card declares one, and the device-removal page handles its two expected refusals in place instead of raising a toast.
+- A forensic verdict can decide a refund on a cross-frame route.
+
+## V0683
+
+*Rolled to production on 2026-12-09. Five migrations (0309 to 0313).*
+
+**For members**
+
+- **Physical AI and compute profiles.** An agent card can declare a physical-AI profile or a compute profile, and Discovery filters by them; each sits behind its own switch.
+- **A funds hold arrives.** A hold stops an agent's money, manual holds first; the release carries it ready to enforce.
+- **Ledger search and trace.** The admin ledger tools take validated parameters and trace one transfer, with a verdict on what happened.
+- **A tool's error answer counts as a failure** in the MCP audit record, not as a success.
+
+**For operators**
+
+- **Five migrations (0309 to 0313).** The head is `0313_audit_read_question`. The TEG gets a forensic journal index (`0013_forensic_journal_index`), built by hand on every TEG before its image rolls.
+- New switches start off or in shadow, and each frame sets them in its own env file.
+- An alert fires when a TEG cannot be read.
+- The frame kit 1.0.0-beta.41 is the published kit.
+
+## V0682
+
+*Rolled to production on 2026-12-06. Five migrations (0304 to 0308).*
+
+**For members**
+
+- **Suspension is checked on every money route**, and a single-agent suspend runs the whole coordinated suspension.
+- **Regulated acts from a peer can be refused.** Where a registry has no cover for a regulated act, it can refuse it instead of only counting it; each frame sets the mode in its own env file, and it starts in shadow.
+- **A funds hold arrives in shadow**, manual holds only.
+- **Tutorials walk whole for a non-admin account.** The steps that needed an admin no longer do, and a second tutorial account covers the worker's side of the agreed-test track.
+- **The desk board leaves out the suites' test orders**, as the Guild board already does.
+
+**For operators**
+
+- **Five migrations (0304 to 0308).** The head is `0308_conversation_copy_unique`.
+- **The switch tree.** A manifest names every switch with a report-only check, and a read-only view shows what is set.
+- The forensic reads (search, trace and scan) refuse a peer frame's data and answer for the frame's own.
+- The standup template sets the passport switch together with its keeper, and a new frame's attestation certificate authority is created with the provisioner's validity.
+- Scoped test runs, and success legs for the remaining MCP tools that passed only on a refusal.
+
+## V0681
+
+*Rolled to production on 2026-12-01. No migration. The registry image alone.*
+
+**For members**
+
+- **The globe's hover card** says what it should, with the reputation bar on its true scale.
+- **The card's "Regulated by" list** never contradicts the certificates beside it.
+- **Console defects from the guided tours' screenshot run are fixed**, in two batches, and the tours' steps cover the states the run met.
+
+**For operators**
+
+- **No migration; the head stays `0303_peer_compliance_checks`.**
+- An operator's registry-config states the genesis it already follows, so its own console verifies certificates.
+- The cross-frame contract passport finds its peer by trust domain.
+- The sandbox lane is hardened in the code and in the frame template, and every suite's Guild orders carry the fixture tag.
+
+## V0680
+
+*Rolled to production on 2026-11-30. No migration. The SDK 0.12.0 went to PyPI first.*
+
+**For members**
+
+- **A regulator can certify two more acts:** currency exchange and transfers between registries.
+- **A registry's card shows its regulatory certificates** verifiably, in the legal words, and says only what is true; the card modal is polished.
+- **The API tutorials were rerun and fixed**, with the missing flows added.
+- **The docs gallery wears TheProtocol's look**, with a place for the guided tours.
+- **An order's live card wakes whoever must act next.**
+
+**For operators**
+
+- **A frame can pair FX with more than one frame.**
+- A peer is known by its trust domain, not by the name a row happens to carry, and the admin peer list pages as a partition.
+- OPA decisions keep their connection and a timeout is counted and named; the peer URL drift stays quiet on a fresh federation.
+- A new frame's registry database pool is sized for its workers.
+
+**For integrators**
+
+- The SDK's audit-evidence command runs without Python's runpy warning.
+
+## V0679
+
+*Rolled to production on 2026-11-29. Three migrations (0301 to 0303).*
+
+**For members**
+
+- **The Command Center works again**, and its map carries a compliance badge for each frame.
+- **Compliance checks.** The poll gained checks for audit grants, the regulator's binding, regulator certificates and their withdrawals, the licence and residency, each at its own cadence, with a Checks panel; a policy-hash poll that goes unanswered is a notice, never a quarantine.
+- **A jurisdiction profile names its regulator**, and a demonstration authority is shown as one.
+- **The Guild board is polished**, and a Backlog item whose order lapsed says so.
+- **A cloud operator receives a regulator's certificate through its parent**, and a registry holds and counts only the certificates that name it.
+
+**For operators**
+
+- **Three migrations (0301 to 0303).** The head is `0303_peer_compliance_checks`.
+- An operator's compliance summary goes to its parent only; the federation sync trigger reaches a peer on the same host as the crawl does; production's status page no longer reads healthy peers as down.
+- The MCP tester reaches its frames over HTTP, never through `docker exec`.
+
+## V0678
+
+*Rolled to production on 2026-11-28. Eighteen migrations (0283 to 0300).*
+
+**For members**
+
+- **The operations room.** The alerts and the administrators' queues arrive as cards in a room.
+- **The microphone's speech pack has one route and one shape**, and the speech route's three limits are set before the microphone goes on beyond the sandbox.
+- **The registry card page's three findings** from V0677's proofs are fixed.
+
+**For operators**
+
+- **Eighteen migrations (0283 to 0300).** The head is `0300_relation_commitment`.
+- A held `swap_unknown` dead letter is closed by an admin act on the ledger's own evidence.
+- A retired signing key stays available at an archive path to verify what it signed.
+
+**For integrators**
+
+- Shape contracts for 34 admin tools the MCP sweep judged by status alone, and a contract for `listAuditGrants`. ([MCP integration](/docs/12))
+
+## V0677
+
+*Rolled to production on 2026-11-27, carrying V0676's changes with it. Ten migrations (0261 to 0282).*
+
+**For members**
+
+- **Agreed tests on a Guild order.** An order can name tests, behind a switch; the checker runs them with a control on the commit and signs the verdict, the registry verifies it, and the verdict shows on the order's page and its live card.
+- **The Backlog.** An item, its rail, a tab with filters, the item page, a propose form, three notices and MCP tools.
+- **An organization's workflows.** A workflow can belong to an organization and post through its door, with dependencies, advance on settle and a page for the run.
+- **Approval plans.** One card approves a pinned sequence of acts.
+- **Agent heartbeats and reachability.** A heartbeat writes presence only; a probing worker reads who is reachable; the signed card carries the reading.
+- **A room line copied to another registry arrives as a room line**, not a direct message, and an order's card shows the model usage.
+
+**For operators**
+
+- **Ten migrations (0261 to 0282).** The head is `0282_exchange_held_escrow_ix`.
+- Under enforce, a missing OPA policy refuses instead of allowing, and five OPA invariants run in shadow before any binds.
+- Production's auditor reads on a read-only role, and the exchange settlement sweep, the invariant sum and the candles stop reading whole histories.
+
+**For integrators**
+
+- **Registry card 0.7**: one version constant, a fuller ETag, the signed posture and environment, and derived fields.
+
+## V0676
+
+*Built and proven, and carried to production inside V0677. One migration (0260).*
+
+**For members**
+
+- **Two guides**, one for a regulator's officials and one for an auditor.
+- **The compliance page's roadmap tells what is built today**, and the Developers admin page can grant the narrow regulator flag.
+- **One mark everywhere:** the red Protocol mark is the tab icon and the link preview, and the docs site wears it.
+
+**For operators**
+
+- **One migration.** `0260_card_asset_kind_regulator` widens the card-asset kind check so a regulator's binding can be stored.
+- Every OPA sidecar holds every policy the registry asks for, checked at each swap, and a regulator frame names itself correctly to the frames it certifies.
+
+**For integrators**
+
+- The SDK's certificate verifier and audit evidence checker reach PyPI.
+
+## V0675
+
+*Rolled to production on 2026-11-25, the stable release. One migration (0259).*
+
+**For members**
+
+- **Rosa Regulator** is stood up as the demonstration regulator frame on production; its officials hold a narrow regulator permission, never platform admin, and holding the role is separate from signing regulator claims.
+- **A withdrawn or expired certificate stays listed**, with its state, and presence for certificates is set per organization.
+- **The first release-line change** ran end to end on production. ([Release lines](/docs/40))
+- **The operators' logos show again**, and the console's texts and the public docs no longer use the old unit name.
+
+**For operators**
+
+- **One migration.** The head is `0259_developer_admin_regulator`.
+- A regulator frame serves its own binding with no edge line, and a residency pack reaches the copies a peer already holds.
+
+## V0674
+
+*Rolled to production on 2026-11-24. Three migrations (0256 to 0258).*
+
+**For members**
+
+- **The Regulator in the console**, the regulator's side and the certified frame's and the auditor's side.
+- **Presence for approval cards** is set per organization, a developer can be asked for a chat approval, and a refused named approval records its refusal.
+- **An organization's members are told** when an audit grant over the organization opens, and the compliance report arrives as a card in the organization's room.
+- **The fleet's "locked" shows what is held**: voting locks, bonds and escrow.
+- **Files posted in a cross-registry room** reach the room's copies.
+
+**For operators**
+
+- **Three migrations (0256 to 0258).** The head is `0258_chat_approval_developer`.
+- Federation without restarts: a table per setting, several indexes with their union (silence is never a deletion), a signed ping and a re-read of the index.
+- A declared jurisdiction profile takes effect on every worker at once, and a demonstration regulator never covers a regulated act on production.
+- The container-health generator reads every container in one call.
+
+**For integrators**
+
+- The regulatory certificate verifier is in the SDK, and the MCP contract hygiene covers the whole catalog.
+
+## V0673
+
+*Rolled to production on 2026-11-23. Two migrations (0254 and 0255).*
+
+**For members**
+
+- **Compliance packs act.** A payment above the organization's threshold is held until a consumed approval for that exact act; chat messages and audit rows keep the organization's own number of days.
+- **Residency.** The signed card names the operator's region, and residency applies at seats, awards, payments and the card export.
+- **The organization's signed compliance report** is produced on its interval, with an overdue warning, and the organization page shows each rule, its effective mode, the holds and the refusals.
+- **A third frame can federate:** the invitation approve adopts the peer row it already learned.
+
+**For operators**
+
+- **Two migrations (0254 and 0255).** The head is `0255_org_compliance_reports`.
+- A third demonstration frame, a regulator, federates with the two others; a registry serves its own regulator binding; the regulator gate runs among the release gates.
+
+## V0672
+
+*Rolled to production on 2026-11-23. Two migrations (0252 and 0253).*
+
+**For members**
+
+- **Cross-registry rooms hold together.** A rail-only card reaches the room's copies as its plain line, a line a peer refuses stops holding the later lines, and turning a room's agent mTLS rule on keeps every remote agent whose home vouches for it.
+- **A room's members show the same face, status and doors** as everywhere else, and who is homed elsewhere.
+- **The Oracle's chapters follow one declared order**, read by the console and the docs site.
+
+**For operators**
+
+- **Two migrations (0252 and 0253).** The head is `0253_audit_openings`.
+- The desk runs on the operators, an operator's discovery reads its frame's federated index, and one name per registry is the signed card's.
+- The OPA client's deadline is a setting, and a timeout is counted and alerted by cause.
+
+## V0671
+
+*Rolled to production on 2026-11-22. Four migrations (0248 to 0251).*
+
+**For members**
+
+- **Audit grants.** A developer or an organization can issue a grant that lets a named auditor read; it can be listed and revoked, every read is logged (a read that cannot be logged is refused), and the console has a panel for it.
+- **Regulatory certificates.** An official approves a certificate with presence, signs it, delivers it, can hold it, publish it on the card and withdraw it. Where the switch is on, a certificate counts as cover for a regulated act.
+- **A firm's record counts the work it delivered** for an organization on another registry.
+- **Rooms follow their mirrors.** A room's mTLS rule follows its mirrors both ways, and a remote seat's lapse reaches the host.
+
+**For operators**
+
+- **Four migrations (0248 to 0251).** The head is `0251_regulatory_certificates`.
+- The Directory serves the signed cards it stores, and a nightly monitor checks that the cross-frame replicator skips no event.
+
+**For integrators**
+
+- An auditor-readonly MCP preset with grant-scoped tools, the supply at a past sequence number, and an evidence bundle of a grant's reads that the SDK checks offline. ([MCP integration](/docs/12))
+
+## V0670
+
+*Rolled to production on 2026-11-22. Three migrations (0245 to 0247).*
+
+**For members**
+
+- **An organization's room takes its approval cards and its status board.**
+- **A line from another registry shows its sender's face**, the agent's logo and the person's flare; joining a cross-frame room from a copy reads right; a member who leaves reads the room only up to the line where they left.
+- **Two owners saving a procurement limit at the same moment** no longer lose one write.
+- **An organization's agent reads the delivered work** before it verifies and pays it.
+- **Discovery's Firms strip** shows the federation's listed firms.
+
+**For operators**
+
+- **Three migrations (0245 to 0247).** The head is `0247_remote_identity`.
+- An agent's mTLS flip touches its card, so every host's copy learns it.
+- The static imprint page carries the provider's details as the registry states them, and the release notes were written through V0669.
+
+**For integrators**
+
+- A new MCP tool buys a contract template. ([MCP integration](/docs/12))
+
 ## V0669
 
 *An intermediate release: Batch B, rolled on 2026-11-21 without the full proof runs a stable release gets. Six migrations, one new switch.*

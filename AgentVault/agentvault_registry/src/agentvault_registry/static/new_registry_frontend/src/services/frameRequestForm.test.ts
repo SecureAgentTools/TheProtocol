@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { FRAME_FEATURE_SWITCHES, type FrameRequestAdminRead } from './api/frameRequests'
 import {
   FEATURE_GROUPS, FIRST_YEAR_CATEGORIES, LICENCE_CATEGORIES, MAP_BAND, STEPS, blankDraft, buildRequestPayload, changedFeatures, draftWarnings, firstStepWithIssues,
-  frameAddresses, fromMapPoint, mercatorBandRange, networkNames, partnerOptions, provisioningPrefill, requestTags, restoreDraft,
+  frameAddresses, fromMapPoint, hostedFrameDomain, mercatorBandRange, networkNames, partnerOptions, provisioningPrefill, requestTags, restoreDraft,
   serializeDraft, setFeature, stepIssues, suggestFrameName, suggestTicker, toMapPoint, validateDraft,
   type FrameRequestDraft,
 } from './frameRequestForm'
@@ -89,6 +89,16 @@ describe('frameAddresses', () => {
       federation: 'https://plum.theprotocol.cloud:8443',
     })
     expect(frameAddresses({ frame_name: 'Plum', hosting: 'theprotocol', hostname: '' })).toBeNull()
+  })
+
+  it('V0685 85-OP: a hosted frame is named under the serving frame\'s own domain', () => {
+    expect(hostedFrameDomain('eu.theprotocol.cloud')).toBe('theprotocol.cloud')
+    expect(hostedFrameDomain('sandbox-a.theprotocol.cloud')).toBe('theprotocol.cloud')
+    expect(hostedFrameDomain('Console.Frames.Example.ORG.')).toBe('frames.example.org')
+    expect(hostedFrameDomain('example.org')).toBe('example.org')
+    for (const none of ['', 'localhost', '127.0.0.1', '::1']) expect(hostedFrameDomain(none)).toBe('theprotocol.cloud')
+    expect(frameAddresses({ frame_name: 'plum', hosting: 'theprotocol', hostname: '' }, hostedFrameDomain('www.example.org'))?.console)
+      .toBe('https://plum.example.org')
   })
 
   it('uses the requester\'s own hostname when they host it', () => {

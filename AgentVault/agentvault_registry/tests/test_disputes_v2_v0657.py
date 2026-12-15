@@ -597,7 +597,7 @@ def test_the_preview_says_who_gets_what_each_reputation_change_and_the_enforceme
         return Decimal("5")
 
     class _Engine:
-        async def plan_dispute_outcome(self, db, did, amount):
+        async def plan_dispute_outcome(self, db, did, amount, slash_reduction=None):
             return {"offense_count_before": 0, "escalation_level": 1, "action": "warn", "slash_amount": None,
                     "pause_days": 0, "suspends": False}
     monkeypatch.setattr(ds, "linked_guild_order", linked)

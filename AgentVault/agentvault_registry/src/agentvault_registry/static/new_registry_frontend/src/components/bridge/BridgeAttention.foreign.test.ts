@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   getAttestationsByDid: vi.fn(), getAgentDisputes: vi.fn(), listPending: vi.fn(),
 }))
 vi.mock('@/services/api/governance', () => ({ governanceApi: { getProposals: h.getProposals, getMyVotes: h.getMyVotes } }))
+vi.mock('@/services/api/workflows', () => ({ workflowsApi: { mine: async () => ({ workflows: [] }), get: async () => ({ steps: [] }) } }))   // V0685 85-PM2: no run, no network
 vi.mock('@/services/api/contractsV2', () => ({ contractsV2Api: { mine: h.mine } }))
 vi.mock('@/services/api/guild', () => ({ guildApi: { mine: h.guildMine } }))
 vi.mock('@/services/api/staking', () => ({ stakingApi: { getMyStakingStats: h.getMyStakingStats } }))

@@ -61,7 +61,7 @@ def test_a_verified_card_names_its_registry_its_unit_and_who_regulates_it():
 
 
 def test_an_unverified_or_missing_card_yields_no_facts_at_all():
-    none = {"display_name": None, "unit": None, "regulated_by": None}
+    none = {"display_name": None, "unit": None, "regulated_by": None, "software_version": None}
     assert tf.card_facts(card(), name="asia-registry", verified=False, regulators=REGS, now=NOW) == none
     assert tf.card_facts(None, name="asia-registry", verified=True, now=NOW) == none
     assert tf.card_facts("not a card", name="x", verified=True, now=NOW) == none

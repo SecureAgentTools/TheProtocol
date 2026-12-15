@@ -132,9 +132,13 @@ async def get_federation_identity(
         HTTPException 403: If identity is from untrusted domain or license is invalid
     """
     # Mode 1: Try mTLS (client certificate)
+    from .mtls_auth import TreatyScopeRefusal, request_line, treaty_scope_refusal, treaty_scope_refusal_for_td
     try:
         spiffe_id = await get_client_spiffe_id(request)
         mtls_identified = True
+    except TreatyScopeRefusal:
+        # V0685 85-B1: an authenticated caller of a partner root outside the treaty's scope: never retried on another lane
+        raise
     except HTTPException:
         # No client cert — fall through to next mode
         mtls_identified = False
@@ -211,6 +215,9 @@ async def get_federation_identity(
                     detail="Federation identity from untrusted domain"
                 )
 
+            _scope = treaty_scope_refusal(fed_spiffe_id, *request_line(request))
+            if _scope is not None:
+                raise _scope
             logger.info(f"Federation peer authenticated via internal secret: {fed_spiffe_id}")
             await _regulator_write(request, fed_spiffe_id)
             return fed_spiffe_id
@@ -222,7 +229,13 @@ async def get_federation_identity(
         if identity:
             _LICENSE_IDENTITY.set(identity)
             from .licence_identity import frame_licence_trust_domain
-            if frame_licence_trust_domain(identity):          # V0677 77-XP: a frame's licence names its frame, so it is observed as one
+            _ltd = frame_licence_trust_domain(identity)
+            if _ltd:
+                # V0685 85-B1: a frame of a partner root holding an older admission key reaches only the treaty's routes
+                _scope = treaty_scope_refusal_for_td(_ltd, *request_line(request))
+                if _scope is not None:
+                    raise _scope
+            if _ltd:          # V0677 77-XP: a frame's licence names its frame, so it is observed as one
                 await _regulator_write(request, identity)
             return identity
 
@@ -541,7 +554,8 @@ def _s3_canonical_query(canon: tuple):
     td, kind, _name = canon
     q = select(models.PeerRegistry).where(func.lower(models.PeerRegistry.trust_domain) == td)
     if kind == "frame":
-        q = q.where(models.PeerRegistry.peer_type == "frame")
+        # V0685 85-B1: a frame of a partner root binds to its own row, typed partner
+        q = q.where(models.PeerRegistry.peer_type.in_(("frame", "partner")))
     return q
 
 
@@ -563,7 +577,7 @@ def identity_is_peer_row(spiffe_id: Optional[str], row) -> bool:
     if (getattr(row, "trust_domain", None) or "").strip().lower() != td:
         return False
     if kind == "frame":
-        return (getattr(row, "peer_type", None) or "") == "frame"
+        return (getattr(row, "peer_type", None) or "") in ("frame", "partner")
     return _norm_slug(getattr(row, "name", "") or "") == name
 
 

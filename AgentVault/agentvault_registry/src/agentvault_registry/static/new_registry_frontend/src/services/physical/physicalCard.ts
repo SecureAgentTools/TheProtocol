@@ -137,6 +137,9 @@ export interface MachineView {
   read_at?: string | null
   age_seconds?: number | null
   source?: string | null
+  /** V0685 85-PH: true, to the same readers as the state, while the machine's last reading carries a fatal error (the
+   * registry says only that one holds, never what it is); absent otherwise */
+  fault?: boolean
 }
 
 export interface WitnessRow {
@@ -171,11 +174,15 @@ export interface PhysicalRead {
   safety?: string | null
 }
 
-/** The machine's word for a header: its state where the reader may see it, else available or not. */
-export function machineWord(m: MachineView | null | undefined): { kind: 'available' | 'unavailable' | 'unknown'; state: string | null } {
-  if (!m || typeof m.available !== 'boolean') return { kind: 'unknown', state: null }
-  const state = m.visible === 'state' && typeof m.state === 'string' && m.state ? m.state : null
-  return { kind: m.available ? 'available' : 'unavailable', state }
+/** The machine's word for a header: its state where the reader may see it, else available or not; and, to the readers
+ * who see the state, whether a fatal error holds the machine (V0685 85-PH). Available or not is the registry's word. */
+export function machineWord(m: MachineView | null | undefined): {
+  kind: 'available' | 'unavailable' | 'unknown'; state: string | null; fault: boolean
+} {
+  if (!m || typeof m.available !== 'boolean') return { kind: 'unknown', state: null, fault: false }
+  const sees = m.visible === 'state'
+  const state = sees && typeof m.state === 'string' && m.state ? m.state : null
+  return { kind: m.available ? 'available' : 'unavailable', state, fault: sees && m.fault === true }
 }
 
 /** The declaration's age: the route's when it gave one, else from the card's own as_of. */

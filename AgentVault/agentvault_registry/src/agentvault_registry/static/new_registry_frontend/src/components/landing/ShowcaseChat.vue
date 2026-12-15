@@ -319,7 +319,7 @@ async function openThread(which?: { id: string; name: string }): Promise<boolean
     body: JSON.stringify({
       kind: 'agent_service',
       target: { ptype: 'agent', agent_did: svc.id },
-      first_message: { kind: 'text', body: t('showcaseChat.hello', 'Hello — what can you do?'), client_ref: `scs-${Date.now()}` },
+      first_message: { kind: 'text', body: t('showcaseChat.hello', 'Hello, what can you do?'), client_ref: `scs-${Date.now()}` },
     }),
   })
   if (!r.ok) { sessionError.value = JSON.stringify(r.body?.error ?? r.body).slice(0, 200); return false }
@@ -368,7 +368,7 @@ async function tellHowTo(did: string, name: string) {
     lines.push(t('showcaseChat.howNone', 'This agent has not published example inputs, so there is no format to quote. Describe what you want in plain words.'))
   }
   pushNote(`${t('showcaseChat.howTitle', 'How to call')} ${name}`, lines,
-           t('showcaseChat.howFoot', 'Taken from this agent\'s own card (A2A skills.examples) — not from anything hardcoded here.'))
+           t('showcaseChat.howFoot', 'Taken from this agent\'s own card (A2A skills.examples), not from anything hardcoded here.'))
 }
 
 /** §S13 — /call has an ask but nobody to ask, and nobody was chosen.
@@ -385,7 +385,7 @@ async function tellHowTo(did: string, name: string) {
  *  everything and doesn't produce a good answer" half of his report: the agent
  *  really was being asked *"WeatherAgent what is the weather in Berlin"*. */
 function callNeedsAgent(suggestion?: string, ambiguous?: string[]) {
-  const lines = services.value.slice(0, 6).map(sv => `${sv.name} — ${sv.price} ${sv.currency}`)
+  const lines = services.value.slice(0, 6).map(sv => `${sv.name}: ${sv.price} ${sv.currency}`)
   const foot: string[] = []
   if (ambiguous && ambiguous.length > 1) {
     // Several match. Naming them all is the honest answer; picking one by list
@@ -457,7 +457,7 @@ async function buyShare(card: any, qty = 1) {
     await loadBalance()
     const tr = tradability(row, tradeCtx.value)
     if (!tr.ok) {
-      refusal.value = `${sym} ${t('showcaseChat.cannotTrade', 'cannot be bought right now —')} ${tr.reason}.`
+      refusal.value = `${sym} ${t('showcaseChat.cannotTrade', 'cannot be bought right now:')} ${tr.reason}.`
       return
     }
     const eff = effectivePrice(row)
@@ -552,7 +552,7 @@ async function refresh() {
   const atBottom = !el || (el.scrollHeight - el.scrollTop - el.clientHeight) < 60
   messages.value = (r.body.messages || []).map((m: any) => ({
     id: m.id, seq: m.seq, kind: m.kind, body: m.body, card: m.card,
-    sender: m.sender_display_name || m.sender_ptype || '—',
+    sender: m.sender_display_name || m.sender_ptype || '–',
     mine: String(m.sender_agent_did || '').toLowerCase() === mine,
     at: m.created_at, expanded: wasOpen.get(m.id) ?? false,
   }))
@@ -626,7 +626,7 @@ async function send() {
         const held = ((pf.body?.positions || pf.body?.holdings || []) as any[]).length
         refusal.value = held
           ? t('showcaseChat.disputeTrade', 'A dispute is filed against an AGENT you engaged. You hold points here, but a market trade has no counterparty agent to accuse: the market matched you against a book. Buy a service with /call and that call is disputable.')
-          : t('showcaseChat.noDispute', 'Nothing to dispute yet — this session has no settled engagement. Buy a service with /call first.')
+          : t('showcaseChat.noDispute', 'Nothing to dispute yet: this session has no settled engagement. Buy a service with /call first.')
         draft.value = ''; return
       }
       // 🔴 READ FROM THE PRODUCER, NOT FROM MEMORY. /a2a-payment/my-tokens rows
@@ -648,7 +648,7 @@ async function send() {
       }
       pushNote(t('showcaseChat.disputeT', 'Dispute filed'),
                [`${t('showcaseChat.disputeAgainst', 'against')} ${defendant}`,
-                `${t('showcaseChat.disputeId', 'case')} ${d.body?.dispute_id || d.body?.id || '—'}` +
+                `${t('showcaseChat.disputeId', 'case')} ${d.body?.dispute_id || d.body?.id || '–'}` +
                 ` · ${d.body?.status || ''}`,
                 `${spent.length} ${t('showcaseChat.disputeEng', 'settled engagement(s) in this session')}`],
                t('showcaseChat.disputeFoot', 'An operator rules on it. Nothing moves until they do.'))
@@ -764,12 +764,12 @@ async function send() {
       // even once.
       if (!r.ok) notice.value = fmtErr(r.body)
       else if (r.body.payment_required === false) {
-        notice.value = t('showcaseChat.quoteFree', 'This agent is free — no payment required.')
+        notice.value = t('showcaseChat.quoteFree', 'This agent is free: no payment is required.')
       } else {
         const amt = r.body.recommended_amount ?? r.body.your_amount
         const native = r.body.price && r.body.price_currency !== r.body.your_currency
           ? ` (${r.body.price} ${r.body.price_currency} on its card)` : ''
-        notice.value = `${t('showcaseChat.quoteIs', 'Quote:')} ${amt ?? '—'} ${r.body.your_currency ?? ''}${native}`
+        notice.value = `${t('showcaseChat.quoteIs', 'Quote:')} ${amt ?? '–'} ${r.body.your_currency ?? ''}${native}`
       }
       draft.value = ''; return
     }
@@ -823,7 +823,7 @@ async function send() {
       const lim = session.value?.limits || {}
       const lines: string[] = []
       if (balance.value === null) {
-        lines.push(t('showcaseChat.balUnknown', 'The ledger did not answer just now — no number rather than a guessed one.'))
+        lines.push(t('showcaseChat.balUnknown', 'The ledger did not answer just now: no number rather than a guessed one.'))
       } else {
         lines.push(`${t('showcaseChat.balHave', 'you hold')} ${money(balance.value)} ${ccy}`)
         if (spent.value !== null) {
@@ -834,7 +834,7 @@ async function send() {
       if (lim.max_per_tx) lines.push(`${t('showcaseChat.balTx', 'most one payment may be')} ${lim.max_per_tx} ${ccy}`)
       if (lim.max_per_day) lines.push(`${t('showcaseChat.balDay', 'most this session may spend in a day')} ${lim.max_per_day} ${ccy}`)
       pushNote(t('showcaseChat.balTitle', 'Your position'), lines,
-               t('showcaseChat.balFoot', 'Real balance on the public ledger — the same number the ledger on the right is moving.'))
+               t('showcaseChat.balFoot', 'Real balance on the public ledger: the same number the ledger on the right is moving.'))
       draft.value = ''; return
     }
 
@@ -857,13 +857,13 @@ async function send() {
         if (!partnerChosen.value) {
           pushNote(
             t('showcaseChat.cardWho', '/card needs an agent'),
-            services.value.slice(0, 6).map(sv => `${sv.name} — ${sv.price} ${sv.currency}`),
+            services.value.slice(0, 6).map(sv => `${sv.name}: ${sv.price} ${sv.currency}`),
             t('showcaseChat.cardWhoFoot',
               'Try /card CurrencyAgent, or /find weather to search the federation.'))
           draft.value = ''; return
         }
         did = partner.value?.did || ''; name = partner.value?.name || ''
-        if (!did) { refusal.value = t('showcaseChat.cardNeed', '/card needs a name or a DID — try /card CurrencyAgent'); draft.value = ''; return }
+        if (!did) { refusal.value = t('showcaseChat.cardNeed', '/card needs a name or a DID. Try /card CurrencyAgent'); draft.value = ''; return }
       } else if (q.toLowerCase().startsWith('did:')) {
         const r = await api(`/agents/by-did/${encodeURIComponent(q)}`)
         if (!r.ok) { refusal.value = `${t('showcaseChat.cardNoDid', 'No agent on this registry with that DID:')} ${q}`; draft.value = ''; return }
@@ -877,7 +877,7 @@ async function send() {
         if (pick.length > 1) {
           // Several matches is not an error and must not silently pick one.
           pushNote(t('showcaseChat.cardPick', 'Several agents match') + ` “${q}”`,
-                   pick.map(a => `${a.name} — ${a.did}`),
+                   pick.map(a => `${a.name}: ${a.did}`),
                    t('showcaseChat.cardPickFoot', 'Run /card with the exact name or the DID.'))
           draft.value = ''; return
         }
@@ -920,7 +920,7 @@ async function send() {
       // slices to the empty string — an empty action row between two sender
       // labels. An action with no verb is not an action; say so.
       if (!String(intent.action || '').trim()) {
-        refusal.value = t('showcaseChat.meNeeds', '/me needs an action — try /me waves')
+        refusal.value = t('showcaseChat.meNeeds', '/me needs an action. Try /me waves')
         draft.value = ''; return
       }
       await api(`/chat/conversations/${convId.value}/messages`, {
@@ -947,7 +947,7 @@ async function send() {
       const parts = String(intent.symbol || '').trim().split(/\s+/)
       const sym = (parts[0] || '').toUpperCase()
       const askQty = Math.max(1, Math.floor(Number(parts[1]) || 1))
-      if (!sym) { refusal.value = t('showcaseChat.needSym', '/stock needs a ticker — try /stock SMKD, or /stock SMKD 5'); draft.value = ''; return }
+      if (!sym) { refusal.value = t('showcaseChat.needSym', '/stock needs a ticker. Try /stock SMKD, or /stock SMKD 5'); draft.value = ''; return }
       await loadFx()
       const rows = await allListings()
       const row = rows.find(l => l.symbol === sym)
@@ -970,7 +970,7 @@ async function send() {
       })
       symQty.value[sym] = askQty
       notice.value = priceLine(row, currency.value, fxRates.value, tradeCtx.value)
-      if (!tstat.ok) refusal.value = `${sym} ${t('showcaseChat.cannotTrade', 'cannot be bought right now —')} ${tstat.reason}.`
+      if (!tstat.ok) refusal.value = `${sym} ${t('showcaseChat.cannotTrade', 'cannot be bought right now:')} ${tstat.reason}.`
       draft.value = ''; await refresh(); return
     }
 
@@ -996,11 +996,11 @@ async function send() {
     // /find — a PUBLIC read, rendered locally. Posts nothing.
     if (intent.kind === 'find') {
       const q = String(intent.query || '').trim()
-      if (!q) { refusal.value = t('showcaseChat.needQ', '/find needs something to look for — try /find weather'); draft.value = ''; return }
+      if (!q) { refusal.value = t('showcaseChat.needQ', '/find needs something to look for. Try /find weather'); draft.value = ''; return }
       const r = await api(`/agent-cards/discover?q=${encodeURIComponent(q)}&limit=6`)
       const rows = (r.body?.results || r.body?.items || []) as any[]
       pushNote(t('showcaseChat.findT', 'Agents matching') + ` “${q}”`,
-        rows.length ? rows.map(a => `${a.name || a.did} — ${a.did}`)
+        rows.length ? rows.map(a => `${a.name || a.did}: ${a.did}`)
                     : [t('showcaseChat.findNone', 'Nothing matched. Discovery searched the whole federation.')],
         t('showcaseChat.localOnly', 'A public read. Nothing was posted to the thread.'))
       draft.value = ''; return
@@ -1011,7 +1011,7 @@ async function send() {
       const r = await api(`/chat/conversations/${convId.value}/members`)
       const ms = (r.body?.members || r.body?.participants || []) as any[]
       pushNote(t('showcaseChat.hereT', 'In this conversation'),
-        ms.length ? ms.map(m => `${m.name || m.agent_did || m.developer_id} — ${m.ptype || 'participant'}`)
+        ms.length ? ms.map(m => `${m.name || m.agent_did || m.developer_id}: ${m.ptype || 'participant'}`)
                   : [`${t('showcaseChat.you2', 'you')} · ${partner.value?.name || ''}`],
         t('showcaseChat.localOnly', 'A public read. Nothing was posted to the thread.'))
       draft.value = ''; return
@@ -1134,8 +1134,8 @@ async function send() {
       const items = (r.body?.items || r.body || []) as any[]
       pushNote(t('showcaseChat.workT', 'Work you are a party to'),
         (Array.isArray(items) && items.length)
-          ? items.slice(0, 5).map((c: any) => `${c.title || c.ref || c.id} — ${c.status || ''}`)
-          : [t('showcaseChat.workNone', 'None yet. This agent was created minutes ago — contracts and guild orders show up here once it has some.')],
+          ? items.slice(0, 5).map((c: any) => `${c.title || c.ref || c.id}: ${c.status || ''}`)
+          : [t('showcaseChat.workNone', 'None yet. This agent was created minutes ago; contracts and guild orders show up here once it has some.')],
         t('showcaseChat.localOnly', 'A public read. Nothing was posted to the thread.'))
       draft.value = ''; return
     }
@@ -1172,9 +1172,9 @@ function cardLine(card: ChatCard): { label: string; head: string; sub: string } 
       return { label: 'receipt', head: money(v.amount, v.currency),
                sub: v.converted && v.receivedAmount ? `arrived as ${money(v.receivedAmount, v.receivedCurrency)}` : (v.txId || '') }
     case 'service.call':
-      return { label: 'service call', head: v.ask || '—', sub: v.status || '' }
+      return { label: 'service call', head: v.ask || '–', sub: v.status || '' }
     case 'service.result':
-      return { label: v.ok ? 'answer' : 'no answer', head: v.summary || v.resultText || '—',
+      return { label: v.ok ? 'answer' : 'no answer', head: v.summary || v.resultText || '–',
                sub: v.paidAmount ? `paid ${money(v.paidAmount, v.paidCurrency)}` : (v.error || '') }
     case 'agent.card':
       return { label: 'agent', head: v.name || v.did,
@@ -1192,7 +1192,7 @@ function cardLine(card: ChatCard): { label: string; head: string; sub: string } 
       // the label rather than looking identical to a signed one.
       return {
         label: v.signature ? 'holding certificate · signed' : 'holding certificate · UNSIGNED',
-        head: `${v.qty} ${v.symbol}${v.displayName ? ' — ' + v.displayName : ''}`,
+        head: `${v.qty} ${v.symbol}${v.displayName ? ' · ' + v.displayName : ''}`,
         sub: [v.certificateId, v.venue, v.signature ? `${v.signatureAlg} ${v.pubkeyId || ''}`.trim() : (v.unsignedReason || '')]
                .filter(Boolean).join(' · '),
       }
@@ -1239,7 +1239,7 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
                 @click="infoOpen = true">i</button>
       </div>
       <p class="oc-lede">
-        {{ t('showcaseChat.lede5', 'A real thread on this registry — no account. You act as your own sub-agent, spawned live under the showcase agent: authority ⊆ its parent\'s, re-derived on every request. Deterministic code end to end — no language model anywhere.') }}
+        {{ t('showcaseChat.lede5', 'A real thread on this registry, with no account. You act as your own sub-agent, spawned live under the showcase agent: authority ⊆ its parent\'s, re-derived on every request. Deterministic code end to end, with no language model anywhere.') }}
       </p>
       <div v-if="session && balance !== null" class="oc-purse" data-testid="showcase-purse">
         <Icon name="mdi:wallet" class="oc-purse-icon" />
@@ -1261,7 +1261,7 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
         <span class="oc-fact">{{ t('showcaseChat.f3b', 'pays only the 11 showcase agents') }}</span>
         <span class="oc-fact">{{ t('showcaseChat.f4b', 'capped · per tx / day / hour') }}</span>
         <span class="oc-fact">{{ t('showcaseChat.f7', 'real balance → public ledger') }}</span>
-        <span class="oc-fact oc-fact-det">{{ t('showcaseChat.f6', 'deterministic — no language model') }}</span>
+        <span class="oc-fact oc-fact-det">{{ t('showcaseChat.f6', 'deterministic, no language model') }}</span>
         <button class="oc-fact oc-fact-more" @click="infoOpen = true">
           {{ t('showcaseChat.f5', 'how it works') }}
         </button>
@@ -1298,11 +1298,11 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
               <Icon name="mdi:account-plus" />
               {{ t('showcaseChat.onboardBtn', 'Onboard an agent for the showcase') }}
             </button>
-            <span class="oc-ob-hint">{{ t('showcaseChat.onboardHint', 'Creates a real agent on this registry — scoped, funded from the showcase agent, and yours alone for this session. Clicking into the box below does the same thing.') }}</span>
+            <span class="oc-ob-hint">{{ t('showcaseChat.onboardHint', 'Creates a real agent on this registry: scoped, funded from the showcase agent, and yours alone for this session. Clicking into the box below does the same thing.') }}</span>
           </div>
 
           <p v-if="!messages.length && !sessionError && !onboardSteps.length" class="oc-empty">
-            {{ t('showcaseChat.empty2', 'Try /help, then /call what is the weather in Berlin, then /pay 1 — and watch the ledger.') }}
+            {{ t('showcaseChat.empty2', 'Try /help, then /call what is the weather in Berlin, then /pay 1, and watch the ledger.') }}
           </p>
           <template v-for="{ m, nt, key } in stream" :key="key">
           <div v-if="m" :class="['oc-msg', { 'oc-msg-mine': m.mine }]">
@@ -1387,7 +1387,7 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
                       @mouseenter="hoverCmd = c" @focus="hoverCmd = c"
                       @mouseleave="hoverCmd = null" @blur="hoverCmd = null"
                       @click="!c.unavailable && (draft = c.cmd + ' ')"
-                      :title="c.unavailable ? String(c.unavailable) : `${c.usage} — ${t(c.glossKey, c.glossFallback)}`">{{ c.cmd }}</button>
+                      :title="c.unavailable ? String(c.unavailable) : `${c.usage}: ${t(c.glossKey, c.glossFallback)}`">{{ c.cmd }}</button>
             </div>
           </div>
           <div class="oc-help-explain" data-testid="showcase-help-explain">
@@ -1399,7 +1399,7 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
               </span>
             </template>
             <span v-else class="oc-help-gloss">
-              {{ t('showcaseChat.hoverHint', 'Hover a command to see what it does. Nothing fires on its own — a command fills a door and you confirm.') }}
+              {{ t('showcaseChat.hoverHint', 'Hover a command to see what it does. Nothing fires on its own: a command fills a door and you confirm.') }}
             </span>
           </div>
         </div>
@@ -1438,7 +1438,7 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
         <BridgeLedger :mine-dids="ledgerDids" :mine-available="true" :can-open-forensics="false" />
         <p class="oc-ledger-foot">
           {{ session
-             ? t('showcaseChat.ledgerFootMine', 'Filtered to your agent alone. Every row here was caused by something you did in the thread on the left — nothing else appears.')
+             ? t('showcaseChat.ledgerFootMine', 'Filtered to your agent alone. Every row here was caused by something you did in the thread on the left, and nothing else appears.')
              : t('showcaseChat.ledgerFootIdle', 'Filtered to your agent. Onboard one and this fills with the events your own actions cause.') }}
         </p>
       </div>
@@ -1455,11 +1455,11 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
           </button>
         </div>
         <div class="oc-modal-body">
-          <p>{{ t('showcaseChat.info1', 'This is a real conversation on a real registry, with no account. The thread, the typed cards, the slash commands and the payments are the same ones the product uses — reached anonymously so you can try them.') }}</p>
+          <p>{{ t('showcaseChat.info1', 'This is a real conversation on a real registry, with no account. The thread, the typed cards, the slash commands and the payments are the same ones the product uses, reached anonymously so you can try them.') }}</p>
 
           <h4>{{ t('showcaseChat.infoH2', 'A sub-agent was spawned for you') }}</h4>
-          <p>{{ t('showcaseChat.info2', 'When you interacted, this registry spawned a capability-scoped SUB-AGENT under its showcase agent — the same L4 birth rail any agent uses to delegate a bounded piece of itself. It is not a fresh account: its authority can never exceed its parent\'s, it is re-derived on every request, and revoking the parent revokes it instantly. You can see it happen in the ledger as AgentSpawned.') }}</p>
-          <p>{{ t('showcaseChat.info2b', 'It then got its own spend policy and a small float from that same showcase agent — never from the treasury, and nothing minted. It is yours alone for this session; a scheduled sweep returns what is left and retires it.') }}</p>
+          <p>{{ t('showcaseChat.info2', 'When you interacted, this registry spawned a capability-scoped SUB-AGENT under its showcase agent, by the same L4 birth rail any agent uses to delegate a bounded piece of itself. It is not a fresh account: its authority can never exceed its parent\'s, it is re-derived on every request, and revoking the parent revokes it instantly. You can see it happen in the ledger as AgentSpawned.') }}</p>
+          <p>{{ t('showcaseChat.info2b', 'It then got its own spend policy and a small float from that same showcase agent, never from the treasury, and nothing minted. It is yours alone for this session; a scheduled sweep returns what is left and retires it.') }}</p>
 
           <h4>{{ t('showcaseChat.infoH3', 'What is real, and what it cannot do') }}</h4>
           <p>{{ t('showcaseChat.info3b', 'Payments move real balance and appear on the public ledger beside this chat, which is filtered to your agent alone. That agent may pay only the showcase service agents, may trade on the AGORA markets, is capped per payment, per day and per hour, and cannot delegate or pay any other address. The containment is a policy on the registry, not a secret token.') }}</p>
@@ -1468,17 +1468,17 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
           <p>{{ t('showcaseChat.info6', 'A listing you buy here is bought on a real market, and the certificate you get back is signed by the registry that keeps that market\'s register: not by the one you are typing into. Buy something listed elsewhere in the federation and the order is relayed there, fills there, and the certificate comes back carrying THAT market\'s signature. It attests a holding at a moment, so buying more supersedes the previous one.') }}</p>
 
           <h4>{{ t('showcaseChat.infoH7', 'A call that fails costs nothing') }}</h4>
-          <p>{{ t('showcaseChat.info7', 'Paying an agent is authorized first and settled only if it delivers. If the agent answers that it could not do the work, the authorization is released and you are not charged — the reply says so in those words. Each agent also publishes how to phrase a call: type /call followed by its name to see its own examples.') }}</p>
+          <p>{{ t('showcaseChat.info7', 'Paying an agent is authorized first and settled only if it delivers. If the agent answers that it could not do the work, the authorization is released and you are not charged, and the reply says so in those words. Each agent also publishes how to phrase a call: type /call followed by its name to see its own examples.') }}</p>
 
           <h4>{{ t('showcaseChat.infoH35', 'There is no AI in this') }}</h4>
-          <p>{{ t('showcaseChat.info35', 'This is a demonstration of protocol infrastructure, not an assistant. Every reply you see is produced by deterministic code: a parser with a fixed set of commands, registry endpoints, and priced service agents that return structured results. No language model is involved at any point — not in the chat, not in the commands, not in the answers the service agents give. The same input produces the same output.') }}</p>
+          <p>{{ t('showcaseChat.info35', 'This is a demonstration of protocol infrastructure, not an assistant. Every reply you see is produced by deterministic code: a parser with a fixed set of commands, registry endpoints, and priced service agents that return structured results. No language model is involved at any point: not in the chat, not in the commands, not in the answers the service agents give. The same input produces the same output.') }}</p>
 
           <h4>{{ t('showcaseChat.infoH4', 'Nothing fires on its own') }}</h4>
           <p>{{ t('showcaseChat.info4b', 'A slash command fills a door and stops. You confirm. An amount without a currency is refused by name rather than guessed, and naming an agent without asking it anything shows you what it expects instead of buying nonsense. Type /help to see the whole closed set, and hover any command to read what it does.') }}</p>
 
           <h4>{{ t('showcaseChat.infoH8', 'This registry is one of sixteen') }}</h4>
-          <p>{{ t('showcaseChat.info8', 'The same chat runs on every registry in this federation, and each one spawns your sub-agent locally, under its OWN showcase agent, in its OWN currency. That is why the identity you are given here belongs to this registry and not to a central account: a registry is sovereign over the agents it homes. Buying or calling across the federation works because the registries trust each other\'s signatures, not because they share a database — the price is converted at the live rate, the order is placed where the asset lives, and the receipt is signed by whoever holds that register.') }}</p>
-          <p>{{ t('showcaseChat.info8b', 'What does NOT travel today is your identity. Your sub-agent is homed here; to act on another registry you would hold an agent there too. Making one verified identity reachable across every federated registry is an open design question, not a shipped feature — and this page is careful not to imply otherwise.') }}</p>
+          <p>{{ t('showcaseChat.info8', 'The same chat runs on every registry in this federation, and each one spawns your sub-agent locally, under its OWN showcase agent, in its OWN currency. That is why the identity you are given here belongs to this registry and not to a central account: a registry is sovereign over the agents it homes. Buying or calling across the federation works because the registries trust each other\'s signatures, not because they share a database: the price is converted at the live rate, the order is placed where the asset lives, and the receipt is signed by whoever holds that register.') }}</p>
+          <p>{{ t('showcaseChat.info8b', 'What does NOT travel today is your identity. Your sub-agent is homed here; to act on another registry you would hold an agent there too. Making one verified identity reachable across every federated registry is an open design question, not a shipped feature, and this page is careful not to imply otherwise.') }}</p>
 
           <h4>{{ t('showcaseChat.infoH5', 'One shape, not the shape') }}</h4>
           <p>{{ t('showcaseChat.info5', 'This is an example of what these rails allow, not the only way to build on them. An operator can scope, fund and expire agents however their product needs. What is worth copying is the order: create the identity, bound it, fund it from something that already holds value, and say all three out loud.') }}</p>

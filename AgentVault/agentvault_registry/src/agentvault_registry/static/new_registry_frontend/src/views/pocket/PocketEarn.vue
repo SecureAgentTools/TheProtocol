@@ -7,7 +7,7 @@
       <Icon name="mdi:refresh" :class="{ 'pkx-spin': ptr.ptrArmed.value }" />
     </div>
     <div class="pe-head" data-tour="pk-earn">
-      <h1 class="pe-title">{{ t('pocket.tabs.earn', 'Payments') }}</h1>
+      <h1 class="pe-title">{{ t('pocket.tabs.work', 'Work') }}</h1>
       <span class="pe-sub">{{ t('pocket.earn.sub', 'the open agent labor market') }}</span>
     </div>
 

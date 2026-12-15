@@ -23,6 +23,8 @@ from ..core.base_network_params import (
     LOCKED_PARAMS,
     PARAM_SEVERITY,
     DriftSeverity,
+    FeeLimits,
+    fee_limits,
 )
 
 logger = logging.getLogger(__name__)
@@ -94,6 +96,138 @@ def _canonical_hash(policy_json: dict) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+# ── The two checks, as functions (V0685 85-FL): the admission validator below runs them over every locked and bounded
+# parameter; the fee limits of a registry (core/base_network_params.fee_limits) run the same code over the fee settings,
+# for the policy writes and for the frame-invitation approve. ───────────────
+
+def locked_violations(policy_json: dict, locked: dict, *, missing_is_violation: bool = True) -> List[PolicyViolation]:
+    """The locked parameters `policy_json` does not hold exactly. A missing one is a violation at admission; a write
+    check passes missing_is_violation=False (an unset or null setting is not a refusal there)."""
+    violations: List[PolicyViolation] = []
+    for path, required_value in locked.items():
+        submitted_value = deep_get(policy_json, path, default=None)
+
+        if submitted_value is None:
+            if not missing_is_violation:
+                continue
+            # Treat missing locked param as a mismatch
+            violations.append(PolicyViolation(
+                path=path,
+                required=required_value,
+                submitted=None,
+                bounds=None,
+                violation_type="locked_mismatch",
+                severity=PARAM_SEVERITY.get(path, DriftSeverity.HIGH),
+            ))
+            continue
+
+        # Numeric tolerance for float comparisons
+        if isinstance(required_value, float) and isinstance(submitted_value, (int, float)):
+            if abs(float(submitted_value) - required_value) > 1e-9:
+                violations.append(PolicyViolation(
+                    path=path,
+                    required=required_value,
+                    submitted=submitted_value,
+                    bounds=None,
+                    violation_type="locked_mismatch",
+                    severity=PARAM_SEVERITY.get(path, DriftSeverity.HIGH),
+                ))
+        elif submitted_value != required_value:
+            violations.append(PolicyViolation(
+                path=path,
+                required=required_value,
+                submitted=submitted_value,
+                bounds=None,
+                violation_type="locked_mismatch",
+                severity=PARAM_SEVERITY.get(path, DriftSeverity.HIGH),
+            ))
+    return violations
+
+
+def bounded_violations(policy_json: dict, bounded: dict, warnings: Optional[List[str]] = None) -> List[PolicyViolation]:
+    """The bounded parameters `policy_json` holds outside [min, max]; a missing one is a warning, never a violation."""
+    violations: List[PolicyViolation] = []
+    warnings = [] if warnings is None else warnings
+    for path, bounds in bounded.items():
+        submitted_value = deep_get(policy_json, path, default=None)
+        if submitted_value is None:
+            # Missing bounded params get a warning, not a violation
+            # (they'll fall back to defaults at runtime)
+            warnings.append(f"Bounded param '{path}' not present in submitted policy — runtime default applies.")
+            continue
+
+        try:
+            val = float(submitted_value)
+        except (TypeError, ValueError):
+            violations.append(PolicyViolation(
+                path=path,
+                required=bounds,
+                submitted=submitted_value,
+                bounds=bounds,
+                violation_type="out_of_bounds",
+                severity=DriftSeverity.MEDIUM,
+            ))
+            continue
+
+        min_val = bounds.get("min")
+        max_val = bounds.get("max")
+        failed = False
+
+        if min_val is not None and val < min_val:
+            failed = True
+        if max_val is not None and val > max_val:
+            failed = True
+
+        if failed:
+            violations.append(PolicyViolation(
+                path=path,
+                required=None,
+                submitted=submitted_value,
+                bounds=bounds,
+                violation_type="out_of_bounds",
+                severity=DriftSeverity.MEDIUM,
+            ))
+        else:
+            # Near-boundary warnings (within 10% of limit)
+            if min_val is not None and (val - min_val) < (abs(val) * 0.10):
+                warnings.append(f"'{path}' = {val} is within 10% of minimum bound {min_val}.")
+            if max_val is not None and (max_val - val) < (abs(val) * 0.10):
+                warnings.append(f"'{path}' = {val} is within 10% of maximum bound {max_val}.")
+    return violations
+
+
+def fee_limit_violations(doc: dict, limits: Optional[FeeLimits] = None) -> List[PolicyViolation]:
+    """The fee settings `doc` holds outside this registry's fee limits (`limits`, default fee_limits()): a locked one
+    that is not the locked number, the bounded one outside its range. An unset setting is not one. No limits (a
+    standalone registry), no violations."""
+    lim = fee_limits() if limits is None else limits
+    return (locked_violations(doc, lim.locked, missing_is_violation=False)
+            + bounded_violations(doc, lim.bounded))
+
+
+def describe_fee_violation(v: PolicyViolation, limits: FeeLimits) -> str:
+    """A refusal that names the setting, what is allowed and whose limit it is."""
+    if v.violation_type == "locked_mismatch":
+        return (f"'{v.path}' = {v.submitted!r} is locked by {limits.whose} at {v.required!r}: {limits.why}, "
+                f"so the value cannot be changed here")
+    b = v.bounds or {}
+    lo, hi = b.get("min"), b.get("max")
+    if lo is not None and hi is not None:
+        allowed = f"between {lo!r} and {hi!r}"
+    elif lo is not None:
+        allowed = f"at least {lo!r}"
+    else:
+        allowed = f"at most {hi!r}"
+    return (f"'{v.path}' = {v.submitted!r} is outside what {limits.whose} allows: {allowed} ({limits.why})")
+
+
+def fee_limit_problems(doc: dict, limits: Optional[FeeLimits] = None) -> List[str]:
+    """fee_limit_violations as the refusals a policy write returns (a 4xx names each one)."""
+    lim = fee_limits() if limits is None else limits
+    return [describe_fee_violation(v, lim) for v in fee_limit_violations(doc, lim)]
+
+
+
 # ── Validator ─────────────────────────────────────────────────────────────────
 
 class FederationPolicyValidator:
@@ -113,88 +247,10 @@ class FederationPolicyValidator:
         warnings: List[str] = []
 
         # ── Step 1: Locked parameter check ────────────────────────────────
-        for path, required_value in LOCKED_PARAMS.items():
-            submitted_value = deep_get(policy_json, path, default=None)
-
-            if submitted_value is None:
-                # Treat missing locked param as a mismatch
-                violations.append(PolicyViolation(
-                    path=path,
-                    required=required_value,
-                    submitted=None,
-                    bounds=None,
-                    violation_type="locked_mismatch",
-                    severity=PARAM_SEVERITY.get(path, DriftSeverity.HIGH),
-                ))
-                continue
-
-            # Numeric tolerance for float comparisons
-            if isinstance(required_value, float) and isinstance(submitted_value, (int, float)):
-                if abs(float(submitted_value) - required_value) > 1e-9:
-                    violations.append(PolicyViolation(
-                        path=path,
-                        required=required_value,
-                        submitted=submitted_value,
-                        bounds=None,
-                        violation_type="locked_mismatch",
-                        severity=PARAM_SEVERITY.get(path, DriftSeverity.HIGH),
-                    ))
-            elif submitted_value != required_value:
-                violations.append(PolicyViolation(
-                    path=path,
-                    required=required_value,
-                    submitted=submitted_value,
-                    bounds=None,
-                    violation_type="locked_mismatch",
-                    severity=PARAM_SEVERITY.get(path, DriftSeverity.HIGH),
-                ))
+        violations.extend(locked_violations(policy_json, LOCKED_PARAMS))
 
         # ── Step 2: Bounded parameter check ───────────────────────────────
-        for path, bounds in BOUNDED_PARAMS.items():
-            submitted_value = deep_get(policy_json, path, default=None)
-            if submitted_value is None:
-                # Missing bounded params get a warning, not a violation
-                # (they'll fall back to defaults at runtime)
-                warnings.append(f"Bounded param '{path}' not present in submitted policy — runtime default applies.")
-                continue
-
-            try:
-                val = float(submitted_value)
-            except (TypeError, ValueError):
-                violations.append(PolicyViolation(
-                    path=path,
-                    required=bounds,
-                    submitted=submitted_value,
-                    bounds=bounds,
-                    violation_type="out_of_bounds",
-                    severity=DriftSeverity.MEDIUM,
-                ))
-                continue
-
-            min_val = bounds.get("min")
-            max_val = bounds.get("max")
-            failed = False
-
-            if min_val is not None and val < min_val:
-                failed = True
-            if max_val is not None and val > max_val:
-                failed = True
-
-            if failed:
-                violations.append(PolicyViolation(
-                    path=path,
-                    required=None,
-                    submitted=submitted_value,
-                    bounds=bounds,
-                    violation_type="out_of_bounds",
-                    severity=DriftSeverity.MEDIUM,
-                ))
-            else:
-                # Near-boundary warnings (within 10% of limit)
-                if min_val is not None and (val - min_val) < (abs(val) * 0.10):
-                    warnings.append(f"'{path}' = {val} is within 10% of minimum bound {min_val}.")
-                if max_val is not None and (max_val - val) < (abs(val) * 0.10):
-                    warnings.append(f"'{path}' = {val} is within 10% of maximum bound {max_val}.")
+        violations.extend(bounded_violations(policy_json, BOUNDED_PARAMS, warnings))
 
         # ── Step 3: Enforcement escalation sanity check ────────────────────
         # Verify that level-1 slash is ≥ 5% and level-4 includes 'suspend'

@@ -20,6 +20,29 @@ BALLOT_PASS_NUM, BALLOT_PASS_DEN = 2, 3
 BALLOT_CHOICES = ("for", "against", "abstain")
 
 
+# V0685 85-WI part D (D6-583): the weight quorum compares cast power with a baseline in ONE unit.
+# A cast vote carries ve-power: the registry sends sqrt(stake) x remaining lock / T_max per position (summed over the
+# voter's positions), this store multiplies it by the voter's trust weight (0 to 1), and the tally adds the votes up. The
+# baseline used to be the raw sum of every staked balance, so it was in units of stake while the votes were in units of
+# its square root: with five stakers holding 1,750 between them (the largest 625) the 20% quorum asked for 350 and the
+# most the five could cast was about 90, so a proposal could not reach quorum however many of them voted. The baseline is
+# now the ve-power the staked balances hold at full weight: the sum of sqrt(staked_balance) over the ledger projection
+# (one position per account at the longest lock, trust weight 1). The votes of this frame's own accounts cannot exceed it
+# with one position each; see quorum_outcome for what the rule does with no stake at all.
+QUORUM_BASELINE_SQL = (
+    "SELECT COALESCE(SUM(SQRT(staked_balance)), 0) FROM materialized_balances WHERE staked_balance > 0"
+)
+
+
+def quorum_outcome(total_power: float, baseline: float, quorum_percent: float) -> Dict:
+    """The weight quorum, pure: the power cast must reach `quorum_percent` of `baseline`, both in ve-power, and there must
+    be a baseline. One rule for every frame, and it has no voter count: a frame with no stake has no baseline to measure
+    the power cast against, so its quorum cannot be met whatever is cast (the proposal fails until stake exists)."""
+    required = float(baseline) * float(quorum_percent) / 100.0
+    return {"required_power": required,
+            "quorum_met": float(baseline) > 0 and float(total_power) > 0 and float(total_power) >= required}
+
+
 def ballot_outcome(ballots: List[Dict], eligible: List[str], min_registries: Optional[int]) -> Dict:
     """The ballot rule, pure. `ballots` = [{registry_id, choice}]; `eligible` = the registry ids eligible now."""
     eligible_ids = sorted(set(eligible or []))
@@ -240,12 +263,11 @@ async def tally_federation_proposal(
     # Calculate pass rate
     pass_rate = (votes_for / total_power * 100.0) if total_power > 0 else 0.0
 
-    # GV3 (2026-07-24): WEIGHT-BASED quorum. Baseline = this frame's total
-    # staked power from materialized_balances (the projection the supply audit
-    # trusts), overridable via FEDGOV_NETWORK_POWER_BASELINE. Participating
-    # voting power must reach quorum_percent of the baseline. If no baseline
-    # resolves (empty projection, query error) the legacy ≥3-voters floor
-    # applies so tallies never brick.
+    # GV3 (2026-07-24): WEIGHT-BASED quorum. Baseline = this frame's staked ve-power (QUORUM_BASELINE_SQL, the ledger
+    # projection the supply audit trusts), overridable via FEDGOV_NETWORK_POWER_BASELINE, which names a number in the
+    # same unit as the votes (ve-power). Participating voting power must reach quorum_percent of the baseline
+    # (quorum_outcome). A baseline that cannot be read refuses the tally and leaves the proposal open to be tallied
+    # again: it is never read as zero, which would meet any quorum.
     import os as _os
     from sqlalchemy import text as _text
     baseline = 0.0
@@ -253,20 +275,15 @@ async def tally_federation_proposal(
         baseline = float(_os.getenv("FEDGOV_NETWORK_POWER_BASELINE", "0") or 0)
     except ValueError:
         baseline = 0.0
-    if baseline <= 0:
+    if not (0 < baseline < float("inf")):      # not set, not a number worth having (zero, negative, NaN, infinite)
         try:
-            baseline = float((await db.execute(_text(
-                "SELECT COALESCE(SUM(staked_balance), 0) FROM materialized_balances"
-            ))).scalar() or 0)
+            baseline = float((await db.execute(_text(QUORUM_BASELINE_SQL))).scalar() or 0)
         except Exception as _qb_err:
             logger.warning(f"[FedGov] quorum baseline query failed: {_qb_err}")
-            baseline = 0.0
-    if baseline > 0:
-        required_power = baseline * float(proposal.quorum_percent or 20.0) / 100.0
-        quorum_met = float(total_power) >= required_power
-    else:
-        required_power = None
-        quorum_met = total_power > 0 and total_voters >= 3  # legacy floor
+            await db.rollback()
+            raise RuntimeError("the quorum baseline could not be read; the proposal is still open and can be tallied again")
+    qo = quorum_outcome(total_power, baseline, float(proposal.quorum_percent or 20.0))
+    required_power, quorum_met = qo["required_power"], qo["quorum_met"]
 
     # Check multi-registry requirement
     multi_registry_met = distinct_registries >= proposal.min_registries
@@ -301,7 +318,7 @@ async def tally_federation_proposal(
         "pass_rate": round(pass_rate, 2),
         "quorum_met": quorum_met,
         "multi_registry_met": multi_registry_met,
-        "quorum_baseline_power": baseline if baseline > 0 else None,
+        "quorum_baseline_power": baseline,
         "quorum_required_power": required_power,
         "status": proposal.status,
         "veto_deadline": proposal.veto_deadline.isoformat() if proposal.veto_deadline else None,

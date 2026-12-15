@@ -286,6 +286,12 @@ async def complete_admission(
     if not peer:
         raise HTTPException(status_code=404, detail="Peer registry record not found")
 
+    # V0685 85-B3: a row a treaty's sever ended is never revived here
+    from ..services.partner_treaty import row_was_severed
+    if await row_was_severed(db, peer):
+        raise HTTPException(status_code=409, detail=(
+            "this peer registry was ended by a severed treaty with a partner root: an admission never reactivates it"))
+
     now = datetime.now(timezone.utc)
 
     # Activate peer

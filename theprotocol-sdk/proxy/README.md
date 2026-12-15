@@ -281,5 +281,7 @@ sink's topic and schema when it starts, so a request the sink would refuse stops
 
 Each outcome of the newest request (requested, acknowledged, declined, unreachable, parked) is a line of the evidence
 (`proxy.park_request`) and rides the next status report and signed anchor as `park: {outcome, at}`, with the machine's
-state as `machine: {state, read_at}`. `/metrics` counts the readings, the requests (by reason) and the outcomes, and
+state as `machine: {state, read_at}`, and `fault: true` beside them while the machine's last reading carries a fatal error
+(`fault` mapped; the error itself stays on the box), so the registry reads the machine as not available until a reading
+without one. `/metrics` counts the readings, the requests (by reason) and the outcomes, and
 `tp_proxy_park_required` is 1 while the newest reading says park.

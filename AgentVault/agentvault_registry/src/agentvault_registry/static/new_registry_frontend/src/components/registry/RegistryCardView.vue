@@ -1,17 +1,20 @@
 <template>
   <!-- V0677 77-KC: the one view of a registry card on every surface (DESIGN_2026-11-25_REGISTRY_CARD.md, Console). Every leaf
        of the card is shown once, in its section or under "Other fields"; the versions are the card's own. -->
+  <!-- V0685 85-LA4 (design 5.6): `only` draws the named sections and nothing else (the registry card window draws the identity
+       section above its regulation sections), `skip` draws the card without them; the "Other fields" and the raw box belong to the
+       whole card or to its rest, never to a named part. -->
   <div class="rcv" data-testid="registry-card-view">
     <p v-if="!hasCard" class="rcv-empty" data-testid="rcv-empty">{{ t('registryCardView.empty', 'No card to show.') }}</p>
     <template v-else>
-      <details v-for="s in view.sections" :key="s.key" class="rcv-sec" :open="s.open" :data-testid="`rcv-section-${s.key}`">
+      <details v-for="s in shownSections" :key="s.key" class="rcv-sec" :open="s.open" :data-testid="`rcv-section-${s.key}`">
         <summary class="rcv-sum">{{ s.title }} <span class="rcv-count">{{ s.fields.length }}</span></summary>
         <dl class="rcv-dl">
           <div v-if="s.key === 'identity'" class="rcv-row" data-testid="rcv-signature" :data-state="sigState">
             <dt>{{ t('registryCardView.signature', 'Signature') }}</dt>
             <dd :class="`rcv-sig rcv-sig--${sigState}`">{{ sigText }}</dd>
           </div>
-          <div v-for="f in s.fields" :key="f.path" class="rcv-row" data-testid="rcv-field" :data-path="f.path" :data-origin="f.origin"
+          <div v-for="f in split(s.fields).shown" :key="f.path" class="rcv-row" data-testid="rcv-field" :data-path="f.path" :data-origin="f.origin"
                :data-covers="f.covers ? f.covers.join(' ') : undefined">
             <dt :title="pathTitle(f.path)">
               <span class="rcv-origin" :class="`rcv-origin--${f.origin}`" role="img" :title="originText(f.origin)" :aria-label="originText(f.origin)"></span>
@@ -23,17 +26,40 @@
             </dd>
           </div>
         </dl>
+        <!-- V0685 85-LA4: the fields the card leaves empty, counted and folded: a dash per row is noise above the ones that say something -->
+        <details v-if="split(s.fields).empty.length" class="rcv-fold" :data-testid="`rcv-empty-${s.key}`">
+          <summary class="rcv-fold-sum">{{ tp('registryCardView.showEmpty', 'Show empty fields ({n})', { n: split(s.fields).empty.length }) }}</summary>
+          <dl class="rcv-dl">
+            <div v-for="f in split(s.fields).empty" :key="f.path" class="rcv-row" data-testid="rcv-field" :data-path="f.path" :data-origin="f.origin"
+                 :data-covers="f.covers ? f.covers.join(' ') : undefined">
+              <dt :title="pathTitle(f.path)">
+                <span class="rcv-origin" :class="`rcv-origin--${f.origin}`" role="img" :title="originText(f.origin)" :aria-label="originText(f.origin)"></span>
+                {{ f.label }}
+              </dt>
+              <dd :class="`rcv-v rcv-v--${f.kind}`">{{ f.value }}</dd>
+            </div>
+          </dl>
+        </details>
       </details>
-      <details v-if="view.other.length" class="rcv-sec" data-testid="rcv-other">
+      <details v-if="whole && view.other.length" class="rcv-sec" data-testid="rcv-other">
         <summary class="rcv-sum">{{ t('registryCardView.other', 'Other fields') }} <span class="rcv-count">{{ view.other.length }}</span></summary>
         <dl class="rcv-dl">
-          <div v-for="f in view.other" :key="f.path" class="rcv-row" data-testid="rcv-field" :data-path="f.path" :data-origin="f.origin">
+          <div v-for="f in split(view.other).shown" :key="f.path" class="rcv-row" data-testid="rcv-field" :data-path="f.path" :data-origin="f.origin">
             <dt class="rcv-mono" translate="no" :title="pathTitle(f.path)">{{ f.path }}</dt>
             <dd :class="`rcv-v rcv-v--${f.kind}`" :title="f.full || undefined">{{ f.value }}</dd>
           </div>
         </dl>
+        <details v-if="split(view.other).empty.length" class="rcv-fold" data-testid="rcv-empty-other">
+          <summary class="rcv-fold-sum">{{ tp('registryCardView.showEmpty', 'Show empty fields ({n})', { n: split(view.other).empty.length }) }}</summary>
+          <dl class="rcv-dl">
+            <div v-for="f in split(view.other).empty" :key="f.path" class="rcv-row" data-testid="rcv-field" :data-path="f.path" :data-origin="f.origin">
+              <dt class="rcv-mono" translate="no" :title="pathTitle(f.path)">{{ f.path }}</dt>
+              <dd :class="`rcv-v rcv-v--${f.kind}`">{{ f.value }}</dd>
+            </div>
+          </dl>
+        </details>
       </details>
-      <details v-if="showRaw" class="rcv-sec rcv-raw" data-testid="rcv-raw" @toggle="rawOpen = ($event.target as HTMLDetailsElement).open">
+      <details v-if="showRaw && whole" class="rcv-sec rcv-raw" data-testid="rcv-raw" @toggle="rawOpen = ($event.target as HTMLDetailsElement).open">
         <summary class="rcv-sum">{{ t('registryCardView.raw', 'The card as published') }}</summary>
         <button type="button" class="rcv-copy" data-testid="rcv-copy" @click="copyRaw">
           {{ copied ? t('registryCardView.copied', 'Copied') : t('registryCardView.copy', 'Copy') }}
@@ -50,7 +76,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { appLocale } from '@/services/appLocale'
 import { safeExternalUrl } from '@/utils/safeUrl'
-import { cardSections, type FieldOrigin } from '@/services/registryCard/sections'
+import { cardSections, splitEmpty as split, type FieldOrigin } from '@/services/registryCard/sections'
 import { useRegulatedAct } from '@/composables/useRegulatedAct'
 import { regulatedActWords } from '@/services/permissionLabel'
 
@@ -59,7 +85,11 @@ const props = withDefaults(defineProps<{
   /** whether the card's signature verified where it was read (the envelope's card_signature_verified); null = unknown */
   signatureVerified?: boolean | null
   showRaw?: boolean
-}>(), { signatureVerified: null, showRaw: true })
+  /** V0685 85-LA4: draw only these sections (by key), no "Other fields", no raw box */
+  only?: readonly string[]
+  /** V0685 85-LA4: draw the card without these sections (by key) */
+  skip?: readonly string[]
+}>(), { signatureVerified: null, showRaw: true, only: undefined, skip: undefined })
 
 const { t, tp } = useI18n()
 const { actLabel } = useRegulatedAct()
@@ -77,6 +107,10 @@ const view = computed(() => cardSections(props.card, (k, fb) => t(k, fb), {
   // V0681 80-RF: a declared act's sentences carry values (its mode, the authority the operator names): resolved and filled in one pass
   tp: (key: string, fallback: string, params: Record<string, string>) => tp(key, fallback, params),
 }))
+
+const shownSections = computed(() => props.only ? view.value.sections.filter((s) => props.only!.includes(s.key))
+  : props.skip ? view.value.sections.filter((s) => !props.skip!.includes(s.key)) : view.value.sections)
+const whole = computed(() => !props.only)
 
 const sigState = computed(() => props.signatureVerified === true ? 'verified' : props.signatureVerified === false ? 'unverified' : 'unknown')
 const sigText = computed(() => {
@@ -110,6 +144,8 @@ async function copyRaw() {
 .rcv-sec { border: 1px solid var(--nc-border, rgba(255,255,255,0.08)); border-radius: 6px; padding: 4px 10px; }
 .rcv-sum { cursor: pointer; font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--nc-text-secondary, #b8c0d0); padding: 6px 0; }
 .rcv-count { color: var(--nc-text-muted, #8a93a6); font-size: 11px; margin-left: 4px; }
+.rcv-fold { margin: 2px 0 6px; }
+.rcv-fold-sum { cursor: pointer; font-size: 12px; color: var(--nc-text-muted, #8a93a6); padding: 4px 0; }
 .rcv-dl { margin: 0 0 6px; display: grid; gap: 2px; }
 .rcv-row { display: grid; grid-template-columns: minmax(140px, 34%) 1fr; gap: 10px; font-size: 13px; padding: 2px 0; }
 .rcv-row dt { color: var(--nc-text-muted, #8a93a6); display: flex; align-items: center; gap: 6px; min-width: 0; }

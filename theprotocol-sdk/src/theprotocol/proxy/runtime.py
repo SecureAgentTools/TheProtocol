@@ -1338,12 +1338,17 @@ class Proxy:
     # to rest, and its emergency stop is never involved.
 
     def _park_fields(self) -> Dict[str, Any]:
-        """What the status report and a signed anchor carry: the machine's state, the newest request's outcome."""
+        """What the status report and a signed anchor carry: the machine's state, the newest request's outcome. V0685
+        85-PH: while the machine's last reading carries a fatal error, the machine's part says so (fault: true, never the
+        error itself), so its registry reads it as not available; the field is left out while there is none, so a
+        registry that predates it takes the report it always took."""
         if self.park_cfg is None:
             return {}
         out: Dict[str, Any] = {}
         if self.park["machine"]:
             out["machine"] = dict(self.park["machine"])
+            if self._park_fault:
+                out["machine"]["fault"] = True
         last = self.park["last"]
         if last:
             out["park"] = {"outcome": last["outcome"], "at": last["at"]}
@@ -1463,15 +1468,15 @@ class Proxy:
         self.park["machine"] = {"state": state, "read_at": _stamp(at)}
         charge = got.get("charge")
         if isinstance(charge, (int, float)) and not isinstance(charge, bool):
-            # V0683 83-PB: the battery's share, when mapped; kept on the box (the registry's report takes state and
-            # read_at only), read by machine_ready
+            # V0683 83-PB: the battery's share, when mapped; kept on the box (the registry's report takes state,
+            # read_at and whether a fatal error holds the machine, never the charge), read by machine_ready
             self._park_charge = float(charge)
         elif "charge" in m:
             self._park_charge = None
         if "fault" in m:
             # V0683 83-PB: a fatal error the machine reports, when mapped (a non-empty list, or true): a vehicle that
             # stopped on a drive fault still reads idle, so the fault holds paid work by itself (machine_ready); a
-            # reading without one clears it
+            # reading without one clears it. V0685 85-PH: the status report says so too (_park_fields)
             self._park_fault = bool(got.get("fault"))
         self._park_seen_at = self._clock()                         # when the proxy read it (its own clock)
         self.count("tp_proxy_park_machine_total", result="read")

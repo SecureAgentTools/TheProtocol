@@ -108,7 +108,7 @@ export function useDeviceSigner() {
     // confusing "Google approval" sheet that made an approval look done when nothing was sent.
     const credId = credentialIdB64u || pocketCredentialId()
     if (!credId) {
-      throw new Error('No biometric enrolled on this device. Enable it in Pocket → More → biometric lock.')
+      throw new Error('No biometric enrolled on this device. Enable it in Pocket → Menu → Settings → biometric lock.')
     }
     const assertion = (await navigator.credentials.get({
       publicKey: {

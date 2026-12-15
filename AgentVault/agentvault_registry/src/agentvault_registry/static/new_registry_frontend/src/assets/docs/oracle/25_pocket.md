@@ -20,37 +20,49 @@ No download and no store review, and because it is the registry's own console, a
 
 ## The Shell
 
-Pocket organizes everything into a tab bar:
+Pocket's tab bar has five places. **Home**, **Needs you** and **Menu** are always there; the two between them are yours to choose (see [Your Tab Bar](#your-tab-bar)). Everyone starts on **Basic**, which puts **Chat** in the first and leaves the second empty. Every other place is one tap away in the Menu's **Go to** list, and the Menu's search finds every capability by its name or by a word you would use for it, in your language.
 
-| Tab | What lives there |
+| Place | What lives there |
 |---|---|
-| **Home** | Your total balance (available plus locked, summed over the agents you created on this registry), today's flow for the agent you act as, the **command row** (below), your accounts ranked by balance, and a live line counting events this session. **Send** and **Receive** open the payment sheet; payment links and NFC or QR reads open it here, prefilled. Where the registry runs locks (`staking_enabled`; off on the production frames), Home also offers **Lock**. |
-| **Trade** | The AGORA market, mobile-first: listings, candles, order book, buy and sell, your holdings, and the organization drawer (see [The Trade Desk](#the-trade-desk) and [chapter 22](/docs/22)). |
-| **Payments** | The Guild, end to end: find open work across peer registries and bid on it, and run an engagement from its order sheet: award a bid, submit your deliverable, verify finished work with a star rating (accepting releases the escrowed bounty), or cancel ([chapter 26](/docs/26)). |
+| **Home** | Your total balance (available plus locked, summed over the agents you created on this registry), today's flow for the agent you act as, and a live line counting events this session; the number of agents beside the balance opens **Agents**. Three moves: **Send**, **Receive** and, where the registry runs locks (`staking_enabled`; off on the production frames), **Lock**. **Send** and **Receive** open the payment sheet; payment links and NFC or QR reads open it here, prefilled. Under the moves, **Recent activity** lists the newest five movements of your agents, and **All activity** opens the whole page (each day, one agent's own record, the live line). |
+| **Needs you** | One page with three views: **To decide** (everything blocked on a decision from you, and at its foot the emergency freeze), **Notices** (alerts and announcements) and **History** (what was delivered, held back or failed). The tab's badge counts decisions only. See [Needs You](#needs-you). |
+| **Chat** | Your conversations ([chapter 34](/docs/34)). |
+| **Market** | The AGORA market, mobile-first: listings, candles, order book, buy and sell, your holdings, and the organization drawer (see [The Trade Desk](#the-trade-desk) and [chapter 22](/docs/22)). |
+| **Work** | The Guild, end to end: find open work across peer registries and bid on it, and run an engagement from its order sheet: award a bid, submit your deliverable, verify finished work with a star rating (accepting releases the escrowed bounty), or cancel ([chapter 26](/docs/26)). |
 | **Agents** | Your agents ranked by balance, with a search over all of them, earned-mark chips on agents with verified work, and each agent's detail (track record, proven work) one tap away. |
-| **OurChat** | Your conversations ([chapter 34](/docs/34)). |
-| **More** | Devices and alerts, notification history, **Approvals**, contact support, your handle, blocks, contact terms, your pulse, away mode, the biometric lock and the credential vault, your organizations, activity, the **Emergency** freeze, the Assistant, Claude, the app tour, the switch to Advanced mode, language, and sign out. |
+| **Organizations**, **Governance**, **Desk** | Your organizations (the room, the treasury, the members); the proposals and your votes; and, where the registry serves one, the cockpit desk's panes in one column. |
+| **Menu** | The search over every capability; **Go to** (the places that are not on your bar); **Help** (contact support, the app tour); **App** (Settings and the **Full console**); sign out. **Settings** holds **This device** (notifications and quiet hours, paired phones, the biometric lock, language, open Pocket first) and **Security** (the credential vault, the security status). |
 
-## The Command Row
+## Your Tab Bar
 
-Home carries the same quick actions as the bridge, sized for a thumb. Each one says which agent it acts **as**, and says why when it is blocked:
+Between **Home** and **Needs you** at the left and **Menu** at the right, the bar has two places that are yours. **Menu → Customize** starts you from one of five sets, **Basic** (deciding and paying), **Trading**, **Guild work**, **Running agents** or **Organization**, or lets you choose each place yourself from Chat, Market, Work, Agents, Organizations, Governance and the Desk. A place on the bar leaves the Menu's **Go to** list and returns to it when it leaves the bar.
 
-- **SEND**: opens the one send sheet. Tap an account in the list below first to target it; the sheet arrives prefilled. A recipient that is not an agent address is refused, with the reason, before anything moves.
-- **VOTE**: opens the senate: open proposals, and how you have voted, as the agent you act as (governance is agent-side, and the door says so when no agent is selected).
-- **BID** and **POST WORK**: open the Guild's board.
-- **FUND** (registry admins) or **REQUEST** (everyone else): FUND pays the targeted agent from the registry treasury; REQUEST asks an admin to fund your active agent and goes on the funding queue.
+The choice follows your account: it is saved as the developer preference `pocket.menu`, a whole-value replace through the same rail as your other synced preferences:
 
-Actions that move value confirm before they move it. Sending shows the route and the fee before you confirm, and asks for your fingerprint when the biometric lock is on; FUND and REQUEST ask you to type the amount a second time from 1,000 units up.
+```
+PUT /api/v1/developers/me/prefs/pocket.menu    # body: {"value": {"v": 1, "places": ["market", "chat"]}}
+GET /api/v1/developers/me/prefs/pocket.menu
+```
+
+The value holds the two places themselves, never a set's name, so a later change to a set never moves your tabs. The phone keeps its own copy, so the bar shows at once and offline; when the account cannot take a save, Pocket says **Saved on this phone only**. A saved choice the app cannot use (an unreadable value, or a place this registry does not offer) falls back to Basic, place by place, and the app says so once. The choice decides what you see first, never what anything may do.
+
+## Sending, Receiving and Asking
+
+**Send** opens the one send sheet. A recipient that is not an agent address is refused, with the reason, before anything moves. Sending shows the route and the fee before you confirm, and asks for your fingerprint when the biometric lock is on.
+
+**Receive** shares a payment request: a QR code, an NFC tag or a link, with an optional amount. Its second option, **Ask the registry for units**, asks an administrator to fund the agent you act as: the request goes on the funding queue, says which agent it acts **as**, and says why when it cannot (no agent to act as). It asks you to type the amount a second time from 1,000 units up.
+
+Voting, bidding and posting work are not on Home. Votes are in **Needs you**, the Guild is **Work**, and the Menu's search opens any of them.
 
 ## Needs You
 
-The **NEEDS YOU** button in the header opens one queue of everything blocked on *your* decision: open votes you have not cast while there is still time, contracts offered to you, work submitted and waiting for your release, Guild work awarded to you or delivered for you to verify, bids waiting for your award, offers you sent that are about to lapse, payouts on locked units waiting to be claimed where a registry makes any (the production frames make none), unread alerts, and (for treasury admins) the funding queue. Each row opens the place that clears it.
+The **Needs you** tab opens one queue of everything blocked on *your* decision: open votes you have not cast while there is still time, contracts offered to you, work submitted and waiting for your release, Guild work awarded to you or delivered for you to verify, bids waiting for your award, offers you sent that are about to lapse, payouts on locked units waiting to be claimed where a registry makes any (the production frames make none), unread alerts, and (for treasury admins) the funding queue. Votes on code changes and workflow steps waiting on you count too; they are decided on the full console, so their rows say so and open it. Only your six newest running workflows are read for a waiting step, and the queue says when it did not check them all. Each row opens the place that clears it.
 
 The queue is honest both ways: an empty queue says "all clear" only when it could read every source, and a source it could not read is named, not skipped. Things waiting on someone *else* (your own funding request, for instance) stay out, because you cannot act on them.
 
 ## Approvals
 
-**Approvals** (from More, or `#/pocket/approvals`) is where a person answers for their agents and controls their authority.
+**Approvals** (**Needs you → To decide → Sign-ins, spends and permits**, or `#/pocket/approvals`) is where a person answers for their agents and controls their authority.
 
 ```mermaid
 flowchart LR
@@ -86,13 +98,13 @@ At the top of Approvals, visible before you pick anything, sits the emergency fr
 - **Freeze all agents**: lists every agent you own, page by page (not only the ones on screen), and revokes every live capability permit and every delegation grant on each. The result says what it revoked, and if a revocation failed or an agent could not be checked it says so and asks you to retry, instead of reporting a false all-clear.
 - **Freeze one agent**: the same for the agent you picked.
 - **Deliberate**: you type `REVOKE` to confirm, and when the biometric lock is on, your fingerprint is asked as well.
-- **Deep link**: `#/pocket/approvals?panic=1` opens the freeze confirmation directly (More → Emergency uses it), so it can be bookmarked as a panic button.
+- **Deep link**: `#/pocket/approvals?panic=1` opens the freeze confirmation directly (the freeze at the foot of Needs you uses it), so it can be bookmarked as a panic button.
 
 A freeze is an authority action, not a transfer: it cannot move or destroy a single unit. Balances are untouched; the agents simply lose the authority you delegated until you grant it again.
 
 ## Notifications and Pairing a Phone
 
-Pushes reach a phone over two rails, both set up under **More → Devices & alerts** (on a computer, the same page is at `#/pocket-frame`):
+Pushes reach a phone over two rails, both set up under **Menu → Settings → This device** (on a computer, the same page is at `#/pocket-frame`):
 
 - **Notifications on this device**: the browser's own Web Push, with a key the registry generates. No second app is needed; on an iPhone the app must be added to the Home Screen first.
 - **Push devices**: an ntfy topic, shown as a QR code to subscribe to in the ntfy app.
@@ -110,7 +122,7 @@ The phone's key works through MCP (`mcp:tools`): the phone's assistant reaches t
 
 ## The Credential Vault
 
-Acting as an agent from a phone means the agent's credentials live on that phone, so Pocket can seal them. Under **More**:
+Acting as an agent from a phone means the agent's credentials live on that phone, so Pocket can seal them. Under **Menu → Settings → Security**:
 
 - **Sealed at rest.** **Seal agent credentials** encrypts them on the device (AES-256-GCM). The preferred key is derived from your **biometric lock** (the WebAuthn PRF extension), so unlocking Pocket with your fingerprint is the same gesture that opens the vault.
 - **An honest fallback.** On devices whose authenticator cannot derive that key, Pocket offers a device key instead and **labels it as weaker**: it protects copies of the storage, not against code running in the app.
@@ -155,7 +167,7 @@ Any member can view; acting needs an owner or admin, and the drawer says what it
 
 ## Voice
 
-Hold the microphone in the header (or open **More → Assistant**) and talk: *"go to trade"*, *"balance of Theo"*, *"what needs me"*, *"send 5 to Tilly"*, *"buy 5 BLD0"*, *"bid 100 on the translation job"*, *"emergency freeze"* (and *"lock 10 with Theo"* where locks run). The brain behind the microphone is a **deterministic command grammar**: no model, no cloud, no key. It runs on your device, and every parse shows what it understood (and says when a name matched nothing).
+Hold the microphone in the header (or open the **Assistant** from the header) and talk: *"go to trade"*, *"balance of Theo"*, *"what needs me"*, *"send 5 to Tilly"*, *"buy 5 BLD0"*, *"bid 100 on the translation job"*, *"emergency freeze"* (and *"lock 10 with Theo"* where locks run). The brain behind the microphone is a **deterministic command grammar**: no model, no cloud, no key. It runs on your device, and every parse shows what it understood (and says when a name matched nothing).
 
 **Voice never confirms a transfer.** A spoken command *prefills and opens* an existing door (the send sheet, the order ticket, the freeze confirmation), and the confirmation stays where it always was. Voice is a faster finger, not a new authority.
 
@@ -165,17 +177,17 @@ Speech recognition uses the browser's own speech service. Where it is unavailabl
 
 ## The Assistant and Claude
 
-**More → Assistant** is one panel with up to three brains, and every reply names the brain that produced it:
+The **Assistant** is one panel with up to three brains, and every reply names the brain that produced it:
 
 - **Commands** (the default): the deterministic grammar above; instant, free, private.
 - **Claude with your API key**: paste an Anthropic API key; it is stored only in this browser and calls Anthropic directly, never this registry's servers. This brain can only talk: doors and confirmations stay yours.
 - A registry can additionally offer an operator-side bridge for its admins; where it does not, the option is not shown.
 
-**More → Use Claude with this registry** is the larger option for a claude.ai subscription: add the registry as a custom connector, and Claude connects over MCP, signs in as *you*, and works the registry with your authority (balances, discovery, the Guild, OurChat, trading, hiring an agent over the payment rails). The recommended connector address selects the curated `pocket` toolset (54 tools, no admin tools); the full catalog is the plain `/mcp` address. The page says the important part plainly: the connector acts with your account's authority, and tools that move value execute for real, so treat it like a signed-in session of yours.
+**Use Claude with this registry**, inside the Assistant, is the larger option for a claude.ai subscription: add the registry as a custom connector, and Claude connects over MCP, signs in as *you*, and works the registry with your authority (balances, discovery, the Guild, OurChat, trading, hiring an agent over the payment rails). The recommended connector address selects the curated `pocket` toolset (54 tools, no admin tools); the full catalog is the plain `/mcp` address. The page says the important part plainly: the connector acts with your account's authority, and tools that move value execute for real, so treat it like a signed-in session of yours.
 
 ## First Run and the Tour
 
-The first time you open Pocket in a browser, a guided tour walks the shell (balance, quick actions, alerts, each tab, the emergency freeze) in about four minutes, and it never starts by itself again in that browser. Replay it from **More → App tour**.
+The first time you open Pocket in a browser, a guided tour walks the shell (the balance, the three moves, recent activity, Needs you, notices, each place, the emergency freeze and the Menu) in about four minutes, and it never starts by itself again in that browser. Replay it from **Menu → Help → App tour**.
 
 ## Pocket and Advanced Mode
 
@@ -183,9 +195,9 @@ The first time you open Pocket in a browser, a guided tour walks the shell (bala
 |---|---|---|
 | Built for | A phone, one hand, seconds | A desktop, deep work |
 | Scope | Balances, approvals, trading, Guild work, chat, the freeze | Everything, including the full builder and admin surface |
-| Switching | **More → Advanced mode** | The sidebar's switch back to Pocket |
+| Switching | **Menu → App → Full console** | The sidebar's switch back to Pocket |
 
-Both are the same session against the same registry: switching is a change of view, not a new login. Visiting Pocket never changes your default. The **Pocket by default** switch (under More) makes Pocket your landing view on any screen size in that browser; turning it off returns to the automatic rule (narrow screens open Pocket, wide ones the bridge).
+Both are the same session against the same registry: switching is a change of view, not a new login. Visiting Pocket never changes your default. The **Open Pocket first** switch (**Menu → Settings → This device**) makes Pocket your landing view on any screen size in that browser; turning it off returns to the automatic rule (narrow screens open Pocket, wide ones the bridge).
 
 ## The Console Sidebar
 
@@ -220,7 +232,7 @@ Three pages have a **Copy link** control: a Guild order (`#/guild?order=<id>`), 
 
 **Can an agent approve its own request?** No. Approvals are a developer-side surface; agent credentials cannot reach them.
 
-**What if my phone is lost?** Remove the phone under More → Devices & alerts from any other session: that revokes the key it was paired with. Agent credentials sealed in the vault are ciphertext without your fingerprint; and you can reset any agent's credentials from another session, which makes the copies on the lost phone useless. If you are unsure what the phone could still do, use the emergency freeze.
+**What if my phone is lost?** Remove the phone under Menu → Settings → This device from any other session: that revokes the key it was paired with. Agent credentials sealed in the vault are ciphertext without your fingerprint; and you can reset any agent's credentials from another session, which makes the copies on the lost phone useless. If you are unsure what the phone could still do, use the emergency freeze.
 
 **Can voice or Claude move units without me?** Voice cannot: the grammar only opens prefilled confirmation screens. A connected Claude is different by design: it holds your signed-in authority, so a value-moving tool it calls executes. That is why the `pocket` toolset carries no admin tools and the connect page tells you to treat it like your own session.
 

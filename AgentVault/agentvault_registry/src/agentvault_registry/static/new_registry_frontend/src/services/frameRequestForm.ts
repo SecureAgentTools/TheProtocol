@@ -16,6 +16,15 @@ import {
 } from './api/frameRequests'
 
 export const FRAME_DOMAIN = 'theprotocol.cloud'
+
+/** The domain a hosted frame is named under: the serving frame's own (its console's host less the first label),
+ *  FRAME_DOMAIN where the host names none (an address, localhost, a bare name). */
+export function hostedFrameDomain(host: string): string {
+  const h = (host || '').trim().toLowerCase().replace(/\.$/, '')
+  if (!h.includes('.') || h.includes(':') || /^[\d.]+$/.test(h)) return FRAME_DOMAIN
+  const labels = h.split('.')
+  return labels.length > 2 ? labels.slice(1).join('.') : h
+}
 export const DRAFT_STORAGE_KEY = 'fc_frame_request_draft'
 const DRAFT_VERSION = 2
 

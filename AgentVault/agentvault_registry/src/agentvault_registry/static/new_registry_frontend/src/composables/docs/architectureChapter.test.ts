@@ -153,7 +153,9 @@ describe('oracle 35, The Architecture', () => {
     expect(m.layers.map((l) => l.id)).toEqual(['rules', 'readers', 'regulator'])
     for (const n of m.nodes) expect(n.href, `${n.id} links its chapter`).toMatch(/^\/docs\/(40|42|43|44|45)$/)
     const view = chapter.slice(chapter.indexOf('## View 11'), chapter.indexOf('## What Crosses a Trust Boundary'))
-    expect(view).toMatch(/switched off for now/)
+    // V0685 85-DB: the view states no frame's switch (it said "switched off for now"); each frame's registry-config says where it stands
+    expect(view).toMatch(/Each frame decides whether each of the three is on/)
+    expect(view).not.toMatch(/switched off/)
     const crossings = chapter.slice(chapter.indexOf('## What Crosses a Trust Boundary'), chapter.indexOf('## Where the State Lives'))
     for (const w of ['residency pack', 'Auditor on another registry', 'authority\'s domain', 'Regulator frame to the frame it certifies']) expect(crossings, w).toContain(w)
     const state = chapter.slice(chapter.indexOf('## Where the State Lives'), chapter.indexOf('## Reading On'))

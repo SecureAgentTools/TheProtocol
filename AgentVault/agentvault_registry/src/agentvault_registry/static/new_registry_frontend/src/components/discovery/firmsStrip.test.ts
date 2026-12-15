@@ -154,7 +154,7 @@ describe("Discovery's wiring of the control (read from the view's source)", () =
   const src = fs.readFileSync(path.resolve(__dirname, '../../views/Discovery.vue'), 'utf8')
 
   it('the strip mounts only while it is not hidden, and a hidden strip says so with the way back', () => {
-    expect(src).toMatch(/<FirmsLane v-if="!firmsHidden" @engage="viewAgentByDID" \/>/)
+    expect(src).toMatch(/<FirmsLane v-if="!firmsHidden" (?::quiet="embedded" )?(?::max="embedded \? 3 : 0" )?@engage="viewAgentByDID" \/>/)
     const note = src.match(/<p v-else-if="!embedded"[^>]*data-testid="disc-firms-hidden"[^>]*>([\s\S]*?)<\/p>/)
     expect(note, 'the hidden note').not.toBeNull()
     expect(note![1]).toMatch(/@click="setFirmsHidden\(false\)"/)

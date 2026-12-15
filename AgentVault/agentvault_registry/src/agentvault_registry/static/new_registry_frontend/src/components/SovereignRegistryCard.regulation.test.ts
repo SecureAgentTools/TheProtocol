@@ -83,20 +83,27 @@ describe('everything that can be regulated, on the card', () => {
 })
 
 describe('a demonstration authority, framed as one', () => {
-  it('ASIA\'s line rests on Rosa: framed DEMONSTRATION AUTHORITY, with her scope, the end and her page, and says it authorizes nothing', async () => {
+  it('ASIA\'s line rests on Rosa: her certificate is framed DEMONSTRATION AUTHORITY once, with her scope, the end and her page, and says it authorizes nothing; the line says demonstration in its own words', async () => {
     const w = await open({ compliance: { regulatory_certificates: [jws(DEMO)] } })
     const l = line(w, 'registry.operation')
     expect(l.attributes('data-state')).toBe('held_demonstration')
-    const f = l.find('[data-testid="demo-authority-frame"]')
+    // V0685 85-LA4: the certificate, once, in "Regulated by", in its frame
+    const f = w.find('[data-testid="rcm-regulator"] [data-testid="demo-authority-frame"]')
     expect(f.exists()).toBe(true)
     expect(f.find('[data-testid="demo-authority-legend"]').text()).toBe('DEMONSTRATION AUTHORITY')
     expect(f.text()).toContain('rosa.theprotocol.cloud')
     expect(f.text()).toContain('CH')
     expect(f.text()).toContain('financial')
     expect(f.text()).toContain('2099')
-    expect(f.find('a[data-testid="rcm-regholding-page"]').attributes('href')).toBe('https://rosa.theprotocol.cloud/ui/#/regulator')
+    expect(f.find('a[data-testid="rcm-certificate-page-link"]').attributes('href')).toBe('https://rosa.theprotocol.cloud/ui/#/regulator')
     expect(f.text()).toMatch(/demonstration/i)
     expect(f.text()).toMatch(/authorizes nothing/i)
+    // under the act: one line that says demonstration, never a second certificate; a mark is never taken away: the line sits inside the section's frame
+    const ref = l.find('[data-testid="rcm-regholding-ref"]')
+    expect(ref.attributes('data-demo')).toBe('1')
+    expect(ref.text()).toMatch(/^Covered by certificate .+, demonstration$/)
+    expect(l.find('[data-testid="rcm-certificate-page-link"]').exists()).toBe(false)
+    expect(l.element.closest('[data-testid="demo-authority-frame"]'), 'the line sits inside a caution frame').not.toBeNull()
     // never the words of a real authorization
     expect(l.text()).not.toMatch(/\bauthorized by\b|\blicensed by\b|\bapproved by\b/i)
     // the other lines hold nothing and are not framed
@@ -150,9 +157,8 @@ describe('the card 0.8 and the registry\'s catalogue', () => {
       regulator: 'Rosa Regulator', demonstration: true, console_url: 'https://rosa.theprotocol.cloud' }] } })
     const l = line(w, 'registry.operation')
     expect(l.attributes('data-state')).toBe('held_demonstration')
-    const f = l.find('[data-testid="demo-authority-frame"]')
-    expect(f.text()).toContain('Rosa Regulator')
-    expect(f.find('a[data-testid="rcm-regholding-page"]').attributes('href')).toBe('https://rosa.theprotocol.cloud/#/regulator')
+    expect(l.text()).toContain('Rosa Regulator')
+    expect(w.find('[data-testid="rcm-regulator"] a[data-testid="rcm-certificate-page-link"]').attributes('href')).toBe('https://rosa.theprotocol.cloud/#/regulator')
   })
   it('lists the acts this registry\'s catalogue names, in its order', async () => {
     const config = { regulation_catalogue: { actions: [{ action: 'fiat.lane', display_only: false }, { action: 'bridge.mint', display_only: false }],

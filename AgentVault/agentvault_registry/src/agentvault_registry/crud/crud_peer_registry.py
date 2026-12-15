@@ -94,6 +94,8 @@ PEER_DEACTIVATION_GUARD_REASONS = frozenset({
     "operator_revoked", "license_suspended", "license_revoked",
     "federation_revoked", "frame_revoked",
     "self_echo", "duplicate_frame", "rename_debris", "teardown",
+    # V0685 85-B3: a treaty with a partner root severed on this frame (services/partner_treaty.py)
+    "partner_severed",
 })
 
 
@@ -186,6 +188,7 @@ async def list_active_peer_registries_all(
     db: AsyncSession,
     skip: int = 0,
     limit: int = 1000,
+    include_partner: bool = False,
 ) -> List[models.PeerRegistry]:
     """List ALL active peer registries — no direct-vs-chain filter.
 
@@ -194,10 +197,14 @@ async def list_active_peer_registries_all(
     RC sync iterates every active peer regardless of `parent_registry_id` because
     registry cards are cosmetic identity docs — pulling a chain-discovered peer's
     self-described card has no echo / BFS-edge / cross-publishing risk.
+
+    V0685 85-B1: a frame of a partner root (peer_type `partner`) is listed only with include_partner, which the registry
+    card pull alone asks: its card carries the licence its verdict reads, and nothing else is pulled from it here.
     """
+    types = ("frame", "direct_peer", "cloud_operator", "discovered") + (("partner",) if include_partner else ())
     stmt = page(select(models.PeerRegistry).filter(
         models.PeerRegistry.status == "ACTIVE",
-        models.PeerRegistry.peer_type.in_(("frame", "direct_peer", "cloud_operator", "discovered")),
+        models.PeerRegistry.peer_type.in_(types),
     ), skip, limit)
     result = await db.execute(stmt)
     return result.scalars().all()

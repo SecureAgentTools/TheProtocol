@@ -106,6 +106,20 @@ export interface AttentionVote { id: string; title: string; closesInMs: number |
  * Anything already decided, already voted, or already closed is not attention.
  */
 export function votesAwaiting(proposals: any, myVotes: any, nowMs: number): AttentionVote[] {
+  return openUnvoted(proposals, myVotes, nowMs, (type) => type !== 'code_change')
+}
+
+/**
+ * V0685 85-PM2: a code change's members' ballot is a governance proposal of type `code_change`, and it is cast on the desktop console
+ * (a ballot of its own: reviews first, the maintainer's window after), never in Pocket's senate sheet. It used to be counted among the
+ * ordinary open votes and sent to that sheet; it is its own decision now, one for each ballot the person has not voted, with its own
+ * door. No new read: the proposals feed already carries the type.
+ */
+export function codeChangeVotesAwaiting(proposals: any, myVotes: any, nowMs: number): AttentionVote[] {
+  return openUnvoted(proposals, myVotes, nowMs, (type) => type === 'code_change')
+}
+
+function openUnvoted(proposals: any, myVotes: any, nowMs: number, wanted: (type: string) => boolean): AttentionVote[] {
   const voted = new Set<string>()
   for (const v of arr(myVotes && (myVotes as any).votes ? (myVotes as any).votes : myVotes)) {
     const id = str(v?.proposalId ?? v?.proposal_id ?? v?.proposal?.id)
@@ -114,6 +128,7 @@ export function votesAwaiting(proposals: any, myVotes: any, nowMs: number): Atte
   const out: AttentionVote[] = []
   for (const p of arr(proposals)) {
     if (!p) continue
+    if (!wanted(str(p.proposalType ?? p.proposal_type))) continue
     const status = str(p.status).toLowerCase()
     if (status !== 'active' && status !== 'voting') continue
     const id = str(p.id)
@@ -122,6 +137,41 @@ export function votesAwaiting(proposals: any, myVotes: any, nowMs: number): Atte
     // A closed vote is history, not a request.
     if (end !== null && end <= nowMs) continue
     out.push({ id, title: str(p.title), closesInMs: end === null ? null : end - nowMs })
+  }
+  return out
+}
+
+/** The most runs a Needs-you load reads one by one (each read is the run's own view, the only read that says which step waits). */
+export const WORKFLOW_RUNS_CHECKED = 6
+
+export interface WorkflowRunsToCheck { ids: string[]; total: number }
+
+/**
+ * V0685 85-PM2: which of the acting agent's workflow runs to read for a waiting step. Only a RUNNING run can have one; the newest
+ * first, at most `cap`. `total` is how many are running, so a caller that read fewer says so instead of counting what it did not see.
+ */
+export function workflowRunsToCheck(list: any, cap = WORKFLOW_RUNS_CHECKED): WorkflowRunsToCheck {
+  const rows = arr(list && (list as any).workflows ? (list as any).workflows : list)
+    .filter((w) => w && str(w.status) === 'running' && str(w.id))
+    .sort((a, b) => (ms(b.created_at) ?? 0) - (ms(a.created_at) ?? 0))
+  return { ids: rows.slice(0, Math.max(0, cap)).map((w) => str(w.id)), total: rows.length }
+}
+
+export interface WorkflowStepWaiting { workflowId: string; workflowTitle: string; step: string; role: string; noPass: boolean }
+
+/**
+ * V0685 85-PM2: the steps of the person's own workflow runs that wait for their act (post it again, or skip it): the run's own
+ * `needs_attention`, which the server sets when a step's order ended without a pass (cancelled, refunded, expired) or settled through
+ * a dispute's resolution. One item per step. A view that is not a run, or a step the server did not mark, adds nothing.
+ */
+export function workflowStepsAwaiting(views: any): WorkflowStepWaiting[] {
+  const out: WorkflowStepWaiting[] = []
+  for (const w of arr(views)) {
+    if (!w || !str(w.id)) continue
+    for (const s of arr(w.steps)) {
+      if (!s || s.needs_attention !== true || s.receipt || s.skipped) continue
+      out.push({ workflowId: str(w.id), workflowTitle: str(w.title), step: str(s.key), role: str(s.role), noPass: !!s.no_pass })
+    }
   }
   return out
 }

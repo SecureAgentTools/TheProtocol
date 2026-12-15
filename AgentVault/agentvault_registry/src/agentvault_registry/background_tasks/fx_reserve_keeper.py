@@ -98,8 +98,9 @@ class FxReserveKeeper(BackgroundWorker):
         peers = (await db.execute(
             select(models.PeerRegistry).where(models.PeerRegistry.status == "ACTIVE")
         )).scalars().all()
+        from agentvault_registry.routers.teg_integration import _is_partner_row
         for p in peers:
-            if (getattr(p, "peer_type", "") or "").lower() != "frame":
+            if (getattr(p, "peer_type", "") or "").lower() != "frame" or _is_partner_row(p):   # V0685 85-B2
                 continue
             c = await _resolve_peer_currency(db, target_peer=p)
             if c and c == anchor_ccy:

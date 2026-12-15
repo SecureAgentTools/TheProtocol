@@ -74,7 +74,8 @@ AREAS: Tuple[Area, ...] = (
           background_tasks/{code_passport_standing,repo_account_worker,release_channel_checker}.py"""),
     _a("2", "tools/list, presets, agent-card reads", "mcp_protocol_conformance agent_card_reads",
        """mcp/tool_{aliases,categories,compact,metadata}.py mcp/tools_gateway.py mcp/{prompts,resources,protocol_version,mcp_tasks,pocket_links,learned_toolsets}.py
-          routers/{agent_cards,anp_discovery,card_icons,dev_card}.py services/a2a_v1/** services/card_*.py core/registry_identity.py"""),
+          routers/{agent_cards,anp_discovery,card_icons,dev_card,admin_landing}.py services/a2a_v1/** services/card_*.py services/landing_selection.py
+          core/registry_identity.py"""),
     _a("3", "The Guild", "earned_guild_local earn_guild_order_room dispute_paths earned_disputes",
        """{routers,services,background_tasks}/guild*.py mcp/tools_guild.py {routers,services}/backlog*.py mcp/tools_backlog.py
           {routers,services}/work_*.py {routers,services}/dispute*.py routers/federation_disputes.py background_tasks/reactor_dispute_filed.py
@@ -147,7 +148,7 @@ AREAS: Tuple[Area, ...] = (
           canary_*,admin_canary,agent_card_drift_admin,agent_card_pullsync_admin,spire_jwks,mcp_tester_sandbox}.py
           services/{peer_*,registry_card*,registry_key_archive,registry_logos,directory_*,trust_*,cloud_provisioner,jurisdiction,compliance_*,regulat*,
           listing_propagation,enforcement_propagation,xreg_*,slash_order,slash_steps,topology_facts,reachability_card,agent_reachability,host_observe,oauth_*,
-          audit_*,card_address,spire_ops_client,agent_spire,licence*,mcp_tester_targets}.py
+          audit_*,card_address,spire_ops_client,agent_spire,licence*,partner_treaty,partner_binding,mcp_tester_targets}.py
           background_tasks/{peer_*,compliance_*,license_drift_monitor,directory_*,regauth_countersign_watch,agent_card_pullsync,canary_*,
           reactor_canary_validator,reactor_federation_*,reactor_frame_federation_*,reactor_registry_*,reactor_peer_*,reactor_operator_*,
           reactor_jws_verify_failed_throttle,reactor_compliance_dry_run_drift,reactor_drift_detected,reactor_agent_card_drift,reactor_cross_frame_*,
@@ -163,7 +164,7 @@ AREAS: Tuple[Area, ...] = (
           services/{federation_ballot,eigentrust_engine,bayesian_trust,local_trust_updater,collusion_detector,vetoken_calculator,trust_replay,dispute_*,
           attestation_signer}.py verifier/** mcp/tools_audit.py
           background_tasks/{eigentrust_worker,auto_tally,collusion_worker,attestation_*,reactor_attestation_*,reactor_proposal_tallied}.py
-          core/{reputation_manager,zkp_verifier}.py api_tests/contracts/zk_v2_attestations.py /agentvault_circuit_registry/**"""),
+          core/{reputation_manager,zkp_verifier,slash_attestation_mode}.py api_tests/contracts/zk_v2_attestations.py /agentvault_circuit_registry/**"""),
     _a("13", "Platform reads and the hygiene probes",
        "owner_scoping pagination_partition page_bounds list_detail input_hygiene unique_create_race type_confusion write_hygiene value_range filter_honesty "
        "enum_filter safe_invalid_input_paths circuit_reads misc_safe mcp_audit_log_recent earned_public_reads "
@@ -198,7 +199,7 @@ SHARED_PATHS: Tuple[str, ...] = _globs("""
   core/{__init__,access_log_mask,auth_tiers,caller_errors,client_ip,dsn,es_url_for_target,event_catalog,first_boot,image_sniff,journal,log_identity,
   metrics_multiproc,metrics_public,outbound_guard,path_segment,process_identity,prom_self,public_url,registry_environment,registry_slug,sandbox_creds,
   secret_hash,tls_client,web_address,base_network_params,card_stub,policy_marks,legacy_surfaces,mtls_auth,observability_urls,provider_facts,
-  typed_refusal}.py
+  typed_refusal,landing_page}.py
   api_tests/{__init__,base,enhanced_base,auth_manager,endpoint_timeouts,request_bodies,http_road,probe_meter,fixture_tags,endpoints_registry,
   multiframe_helpers,test_fixes,test_fixes_extended,test_results_analyzer,zkp_v2_helpers,run_areas}.py api_tests/core/** api_tests/fixtures/**
   api_tests/categories/__init__.py api_tests/categories/flow_mcp_lifecycle/** api_tests/federation_suite/broadcast_cleanup.py

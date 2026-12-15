@@ -234,7 +234,7 @@ export function usePocketLock() {
 
   /** Turn the lock off. Refused while the vault is sealed under this
    *  credential's PRF — removing the lock then would strand the only key that
-   *  can ever open the vault. Unseal first (More → sealed credentials). */
+   *  can ever open the vault. Unseal first (Menu → Settings → sealed credentials). */
   function disable(): { ok: boolean; reason?: string } {
     try {
       if (credentialVault.isSealed() && credentialVault.kdf() === 'webauthn-prf') {

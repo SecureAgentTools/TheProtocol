@@ -65,12 +65,13 @@ describe('the plate cache the hover card reads', () => {
 })
 
 describe('the hover card says what is measured', () => {
-  it('unknown, not a literal 100% health, 0 agents or ACTIVE', () => {
+  it('no health row, not a literal 100% health, 0 agents or ACTIVE', () => {
     const w = mount(RegistryHoverCard, { props: { registry: { name: 'nomeasure' } }, global: { stubs: { FlareEncirclement: true, UserAvatar: true } } })
-    expect(w.find('[data-testid="rhc-health"]').text()).toBe('unknown')
-    // V0681 80-HV: a count the registry does not publish reads "not published" (health and status stay measurements: unknown)
+    // V0685 85-LA3: a health nobody measured is no row at all (it read "Health unknown" beside a green status on every registry)
+    expect(w.find('[data-testid="rhc-health"]').exists()).toBe(false)
+    // V0681 80-HV: a count the registry does not publish reads "not published" (the status stays a measurement: unknown)
     expect(w.find('[data-testid="rhc-agents"]').text()).toBe('not published')
-    expect(w.find('[data-testid="rhc-status"]').text()).toBe('UNKNOWN')
+    expect(w.find('[data-testid="rhc-status"]').text()).toBe('UNKNOWN · not probed')
     expect(w.text()).not.toMatch(/undefined|NaN|100%/)
   })
   it('draws the plate only from a verification already made', async () => {

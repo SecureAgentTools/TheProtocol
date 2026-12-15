@@ -1,6 +1,7 @@
 /**
  * V0677 77-KH: what each topology row says about a registry, from that registry's own signed card (the registry's
- * services/topology_facts.py): its display name, its unit, and the regulatory certificates its card states. Kept by trust
+ * services/topology_facts.py): its display name, its unit, its software version (V0685 85-LA3) and the regulatory certificates
+ * its card states. Kept by trust
  * domain and by name, like the plates (usePlate.ts), so the shared hover card finds them whichever view drew the node.
  */
 export interface StatedRegulation {
@@ -17,6 +18,8 @@ export interface StatedRegulation {
 export interface TopologyFacts {
   displayName: string | null
   unit: string | null
+  /** V0685 85-LA3: what the registry's own signed card publishes as its software version, so a hover shows it without a click */
+  softwareVersion: string | null
   regulatedBy: StatedRegulation[]
 }
 
@@ -25,11 +28,12 @@ const norm = (v: unknown): string => String(v ?? '').trim().toLowerCase().replac
 const word = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
 
 function fromRow(r: any): TopologyFacts | null {
-  if (!r || typeof r !== 'object' || !('display_name' in r || 'unit' in r || 'regulated_by' in r)) return null
+  if (!r || typeof r !== 'object' || !('display_name' in r || 'unit' in r || 'regulated_by' in r || 'software_version' in r)) return null
   const regs = Array.isArray(r.regulated_by) ? r.regulated_by : []
   return {
     displayName: word(r.display_name),
     unit: word(r.unit),
+    softwareVersion: word(r.software_version),
     regulatedBy: regs.filter((g: any) => g && word(g.regulator_trust_domain)).map((g: any) => ({
       regulator: word(g.regulator) || word(g.regulator_trust_domain) || '',
       regulatorTrustDomain: norm(g.regulator_trust_domain),

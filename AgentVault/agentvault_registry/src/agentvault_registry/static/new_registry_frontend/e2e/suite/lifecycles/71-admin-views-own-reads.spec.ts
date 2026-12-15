@@ -10,6 +10,7 @@ import { test, expect } from '../support/fixtures'
 import { seedSession } from '../support/accounts'
 import { adminCredentials } from '../support/env'
 import { driveViews, onScreen, type ViewRow } from '../support/ownReads'
+import { nameShownAsWritten } from '../support/shownNames'
 
 const list = (b: any, key: string): any[] => (Array.isArray(b) ? b : Array.isArray(b?.[key]) ? b[key] : [])
 
@@ -59,7 +60,8 @@ const ROWS: ViewRow[] = [
       return `the peer list opens on its toggle and names "${peer}" from its own read`
     } },
   { name: 'ironhand', route: '/admin/ironhand', read: /^\/api\/v1\/admin\/ironhand\/identities$/,
-    pick: (b) => list(b, 'enrolled')[0]?.name || list(b, 'revoked')[0]?.name },
+    // the monitor shows an identity named by its DID under the DID's host part, so the first name the page carries as written is the pick
+    pick: (b) => nameShownAsWritten(list(b, 'enrolled'), list(b, 'revoked')) },
 ]
 
 test('admin_views_own_reads', async ({ page, context, steps, api }) => {

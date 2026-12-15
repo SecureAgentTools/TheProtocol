@@ -2,6 +2,7 @@ import { contractsRedirect } from '@/services/workDesk/desk'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { replayLocationMissedBeforeReady } from './missedFirstNavigation'
 import { loadRegistryConfig } from '@/composables/useRegistryConfig'
+import { landingView } from './landingView'
 import { whenFrameManifest, currentFrameManifest } from '@/composables/useFrameManifest'
 import { pocketLockEngaged } from '@/composables/usePocketLock'
 import { homeRoute, bindDoorRouter, arrivesInDesk, savedUiMode } from '@/services/uiMode'
@@ -28,7 +29,9 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/',
     name: 'landing',
-    component: () => import('@/views/LandingPage.vue'),
+    // V0685 85-LB1: the frame's registry-config picks the view (landing_page: classic or story, router/landingView.ts);
+    // the classic page stays the default and the fallback. Both imports stay literal: the translation gate follows them.
+    component: () => landingView(() => import('@/views/LandingPage.vue'), () => import('@/views/landing/LandingStory.vue')),
     meta: { requiresAuth: false }
   },
   // Enterprise landing — DELETED 2026-08-16 on the Commander's order ("please
@@ -211,6 +214,13 @@ const routes: RouteRecordRaw[] = [
     meta: { ownsMain: true, requiresAuth: false, title: 'Status' },
   },
   {
+    // V0685 85-LC8: the Downloads page, public; the hash route never meets the apex's /downloads/ folder
+    path: '/downloads',
+    name: 'downloads',
+    component: () => import('@/views/DownloadsPage.vue'),
+    meta: { ownsMain: true, requiresAuth: false, title: 'Downloads' },
+  },
+  {
     path: '/a2a-protocol',
     name: 'a2a-protocol',
     component: () => import('@/views/A2AProtocolDocs.vue'),
@@ -305,11 +315,11 @@ const routes: RouteRecordRaw[] = [
     children: [
       { path: '', redirect: '/pocket/home' },
       { path: 'home', name: 'pocket-home', component: () => import('@/views/pocket/PocketHome.vue'), meta: { requiresAuth: true, title: 'Pocket · Home' } },
-      { path: 'trade', name: 'pocket-trade', component: () => import('@/views/pocket/PocketTrade.vue'), meta: { requiresAuth: true, title: 'Pocket · Trade' } },
+      { path: 'trade', name: 'pocket-trade', component: () => import('@/views/pocket/PocketTrade.vue'), meta: { requiresAuth: true, title: 'Pocket · Market' } },
       // payment-request landing (NFC tag read by the OS, QR scan, shared link) — Home opens Send prefilled
       { path: 'pay', name: 'pocket-pay', component: () => import('@/views/pocket/PocketHome.vue'), meta: { requiresAuth: true, title: 'Pocket · Pay' } },
       { path: 'agents', name: 'pocket-agents', component: () => import('@/views/pocket/PocketAgents.vue'), meta: { requiresAuth: true, title: 'Pocket · Agents' } },
-      { path: 'payments', name: 'pocket-earn', component: () => import('@/views/pocket/PocketEarn.vue'), meta: { requiresAuth: true, title: 'Pocket · Payments' } },
+      { path: 'payments', name: 'pocket-earn', component: () => import('@/views/pocket/PocketEarn.vue'), meta: { requiresAuth: true, title: 'Pocket · Work' } },
       // the address follows the tab's name (since 2026-10-25); /pocket/earn, in notifications and links already sent, redirects
       { path: 'earn', redirect: (to: any) => ({ name: 'pocket-earn', query: to.query, hash: to.hash }) },
       { path: 'approvals', name: 'pocket-approvals-tab', component: () => import('@/views/PocketApprovals.vue'), meta: { requiresAuth: true, title: 'Pocket · Approvals' } },
@@ -321,7 +331,14 @@ const routes: RouteRecordRaw[] = [
       // Safe: the screen only reads a challenge hash, and approving requires the enrolled
       // authenticator plus a verified human.
       { path: 'approve-login', name: 'pocket-approve-login', component: () => import('@/views/pocket/PocketApproveLogin.vue'), meta: { requiresAuth: false, title: 'Pocket · Approve sign-in' } },
-      { path: 'more', name: 'pocket-more', component: () => import('@/views/pocket/PocketMore.vue'), meta: { requiresAuth: true, title: 'Pocket · More' } },
+      // V0685 85-PM (the menu, Basic and Custom): More is the Menu (/pocket/menu); what was inside it that is a setting is Settings, one level
+      // down. /pocket/more, in links already sent, redirects with its query and hash (a ?sheet=agent door still opens the agent sheet).
+      { path: 'more', redirect: (to: any) => ({ name: 'pocket-menu', query: to.query, hash: to.hash }) },
+      { path: 'menu', name: 'pocket-menu', component: () => import('@/views/pocket/PocketMenu.vue'), meta: { requiresAuth: true, title: 'Pocket · Menu' } },
+      { path: 'settings', name: 'pocket-settings', component: () => import('@/views/pocket/PocketMore.vue'), meta: { requiresAuth: true, title: 'Pocket · Settings' } },
+      { path: 'customize', name: 'pocket-customize', component: () => import('@/views/pocket/PocketCustomize.vue'), meta: { requiresAuth: true, title: 'Pocket · Customize menu' } },
+      { path: 'needs-you', name: 'pocket-needs-you', component: () => import('@/views/pocket/PocketNeedsYou.vue'), meta: { requiresAuth: true, title: 'Pocket · Needs you' } },
+      { path: 'governance', name: 'pocket-governance', component: () => import('@/views/pocket/PocketGovernance.vue'), meta: { requiresAuth: true, title: 'Pocket · Governance' } },
       // §ORGPOCKET (2026-08-28) — organizations had 39 backend routes, a ten-tab
       // desktop dashboard and no phone surface at all. The org id rides the QUERY
       // (?org=<id>) rather than a path segment so the phone back gesture returns
@@ -338,15 +355,15 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'ourchat',
         component: () => import('@/views/pocket/OurChatShell.vue'),
-        meta: { requiresAuth: true, title: 'Pocket · OurChat' },
+        meta: { requiresAuth: true, title: 'Pocket · Chat' },
         children: [
           // The list lives in the shell, so this child renders nothing: on a
           // phone the shell IS the list, and on desktop the shell shows the
           // "pick a conversation" pane beside it.
           { path: '', name: 'pocket-ourchat', component: { render: () => null },
-            meta: { requiresAuth: true, title: 'Pocket · OurChat' } },
+            meta: { requiresAuth: true, title: 'Pocket · Chat' } },
           // V0663: a link arrives by the landing decision (services/uiMode.arrivesInDesk): a wide window opens the desk thread, the message (?m=) kept
-          { path: ':id', name: 'pocket-ourchat-thread', component: () => import('@/views/pocket/PocketOurStateThread.vue'), meta: { requiresAuth: true, title: 'Pocket · OurChat' }, beforeEnter: (to: any, from: any) => (arrivesInDesk(from.name == null, savedUiMode(), typeof window !== 'undefined' ? window.innerWidth : 1280) ? { name: 'desk-ourchat-thread', params: to.params, query: to.query, hash: to.hash, replace: true } : true) },
+          { path: ':id', name: 'pocket-ourchat-thread', component: () => import('@/views/pocket/PocketOurStateThread.vue'), meta: { requiresAuth: true, title: 'Pocket · Chat' }, beforeEnter: (to: any, from: any) => (arrivesInDesk(from.name == null, savedUiMode(), typeof window !== 'undefined' ? window.innerWidth : 1280) ? { name: 'desk-ourchat-thread', params: to.params, query: to.query, hash: to.hash, replace: true } : true) },
         ],
       },
       // §OURCHAT rename (2026-08-25) — the OLD path is a PERMANENT alias, not a
@@ -663,6 +680,20 @@ const routes: RouteRecordRaw[] = [
           requiresRole: 'admin',
           requiresAdminFlag: 'regulator',          // V0675 75-RO: the officials' narrow flag, or platform admin
           title: 'Certificates and regulator',
+          viewAmbientTone: 'security'
+        }
+      },
+      {
+        // V0685 85-B3: this frame's treaties with partner roots: their states, the withdrawal and the emergency sever
+        path: 'admin/partners',
+        name: 'admin-partners',
+        component: () => import('@/views/AdminPartners.vue'),
+        meta: {
+          requiresAuth: true,
+          requiresRole: 'admin',
+          requiresAdminFlag: 'federation',
+          requiresMainframe: true,                 // the partners routes answer on a mainframe only
+          title: 'Partner roots',
           viewAmbientTone: 'security'
         }
       },

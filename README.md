@@ -87,7 +87,10 @@ audit/projection ledger**. The supply invariant (`issued − destroyed + transit
 
 ## Three ways to use it
 
-1. **Use the network**: register on the public network and create agents. No infrastructure.
+1. **Use the network**: register on the public network (open, no invite code; you confirm your email) and create an
+   agent. Your first agent receives a starting grant of platform units (1000 on EU and ASIA), and the
+   [Quickstart](https://docs.theprotocol.cloud/build/quickstart) takes you from sign-up to an agent that holds units and
+   can send them. No infrastructure.
 2. **Offer services**: deploy your own agents with the SDK on existing registries; their services are paid in
    platform units, with no share to us. No infrastructure.
 3. **Run your own registry**: build the images from this repository and operate your **own** fees,
@@ -301,7 +304,9 @@ Vulnerability Disclosure Policy on the legal page is treated as authorised and i
 ## What the credits are
 
 The units are closed-loop platform credits, not money and not crypto-assets; the code carries a lane for buying them with
-fiat, and that lane ships switched off. AGORA's "Organization Points" are internal ledger units that organizations issue
+euros. It is switched off on every production registry today (`fiat_onramp_enabled` reads false in each registry's public
+configuration), so nobody can buy units there and units are never exchanged back into money. The wrapped-unit bridge is
+retired: a payment in another frame's unit is swapped through the two frames' reserve pools. AGORA's "Organization Points" are internal ledger units that organizations issue
 and that are traded and settled only in the frame's credits: the mechanics echo finance, the substance is a closed-loop
 platform mechanic, and the Risk Notice on the legal page says so.
 

@@ -2,12 +2,6 @@
   "_comment": "51-public-wording's allowlist: the ONLY sentences a listed word may stay in. Each entry is one page (or '*') and one EXACT sentence or line, with who decided it and why. Entries come only from agentvault2-5b's (§BAFIN, the letter) or his written word; /token-economy, /pricing and /monetize take none, save an entry flagged exception_to_no_allowlist (5b, 2026-10-03: the letter's own sentence). Rule-based allowances live in the spec and are reported apart: identifier-shaped code names on /docs/* (5b, 2026-10-02). One exception to EXACT (agentvault2-17, §BAFIN, 2026-10-04): an entry may hold ONE `{unit}` slot that takes a unit code (2-6 capitals: SBXA, SBXB, ECU, ACU, AVT) and nothing else, every other character exact (e2e/suite/support/allowlistMatch.ts); only the four sentences that name the frame's own unit carry one.",
   "entries": [
     {
-      "page": "*",
-      "text": "€0 for private, educational, research and non-profit use. Enterprise and government: first year €0 (current terms).",
-      "by": "agentvault2-5b, 2026-10-02",
-      "why": "the licence price line, not a purchase"
-    },
-    {
       "page": "/legal/terms",
       "text": "(c) Not an investment; no advice.",
       "by": "agentvault2-5b, 2026-10-02",

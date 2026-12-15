@@ -41,6 +41,7 @@
   --nc-primary-dark-rgb: 0, 102, 102;
   --nc-primary-glow: rgba(var(--nc-primary-rgb), 0.4);
   --nc-primary-subtle: rgba(var(--nc-primary-rgb), 0.1);
+  --nc-on-primary: #060810;     /* Text on a primary fill: the page's dark on the cyan reads 10.6:1 */
   
   /* =========================
      MATRIX GREEN - SUCCESS
@@ -139,6 +140,7 @@ body.theme-sovereign {
   --nc-primary-dark-rgb: 127, 29, 29;
   --nc-primary-glow: rgba(220, 38, 38, 0.45);
   --nc-primary-subtle: rgba(185, 28, 28, 0.12);
+  --nc-on-primary: #ffffff;     /* Text on a primary fill: white on the red reads 4.83:1, where the page's dark reads 4.14:1 */
 
   /* Glowing border tint follows the accent */
   --nc-border-glow: rgba(220, 38, 38, 0.35);

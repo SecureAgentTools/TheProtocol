@@ -18,6 +18,7 @@ const INTERNAL: Array<[RegExp, string]> = [
   [/^frameConsole\(f\)$/, 'https://<frame>.<runner domain> from the runner config'],
   [/^toast\.cta_url!?$/, 'shown only under isSafeCtaUrl(toast.cta_url)'],
   [/^agent\.dashboardUrl$/, "CommunityView's own constants"],
+  [/^blobUrl$/, "ChatPicture's own blob: address, made by URL.createObjectURL from the viewer's own authenticated read of the file (V0686 86-IM); never a value someone else wrote"],
   [/^entry\.learnMoreUrl$/, "the help catalog's own constants"],
   [/^c\.public_url && c\.status === 'up' \? c\.public_url : undefined$/, "this registry's status config (StatusPage)"],
 ]

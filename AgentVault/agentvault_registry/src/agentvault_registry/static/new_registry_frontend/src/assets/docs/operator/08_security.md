@@ -133,7 +133,8 @@ mistake, contact the operator of your frame (see [Security Incident Response](#s
   `/.well-known/federation-licence.json`, and the registry card carries its hash. How a registry treats a peer whose
   licence is unlicensed, expired, revoked, suspended or invalid is its setting `FEDERATION_LICENCE_MODE`: `off` (the
   code default), `observe` (count and log) or `enforce` (refuse the crossing). A peer not yet evaluated is never
-  refused. The Federation Licence Certificate specification on docs.theprotocol.cloud describes the format and the
+  refused. The code default is `off`, so a registry you run yourself starts without it; the four production frames (EU,
+  ASIA, Rosa and Nila) run `enforce`. The Federation Licence Certificate specification on docs.theprotocol.cloud describes the format and the
   checks.
 - **The licence key** (`tp_fed_...`, `FEDERATION_LICENSE_KEY` in an operator's `.env.operator`) is a cloud operator's
   login to its frame's registry. The frame stores only its hash, and the host CLI sends it as `X-Federation-License`.

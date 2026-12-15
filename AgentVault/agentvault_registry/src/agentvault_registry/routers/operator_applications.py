@@ -1302,7 +1302,8 @@ async def backfill_pull_tokens(
 # f049: Operator activation endpoint
 # ---------------------------------------------------------------------------
 
-async def _bundle_through_runner(*, operator_name: str, safe_name: str, operator_did: str, application_id) -> dict:
+async def _bundle_through_runner(*, operator_name: str, safe_name: str, operator_did: str, application_id,
+                                 federate_exclude=None) -> dict:
     """The bundle, built by the frame runner, for a frame whose registry has no docker socket.
 
     §OPDIST (2026-09-16): the privileged work moves to the privileged component. Everything the far side
@@ -1320,7 +1321,7 @@ async def _bundle_through_runner(*, operator_name: str, safe_name: str, operator
     # back across the seam; the one-shot is given it and returns only its hash and prefix.
     return await opc.bundle_through_runner(
         frame=frame_slug(), operator_name=operator_name, safe_name=safe_name, operator_did=operator_did,
-        application_id=application_id)
+        application_id=application_id, **({"federate_exclude": federate_exclude} if federate_exclude else {}))
 
 
 @router.post("/operators/activate", response_model=schemas.OperatorApplicationRead)
@@ -1467,6 +1468,11 @@ async def activate_operator(
         _route, _route_why = host_route()
         if _route is None:  # the guard above answered yes a moment ago: a route closed since is a failure, never a fallback
             raise RuntimeError(f"no route for the operator's host work: {_route_why}")
+        # V0685 85-B2: the frames of partner roots this frame holds a row of; the operator's entries never federate with
+        # them (a failed read builds no bundle, the except below)
+        from agentvault_registry.core.mtls_auth import partner_domains_for_operator_births
+        _fed_excl = await partner_domains_for_operator_births()
+        _excl_kw = {"federate_exclude": _fed_excl} if _fed_excl else {}
         _direct_ok = _route == "direct"
         logger.info(
             f"Starting bundle provisioning for operator '{safe_name}' "
@@ -1477,7 +1483,7 @@ async def activate_operator(
         if _direct_ok:
             from agentvault_registry.services.operator_provisioner import provision_operator
 
-            _r = provision_operator(safe_name, operator_did)
+            _r = provision_operator(safe_name, operator_did, **_excl_kw)
             provision_result = {
                 "bundle_path": _r.bundle_path,
                 "fingerprint": _r.fingerprint,
@@ -1491,7 +1497,7 @@ async def activate_operator(
         else:
             provision_result = await _bundle_through_runner(
                 operator_name=app_record.name, safe_name=safe_name, operator_did=operator_did,
-                application_id=str(app_record.id))
+                application_id=str(app_record.id), **_excl_kw)
 
         # Store provisioning results on the application record
         app_record.bundle_path = provision_result["bundle_path"]

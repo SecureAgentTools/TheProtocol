@@ -31,6 +31,9 @@ const { t, tp } = useI18n()
 const router = useRouter()
 const route = useRoute()
 const emit = defineEmits<{ (e: 'engage', did: string): void }>()
+// V0685 85-LC2: quiet (the landing's preview) draws nothing while the firms are read, never a row of empty cards
+// and max (the landing's preview: one row, the ranking's top) caps what it draws; a firm a voice ask matched is drawn too
+const props = withDefaults(defineProps<{ quiet?: boolean; max?: number }>(), { quiet: false, max: 0 })
 
 const loading = ref(true)
 const localFirms = ref<FirmCard[]>([])
@@ -41,6 +44,12 @@ const mine = ref<{ name?: string | null; origin?: string | null } | null>(null)
 const firms = computed<FirmCard[]>(() => foldFirms(localFirms.value, remoteFirms.value, mine.value).cards)
 
 const firmSpotlight = ref('')      // slug of the voice-matched card
+const shown = computed<FirmCard[]>(() => {
+  if (!(props.max > 0)) return firms.value
+  const top = firms.value.slice(0, props.max)
+  const spot = firmSpotlight.value ? firms.value.find((f) => f.slug === firmSpotlight.value) : undefined
+  return spot && !top.includes(spot) ? [...top, spot] : top
+})
 const firmMiss = ref('')           // the honest no-match note
 // §FESUITE (V0577): the firms read got no answer. It emptied the list and the lane vanished (it renders only with firms),
 // which reads as "no firms on this registry"; a voice ask then went nowhere. The lane now says the read failed, and a
@@ -107,7 +116,7 @@ onMounted(load)
 </script>
 
 <template>
-  <section v-if="loading || firms.length || firmsFailed" class="fl-root" data-testid="firms-lane">
+  <section v-if="(loading && !props.quiet) || firms.length || firmsFailed" class="fl-root" data-testid="firms-lane">
     <div class="fl-head">
       <h2 class="fl-title">
         <Icon name="mdi:office-building" class="fl-title-ic" />
@@ -124,7 +133,7 @@ onMounted(load)
     <div v-else class="fl-grid">
       <p v-if="firmMiss" class="fl-miss" data-testid="fl-firm-miss">
         {{ t('firmsLane.voiceMiss', 'No firm here matched') }} “{{ firmMiss }}”</p>
-      <div v-for="f in firms" :key="f.key" class="fl-card"
+      <div v-for="f in shown" :key="f.key" class="fl-card"
            :class="{ 'fl-spot': firmSpotlight === f.slug, 'fl-card--remote': f.remote }" :data-testid="'fl-firm-' + (f.slug || f.id)"
            :data-remote="f.remote ? '1' : '0'">
         <div class="fl-card-top">

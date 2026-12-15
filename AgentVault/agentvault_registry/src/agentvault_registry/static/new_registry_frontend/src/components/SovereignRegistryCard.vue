@@ -17,7 +17,7 @@ import RegistryCardView from '@/components/registry/RegistryCardView.vue'
 import RegistryPlate from '@/components/registry/RegistryPlate.vue'
 import DemonstrationAuthorityFrame from '@/components/registry/DemonstrationAuthorityFrame.vue'
 import { regulationLines, regulatorDomains, lineStatements, cardModes, certificateEntries, demonstrationCertifies,
-  type RegulationLine } from '@/services/registryCard/regulation'
+  type RegulationLine, type Holding } from '@/services/registryCard/regulation'
 import { verifyCertificate, directDeps, type VerifyResult, type VerifyVerdict } from '@/services/registryCard/verify'
 import { jwsHash } from '@/services/regulator/certificate'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
@@ -209,6 +209,15 @@ const regDomains = computed(() => regulatorDomains(regCatalogue.value))
 const regModes = computed(() => cardModes(card.value, isLocalSource.value ? regCfg.value : null))
 const regEntries = computed(() => certificateEntries(regCerts.value.certificates, regCatalogue.value))
 const demoCertifies = computed(() => demonstrationCertifies(regLines.value))
+// V0685 85-LA4: a certificate is drawn once, in "Regulated by"; what its holdings under the acts share (its authority's own page, whether its
+// signature was checked here) is read from the first of them and drawn with the certificate, never again under each act it covers
+const holdingByJws = computed(() => {
+  const m: Record<string, Holding> = {}
+  for (const l of regLines.value) for (const h of l.holdings) if (h.jws && !m[h.jws]) m[h.jws] = h
+  return m
+})
+// the one-line reference under an act: the first twelve characters of the certificate's id, as the certificate's own row shows it
+function certRef(h: Holding): string { return h.jws && certIds.value[h.jws] ? certIds.value[h.jws].slice(0, 12) + '…' : '…' }
 // each certificate's id: the sha256 of its text, as the regulator's own checker names it (computed in this browser)
 const certIds = ref<Record<string, string>>({})
 watch(() => regCerts.value.certificates.map((c) => c.jws), async (list) => {
@@ -396,7 +405,23 @@ async function copy(s?: string | null) { try { if (s) { await navigator.clipboar
                 <span>This registry is severed from the federated economic rails.<template v-if="life.quarantine_reason"> Reason: {{ life.quarantine_reason }}.</template></span>
               </div>
 
+              <!-- V0685 85-LA4 (design 5.6): the identity section first, above the regulation sections and their certificates -->
+              <RegistryCardView class="rcm-identity" data-testid="rcm-identity" :card="card" :signature-verified="env.card_signature_verified ?? null" :only="['identity']" />
+
               <div class="rcm-grid">
+                <!-- V0677 77-KC: the card's own fields are drawn once, whole, by RegistryCardView; what stays here is this
+                     registry's view of the card: its licence verdict (from our own peer row for a peer), never the card's claim.
+                     V0680 80-MP made it a compact strip across both columns; V0685 85-LA4 (design 5.6) puts that strip first in the grid,
+                     under the identity section and above the first certificate, because it answers whether this registry accepts the card. -->
+                <section class="rcm-sec rcm-sec--ours" v-if="licRow || (opLic && opLic.hash)" data-testid="rcm-our-view">
+                  <h3 class="rcm-sec-h"><i class="rcm-bar rcm-bar--fed"></i>{{ t('sovereignRegistryCard.ourView', 'Our view') }}</h3>
+                  <dl>
+                    <!-- §FEDLICENCE (2026-09-28): three different licences meet on this card, so each row names its own. -->
+                    <div class="rcm-row" v-if="licRow" data-testid="rcm-licence"><dt>Network licence</dt><dd :title="licRow.hint"><span :class="LIC_TONE_CLASS[licRow.tone]" data-testid="rcm-licence-verdict">{{ licRow.text }}</span><span class="rcm-dim" v-if="!licIsSelf"> · our verdict</span><span class="rcm-dim" v-if="licIsSelf && lic.plan && lic.state !== 'genesis'"> · {{ lic.plan }}</span><span class="rcm-dim" v-if="licIsSelf && lic.issuer && lic.state !== 'genesis'"> · signed by {{ lic.issuer }}</span></dd></div>
+                    <div class="rcm-row" v-if="licRow && licRow.cardSays" data-testid="rcm-licence-card-says"><dt>As the card states</dt><dd><span class="rcm-dim">{{ licRow.cardSays }}</span><span class="rcm-dim" v-if="lic.plan && lic.state !== 'genesis'"> · {{ lic.plan }}</span><span class="rcm-dim" v-if="lic.issuer && lic.state !== 'genesis'"> · signed by {{ lic.issuer }}</span></dd></div>
+                    <div class="rcm-row" v-if="opLic && opLic.hash" data-testid="rcm-operator-licence"><dt>Operator licence</dt><dd><span :class="licIsSelf && licOk(opLic.state) ? 'rcm-ok' : 'rcm-dim'">{{ licLabel(opLic.state) }}</span><span class="rcm-dim" v-if="opLic.plan"> · {{ opLic.plan }}</span> <span class="rcm-mono rcm-dim" :title="opLic.hash">{{ shortHash(opLic.hash) }}</span><span class="rcm-dim" v-if="!licIsSelf"> · as the card states</span></dd></div>
+                  </dl>
+                </section>
                 <!-- V0674 74-RF2: who regulates this frame, from the certificates its card publishes (compliance.regulatory_certificates).
                      V0680 80-RC: each certificate once, with its id (the sha256 of its text, as the regulator's own checker names it), every act it
                      names (one id stands for all of them), and a Verify door that checks it in this browser against its regulator's own published key
@@ -408,7 +433,9 @@ async function copy(s?: string | null) { try { if (s) { await navigator.clipboar
                     <dl data-testid="rcm-regulator-row" :data-state="e.certificate.state" :data-certificate="certIds[e.certificate.jws] || ''">
                       <div class="rcm-row"><dt>Regulator</dt><dd>{{ val(e.certificate.regulator) }}<template v-if="e.certificate.regulatorTrustDomain && e.certificate.regulatorTrustDomain !== e.certificate.regulator"> <span class="rcm-mono">({{ e.certificate.regulatorTrustDomain }})</span></template>
                         <span v-if="e.certificate.coHosted" class="rcm-regtier" data-testid="rcm-regulator-cohosted" title="The regulator runs on the same host as this frame">same host</span>
-                        <span v-if="e.certificate.demonstration" class="rcm-regtier rcm-regtier--demo" data-testid="rcm-regulator-demonstration" :title="t('sovereignRegistryCard.demoTitle2', 'A demonstration regulator issued this certificate: it authorizes nothing')">{{ t('sovereignRegistryCard.demonstration', 'DEMONSTRATION') }}</span></dd></div>
+                        <span v-if="e.certificate.demonstration" class="rcm-regtier rcm-regtier--demo" data-testid="rcm-regulator-demonstration" :title="t('sovereignRegistryCard.demoTitle2', 'A demonstration regulator issued this certificate: it authorizes nothing')">{{ t('sovereignRegistryCard.demonstration', 'DEMONSTRATION') }}</span>
+                        <span v-if="holdingByJws[e.certificate.jws] && !holdingByJws[e.certificate.jws].verified" class="rcm-dim" data-testid="rcm-certificate-unverified" :title="t('sovereignRegistryCard.regulation.unverifiedTitle', 'Read from the certificate the card publishes; its signature has not been checked in this browser')"> · {{ t('sovereignRegistryCard.regulation.unverified', 'as the card states') }}</span></dd></div>
+                      <div class="rcm-row" v-if="holdingByJws[e.certificate.jws]?.page" data-testid="rcm-certificate-page"><dt>{{ t('sovereignRegistryCard.regulation.page', 'Its page') }}</dt><dd><a :href="holdingByJws[e.certificate.jws].page!" target="_blank" rel="noopener noreferrer" data-testid="rcm-certificate-page-link">{{ holdingByJws[e.certificate.jws].page!.replace(/^https:\/\//, '').replace(/\/ui\/#\/regulator$/, '') }}</a></dd></div>
                       <div class="rcm-row" data-testid="rcm-certificate-id"><dt>{{ t('sovereignRegistryCard.regulation.certificateId', 'Certificate id') }}</dt>
                         <dd class="rcm-mono rcm-certid" :title="t('sovereignRegistryCard.regulation.certificateIdTitle', 'The sha256 of the certificate\'s text: the id the regulator\'s own page shows for it')">{{ certIds[e.certificate.jws] || t('regulator.loading', 'Reading…') }}</dd></div>
                       <div class="rcm-row" v-if="e.acts.length" data-testid="rcm-certificate-acts"><dt>{{ t('sovereignRegistryCard.regulation.names', 'Names') }}</dt>
@@ -489,18 +516,11 @@ async function copy(s?: string | null) { try { if (s) { await navigator.clipboar
                       <ul class="rcm-says" data-testid="rcm-regline-says">
                         <li v-for="x in lineSays(l)" :key="x.id + (x.params?.certificate || '')" class="rcm-say" :class="x.tone ? 'rcm-say--' + x.tone : ''" :data-say="x.id">{{ x.params ? tp(x.key, x.text, x.params) : t(x.key, x.text) }}</li>
                       </ul>
-                      <component :is="hd.demonstration ? DemonstrationAuthorityFrame : 'div'" v-for="(hd, i) in l.holdings" :key="i" class="rcm-regholding"
-                                 data-holding :data-demo="hd.demonstration ? '1' : '0'"
-                                 v-bind="hd.demonstration ? { note: t('sovereignRegistryCard.regulation.demoHoldingNote2', 'Named by a demonstration authority\'s certificate: a demonstration only, it authorizes nothing.') } : {}">
-                        <dl>
-                          <div class="rcm-row" data-testid="rcm-regholding-certificate"><dt>{{ t('sovereignRegistryCard.regulation.certificateId', 'Certificate id') }}</dt><dd class="rcm-mono" :title="(hd.jws && certIds[hd.jws]) || ''">{{ hd.jws && certIds[hd.jws] ? certIds[hd.jws].slice(0, 12) + '…' : '—' }}<span v-if="hd.certificateActs.length > 1" class="rcm-dim"> · {{ tp('sovereignRegistryCard.regulation.sameCertificate', 'the same certificate names {n} acts', { n: hd.certificateActs.length }) }}</span></dd></div>
-                          <div class="rcm-row"><dt>{{ t('sovereignRegistryCard.regulation.authority', 'Authority') }}</dt><dd>{{ val(hd.authority) }}<template v-if="hd.regulatorTrustDomain && hd.regulatorTrustDomain !== hd.authority"> <span class="rcm-mono">({{ hd.regulatorTrustDomain }})</span></template>
-                            <span v-if="!hd.verified" class="rcm-dim" :title="t('sovereignRegistryCard.regulation.unverifiedTitle', 'Read from the certificate the card publishes; its signature has not been checked in this browser')"> · {{ t('sovereignRegistryCard.regulation.unverified', 'as the card states') }}</span></dd></div>
-                          <div class="rcm-row"><dt>{{ t('sovereignRegistryCard.regulation.scope', 'Scope') }}</dt><dd>{{ val(hd.jurisdiction) }}<template v-if="hd.domain"> · {{ hd.domain }}</template></dd></div>
-                          <div class="rcm-row"><dt>{{ t('sovereignRegistryCard.regulation.until', 'Until') }}</dt><dd>{{ hd.expiresAt ? dt(hd.expiresAt) : '—' }}</dd></div>
-                          <div class="rcm-row" v-if="hd.page"><dt>{{ t('sovereignRegistryCard.regulation.page', 'Its page') }}</dt><dd><a :href="hd.page" target="_blank" rel="noopener noreferrer" data-testid="rcm-regholding-page">{{ hd.page.replace(/^https:\/\//, '').replace(/\/ui\/#\/regulator$/, '') }}</a></dd></div>
-                        </dl>
-                      </component>
+                      <!-- V0685 85-LA4: the certificate is drawn once, in "Regulated by" above; under each act it covers, one line says which -->
+                      <p v-for="(hd, i) in l.holdings" :key="i" class="rcm-regref" data-holding data-testid="rcm-regholding-ref" :data-demo="hd.demonstration ? '1' : '0'"
+                         :data-certificate="(hd.jws && certIds[hd.jws]) || ''" :title="(hd.jws && certIds[hd.jws]) || ''">{{ hd.demonstration
+                           ? tp('sovereignRegistryCard.regulation.coveredByDemo', 'Covered by certificate {id}, demonstration', { id: certRef(hd) })
+                           : tp('sovereignRegistryCard.regulation.coveredBy', 'Covered by certificate {id}', { id: certRef(hd) }) }}</p>
                     </li>
                   </ul>
                   <p class="rcm-regline-sub" data-testid="rcm-regdomains">
@@ -525,22 +545,9 @@ async function copy(s?: string | null) { try { if (s) { await navigator.clipboar
                   <p class="rcm-note" data-testid="rc-jurisdiction-note">{{ t('sovereignRegistryCard.regulation.disclaimer', 'Declared by this registry\'s operator. It states the scope the operator runs here; it is not a statement by TheProtocol about that operator\'s law. The operator\'s declarations, and any authorization references it records, are its own attestation: the card\'s signature covers them, and no one verifies them; on a pilot deployment they may be placeholders naming no real authority. A regulatory certificate is different: its regulator signs it, and anyone can check that signature on this page (Verify, under Regulated by). A demonstration authority authorizes nothing. TheProtocol approves, certifies and endorses nothing about an operator\'s legal or regulatory status, and none of this is legal advice.') }}</p>
                   </component>
                 </section>
-                <!-- V0677 77-KC: the card's own fields are drawn once, whole, by RegistryCardView below. What stays here is this
-                     registry's view of the card: its licence verdict (from our own peer row for a peer), never the card's claim.
-                     V0680 80-MP: the last section of the grid, a compact strip across both columns, so the regulators and the
-                     jurisdiction profile lead. -->
-                <section class="rcm-sec rcm-sec--ours" v-if="licRow || (opLic && opLic.hash)" data-testid="rcm-our-view">
-                  <h3 class="rcm-sec-h"><i class="rcm-bar rcm-bar--fed"></i>{{ t('sovereignRegistryCard.ourView', 'Our view') }}</h3>
-                  <dl>
-                    <!-- §FEDLICENCE (2026-09-28): three different licences meet on this card, so each row names its own. -->
-                    <div class="rcm-row" v-if="licRow" data-testid="rcm-licence"><dt>Network licence</dt><dd :title="licRow.hint"><span :class="LIC_TONE_CLASS[licRow.tone]" data-testid="rcm-licence-verdict">{{ licRow.text }}</span><span class="rcm-dim" v-if="!licIsSelf"> · our verdict</span><span class="rcm-dim" v-if="licIsSelf && lic.plan && lic.state !== 'genesis'"> · {{ lic.plan }}</span><span class="rcm-dim" v-if="licIsSelf && lic.issuer && lic.state !== 'genesis'"> · signed by {{ lic.issuer }}</span></dd></div>
-                    <div class="rcm-row" v-if="licRow && licRow.cardSays" data-testid="rcm-licence-card-says"><dt>As the card states</dt><dd><span class="rcm-dim">{{ licRow.cardSays }}</span><span class="rcm-dim" v-if="lic.plan && lic.state !== 'genesis'"> · {{ lic.plan }}</span><span class="rcm-dim" v-if="lic.issuer && lic.state !== 'genesis'"> · signed by {{ lic.issuer }}</span></dd></div>
-                    <div class="rcm-row" v-if="opLic && opLic.hash" data-testid="rcm-operator-licence"><dt>Operator licence</dt><dd><span :class="licIsSelf && licOk(opLic.state) ? 'rcm-ok' : 'rcm-dim'">{{ licLabel(opLic.state) }}</span><span class="rcm-dim" v-if="opLic.plan"> · {{ opLic.plan }}</span> <span class="rcm-mono rcm-dim" :title="opLic.hash">{{ shortHash(opLic.hash) }}</span><span class="rcm-dim" v-if="!licIsSelf"> · as the card states</span></dd></div>
-                  </dl>
-                </section>
               </div>
 
-              <RegistryCardView class="rcm-full" :card="card" :signature-verified="env.card_signature_verified ?? null" :show-raw="true" />
+              <RegistryCardView class="rcm-full" :card="card" :signature-verified="env.card_signature_verified ?? null" :show-raw="true" :skip="['identity']" />
 
               <!-- Footer meta -->
               <div class="rcm-meta">
@@ -629,6 +636,7 @@ async function copy(s?: string | null) { try { if (s) { await navigator.clipboar
 .rcm-chip { font-size: 0.66rem; font-weight: 600; padding: 2px 9px; border-radius: 99px; color: rgba(var(--nc-primary-rgb,0,210,210),0.9); background: rgba(var(--nc-primary-rgb,0,210,210),0.08); border: 1px solid rgba(var(--nc-primary-rgb,0,210,210),0.25); }
 .rcm-chip--dim { color: rgba(255,255,255,0.6); background: rgba(255,255,255,0.04); border-color: rgba(255,255,255,0.1); }
 /* V0680 80-MP: a short section keeps its own height (stretched, Our view stood as tall as the Regulated by beside it, mostly empty) */
+.rcm-identity { margin: 0 0 12px; }
 .rcm-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; align-items: start; }
 @media (max-width: 700px) { .rcm-grid { grid-template-columns: 1fr; } }
 .rcm-sec { background: linear-gradient(180deg, rgba(255,255,255,0.04), rgba(255,255,255,0.018)); border: 1px solid rgba(255,255,255,0.07); border-radius: 13px; padding: 13px 15px; transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease; }
@@ -649,7 +657,7 @@ async function copy(s?: string | null) { try { if (s) { await navigator.clipboar
 .rcm-regstate--held_demonstration { color: #f2c230; border-color: rgba(242,194,48,0.55); }
 .rcm-regstate--recorded { color: #9cc7f0; border-color: rgba(156,199,240,0.45); }
 .rcm-regstate--none { opacity: 0.7; }
-.rcm-regholding { margin-top: 6px; }
+.rcm-regref { margin: 6px 0 0; font-size: 11px; color: var(--nc-text-muted, #8a93a6); }
 /* REGAUTH (card v0.6) — regulated-action mode + evidence-tier chips */
 .rcm-regmode { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 999px; font-size: 0.58rem; letter-spacing: 0.06em; text-transform: uppercase; border: 1px solid rgba(240,180,41,0.55); color: #f0c95c; }
 .rcm-regmode--enforce { border-color: rgba(255,90,90,0.55); color: #ff8a8a; }

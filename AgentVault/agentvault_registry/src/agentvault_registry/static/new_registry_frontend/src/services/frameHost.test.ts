@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { registryBase, mcpEndpoints, mcpToolsetUrl, sdkSnippetHost, rosterDecision, tickerState, FLAGSHIP_API_ORIGIN } from './frameHost'
+import { registryBase, mcpEndpoints, mcpToolsetUrl, sdkSnippetHost, tickerState, FLAGSHIP_API_ORIGIN } from './frameHost'
 
 describe('§FRESHFRAME registryBase — the page addresses the host that serves it', () => {
   it('a fresh frame addresses itself', () => {
@@ -53,19 +53,6 @@ describe('§FRESHFRAME sdkSnippetHost — the snippets print this frame', () => 
     expect(s.trustDomain).toBe('hansa.example.org')
     expect(JSON.stringify(s)).not.toContain('agentvault.com')
     expect(JSON.stringify(s)).not.toContain('frame-b')
-  })
-})
-
-describe('§FRESHFRAME rosterDecision — the server says whether the flagship roster is published here', () => {
-  it('unknown until the rail answers', () => { expect(rosterDecision(null)).toBe('unknown'); expect(rosterDecision(undefined)).toBe('unknown') })
-  it('sandbox-a today: disabled with a reason → absent', () => {
-    expect(rosterDecision({ agents: [], count: 0, enabled: false })).toBe('absent')
-  })
-  it('the flagship today: eleven agents and no enabled key → here', () => {
-    expect(rosterDecision({ agents: new Array(11).fill({}), count: 11 })).toBe('here')
-  })
-  it('enabled but nothing listed → absent (a roster with nobody on it is not a roster)', () => {
-    expect(rosterDecision({ agents: [], count: 0 })).toBe('absent')
   })
 })
 

@@ -1,6 +1,6 @@
 <!--
   V0652 (ak) (order gwo_8c69cc0fd1f3033a35f47969): "Your chat settings", reachable from every thread's menu and from
-  the chat list, on the console's #/ourchat as well as in Pocket (inventory item 13): the chat part of Pocket's More
+  the chat list, on the console's #/ourchat as well as in Pocket (inventory item 13): the chat part of what Pocket's More held
   (ChatYouSettings, one component for both), this device's push with its opt-in (review item 6), and doors to quiet
   hours and channels, approvals and support. A drawer on a wide screen, a sheet on a phone.
 -->
@@ -13,7 +13,7 @@
       <header class="cyp-head">
         <div>
           <h2 class="cyp-title">{{ t('ourstate.settings.you', 'Your chat settings') }}</h2>
-          <span class="cyp-sub">{{ t('ourstate.settings.youPanelSub', "The chat part of Pocket's More") }}</span>
+          <span class="cyp-sub">{{ t('ourstate.settings.youPanelSub', 'Your handle, who can reach you, and when you are away') }}</span>
         </div>
         <button ref="closeEl" class="cyp-x" :aria-label="t('common.close', 'Close')" data-testid="cyp-close" @click="emit('close')">
           <Icon name="mdi:close" /></button>
@@ -38,7 +38,7 @@
           <span class="cyp-tx">{{ t('pocket.more.approvals', 'Approvals') }}<small>{{ t('ourstate.settings.approvalsSub', 'Every request that waits on you') }}</small></span>
           <span class="cyp-chev" aria-hidden="true">›</span>
         </router-link>
-        <router-link class="cyp-row" :to="inPocket ? '/pocket/more' : '/support'" data-testid="cyp-support" @click="emit('close')">
+        <router-link class="cyp-row" :to="inPocket ? '/pocket/menu?help=support' : '/support'" data-testid="cyp-support" @click="emit('close')">
           <Icon name="mdi:lifebuoy" class="cyp-ic" />
           <span class="cyp-tx">{{ t('pocket.more.support', 'Contact support') }}<small>{{ t('ourstate.settings.supportSub', 'Opens a ticket; the reply comes here as a thread') }}</small></span>
           <span class="cyp-chev" aria-hidden="true">›</span>

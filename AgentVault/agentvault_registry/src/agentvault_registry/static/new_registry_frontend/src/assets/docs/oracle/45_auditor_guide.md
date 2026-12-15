@@ -2,7 +2,7 @@
 
 This guide is for an outside auditor: someone a developer or an organization (or a registry's own administrator) lets read a closed list of its records, for a stated purpose and a limited time. What an audit grant **is**, its scopes and every rule it follows, is in [chapter 42](/docs/42); this page says what you do with one, and every step below was run on the network's sandbox before it was written.
 
-> **Switched off on the production frames for now.** Audit grants (`AUDIT_GRANTS_MODE`) default to off, and turning them on is a separate decision on each frame. Where they are off, every route below answers 404 and the console shows no Audit access tab.
+> **Each frame decides whether audit grants are on.** Audit grants (`AUDIT_GRANTS_MODE`) default to off, and turning them on is a separate decision on each frame. A frame's public registry-config says which, in its `audit_grants_enabled` key. Where they are off, every route below answers 404 and the console shows no Audit access tab.
 
 ## Who opens a grant
 

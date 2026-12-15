@@ -422,7 +422,7 @@ const regs = [
 // §DOCSFIX D6-806: a check mark only beside what is done; a planned item wears an open circle
 const roadmap: Array<{ text: string; done: boolean }> = [
   { done: true, text: 'All 8 compliance documents completed and published' },
-  { done: true, text: 'Production infrastructure verified: two sovereign frames (EU and ASIA) and four cloud operators, mTLS enforced, supply \u0394=0.0' },
+  { done: true, text: 'Production infrastructure verified: four sovereign frames (EU, ASIA and the demonstration regulator frames Rosa and Nila) and four cloud operators, mTLS enforced, supply \u0394=0.0' },
   { done: true, text: 'Self-assessment complete: all 22 ISO 42001 sub-clauses implemented (0 partial, 0 missing); one known hardening gap: disk encryption at rest, tracked in the risk register' },
   { done: true, text: 'IRONKEY agent authorization, shipped in every registry (July 2026): 8 least-privilege agent roles over 29 permissions in the current release, per-agent spend ceilings, evaluated before any value moves; staged off \u2192 shadow \u2192 enforce' },
   { done: true, text: 'IRONKEY enforcement ratchet, complete (July 2026): shadow soak per frame, then enforce; every production registry enforces it today' },

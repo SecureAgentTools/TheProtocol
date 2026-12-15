@@ -21,6 +21,8 @@ const NOT_A_CONTROL: Record<string, string> = {
   'components/ui/NeuralCard.vue: .nc-card-has-glow:hover .nc-card-glow': 'a decorative glow',
   'views/MyAgents.vue: .card-flare-collapse-btn:hover .card-flare-collapse-label':
     'the button is visible (its icon); the label is an expansion, also shown on focus',
+  'components/landing/story/StoryDrift.vue: .sdrift:hover .sdrift-label-go':
+    'the link is the figure, visible at rest with its arrow and its label; this label names where it leads, also on keyboard focus and in its accessible name',
 }
 
 function walk(dir: string, out: string[] = []): string[] {

@@ -458,7 +458,14 @@ JOB_ID_RE = re.compile(r"[0-9a-f]{16}")
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 RESUMABLE_STEPS = ("compose", "spire", "seed", "login", "emission", "vhosts", "admin", "jurisdiction", "canary", "wire", "mtls")
 SPEC_FIELDS = ("name", "frame_label", "ticker", "currency_name", "mint", "theme", "description", "operator_label",
-               "location_label", "lat", "lng", "website", "registry_image", "teg_image", "es_image")
+               "location_label", "lat", "lng", "website", "registry_image", "teg_image", "es_image",
+               "registry_workers", "teg_workers", "event_store_workers")
+# 85-WK: the three worker counts a request may carry, each absent (or null) for the provisioner's default (4 / 4 / 2), else a
+# whole number inside these bounds. The driver's own bounds, ANALYSIS_2026-11-29_FRAME_WORKERS.md section 5, and the driver
+# flag each one becomes.
+WORKER_FIELDS = (("registry_workers", "--registry-workers", "registry", 16),
+                 ("teg_workers", "--teg-workers", "TEG", 8),
+                 ("event_store_workers", "--event-store-workers", "event store", 4))
 MAX_REQUEST_BYTES = 64 * 1024
 EVENTS_PAGE = 500
 
@@ -957,6 +964,13 @@ class Runner:
             clean["es_image"] = es
         elif es:
             raise Refused("es_image: this host allowlists no event_store image (fill images.event_store in /etc/theprotocol/frame-runner.json)")
+        for key, _flag, what, high in WORKER_FIELDS:   # 85-WK: absent or null leaves the default, so an old request is unchanged
+            if spec.get(key) is None:
+                continue
+            value = spec[key]
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= high:
+                raise Refused(f"{key}: the {what}'s worker count is a whole number from 1 to {high} (leave it out for the default)")
+            clean[key] = value
         if nightly:
             clean["nightly"] = nightly
         return clean
@@ -1047,10 +1061,13 @@ class Runner:
                      # and ufw drops it on INPUT): measured 2026-09-27 14:36Z, nt260927x1b's invitation probe to
                      # https://nt260927x1a.theprotocol.cloud:8515/ timed out while nt260927x1a-spire-server:8443 answered
                      "--bundle-public-url", f"https://{name}-spire-server:8443/"]
-            if self.cfg.nightly_registry_workers:
+            if self.cfg.nightly_registry_workers and "registry_workers" not in spec:   # 85-WK: a request's own count wins
                 argv += ["--registry-workers", str(self.cfg.nightly_registry_workers)]
             if nightly.get("federate_with"):
                 argv += ["--federate-with", nightly["federate_with"]]
+        for key, flag, _what, _high in WORKER_FIELDS:   # 85-WK: only what the request named; none renders what it always did
+            if key in spec:
+                argv += [flag, str(spec[key])]
         if self.cfg.dns:   # P5: the runner creates the names first, so the driver issues the certificate itself
             argv += ["--acme", "--dns-by-runner"]
         if allocate:

@@ -135,6 +135,9 @@ export interface DiscoverParams {
    *  the frame serves the extension and a filter is set */
   physical?: Record<string, string>
   compute?: Record<string, string>
+  /** V0685 85-LA2: 'landing' asks for the landing page's selection (the frame's pins, then its rule); the registry then
+   *  applies no other filter, sort or offset. Absent, the request is the one before. */
+  selection?: 'landing'
   sort?: string
   limit?: number
   offset?: number
@@ -538,6 +541,7 @@ class DiscoveryService {
     if (params.quantum) for (const [k, v] of Object.entries(params.quantum)) if (k.startsWith('quantum_') && v) query[k] = v
     if (params.physical) for (const [k, v] of Object.entries(params.physical)) if (k.startsWith('physical_') && v) query[k] = v
     if (params.compute) for (const [k, v] of Object.entries(params.compute)) if (k.startsWith('compute_') && v) query[k] = v
+    if (params.selection === 'landing') query.selection = 'landing'
     const resp = await apiClient.get('/agent-cards/discover', { params: query })
     const d = resp.data || {}
     const facets: DiscoverFacets = {
@@ -559,6 +563,12 @@ class DiscoveryService {
       ranking: d.ranking ?? null,
       applied: d.applied_filters && typeof d.applied_filters === 'object' ? d.applied_filters : null,
     }
+  }
+
+  /** V0685 85-LC2: the rows of a discover answer another caller already read (the landing's selection), mapped exactly as
+   *  discover maps its own, so a preview can show them without a second read. */
+  resultsFromItems(items: unknown): any[] {
+    return (Array.isArray(items) ? items : []).map((it: any) => this.discoverItemToResult(it))
   }
 
   /**

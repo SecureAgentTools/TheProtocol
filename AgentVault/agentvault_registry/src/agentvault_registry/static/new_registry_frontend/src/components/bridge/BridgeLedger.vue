@@ -16,7 +16,7 @@ import { useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useLedgerStream } from '@/composables/useLedgerStream'
-import { unwrapEnvelope, involvesDids, VERB_TABLE, SILENT_BY_DESIGN } from '@/services/bridge/grammar'
+import { unwrapEnvelope, involvesDids, VERB_TABLE } from '@/services/bridge/grammar'
 import { createHistoryRing } from '@/services/bridge/historyRing'
 import BridgePayloadModal from '@/components/bridge/BridgePayloadModal.vue'
 import { ledgerEventLabel } from '@/services/ledgerEventLabel'
@@ -267,9 +267,6 @@ onBeforeUnmount(() => {
   if (flushTimer) clearInterval(flushTimer)
 })
 
-const silentCount = computed(() => SILENT_BY_DESIGN.size)
-const drawnTypeCount = computed(() => Object.keys(VERB_TABLE).length)
-
 function openForensics(): void {
   router.push('/admin/forensics').catch(() => { /* route guard owns the outcome */ })
 }
@@ -408,10 +405,6 @@ function openForensics(): void {
             :title="t('bridge.ledger.keepHelp', 'This session only. The ring holds the most recent 2,000 rows in this scope; older ones are discarded, never hidden.')">
         {{ rows.length }}/{{ kept.toLocaleString(appLocale()) }}<template v-if="forgotten > 0"> · {{ forgotten.toLocaleString(appLocale()) }} {{ t('bridge.ledger.aged', 'aged out') }}</template><template v-if="atRenderCap"> · {{ t('bridge.ledger.renderCap', 'render cap') }}</template>
       </span>
-      <span class="blg-foot-types"
-            :title="t('bridge.ledger.footHelp', 'The stage draws the event types that mean value or work moved. The rest are counted here and never drawn as motion — since R14 they show only as faint background density on the frame that produced them, because drawing the accounting shadow as traffic would count the same money twice.')">
-        {{ drawnTypeCount }} {{ t('bridge.ledger.drawn', 'drawn') }} · {{ silentCount }} {{ t('bridge.ledger.counted', 'counted only') }}
-      </span>
     </footer>
   </section>
 </template>
@@ -496,7 +489,6 @@ function openForensics(): void {
 }
 .blg-more:hover { color: var(--nc-primary, #22d3ee); }
 .blg-keep { font-size: 0.5rem; letter-spacing: 0.06em; color: var(--blg-quiet); margin-right: 0.5rem; }
-.blg-foot-types { margin-left: auto; }
 /* Your own traffic reads first; everything else is present but quiet. */
 .blg-row.is-mine { background: rgba(34, 211, 238, 0.07); }
 .blg-row.is-silent { opacity: 0.5; }
@@ -510,7 +502,6 @@ function openForensics(): void {
   font-size: 0.55rem; letter-spacing: 0.1em; color: var(--blg-quiet);
   display: flex; align-items: center; flex-wrap: wrap; gap: 0.2rem 0;
 }
-.blg-foot-types { cursor: help; }
 
 /* Enter as an ANIMATION, not a transition: an animation is fire-and-forget, so
    nothing has to observe its end to remove the element. */

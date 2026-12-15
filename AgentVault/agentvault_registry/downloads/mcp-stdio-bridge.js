@@ -48,6 +48,274 @@ const TIMEOUT_MS = parseInt(process.env.THEPROTOCOL_TIMEOUT_MS || '30000', 10);
 const DEBUG = (process.env.THEPROTOCOL_DEBUG || '').toLowerCase() === 'true';
 const LOG_FILE = process.env.THEPROTOCOL_LOG_FILE || null;
 
+// V0683 (83-SB): a session's own identity and listing. Every setting is off unless set, so a plain download sends the same
+// requests as before.
+//   THEPROTOCOL_API_KEY_FILE           the key is read from this file (its first line; keep the file mode 600) instead of
+//                                      THEPROTOCOL_API_KEY, and read again when the registry refuses it (HTTP 401): a rotated
+//                                      key is taken without a restart. When the start-up listing failed and the fixed set is
+//                                      listed, a call that went through with the new key fetches the list again and tells the
+//                                      client.
+//   THEPROTOCOL_AGENT_CREDENTIAL_FILE  an agent's credential file (JSON with client_id and client_secret). Each agent-tier tool
+//                                      of the allowed groups then carries that agent's own short-lived token as agent_jwt:
+//                                      issued at POST /api/v1/auth/agent/token, renewed before it ends, and issued again after
+//                                      the registry refuses it. A token the caller passes itself is left as it is.
+//   THEPROTOCOL_AGENT_TOOLSETS         the allowed groups, comma-separated (default guild,chat,organizations). The registry's
+//                                      own listing (?toolsets=) says which tools they hold, so a tool the registry moves between
+//                                      groups follows it. The core group's agent tools carry the token only when core is named.
+//                                      A read the registry answered is kept (an empty one too); after a read that failed, a call
+//                                      waits for the next one at most two seconds, then goes without the token.
+//   THEPROTOCOL_LIST_QUERY             the listing to ask for: one query (mode=learned) or several joined by | (for example
+//                                      mode=gateway|toolsets=guild,chat). With it set, a successful enableToolset or
+//                                      disableToolset fetches the list again and tells the client (notifications/tools/list_changed);
+//                                      of two close changes the newer one's list stays, whichever fetch lands last.
+// No credential reaches a log line: the key, the agent's secret and its tokens are never written, and text shaped like a key
+// or a token is masked in every line this bridge writes.
+const API_KEY_FILE = process.env.THEPROTOCOL_API_KEY_FILE || '';
+const AGENT_CREDENTIAL_FILE = process.env.THEPROTOCOL_AGENT_CREDENTIAL_FILE || '';
+const AGENT_TOOLSETS = (process.env.THEPROTOCOL_AGENT_TOOLSETS || '').split(',').map(s => s.trim()).filter(Boolean);
+const AGENT_GROUPS = AGENT_TOOLSETS.length ? AGENT_TOOLSETS : ['guild', 'chat', 'organizations'];
+const LIST_QUERIES = (process.env.THEPROTOCOL_LIST_QUERY || '').split('|').map(s => s.trim().replace(/^\?/, '')).filter(Boolean);
+
+function scrubSecrets(text) {
+  return String(text)
+    .replace(/avreg_[A-Za-z0-9_\-]*/g, '<key masked>')
+    .replace(/eyJ[A-Za-z0-9_\-]*(\.[A-Za-z0-9_\-]*)*/g, '<token masked>');
+}
+function note(text) {
+  process.stderr.write(scrubSecrets(`[${SERVER_NAME}] ${text}`) + '\n');
+}
+
+// ── V0683 (83-SB): the key file, the configured listing, the agent's own token ─────────────────────────────
+function readKeyFile() {
+  try {
+    return fs.readFileSync(API_KEY_FILE, 'utf8').split(/\r?\n/).map(s => s.trim()).find(Boolean) || '';
+  } catch (e) {
+    note(`the key file could not be read (${e.code || 'error'})`);
+    return '';
+  }
+}
+let currentApiKey = API_KEY_FILE ? readKeyFile() : API_KEY;
+// After the registry refused the key: read the file again. True when it now holds another key (the call is then sent once more).
+function rereadKey() {
+  if (!API_KEY_FILE) return false;
+  const fresh = readKeyFile();
+  if (fresh && fresh !== currentApiKey) {
+    currentApiKey = fresh;
+    relistAfterNewKey = true;
+    note('the key file holds a new key: sending again');
+    return true;
+  }
+  return false;
+}
+
+function refused(res) {
+  return !!res && (res.status === 401 || !!(res.body && res.body.error && res.body.error.code === -32001));
+}
+
+function getListingOnce(query) {
+  return new Promise((resolve) => {
+    const parsed = new URL(`${API_BASE}${MCP_RPC_PATH.replace('/rpc', '/tools')}`);
+    const transport = parsed.protocol === 'https:' ? https : http;
+    const headers = {};
+    if (currentApiKey) headers['Authorization'] = `Bearer ${currentApiKey}`;
+    const req = transport.get({ hostname: parsed.hostname, port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+                                path: parsed.pathname + (query ? `?${query}` : ''), headers }, (res) => {
+      let data = '';
+      res.on('data', chunk => data += chunk);
+      res.on('end', () => {
+        let body = null;
+        try { body = JSON.parse(data); } catch { body = null; }
+        resolve({ status: res.statusCode, body });
+      });
+    });
+    req.on('error', () => resolve(null));
+    req.setTimeout(TIMEOUT_MS, () => { req.destroy(); resolve(null); });   // a listing that never answers is no listing
+  });
+}
+async function getListing(query) {
+  const res = await getListingOnce(query);
+  if (refused(res) && rereadKey()) return getListingOnce(query);
+  return res;
+}
+
+function toolShape(t) {
+  return { name: t.name, description: t.description, inputSchema: t.inputSchema || t.input_schema || { type: "object", properties: {} } };
+}
+let sessionGroups = [];   // the groups this session enabled (enableToolset's answer), listed beside THEPROTOCOL_LIST_QUERY
+// THEPROTOCOL_LIST_QUERY's listings and the session's enabled groups, joined by name; null unless every one answered.
+async function fetchJoinedListing() {
+  const queries = [...LIST_QUERIES];
+  if (sessionGroups.length) queries.push('toolsets=' + sessionGroups.map(encodeURIComponent).join(','));
+  const joined = new Map();
+  for (const q of queries) {
+    const res = await getListing(q);
+    if (!res || res.status !== 200 || !res.body || !Array.isArray(res.body.tools)) return null;
+    for (const t of res.body.tools) {
+      if (t && typeof t.name === 'string' && !joined.has(t.name)) joined.set(t.name, toolShape(t));
+    }
+  }
+  return [...joined.values()];
+}
+
+function wireName(name) {
+  return typeof name === 'string' && !name.startsWith('theprotocol_') ? `theprotocol_${name}` : name;
+}
+const TOOLSET_TOOLS = ['theprotocol_enableToolset', 'theprotocol_disableToolset'];
+// Each fetch of the list after the start is numbered: one that lands after a later one was applied is dropped.
+let listingAsked = 0;
+let listingApplied = 0;
+function applyListing(asked, tools) {
+  if (!tools || !tools.length || asked < listingApplied) return false;
+  listingApplied = asked;
+  dynamicTools = tools;
+  return true;
+}
+// After a successful enableToolset or disableToolset (also through invokeTool), once its answer is sent: the session's groups
+// as the registry answered them, and the list fetched again. True when the client should be told.
+async function afterToolsetChange(toolName, args, result) {
+  try {
+    if (!LIST_QUERIES.length || !result || result.isError !== false) return false;
+    const target = wireName(toolName) === 'theprotocol_invokeTool' ? wireName(args && args.name) : wireName(toolName);
+    if (!TOOLSET_TOOLS.includes(target)) return false;
+    const enabled = result.structuredContent && result.structuredContent.enabled_toolsets;
+    if (Array.isArray(enabled)) sessionGroups = enabled.filter(g => typeof g === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(g));
+    const asked = ++listingAsked;
+    return applyListing(asked, await fetchJoinedListing());
+  } catch {
+    return false;
+  }
+}
+
+// The fixed set is listed when the start-up listing failed. Once the key file held a new key and a call went through with
+// it, the list is fetched again (true when the client should be told). Only a key file sets this off.
+let relistAfterNewKey = false;
+async function afterNewKey() {
+  try {
+    if (!relistAfterNewKey) return false;
+    relistAfterNewKey = false;
+    if (dynamicTools) return false;
+    const asked = ++listingAsked;
+    const tools = LIST_QUERIES.length ? await fetchJoinedListing() : await fetchToolsFromServer();
+    if (!tools || !tools.length) {
+      relistAfterNewKey = !dynamicTools;   // asked again after the next call
+      return false;
+    }
+    return applyListing(asked, tools);
+  } catch {
+    return false;
+  }
+}
+
+// The agent-tier tool names of the allowed groups, read from the registry's own listing. A read the registry answered is kept,
+// an empty one too (those groups hold no agent-tier tool). The first read is waited for; after a read that failed, a call waits
+// for the next one at most AGENT_TOOLS_WAIT_MS, then goes without the token while the read goes on for the calls after it.
+const AGENT_TOOLS_WAIT_MS = Math.min(TIMEOUT_MS, 2000);
+let agentTools = null;
+let agentToolsLoading = null;
+let agentToolsFailed = false;
+async function loadAgentTools() {
+  const res = await getListing('toolsets=' + AGENT_GROUPS.map(encodeURIComponent).join(','));
+  const body = res && res.status === 200 ? res.body : null;
+  if (!body || !Array.isArray(body.tools)) return null;   // not answered: nothing to keep
+  const tier2 = new Set(((body.tiers && body.tiers.tier2_agent) || []).filter(n => typeof n === 'string'));
+  const withCore = AGENT_GROUPS.includes('core');
+  const names = new Set();
+  for (const t of body.tools) {
+    if (t && tier2.has(t.name) && (withCore || t.category !== 'core')) names.add(t.name);
+  }
+  if (!names.size) note(`no agent-tier tool in ${AGENT_GROUPS.join(', ')}: calls go without the agent's token`);
+  return names;
+}
+function agentToolSet() {
+  if (agentTools) return Promise.resolve(agentTools);
+  if (!agentToolsLoading) {
+    agentToolsLoading = loadAgentTools()
+      .catch(() => null)
+      .then((names) => {
+        if (names) {
+          agentTools = names;
+          agentToolsFailed = false;
+          return names;
+        }
+        agentToolsFailed = true;
+        note(`no agent-tier tool read for ${AGENT_GROUPS.join(', ')} (asked again at the next call)`);
+        return new Set();
+      })
+      .finally(() => { agentToolsLoading = null; });
+  }
+  if (!agentToolsFailed) return agentToolsLoading;
+  let timer;
+  const waited = new Promise((resolve) => { timer = setTimeout(() => resolve(new Set()), AGENT_TOOLS_WAIT_MS); });
+  return Promise.race([agentToolsLoading, waited]).finally(() => clearTimeout(timer));
+}
+
+function postFormOnce(url, fields) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const transport = parsed.protocol === 'https:' ? https : http;
+    const payload = new URLSearchParams(fields).toString();
+    const req = transport.request({
+      hostname: parsed.hostname,
+      port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+      path: parsed.pathname,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(payload),
+                 'Accept': 'application/json' },
+    }, (res) => {
+      let data = '';
+      res.on('data', chunk => data += chunk);
+      res.on('end', () => {
+        let body = null;
+        try { body = JSON.parse(data); } catch { body = null; }
+        resolve({ status: res.statusCode, body });
+      });
+    });
+    req.on('error', err => reject(new Error(`the agent token request failed (${err.code || 'error'})`)));
+    req.setTimeout(TIMEOUT_MS, () => { req.destroy(); reject(new Error(`the agent token request timed out after ${TIMEOUT_MS}ms`)); });
+    req.write(payload);
+    req.end();
+  });
+}
+
+let agentToken = null;    // { value, renewAt }
+let agentMinting = null;  // one request at a time, shared by the calls that wait for it
+async function mintAgentToken() {
+  let cred;
+  try { cred = JSON.parse(fs.readFileSync(AGENT_CREDENTIAL_FILE, 'utf8')); }
+  catch (e) { throw new Error(`the agent credential file could not be read (${e.code || 'not JSON'})`); }
+  if (!cred || typeof cred.client_id !== 'string' || !cred.client_id || typeof cred.client_secret !== 'string' || !cred.client_secret) {
+    throw new Error('the agent credential file holds no client_id and client_secret');
+  }
+  const res = await postFormOnce(`${API_BASE}/api/v1/auth/agent/token`, { username: cred.client_id, password: cred.client_secret });
+  const value = res.body && res.body.access_token;
+  if (res.status !== 200 || typeof value !== 'string' || !value) throw new Error(`the agent token was refused (HTTP ${res.status})`);
+  const lifeMs = Math.max(1, Number(res.body.expires_in) || 1800) * 1000;
+  agentToken = { value, renewAt: Date.now() + lifeMs - Math.min(60000, lifeMs / 2) };   // renewed before it ends
+  return value;
+}
+function agentTokenNow(fresh) {
+  if (!fresh && agentToken && Date.now() < agentToken.renewAt) return Promise.resolve(agentToken.value);
+  if (!agentMinting) agentMinting = mintAgentToken().finally(() => { agentMinting = null; });
+  return agentMinting;
+}
+
+// The arguments as the call goes out with the agent's own token, or null when it goes as given: no credential file set, a
+// token the caller passed itself, or a tool outside the allowed groups' agent-tier tools. Through invokeTool the token goes
+// into the named tool's own arguments (the registry unwraps invokeTool before it checks the tier).
+async function withAgentToken(toolName, args, fresh = false) {
+  if (!AGENT_CREDENTIAL_FILE || !args || typeof args !== 'object' || args.agent_jwt) return null;
+  const viaInvoke = wireName(toolName) === 'theprotocol_invokeTool';
+  const inner = viaInvoke ? (args.arguments === undefined ? {} : args.arguments) : args;
+  if (!inner || typeof inner !== 'object' || Array.isArray(inner) || inner.agent_jwt) return null;
+  const allowed = await agentToolSet();
+  if (!allowed.has(wireName(viaInvoke ? args.name : toolName))) return null;
+  let value;
+  try { value = await agentTokenNow(fresh); }
+  catch (e) { note(`${e.message}: the call goes without the agent's token`); return null; }
+  const own = { ...inner, agent_jwt: value };
+  return viaInvoke ? { ...args, arguments: own } : own;
+}
+
 // §pass68 — monotonic counter replaces Date.now() to prevent id collisions
 // on fast back-to-back tool calls (same-millisecond duplicates).
 let _rpc_id_counter = 0;
@@ -99,6 +367,7 @@ function logCall(direction, tool, args, outcome, error, latencyMs) {
   } catch {
     line = JSON.stringify({ ts: new Date().toISOString(), tool, _log_serialize_failed: true });
   }
+  line = scrubSecrets(line);
   if (DEBUG) process.stderr.write(line + '\n');
   if (LOG_FILE) {
     try { fs.appendFileSync(LOG_FILE, line + '\n'); }
@@ -314,7 +583,7 @@ async function fetchToolsFromServer() {
     const parsed = new URL(toolsUrl);
     const transport = parsed.protocol === 'https:' ? https : http;
     const headers = {};
-    if (API_KEY) headers['Authorization'] = `Bearer ${API_KEY}`;
+    if (currentApiKey) headers['Authorization'] = `Bearer ${currentApiKey}`;
     transport.get({ hostname: parsed.hostname, port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80), path: parsed.pathname, headers }, (res) => {
       let data = '';
       res.on('data', chunk => data += chunk);
@@ -344,8 +613,9 @@ async function fetchToolsFromServer() {
 let dynamicToolsPromise = (async () => {
   // Retry a couple of times with short backoff — handles the case where the
   // bridge spawns before the registry is fully ready.
+  if (AGENT_CREDENTIAL_FILE) agentToolSet();
   for (let attempt = 0; attempt < 5; attempt++) {
-    const tools = await fetchToolsFromServer();
+    const tools = LIST_QUERIES.length ? await fetchJoinedListing() : await fetchToolsFromServer();
     if (tools && tools.length > 0) {
       dynamicTools = tools;
       process.stderr.write(`[${SERVER_NAME}] Loaded ${tools.length} tools from ${MCP_RPC_PATH}\n`);
@@ -433,13 +703,14 @@ async function postJSON(url, body, authToken) {
 
 async function callTool(toolName, args) {
   // Determine auth token: agent_jwt in args, or API_KEY from env
-  const token = args.agent_jwt || API_KEY || null;
+  const token = args.agent_jwt || currentApiKey || null;
+  const agentArgs = await withAgentToken(toolName, args);   // V0683: the agent's own token, where it is set up
 
   const rpcBody = {
     jsonrpc: "2.0",
     id: nextRpcId(),   // §pass68 — monotonic, collision-free
     method: "tools/call",
-    params: { name: toolName, arguments: args }
+    params: { name: toolName, arguments: agentArgs || args }
   };
 
   const startedAt = process.hrtime.bigint();
@@ -447,7 +718,17 @@ async function callTool(toolName, args) {
   let errForLog = null;
   try {
     logCall('request', toolName, args, null, null, null);
-    const response = await postJSON(`${API_BASE}${MCP_RPC_PATH}`, rpcBody, token);
+    let response = await postJSON(`${API_BASE}${MCP_RPC_PATH}`, rpcBody, token);
+    if (refused(response)) {
+      // V0683: refused once. The agent's token is issued again, or the key file read again; then the call is sent once more.
+      // A refused credential means the call did nothing.
+      const again = agentArgs ? await withAgentToken(toolName, args, true) : null;
+      if (again) {
+        response = await postJSON(`${API_BASE}${MCP_RPC_PATH}`, { ...rpcBody, id: nextRpcId(), params: { name: toolName, arguments: again } }, token);
+      } else if (!agentArgs && !args.agent_jwt && rereadKey()) {
+        response = await postJSON(`${API_BASE}${MCP_RPC_PATH}`, { ...rpcBody, id: nextRpcId() }, currentApiKey);
+      }
+    }
     const elapsedMs = Number((process.hrtime.bigint() - startedAt)) / 1e6;
     const body = response.body || {};
 
@@ -499,7 +780,7 @@ function handleMessage(msg) {
       jsonrpc: '2.0', id,
       result: {
         protocolVersion: negotiateProtocolVersion(params),
-        capabilities: { tools: { listChanged: false } },
+        capabilities: { tools: { listChanged: LIST_QUERIES.length > 0 } },
         serverInfo: { name: SERVER_NAME, version: '1.0.0' }
       }
     });
@@ -527,7 +808,15 @@ function handleMessage(msg) {
     const toolName = params.name;
     const args = params.arguments || {};
     callTool(toolName, args)
-      .then(result => send({ jsonrpc: '2.0', id, result }))
+      .then((result) => {
+        send({ jsonrpc: '2.0', id, result });
+        // V0683: then the list again (never throws, never holds the answer back), and the notice when it changed
+        afterToolsetChange(toolName, args, result)
+          .then((changed) => changed || afterNewKey())
+          .then((changed) => {
+            if (changed) send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+          });
+      })
       .catch(err => {
         // §pass68 — preserve JSON-RPC error structure when available
         const errorObj = {
@@ -575,3 +864,6 @@ rl.on('line', (line) => {
 process.on('unhandledRejection', () => {});
 
 process.stderr.write(`[${SERVER_NAME}] MCP stdio bridge started → ${API_BASE}${MCP_RPC_PATH}\n`);
+if (API_KEY_FILE) note(`the key is read from a file${currentApiKey ? '' : ' (no key in it yet)'}`);
+if (AGENT_CREDENTIAL_FILE) note(`agent-tier tools of ${AGENT_GROUPS.join(', ')} carry the agent's own token`);
+if (LIST_QUERIES.length) note(`listing: ${LIST_QUERIES.join(' | ')}`);

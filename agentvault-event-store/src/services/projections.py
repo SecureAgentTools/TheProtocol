@@ -56,6 +56,9 @@ BALANCE_MOVING_EVENT_TYPES = ledger_names.expand_live({
 })
 
 
+_registry_url_unset_said = False   # D6-291: said once per process, at WARNING
+
+
 async def _refresh_skip_policies():
     """Fetch skip_in_projection flags from Registry emission policies API.
 
@@ -65,8 +68,17 @@ async def _refresh_skip_policies():
     EVENTSTORE_STRICT_EVENT_TYPES=true (deferred enforcement; observability-only
     by default).
     """
-    global _skip_in_projection, _skip_policy_cache_ts, _known_event_types
-    registry_url = os.getenv('REGISTRY_URL', 'http://registry-a:8000')
+    global _skip_in_projection, _skip_policy_cache_ts, _known_event_types, _registry_url_unset_said
+    # D6-291 (V0666): the default named the retired network's first registry on port 8000, which no frame and no
+    # standalone kit set (their composes name their own registry now): every store dialled it and failed at debug level.
+    # Unset means no fetch, said once; the built-in defaults stand.
+    registry_url = (os.getenv('REGISTRY_URL') or '').strip().rstrip('/')
+    if not registry_url:
+        if not _registry_url_unset_said:
+            _registry_url_unset_said = True
+            logger.warning("[ProjectionPolicy] REGISTRY_URL is not set: the emission policies' skip flags and known "
+                           "event types are not fetched; the store keeps its built-in defaults")
+        return
     try:
         import aiohttp
         async with aiohttp.ClientSession() as session:
@@ -483,14 +495,19 @@ class ProjectionService:
         """
         logger.info(f"Calculating balance at {timestamp} for agent: {agent_did}")
         
-        # Get all events involving this agent up to the specified timestamp
-        all_events = await self.event_store.get_events_involving_agent(agent_did)
+        # D6-202: the trigger's rule (materialized_balances.sql). Every LedgerBalanceChanged entry for the agent applies,
+        # always; the typed events apply only where the store is not under single_writer (under it they are audit-only,
+        # every running store since §pass73.3.19). Before, only the typed events were replayed, so on a single-writer
+        # store this answer disagreed with the projection.
+        single_writer = await self.event_store.single_writer()
+        led_l, led_s, led_n, led_last = await self.event_store.ledger_deltas(agent_did, timestamp)
+
+        all_events = [] if single_writer else await self.event_store.get_events_involving_agent(agent_did)
         events = [e for e in all_events if e.timestamp <= timestamp]
-        
-        # Same logic as calculate_balance but with filtered events
-        liquid_balance = Decimal("0")
-        staked_balance = Decimal("0")
-        last_timestamp = None
+
+        liquid_balance = Decimal(led_l)
+        staked_balance = Decimal(led_s)
+        last_timestamp = led_last
 
         for event in events:
             last_timestamp = event.timestamp
@@ -548,12 +565,14 @@ class ProjectionService:
             elif et == "TransactionFeeCollected":
                 liquid_balance -= _safe_decimal(event.data.get("fee_amount", 0))
 
+        if led_last is not None and (last_timestamp is None or led_last > last_timestamp):
+            last_timestamp = led_last
         return BalanceProjection(
             agent_did=agent_did,
             liquid_balance=liquid_balance,
             staked_balance=staked_balance,
             last_event_timestamp=last_timestamp,
-            event_count=len(events)
+            event_count=len(events) + led_n
         )
     
     async def get_all_balances(self) -> List[BalanceProjection]:

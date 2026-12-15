@@ -32,7 +32,7 @@
              the meaning: solid green = IRONKEY enforce, mode readable on
              touch/hover and to screen readers. -->
         <span class="pk-dot" :class="{ enforce: ironkeyMode === 'enforce' }" role="img"
-              :title="ironkeyMode ? `IRONKEY ${ironkeyMode} (details in More)` : ''"
+              :title="ironkeyMode ? `IRONKEY ${ironkeyMode} (details in Menu → Settings)` : ''"
               :aria-label="ironkeyMode ? `IRONKEY ${ironkeyMode}` : 'registry status'"></span>
         <span class="pk-brand-col">
           <span class="pk-brand-name">{{ registryName }}</span>
@@ -46,26 +46,13 @@
         </span>
       </button>
       <div class="pk-top-right">
-        <!-- §POCKETBRIDGE #PK11 — the command queue's door. A phone is an
-             inbox device; NEEDS YOU is the inbox. Badge absent until a source
-             has actually answered (a 0 we have not earned is a lie). -->
-        <button class="pk-bell" :aria-label="t('pocket.shell.needsYou', 'Needs you')" data-tour="pk-attn" data-testid="pk-attn-btn" @click="attnOpen = true">
-          <Icon name="mdi:clipboard-check-multiple-outline" />
-          <span v-if="attnCount" class="pk-bell-badge pk-badge-attn">{{ attnCount > 9 ? '9+' : attnCount }}</span>
-        </button>
-        <button class="pk-bell" :aria-label="t('pocket.shell.alerts', 'Alerts')" data-tour="pk-bell" @click="alertsOpen = true">
-          <Icon name="mdi:bell" />
-          <span v-if="alertCount" class="pk-bell-badge">{{ alertCount > 9 ? '9+' : alertCount }}</span>
-        </button>
-        <!-- §POCKETBRIDGE3 WS-B2 — hold-to-talk. The shell only CAPTURES the
-             utterance; the Assistant panel is the one brain that answers.
-             Hidden when SpeechRecognition is absent — the panel explains why. -->
-        <button v-if="voice.supported" class="pk-bell pk-mic" :class="{ live: voice.listening.value }"
-          :aria-label="t('pocket.shell.holdToTalk', 'Hold to talk')" data-testid="pk-mic"
-          @pointerdown.prevent="micDown" @pointerup.prevent="micUp" @pointerleave="micUp" @pointercancel="micUp"
-          @click="micClick">
-          <Icon name="mdi:microphone" />
-        </button>
+        <!-- V0685 85-PM (design 5): the header says who you are acting as and holds ONE Assistant button (typed, voice, or Claude).
+             The clipboard and the bell are Needs you now (a tab); the microphone is inside the Assistant. -->
+        <router-link to="/pocket/assistant" class="pk-assist" data-tour="pk-assistant-btn" data-testid="pk-assistant-btn"
+                     :aria-label="t('pocket.shell.assistant', 'Assistant')">
+          <Icon name="mdi:robot-outline" />
+          <span class="pk-assist-label">{{ t('pocket.shell.assistant', 'Assistant') }}</span>
+        </router-link>
       </div>
     </header>
 
@@ -73,18 +60,11 @@
       {{ t('pocket.shell.offline', "Offline — showing what this device last saw. Nothing sends until you're back.") }}
     </div>
 
-    <PocketAlerts :open="alertsOpen" @close="alertsOpen = false" @count="alertCount = $event" />
-
-    <!-- #PK11 — the SAME NEEDS YOU the bridge and the light bridge run (13
-         sources incl. the cross-registry fan-out over this device's own
-         credentials). Its CSS-var positioning falls back to full viewport,
-         which is exactly right here; the :deep overrides below only size it
-         for thumbs. unread-door: Pocket HAS an alerts sheet, so the unread
-         row is a door here (#PK12) — on the bridge it stays a number. -->
-    <BridgeAttention :show="attnOpen" :unread-door="true"
-                     @close="attnOpen = false" @count="attnCount = $event"
-                     @open-work="openWork" @open-lane="onAttnLane"
-                     @open-unread="alertsOpen = true" />
+    <!-- V0685 85-PM: Needs you is a TAB now (/pocket/needs-you), with To decide, Notices and History inside it. This is the same
+         command queue the tab page hosts, mounted hidden here only while another page is open so the tab's badge and the app icon
+         keep their count; on the Needs you page the page's own copy reports the count (provided below). decisions-only: the badge
+         counts what waits on a decision, a notice is a dot. -->
+    <BridgeAttention v-if="!onNeedsYou" :show="false" :decisions-only="true" @count="attnCount = $event" />
     <!-- #PK13 — contracts / guild work / disputes arrive in Pocket through the
          existing WORK view (Teleported; its phone sheet CSS is global). -->
     <component :is="BridgeWorkView" v-if="workEver" :show="workOpen" :initial-tab="workLane" :initial-id="workId" :land-seq="workSeq" @close="workOpen = false" />
@@ -97,6 +77,22 @@
                       @close="agentSheetOpen = false" @switched="onAgentSwitched"
                       @create="agentSheetOpen = false; uiStore.openQuickAgentModal()" />
     <QuickAgentModal />
+
+    <!-- V0685 85-PM: a note, once, after the update: the bell and the clipboard are Needs you, More is Menu.
+         V0685 85-PM3: in the page's own flow under the header, never over it: it was fixed above the tab bar, where it covered the chat's
+         composer and the support box's field (the console proof of cut 6), and its see-through background let the words under it show -->
+    <!-- said once: a saved menu choice this app could not use fell back to Basic -->
+    <div v-if="menu.repairNote.value" class="pk-intro" role="status" data-testid="pk-menu-repair">
+      <span>{{ menu.repairNote.value === 'format'
+        ? t('pocket.menu.repairFormat', 'Your saved menu could not be read, so Pocket is showing Basic. You can set it again in Menu, Customize.')
+        : t('pocket.menu.repairPlace', 'A place in your saved menu is not available here, so it went back to Basic. You can change it in Menu, Customize.') }}</span>
+      <button type="button" class="pk-intro-ok" data-testid="pk-menu-repair-ok" @click="menu.clearRepairNote()">{{ t('pocket.menu.introOk', 'Got it') }}</button>
+    </div>
+
+    <div v-else-if="introOpen" class="pk-intro" role="status" data-testid="pk-menu-intro">
+      <span>{{ t('pocket.menu.intro', 'The bell and the clipboard are now Needs you. More is now Menu.') }}</span>
+      <button type="button" class="pk-intro-ok" data-testid="pk-menu-intro-ok" @click="dismissIntro">{{ t('pocket.menu.introOk', 'Got it') }}</button>
+    </div>
 
     <main id="main-content" class="pk-main app-main" tabindex="-1" style="position: relative;">
       <!-- §POCKETBRIDGE2 W3.1 — a throwing tab used to escape to the APP-level
@@ -127,14 +123,19 @@
 
     <nav class="pk-bar" :aria-label="t('pocket.shell.navLabel', 'Pocket navigation')" data-tour="pk-tabbar">
       <!-- loop var is `tab`, NOT `t`: `t` is the translate function in this scope
-           and a v-for alias would shadow it (the DOM-global-shadowing class). -->
-      <router-link v-for="tab in tabs" :key="tab.path" :to="tab.path" class="pk-tab-btn"
-                   :class="{ active: isActive(tab.path) }"
-                   :aria-current="isActive(tab.path) ? 'page' : undefined"
-                   :aria-label="tab.label">
+           and a v-for alias would shadow it (the DOM-global-shadowing class).
+           V0685 85-PM: Home, Needs you, the person's two places (Basic: Chat), Menu. -->
+      <router-link v-for="tab in tabs" :key="tab.id" :to="tab.path" class="pk-tab-btn"
+                   :class="{ active: activeTab === tab.id }" :data-testid="'pk-tab-' + tab.id"
+                   :data-tour="tab.id === 'needs' ? 'pk-attn' : undefined"
+                   :aria-current="activeTab === tab.id ? 'page' : undefined"
+                   :aria-label="tab.id === 'needs' && attnCount ? `${tab.label} (${attnCount})` : tab.label">
         <span class="pk-tab-pill" aria-hidden="true"></span>
         <Icon :name="tab.icon" />
         <span class="pk-tab-label">{{ tab.label }}</span>
+        <!-- the badge counts what waits on a DECISION; unread notices are a dot (a count of notices would turn it into noise) -->
+        <span v-if="tab.id === 'needs' && attnCount" class="pk-bell-badge pk-badge-attn" data-testid="pk-attn-badge">{{ attnCount > 9 ? '9+' : attnCount }}</span>
+        <span v-else-if="tab.id === 'needs' && alertCount" class="pk-tab-dot" data-testid="pk-notice-dot" aria-hidden="true"></span>
       </router-link>
     </nav>
 
@@ -161,7 +162,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, defineAsyncComponent } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted, defineAsyncComponent, provide } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import ProtocolMark from '@/components/ProtocolMark.vue'
@@ -173,10 +174,11 @@ import { useNotificationStore } from '@/stores/notifications'
 import BridgeAttention from '@/components/bridge/BridgeAttention.vue'
 import ErrorBoundary from '@/components/common/ErrorBoundary.vue'
 import { useLedgerStream } from '@/composables/useLedgerStream'
-import { useVoice } from '@/composables/useVoice'
+import { usePocketMenu } from '@/composables/usePocketMenu'
+import { POCKET_PAGE_HOMES } from '@/services/pocket/pocketHomes'
+import { moduleOf, type ModuleId } from '@/services/pocket/pocketMenu'
 import PocketSenate from './PocketSenate.vue'
 import PocketAgentSheet from './PocketAgentSheet.vue'
-import PocketAlerts from './PocketAlerts.vue'
 import { useUIStore } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
 import GuidedTour from '@/views/Tutorials/guided/GuidedTour.vue'
@@ -189,7 +191,7 @@ const registryName = ref('TheProtocol')
 const ironkeyMode = ref('')
 const lock = usePocketLock()
 const unlockErr = ref('')
-const alertsOpen = ref(false)
+// unread notices: a dot on the Needs you tab, never a count (the badge counts decisions)
 const alertCount = ref(0)
 lock.arm()
 
@@ -216,7 +218,6 @@ const actingName = computed<string>(() => {
   return hit?.name || `${String(act.did).slice(0, 18)}…`
 })
 function onAgentSwitched() { agentSheetOpen.value = false }
-const attnOpen = ref(false)
 // §FESUITE (V0578): null until NEEDS YOU has answered (its count is null while it loads and when every read failed); the
 // shell read that null as 0 and cleared the installed app's icon badge on it: "nothing needs you" said by the phone
 const attnCount = ref<number | null>(null)
@@ -275,7 +276,7 @@ function onAttnLane(lane: string, ref?: string) {
 watch(() => route.query, (q) => {
   let dirty = false
   const clean: Record<string, any> = { ...q }
-  if (q.attention === '1') { attnOpen.value = true; delete clean.attention; dirty = true }
+  if (q.attention === '1') { delete clean.attention; dirty = true; if (!route.path.startsWith('/pocket/needs-you')) router.push('/pocket/needs-you').catch(() => {}) }
   if (q.sheet === 'senate') { senateOpen.value = true; delete clean.sheet; dirty = true }
   // §POCKETCREDS — ?sheet=agent(&tab=import|adopt) opens the global agent
   // sheet on the named lane (More's credential rows arrive this way).
@@ -292,19 +293,35 @@ watch(() => route.query, (q) => {
 }, { immediate: true, deep: true })
 async function doUnlock() { unlockErr.value = ''; const ok = await lock.unlock(); if (!ok) unlockErr.value = t('pocket.shell.unlockFailed', 'Verification failed or cancelled. Try again.') }
 
-// Computed, not a const: the tab bar must re-label when the locale changes.
-const tabs = computed(() => [
-  { path: '/pocket/home', icon: 'mdi:home', label: t('pocket.tabs.home', 'Home') },
-  { path: '/pocket/trade', icon: 'mdi:chart-line', label: t('pocket.tabs.trade', 'Trade') },
-  { path: '/pocket/payments', icon: 'mdi:briefcase', label: t('pocket.tabs.earn', 'Payments') },
-  { path: '/pocket/agents', icon: 'mdi:robot', label: t('pocket.tabs.agents', 'Agents') },
-  // D2 (§OURSTATE-1, Commander-approved): OurState takes this slot. Approvals
-  // stays fully reachable — route unchanged, NEEDS YOU doors unchanged, and a
-  // row in More. "OurState" is a proper noun, untranslated in all locales.
-  { path: '/pocket/ourchat', icon: 'mdi:chat', label: 'OurChat' },
-  { path: '/pocket/more', icon: 'mdi:cog', label: t('pocket.tabs.more', 'More') },
-])
-const isActive = (p: string) => route.path.startsWith(p)
+// V0685 85-PM: the tab bar is the person's choice (Basic: Home, Needs you, Chat, Menu), read from ONE list of modules. Computed, not
+// a const: the bar must re-label when the locale changes.
+const menu = usePocketMenu()
+const tabs = computed(() => menu.bar.value.map((m) => ({
+  id: m.id, path: m.path, icon: m.icon, label: t(m.labelKey, m.label),
+})))
+// Which tab a page belongs to: its module's, when that module is on the bar; a place that is in the Menu's list lights Menu (the way
+// there); Settings and Customize are Menu's own pages; the Assistant and a sign-in approval belong to no tab.
+const onNeedsYou = computed(() => route.path.startsWith('/pocket/needs-you'))
+const activeTab = computed<ModuleId | ''>(() => {
+  const home = POCKET_PAGE_HOMES[String(route.name || '')]
+  if (!home || home === 'assistant' || home === 'address') return ''
+  if (home === 'settings' || home === 'help' || home === 'menu') return 'menu'
+  if (tabs.value.some((x) => x.id === home)) return home as ModuleId
+  return moduleOf(home)?.place ? 'menu' : ''
+})
+// the Needs you page reports its own count (its copy of the queue is the one running while it is open)
+provide('pocketAttnCount', attnCount)
+provide('pocketShellDoors', { openWork: (tab?: 'contracts' | 'guild' | 'disputes', id?: string) => openWork(tab, id), openLane: (lane: string, ref?: string) => onAttnLane(lane, ref) })
+
+// the note after the update, once: only for someone who has been in Pocket before (a first visit has no "before")
+// V0685 85-PM3: decided when the shell is made (a read of storage, no wait), so the note is in the first layout and the pages under it measure
+// themselves with it there, instead of a note that arrives after them
+function introDue(): boolean { try { return !!localStorage.getItem('pk_tour_done') && !localStorage.getItem('pk_menu_intro_v1') } catch { return false } }
+const introOpen = ref(introDue())
+function dismissIntro() { introOpen.value = false; try { localStorage.setItem('pk_menu_intro_v1', '1') } catch { /* it may show again */ } }
+// the pages under the note measure their room from where they sit (the chat thread is the viewport less its top): the note arriving or going
+// moves them, so they are asked to measure again the way a window resize asks
+watch(() => [introOpen.value, menu.repairNote.value], () => { void nextTick().then(() => { try { window.dispatchEvent(new Event('resize')) } catch { /* noop */ } }) })
 
 // §FESUITE (the leave sweep): the shell's network listeners went on after its first reads and never came off; a shell
 // left during those reads starts nothing when they land, and one that unmounts takes its listeners with it
@@ -329,7 +346,7 @@ onMounted(async () => {
   if (!alive()) return
   window.addEventListener('online', onNet)
   window.addEventListener('offline', offNet)
-  if (auth.isAuthenticated) void loadMineDids()
+  if (auth.isAuthenticated) { void loadMineDids(); void menu.load() }
   // #PK32 — device-key vaults open without a prompt (the lock still gates the
   // UI); PRF vaults open inside the unlock ceremony itself.
   void maybeUnsealDeviceKeyVault()
@@ -344,7 +361,7 @@ onMounted(async () => {
   } catch { /* badge hidden */ }
   if (!alive()) return
 
-  // First Pocket visit → run the walkthrough once, ever. Replay lives in More → App tour.
+  // First Pocket visit → run the walkthrough once, ever. Replay lives in Menu → App tour.
   // Flag is set the moment we fire (skip counts as seen); never fires over the lock screen.
   //
   // §OPGUIDE-7 — MUST NOT fire while a tour is already running. The pocket tour's own
@@ -357,6 +374,7 @@ onMounted(async () => {
     const gt = useGuidedTourStore()
     if (!localStorage.getItem('pk_tour_done') && !lock.locked.value && !gt.isActive) {
       localStorage.setItem('pk_tour_done', '1')
+      localStorage.setItem('pk_menu_intro_v1', '1')   // a first visit has no "before": the note about the menu is for people who knew the old one
       setTimeout(() => { if (!gt.isActive) gt.start('pocket') }, 700)
     }
   } catch { /* storage unavailable — skip auto-start */ }
@@ -387,20 +405,6 @@ watch(attnCount, (n) => {
   } catch { /* unsupported browser */ }
 }, { immediate: true })
 
-// §POCKETBRIDGE3 WS-B2 — shell mic: capture, hand off, let the panel answer.
-const voice = useVoice()
-let shellMicHeld = false
-function micDown() {
-  if (shellMicHeld) return
-  shellMicHeld = true
-  voice.start((heard) => {
-    try { sessionStorage.setItem('tp_assistant_heard', heard) } catch { /* ok */ }
-    router.push('/pocket/assistant').catch(() => {})
-  })
-}
-function micUp() { if (!shellMicHeld) return; shellMicHeld = false; voice.stop() }
-// a plain tap (no speech captured) still opens the panel — discoverability
-function micClick() { if (!voice.listening.value && !voice.interim.value) router.push('/pocket/assistant').catch(() => {}) }
 </script>
 
 <style scoped>
@@ -441,9 +445,19 @@ function micClick() { if (!voice.listening.value && !voice.interim.value) router
   box-shadow: 0 0 10px var(--nc-primary, #00d4ff); flex: 0 0 auto;
   animation: pk-pulse 3.2s ease-in-out infinite; }
 .pk-top-right { flex: 0 0 auto; display: flex; align-items: center; gap: 0.45rem; }
-.pk-bell { position: relative; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 10px; min-width: 44px; min-height: 44px; display: grid; place-items: center;
-  color: rgba(230,237,243,0.75); cursor: pointer; -webkit-tap-highlight-color: transparent; }
-.pk-bell :deep(svg) { width: 1rem; height: 1rem; }
+.pk-assist { display: inline-flex; align-items: center; gap: 0.4rem; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 10px;
+  min-height: 44px; padding: 0 0.75rem; color: rgba(230,237,243,0.85); font-size: 0.78rem; font-weight: 600; text-decoration: none; cursor: pointer;
+  -webkit-tap-highlight-color: transparent; }
+.pk-assist :deep(svg) { width: 1.05rem; height: 1.05rem; }
+/* the word beside the icon: it gives way on a very narrow screen, the icon and the aria-label stay */
+.pk-assist-label { white-space: nowrap; }
+@media (max-width: 340px) { .pk-assist-label { display: none; } }
+.pk-intro { flex: 0 0 auto; margin: 0.2rem 0.8rem 0.4rem; padding: 0.6rem 0.75rem; display: flex; align-items: center; gap: 0.6rem; font-size: 0.78rem; line-height: 1.35;
+  background: #0a1b24; border: 1px solid rgba(0,212,255,0.32); border-radius: 12px; color: #e6edf3; }
+.pk-intro span { flex: 1 1 auto; }
+.pk-intro-ok { flex: 0 0 auto; min-height: 44px; padding: 0 0.8rem; border-radius: 10px; border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.08); color: #e6edf3; font-weight: 700; font-size: 0.76rem; cursor: pointer; }
+.pk-tab-dot { position: absolute; top: 7px; left: calc(50% + 8px); width: 9px; height: 9px; border-radius: 50%; background: var(--nc-primary, #00d4ff); box-shadow: 0 0 0 2px rgba(9,12,17,0.92); }
+.pk-tab-btn .pk-bell-badge { top: 4px; left: calc(50% + 6px); right: auto; }
 .pk-bell-badge { position: absolute; top: -5px; right: -5px; min-width: 15px; height: 15px; border-radius: 8px; padding: 0 3px;
   background: #ff6b6b; color: #fff; font-size: 0.56rem; font-weight: 800; display: grid; place-items: center; line-height: 1; }
 .pk-secure { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.64rem; font-weight: 700; letter-spacing: 0.08em;
@@ -525,9 +539,6 @@ function micClick() { if (!voice.listening.value && !voice.interim.value) router
   .pk-dot, .pk-lock-ring { animation: none; }
 }
 
-/* §POCKETBRIDGE3 — the mic bell */
-.pk-mic.live { color: #ff8a8a; border-color: rgba(255,138,138,0.5); }
-.pk-mic { touch-action: none; }
 
 /* V0663 (the browser pass, seq 3591): in a short window the bar sat over the OurChat composer (a keyboard is open there). It leaves
    while the composer has the focus and is back the moment it loses it. */

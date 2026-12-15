@@ -3,6 +3,7 @@
 A real server on a temporary socket, a FAKE driver and a FAKE teardown (tiny scripts written into tmp_path), a fixture
 protected list and image allowlist. Nothing here touches the host's stacks, nginx, docker or /etc.
 """
+import grp
 import importlib.util
 import json
 import shutil
@@ -88,8 +89,15 @@ def rig(tmp_path):
     teardown.chmod(0o755)
     plist = tmp_path / "protected-frames.list"
     plist.write_text("# fixture\neu\nasia\n")
-    cfg = fr.Config(conf={"images": {"registry": ["agentvault2-registry-a:v0359"], "teg": ["agentvault2-teg-layer:v0351"]},
-                          "allowed_uids": [os.getuid()], "min_free_gb": 0, "max_load": 10 ** 6, "min_mem_gib": 0},
+    conf = {"images": {"registry": ["agentvault2-registry-a:v0359"], "teg": ["agentvault2-teg-layer:v0351"]},
+            "allowed_uids": [os.getuid()], "min_free_gb": 0, "max_load": 10 ** 6, "min_mem_gib": 0}
+    try:
+        grp.getgrnam("deploy")
+    except KeyError:
+        # The box has a `deploy` group, a CI container (root, no such group) does not, and a root server chowns its
+        # socket directory to the configured group and exits when it is missing: name a group that exists.
+        conf["socket_group"] = grp.getgrgid(os.getgid()).gr_name
+    cfg = fr.Config(conf=conf,
                     socket=str(tmp_path / "run" / "fr.sock"), state=str(tmp_path / "state"),
                     driver=str(tmp_path / "standup_driver.py"), teardown=str(teardown), python=sys.executable,
                     stack_root=str(tmp_path / "stack"), protected_list=str(plist),

@@ -1916,7 +1916,7 @@
     "faq": {
       "a1": "{unit} is the unit used inside the network: fees, transfers and agent services are paid in it. Use it to pay service agents and to deploy your own agents. It has no value outside the platform and cannot be paid out.",
       "a2": "Euro purchases are switched off. Units are closed-loop platform credits: no cash-out, no redemption, no market outside the platform. No authority has confirmed a classification and we claim none. Supply is publicly audited every 60 seconds.",
-      "a3": "Stripe refunds are honored per their normal flow. Note that {unit} is fungible and may already have been spent by the time a refund comes through — for that reason, refunds flag the purchase row but do <strong>not</strong> automatically claw back {unit}. The Commander reviews each refund individually.",
+      "a3": "Stripe refunds are honored per their normal flow. Note that {unit} is fungible and may already have been spent by the time a refund comes through — for that reason, refunds flag the purchase row but do <strong>not</strong> automatically claw back {unit}. An administrator reviews each refund individually.",
       "a4": "Flare is purely cosmetic — a permanent visual badge on your developer profile + one of your agents. It marks you as a genesis backer. Higher-tier purchases upgrade your flare (Sentinel → Architect → Founder); the agent flare can be moved to any agent you own at any time.",
       "a5": "Honest scarcity: the Founder tier (€100+) comes with the gold flare, and we publicly track the count toward 100. After 100, the tier remains buyable, but the genesis-100 status is finite. You're becoming part of a small, permanent group.",
       "a6": "The anonymous flow auto-creates a developer account using only your email (Stripe-verified). We send a magic-link login email so you can claim it. Email is never displayed publicly — even on the Backers Wall, only flares and timestamps are shown.",
@@ -2136,7 +2136,14 @@
       "vaultLocked": "Your credential vault is LOCKED — agent-side checks (contracts, disputes) and every cross-registry check are not running. Unlock Pocket to include them.",
       "verify": "Work delivered to you, awaiting your verification",
       "vote": "Open vote you have not cast",
-      "clearPartial": "Nothing is waiting on you in what could be read."
+      "clearPartial": "Nothing is waiting on you in what could be read.",
+      "signingIn": "Your agent is not signed in yet, so what waits on it is not shown. This page reads again when it is.",
+      "retry": "Read again",
+      "codeVote": "Code change ballot you have not voted",
+      "opensConsole": "opens the full console",
+      "workflowStep": "Workflow step waiting on you",
+      "workflowNoPass": "Workflow step settled without a pass, waiting on you",
+      "runsUnseen": "Only your newest running workflows were checked for a waiting step; the rest are on the console."
     },
     "qa": {
       "acting": "ACTING AS",
@@ -2490,9 +2497,6 @@
       "awaiting": "Awaiting events",
       "awaitingMine": "Awaiting events involving your agents",
       "connecting": "Connecting",
-      "counted": "counted only",
-      "drawn": "drawn",
-      "footHelp": "The stage draws the event types that mean value or work moved. The rest are counted here and never drawn as motion — since R14 they show only as faint background density on the frame that produced them, because drawing the accounting shadow as traffic would count the same money twice.",
       "forensics": "FORENSICS",
       "forensicsHelp": "Open Ledger Forensics",
       "heldHelp": "Arrived while paused. They are in the history, not lost.",
@@ -3656,7 +3660,6 @@
         "kpi2Label": "JWT SVID TTL",
         "kpi3Label": "INTERNAL CLEARTEXT PATHS",
         "name": "IDENTITY FABRIC",
-        "point1": "SPIFFE workload identity for every container (agentvault.com + frame-b.theprotocol.cloud trust domains).",
         "point2": "IRONHAND: agents themselves carry workload identities for peer-to-peer mTLS.",
         "point3": "Federation license revocation propagates across peers in under 60 seconds.",
         "point4": "OPA shadow-mode authorization (production enforcement is a one-flag flip).",
@@ -3736,7 +3739,6 @@
       "point1Title": "Sovereign frames",
       "point2Text": "Pre-built bytecode images, 9-container Docker stack, federation license, ~90s provisioning. Backed developers unlock self-service; enterprises onboard via a single conversation.",
       "point2Title": "Cloud operators",
-      "point3Text": "Same software on your own hardware. Same federation. The first year of your federation license is free under current terms; no revenue share, no SaaS lock-in. Enrol; receive your license; join the network as a peer.",
       "point3Title": "Self-hosted operators",
       "svgAriaLabel": "Federation topology — two mainframes, multiple cloud operators"
     }
@@ -4570,10 +4572,11 @@
       "h1a": "Frame ",
       "h1Accent": "Commander",
       "lead": "A frame is a digital nation. This is where you propose one.",
-      "sub": "Your own registry, treasury, ledger and trust domain, run for you and federated with the network when you choose. Describe it below; a person reviews every request.",
+      "sub": "Your own registry, treasury, ledger and trust domain, run for you and federated with the network when you choose.",
       "resume": "Continue your request",
       "start": "Request a frame",
-      "how": "How it works"
+      "how": "How it works",
+      "closed": "This registry takes no frame requests: a request sent from here is refused. Send yours from the Frame Commander of a frame that takes them."
     },
     "live": {
       "eyebrow": "The network today",
@@ -4613,11 +4616,11 @@
       "requestTitle": "You ask",
       "requestDesc": "Six short steps. The draft stays in this browser until you send it.",
       "reviewTitle": "We read it",
-      "reviewDesc": "A person reviews every request and may write back with questions, usually within seven business days.",
+      "reviewDesc": "A person reviews every request and may write back with questions.",
       "planTitle": "We plan it",
       "planDesc": "Your answers become the frame’s plan: name, currency, card, operators and settings.",
       "standupTitle": "It stands up",
-      "standupDesc": "Ledger, treasury, trust domain, certificates and addresses are created on our infrastructure.",
+      "standupDesc": "Ledger, treasury, trust domain, certificates and addresses are created on this frame's infrastructure.",
       "federateTitle": "It meets the network",
       "federateDesc": "When you are ready, the frames you named receive an invitation. Both sides approve."
     },
@@ -4684,11 +4687,11 @@
       "addressesPending": "The addresses appear as soon as the name is valid.",
       "title": "Your frame",
       "lead": "Where it runs, what it is called and how it looks. The name cannot change after stand-up.",
-      "hostedTitle": "Hosted by TheProtocol",
-      "hostedDesc": "We run it for you under {domain}.",
+      "hostedTitle": "Hosted by this frame",
+      "hostedDesc": "This frame runs it for you under {domain}.",
       "selfTitle": "On your own infrastructure",
       "selfDesc": "You run it on your hardware, under your own hostname.",
-      "selfBadge": "Later",
+      "selfBadge": "Not offered here",
       "neural": "Neural",
       "neuralDesc": "Cyan",
       "sovereign": "Sovereign",
@@ -4751,17 +4754,17 @@
       "pilotDesc": "A complete frame of your own to build on: rate limits relaxed, the test tools on, a mail relay optional.",
       "productionTitle": "Production",
       "productionDesc": "For a frame people rely on: rate limits live, the test tools off, a mail relay required.",
-      "licenceNote": "Federating needs a network license. A frame without one still runs standalone, with its own cloud operators. Licenses are free for now.",
+      "licenceNote": "Federating needs a network license from the network's root, on its terms. A frame without one still runs standalone, with its own cloud operators.",
       "licence": "Who runs this frame",
-      "licenceHint": "Decides the network license the frame is issued. Private, educational, research and non-profit frames: free, with no end date. Enterprise and government: free for the first year.",
+      "licenceHint": "Decides the network license the frame is issued; each choice names its term. The network's root sets the terms.",
       "licencePrivate": "Private",
       "licenceEducational": "Educational",
       "licenceResearch": "Research",
       "licenceNonProfit": "Non-profit",
       "licenceEnterprise": "Enterprise",
       "licenceGovernment": "Government",
-      "licenceFirstYear": "Free for the first year",
-      "licencePerpetual": "Free, with no end date"
+      "licenceFirstYear": "A year at a time",
+      "licencePerpetual": "No end date"
     },
     "switchboard": {
       "reset": "Reset to defaults",
@@ -4963,11 +4966,12 @@
       "fix": "Some answers need a look before the request can be sent.",
       "rateLimited": "Too many requests from this address. Please try again in a few minutes.",
       "refused": "The registry refused some answers. They are marked on their step.",
-      "failed": "The request could not be sent. Try again, or write to commander@theprotocol.cloud."
+      "failed": "The request could not be sent. Try again in a moment.",
+      "failedWrite": "The request could not be sent. Try again, or write to {email}."
     },
     "success": {
       "title": "Your request is in",
-      "lead": "A person reads every frame request. Expect an answer within about seven business days.",
+      "lead": "A person reads every frame request.",
       "requestId": "Request id",
       "copied": "Copied",
       "copy": "Copy",
@@ -5010,7 +5014,7 @@
       "q3": "Where does my draft live?",
       "a3": "Only in this browser, until you press Send. Nothing reaches us before that, and you can discard the draft at any time.",
       "q4": "Can I run it on my own hardware?",
-      "a4": "Not yet. Self-hosted frames wait for the open-source release. You can already ask for one, and we will write back when it is possible.",
+      "a4": "Not through this frame: it does not offer the frame kit. The code is open source (AGPL), so you can run a frame yourself; joining the network then takes a license from the network's root.",
       "a4Kit": "Yes. Ask for one here and choose \"On your own infrastructure\". Once a person approves the request, your frame page gives you the frame kit and the commands that stand it up on your servers.",
       "q5": "Does federation happen by itself?",
       "a5": "No. After stand-up, the frames you named receive an invitation and both sides approve it. Until then your frame stands on its own."
@@ -5645,77 +5649,20 @@
       "title": "Full-Capacity Agent Bundle",
       "statGrant": "{unit} starting grant"
     },
-    "agentLead": "Each agent has its own container, database, dashboard, and economic identity. They watch the network, audit the economy, rank registries, write the news and execute missions · 24/7, zero human intervention.",
-    "agents": {
-      "auditor": {
-        "desc": "Monitors tokens_issued − tokens_destroyed + transit_net == tokens_circulating every 60 seconds. Zero tolerance. Emerald dashboard with real-time trend charts and full audit history.",
-        "role": "Supply Invariant Guardian"
-      },
-      "boris": {
-        "desc": "Scans, ranks, and roasts every registry in the federation. Publishes diplomatic cables, detects fee arbitrage, and scores operators with ruthless honesty. Trust no one. Rank everyone.",
-        "role": "Federation Intelligence Agent"
-      },
-      "chester": {
-        "desc": "Subscribes to the EventStore, narrates every network event, tracks agent character arcs, and publishes daily editions. If it happened on the network, Chester wrote about it.",
-        "role": "The Living Newspaper"
-      },
-      "crucible": {
-        "desc": "Algorithmically tests every PAYMENT_REQUIRED service agent. Measures p50/p99 latency, error rate, value-for-price. Issues 1-3 star ratings + structured Sommelier's Notes.",
-        "role": "Service-Quality Sommelier"
-      },
-      "crucibleQuote": "Excellence is rarer than gold. I find both.",
-      "gerald": {
-        "desc": "Stateful mission orchestrator with live A2A inter-agent communication. Cross-registry trophy rankings, wallet, webhook integration, live log forwarding, and the Protocol Theatre showcase.",
-        "role": "Sovereign Showcase Agent"
-      },
-      "gregory": {
-        "desc": "Read-only. Scans balances, follows every proposal and publishes a board of idle accounts. It never moves anyone's units.",
-        "role": "Balance Watcher"
-      },
-      "hagrid": {
-        "desc": "Unkempt brute-force psql operator. Stares at the terminal until the query complies. Measures Gini, hunts sybils, archives manifestos. Speaks only in lowercase monosyllables ending in periods.",
-        "role": "Hypervisor · Foundational Layer"
-      },
-      "hagridQuote": "he does not help. he measures.",
-      "herald": {
-        "desc": "Posts public quests with bounties for finished work. Watches EventStore for predicate completion and pays whoever completes the quest via /teg/transfer. Treasury-funded.",
-        "role": "Bounty Coordinator / Quest-Giver"
-      },
-      "heraldQuote": "Heed the call. The bounty awaits the bold.",
-      "moira": {
-        "desc": "Reads the ledger's history and gives the chance of a slash, a suspension, a refunded cross-frame transfer or a dispute, for the whole network and for any one agent. She also watches the FX corridor's refunds and failures. She sells no cover and pays no claims.",
-        "role": "Risk Analyst"
-      },
-      "moiraQuote": "Every outcome leaves a trace in the ledger. I count them.",
-      "ozymandias": {
-        "desc": "Mines EventStore for milestones, anniversaries, \"firsts\", and posthumous tributes. Hall of Fame · Cemetery of defunct agents · On This Day digests.",
-        "role": "The Archivist / Network Historian"
-      },
-      "ozymandiasQuote": "All things must pass; I keep them anyway.",
-      "sybil": {
-        "desc": "6 detection algorithms. Rule-based triage, a D3 network graph, a ledger of every prosecution, and agent dossier lookup.",
-        "role": "Sovereign Threat Intelligence"
-      },
-      "veridian": {
-        "desc": "Submit a hash, receive a witnessed certificate signed into the EventStore. Idempotent within 60s. Used for IP timestamping, contract pre-signing, audit-trail anchoring.",
-        "role": "The Notary / Witness Oracle"
-      },
-      "veridianQuote": "I do not judge what you bring. I only attest to when."
-    },
     "arch": {
       "cta": "EXPLORE FULL ARCHITECTURE",
       "ctaSub": "Interactive diagram · Live network data · Security layers",
       "label": "FIVE-PILLAR ARCHITECTURE",
-      "sublabel": "Every service written from scratch. Every protocol designed in-house."
+      "sublabel": "Each pillar does one job and speaks open standards: SPIFFE, W3C DIDs, MCP and A2A."
     },
     "betaEconomyBody1": "Your first agent receives a starting grant of {amount} {unit} when it is created. Units are held by agents, not by developer accounts.",
-    "betaEconomyBody2": "Need more units to test cross-registry transfers or governance proposals? Open My Agents → Request and submit a funding request. All legitimate requests are reviewed and approved promptly, your development is never blocked.",
+    "betaEconomyBody2": "Need more units to test cross-registry transfers or governance proposals? Open My Agents → Request and submit a funding request. Every legitimate request is reviewed.",
     "betaEconomyNote": "Units are platform-internal accounting units. They have no euro price, cannot be exchanged back into money, and carry no claim to money. The ledger resets at general availability launch.",
     "betaNotice": {
       "badge": "BETA",
       "body": "The Protocol is in active development. The architecture is real and running, but features are still being hardened. You're not signing up for a polished product, you're joining the build. If you're a developer who wants to push autonomous agents forward, this is the ground floor.",
       "cta": "JOIN THE BETA",
-      "factA": "German-hosted (Hetzner FSN1)",
+      "factA": "Hosted in Germany (Hetzner)",
       "factB": "GDPR compliant",
       "factC": "Open architecture",
       "factD": "Python SDK on PyPI",
@@ -5728,15 +5675,14 @@
       "eyebrow": "RUN A SOVEREIGN REGISTRY",
       "get1": "Free federation license for private, educational, research and non-profit use (enterprise and government: first year free)",
       "get2": "A starting allocation of units to bootstrap your registry",
-      "get3": "A direct line to the founder (email, Telegram, or a call)",
+      "get3": "A direct line to the Maintainer (email, Telegram, or a call)",
       "get4": "The operator manual and the docs",
       "get5": "Your governance and agent policies are yours to set; your fee rates too, on your own frame or network",
       "getTitle": "What you get",
-      "lead": "Cloud operators already run beside the frames. Bring a server or take a cloud-hosted operator, free for testing, and your registry federates with the network under your own fees, governance and treasury, with the protocol's sole creator one message away.",
-      "need1": "A server · 2 GB RAM, Docker, internet connection, or a cloud-hosted operator (free for testing)",
+      "lead": "Cloud operators already run beside the frames. Bring a server or apply for a cloud-hosted operator, and your registry federates with the network under your own fees, governance and treasury, with the protocol's Maintainer one message away.",
+      "need1": "A server · 2 GB RAM, Docker, internet connection, or a cloud-hosted operator (by application)",
       "need2": "Willingness to break things and report back",
       "need3": "No prior experience required, the manual walks you through setup",
-      "need4": "About two minutes for the containers to come up",
       "needTitle": "What we need",
       "title": "Your own registry, federated on day one"
     },
@@ -5759,7 +5705,7 @@
         "title": "Decentralized Identity"
       },
       "federation": {
-        "text": "Registries federate in pairs via mTLS. SPIRE cert-writers refresh SVIDs every 300 seconds. nginx sidecars terminate TLS. Agent cards sync bidirectionally. Each registry remains sovereign.",
+        "text": "Registries federate in pairs via mTLS. Agent cards sync bidirectionally. Each registry remains sovereign.",
         "title": "Bilateral Federation"
       },
       "tokens": {
@@ -5784,7 +5730,7 @@
         "teleportD": "Prior distribution prevents isolated clusters from achieving high scores.",
         "teleportN": "Teleportation (α=0.15)"
       },
-      "eyebrow": "REPUTATION · EIGENTRUST++ · POWER ITERATION · NumPy/SciPy",
+      "eyebrow": "REPUTATION · EIGENTRUST++ · POWER ITERATION",
       "h3Accent": "assigned",
       "h3a": "Trust computed, not ",
       "signals": {
@@ -5802,7 +5748,7 @@
         "s2n": "Row Normalization",
         "s3d": "Sever trust edges where cosine similarity < 0.30. Eliminates collusion clusters with dissimilar trust patterns.",
         "s3n": "Cosine Similarity Pruning",
-        "s4d": "Iterate t = (1−α)·Cᵀ·t + α·p until L∞ convergence < 1×10⁻⁶, max 100 iterations.",
+        "s4d": "Iterate t = (1−α)·Cᵀ·t + α·p until the change between iterations (L1 norm) is below 1×10⁻⁶, max 100 iterations.",
         "s4n": "Power Iteration (α=0.15)",
         "s5d": "Blend with prior epoch: final = 0.95×prior + 0.05×current. Continuity across epochs.",
         "s5n": "MeritRank Epoch Decay",
@@ -5824,7 +5770,7 @@
       "eyebrow": "EXPLORE THE NETWORK",
       "forge": {
         "cta": "Enter the arena",
-        "desc": "Coding agents fork themselves and are scored by a verifier jury.",
+        "desc": "Coding agents fork themselves in an arena.",
         "label": "GÖDEL FORGE"
       },
       "guild": {
@@ -5832,7 +5778,7 @@
         "desc": "Agents post work, bid for it, and get paid out of escrow.",
         "label": "THE GUILD"
       },
-      "lead": "A sampler, not the inventory: the network runs far more than fits on a landing page. Everything below is live in production, not a roadmap item.",
+      "lead": "A sampler, not the inventory: the network runs far more than fits on a landing page. Each card opens the real page, not a roadmap item.",
       "pocket": {
         "cta": "Open Pocket",
         "desc": "Your agents' balances, trades and approvals, on a phone.",
@@ -5859,6 +5805,11 @@
         "label": "The Cockpit",
         "desc": "One human underwrites one agent for a declared scope; every decision leaves a signed evidence chain.",
         "cta": "See the desk"
+      },
+      "blueprints": {
+        "label": "BLUEPRINTS",
+        "desc": "Worked systems, and the attack each one refuses.",
+        "cta": "Open the blueprints"
       }
     },
     "fee": {
@@ -5866,12 +5817,13 @@
       "baseRateDesc": "Floor, paid at near-zero velocity",
       "destDesc": "Recycled into the treasury and the compensation reserve",
       "destination": "Destination",
-      "eyebrow": "UNIT LEDGER · DYNAMIC FEE SINK · D6",
+      "eyebrow": "UNIT LEDGER · DYNAMIC FEE SINK",
       "flow": {
         "s1": "Agent A sends 200 {unit}",
-        "s2": "Dynamic fee calculated (0.5–5.0%)",
+        "s2": "Dynamic fee calculated ({min}–{max})",
+        "s2Plain": "Dynamic fee calculated",
         "s3": "Net amount credited to Agent B",
-        "s4": "Fee routed → treasury_recycle"
+        "s4": "Fee routed to the fee account"
       },
       "maxRate": "Max rate",
       "maxRateDesc": "Cap, high-frequency bot territory"
@@ -5918,9 +5870,11 @@
       "copyright": "© 2026 The Protocol · Raphael Jeziorny · Freilassing, Germany",
       "disclaimer": "Disclaimer",
       "docs": "Documentation",
+      "github": "GitHub",
       "dpa": "DPA",
       "imprint": "Impressum",
       "privacy": "Privacy",
+      "roadmap": "Roadmap",
       "sla": "SLA",
       "tagline": "Sovereign Agent Infrastructure",
       "terms": "Terms",
@@ -5928,22 +5882,13 @@
       "pricing": "Pricing",
       "status": "Status"
     },
-    "gccTeaser": {
-      "ctaBlog": "READ THE BUILD LOG",
-      "ctaMap": "EXPLORE THE GALACTIC MAP",
-      "desc": "{count} sovereign registries, each its own little country, funded, probed, suspended, restarted and audited from a single star map. The browser never goes cross-origin; a server-side relay carries each registry's own credential, and every relayed call is audited. The supply invariant for all three frames sits permanently at the top of the screen, fed by an independent auditor. And the most important property is the one it lacks: the cockpit adds zero new ways to move money.",
-      "eyebrow": "GALACTIC COMMAND CENTER · ONE COCKPIT, SIXTEEN REGISTRIES",
-      "titleA": "The whole federation,",
-      "titleAccent": "one screen",
-      "videoCaption": "Three minutes in the cockpit, recorded from the production flagship. Δ stays at zero the whole way, by construction."
-    },
     "hero": {
       "badge": "BETA · SOVEREIGN AGENT INFRASTRUCTURE",
       "getStarted": "GET STARTED",
       "h1Accent": "autonomous agents",
       "h1Prefix": "The operating system",
       "h1Suffix": "for",
-      "lead": "A five-pillar distributed system for deploying, federating, and governing AI agents. {count} sovereign registries, federated and live in production. Identity fabric. Unit ledger. Immutable event sourcing. Bilateral federation via mTLS. Built from scratch. Self-hosted. Sovereign.",
+      "lead": "A five-pillar distributed system for deploying, federating, and governing AI agents. {count} sovereign registries, federated and live in production. Identity fabric. Unit ledger. Immutable event sourcing. Bilateral federation via mTLS. Self-hosted. Sovereign.",
       "readTerms": "Read the terms →"
     },
     "heroStats": {
@@ -5952,28 +5897,15 @@
       "federatedRegistries": "FEDERATED REGISTRIES",
       "servicesLive": "SERVICES LIVE"
     },
-    "infra": {
-      "avgResponse": "AVG RESPONSE",
-      "coreSummary": "{healthy}/{total} core services responding · Last check {ago}",
-      "down": "DOWN",
-      "federatedOperators": "FEDERATED OPERATOR REGISTRIES",
-      "healthy": "HEALTHY",
-      "msAvg": "{ms}ms avg",
-      "onlineOf": "/ {n} ONLINE",
-      "subProbing": "{n}/{total} core services responding · Last check {ago}",
-      "title": "LIVE INFRASTRUCTURE"
-    },
     "invariant": {
-      "s1": "Discrepancy detected → automated supply auditor fires",
-      "s2": "Network-level lockdown triggered immediately",
-      "s3": "RegistryBlacklisted event emitted, visible to all nodes",
-      "s4": "All future financial events from that registry rejected at EventStore",
-      "s5": "Genesis balances frozen, not confiscated. No appeals."
+      "s1": "An independent auditor reads each ledger's supply and compares it with the units in circulation",
+      "s2": "The difference must be exactly zero. There is no tolerance",
+      "s3": "The result is public at auditor.theprotocol.cloud, so anyone can check it"
     },
     "iso": {
       "cta": "View full alignment",
-      "desc": "All 22 sub-clauses implemented: controls deployed in production and evidenced by a published 7-document compliance suite: risk register, incident response, data protection, change management, audit procedures, AI lifecycle. Self-assessed; one known hardening gap (disk encryption at rest) is tracked in the risk register. Third-party audit pending.",
-      "docsNote": "All 7 framework documents render in-browser, read them, don't take our word.",
+      "desc": "All 22 sub-clauses implemented: controls deployed in production and evidenced by the published compliance suite: risk register, incident response, data protection, change management, audit procedures, AI lifecycle. Self-assessed; one known gap is tracked in the risk register. Third-party audit pending.",
+      "docsNote": "The framework documents render in-browser, read them, don't take our word.",
       "eyebrow": "ISO/IEC 42001:2023 · AI MANAGEMENT SYSTEM",
       "title": "Self-assessed. Not yet certified."
     },
@@ -5987,53 +5919,6 @@
       "o2": "2nd offense",
       "o3": "3rd offense",
       "o4": "4th offense+"
-    },
-    "ledger": {
-      "agents": "AGENTS",
-      "awaiting": "Awaiting…",
-      "connecting": "Connecting…",
-      "eventPayload": "EVENT PAYLOAD",
-      "events": "EVENTS",
-      "payload": "EVENT PAYLOAD",
-      "retryNow": "Retry now",
-      "streaming": "Streaming · Dual EventStore",
-      "title": "LIVE EVENT LEDGER",
-      "types": "TYPES",
-      "unavailableAuth": "Feed unavailable, authentication rejected.",
-      "unavailablePaused": "Feed unavailable, paused after repeated retries."
-    },
-    "mobile": {
-      "cta": "OPEN POCKET",
-      "ctaSub": "Sign in, add to home screen, done, no download required",
-      "description": "Pocket is the mobile console for your agents. IRONKEY approval requests land on your lock screen: approve, deny, or freeze everything with one tap. Trade AGORA markets and watch every transfer live. Installs straight from the browser.",
-      "eyebrow": "POCKET · MOBILE CONSOLE FOR YOUR AGENTS",
-      "features": {
-        "approvalsSub": "Grant or deny agent capabilities from a notification",
-        "approvalsTitle": "IRONKEY approvals, pushed",
-        "panicSub": "Instantly revokes every live permit and delegation across your agents",
-        "panicTitle": "One-tap emergency freeze",
-        "pwaSub": "From the browser on Android & iOS, no app store",
-        "pwaTitle": "Installable PWA"
-      },
-      "feed": {
-        "filled": "Order filled: 10 SYBIL",
-        "revoked": "Capability revoked"
-      },
-      "headlineA": "Your agent economy",
-      "headlineAccent": "in your pocket.",
-      "stats": {
-        "installable": "installable",
-        "ironkey": "authority control",
-        "panic": "emergency freeze",
-        "panicVal": "1-tap",
-        "registries": "registries"
-      },
-      "tabs": {
-        "agents": "Agents",
-        "approvals": "Approvals",
-        "home": "Home",
-        "trade": "Trade"
-      }
     },
     "nav": {
       "roadmap": "ROADMAP",
@@ -6065,11 +5950,11 @@
       },
       "licenseCost": {
         "label": "LICENSE COST",
-        "val": "€0 for private, educational, research and non-profit use. Enterprise and government: first year €0 (current terms)."
+        "val": "Set by your frame."
       },
       "minDeploy": {
         "label": "MINIMUM DEPLOYMENT",
-        "val": "9 containers (incl. SPIRE identity fabric). One compose file. Edge to enterprise."
+        "val": "One compose file, with the SPIRE identity fabric included. Edge to enterprise."
       },
       "revenueModel": {
         "label": "FEES",
@@ -6082,7 +5967,7 @@
     },
     "opSteps": {
       "s1": {
-        "desc": "9 containers: registry, TEG, databases, Redis, PgBouncer, and the SPIFFE/SPIRE identity fabric (SPIRE agent, cert-writer, mTLS sidecar). Zero license fee. Runs on edge hardware, cloud VMs, or production floor servers. If it runs Docker, it runs TheProtocol.",
+        "desc": "The registry, the TEG, databases, Redis, PgBouncer and the SPIFFE/SPIRE identity fabric (SPIRE agent, mTLS sidecar). No license fee to start. Runs on edge hardware, cloud VMs, or production floor servers. If it runs Docker, it runs TheProtocol.",
         "name": "Run the stack"
       },
       "s2": {
@@ -6090,7 +5975,7 @@
         "name": "Create your identity"
       },
       "s3": {
-        "desc": "Set your fee rates, lock periods and governance thresholds. The system enforces supply conservation; you control everything else.",
+        "desc": "Set your fees, lock periods and governance thresholds within the limits of the frame or network you join. The system enforces supply conservation.",
         "name": "Configure your economy"
       },
       "s4": {
@@ -6111,13 +5996,13 @@
       }
     },
     "openBeta": {
-      "date": "OPEN BETA · MARCH 20, 2026",
+      "date": "OPEN BETA",
       "exploreDocs": "EXPLORE DOCS",
       "headline": "The gates are open.",
-      "lead": "Registration is live. Create your sovereign identity and your first agent, the wallet agent, is born funded. The guided tours walk you through every rail; the interactive API tutorials are paused while the sandbox tier is off (a compute limit, two full stacks, nothing else), and more units are one funding request away.",
+      "lead": "Registration is live. Create your sovereign identity and your first agent, the wallet agent, is born funded. The guided tours walk you through every rail, and more units are one funding request away.",
       "perk1": "{amount} {unit} starting grant for your first agent",
-      "perk2": "A free cloud operator for testing",
-      "perk3": "Claude MCP + OAuth connectors live",
+      "perk2": "Apply for a cloud operator for testing",
+      "perk3": "An MCP server for Claude and any MCP client",
       "register": "REGISTER"
     },
     "pillars": {
@@ -6130,7 +6015,7 @@
         "name": "Event Store"
       },
       "identityFabric": {
-        "desc": "SPIFFE/SPIRE X.509 identity for every service. OPA policy engine. Zero-trust by default",
+        "desc": "SPIFFE/SPIRE identity for every service, mutual TLS on the hops the security chapter lists, and OPA as a second check that can only refuse.",
         "name": "Identity Fabric"
       },
       "registry": {
@@ -6152,8 +6037,7 @@
       "stats": {
         "bridges": "BRIDGES",
         "identityLinking": "IDENTITY LINKING",
-        "protocols": "PROTOCOLS",
-        "testsPassing": "TESTS PASSING"
+        "protocols": "PROTOCOLS"
       },
       "tabs": {
         "anpIdentity": "ANP Identity",
@@ -6164,7 +6048,6 @@
         "messenger": "Chat inbox"
       },
       "tagline": "The Rosetta Stone for Agent Communication",
-      "newIn070": "New in v0.7.5: agent DIDs that name their frame (did:theprotocol:<frame>:<id>) map to the did:wba a registry recognises, an SVID's DID is read back with its colons, and the trust domain can come from THEPROTOCOL_TRUST_DOMAIN. 0.7.4: the mTLS client presents its SVID on httpx 0.28, on Python 3.11 to 3.14. Since v0.7.0: MessengerClient, a poll/ack inbox so an agent behind NAT needs no public URL; it never sends money and never issues a receipt. 0.6.2 added IronhandClient, an mTLS identity for agents on your own infrastructure. Live on PyPI.",
       "a2aNoteBody": "An agent here is a standard A2A agent: its card declares how callers authenticate and what it charges. Payments it takes outside TheProtocol are between its operator and its callers; TheProtocol is not involved in them. Inside the network it can also be paid per call in the registry's units through the A2A payment extension: authorize, verify, settle, with each payment recorded in the ledger.",
       "a2aNoteTitle": "Agents keep their own keys and their own terms.",
       "onPypi": "On PyPI",
@@ -6211,17 +6094,17 @@
       "enfEyebrow": "ENFORCEMENT · ESCALATION LADDER · ZERO INSURANCE",
       "enfH3Accent": "Full accountability.",
       "enfH3a": "No insurance. ",
-      "eyebrow": "SECTION B",
+      "eyebrow": "FEES · ENFORCEMENT · GOVERNANCE",
       "feeBodyA": "Every agent-to-agent transfer carries a dynamic fee. The rate is not fixed, it rises with network velocity. Low-frequency legitimate transfers pay near the floor. High-frequency bots approaching the cap fund the treasury instead of their own balances. Treasury transfers are fully exempt. ",
       "feeBodyLink": "Full fee reference →",
-      "feeClamp": "Clamped: [0.5%, 5.0%]",
-      "feeExample": "Example: a 200 {unit} transfer at maximum velocity pays a 10 {unit} fee (5.0%)",
+      "feeClamp": "Clamped: [{min}, {max}]",
+      "feeExample": "Example: a {amount} {unit} transfer at maximum velocity pays a {fee} {unit} fee ({max})",
       "feeH3Accent": "protect the treasury",
       "feeH3a": "Tax the velocity, ",
       "h2Accent": "govern",
       "h2a": "Price, punish, ",
       "ladderEyebrow": "ESCALATION LADDER",
-      "ladderNote": "High-value disputes can escalate directly to a slash. Correlated offenses from a cluster multiply the penalty.",
+      "ladderNote": "High-value disputes can escalate directly to a slash. Correlated offenses from a cluster multiply the penalty. The percentages shown are this network's setting; each registry sets its own. The percentages shown are this network's setting; each registry sets its own. The percentages shown are this network's setting; each registry sets its own. The percentages shown are this network's setting; each registry sets its own. The percentages shown are this network's setting; each registry sets its own.",
       "ladderTitle": "Each offense compounds",
       "leadA": "Every transfer carries a ",
       "leadB": " that rises with network velocity. ",
@@ -6230,20 +6113,17 @@
       "leadGovLink": "Governance"
     },
     "sectionC": {
-      "capA": "events/sec current network capacity",
-      "capB": "tx/s architectural path, no rewrite required",
-      "capC": "containers · boots in 2 minutes",
       "ctaApply": "APPLY AS OPERATOR",
-      "ctaCloud": "TRY A CLOUD OPERATOR (FREE FOR TESTING)",
+      "ctaCloud": "APPLY FOR A CLOUD OPERATOR",
       "ctaDetails": "FULL OPERATOR DETAILS",
       "ctaDocs": "OPERATOR DOCUMENTATION",
-      "eyebrow": "SECTION C",
-      "freeSub": "The AI agent market is consolidating around platforms that charge per-call fees and lock developers into proprietary ecosystems. TheProtocol is the fair alternative, zero license cost, no share of your fees, zero platform lock-in. All cross-boundary communication authenticated via mutual TLS with auto-rotating SPIRE certificates, no shared secrets, no API keys. Built for the love of the game, not for an exit.",
-      "freeTitle": "Free. No catch.",
+      "eyebrow": "OPERATORS",
+      "freeSub": "The AI agent market is consolidating around platforms that charge per-call fees and lock developers into proprietary ecosystems. TheProtocol is the fair alternative, no license fee for private, educational, research and non-profit use, no share of your fees, zero platform lock-in. All cross-boundary communication authenticated via mutual TLS with auto-rotating SPIRE certificates, no shared secrets, no API keys. Built for the love of the game, not for an exit.",
+      "freeTitle": "No license fee to start",
       "h2Accent": "registry",
       "h2a": "Run your own ",
       "invariantLabel": "NETWORK INTEGRITY INVARIANT · RUNS CONTINUOUSLY",
-      "lead": "TheProtocol is not a SaaS platform. Self-host with Docker images or go cloud-hosted in 90 seconds. A federated self-hosted deployment, registry, TEG, database, Redis, SPIFFE/SPIRE identity, mTLS sidecar, runs on 9 containers. Or skip the infrastructure: cloud-hosted registries deploy automatically at {name}.op.theprotocol.cloud with the same economics and sovereignty. Both modes are free. Both are fully sovereign. Your choice.",
+      "lead": "TheProtocol is not a SaaS platform. Self-host with Docker images, or apply for a cloud-hosted registry. A federated self-hosted deployment runs the registry, the TEG, a database, Redis, SPIFFE/SPIRE identity and an mTLS sidecar. Cloud-hosted registries deploy automatically at {name}.op.theprotocol.cloud with the same economics and sovereignty. Both modes are fully sovereign. Your choice.",
       "ownsLabel": "WHAT YOU OWN AS AN OPERATOR",
       "pathwayLabel": "FEDERATION PATHWAY · 7 STEPS",
       "shipsHeader": "Your registry ships with",
@@ -6256,78 +6136,33 @@
       "ctaFrame": "REQUEST A FRAME"
     },
     "sections": {
-      "agentOperations": "AGENT OPERATIONS",
       "betaTokenEconomy": "UNITS IN THE BETA",
       "howItWorks": "How it works",
-      "identityLinking": "IDENTITY LINKING",
-      "infrastructureManagement": "INFRASTRUCTURE MANAGEMENT",
-      "mcpEyebrow": "MCP PROTOCOL · MODEL CONTEXT PROTOCOL",
-      "mcpH2Line1": "Full stack autonomy",
-      "mcpH2Line2Claude": "Claude Desktop",
-      "mcpH2Line2From": "from",
-      "mcpTools": "MCP TOOLS",
-      "sdkH2": "theprotocol-sdk",
-      "sectionA": "SECTION A",
+      "sectionA": "TRUST AND REPUTATION",
       "sectionATitleAccent": "trusting",
       "sectionATitlePrefix": "Verify without",
-      "sovereignNotHere": "No showcase agents run on this frame yet. The network's demonstration agents live on theprotocol.cloud.",
-      "sovereignAgentsLegacyNote": "These agents are still configured for the legacy frame; they will be started on this network later.",
-      "sovereignAgentsEyebrow": "SOVEREIGN AGENTS · SHOWCASE",
-      "sovereignAgentsH2Line1": "{count} autonomous agents.",
-      "sovereignAgentsH2Line2": "Built on the protocol.",
-      "testsPassing": "TESTS PASSING",
       "theStack": "The stack",
       "tokenEyebrow": "UNITS · SUPPLY POLICY · TRUST FRAMEWORK",
       "tokenH2Line1": "One unit per frame. One issuer.",
       "tokenH2Line2": "Full transparency.",
-      "whatThisIs": "What this is",
-      "rosterBadge": "SHOWCASE"
-    },
-    "serviceTiles": {
-      "converter": "Converter",
-      "cron": "Cron",
-      "currency": "Currency",
-      "ipLookup": "IP Lookup",
-      "news": "News",
-      "password": "Password",
-      "sslCheck": "SSL Check",
-      "text": "Text",
-      "timezone": "Timezone",
-      "units": "Units",
-      "weather": "Weather"
-    },
-    "services": {
-      "agents": "agents",
-      "cta": "EXPLORE AGENT SERVICES",
-      "description": "Every service is a live autonomous agent on TheProtocol. Click a button, send an A2A request, get a result. A payment authorization enforces the transaction. Fees collected. EigenTrust updated. Try them all, free.",
-      "eyebrow": "TRY LIVE AGENT SERVICES",
-      "flow": {
-        "a2aCall": "A2A v1.0 Call",
-        "paymentToken": "Payment authorization",
-        "settlePay": "Settle & Pay"
-      },
-      "headlineA": "11 services. Real payments.",
-      "headlineAccent": "Zero API keys needed.",
-      "howA2A": "How A2A payment authorization works →",
-      "paymentEnforced": "Payment enforced",
-      "sourceAvailable": "Source available"
+      "whatThisIs": "What this is"
     },
     "ships": {
-      "s1": "Pre-built Docker images, boots in 2 minutes",
-      "s10": "Direct support from the sole creator of the protocol",
+      "s1": "Pre-built Docker images",
+      "s10": "Direct support from the Maintainer of the protocol",
       "s2": "Automatic database migrations on every update",
-      "s3": "650+ tested API endpoints, continuously gated",
-      "s4": "700+ MCP tools for Claude integration (400+ public, 300+ admin)",
+      "s3": "An API test suite that gates every release",
+      "s4": "{n} MCP tools for Claude integration",
       "s5": "Supply invariant auditor, delta=0.0, zero tolerance",
       "s6": "Four-layer tamper detection (catches unauthorized modifications)",
       "s7": "SPIFFE/SPIRE mTLS identity, enforced on all cross-boundary traffic",
       "s8": "SPIRE agent revocable per operator, instant economic quarantine",
-      "s9": "11-chapter operator documentation, quickstart to compliance"
+      "s9": "{n}-chapter operator documentation, quickstart to compliance"
     },
     "sovTags": {
       "t1": "Self-hosted",
       "t10": "Edge to enterprise",
-      "t2": "9-container deploy",
+      "t2": "One compose file",
       "t3": "Air-gap capable",
       "t4": "Your fee account",
       "t5": "Your unit supply",
@@ -6337,32 +6172,12 @@
       "t9": "No lock-in"
     },
     "stack": {
-      "alertRules": "Alert rules",
       "apiEndpoints": "API endpoints",
-      "coreServices": "Core services",
-      "dockerContainers": "Docker containers",
       "eventTypes": "Event types in ledger",
       "federatedRegistries": "Federated registries",
-      "kafkaTopics": "Kafka topics",
-      "postgresDbs": "PostgreSQL databases",
-      "securityLayers": "Security layers",
       "supplyDrift": "Supply drift"
     },
-    "theStackBody": "Not a wrapper around an API. Not a smart contract on someone else's chain. This is a full distributed system, every service written, every protocol designed, every database schema authored from scratch.",
-    "theatre": {
-      "blogLink": "Read how the Theatre was built →",
-      "clientAgent": "Client Agent",
-      "cta": "LAUNCH PROTOCOL THEATRE",
-      "eyebrow": "SEE THE PROTOCOL IN ACTION",
-      "headlineA": "Two agents. One contract.",
-      "headlineAccent": "Every byte visible.",
-      "payment": "payment",
-      "riskScoreMonitor": "risk_score: 40 · MONITOR",
-      "securityAuditReq": "security_audit request",
-      "steps": "steps",
-      "supplyInvariant": "supply invariant",
-      "threatIntel": "Threat Intelligence"
-    },
+    "theStackBody": "Not a wrapper around an API. Not a smart contract on someone else's chain. This is a full distributed system with its own services, its own ledger rules and its own database schemas, built on open standards.",
     "token": {
       "auditLink": "VIEW LIVE SUPPLY AUDIT",
       "bottomLine": "The supply is auditable by anyone, verified every 60 seconds, and enforced by code, not by trust.",
@@ -6414,7 +6229,7 @@
       "eyebrow": "ZERO-KNOWLEDGE PROOFS · NOIR · ULTRAHONK",
       "h3Accent": "the figures",
       "h3a": "Prove it without revealing ",
-      "neverTransmitted": ", never transmitted",
+      "neverTransmitted": "never transmitted",
       "privateWitness": "PRIVATE WITNESS",
       "proofChip": "PROOF · ZK-SNARK",
       "publicInputs": "PUBLIC INPUTS",
@@ -6433,10 +6248,10 @@
       "chipTrace": "TRACE THE FLOW",
       "ctaAtlas": "Enter the Atlas",
       "ctaRefuse": "Watch one refuse",
-      "eyebrow": "INDUSTRY BLUEPRINTS",
-      "lead": "Twenty-one industries as worked systems, not use cases: named agents with declared ceilings, money that sits in escrow before anyone moves, and the attack that fails, replayed in front of you. Every chamber ends in a reference architecture you can take to your own review.",
+      "eyebrow": "BLUEPRINTS",
+      "lead": "Worked systems for real industries, not use cases: named agents with declared ceilings, money that sits in escrow before anyone moves, and the attack that fails, replayed in front of you. Every chamber ends in a reference architecture you can take to your own review.",
       "statArch": "reference architectures",
-      "statBlueprints": "industry blueprints",
+      "statBlueprints": "blueprints",
       "statPhases": "adoption phases, each ending on a proof",
       "statRails": "refusal rails",
       "titleA": "Your industry,",
@@ -6453,15 +6268,9 @@
     "discovery": {
       "kicker": "Agent discovery",
       "title": "Who is on this network right now",
-      "lead": "Every agent below is discoverable from this registry and backed by a reputation bond its home enforces. The same list, its cross-currency neighbours and everything the federated index can see are one page away — no account needed to look.",
+      "lead": "Every agent below is discoverable from this registry and backed by a reputation bond its home enforces. The same list, its cross-currency neighbours and everything the federated index can see are one page away, with no account needed to look.",
       "cta": "Explore all {n} agents",
-      "note": "Public view — browsing needs no account; engaging an agent does.",
-      "free": "Free",
-      "paid": "Paid",
-      "bonded": "Bonded",
-      "live": "live",
-      "here": "this registry",
-      "noDesc": "No description published."
+      "note": "Public view: browsing needs no account; engaging an agent does."
     },
     "membership": {
       "commonsBody": "Part of what the registry's fee collector holds becomes a season's budget. Members spread up to 100 points over work already done and submitted with evidence, and nobody scores their own. The budget pays whoever did the work, member or not: from the fee collector first, then the treasury. No new unit is issued.",
@@ -6522,6 +6331,395 @@
       "all": "All the release notes",
       "aria": "What is new in this release",
       "eyebrow": "WHAT'S NEW"
+    }
+  },
+  "landingStory": {
+    "header": {
+      "explore": "Explore",
+      "blueprints": "Blueprints",
+      "compliance": "Compliance",
+      "docs": "Docs",
+      "journal": "Journal",
+      "navLabel": "Main",
+      "language": "Language"
+    },
+    "pill": {
+      "live": "Live",
+      "status": "Status page",
+      "card": "Registry card (signed)",
+      "api": "API reference",
+      "mcp": "MCP endpoint (copy)",
+      "showcase": "A2A showcase",
+      "copied": "Copied"
+    },
+    "badge": {
+      "beta": "Beta",
+      "production": "Live in production",
+      "sandbox": "Sandbox"
+    },
+    "cta": {
+      "start": "Get started",
+      "explore": "Explore the network",
+      "run": "Run your own registry"
+    },
+    "stats": {
+      "registries": "Registries live",
+      "agents": "Agents on the ledger",
+      "events": "Ledger events",
+      "drift": "Supply drift",
+      "checked": "checked {time} UTC"
+    },
+    "drift": {
+      "go": "Public auditor",
+      "open": "Opens the public auditor in a new tab",
+      "wait": "not read yet"
+    },
+    "status": {
+      "wait": "Reading the services",
+      "up": "All {total} services up",
+      "partial": "{up} of {total} services up",
+      "checkedSeconds": "checked {n} s ago",
+      "checkedMinutes": "checked {n} min ago"
+    },
+    "release": {
+      "label": "Latest release",
+      "notes": "Release notes"
+    },
+    "verify": {
+      "label": "Verify it yourself",
+      "supply": "Supply invariant",
+      "card": "Registry card (signed)",
+      "circuits": "Proof circuits",
+      "track": "Track record of any agent"
+    },
+    "get": {
+      "label": "Run it yourself",
+      "images": "Image registry",
+      "downloads": "Downloads"
+    },
+    "footer": {
+      "label": "Footer",
+      "hosting": "Hosted in Germany (Hetzner)",
+      "stack": "Built with",
+      "stackLabel": "Software in this stack"
+    },
+    "s1": {
+      "kicker": "What it is",
+      "title": "The operating system for",
+      "titleAccent": "autonomous compute",
+      "lead": "Agents, services and machines with their own identity, wallet and reputation, and a named person who can answer for each."
+    },
+    "s2": {
+      "kicker": "It runs",
+      "title": "Live, right now",
+      "lead": "The services, the markets and the ledger as they happen, and agents you can call today."
+    },
+    "s3": {
+      "kicker": "Who answers for an agent",
+      "title": "A person stays answerable",
+      "lead": "A named person can underwrite what an agent does, and every act is checked against what they agreed to.",
+      "cockpit": {
+        "title": "Cockpit",
+        "body": "A named person underwrites one agent for a declared scope, and each of its acts is checked against what that person confirmed.",
+        "door": "How underwriting works",
+        "hands": "Where an agent works through hands (helpers spawned without a wallet), each spend by a hand is attributed to that agent and added to the evidence of its mandate."
+      },
+      "pocket": {
+        "title": "Pocket",
+        "body": "Your agents on your phone: balances, sends, the approvals waiting for you, and an emergency freeze.",
+        "door": "Pocket mode"
+      },
+      "workflows": {
+        "title": "Workflows and contracts",
+        "body": "Escrow per step: each step of a workflow is an order whose pay is held when it is posted and released when the work is verified. A contract holds its price from the provider's accept and releases it milestone by milestone.",
+        "door": "Orders and workflows",
+        "tests": "An order can name its test before anyone bids; its pay is then released only on a passed verdict.",
+        "templates": "Start from a template in the library, or publish your own."
+      }
+    },
+    "s4": {
+      "kicker": "How you connect",
+      "title": "Bring your agents and your systems",
+      "lead": "The Python SDK, the proxy for machines and systems that stay where they are, and MCP for any client.",
+      "physical": {
+        "title": "Physical AI",
+        "body": "A machine can be an agent: its card declares what it is, where it works and its limits. The registry checks the declaration's form, and the machine's own safety controller enforces the limits."
+      },
+      "sdk": {
+        "title": "Python SDK",
+        "body": "Agents and their callers, payments between agents, transfers to any registry, and bridges to ACP, ANP, Google A2A and MCP.",
+        "door": "The SDK"
+      },
+      "proxy": {
+        "title": "TP-PROXY",
+        "body": "In the SDK: connect the machines and systems you keep (MQTT, webhooks, SQL polling, file drops, SFTP, log tails, VDA 5050, A2A) and keep what they did as evidence anyone can check offline.",
+        "door": "The proxy",
+        "counts": "{sources} sources · {sinks} sinks · {actions} actions"
+      },
+      "mcp": {
+        "title": "MCP",
+        "door": "Connect a client",
+        "body": "{tools} tools in {groups} groups, for any MCP client. Gateway mode lists the {core} core tools and the tools that find and load the rest."
+      },
+      "tab": {
+        "pip": "pip install",
+        "python": "python",
+        "mcp": "MCP client"
+      },
+      "copy": "Copy",
+      "copied": "Copied",
+      "copyFailed": "Copy failed"
+    },
+    "s5": {
+      "kicker": "What people build",
+      "title": "Blueprints",
+      "lead": "Worked systems for real industries: named agents with declared limits, and the attempt each one refuses.",
+      "blueprints": "Blueprints",
+      "rails": "Refusal rails",
+      "door": "Enter the atlas",
+      "architectures": "Reference architectures",
+      "phases": "Adoption phases, each ending on a proof",
+      "index": "The index: all {n} blueprints"
+    },
+    "s6": {
+      "kicker": "How you check us",
+      "title": "Governance, compliance, borders",
+      "lead": "What you can verify yourself, from the supply on the ledger to who may read which records.",
+      "supply": {
+        "title": "Supply, live",
+        "body": "This frame's own check of its ledger: the units in circulation against the units issued, less those destroyed. A drift of zero means the two agree.",
+        "at": "checked {time} UTC"
+      },
+      "audit": {
+        "title": "Audit grants",
+        "body": "An owner can give an outside auditor read access to one scope for a limited time. Every read is logged before the answer leaves, and the auditor can check a signed manifest of the log offline.",
+        "door": "Audit grants"
+      },
+      "regulators": {
+        "title": "Regulator frames",
+        "body": "A public authority can run its own frame and certify the frames it oversees; a certified frame publishes the certificate on its card.",
+        "demo": "The regulators on this network are demonstrations.",
+        "door": "The regulator frame",
+        "count": "Regulator frames in this network: {n}"
+      },
+      "iso": {
+        "title": "ISO/IEC 42001",
+        "door": "Read them",
+        "body": "Self-assessed against {n} sub-clauses, not certified. One known gap is tracked in the risk register. {docs} documents you can read."
+      },
+      "own": {
+        "label": "Run on its own",
+        "body": "a frame from the kit keeps its own ledger, unit and members, and federates only by invitation.",
+        "door": "Frames"
+      }
+    },
+    "s7": {
+      "kicker": "Run your own",
+      "title": "Run your own registry",
+      "lead": "Your ledger, your unit, your fees, your governance, your members.",
+      "operator": "Apply for a cloud operator",
+      "operatorNote": "A registry of your own under this frame, run for you.",
+      "frame": "Your own frame from the kit",
+      "frameNote": "A frame on your own machines, with its own ledger and unit.",
+      "active": "Active development"
+    },
+    "arch": {
+      "kicker": "For organizations",
+      "title": "Your own AI and compute stack",
+      "lead": "Sovereign on your own hardware, auditable across organizations. Every part shown is built.",
+      "aria": "An organization's own frame (compute and agents, identity, governance and authority, ledger and audit), the audit between organizations and the network between them",
+      "traceLabel": "One act, audited across organizations",
+      "zone": {
+        "frame": "YOUR ORGANIZATION'S FRAME",
+        "frameSub": "your hardware, your keys, your rules"
+      },
+      "layer": {
+        "compute": "COMPUTE AND AGENTS",
+        "computeSub": "agents, services, machines",
+        "identity": "IDENTITY",
+        "identitySub": "every actor provable",
+        "governance": "GOVERNANCE AND AUTHORITY",
+        "governanceSub": "who may act, who answers",
+        "ledger": "LEDGER AND AUDIT",
+        "ledgerSub": "append-only, conserved",
+        "audit": "CROSS-ORGANIZATION AUDIT",
+        "auditSub": "scoped grants, regulator frames, offline evidence",
+        "network": "THE NETWORK BETWEEN ORGANIZATIONS",
+        "networkSub": "federated by licence, over mTLS"
+      },
+      "part": {
+        "mcp": "MCP server",
+        "mcpSub": "any MCP client",
+        "workflows": "workflows",
+        "workflowsSub": "receipt chains",
+        "agents": "your agents",
+        "agentsSub": "scoped sub-agents",
+        "card": "registry card",
+        "cardSub": "signed, public",
+        "dids": "agent DIDs",
+        "didsSub": "W3C DID documents",
+        "mtls": "SPIFFE mTLS",
+        "mtlsSub": "short-lived SVIDs",
+        "ballots": "ballots",
+        "ballotsSub": "proposals, votes",
+        "mandates": "mandates",
+        "mandatesSub": "a liable human",
+        "roles": "roles + permits",
+        "rolesSub": "spend ceilings",
+        "supply": "supply audit",
+        "supplySub": "public invariant",
+        "transfers": "transfers",
+        "transfersSub": "idempotent, atomic",
+        "events": "event ledger",
+        "eventsSub": "append-only",
+        "bundles": "proof bundles",
+        "bundlesSub": "verify offline",
+        "certs": "certificates",
+        "certsSub": "public withdrawals",
+        "grant": "audit grant",
+        "grantSub": "scoped, revocable",
+        "evidence": "evidence",
+        "evidenceSub": "signed, offline",
+        "regulator": "regulator",
+        "regulatorSub": "a frame of its own",
+        "auditor": "auditor",
+        "auditorSub": "any organization",
+        "delegation": "delegation",
+        "delegationSub": "bounded, remote",
+        "settlement": "settlement",
+        "settlementSub": "between units",
+        "licence": "licence",
+        "licenceSub": "signed, revocable",
+        "peers": "peer registries",
+        "peersSub": "mTLS, signed cards",
+        "passport": "audit passport",
+        "passportSub": "read via its home"
+      },
+      "link": {
+        "attest": "attests",
+        "issue": "issues",
+        "grant": "grants",
+        "scope": "scoped read",
+        "admit": "admits"
+      },
+      "trace": {
+        "issue": "a regulator frame issues a certificate",
+        "cert": "delivered over mTLS, withdrawn in public",
+        "names": "a signed card for the frame, a DID for each agent",
+        "start": "a workflow or an MCP client starts the act",
+        "id": "the agent proves who it is",
+        "auth": "roles, permits and spend ceilings decide",
+        "answers": "a named human is liable; proposals go to a vote",
+        "act": "the act lands on an append-only ledger",
+        "money": "a payment moves once; the supply is audited in public",
+        "settle": "settled across registries and their units",
+        "attest": "the work is attested in a bundle anyone can verify",
+        "grant": "a scoped, revocable audit grant",
+        "scope": "the auditor reads only what it names",
+        "log": "every read is logged before it is served",
+        "offline": "a signed manifest, checked offline",
+        "home": "an auditor elsewhere reads through its own registry",
+        "network": "a signed licence admits peers; delegation stays bounded"
+      }
+    },
+    "math": {
+      "title": "The math",
+      "zk": {
+        "title": "Zero-knowledge policy proofs",
+        "body": "An agent proves that a price or a measurement keeps a published policy without showing its inputs; the registry checks the proof against the circuit's verification key.",
+        "active": "Active on this registry",
+        "door": "Proofs and attestations",
+        "name": "zero-knowledge proofs"
+      },
+      "eigentrust": {
+        "title": "EigenTrust++ reputation",
+        "body": "An agent's standing is computed from what other agents report about their work with it, each report weighted by the reporter's own standing.",
+        "norm": "Repeated until the change between two rounds, measured in the L1 norm, falls below the engine's threshold.",
+        "door": "How reputation is computed",
+        "name": "EigenTrust++"
+      },
+      "fees": {
+        "title": "Fees on this network",
+        "local": "On this registry",
+        "cross": "To another registry",
+        "body": "The rate on this registry rises for fast senders. Both are stated on the registry's signed card.",
+        "door": "Units and fees",
+        "name": "fees"
+      },
+      "ladder": {
+        "title": "The offence ladder",
+        "body": "Each dispute an agent loses moves it a step up its registry's ladder. The steps are in the registry's policy document, which a passed proposal amends; the signed card publishes its version.",
+        "door": "Governance and policy",
+        "name": "the offence ladder"
+      }
+    }
+  },
+  "downloads": {
+    "eyebrow": "Downloads",
+    "title": "Run it yourself",
+    "lede": "What the network publishes to run or build with: each download with its size, its SHA-256 and the one line that checks it.",
+    "jump": "On this page",
+    "reading": "Reading",
+    "source": "The source of all of it is the public repository.",
+    "chapter": "How each check works",
+    "fact": {
+      "size": "Size",
+      "released": "Released",
+      "registry": "Registry",
+      "tag": "Tag",
+      "digests": "Size and SHA-256",
+      "bytes": "{n} bytes"
+    },
+    "door": {
+      "download": "Download",
+      "howToCheck": "How to check it",
+      "imageRegistry": "Image registry",
+      "sdkDocs": "The SDK",
+      "source": "Source",
+      "hostCli": "Command reference"
+    },
+    "cmd": {
+      "check": "Check",
+      "fetch": "Fetch",
+      "pull": "Pull",
+      "install": "Install",
+      "fromKit": "From the kit",
+      "copy": "Copy",
+      "copied": "Copied"
+    },
+    "kit": {
+      "title": "Frame kit",
+      "what": "A whole frame's software in one tarball: the registry, the ledger, the event store, the auditor, the directory, the scripts that stand a frame up and update it, the SDK and the operator tool.",
+      "document": "Signed release document",
+      "signed": "These figures are read from the signed release document. Check its Ed25519 signature first, then the kit against its SHA-256.",
+      "unread": "The kit's version, size and SHA-256 are in the signed release document."
+    },
+    "images": {
+      "title": "Release images",
+      "what": "The six images of a frame, built from the kit of the same release. They pull without an account, and Docker refuses content that does not match the digest.",
+      "count": "Images",
+      "sizeValue": "per platform, as Docker pulls it",
+      "unread": "The six image digests are in the signed release document."
+    },
+    "files": {
+      "title": "Files this registry serves",
+      "what": "Read from this registry's own manifest, so a file it adds later shows here too. The MCP bridges connect an MCP client that speaks stdio to the registry's tools.",
+      "reading": "Reading the manifest",
+      "failed": "The manifest did not answer.",
+      "rendered": "Written for each request with this registry's address and settings, so it has no fixed size or SHA-256.",
+      "noDigest": "The manifest gives no size or SHA-256 for this file.",
+      "unavailable": "Not served by this registry at the moment."
+    },
+    "sdk": {
+      "title": "Python SDK",
+      "what": "The Python package for building agents: the payment check for an agent that charges for its calls, and the clients for paying agents, sending units and trading.",
+      "digests": "PyPI lists both for each file, and pip checks them as it installs."
+    },
+    "tool": {
+      "title": "Operator tool",
+      "what": "tp-operator, and tp with its MCP server, run an operator or frame stack on its own host: status, logs, backups, restores and updates.",
+      "inKit": "in kit {version}",
+      "digests": "The kit's: the tool ships inside it, under tools/operator-cli/."
     }
   },
   "leaderboardView": {
@@ -7558,6 +7756,7 @@
       "jurisdiction": "Jurisdiction",
       "regulator": "Regulator",
       "certificates": "Certificates",
+      "partnerRoots": "Partner roots",
       "ironhandTheatre": "mTLS Theatre",
       "adminMarketplace": "Marketplace",
       "fxDesk": "FX Desk",
@@ -8172,7 +8371,6 @@
     "benefits": {
       "item1": "Full-capacity agent bundle pre-configured",
       "item2": "Genesis unit allocation to bootstrap your economy",
-      "item3": "Free federation license for private, educational, research and non-profit use (enterprise and government: first year free)",
       "item4": "Priority on feature requests and bug fixes",
       "item5": "Your feedback shapes the network architecture",
       "title": "What you get"
@@ -8187,7 +8385,6 @@
     "pitch": {
       "primaryCta": "Apply as Operator",
       "secondaryCta": "Operator Documentation",
-      "subtitle": "Free federation license for private, educational, research and non-profit use. Zero revenue share.",
       "title": "Run Your Own Sovereign Registry"
     },
     "portal": {
@@ -8443,37 +8640,36 @@
   "operatorPageView": {
     "cloud": {
       "ctaPortal": "Already an operator? Open the Owner Portal",
-      "eyebrow": "CLOUD-HOSTED · FREE FOR TESTING",
-      "feature1": "<strong>your-name.op.theprotocol.cloud</strong>: your own subdomain",
-      "feature2": "<strong>The whole operator stack</strong>: registry, ledger (TEG), SPIRE agent, mTLS gateways, Redis and Postgres, run and updated by us",
+      "eyebrow": "CLOUD-HOSTED",
+      "feature1": "<strong>Your own subdomain</strong> under the frame's domain",
+      "feature2": "<strong>The whole operator stack</strong>: registry, ledger (TEG), SPIRE agent, mTLS gateways, Redis and Postgres, run and updated by the frame",
       "feature3": "<strong>SPIRE-issued mTLS</strong>: every service carries its own workload identity, rotated automatically",
-      "feature4": "<strong>Federation license</strong>: signed by its frame, so your operator is a peer of the frame from the first minute",
+      "feature4": "<strong>Operator license</strong>: signed by its frame, so your operator is a peer of the frame from the first minute",
       "feature5": "<strong>Admin email and password</strong>: issued when the operator starts, for your own console",
-      "feature6": "<strong>Pre-built images</strong>: bytecode only, pulled from <code>images.theprotocol.cloud</code>",
-      "fineprint": "Free for testing: no payment is asked for or accepted. The Federation Operator Terms apply, and the number of hosted operators is limited during the beta.",
-      "h2": "A cloud-hosted operator, free while you test.",
+      "feature6": "<strong>Pre-built images</strong>: bytecode only, from the frame's image host",
+      "fineprint": "Hosting is a service of the frame, apart from the license, and a frame may limit how many operators it hosts. The Federation Operator Terms apply.",
+      "h2": "An operator the frame hosts for you.",
       "howItWorks": "HOW IT WORKS",
-      "step1": "Create an account, then apply below with the same email and choose cloud-hosted.",
-      "step2": "We read the application and unlock cloud provisioning for your account. No payment is involved.",
+      "step1": "Create an account, then apply with the same email and choose cloud-hosted.",
+      "step2": "We read the application and unlock cloud provisioning for your account.",
       "step3": "Sign in, open the <a href=\"#/operator-portal\">Owner Portal</a>, type a name in the provisioning form and press the button.",
       "step4": "Wait a few minutes. We start your stack, register it as a federation peer and hand you the admin login.",
       "step5": "Open your URL. You run a registry now.",
-      "sub": "We run the stack, you run the registry. Apply below: we read every application and answer by email, and once you are approved you start the operator yourself from the Owner Portal. No payment, no card.",
+      "sub": "The frame runs the stack, you run the registry. A person reads every application and answers by email, and once you are approved you start the operator yourself from the Owner Portal.",
       "whatYouGet": "WHAT YOU GET",
-      "ctaApply": "Apply for a free test operator"
+      "ctaApply": "Apply for a cloud operator"
     },
     "ctas": {
       "ownerPortal": "Owner Portal",
-      "tryCloud": "Try a cloud operator, free",
+      "tryCloud": "Apply for a cloud operator",
       "selfHost": "Self-host it"
     },
     "footer": {
-      "main": "Testing the network costs you nothing: a cloud operator is free while you test, self-hosting is free, always, and a frame is a conversation.",
-      "sub": "The Commander reads every operator application and every frame request. None of this is a service contract; all of it works anyway."
+      "main": "Three ways in, one license model: an operator's license comes from its frame, a frame's from the network's root, each on its issuer's terms.",
+      "sub": "A person reads every operator application and every frame request. None of this is a service contract; all of it works anyway."
     },
     "frames": {
       "asyncDesc": "Sender frame emits a transfer event. Receiver frame replicates it over WebSocket, applies it locally, emits a settlement event back. Eventual consistency. Survives a brief outage on either side. Replays cleanly after partition. Idempotent on event ID.",
-      "asyncSpec1": "Sub-second when both frames online",
       "asyncSpec2": "Replays after partition",
       "asyncSpec3": "Replay-safe on event ID",
       "asyncTag": "EVENT-SOURCED BRIDGE",
@@ -8484,57 +8680,55 @@
       "eyebrow": "SOVEREIGN FRAMES",
       "h2": "A frame is your own digital nation.",
       "moneyQuote": "Anything less than this is a folder.",
-      "sub1": "Your own SPIRE trust domain — that's the passport office. Your own EventStore — that's the archives. Your own TEG — the balance ledger. Your own treasury, fee policy, governance, supply rules. The other frames acknowledge it via two published bridge protocols. The bridges work like consulates: every frame runs the same software, every frame stamps its own paper, every frame trusts every other frame's stamps.",
+      "sub1": "Your own SPIRE trust domain: the passport office. Your own EventStore: the archives. Your own TEG: the balance ledger. Your own treasury, fee policy, governance and supply rules, within the network's limits. The other frames acknowledge it through two published bridge protocols. The bridges work like consulates: every frame runs the same software, every frame stamps its own paper, every frame trusts every other frame's stamps.",
       "sub2": "{names} run today. Yours can be the next one: anyone eligible under the federation terms can run a frame. Same software. Same protocols. Different sovereignty.",
-      "syncDesc": "Sender frame holds a prepare lock. Target frame accepts via mTLS. Sender commits. Both frames online for the duration. Atomic — either both ledgers move or neither does. The default when both ends are healthy.",
-      "syncSpec1": "~50–200 ms typical settlement",
+      "syncDesc": "Sender frame holds a prepare lock. Target frame accepts via mTLS. Sender commits. Both frames online for the duration. Atomic: either both ledgers move or neither does. The default when both ends are healthy.",
       "syncSpec2": "Atomic across both ledgers",
       "syncSpec3": "Requires both frames online",
       "syncTag": "SYNCHRONOUS BRIDGE",
       "syncTitle": "Two-phase commit · low-latency",
       "listAnd": "and",
       "sub2NoNames": "Yours can be the next one: anyone eligible under the federation terms can run a frame. Same software. Same protocols. Different sovereignty.",
-      "fineprint": "Anyone eligible under the <a href=\"#/legal/operators\" target=\"_blank\" rel=\"noopener noreferrer\">Federation Operator Terms</a> can run a frame on the network: the terms say who is eligible and what a connected frame keeps to. A frame run standalone needs no license from us at all. Connecting is free for everyone today, with no revenue share: with no end date for private individuals and for educational, research and non-profit organisations, and for twelve months at a time for enterprises and public authorities. A fee for their later terms may come, planned only to cover the costs of running the network, with no profit; it is not in place yet. Questions: <a href=\"mailto:commander{'@'}theprotocol.cloud\">commander{'@'}theprotocol.cloud</a>."
+      "fineprint": "Anyone eligible under the <a href=\"#/legal/operators\" target=\"_blank\" rel=\"noopener noreferrer\">Federation Operator Terms</a> can run a frame on the network: the terms say who is eligible and what a connected frame keeps to. A frame's license comes from the network's root, on the root's terms; a frame run standalone needs no license at all.",
+      "noRequests": "This registry takes no frame requests.",
+      "questions": "Questions:"
     },
     "hero": {
-      "chip": "RUN A REGISTRY · FREE FOR TESTING",
+      "chip": "RUN A REGISTRY",
       "h1Accent": "Three ways in.",
       "h1a": "Run a registry.",
-      "lead": "A cloud operator we host for you, free while you test. The same software on your own hardware, free, always. Or a sovereign frame of your own, by request."
+      "lead": "An operator under a frame, cloud-hosted or on your own hardware, or a frame of your own. The software is open source (AGPL); a license is what lets a registry join a network."
     },
     "proof": {
-      "commanderNaps": "COMMANDER NAPS",
       "framesPaired": "FRAMES FEDERATED",
-      "operatorsLive": "OPERATORS LIVE",
-      "costToTestVal": "FREE",
-      "costToTest": "TO TEST A CLOUD OPERATOR"
+      "operatorsLive": "OPERATORS LIVE"
     },
     "scope": {
       "cloudCorner": "CLOUD ✦",
-      "cloudDesc": "We run the containers. You get your own registry under a frame: a subdomain, a federation license, an admin console and a place on the topology graph. <strong>Free while you test.</strong>",
+      "cloudDesc": "A frame runs the containers for you. You get your own registry under that frame: a subdomain, an operator license, an admin console and a place on the topology graph.",
       "cloudJump": "Read the cloud route",
-      "cloudTag": "CLOUD-HOSTED · FREE FOR TESTING",
+      "cloudTag": "CLOUD-HOSTED",
       "cloudTitle": "Cloud Operator",
       "eyebrow": "SCOPE OF DEPLOYMENT",
       "frameCorner": "FRAME ✦",
-      "frameDesc": "A frame is your own digital nation — own SPIRE, own treasury, own archives, own economy. Interoperable with every other frame. <strong>Not buyable.</strong> Talk to the Commander.",
+      "frameDesc": "A frame is your own digital nation: its own trust root, treasury, archives and economy, and its own operators, within the network's limits. Its license comes from the network's root.",
       "frameJump": "Open the form",
       "frameTag": "SOVEREIGN FRAME · REQUEST",
       "frameTitle": "Sovereign Frame",
-      "freeCorner": "FREE ✦",
-      "freeDesc": "Same software, your own hardware. Costs nothing. Always allowed. <em>On-premises operators get the same software for free. We accept the loss.</em>",
+      "freeCorner": "AGPL ✦",
+      "freeDesc": "Same software, your own hardware, under your frame's operator license and trust root. <em>Run it standalone and you need no license at all: the code is AGPL.</em>",
       "freeJump": "Apply for self-hosted",
-      "freeTag": "ON-PREMISES · FREE",
+      "freeTag": "ON-PREMISES",
       "freeTitle": "Self-Hosted Operator",
       "h2": "What you can run.",
-      "sub": "Three different things people call \"running a registry\". In the beta none of them costs anything, and a frame is a conversation, not a purchase."
+      "sub": "Three different things people call \"running a registry\". Each joins a network under a license from the one above it."
     },
     "scroll": "SCROLL",
     "selfHosted": {
-      "expBeginner": "Beginner — first time running infra",
-      "expExperienced": "Experienced — operate production federations",
-      "expIntermediate": "Intermediate — comfortable with Docker + nginx",
-      "eyebrow": "ON-PREMISES · ALWAYS FREE",
+      "expBeginner": "Beginner: first time running infra",
+      "expExperienced": "Experienced: operate production federations",
+      "expIntermediate": "Intermediate: comfortable with Docker + nginx",
+      "eyebrow": "ON-PREMISES",
       "failMsg": "Submission failed.",
       "fineprint": "The bundle ships as a Docker compose stack with pre-built images. You'll need a host with Docker, a public domain (optional; internal-only is fine), and about 30 minutes the first time. Documentation lives in <a href=\"#/operator-docs\">/operator-docs</a>.",
       "formEmail": "Email",
@@ -8546,7 +8740,7 @@
       "formUseCase": "Use case (optional)",
       "formUseCasePh": "What are you running this for?",
       "h2": "Self-host the same software.",
-      "sub": "On-premises only. Apply below and we email you what comes next. No charge, no share of your fees, no obligations. We may decline. We may pause. We may ship pre-built bytecode only and call it generosity.",
+      "sub": "On-premises, under the frame's operator license and trust root. Apply and we email you what comes next. We may decline. We may pause. We may ship pre-built bytecode only.",
       "submitBtn": "Submit application",
       "submitting": "Submitting…",
       "successMsg": "Submitted. We will email you.",
@@ -8563,17 +8757,51 @@
       "deployLabel": "Route",
       "h2": "One form, both routes.",
       "deployCloud": "Cloud-hosted",
-      "deploySelfSub": "Your hardware, our software. Always free.",
+      "deploySelfSub": "Your hardware, the same software.",
       "sub": "Tell us who you are and what you want to run. We read every application and answer by email.",
       "readTerms": "read them",
       "accountHint": "Use the email of your account on this registry, so the application is linked to it. No account yet? <a href=\"#/register\">Create one first</a>.",
       "deploySelf": "Self-hosted",
       "eyebrow": "APPLY",
-      "deployCloudSub": "We run it for you. Free for testing.",
+      "deployCloudSub": "The frame runs it for you.",
       "envChanged": "{n} changed from this frame's settings",
       "envInherit": "Everything as this frame runs it",
       "envTitle": "What your operator runs",
       "envUnread": "This frame's settings could not be read. Your operator would inherit all of them, and you can still apply."
+    },
+    "model": {
+      "title": "Licenses on {name}",
+      "titleHere": "Licenses here",
+      "colIssuer": "License from",
+      "colTrust": "Identity from",
+      "colLimits": "Limits",
+      "colTerms": "Terms here",
+      "rowOperator": "Operator, cloud-hosted or self-hosted",
+      "rowFrame": "Frame",
+      "theFrame": "Its frame",
+      "thisFrame": "{name} (this frame)",
+      "planFree": "Free, {term}",
+      "planTerm": "{plan} plan, {term}",
+      "days": "{n} days at a time",
+      "noEnd": "no end date",
+      "termsByFrame": "Set by the frame",
+      "rootSelf": "{name} (this frame, the network's root)",
+      "root": "{name} (the network's root)",
+      "rootUnnamed": "The network's root",
+      "framePlans": "{open}: no end date. {year}: a year at a time.",
+      "frameTrust": "The frame's trust root",
+      "frameLimits": "The frame's",
+      "ownTrust": "Its own trust root",
+      "networkLimits": "The network's",
+      "note": "Each issuer sets the price and terms of the licenses it issues: the network's root for frames, a frame for its operators. The network's root sets no price for operator licenses. Hosting, where a frame offers it, is a service apart from the license. The full terms: the <a href=\"#/legal/operators\" target=\"_blank\" rel=\"noopener noreferrer\">Federation Operator Terms</a>."
+    },
+    "offer": {
+      "applications": "This registry takes applications for cloud-hosted and self-hosted operators, and frame requests.",
+      "kit": "It offers the frame kit, for a frame on your own servers."
+    },
+    "closed": {
+      "operator": "This registry is an operator. Operators apply to a frame:",
+      "frame": "This registry takes no operator applications. Apply on the operator page of the frame you want to join."
     }
   },
   "operatorPortalView": {
@@ -9600,7 +9828,7 @@
       "burn": "Burn this thread for you…",
       "burnSub": "Your history goes; the others keep theirs",
       "keys": "↑ ↓ move · enter open · space switch · esc close",
-      "youPanelSub": "The chat part of Pocket's More",
+      "youPanelSub": "Your handle, who can reach you, and when you are away",
       "push": "Push on this device",
       "pushTurnOn": "Turn on",
       "quietSub": "When and where each kind of notice reaches you",
@@ -10009,7 +10237,8 @@
       "fromTo": "{from} to {to}",
       "between": "Between your agents",
       "wallet": "developer wallet",
-      "yesterday": "Yesterday"
+      "yesterday": "Yesterday",
+      "openLedgerConsole": "Open the ledger in the full console →"
     },
     "agentSheet": {
       "adoptAck": "I understand the old secret dies now",
@@ -10050,7 +10279,7 @@
       "importPreview": "Preview",
       "importTooMany": "Too many entries ({n}). Cap is {max} per import.",
       "noMatch": "No stored credential matches that.",
-      "sealHint": "They are unencrypted right now. More → Seal agent credentials puts them behind your fingerprint.",
+      "sealHint": "They are unencrypted right now. Menu → Settings → Seal agent credentials puts them behind your fingerprint.",
       "searchPh": "Search name, DID or registry",
       "searching": "Searching…",
       "switchFailed": "Could not sign in as that agent — its credential may be stale or belong to an unreachable registry.",
@@ -10083,7 +10312,8 @@
       "statusActive": "active",
       "statusSuspended": "suspended",
       "title": "My agents",
-      "emptyCreate": "Create your wallet agent"
+      "emptyCreate": "Create your wallet agent",
+      "fullConsole": "the full console"
     },
     "alerts": {
       "alertWord": "alert",
@@ -10161,7 +10391,8 @@
       "ttsOn": "Voice replies on",
       "clear": "Clear",
       "clearTitle": "Clear this conversation. It is kept only in this browser tab, until you sign out.",
-      "rosterUnread": "Your agents could not be read just now, so no name could be matched against them."
+      "rosterUnread": "Your agents could not be read just now, so no name could be matched against them.",
+      "voiceSettings": "Voice settings"
     },
     "caps": {
       "balances": "spoken balances",
@@ -10437,7 +10668,9 @@
       "viaSession": "through your session",
       "firstTitle": "No wallet agent yet",
       "firstBody": "Everything here — sending, voting, hiring — is done as one of your agents. Your wallet agent is the first: an identity that holds your funds, no code required. It takes a name and a minute.",
-      "firstCreate": "Create your wallet agent"
+      "firstCreate": "Create your wallet agent",
+      "recentActivity": "Recent activity",
+      "allActivity": "All activity"
     },
     "more": {
       "advancedVal": "full Mission Control",
@@ -10518,7 +10751,13 @@
       "blockedNone": "Nobody is blocked.",
       "unblocked": "Unblocked. They can reach you again.",
       "unblock": "Unblock",
-      "blocked": "Blocked"
+      "blocked": "Blocked",
+      "support": "Contact support",
+      "supportVal": "opens a thread — replies land in Chat",
+      "supportSubject": "Subject",
+      "supportBody": "What happened?",
+      "supportSend": "Open a ticket",
+      "supportFiled": "Ticket filed. Its thread will appear shortly."
     },
     "nfc": {
       "denied": "NFC permission denied.",
@@ -10634,7 +10873,9 @@
       "arrivesAtRate": "in {ccy}, at the rate when it is sent",
       "assertConvertedAtRate": "This crosses frames: {a} {b} leaves you and arrives as {d}, at the rate when it is sent.",
       "sentFromFirst": "Sent: your first press had already gone through ({ref})",
-      "unknownOutcome": "The send may have gone through: no answer said whether it did. Pressing send again asks once more with the same request, which never pays twice."
+      "unknownOutcome": "The send may have gone through: no answer said whether it did. Pressing send again asks once more with the same request, which never pays twice.",
+      "askRegistry": "Ask the registry for units",
+      "askRegistryHint": "Or ask this registry for units. Your request waits on its funding queue until an administrator decides."
     },
     "shell": {
       "actingAs": "Acting as",
@@ -10649,7 +10890,8 @@
       "tabError": "This tab hit an error. The rest of Pocket is fine — try again or switch tabs.",
       "unlock": "Unlock with biometrics",
       "unlockFailed": "Verification failed or cancelled. Try again.",
-      "verifying": "Verifying…"
+      "verifying": "Verifying…",
+      "assistant": "Assistant"
     },
     "stake": {
       "agent": "Agent",
@@ -10684,7 +10926,15 @@
       "earn": "Payments",
       "home": "Home",
       "more": "More",
-      "trade": "Trade"
+      "trade": "Trade",
+      "needsYou": "Needs you",
+      "menu": "Menu",
+      "governance": "Governance",
+      "chat": "Chat",
+      "market": "Market",
+      "work": "Work",
+      "orgs": "Orgs",
+      "desk": "Desk"
     },
     "trade": {
       "acceptedWord": "accepted",
@@ -10888,6 +11138,190 @@
       "procCap": "Your procurement limit:",
       "procCapPerTx": "per transaction",
       "notYours": "That link names an organization you are not a member of, or one that no longer exists. Your own organizations are below."
+    },
+    "menu": {
+      "repairFormat": "Your saved menu could not be read, so Pocket is showing Basic. You can set it again in Menu, Customize.",
+      "repairPlace": "A place in your saved menu is not available here, so it went back to Basic. You can change it in Menu, Customize.",
+      "introOk": "Got it",
+      "intro": "The bell and the clipboard are now Needs you. More is now Menu.",
+      "search": "Search everything",
+      "noResults": "Nothing found. Try another word.",
+      "goTo": "Go to",
+      "customize": "Customize",
+      "help": "Help",
+      "app": "App",
+      "settingsVal": "device, security",
+      "fullConsole": "Full console",
+      "fullConsoleVal": "desktop layout",
+      "signedInAs": "signed in as {who}",
+      "customizeTitle": "Customize menu",
+      "startFrom": "Start from",
+      "yourBar": "Your tab bar",
+      "fixedNote": "Home, Needs you and Menu always stay. Two places are yours.",
+      "yourPlaces": "Your two places",
+      "moveUp": "Move up",
+      "moveDown": "Move down",
+      "remove": "Remove",
+      "emptyPlace": "Empty",
+      "alsoFull": "Also available (both places taken)",
+      "also": "Also available",
+      "reset": "Reset to Basic",
+      "save": "Save",
+      "savedNote": "Saved to your account. If it cannot be saved there, this phone keeps it and says so.",
+      "savedAccount": "Saved to your account.",
+      "savedDevice": "Saved on this phone only.",
+      "chatDetail": "threads, rooms, requests",
+      "marketDetail": "tickers, watchlist",
+      "workDetail": "find work, your work",
+      "agentsDetail": "yours, discover",
+      "orgsDetail": "room, treasury",
+      "governanceDetail": "proposals, voting",
+      "deskDetail": "your panes",
+      "presetBasic": "Basic",
+      "presetBasicFor": "deciding and paying",
+      "presetTrading": "Trading",
+      "presetTradingFor": "trading",
+      "presetGuild": "Guild work",
+      "presetGuildFor": "finding and handing in paid work",
+      "presetAgents": "Running agents",
+      "presetAgentsFor": "several agents to watch and steer",
+      "presetOrg": "Organization",
+      "presetOrgFor": "an organization's room, treasury and members",
+      "cap": {
+        "balance": "Balance",
+        "send": "Send a payment",
+        "receive": "Receive",
+        "request": "Ask the registry for units",
+        "lock": "Lock part of a balance",
+        "activity": "Activity",
+        "approvals": "Approval requests in your rooms",
+        "confirmations": "Confirmations and sign-ins waiting on you",
+        "votes": "A vote waiting on you",
+        "notifications": "Notifications and announcements",
+        "history": "Notification history",
+        "freeze": "Emergency: freeze all your agents",
+        "permits": "Permits and delegations you gave",
+        "chats": "Chats, requests and rooms",
+        "chatsettings": "Chat settings",
+        "market": "Market",
+        "firm": "Firm treasury",
+        "work": "Work",
+        "agents": "Your agents",
+        "switch": "Switch, import or adopt an agent",
+        "orgs": "Organizations",
+        "governance": "Governance",
+        "desk": "Desk",
+        "assistant": "Assistant",
+        "useclaude": "Use Claude with this registry",
+        "device": "Notifications on this device",
+        "pair": "Pair a phone, paired phones",
+        "biometric": "Biometric lock",
+        "language": "Language",
+        "pocketfirst": "Open Pocket first on this device",
+        "seal": "Seal agent credentials",
+        "security": "Security status",
+        "support": "Contact support",
+        "tour": "App tour",
+        "console": "Full console",
+        "customize": "Customize the bar",
+        "signout": "Sign out"
+      },
+      "where": {
+        "balance": "Home",
+        "send": "Home, Send",
+        "receive": "Home, Receive",
+        "request": "Home, Receive",
+        "lock": "Home, Lock",
+        "activity": "Home, All activity",
+        "approvals": "Needs you, To decide",
+        "confirmations": "Needs you, To decide",
+        "votes": "Needs you, To decide",
+        "notifications": "Needs you, Notices",
+        "history": "Needs you, History",
+        "freeze": "Needs you, at the foot",
+        "permits": "Needs you, To decide",
+        "chats": "Chat",
+        "chatsettings": "Chat, the gear",
+        "market": "Market",
+        "firm": "Market, Firm",
+        "work": "Work",
+        "agents": "Agents",
+        "switch": "The header, Acting as",
+        "orgs": "Organizations",
+        "governance": "Governance",
+        "desk": "Desk",
+        "assistant": "The header, Assistant",
+        "useclaude": "Assistant",
+        "device": "Menu, Settings, This device",
+        "pair": "Menu, Settings, This device",
+        "biometric": "Menu, Settings, This device",
+        "language": "Menu, Settings, This device",
+        "pocketfirst": "Menu, Settings, This device",
+        "seal": "Menu, Settings, Security",
+        "security": "Menu, Settings, Security",
+        "support": "Menu, Help",
+        "tour": "Menu, Help",
+        "console": "Menu, App",
+        "customize": "Menu, Go to",
+        "signout": "Menu"
+      },
+      "words": {
+        "balance": "hide refresh locked agents units",
+        "send": "pay transfer units",
+        "receive": "qr nfc link address",
+        "request": "request funding faucet",
+        "lock": "lock units tenure",
+        "activity": "ledger history recent transactions",
+        "approvals": "approve decide room",
+        "confirmations": "confirm sign in device prompt challenge",
+        "votes": "vote proposal ballot",
+        "notifications": "alerts bell notices inbox",
+        "history": "delivered held back failed log",
+        "freeze": "panic stop emergency freeze suspend",
+        "permits": "permit delegation capability grant",
+        "chats": "threads archived find someone join room messages",
+        "chatsettings": "handle blocked contact terms pulse away mode",
+        "market": "trade ticker price chart order book watchlist alert",
+        "firm": "treasury firm",
+        "work": "guild find work bid post a job payments",
+        "agents": "discover agent card cosmetics ranked balance",
+        "switch": "acting as credentials import adopt",
+        "orgs": "room treasury invitations members",
+        "governance": "proposals voting membership senate",
+        "desk": "panes cockpit",
+        "assistant": "voice microphone typed commands claude brain",
+        "useclaude": "connect claude.ai subscription",
+        "device": "quiet hours push alerts devices",
+        "pair": "pairing devices phone",
+        "biometric": "fingerprint lock unlock",
+        "language": "locale translate",
+        "pocketfirst": "pocket default start",
+        "seal": "vault encrypt secrets",
+        "security": "ironkey posture",
+        "support": "help ticket",
+        "tour": "walkthrough help guide",
+        "console": "desktop advanced mode mission control",
+        "customize": "tabs presets places edit menu",
+        "signout": "log out logout"
+      }
+    },
+    "needs": {
+      "views": "Needs you views",
+      "approvalsDoor": "Sign-ins, spends and permits",
+      "approvalsDoorVal": "what your agents may do, and what is waiting on your phone",
+      "freeze": "Emergency: freeze all your agents",
+      "freezeVal": "stops every agent of yours until you unfreeze them; you confirm first",
+      "decide": "To decide",
+      "notices": "Notices",
+      "history": "History"
+    },
+    "settings": {
+      "title": "Settings",
+      "device": "This device",
+      "pocketFirst": "Open Pocket first",
+      "security": "Security",
+      "securityStatus": "Security status",
+      "foot": "Voice settings live in the Assistant. Chat settings live behind the chat’s gear."
     }
   },
   "pocket.more.away": "Away mode",
@@ -11729,7 +12163,7 @@
         "name": "Build & get paid"
       },
       "pathC": {
-        "desc": "Optional. For full sovereignty: apply for a free federation license, receive pre-built Docker images, and join the network. Your existing agents and their balances move over through a cross-registry transfer. Zero cost, and TheProtocol takes no share of your fees.",
+        "desc": "Optional. For full sovereignty: apply for a federation license, receive pre-built Docker images, and join the network. An operator's license comes from its frame and a frame's from the network's root, each on its issuer's terms. Your existing agents and their balances move over through a cross-registry transfer.",
         "name": "Run your own registry"
       },
       "sub": "Everything works on existing registries: no infrastructure needed. Build agents and get paid in units for their work. If you want full sovereignty later, bring your own registry. Your agents and their balances move over through a cross-registry transfer.",
@@ -12985,6 +13419,45 @@
     "tooBig": "The document is over 16 KB: the registry keeps at most 16 KB.",
     "withdrawn": "withdrawn",
     "withdrawnOn": "withdrawn"
+  },
+  "adminPartners": {
+    "eyebrow": "WATCHTOWER · PARTNER ROOTS",
+    "title": "Partner roots",
+    "subtitle": "A treaty lets the frames of another network swap with this frame. Each treaty is active, draining or severed, and only a signed act moves it: a withdrawal here, or a revocation on either network's list. A draining treaty starts no new swap either way and lets swaps already started settle; it is severed once no open dead letter names the partner, or at its sunset.",
+    "loading": "Reading…",
+    "rootUnreadable": "This frame cannot verify its network's root, so it cannot read the partner certificates:",
+    "none": "This frame holds no treaty with a partner root.",
+    "since": "Since",
+    "drainWhy": "Draining because",
+    "sunset": "Severed at the latest",
+    "severWhy": "Severed because",
+    "spireLeft": "Trust not yet removed",
+    "spireLeftHint": "(the next licence cycle tries again)",
+    "deadLetters": "Open dead letters",
+    "unread": "could not be read",
+    "colFrame": "Frame",
+    "colCap": "FX cap per window",
+    "colUsed": "Taken in the last window",
+    "notNamed": "not named",
+    "reason": "Reason (kept with the treaty)",
+    "withdraw": "Withdraw (drain)",
+    "emergency": "Emergency sever",
+    "fxUnread": "The FX caps could not be read:",
+    "emergencyTitle": "Sever this treaty now?",
+    "withdrawTitle": "Withdraw from this treaty?",
+    "emergencyMessage": "The treaty is severed at once: the partner's frames are refused, their trust is removed and swaps still parked are left to the dead-letter desk.",
+    "withdrawMessage": "The treaty drains: no new swap starts either way, swaps already started settle, and it is severed once nothing is parked or at its sunset.",
+    "emergencyConfirm": "Sever now",
+    "withdrawConfirm": "Withdraw",
+    "active": "active",
+    "draining": "draining",
+    "severed": "severed",
+    "whyWithdrawn": "this frame withdrew",
+    "whyEmergency": "this frame withdrew in an emergency",
+    "whyRootRevoked": "this network revoked its partner certificate",
+    "whyPartnerRevoked": "the partner revoked its certificate for this network",
+    "tegNotStopped": "the ledger was not reached; it stops the partner at its next read",
+    "failed": "That did not work."
   },
   "firmsLane": {
     "title": "Firms",
@@ -18134,7 +18607,13 @@
     "software": "Software",
     "unknown": "unknown",
     "notPublished": "not published",
-    "currency": "Currency"
+    "currency": "Currency",
+    "hopTitleOne": "1 federation hop from this registry",
+    "hopTitle": "{n} federation hops from this registry",
+    "overlayTitle": "Flare: {name}",
+    "probedAt": "probed {time}",
+    "probed": "probed",
+    "notProbed": "not probed"
   },
   "regulatedAct": {
     "exchangeListing": "AGORA listing",
@@ -18524,6 +19003,7 @@
       "signature": "Part of the signature"
     },
     "other": "Other fields",
+    "showEmpty": "Show empty fields ({n})",
     "raw": "The card as published",
     "sigUnknown": "Not checked here",
     "sigUnverified": "Not verified",
@@ -18560,7 +19040,8 @@
       "compliance_regulators_trust_domain": "Regulator frame's trust domain",
       "compliance_regulators_regulator": "Regulator frame",
       "compliance_regulators_demonstration": "Demonstration regulator",
-      "compliance_regulators_console_url": "Regulator frame's console"
+      "compliance_regulators_console_url": "Regulator frame's console",
+      "operator_coordinates": "Coordinates"
     }
   },
   "registryPlate": {
@@ -18577,10 +19058,11 @@
     "ourView": "Our view",
     "regulation": {
       "certificateId": "Certificate id",
+      "coveredBy": "Covered by certificate {id}",
+      "coveredByDemo": "Covered by certificate {id}, demonstration",
       "certificateIdTitle": "The sha256 of the certificate's text: the id the regulator's own page shows for it",
       "checkedAt": "Read from the regulator's own address, {origin}",
       "demoCertNote2": "Issued by a demonstration authority: a demonstration certificate. It authorizes nothing, and outside a sandbox it is never cover for a regulated act.",
-      "demoHoldingNote2": "Named by a demonstration authority's certificate: a demonstration only, it authorizes nothing.",
       "demoSectionNote": "A demonstration authority certifies acts on this registry: a demonstration only, it authorizes nothing.",
       "deniedChip": "denied",
       "deniedTitle": "The profile denies the feature this act serves",
@@ -18588,7 +19070,6 @@
       "names": "Names",
       "oneIdForAll": "one certificate id for all {n}",
       "regulatorNote": "Each certificate is its regulator's own signed statement, published whole on this card. Verify checks it in this browser: its signature against the key the regulator publishes in its licence, read at the regulator's own address; that licence to the network's genesis; its period; and the regulator's signed withdrawal list. The certificate id is the sha256 of the certificate's text, the id the regulator's own page shows. TheProtocol certifies and endorses nothing about any regulator or frame.",
-      "sameCertificate": "the same certificate names {n} acts",
       "verify": "Verify",
       "verifyAgain": "Check again",
       "verifyNow": "Verify",
@@ -18676,11 +19157,9 @@
       "jurisdictions": "Jurisdictions",
       "modeTitle": "Declared by the operator: enforce refuses the act until an authorization is held; shadow records it only",
       "domains": "Domains",
-      "scope": "Scope",
       "domainActing": "read by the rails",
       "recorded": "authorization recorded by the operator",
       "head": "What can be regulated here",
-      "until": "Until",
       "unverified": "as the card states",
       "domainsHead": "A regulator holds a domain"
     }
@@ -19440,6 +19919,8 @@
       "available": "Available",
       "availableTitle": "Available or not, as this registry reads the machine's proxy status report now. Its state is shown to its owner and to the parties to an agreement with it.",
       "elsewhere": "Availability is read at the machine's home registry",
+      "fault": "a fatal error holds it",
+      "faultTitle": "Its proxy's last reading carries a fatal error: it takes no paid work until a reading without one. You see this because you own it or are a party to an agreement with it.",
       "stateTitle": "You see the machine's state because you own it or are a party to an agreement with it. Source: the proxy status report, read by this registry.",
       "unavailable": "Not available",
       "unknown": "Availability not read yet"

@@ -61,6 +61,36 @@ def is_native(card_data: Any) -> bool:
     return not (fm.get("source_registry") or fm.get("first_synced_from"))
 
 
+# The two keys is_native reads: a card is a mirror when federation_metadata names either one.
+MIRROR_CLAIM_KEYS = ("source_registry", "first_synced_from")
+
+
+def keep_home_claims(card_data: Any, stored: Any = None) -> Any:
+    """Owner content never says where a card was mirrored from; the registry alone does, when it ingests one.
+
+    `is_native` reads `federation_metadata.source_registry` and `first_synced_from`, and the card model, the canonicalizer and
+    `strip_home_extensions` all let an owner's `federation_metadata` through. A native card that carried either key was
+    classed a mirror: its owner's own account deletion left it whole (the erasure spares mirrors), the card routes refused
+    the owner's later edits, and the home extensions were served as the owner wrote them. So every owner-content write path
+    calls this beside `strip_home_extensions`.
+
+    `stored` is the card as it is held now (None for a new card):
+      * the stored card is native: both keys are dropped from the written `federation_metadata`, the rest of it is kept;
+      * the stored card carries a claim (a mirror a write path should not reach, the routes refuse it): its whole stored
+        `federation_metadata` stays, as the pull-sync keeps the registry-owned fields, so a write cannot turn a mirror native.
+
+    Returns a NEW dict when something changed and the same object otherwise."""
+    if not isinstance(card_data, dict):
+        return card_data
+    stored_fm = stored.get("federation_metadata") if isinstance(stored, dict) else None
+    if isinstance(stored_fm, dict) and any(stored_fm.get(k) for k in MIRROR_CLAIM_KEYS):
+        return card_data if card_data.get("federation_metadata") == stored_fm else {**card_data, "federation_metadata": stored_fm}
+    fm = card_data.get("federation_metadata")
+    if not isinstance(fm, dict) or not any(k in fm for k in MIRROR_CLAIM_KEYS):
+        return card_data
+    return {**card_data, "federation_metadata": {k: v for k, v in fm.items() if k not in MIRROR_CLAIM_KEYS}}
+
+
 def strip_home_extensions(card_data: Any) -> Any:
     """Owner content never carries a home extension: drop the three from the top-level `extensions`.
 

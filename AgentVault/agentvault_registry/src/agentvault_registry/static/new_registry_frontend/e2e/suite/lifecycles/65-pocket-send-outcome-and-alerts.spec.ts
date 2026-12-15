@@ -44,21 +44,21 @@ test('pocket_send_outcome_and_alerts', async ({ page, context, steps, api, captu
   await seedActiveAgent(context, a.did)
 
   await steps.check('pocket-alerts-read-failed', 'ui:developer', async () => {
-    await openRoute(page, '/pocket/home')
+    // V0685 85-PM: the notices are a view of Needs you (the bell and its sheet are gone); the read and its Try again are the same
+    await openRoute(page, '/pocket/needs-you?view=notices')
     const letThrough = await failReads(page, /^\/api\/v1\/notifications\/unread$/)
-    const sheet = page.locator('.pa2-sheet')
+    const sheet = page.locator('.pa2-inline')
     try {
-      await page.locator('.pk-bell[data-tour="pk-bell"]').click()
-      await expect(sheet, 'the alerts sheet opened').toBeVisible({ timeout: 10_000 })
+      await page.reload()
+      await expect(sheet, 'the notices view is open').toBeVisible({ timeout: 10_000 })
       await sheet.locator('[data-testid="read-failed"]').waitFor({ state: 'visible', timeout: NOTICE_MS }).catch(() => { /* read below */ })
       expect(await sheet.getByText(/All caught up/).count(), 'no "All caught up" over a failed read (V0574 drew it)').toBe(0)
-      await expect(sheet.locator('[data-testid="read-failed"]'), 'the sheet says its read failed').toHaveCount(1)
+      await expect(sheet.locator('[data-testid="read-failed"]'), 'the view says its read failed').toHaveCount(1)
     } finally {
       await letThrough()
     }
     await sheet.locator('[data-testid="read-failed-retry"]').click()
     await expect(sheet.locator('[data-testid="read-failed"]'), 'Try again read the announcements').toHaveCount(0, { timeout: 15_000 })
-    await page.keyboard.press('Escape').catch(() => { /* the scrim closes it too */ })
     return 'no "All caught up" over a failed announcements read; Try again read it'
   })
 

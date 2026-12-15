@@ -22,7 +22,8 @@ held until the move's first commit), so concurrent moves cannot pass the cap tog
 
 Unset or empty: no FX peer. This frame's own identities are no peers: their moves are neither capped nor counted.
 TEG_ADMIN_SCOPE_MODE applies as on every admin route: shadow logs what enforce would refuse and lets it through (and
-still records each move, so the cap starts from the truth when enforce follows); off is the old rule.
+still records each move, so the cap starts from the truth when enforce follows); off is the old rule. V0685 85-B2: a
+partner root's frame (TEG_FX_PARTNERS, core/partner_fence) is held to these rules in every mode.
 """
 from __future__ import annotations
 
@@ -44,6 +45,8 @@ RECORD_SQL = ("INSERT INTO fx_peer_moves (idempotency_key, peer_trust_domain, mo
               "ON CONFLICT (idempotency_key) DO UPDATE SET peer_trust_domain = EXCLUDED.peer_trust_domain, "
               "moved_at = EXCLUDED.moved_at")
 LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext(:lock))"
+# V0685 85-B2: the frame that asked for the move under a key (None: no frame did, this frame's own callers record nothing)
+RECORDED_SQL = "SELECT peer_trust_domain FROM fx_peer_moves WHERE idempotency_key = :key"
 
 _BAD_ENTRIES: set = set()
 
@@ -110,8 +113,14 @@ def peer_of(request) -> Optional[Tuple[str, Optional[Decimal]]]:
     return (domain, named().get(domain)) if domain else None
 
 
-def _enforcing() -> bool:
+def _enforcing(domain: Optional[str] = None) -> bool:
+    """True under TEG_ADMIN_SCOPE_MODE=enforce, and always for a partner root's frame (V0685 85-B2: core/partner_fence;
+    its shape rule and its cap hold in every scope mode)."""
     from .internal_auth import admin_scope_mode
+    if domain:
+        from .partner_fence import is_partner_domain
+        if is_partner_domain(domain):
+            return True
     return admin_scope_mode() == "enforce"
 
 
@@ -135,7 +144,7 @@ def refuse_shape(peer: Tuple[str, Optional[Decimal]], why: str) -> None:
     """Enforce: refuse the move (403, before anything is read or moved). Shadow: log what enforce would refuse."""
     from .error_handling import ErrorCode, TEGException
     domain = peer[0]
-    if _enforcing():
+    if _enforcing(domain):
         logger.warning(f"[TEG-FX-PEER] REFUSED {domain}: {why}")
         raise TEGException(status_code=403, error_code=ErrorCode.AUTH_INSUFFICIENT_PERMISSIONS,
                            message=f"fx/move: {why}; nothing was moved")
@@ -153,7 +162,7 @@ def take_within_cap(db, peer: Tuple[str, Optional[Decimal]], key: str, amount: D
     from sqlalchemy import text
     from .error_handling import ErrorCode, TEGException
     domain, cap = peer
-    enforce = _enforcing()
+    enforce = _enforcing(domain)
     try:
         db.execute(text(LOCK_SQL), {"lock": f"teg-fx-peer:{domain}"})
         used = Decimal(str(db.execute(text(USED_SQL), {"peer": domain, "reserve": reserve, "key": key}).scalar() or 0))
@@ -184,5 +193,21 @@ def take_within_cap(db, peer: Tuple[str, Optional[Decimal]], key: str, amount: D
                                message="fx/move: this frame's move could not be recorded; nothing was moved. Try again shortly.")
 
 
+def used_in_window(db, domain: str, *, reserve: str) -> Decimal:
+    """V0685 85-B3: what the peer frame `domain` took out of the reserve in the last WINDOW_HOURS (the cap's own count,
+    take_within_cap). Raises when it cannot be read: the caller says so."""
+    from sqlalchemy import text
+    got = db.execute(text(USED_SQL), {"peer": str(domain or "").strip().lower(), "reserve": reserve, "key": ""}).scalar()
+    return Decimal(str(got or 0))
+
+
+def recorded_by(db, key: str) -> Optional[str]:
+    """V0685 85-B2: the trust domain fx_peer_moves names for the move under `key`, lower-cased; None when no frame asked
+    for it. Raises when the record cannot be read: the caller refuses."""
+    from sqlalchemy import text
+    got = db.execute(text(RECORDED_SQL), {"key": key}).scalar()
+    return str(got).strip().lower() if got else None
+
+
 __all__ = ["FX_ROUTES", "WINDOW_HOURS", "named", "domain_of", "is_fx_route", "names", "note_caller", "peer_of",
-           "shape_refusal", "refuse_shape", "take_within_cap"]
+           "shape_refusal", "refuse_shape", "take_within_cap", "used_in_window", "recorded_by"]

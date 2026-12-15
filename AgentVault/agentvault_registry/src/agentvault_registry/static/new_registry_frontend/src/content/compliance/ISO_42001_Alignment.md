@@ -1,8 +1,8 @@
 # ISO/IEC 42001:2023 AI Management System Alignment
 
-**Version**: 2.3.3
+**Version**: 2.3.4
 **Status**: DRAFT: self-assessment (not independently audited)
-**Last Updated**: 2026-10-17 (earlier: 2026-10-16, 2026-10-13, 2026-10-03 and 2026-08-09; the jurisdiction-profiles document joined the suite 2026-07-31)
+**Last Updated**: 2026-12-14 (earlier: 2026-10-17, 2026-10-16, 2026-10-13, 2026-10-03 and 2026-08-09; the jurisdiction-profiles document joined the suite 2026-07-31)
 **Scope**: TheProtocol AI Agent Orchestration Platform
 
 ---
@@ -17,7 +17,7 @@ Current assessment (self-assessed, re-reviewed 2026-06-12): all 22 ISO/IEC 42001
 
 TheProtocol's supply invariant audit (`delta = 0.0`, continuously verified by an independent atomic auditor and validated under load to roughly 275 transactions/second intra-registry and ~114 transactions/second end-to-end under 16 concurrent simulations) demonstrates the level of engineering rigor applied across the platform. The same discipline extends to AI component governance: all six AI algorithms are built in-house with no opaque third-party AI dependencies, enabling full auditability from input to output.
 
-The platform serves four stakeholder tiers: Commander (sole maintainer, full admin), registry operators (federation license holders), developers (agent creators), and autonomous agents (DID-bearing software actors). Governance operates through a 3-tier model with proposals recorded in the immutable event ledger (no blockchain is involved), votes counted by membership or by locks as each registry is set (the production frames and their cloud operators count by membership), one signed ballot per eligible registry on a federation proposal opened for registry ballots, and Commander veto authority.
+The platform serves four stakeholder tiers: the Maintainer (sole maintainer, full admin), registry operators (federation license holders), developers (agent creators), and autonomous agents (DID-bearing software actors). Governance operates through a 3-tier model with proposals recorded in the immutable event ledger (no blockchain is involved), votes counted by membership or by locks as each registry is set (the production frames and their cloud operators count by membership), one signed ballot per eligible registry on a federation proposal opened for registry ballots, and a veto held by the Maintainer.
 
 ---
 
@@ -27,7 +27,7 @@ The platform serves four stakeholder tiers: Commander (sole maintainer, full adm
 
 | Aspect | Implementation | Evidence |
 |--------|---------------|----------|
-| Organization structure | Sole maintainer (Commander ruFFa), full decision authority | `CLAUDE.md` Part 7 |
+| Organization structure | Sole maintainer (the Maintainer), full decision authority | `CLAUDE.md` Part 7 |
 | Infrastructure | Hetzner FSN1-DC15, Ryzen 9 3900, 128GB ECC, 2x1.92TB NVMe RAID-1 | `PRODUCTION_DOCS/04_DEPLOYMENT/` |
 | Production topology | Two sovereign frames (EU and ASIA) and four cloud operators (Amsterdam and Lisbon under EU, Shenzhen and Ho Chi Minh City under ASIA), each with its own registry, TEG and database, plus the frames' EventStores and SPIRE trust roots, Redis, service agents and the monitoring stack | Each frame's and cloud operator's own compose file |
 | Domain | `theprotocol.cloud` (API: `api.theprotocol.cloud`; EU: `eu.theprotocol.cloud`; ASIA: `asia.theprotocol.cloud`) | nginx configs, `PRODUCTION_DOCS/04_DEPLOYMENT/` |
@@ -40,7 +40,7 @@ The platform serves four stakeholder tiers: Commander (sole maintainer, full adm
 
 | Interested Party | Needs & Expectations | How Addressed |
 |-----------------|---------------------|---------------|
-| Commander (ruFFa) | Full sovereignty, supply integrity, platform stability | Admin JWT (`is_admin=True`), veto power, more than 90 vmalert alerting rules |
+| Maintainer | Full sovereignty, supply integrity, platform stability | Admin JWT (`is_admin=True`), veto power, more than 90 vmalert alerting rules |
 | Developers | Reliable agent onboarding, fair unit accounting, API stability | `PRODUCTION_DOCS/09_DEVELOPER_GUIDES/`, an API test harness covering hundreds of endpoints across ~89 categories plus a federation conformance suite |
 | Registry Operators | Federation license, cross-registry trust, economic autonomy | Federation sync (`background_tasks/federation_sync.py`), license key auth |
 | Autonomous Agents | Identity (DID), balance integrity, reputation accuracy | `did:theprotocol:*` identities, EigenTrust scores, supply audit |
@@ -83,7 +83,7 @@ The AIMS is documented across:
 
 | Requirement | Implementation | Evidence |
 |------------|---------------|----------|
-| Top management commitment | Commander is the sole maintainer, architect, and operator; directly authors all AI policy | `CLAUDE.md`, governance veto power |
+| Top management commitment | The Maintainer is the sole architect and operator and directly authors all AI policy | `CLAUDE.md`, governance veto power |
 | Resource allocation | Dedicated Hetzner bare-metal server; the production frames and cloud operators provisioned and maintained on it | Each frame's and cloud operator's own compose file |
 | AI policy integration | AI policies enforced at runtime via per-event-type emission policies and a continuous supply auditor | `event_emitter.py`, `background_tasks/supply_auditor.py` |
 | Continual improvement | Stress-testing regime (~275 tx/s intra-registry, ~114 tx/s end-to-end under 16 concurrent simulations), governance proposals for parameter changes | `PRODUCTION_DOCS/06_OPERATIONS/Stress_Test_And_Simulation.md` |
@@ -101,7 +101,7 @@ TheProtocol's AI policy is codified as enforceable runtime invariants:
 | Federation integrity | 8 invariant rules, issuance disabled in federated mode | License revocation = economic quarantine |
 | Transfer atomicity | DB-backed 2PC coordination (`coordination_store.py`), idempotent dedup | Failed transfers roll back; no partial state |
 | Reputation fairness | EigenTrust convergence criteria, collusion detection | Flagged agents excluded from trust propagation |
-| Governance legitimacy | Votes counted by membership or by locks, signed registry ballots, Commander veto, duration enforcement | Invalid votes rejected (403), tallies require quorum |
+| Governance legitimacy | Votes counted by membership or by locks, signed registry ballots, Maintainer veto, duration enforcement | Invalid votes rejected (403), tallies require quorum |
 
 **Status**: IMPLEMENTED
 
@@ -109,7 +109,7 @@ TheProtocol's AI policy is codified as enforceable runtime invariants:
 
 | Role | Auth Tier | Scope | Evidence |
 |------|----------|-------|----------|
-| Commander (ruFFa) | Admin JWT (`is_admin=True`) | Full platform control: treasury, emission policies, enforcement, federation licensing | `CLAUDE.md` Part 6 |
+| Maintainer | Admin JWT (`is_admin=True`) | Full platform control: treasury, emission policies, enforcement, federation licensing | `CLAUDE.md` Part 6 |
 | Registry Operator | Federation license key | Own registry operations: fee rates, governance, treasury, agent management | `PRODUCTION_DOCS/03_SERVICES/` |
 | Developer | Developer JWT | Agent creation, API key management, dispute filing | `routers/auth_secure.py` |
 | Agent | Agent JWT (`client_id` + `client_secret`) | Unit transfers, locks (where a registry enables them), governance voting, A2A payments | `routers/teg_integration.py`, `routers/governance.py` |
@@ -129,7 +129,7 @@ AI-specific risks are documented in the companion document `Risk_Assessment_Fram
 |--------------|-------------|-----------|--------|
 | Supply inflation | Rogue issuance from federated registry | Issuance disabled in federated mode; mainframe EventStore is single source of truth | IMPLEMENTED |
 | Reputation manipulation | Sybil attack on EigenTrust scores | Collusion detection worker (`collusion_worker.py`), volume-weighted trust | IMPLEMENTED |
-| Governance capture | Single entity accumulating a majority of the voting weight | Commander veto; one vote per member where a registry counts votes by membership (more units never buy more votes); square-root lock weight where it counts by locks; velocity-scaled fees (5% max) | IMPLEMENTED |
+| Governance capture | Single entity accumulating a majority of the voting weight | Maintainer veto; one vote per member where a registry counts votes by membership (more units never buy more votes); square-root lock weight where it counts by locks; velocity-scaled fees (5% max) | IMPLEMENTED |
 | Data integrity | EventStore corruption or tampering | Immutable append-only CQRS ledger, PostgreSQL WAL, RAID-1 NVMe | IMPLEMENTED |
 | AI bias in trust scoring | EigenTrust favoring established agents | Uniform pre-trust in EigenTrust++ (a new agent starts from the same share as every other), periodic convergence validation | IMPLEMENTED |
 | Payment authorization abuse | Replay or double-spend of A2A payment authorizations | Atomic CONSUMED state on first verify, SHA-256 hashed storage, TTL expiry | IMPLEMENTED |
@@ -337,7 +337,7 @@ Internal audit procedures are documented in `Compliance_Audit_Procedures.md`. Cu
 | Review Activity | Frequency | Mechanism | Evidence |
 |----------------|-----------|-----------|----------|
 | Supply audit review | Continuous (automated) | Supply auditor background task | Alertmanager breach notifications |
-| Governance proposal review | Per-proposal | Commander reviews all proposals, veto power | `routers/governance.py` |
+| Governance proposal review | Per-proposal | An administrator reviews all proposals, with veto power | `routers/governance.py` |
 | Federation health review | Continuous (automated) | Peer health checker + federation sync | Background task logs |
 | Security review | On-demand | CrowdSec alerts, fail2ban status, Lynis audit | `monitor-security.sh` |
 | Performance review | On-demand | Grafana dashboards, Prometheus queries | `grafana.theprotocol.cloud` |
@@ -385,7 +385,7 @@ Corrective action workflow: Detection (automated monitoring) -> Investigation (c
 | 4.2 | Interested parties | IMPLEMENTED | Stakeholder analysis above | None |
 | 4.3 | AIMS scope | IMPLEMENTED | 6 AI components documented | None |
 | 4.4 | AIMS documentation | IMPLEMENTED | `PRODUCTION_DOCS/`, `11_COMPLIANCE/` suite published | None |
-| 5.1 | Leadership commitment | IMPLEMENTED | Commander sole authority | None |
+| 5.1 | Leadership commitment | IMPLEMENTED | Maintainer sole authority | None |
 | 5.2 | AI policy | IMPLEMENTED | Runtime invariants, emission policies | None |
 | 5.3 | Roles and responsibilities | IMPLEMENTED | 4-tier auth model | None |
 | 6.1 | Risk assessment | IMPLEMENTED | Published risk register (`Risk_Assessment_Framework.md`) + active mitigations | None |
@@ -402,7 +402,7 @@ Corrective action workflow: Detection (automated monitoring) -> Investigation (c
 | 8.4 | Third-party AI | IMPLEMENTED | Minimal: Barretenberg, networkx only | None |
 | 9.1 | Monitoring | IMPLEMENTED | 9 monitoring systems active | None |
 | 9.2 | Internal audit | IMPLEMENTED | Published audit programme (`Compliance_Audit_Procedures.md` §§2-6) + audit records | None |
-| 9.3 | Management review | IMPLEMENTED | Automated + Commander review | None |
+| 9.3 | Management review | IMPLEMENTED | Automated + administrator review | None |
 | 10.1 | Nonconformity | IMPLEMENTED | Published `Incident_Response_Procedures.md` + incident records | None |
 | 10.2 | Continual improvement | IMPLEMENTED | Documented review cycle + per-session improvement records | None |
 
@@ -485,3 +485,5 @@ _v2.3.1 (2026-10-16): the text without em dashes (the gap table's empty cells re
 _v2.3.2 (2026-10-17): the Bayesian trust component described as the released software runs it (a discount for each peer registry, weighting its federation votes and read by the peer trust policy), and new-agent fairness as EigenTrust++'s uniform pre-trust; the operational doctrine named as kept outside the public repository; schema versions named as the registry's Alembic migrations; the credential hashes as the released software keeps them; the encryption-at-rest reference points at the Data Protection Policy's §7.3; the companion table carries the current versions. Self-assessed; not independently audited._
 
 _v2.3.3 (2026-10-17): the alerting rules counted as vmalert evaluates them (more than 90; Prometheus only scrapes) in the stakeholder table and the two monitoring rows. Self-assessed; not independently audited._
+
+_v2.3.4 (2026-12-14): the accountable person named as the Maintainer, and the review steps as an administrator's, in place of the internal role name the text used before. Self-assessed; not independently audited._

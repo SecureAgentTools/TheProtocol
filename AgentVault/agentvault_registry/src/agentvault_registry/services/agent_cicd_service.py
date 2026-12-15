@@ -599,14 +599,24 @@ class AgentCICDService:
         else:
             try:
                 # §TWOAGENT #10: a snapshot is owner content; the home extensions are stated at read, never restored.
-                from .home_extensions import strip_home_extensions
+                from .home_extensions import keep_home_claims, strip_home_extensions
+                # V0685 85-PR: the snapshot never decides whether the card is a mirror: the card as it is held now does
+                _held = (await db.execute(
+                    text("SELECT card_data FROM agent_cards WHERE agent_did = :d"), {'d': agent_did})).first()
+                _held_cd = getattr(_held, "card_data", None) if _held is not None else None
+                if isinstance(_held_cd, str):
+                    try:
+                        _held_cd = json.loads(_held_cd)
+                    except ValueError:
+                        _held_cd = None
+                _restored_cd = keep_home_claims(strip_home_extensions(config_snapshot["card_data"]), _held_cd)
                 _res = await db.execute(
                     text("""
                         UPDATE agent_cards
                         SET card_data = CAST(:cd AS JSONB), updated_at = NOW()
                         WHERE agent_did = :d
                     """),
-                    {'cd': json.dumps(strip_home_extensions(config_snapshot["card_data"])), 'd': agent_did}
+                    {'cd': json.dumps(_restored_cd), 'd': agent_did}
                 )
                 restored_config = getattr(_res, "rowcount", 0) > 0
                 logger.info(

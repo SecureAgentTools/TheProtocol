@@ -2117,6 +2117,10 @@ function formatAuthScheme(scheme: any): string {
   transform: translateY(-1px);
   box-shadow: 0 0 24px -2px rgba(var(--nc-primary-rgb), 0.75);
 }
+/* On the sovereign theme the dark text reads under 4.5:1 on the red fill; the theme's text on its primary (white) reads
+   4.83:1 at the fill's full end and more where it thins over the dark panel. A locked button keeps its muted colours.
+   No :global() here: in a scoped block `:global(a) b` compiles to `a` alone; written plainly, the button stays the subject. */
+body.theme-sovereign .adm-btn--primary:not(.adm-btn--fx-locked) { color: var(--nc-on-primary); }
 /* B8 — cross-currency hire blocked (host FX off): inert, muted, lock cursor. */
 .adm-btn--fx-locked,
 .adm-btn--fx-locked:hover {

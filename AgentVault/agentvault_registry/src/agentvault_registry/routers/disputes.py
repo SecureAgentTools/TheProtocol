@@ -76,9 +76,11 @@ class DisputeCreate(BaseModel):
     """Request model for creating a new dispute."""
     defendant_did: str = Field(..., max_length=120, description="DID of the agent being accused")
     # Phase 3 trust-chain: defendant's verified ZKP attestations cited as
-    # exculpatory evidence, stored on the dispute (referenced_attestations). No slash
-    # path applies a reduction in this release (D6-440): the sandbox-only
-    # /admin/disputes/{id}/preview-slash-reduction computes one without applying it.
+    # exculpatory evidence, stored on the dispute (referenced_attestations). V0685 85-SR:
+    # each one the deciding registry holds for the defendant reduces the slash
+    # (crud/attestation); SLASH_ATTESTATION_MODE says whether it is recorded (shadow) or
+    # applied (enforce). The sandbox-only /admin/disputes/{id}/preview-slash-reduction
+    # computes it without a slash.
     attestation_ids: Optional[List[str]] = Field(
         default=None,
         description="UUID strings of verified attestations cited as exculpatory evidence",

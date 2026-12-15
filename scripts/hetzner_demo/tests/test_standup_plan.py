@@ -67,6 +67,8 @@ class HostFake:
             p = str(path)
             if p in proc:
                 return io.StringIO(proc[p])
+            if p.startswith("/sys/fs/cgroup"):   # 85-WK: the guard reads a cgroup limit; the fake host runs under none
+                raise FileNotFoundError(p)
             if any(ch in mode for ch in "wax+"):
                 self.writes.append(("open", p, mode))
                 raise AssertionError(f"the plan opened {p} for writing")

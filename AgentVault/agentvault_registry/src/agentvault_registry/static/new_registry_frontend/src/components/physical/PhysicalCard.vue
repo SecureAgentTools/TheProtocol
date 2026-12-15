@@ -25,7 +25,8 @@
               :data-check="checkWord.kind" :title="checkWord.title">{{ checkWord.text }}</span>
       </header>
 
-      <p class="pc-machine" data-testid="pc-machine" :data-machine="machine.kind" :title="machineTitle">
+      <p class="pc-machine" data-testid="pc-machine" :data-machine="machine.kind" :data-fault="machine.fault ? 'true' : null"
+         :title="machineTitle">
         <span class="pc-dot" :class="'pc-dot--' + machine.kind" aria-hidden="true"></span>
         <span>{{ machineText }}</span>
         <span v-if="machineAge" class="pc-age"> · {{ machineAge }}</span>
@@ -197,10 +198,13 @@ const machineText = computed(() => {
     ? t('physicalCard.machine.elsewhere', 'Availability is read at the machine\'s home registry')
     : t('physicalCard.machine.unknown', 'Availability not read yet')
   const word = m.kind === 'available' ? t('physicalCard.machine.available', 'Available') : t('physicalCard.machine.unavailable', 'Not available')
-  return m.state ? `${word} · ${stateWord(m.state)}` : word
+  // V0685 85-PH: to the owner and the parties, that a fatal error holds the machine (its last reading says so)
+  const head = m.fault ? `${word} · ${t('physicalCard.machine.fault', 'a fatal error holds it')}` : word
+  return m.state ? `${head} · ${stateWord(m.state)}` : head
 })
 const machineAge = computed(() => (machine.value.state ? ageText(read.value?.machine?.age_seconds) : ''))
 const machineTitle = computed(() => {
+  if (machine.value.fault) return t('physicalCard.machine.faultTitle', 'Its proxy\'s last reading carries a fatal error: it takes no paid work until a reading without one. You see this because you own it or are a party to an agreement with it.')
   if (machine.value.state) return t('physicalCard.machine.stateTitle', 'You see the machine\'s state because you own it or are a party to an agreement with it. Source: the proxy status report, read by this registry.')
   if (machine.value.kind !== 'unknown') return t('physicalCard.machine.availableTitle', 'Available or not, as this registry reads the machine\'s proxy status report now. Its state is shown to its owner and to the parties to an agreement with it.')
   return ''

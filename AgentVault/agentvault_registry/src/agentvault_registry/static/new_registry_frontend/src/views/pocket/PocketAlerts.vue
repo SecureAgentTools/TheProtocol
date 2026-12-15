@@ -1,11 +1,13 @@
 <!-- POCKET · Alerts sheet (2026-07-08) — the EXISTING broadcast/notification inbox
      (GET /notifications/unread + POST /notifications/{id}/read, dev JWT). No new backend. -->
 <template>
-  <transition name="pk-sheet">
-    <div v-if="open" class="pa2-scrim" @click.self="$emit('close')">
-      <div ref="trapEl" class="pa2-sheet" role="dialog" aria-modal="true" :aria-label="t('pocket.alerts.title', 'Alerts')">
-        <div class="pa2-grip" aria-hidden="true"></div>
-        <h2 class="pa2-title"><Icon name="mdi:bell" /> {{ t('pocket.alerts.title', 'Alerts') }} <span v-if="items.length" class="pa2-count">{{ items.length }}</span></h2>
+  <transition name="pk-sheet" :css="!inline">
+    <div v-if="open" :class="inline ? 'pa2-inline-wrap' : 'pa2-scrim'" @click.self="!inline && $emit('close')">
+      <div ref="trapEl" :class="inline ? 'pa2-inline' : 'pa2-sheet'" :role="inline ? 'region' : 'dialog'" :aria-modal="inline ? undefined : 'true'" :aria-label="t('pocket.alerts.title', 'Alerts')">
+        <template v-if="!inline">
+          <div class="pa2-grip" aria-hidden="true"></div>
+          <h2 class="pa2-title"><Icon name="mdi:bell" /> {{ t('pocket.alerts.title', 'Alerts') }} <span v-if="items.length" class="pa2-count">{{ items.length }}</span></h2>
+        </template>
 
         <!-- §POCKETBRIDGE4 WS-H — the price-alert RULES live here too (same synced
              pref Trade writes): fired ones show their crossing, X removes a rule. -->
@@ -88,8 +90,9 @@ const { t, tp } = useI18n()
 // §POCKETBRIDGE5 W-D — the dialog role was already declared; the trap makes it TRUE:
 // focus enters on open, Tab cycles inside, and RETURNS to the opener on close.
 const trapEl = ref<HTMLElement | null>(null)
-const props = defineProps<{ open: boolean }>()
-useFocusTrap(trapEl, { activeWhen: computed(() => props.open) })
+// V0685 85-PM: `inline` draws it in the page's own flow (the Needs you tab's Notices view): no scrim, no grip, no dialog, no title (the page has its own)
+const props = defineProps<{ open: boolean; inline?: boolean }>()
+useFocusTrap(trapEl, { activeWhen: computed(() => props.open && !props.inline) })
 const emit = defineEmits<{ (e: 'close'): void; (e: 'count', n: number): void }>()
 
 const items = ref<any[]>([])
@@ -121,7 +124,7 @@ async function removeRule(r: PriceAlertRule) {
   } finally { paBusy.value = false }
 }
 
-watch(() => props.open, (o) => { if (o) void loadPaRules() })
+watch(() => props.open, (o) => { if (o) void loadPaRules() }, { immediate: true })
 
 /* §POCKETBRIDGE5 W-B — the typed feed. Deep links: a row with a pocket door
  * navigates (marking itself read on the way); one without simply marks read.
@@ -194,7 +197,7 @@ async function markRead(n: any) {
   finally { busyId.value = null }
 }
 
-watch(() => props.open, (o) => { if (o) { load(); void loadFeed() } })
+watch(() => props.open, (o) => { if (o) { load(); void loadFeed() } }, { immediate: true })
 defineExpose({ load })
 </script>
 
@@ -217,6 +220,8 @@ defineExpose({ load })
 .pa2-type { margin-left: 0.35rem; font-size: 0.58rem; font-weight: 600; opacity: 0.5; text-transform: lowercase; }
 .pa2-door-hint { display: inline-flex; align-items: center; gap: 0.15rem; margin-left: 0.4rem; color: var(--nc-primary, #00d4ff); font-weight: 700; }
 .pa2-door-hint :deep(svg) { width: 0.7rem; height: 0.7rem; }
+.pa2-inline-wrap { display: block; }
+.pa2-inline { width: 100%; }
 .pa2-scrim { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,0.55); backdrop-filter: blur(3px); display: flex; align-items: flex-end; }
 .pa2-sheet { width: 100%; max-width: 560px; margin: 0 auto; background: #0c0f15; border: 1px solid rgba(255,255,255,0.09);
   border-radius: 22px 22px 0 0; padding: 0.8rem 1.1rem calc(1.4rem + env(safe-area-inset-bottom, 0px));

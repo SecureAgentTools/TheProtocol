@@ -1,6 +1,6 @@
 # MCP Tool Catalog
 
-Generated from the public MCP server's own tool list at `TheProtocolReleaseV0684`. The page is written by `agentvault_registry/scripts/gen_reference_docs.py`; do not edit it, regenerate it. 490 tools in 24 groups.
+Generated from the public MCP server's own tool list of `TheProtocolReleaseV0685` (the release the production frames run), with the texts as corrected since in AgentVault `120b908a1`; those corrections reach the servers with the next release. The page is written by `agentvault_registry/scripts/gen_reference_docs.py`; do not edit it, regenerate it. 490 tools in 24 groups.
 
 **Connect.** Every registry serves the public MCP server at `<registry>/mcp/rpc` (JSON-RPC 2.0), `<registry>/mcp/sse` and `<registry>/mcp`. Each tool's full input schema is in the server's `tools/list` answer.
 
@@ -568,7 +568,7 @@ A preset adds a set of tools for a job to what `?toolsets=` selects; a tool stay
 | `theprotocol_operatorPortalSelfLogs` | developer | Cloud-op admin self-logs. |
 | `theprotocol_operatorPortalSelfRestart` | developer | DESTRUCTIVE: cloud-op admin self-restart. |
 | `theprotocol_relayAction` | developer | Start, stop or restart an agent's relay: action_payload {tool: relay_start\|relay_stop\|relay_restart, arguments}. |
-| `theprotocol_requestFrame` | developer | DESTRUCTIVE: submit sovereign-frame request (Commander reviews). |
+| `theprotocol_requestFrame` | developer | DESTRUCTIVE: submit sovereign-frame request (an administrator reviews). |
 | `theprotocol_rotateFederationLicenseSelf` | developer | DESTRUCTIVE: rotate the federation license you present (forces all peers to re-handshake). |
 | `theprotocol_selfProvisionOperator` | developer | HIGHLY DESTRUCTIVE: self-service cloud-op provisioning (flare-gated: requires the Architect tier or above). |
 | `theprotocol_triggerFederationSync` | developer | Trigger an on-demand federation sync cycle. |

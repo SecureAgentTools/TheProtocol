@@ -47,14 +47,41 @@ PEER_TRUST_TTL_SECONDS = float(os.getenv("PEER_TRUST_TTL_SECONDS", "60"))
 _PEER_TRUST_DOMAINS: frozenset = frozenset()
 _PEER_TRUST_READ_AT: float = 0.0
 _PEER_TRUST_LAST_ERROR: str = ""
+_PEER_TRUST_EVER_READ: bool = False   # V0685 85-B2: the peer rows were read without an error at least once, here
+
+
+# V0685 85-B1: a frame of a partner root holds a row of its own type, `partner`: its trust domain is trusted like a
+# frame's (the invitation rail made it a peer), and on this registry's federation lane it reaches only the route list
+# below (PARTNER_FEDERATION_ROUTES)
+_DIRECT_PEER_TYPES = ("frame", "partner")
+_PARTNER_TRUST_DOMAINS: frozenset = frozenset()
 
 
 def domains_from_peer_rows(rows) -> frozenset:
-    """The trust domains of ACTIVE frame rows. `rows` are (peer_type, status, trust_domain[, licence_state]) tuples."""
+    """The trust domains of ACTIVE frame and partner rows. `rows` are (peer_type, status, trust_domain[, licence_state])
+    tuples."""
     out = set()
     for row in rows:
         peer_type, status_, td = row[0], row[1], row[2]
-        if str(peer_type or "").lower() == "frame" and str(status_ or "").upper() == "ACTIVE":
+        if str(peer_type or "").lower() in _DIRECT_PEER_TYPES and str(status_ or "").upper() == "ACTIVE":
+            td = (td or "").strip().lower().removeprefix("spiffe://").strip("/")
+            if td:
+                out.add(td)
+    return frozenset(out)
+
+
+def partner_domains_from_peer_rows(rows) -> frozenset:
+    """V0685 85-B1: the trust domains of the ACTIVE rows of frames of a partner root: rows typed `partner`, and rows whose
+    verdict reads `partner` (or `draining`, V0685 85-B3) before a cycle typed them (any row of a trust domain is enough:
+    fail closed)."""
+    from ..services.federation_licence import PARTNER, is_partner_verdict
+    out = set()
+    for row in rows:
+        peer_type, status_, td = row[0], row[1], row[2]
+        lic = row[3] if len(row) > 3 else None
+        if str(status_ or "").upper() != "ACTIVE":
+            continue
+        if str(peer_type or "").lower() == PARTNER or is_partner_verdict(lic):
             td = (td or "").strip().lower().removeprefix("spiffe://").strip("/")
             if td:
                 out.add(td)
@@ -68,9 +95,9 @@ def _verdict_rank(v: str) -> int:
 
 def licence_states_from_peer_rows(rows) -> dict:
     """§FEDLICENCE: trust domain -> the licence verdict this registry last reached about it. ACTIVE `frame` rows decide
-    (other row types only when a trust domain has no frame row), and several rows for one trust domain resolve the
-    same way whatever order the query returns them in (agentvault2-41's review): a refused verdict wins, then a passing
-    one, then anything else. Rows without the 4th element contribute nothing."""
+    (and `partner` rows, V0685 85-B1; other row types only when a trust domain has no such row), and several rows for one
+    trust domain resolve the same way whatever order the query returns them in (agentvault2-41's review): a refused
+    verdict wins, then a passing one, then anything else. Rows without the 4th element contribute nothing."""
     by_td: dict = {}
     for row in rows:
         if len(row) < 4 or not row[3]:
@@ -81,12 +108,241 @@ def licence_states_from_peer_rows(rows) -> dict:
         td = (td or "").strip().lower().removeprefix("spiffe://").strip("/")
         if td:
             by_td.setdefault(td, {"frame": [], "other": []})[
-                "frame" if str(peer_type or "").lower() == "frame" else "other"].append(str(lic))
+                "frame" if str(peer_type or "").lower() in _DIRECT_PEER_TYPES else "other"].append(str(lic))
     out: dict = {}
     for td, groups in by_td.items():
         pool = groups["frame"] or groups["other"]
         out[td] = sorted(pool, key=lambda v: (_verdict_rank(v), v))[0]
     return out
+
+
+# V0685 85-B2: a frame of a partner root is ACTIVE for this registry's TEG (the snapshot's `partner` list) while the
+# licence cycle's verdict about its trust domain reads `partner` and every ACTIVE row of that domain holding the verdict
+# was checked recently. The cycle stamps every peer row each sync cycle, so a cycle that stops running, or a registry
+# that can no longer read its rows, lets the stamps age and the frame drops out of the list on its own.
+_PARTNER_CHECKED_AT: dict = {}
+
+
+def _as_utc(value):
+    from datetime import datetime, timezone
+    if not isinstance(value, datetime):
+        return None
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def partner_checked_at_from_peer_rows(rows, *, verdict: Optional[str] = None) -> dict:
+    """V0685 85-B2: trust domain -> the OLDEST licence check among its ACTIVE rows whose verdict reads `partner` (or
+    `verdict`: V0685 85-B3 asks it for `draining`); None when one of them carries no check time (rows without the 5th
+    element, licence_checked_at, carry none)."""
+    from ..services.federation_licence import PARTNER
+    want = verdict or PARTNER
+    out: dict = {}
+    for row in rows:
+        if len(row) < 4 or row[3] != want or str(row[1] or "").upper() != "ACTIVE":
+            continue
+        td = (row[2] or "").strip().lower().removeprefix("spiffe://").strip("/")
+        if not td:
+            continue
+        at = _as_utc(row[4]) if len(row) > 4 else None
+        if td not in out:
+            out[td] = at
+        elif out[td] is not None:
+            out[td] = None if at is None else min(out[td], at)
+    return out
+
+
+def partner_verdict_max_age_seconds() -> float:
+    """V0685 85-B2: how old the licence cycle's check of a partner frame may be while it counts as active. The env
+    FEDERATION_PARTNER_VERDICT_MAX_AGE_SECONDS, else three sync intervals; never under two (the cycle runs once per
+    FEDERATION_SYNC_INTERVAL_SECONDS, 600 when unset)."""
+    try:
+        interval = max(float(os.getenv("FEDERATION_SYNC_INTERVAL_SECONDS", "") or 600), 1.0)
+    except ValueError:
+        interval = 600.0
+    try:
+        value = float(os.getenv("FEDERATION_PARTNER_VERDICT_MAX_AGE_SECONDS", "") or 3 * interval)
+    except ValueError:
+        value = 3 * interval
+    return max(value, 2 * interval)
+
+
+def active_partners_from(states: dict, checked_at: dict, *, now=None, local: str = "",
+                         verdict: Optional[str] = None) -> frozenset:
+    """V0685 85-B2: the trust domains whose resolved verdict (`states`, licence_states_from_peer_rows) reads `partner`
+    (or `verdict`) and whose rows holding it were all checked within partner_verdict_max_age_seconds() of `now` (a check
+    dated further ahead than that counts as stale too). Never this registry's own trust domain. Pure."""
+    from datetime import datetime, timezone
+    from ..services.federation_licence import PARTNER
+    want = verdict or PARTNER
+    t = _as_utc(now) or datetime.now(timezone.utc)
+    limit = partner_verdict_max_age_seconds()
+    out = set()
+    for td, at in (checked_at or {}).items():
+        if not td or td == local or at is None or (states or {}).get(td) != want:
+            continue
+        if abs((t - at).total_seconds()) <= limit:
+            out.add(td)
+    return frozenset(out)
+
+
+def active_partner_domains(*, now=None) -> frozenset:
+    """V0685 85-B2: the frames of partner roots this registry holds active, from the peer rows as last refreshed."""
+    local = (os.getenv("SPIRE_TRUST_DOMAIN", "") or "").strip().lower().removeprefix("spiffe://").strip("/")
+    return active_partners_from(_LICENCE_STATE_BY_TD, _PARTNER_CHECKED_AT, now=now, local=local)
+
+
+# V0685 85-B3: a frame of a partner root whose treaty with this frame drains (verdict `draining`, checked recently, as
+# above). The TEG lets one through to the FX move only to answer a move already started: no new move starts.
+_DRAINING_CHECKED_AT: dict = {}
+
+
+def draining_partner_domains(*, now=None) -> frozenset:
+    """V0685 85-B3: the frames of partner roots whose treaty drains, from the peer rows as last refreshed."""
+    from ..services.federation_licence import DRAINING
+    local = (os.getenv("SPIRE_TRUST_DOMAIN", "") or "").strip().lower().removeprefix("spiffe://").strip("/")
+    return active_partners_from(_LICENCE_STATE_BY_TD, _DRAINING_CHECKED_AT, now=now, local=local, verdict=DRAINING)
+
+
+# V0685 85-B2X: while this frame holds a partner, a client certificate counts only when it names exactly one SPIFFE
+# trust domain and a CA root of that same trust domain in the trust bundle signed it directly
+# (issuer_binding_refusal). The bundle is one flat file holding every federated trust domain's root, a partner root's
+# among them once a treaty federates the two SPIRE servers, and the chain check asks only that SOME root signed the
+# leaf: a partner root could otherwise sign a leaf naming this frame's own trust domain, or a same-root peer's, and be
+# read as that identity. A frame that holds no partner checks nothing more than before.
+_PARTNER_BINDING_DOMAINS: frozenset = frozenset()
+
+
+def partner_binding_domains_from_peer_rows(rows) -> frozenset:
+    """V0685 85-B2X: the trust domains of rows typed partner or holding the partner verdict, in ANY status: a revoked
+    partner's root can stay in the trust bundle after its row goes INACTIVE, so the binding stays on with it."""
+    from ..services.federation_licence import PARTNER, is_partner_verdict
+    out = set()
+    for row in rows:
+        lic = row[3] if len(row) > 3 else None
+        if str(row[0] or "").lower() == PARTNER or is_partner_verdict(lic):
+            td = (row[2] or "").strip().lower().removeprefix("spiffe://").strip("/")
+            if td:
+                out.add(td)
+    return frozenset(out)
+
+
+async def partner_domains_for_operator_births(*, fetch=None) -> list:
+    """V0685 85-B2: the trust domains of every frame of a partner root this frame holds a row of, in ANY status, read
+    now in a session of its own (never the cached set): an operator this frame provisions is never federated with
+    them. Raises when the rows cannot be read; the caller builds no bundle rather than guess."""
+    rows = await (fetch or _fetch_peer_rows)()
+    return sorted(partner_binding_domains_from_peer_rows(rows))
+
+
+def partner_binding_active() -> bool:
+    """V0685 85-B2X: does this frame hold a partner (as the peer rows were last read)?"""
+    return bool(_PARTNER_BINDING_DOMAINS) or bool(_PARTNER_TRUST_DOMAINS)
+
+
+# V0685 85-B3X: the binding also switches on from state kept BEFORE the bundle of a partner root's frame is imported into
+# this frame's SPIRE server: a hold for that frame's trust domain (federation_partner_binding_holds, kept by
+# services/partner_binding before the invitation rail or the host script imports the bundle), or an opt-in to a partner
+# root in any state (federation_partner_opt_ins). Each worker reads them at most binding_read_seconds() apart, right
+# before the check (get_client_spiffe_id). Once a worker is armed (main.py's startup arms it), it binds whenever its last
+# good read began more than binding_stale_seconds() ago, or before its first good read: a worker that cannot read the
+# holds binds rather than guess. So a hold committed at time t is honoured by every worker from t +
+# binding_stale_seconds() on, and services/partner_binding lets the import run only after that.
+_BINDING_HOLDS: frozenset = frozenset()
+_BINDING_READ_STARTED: float = 0.0   # wall clock when this worker's last good read of the holds began (0: never)
+_BINDING_LAST_TRY: float = 0.0       # monotonic time of the last attempt, good or not
+_BINDING_LAST_ERROR: str = ""
+_BINDING_ARMED: bool = False
+_BINDING_WARNED: dict = {}
+
+
+def _warn_binding_once(key: str, message: str) -> None:
+    t = time.monotonic()
+    if t - _BINDING_WARNED.get(key, -1e9) > 600.0:
+        _BINDING_WARNED[key] = t
+        logger.warning(message)
+
+
+def binding_read_seconds() -> float:
+    """How often each worker reads the binding holds at most: PARTNER_BINDING_READ_SECONDS, from 1 to 30 (default 2)."""
+    try:
+        return min(30.0, max(1.0, float(os.getenv("PARTNER_BINDING_READ_SECONDS", "2"))))
+    except ValueError:
+        return 2.0
+
+
+def binding_stale_seconds() -> float:
+    """How old an armed worker's last good read of the holds may be before it binds as if a trust domain were held."""
+    return 2 * binding_read_seconds() + 1
+
+
+def arm_binding_holds() -> None:
+    """From now on a missing or stale copy of the binding holds binds every certificate (main.py's startup)."""
+    global _BINDING_ARMED
+    _BINDING_ARMED = True
+
+
+async def _fetch_binding_holds():
+    from sqlalchemy import text
+    from ..database import get_db_context
+    async with get_db_context() as db:
+        res = await db.execute(text("SELECT trust_domain FROM federation_partner_binding_holds "
+                                    "UNION SELECT partner_trust_domain FROM federation_partner_opt_ins"))
+        return [r[0] for r in res.all()]
+
+
+async def refresh_binding_holds(*, fetch=None, now=time.time, mono=time.monotonic, force: bool = False) -> frozenset:
+    """Read the binding holds (and the partner roots opted in to) at most once per binding_read_seconds(), or now when
+    forced; a process that was never armed (no server) reads them only when forced. A failed read keeps the last copy,
+    which goes stale (and so binds, once armed). Never raises."""
+    global _BINDING_HOLDS, _BINDING_READ_STARTED, _BINDING_LAST_TRY, _BINDING_LAST_ERROR
+    m = mono()
+    if not force and (not _BINDING_ARMED
+                      or (_BINDING_LAST_TRY and (m - _BINDING_LAST_TRY) < binding_read_seconds())):
+        return _BINDING_HOLDS
+    _BINDING_LAST_TRY = m
+    started = now()
+    try:
+        rows = await (fetch or _fetch_binding_holds)()
+        _BINDING_HOLDS = frozenset(td for td in (str(r or "").strip().lower().removeprefix("spiffe://").strip("/")
+                                                 for r in rows) if td)
+        _BINDING_READ_STARTED = started
+        _BINDING_LAST_ERROR = ""
+    except Exception as exc:  # noqa: BLE001  (an armed worker binds once its copy is stale)
+        _BINDING_LAST_ERROR = f"{type(exc).__name__}: {str(exc)[:160]}"
+        _warn_binding_once("read", f"[mtls-auth] the binding holds could not be read (once armed, this worker binds every "
+                                   f"certificate when its copy is {binding_stale_seconds():.0f} s old): {_BINDING_LAST_ERROR}")
+    return _BINDING_HOLDS
+
+
+def binding_holds_stale(*, now=time.time) -> bool:
+    """True when this worker is armed and its last good read of the holds is missing or older than
+    binding_stale_seconds()."""
+    if not _BINDING_ARMED:
+        return False
+    return (not _BINDING_READ_STARTED) or (now() - _BINDING_READ_STARTED > binding_stale_seconds())
+
+
+def binding_hold_domains() -> frozenset:
+    """The trust domains held, and the partner roots opted in to, as this worker last read them."""
+    return _BINDING_HOLDS
+
+
+def binding_on(*, now=time.time) -> bool:
+    """V0685 85-B3X: must every client certificate be bound to a CA of its own trust domain here? While this frame holds
+    a partner row (partner_binding_active), while a trust domain is held or a partner root opted in to, and while an
+    armed worker's copy of those is missing or stale. Never raises (an error binds)."""
+    try:
+        return partner_binding_active() or bool(_BINDING_HOLDS) or binding_holds_stale(now=now)
+    except Exception:  # noqa: BLE001  fail closed
+        return True
+
+
+def partner_rows_held() -> Optional[bool]:
+    """V0685 85-B2: True when the peer rows, as last read, hold a frame of a partner root in any status; False when they
+    hold none; None when this process never read them without an error (the caller then reads them itself)."""
+    if not _PEER_TRUST_EVER_READ:
+        return None
+    return partner_binding_active()
 
 
 async def _fetch_peer_rows():
@@ -95,15 +351,17 @@ async def _fetch_peer_rows():
     async with get_db_context() as db:
         global _LICENCE_VERDICTS_AVAILABLE
         try:
-            res = await db.execute(text("SELECT peer_type, status, trust_domain, licence_state FROM peer_registries "
-                                        "WHERE trust_domain IS NOT NULL"))
+            # V0685 85-B2: + licence_checked_at, how recent each verdict is (active_partner_domains)
+            res = await db.execute(text("SELECT peer_type, status, trust_domain, licence_state, licence_checked_at "
+                                        "FROM peer_registries WHERE trust_domain IS NOT NULL"))
             _LICENCE_VERDICTS_AVAILABLE = True
         except Exception as exc:
             # ONLY a database without 0182 (the column is missing) falls back, so the trust set still refreshes; any
             # other failure propagates and the caller keeps the last set, as before (agentvault2-41's review: a broad
             # fallback would load no verdicts and let enforce allow everyone, silently)
-            if "licence_state" not in str(exc) or ("does not exist" not in str(exc) and "UndefinedColumn" not in type(exc).__name__
-                                                   and "UndefinedColumn" not in repr(getattr(exc, "orig", ""))):
+            if not any(c in str(exc) for c in ("licence_state", "licence_checked_at")) or (
+                    "does not exist" not in str(exc) and "UndefinedColumn" not in type(exc).__name__
+                    and "UndefinedColumn" not in repr(getattr(exc, "orig", ""))):
                 raise
             await db.rollback()
             _LICENCE_VERDICTS_AVAILABLE = False
@@ -115,7 +373,8 @@ async def _fetch_peer_rows():
 
 async def refresh_peer_trust_domains(*, fetch=_fetch_peer_rows, now=time.monotonic, force: bool = False) -> frozenset:
     """Refresh the peer-row trust domains at most once per TTL. A failed read keeps the last set (and says so once per TTL)."""
-    global _PEER_TRUST_DOMAINS, _PEER_TRUST_READ_AT, _PEER_TRUST_LAST_ERROR
+    global _PEER_TRUST_DOMAINS, _PEER_TRUST_READ_AT, _PEER_TRUST_LAST_ERROR, _PARTNER_TRUST_DOMAINS, _PARTNER_BINDING_DOMAINS
+    global _PEER_TRUST_EVER_READ
     t = now()
     if not force and _PEER_TRUST_READ_AT and (t - _PEER_TRUST_READ_AT) < PEER_TRUST_TTL_SECONDS:
         return _PEER_TRUST_DOMAINS
@@ -123,13 +382,80 @@ async def refresh_peer_trust_domains(*, fetch=_fetch_peer_rows, now=time.monoton
     try:
         _rows = await fetch()
         _PEER_TRUST_DOMAINS = domains_from_peer_rows(_rows)
+        _PARTNER_TRUST_DOMAINS = partner_domains_from_peer_rows(_rows)
+        _PARTNER_BINDING_DOMAINS = partner_binding_domains_from_peer_rows(_rows)
         _LICENCE_STATE_BY_TD.clear()
         _LICENCE_STATE_BY_TD.update(licence_states_from_peer_rows(_rows))
+        _PARTNER_CHECKED_AT.clear()
+        _PARTNER_CHECKED_AT.update(partner_checked_at_from_peer_rows(_rows))
+        from ..services.federation_licence import DRAINING
+        _DRAINING_CHECKED_AT.clear()
+        _DRAINING_CHECKED_AT.update(partner_checked_at_from_peer_rows(_rows, verdict=DRAINING))
         _PEER_TRUST_LAST_ERROR = ""
+        _PEER_TRUST_EVER_READ = True
     except Exception as exc:  # the last set stands; a registry with no database is not a registry that trusts nobody new
         _PEER_TRUST_LAST_ERROR = f"{type(exc).__name__}: {str(exc)[:160]}"
         logger.warning(f"[mtls-auth] peer trust domains not refreshed, keeping {len(_PEER_TRUST_DOMAINS)}: {_PEER_TRUST_LAST_ERROR}")
     return _PEER_TRUST_DOMAINS
+
+
+# V0685 85-B1: what a frame of a partner root may call on this registry's federation lane (method, path): the licence
+# reads, the card and its keys, and the FX ledger read. Every other route that asks the caller's federation identity
+# answers 403 naming the treaty's scope. Inert without partner rows.
+PARTNER_FEDERATION_ROUTES = frozenset({
+    ("GET", "/.well-known/registry-card.json"),
+    ("GET", "/.well-known/registry-jwks.json"),
+    ("GET", "/api/v1/federation/licence/own"),
+    ("GET", "/api/v1/federation/licence/list"),
+    ("GET", "/api/v1/federation/licence/root-list"),
+    ("GET", "/api/v1/federation/fx/ledger"),
+})
+
+
+class TreatyScopeRefusal(HTTPException):
+    """A caller of a partner root on a route outside the treaty's scope (403). Never taken for a missing certificate:
+    the federation identity's other lanes re-raise it."""
+
+    def __init__(self, td: str, method: str, path: str):
+        super().__init__(status_code=status.HTTP_403_FORBIDDEN, detail=(
+            f"{td} is a frame of a partner root: on this registry's federation lane a partner reaches only the licence "
+            f"reads, the registry card and the FX ledger read, not {method} {path}"))
+
+
+def partner_trust_domains() -> frozenset:
+    return _PARTNER_TRUST_DOMAINS
+
+
+def treaty_scope_refusal_for_td(td: str, method: str, path: str) -> Optional[TreatyScopeRefusal]:
+    """The refusal when trust domain `td` is a frame of a partner root and (method, path) is not on the route list."""
+    td = (td or "").strip().lower().removeprefix("spiffe://").strip("/")
+    if not td or td not in _PARTNER_TRUST_DOMAINS:
+        return None
+    m = str(method or "").upper()
+    pth = "/" + str(path or "").split("?", 1)[0].strip("/")
+    if (m, pth) in PARTNER_FEDERATION_ROUTES or (m == "HEAD" and ("GET", pth) in PARTNER_FEDERATION_ROUTES):
+        return None
+    return TreatyScopeRefusal(td, m, pth)
+
+
+def request_line(request) -> tuple:
+    """(method, path) of a request; empty strings when the object carries neither (the route list then refuses a
+    partner's caller: fail closed)."""
+    method = str(getattr(request, "method", "") or "")
+    url = getattr(request, "url", None)
+    path = str(getattr(url, "path", "") or "") if url is not None else ""
+    if not path:
+        scope = getattr(request, "scope", None)
+        path = str((scope.get("path") if isinstance(scope, dict) else "") or "")
+    return method, path
+
+
+def treaty_scope_refusal(spiffe_id: str, method: str, path: str) -> Optional[TreatyScopeRefusal]:
+    if not _PARTNER_TRUST_DOMAINS:
+        return None
+    m = str(spiffe_id or "")
+    td = m[len("spiffe://"):].split("/", 1)[0] if m.startswith("spiffe://") else ""
+    return treaty_scope_refusal_for_td(td, method, path)
 
 
 def trusted_spiffe_domains() -> tuple:
@@ -202,20 +528,59 @@ def licence_verdicts_snapshot() -> dict:
     peers, for its own TEG. The TEG never evaluates a certificate: it copies this and refuses the `refused` trust domains
     while `mode` is enforce, so the one list of refusing states (REFUSED_STATES) stays here. Read the verdicts as last
     refreshed; the route refreshes first (at most once per PEER_TRUST_TTL_SECONDS)."""
-    from ..services.federation_licence import REFUSED_STATES
+    from ..services.federation_licence import REFUSED_STATES, is_partner_verdict
     mode = (os.getenv("FEDERATION_LICENCE_MODE", "off") or "off").strip().lower()
     if mode not in ("observe", "enforce"):
         mode = "off"
     verdicts = dict(sorted(_LICENCE_STATE_BY_TD.items()))
+    local = (os.getenv("SPIRE_TRUST_DOMAIN", "") or "").strip().lower().removeprefix("spiffe://").strip("/")
+    # V0685 85-B2: every trust domain this registry holds a row of a partner root's frame for, in ANY status (typed
+    # partner, or holding the partner verdict). A row that leaves ACTIVE can leave its root in the trust bundle, so the
+    # TEG keeps its certificate binding on and its fence around these domains for as long as such a row exists; only the
+    # `partner` list below (ACTIVE, checked recently) lets one of them move
+    # V0685 85-B3X: and every trust domain held before a partner root's frame's bundle is imported, and every partner
+    # root opted in to (binding_hold_domains)
+    binding = (set(_PARTNER_BINDING_DOMAINS) | set(_PARTNER_TRUST_DOMAINS) | set(_BINDING_HOLDS)) - {local, ""}
+    # V0685 85-B1: a frame of a partner root (its row typed partner, or its verdict partner) is refused on the TEG legs
+    # whatever its verdict: no TEG route is open to another root's frames. V0685 85-B3: with its verdict `draining` too
+    refused = ({td for td, v in verdicts.items() if v in REFUSED_STATES or is_partner_verdict(v)}
+               | set(_PARTNER_TRUST_DOMAINS) | binding)
     return {
         "mode": mode,
-        "local_trust_domain": (os.getenv("SPIRE_TRUST_DOMAIN", "") or "").strip().lower().removeprefix("spiffe://").strip("/"),
+        "local_trust_domain": local,
         "verdicts": verdicts,
-        "refused": sorted(td for td, v in verdicts.items() if v in REFUSED_STATES),
+        "refused": sorted(refused),
+        "binding": sorted(binding),
+        # V0685 85-B2: the frames of partner roots this registry holds active right now (verdict `partner`, checked
+        # recently). They stay in `refused`: a TEG without the partner fence refuses them all, and a TEG with it lets
+        # one reach the two FX routes only while it names it in TEG_FX_PARTNERS and this list, read live, is fresh
+        "partner": sorted(active_partner_domains()),
+        # V0685 85-B3: the frames of partner roots whose treaty drains (verdict `draining`, checked recently). They stay
+        # in `refused`; a TEG with the partner fence lets one reach the FX move only to answer a move already started
+        "draining": sorted(draining_partner_domains()),
         "verdicts_available": _LICENCE_VERDICTS_AVAILABLE,
         "refreshed_seconds_ago": (round(time.monotonic() - _PEER_TRUST_READ_AT, 1) if _PEER_TRUST_READ_AT else None),
         "last_error": _PEER_TRUST_LAST_ERROR or None,
+        # V0685 85-B3X: SHA-256 of each CA by the trust domain SPIRE filed its bundle under (null without a Workload
+        # API view). A TEG binds a forwarded certificate with it while it names a partner, and never reads it otherwise
+        "bundle_domains": federated_ca_fingerprints(),
+        # V0685 85-B3X: whether this worker binds every client certificate now, and how fresh its copy of the holds is
+        "binding_on": binding_on(),
+        "binding_holds_read_seconds_ago": (round(time.time() - _BINDING_READ_STARTED, 1) if _BINDING_READ_STARTED
+                                           else None),
+        # V0685 85-B3X: how old this worker's view (bundle_domains) is, and how often every worker re-reads it
+        **_view_age(),
     }
+
+
+def _view_age() -> dict:
+    try:
+        from ..identity.svid_client import svid_client
+        at = float(getattr(svid_client, "bundle_domains_at", 0.0) or 0.0)
+        return {"bundle_domains_read_seconds_ago": (round(time.time() - at, 1) if at else None),
+                "bundle_domains_refresh_seconds": svid_client.view_refresh_seconds()}
+    except Exception:  # noqa: BLE001
+        return {"bundle_domains_read_seconds_ago": None, "bundle_domains_refresh_seconds": None}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -397,6 +762,142 @@ def verify_cert_against_bundle(cert_der: bytes) -> tuple:
         if _signature_verifies(leaf, root):
             return True, ""
     return False, "signature does not verify against any trusted root"
+
+
+def _spiffe_trust_domains(cert) -> set:
+    """The trust domains a certificate's spiffe:// URI SANs name (a SPIRE CA names its own as spiffe://<td>)."""
+    try:
+        san = cert.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME).value
+    except Exception:  # noqa: BLE001 - no SAN: no SPIFFE name
+        return set()
+    out = set()
+    for uri in san.get_values_for_type(x509.UniformResourceIdentifier):
+        if str(uri).startswith("spiffe://"):
+            out.add(str(uri)[len("spiffe://"):].split("/", 1)[0].strip().lower())
+    out.discard("")
+    return out
+
+
+# V0685 85-B3X: the trust domain a CA counts for is the one whose bundle holds it. The SPIRE Workload API delivers this
+# frame's own bundle under its own trust domain and each federated bundle under the trust domain this frame's SPIRE
+# server federated it for (svid_client.domain_authorities_of).
+
+
+def _federated_cas_by_domain():
+    """{trust domain: its CA certificates} as this process last read them from the SPIRE Workload API; None when it
+    holds none."""
+    try:
+        from ..identity.svid_client import svid_client
+        return svid_client.domain_authorities()
+    except Exception:  # noqa: BLE001 - no view: the binding refuses
+        return None
+
+
+def federated_ca_fingerprints() -> Optional[dict]:
+    """V0685 85-B3X: {trust domain: sorted SHA-256 hex of each of its CA certificates}, by the trust domain SPIRE filed
+    each bundle under; None when this process holds no Workload API view."""
+    view = _federated_cas_by_domain()
+    if view is None:
+        return None
+    from cryptography.hazmat.primitives import hashes
+    return {td: sorted({c.fingerprint(hashes.SHA256()).hex() for c in cas or ()}) for td, cas in view.items() if td}
+
+
+def _own_trust_domain() -> str:
+    return (os.getenv("SPIRE_TRUST_DOMAIN", "") or "").strip().lower().removeprefix("spiffe://").strip("/")
+
+
+def _own_svid_leaf():
+    """This registry's own SVID leaf: the Workload API's (svid_client), else $SVID_CERT_DIR/svid.0.pem. None if none."""
+    paths = []
+    try:
+        from ..identity.svid_client import svid_client
+        if svid_client.cert_path and not svid_client.is_using_mock():
+            paths.append(str(svid_client.cert_path))
+    except Exception:  # noqa: BLE001
+        pass
+    paths.append(os.path.join(os.getenv("SVID_CERT_DIR", os.getenv("CERT_DIR", "/certs")), "svid.0.pem"))
+    for path in paths:
+        try:
+            raw = open(path, "rb").read()
+            marker = b"-----END CERTIFICATE-----"
+            first = raw.split(marker)[0]
+            if b"BEGIN CERTIFICATE" in first:
+                return x509.load_pem_x509_certificate(first + marker + b"\n", default_backend())
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def own_ca_fingerprints(roots) -> frozenset:
+    """V0685 85-B3X: SHA-256 of each CA of this frame's own trust domain in the trust bundle that signed this registry's
+    own SVID directly: a source a partner cannot feed. Never raises."""
+    from cryptography.hazmat.primitives import hashes
+    out = set()
+    own = _own_trust_domain()
+    leaf = _own_svid_leaf()
+    if not own or leaf is None:
+        return frozenset()
+    for root in roots or ():
+        try:
+            if root.subject == leaf.issuer and _is_ca(root) and _spiffe_trust_domains(root) == {own} \
+                    and _signature_verifies(leaf, root):
+                out.add(root.fingerprint(hashes.SHA256()).hex())
+        except Exception:  # noqa: BLE001
+            continue
+    return frozenset(out)
+
+
+def issuer_binding_refusal(cert_der: bytes) -> Optional[str]:
+    """V0685 85-B2X: why a client certificate does not count while the binding is on (binding_on): it must name exactly
+    one SPIFFE trust domain, and a CA root in the trust bundle that names that same trust domain, is in date and signed
+    it directly. V0685 85-B3X: and that CA must be one SPIRE delivered in that trust domain's own bundle
+    (federated_ca_fingerprints); a certificate of this frame's own trust domain also counts under a CA of
+    own_ca_fingerprints(), so a missing view never refuses this frame's own services. None when it counts, and always
+    None while the binding is off."""
+    if not binding_on():
+        return None
+    import datetime as _dt
+    try:
+        leaf = x509.load_der_x509_certificate(cert_der, default_backend())
+    except Exception as e:  # noqa: BLE001
+        return f"unparseable certificate ({e.__class__.__name__})"
+    tds = _spiffe_trust_domains(leaf)
+    if len(tds) != 1:
+        return f"it names {len(tds)} SPIFFE trust domains, not one"
+    td = next(iter(tds))
+    roots = _load_trust_roots()
+    if not roots:
+        return "no trust bundle available to verify against"
+    view = federated_ca_fingerprints()
+    own_bundle = frozenset((view or {}).get(td) or ())
+    if td == _own_trust_domain():
+        own_bundle |= own_ca_fingerprints(roots)
+        if view is None and not own_bundle:
+            return ("this registry holds no trust bundle by trust domain from SPIRE, and no CA of its own trust domain "
+                    "that signed its own SVID, to bind it with")
+    elif view is None:
+        return "this registry holds no trust bundle by trust domain from SPIRE to bind it with"
+    from cryptography.hazmat.primitives import hashes
+    filed_elsewhere = False
+    now = _dt.datetime.now(_dt.timezone.utc)
+    for root in roots:
+        if root.subject != leaf.issuer or not _is_ca(root) or _spiffe_trust_domains(root) != {td}:
+            continue
+        try:
+            r_before, r_after = root.not_valid_before_utc, root.not_valid_after_utc
+        except AttributeError:
+            r_before = root.not_valid_before.replace(tzinfo=_dt.timezone.utc)
+            r_after = root.not_valid_after.replace(tzinfo=_dt.timezone.utc)
+        if now < r_before or now > r_after:
+            continue
+        if _signature_verifies(leaf, root):
+            if root.fingerprint(hashes.SHA256()).hex() in own_bundle:
+                return None
+            filed_elsewhere = True
+    if filed_elsewhere:
+        return f"the CA that signed it names {td} but is not in the trust bundle SPIRE holds for {td}"
+    return f"no CA of {td} in the trust bundle signed it directly"
 
 
 def extract_spiffe_id_from_cert(cert_der: bytes) -> Optional[str]:
@@ -594,7 +1095,7 @@ async def get_client_spiffe_id(request: Request) -> str:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Client certificate required for mTLS authentication"
         )
-    
+
     # findings row 197 — a header-supplied certificate must CHAIN to our trust bundle before any
     # identity is read out of it. `off` disables the check, `shadow` logs what it would have
     # refused (for a roll that wants to watch real traffic first), `enforce` is the default and
@@ -618,17 +1119,35 @@ async def get_client_spiffe_id(request: Request) -> str:
 
     # Extract SPIFFE ID from certificate
     spiffe_id = extract_spiffe_id_from_cert(client_cert_der)
-    
+
     if not spiffe_id:
         logger.warning("No SPIFFE ID found in client certificate")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Valid SPIFFE ID required in client certificate"
         )
-    
-    # Validate SPIFFE ID format and trust domain (supports cross-frame federation): the env list plus every ACTIVE
-    # frame peer row (§HELLOFRAME: an approve is what makes a peer trusted, a revoke what makes it untrusted)
+
+    # the peer rows (the trust set, the verdicts and, V0685 85-B2X, the partners held) read at most once per
+    # PEER_TRUST_TTL_SECONDS, right before the first check that depends on them; V0685 85-B3X: and the binding holds, at
+    # most once per binding_read_seconds()
     await refresh_peer_trust_domains()
+    await refresh_binding_holds()
+
+    # V0685 85-B2X: while the binding is on (a partner held, V0685 85-B3X: or a hold kept before a partner's bundle is
+    # imported), whichever way the certificate arrived and whatever the chain mode, it counts only when a CA of its own
+    # trust domain signed it directly. Inert while the binding is off.
+    _binding = issuer_binding_refusal(client_cert_der)
+    if _binding:
+        logger.warning(f"[cert-chain] refusing a client certificate while a partner is held: {_binding}")
+        _inc_chain_refused()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Client certificate is not signed by a CA of its own trust domain",
+        )
+
+    # Validate SPIFFE ID format and trust domain (supports cross-frame federation): the env list plus every ACTIVE
+    # frame peer row (§HELLOFRAME: an approve is what makes a peer trusted, a revoke what makes it untrusted), as read
+    # above
     if not is_trusted_spiffe_id(spiffe_id):
         logger.warning(f"Client SPIFFE ID from untrusted domain: {spiffe_id} (trusted: {', '.join(trusted_spiffe_domains())})")
         raise HTTPException(
@@ -636,6 +1155,12 @@ async def get_client_spiffe_id(request: Request) -> str:
             detail="Client certificate from untrusted SPIFFE domain"
         )
     
+    # V0685 85-B1: a frame of a partner root reaches only the treaty's route list
+    _scope = treaty_scope_refusal(spiffe_id, *request_line(request))
+    if _scope is not None:
+        logger.warning(f"[treaty] refused {spiffe_id}: {_scope.detail}")
+        raise _scope
+
     logger.info(f"Authenticated client with SPIFFE ID: {spiffe_id}")
     return spiffe_id
 

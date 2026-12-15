@@ -1,15 +1,21 @@
-"""CRUD for the Attestation model (ZKP attestation maturation — Phase 1)."""
+"""CRUD for the Attestation model (ZKP attestation maturation — Phase 1), and the attestation reduction of a slash."""
 from __future__ import annotations
 
 import hashlib
+import logging
+import os
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from decimal import ROUND_FLOOR, Decimal, InvalidOperation
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import and_, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Attestation, AttestationSchedule
+
+logger = logging.getLogger(__name__)
 
 
 def _utc(ts: datetime) -> datetime:
@@ -289,6 +295,221 @@ async def list_attestations_for_dispute_reduction(
         r for r in rows
         if r.expires_at is None or r.expires_at > now
     ]
+
+
+# ─── The attestation reduction of a slash (V0685 85-SR) ───────────────────
+# A dispute may cite the defendant's attestations (disputes.referenced_attestations). Each one the deciding registry holds
+# for the defendant, verified, neither revoked nor expired (list_attestations_for_dispute_reduction), takes
+# ZKP_DISPUTE_SLASH_REDUCTION off the slash, and all of them together at most ZKP_DISPUTE_SLASH_REDUCTION_CAP. This is
+# the one copy of the arithmetic: the preview route (routers/attestations), a local ruling (crud_disputes) and the
+# defendant's home on a cross-registry slash request (routers/federation_disputes) all compute it here. Whether it is
+# applied is core/slash_attestation_mode's.
+
+ZKP_DISPUTE_SLASH_REDUCTION_DEFAULT = Decimal("0.1")
+ZKP_DISPUTE_SLASH_REDUCTION_CAP = Decimal("0.5")
+MAX_CITED = 20          # a dispute cites at most 20 (routers/disputes.DisputeCreate.attestation_ids)
+
+
+def per_attestation_reduction() -> Decimal:
+    """ZKP_DISPUTE_SLASH_REDUCTION: what one counted attestation takes off a slash, from 0 to 0.5; 0.1 when it is unset or
+    not a number. Read on every call."""
+    raw = os.environ.get("ZKP_DISPUTE_SLASH_REDUCTION", str(ZKP_DISPUTE_SLASH_REDUCTION_DEFAULT))
+    try:
+        v = Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError):
+        return ZKP_DISPUTE_SLASH_REDUCTION_DEFAULT
+    if not v.is_finite():
+        return ZKP_DISPUTE_SLASH_REDUCTION_DEFAULT
+    return min(ZKP_DISPUTE_SLASH_REDUCTION_CAP, max(Decimal(0), v))
+
+
+def cited_ids(raw: Any) -> List[uuid.UUID]:
+    """The attestation ids a dispute or a slash request cites, as UUIDs, each once and in the order cited. A value that
+    is no UUID is left out, and at most MAX_CITED are read."""
+    out: List[uuid.UUID] = []
+    if not isinstance(raw, (list, tuple)):
+        return out
+    for v in raw:
+        if len(out) >= MAX_CITED:
+            break
+        try:
+            u = uuid.UUID(str(v).strip())
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if u not in out:
+            out.append(u)
+    return out
+
+
+def reduction_for(counted: int, per: Optional[Decimal] = None) -> Tuple[Decimal, Decimal, Decimal]:
+    """(raw, capped, factor) for `counted` attestations: raw = per x counted, capped = min(raw, the cap),
+    factor = 1 - capped."""
+    per = per_attestation_reduction() if per is None else per
+    raw = per * max(0, int(counted))
+    capped = min(raw, ZKP_DISPUTE_SLASH_REDUCTION_CAP)
+    return raw, capped, Decimal(1) - capped
+
+
+def reduced_amount(amount: Any, reduction: Decimal):
+    """A slash after its reduction. The credit is whole units of the amount, rounded down (floor(amount x reduction)),
+    so the slash never falls further than the factor says, and a slash of one unit stays one unit. An int comes back as
+    an int; anything else as a Decimal."""
+    whole = Decimal(str(amount))
+    credit = (whole * reduction).to_integral_value(rounding=ROUND_FLOOR)
+    if credit < 0:
+        credit = Decimal(0)
+    after = whole - credit
+    return int(after) if isinstance(amount, int) and not isinstance(amount, bool) else after
+
+
+def number_words(v: Any) -> str:
+    """A number as the record keeps it: plain decimal digits, no exponent and no trailing zeros (100, 80, 0.8, 1)."""
+    d = Decimal(str(v))
+    return format(d.normalize(), "f") if d.is_finite() else str(d)
+
+
+@dataclass(frozen=True)
+class SlashReduction:
+    """What the attestations a dispute cites take off its slash, read from this registry's own records."""
+    cited: Tuple[str, ...]          # the ids cited, as UUID strings
+    counted: Tuple[str, ...]        # those this registry holds for the defendant, verified, neither revoked nor expired
+    per_attestation: Decimal
+    raw: Decimal
+    reduction: Decimal
+    factor: Decimal
+
+    def amount(self, amount: Any):
+        """The slash after this reduction (reduced_amount)."""
+        return reduced_amount(amount, self.reduction)
+
+    def record(self, mode: str, amount_before: Any, amount_after: Any) -> Dict[str, Any]:
+        """What is kept beside the slash: the mode it was computed under, the attestations cited and counted, the
+        factor, and the amount before and after; `applied` only under enforce."""
+        return {
+            "mode": mode,
+            "applied": mode == "enforce",
+            "cited": list(self.cited),
+            "counted": list(self.counted),
+            "per_attestation": number_words(self.per_attestation),
+            "reduction": number_words(self.reduction),
+            "factor": number_words(self.factor),
+            "amount_before": number_words(amount_before),
+            "amount_after": number_words(amount_after),
+            "computed_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+
+def cited_for_request(raw: Any) -> List[str]:
+    """The cited ids a slash request carries (a dispute's referenced_attestations): UUID strings, each once, at most
+    MAX_CITED; empty when it cites none."""
+    return [str(u) for u in cited_ids(raw)]
+
+
+_RECORD_NUMBERS = ("per_attestation", "reduction", "factor", "amount_before", "amount_after")
+RECORD_TEXT_MAX = 40    # characters: a number or a time in a peer's record longer than this is refused, never cut
+
+
+def reduction_from_peer(raw: Any, *, requested: Any) -> Optional[Dict[str, Any]]:
+    """A reduction record a peer reported (the defendant's home, in its slash confirmation), rebuilt from the fields a
+    record has: the mode, applied, the cited and counted ids (UUIDs, at most MAX_CITED each), the five numbers and
+    computed_at. None when it is not such a record; nothing else the peer sent is kept. `requested`: the amount this
+    settlement asked the home to slash.
+
+    The numbers are checked against what a home can report: each a finite decimal of at most RECORD_TEXT_MAX characters
+    (a longer one is refused, never cut into another number); per_attestation and reduction from 0 to the cap; factor
+    from 1 - the cap to 1; amount_before the amount requested; amount_after from the least the cap leaves of the request
+    (reduced_amount(request, cap), half the request rounded up for whole units) to the request; applied only under
+    enforce. A record that fails any of these is None and never raises (every decimal error is caught), so it can
+    never stop a payment: the slash then reads as it would without a record."""
+    try:
+        return _record_from_peer(raw, requested)
+    except (ArithmeticError, ValueError, TypeError) as e:
+        logger.warning(f"A peer's attestation reduction record is not kept ({type(e).__name__})")
+        return None
+
+
+def _record_from_peer(raw: Any, requested: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    from ..core.slash_attestation_mode import MODES
+    mode = raw.get("mode")
+    if mode not in MODES or not isinstance(raw.get("applied"), bool) or raw["applied"] != (mode == "enforce"):
+        return None
+    out: Dict[str, Any] = {"mode": mode, "applied": raw["applied"]}
+    for key in ("cited", "counted"):
+        if not isinstance(raw.get(key), list):
+            return None
+        out[key] = cited_for_request(raw[key])
+    nums: Dict[str, Decimal] = {}
+    for key in _RECORD_NUMBERS:
+        text = str(raw.get(key)).strip()
+        if len(text) > RECORD_TEXT_MAX:
+            return None
+        v = Decimal(text)
+        if not v.is_finite():
+            return None
+        nums[key] = v
+    req = Decimal(str(requested))
+    cap = ZKP_DISPUTE_SLASH_REDUCTION_CAP
+    if not req.is_finite() or req <= 0:
+        return None
+    if not (0 <= nums["per_attestation"] <= cap and 0 <= nums["reduction"] <= cap and 1 - cap <= nums["factor"] <= 1):
+        return None
+    if nums["amount_before"] != req or not (reduced_amount(req, cap) <= nums["amount_after"] <= req):
+        return None
+    for key in _RECORD_NUMBERS:
+        out[key] = number_words(nums[key])
+    at = raw.get("computed_at")
+    out["computed_at"] = at if isinstance(at, str) and len(at) <= RECORD_TEXT_MAX else None
+    return out
+
+
+def applied_target(record: Any, requested: Any):
+    """What a slash was to take: the amount requested, or the record's amount_after when the record says its reduction
+    was applied (enforce)."""
+    if isinstance(record, dict) and record.get("applied") is True:
+        try:
+            v = Decimal(str(record.get("amount_after")))
+            if v.is_finite():
+                return v
+        except (InvalidOperation, ValueError):
+            pass
+    return requested
+
+
+async def dispute_slash_reduction(db: AsyncSession, *, defendant_did: str, cited: Any) -> SlashReduction:
+    """The reduction the cited attestations earn here: each one this registry holds for the defendant, verified, neither
+    revoked nor expired, counts once; an id it does not hold, or one that belongs to another agent, counts nothing."""
+    ids = cited_ids(cited)
+    eligible = await list_attestations_for_dispute_reduction(db, defendant_did=defendant_did, attestation_ids=ids)
+    held = {r.id for r in eligible}
+    counted = [u for u in ids if u in held]
+    per = per_attestation_reduction()
+    raw, capped, factor = reduction_for(len(counted), per)
+    return SlashReduction(cited=tuple(str(u) for u in ids), counted=tuple(str(u) for u in counted),
+                          per_attestation=per, raw=raw, reduction=capped, factor=factor)
+
+
+async def slash_reduction_for(db: AsyncSession, *, defendant_did: str, cited: Any, amount: Any) -> Tuple[Optional[Dict[str, Any]], Any]:
+    """(the record, the amount the slash takes) for a slash of `amount` whose dispute cites `cited`, under
+    core/slash_attestation_mode. off, or nothing cited: (None, amount), and nothing is read. shadow: the record, and the
+    amount asked. enforce: the record, and the amount after the reduction (the credit is whole units, rounded down, so
+    the slash never falls below what the factor says). The attestations unreadable: the amount asked, and a record that
+    says the slash is not reduced; the read runs in a savepoint, so the slash's own transaction goes on."""
+    from ..core.slash_attestation_mode import slash_attestation_mode
+    mode = slash_attestation_mode()
+    ids = cited_ids(cited)
+    if mode == "off" or not ids:
+        return None, amount
+    try:
+        async with db.begin_nested():
+            reduction = await dispute_slash_reduction(db, defendant_did=defendant_did, cited=ids)
+    except Exception as e:  # noqa: BLE001 - a reduction that cannot be read never stops the slash
+        logger.error(f"Attestation reduction for {defendant_did} unreadable ({type(e).__name__}); not reduced")
+        return {"mode": mode, "applied": False, "cited": [str(i) for i in ids],
+                "error": "the cited attestations could not be read; the slash is not reduced"}, amount
+    after = reduction.amount(amount)
+    return reduction.record(mode, amount, after), (after if mode == "enforce" else amount)
 
 
 # ─── Phase 5 — Schedule CRUD ──────────────────────────────────────────────

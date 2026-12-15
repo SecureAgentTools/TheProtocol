@@ -121,14 +121,16 @@ async def call(f, method, path, json=None):
         return await c.request(method, path, json=json)
 
 
-async def invitation(f, peer, status="pending"):
-    """An invitation the peer sent us (approve side) or we sent it (finalize side: status pending, the peer answers)."""
+async def invitation(f, peer, status="pending", *, sent=False):
+    """An invitation the peer sent us (approve side) or, with `sent`, one we sent it (finalize side: the row the outbound route
+    writes, naming this registry's own trust domain; status pending, the peer answers)."""
     inv_id = "inv-" + secrets.token_hex(6)
     nonce = secrets.token_hex(16)
+    frm = {"td": OWN_TD, "url": "https://r.example:8443", "name": "Sandbox Regulator"} if sent else peer
     async with f.mk() as db:
         db.add(models.FrameInvitation(
-            id=inv_id, initiator_trust_domain=peer["td"], initiator_bundle_endpoint_url=peer["url"] + "/.well-known/spiffe/bundle",
-            initiator_federation_endpoint_url=peer["url"], initiator_name=peer["name"], initiator_contact_email="ops@example.org",
+            id=inv_id, initiator_trust_domain=frm["td"], initiator_bundle_endpoint_url=frm["url"] + "/.well-known/spiffe/bundle",
+            initiator_federation_endpoint_url=frm["url"], initiator_name=frm["name"], initiator_contact_email="ops@example.org",
             initiator_nonce=nonce, status=status))
         await db.commit()
     return inv_id, nonce
@@ -276,11 +278,11 @@ async def test_the_third_frame_order_on_the_approve_route(frame):
 @pytest.mark.asyncio
 async def test_the_third_frame_order_on_the_finalize_route(frame):
     """R initiated to Alpha and Beta; Alpha's callback inserts its row, Beta's callback adopts the row R learned through Alpha."""
-    inv_a, nonce_a = await invitation(frame, ALPHA)
+    inv_a, nonce_a = await invitation(frame, ALPHA, sent=True)
     fa = await finalize(frame, inv_a, nonce_a, ALPHA)
     assert fa.status_code == 200, fa.text
     beta_row = await learned(frame, BETA)
-    inv_b, nonce_b = await invitation(frame, BETA)
+    inv_b, nonce_b = await invitation(frame, BETA, sent=True)
     fb = await finalize(frame, inv_b, nonce_b, BETA)
     assert fb.status_code == 200, fb.text
     (b,) = await rows(frame, BETA)
@@ -294,7 +296,7 @@ async def test_the_finalize_route_refuses_another_trust_domain_at_the_address_be
     async with frame.mk() as db:
         await db.execute(text("UPDATE peer_registries SET trust_domain = 'other.test' WHERE id = :i"), {"i": rid})
         await db.commit()
-    inv_b, nonce_b = await invitation(frame, BETA)
+    inv_b, nonce_b = await invitation(frame, BETA, sent=True)
     r = await finalize(frame, inv_b, nonce_b, BETA)
     assert r.status_code == 409 and "other.test" in r.text, r.text
     assert frame.mgr.imported == []

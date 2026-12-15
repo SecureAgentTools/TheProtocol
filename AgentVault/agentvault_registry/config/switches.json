@@ -974,6 +974,12 @@
    "default": "true"
   },
   {
+   "name": "FEDERATION_PARTNER_VERDICT_MAX_AGE_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "note": "How old the licence cycle's check of a partner frame may be while it still counts as active, in seconds. Unset or empty: three sync intervals (FEDERATION_SYNC_INTERVAL_SECONDS, 600 when unset); never under two intervals."
+  },
+  {
    "name": "FEDERATION_SYNC_INTERVAL_SECONDS",
    "component": "registry",
    "backfilled": true,
@@ -1210,6 +1216,12 @@
    "backfilled": true,
    "catalog_key": "currency_exchange",
    "scope": "frame"
+  },
+  {
+   "name": "FX_PARTNER_TEGS",
+   "component": "registry",
+   "type": "text",
+   "note": "Where each partner frame's TEG is, for the cross-frame FX routes: a comma list of <trust domain>=<https base URL>. A partner with no entry, or an entry that is not https, has no mTLS address here and its swap is refused with 503 before any funds move."
   },
   {
    "name": "FX_RATE_MODE",
@@ -1489,6 +1501,19 @@
    "default": "false"
   },
   {
+   "name": "LANDING_PAGE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "classic",
+    "story"
+   ],
+   "other": "classic",
+   "default": "classic",
+   "scope": "frame",
+   "note": "Which landing page the console shows at its root (core/landing_page): classic, the page every registry showed before, or story, the page built from section components."
+  },
+  {
    "name": "LEGACY_CONTRACTS_ENABLED",
    "component": "registry",
    "backfilled": true
@@ -1497,6 +1522,13 @@
    "name": "LEGAL_SUITE_MODE",
    "component": "registry",
    "backfilled": true
+  },
+  {
+   "name": "LIABILITY_GATE_PROMPTS_PER_HOUR",
+   "component": "registry",
+   "type": "number",
+   "default": "10",
+   "note": "The prompts one mandate's gate asks its human in an hour (a blocked act asks once; its retries are answered with the prompt already waiting). At least 1; a value that is not a number reads 10. Read once at start."
   },
   {
    "name": "LIABILITY_ISSUE_ORG_ADMIN_ONLY",
@@ -1575,6 +1607,18 @@
    "component": "registry",
    "backfilled": true,
    "default": "false"
+  },
+  {
+   "name": "MCP_LEARNED_TOOLSETS",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "on",
+    "off"
+   ],
+   "other": "on",
+   "default": "on",
+   "note": "The learned tool listing (?mode=learned): off stops recording which tool groups an account loaded or used and stops reading them, so the listing falls back to the gateway listing; any word but off reads on."
   },
   {
    "name": "MCP_TESTER_ADMIN_MATRIX",
@@ -1722,6 +1766,34 @@
    "default": "off",
    "refusal": "an owner's freeze is refused with 409 owner_freeze_off",
    "note": "An owner's freeze of their own agent (services/owner_freeze): placed from the owner's session, lifted only with presence."
+  },
+  {
+   "name": "PARTNER_BINDING_APPROVE_WAIT_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "default": "15",
+   "note": "How long the approve step waits for every worker of this registry and of its TEG to honour a new issuer binding hold before it imports a bundle."
+  },
+  {
+   "name": "PARTNER_BINDING_FINALIZE_WAIT_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "default": "8",
+   "note": "The same wait at the finalize step, shorter than the approving frame's callback timeout; past it the step answers 409 with Retry-After."
+  },
+  {
+   "name": "PARTNER_BINDING_READ_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "default": "2",
+   "note": "How often each registry worker reads the issuer binding holds at most, from 1 to 30. A worker whose last good read is older than twice this plus one second binds as if a trust domain were held."
+  },
+  {
+   "name": "PARTNER_TREATY_SETTLE_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "default": "600",
+   "note": "The least a treaty's drain lasts before it may sever early (no open dead letter names the partner), from 0 to 86400; the sunset still bounds it."
   },
   {
    "name": "PEER_REVIVAL_PROBER_ENABLED",
@@ -2392,6 +2464,21 @@
    "default": "false"
   },
   {
+   "name": "SLASH_ATTESTATION_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "enforce"
+   ],
+   "other": "shadow",
+   "default": "shadow",
+   "env_only": true,
+   "env_only_reason": "a money switch's own mode: only the env file changes it, never a console or an admin call",
+   "note": "The attestation reduction of a slash (crud/attestation): the attestations a dispute cites that this registry holds for the defendant take ZKP_DISPUTE_SLASH_REDUCTION each off the slash, at most 0.5 together. off reads none; shadow computes and records the reduction beside the slash (a local ruling's outcome, the defendant's home's settlement) and moves nothing differently; enforce takes it off before the slash moves."
+  },
+  {
    "name": "SPAWN_WALLET_ANCHOR_MODE",
    "component": "registry",
    "backfilled": true,
@@ -2444,6 +2531,13 @@
    "default": "false",
    "catalog_key": "agora_exchange",
    "scope": "operator"
+  },
+  {
+   "name": "SVID_VIEW_REFRESH_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "default": "60",
+   "note": "How often each worker re-reads the trust bundles by trust domain from the Workload API between the SVID polls, from 15 to 900."
   },
   {
    "name": "TEG_ADMIN_SCOPE_MODE",
@@ -2633,6 +2727,13 @@
    "component": "registry",
    "backfilled": true,
    "default": "off"
+  },
+  {
+   "name": "TRUST_VIEW_APPROVE_WAIT_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "default": "10",
+   "note": "How long the approve step waits, one second at a time, for this worker's trust bundle view to list the new trust domain after the import; every other worker re-reads within SVID_VIEW_REFRESH_SECONDS."
   },
   {
    "name": "USE_JWT_SVID_AUTH",
@@ -2833,6 +2934,34 @@
    "parser": "only_true",
    "default": "false",
    "note": "Per listing: the treasury market maker quotes it (one row per listing)."
+  },
+  {
+   "name": "OPERATOR_FRAME_FEE_BASE_RATE_PERCENT",
+   "component": "registry",
+   "type": "text",
+   "default": "",
+   "note": "The base fee rate, in percent, of the standalone frame this operator belongs to; empty is the network's number. Written by the cloud provisioner on the operators of a standalone frame only (core/base_network_params.fee_limits)."
+  },
+  {
+   "name": "OPERATOR_FRAME_FEE_MAX_RATE_PERCENT",
+   "component": "registry",
+   "type": "text",
+   "default": "",
+   "note": "The maximum fee rate, in percent, of the standalone frame this operator belongs to; empty is the network's number."
+  },
+  {
+   "name": "OPERATOR_FRAME_FEE_VELOCITY_SCALING_FACTOR",
+   "component": "registry",
+   "type": "text",
+   "default": "",
+   "note": "The velocity scaling factor of the standalone frame this operator belongs to; empty is the network's number."
+  },
+  {
+   "name": "OPERATOR_FRAME_FEE_DESTINATION",
+   "component": "registry",
+   "type": "text",
+   "default": "",
+   "note": "Where the standalone frame's fee moves (treasury_recycle is the only destination with a mover); empty is the network's destination."
   }
  ],
  "config": [
@@ -3725,6 +3854,7 @@
   "TEG_CROSS_FRAME_BACKEND",
   "TEG_DB_MAX_OVERFLOW",
   "TEG_DB_POOL_SIZE",
+  "TEG_FX_PARTNERS",
   "TEG_FX_PEERS",
   "TEG_ID",
   "TEG_LAYER_URL",
@@ -3734,6 +3864,8 @@
   "TEG_NAME",
   "TEG_OWN_SPIFFE_ID",
   "TEG_PARTNER_CACHE_TTL_SEC",
+  "TEG_PARTNER_HOLD_READ_SECONDS",
+  "TEG_PARTNER_LIST_MAX_AGE_SECONDS",
   "TEG_PEER_ADMIN_ROUTES",
   "TEG_PLACEHOLDER_AUTH_TOKEN",
   "TEG_PROXY_TRUST_SECRET",

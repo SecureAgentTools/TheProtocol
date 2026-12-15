@@ -11,7 +11,7 @@
     <!-- ══════════ MARKETS LAYER ══════════ -->
     <template v-if="!sel">
       <div class="pt-head" data-tour="pk-trade">
-        <h1 class="pt-title">{{ t('pocket.tabs.trade', 'Trade') }}</h1>
+        <h1 class="pt-title">{{ t('pocket.tabs.market', 'Market') }}</h1>
         <span class="pt-sub">{{ t('pocket.trade.sub', 'the AGORA market') }} <span class="pt-live" role="img" :class="{ stale }" :aria-label="stale ? t('pocket.trade.staleAria', 'data may be stale: last refresh failed') : t('pocket.trade.liveAria', 'live')" :title="stale ? t('pocket.trade.staleTitle', 'refresh failed: showing last data') : ''"></span></span>
         <button class="pt-firm-btn" @click="openFirm" :aria-label="t('pocket.trade.firmTreasury', 'Firm treasury')">
           <Icon name="mdi:domain" /> {{ t('pocket.trade.firm', 'Firm') }}

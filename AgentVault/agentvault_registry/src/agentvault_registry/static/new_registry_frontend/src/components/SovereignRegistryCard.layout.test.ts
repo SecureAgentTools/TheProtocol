@@ -62,12 +62,14 @@ function padRight(selector: string): number {
 }
 
 describe('the registry card modal, laid out so the regulators lead', () => {
-  it('"Our view" is the last section of the grid, a compact strip across both columns; the regulators and the profile lead', async () => {
+  // V0685 85-LA4 (design 5.6): the strip moved from the end of the grid to its start, under the identity section and above the first
+  // certificate. It keeps what 80-MP made of it: one compact strip across both columns, no section stretched.
+  it('"Our view" is a compact strip across both columns, first in the grid; the regulators and the profile follow it', async () => {
     const w = await open()
     const order = w.findAll('.rcm-grid > section').map((s) => s.attributes('data-testid'))
     expect(order).toContain('rcm-our-view')
-    expect(order[order.length - 1], 'Our view is last').toBe('rcm-our-view')
-    expect(order.slice(0, 2)).toEqual(['rcm-regulator', 'rcm-jurisdiction'])
+    expect(order[0], 'Our view is first').toBe('rcm-our-view')
+    expect(order.slice(1, 3)).toEqual(['rcm-regulator', 'rcm-jurisdiction'])
     expect(w.find('[data-testid="rcm-our-view"]').classes()).toContain('rcm-sec--ours')
     expect(decl(rules, '.rcm-sec--ours', 'grid-column')).toBe('1 / -1')
     const base = px(decl(rules, '.rcm-row', 'font-size'))

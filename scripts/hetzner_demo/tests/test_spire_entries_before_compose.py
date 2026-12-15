@@ -155,7 +155,7 @@ def test_a_fresh_standup_registers_the_entries_before_its_first_full_compose_up(
     _fakes(drv, monkeypatch, stack)
     sd = tmp_path / f"{NAME}-1789500000"
     sd.mkdir()
-    ctx = types.SimpleNamespace(stack_dir_host=str(sd), stack_dir_container=str(sd), port_ntfy=8199, port_grafana=3000,
+    ctx = types.SimpleNamespace(stack_dir_host=str(sd), stack_dir_container=str(sd), port_ntfy=8199, port_grafana=3000, workers_reg=4, workers_teg=4, workers_es=2,
                                 port_auditor=8045)
     monkeypatch.setattr(drv, "validate_args", lambda a: [])
     monkeypatch.setattr(drv, "derive_run_values", lambda a, interactive=True: [])
@@ -175,7 +175,7 @@ def _fresh_main(drv, monkeypatch, tmp_path, stack):
     _fakes(drv, monkeypatch, stack)
     sd = tmp_path / f"{NAME}-1789500000"
     sd.mkdir()
-    ctx = types.SimpleNamespace(stack_dir_host=str(sd), stack_dir_container=str(sd), port_ntfy=8199, port_grafana=3000,
+    ctx = types.SimpleNamespace(stack_dir_host=str(sd), stack_dir_container=str(sd), port_ntfy=8199, port_grafana=3000, workers_reg=4, workers_teg=4, workers_es=2,
                                 port_auditor=8045)
     for fn, fake in (("validate_args", lambda a: []), ("derive_run_values", lambda a, interactive=True: []),
                      ("kit_directory_default", lambda a: None), ("preflight", lambda a: None),

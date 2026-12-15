@@ -1494,6 +1494,10 @@ def create_app() -> FastAPI:
     app.include_router(admin_jurisdiction.public_router)
     logger.info("Jurisdiction profile API enabled at /api/v1/admin/jurisdiction-profile (mode=%s)", settings.JURISDICTION_MODE)
 
+    # V0685 85-LA2: the landing page's pins (the admin's half of its selection, services/landing_selection.py)
+    from agentvault_registry.routers import admin_landing
+    app.include_router(admin_landing.router)
+
     # f050: Docker Registry v2 Token Auth
     from agentvault_registry.routers import docker_token_auth
     app.include_router(docker_token_auth.router)
@@ -1995,10 +1999,16 @@ def create_app() -> FastAPI:
                         _PR.peer_type != "discovered",
                     )
                 )).scalars().all()
-                local_peers = [{"base_url": r.base_url, "name": r.name} for r in rows]
+                # V0685 85-B1: a frame of a partner root is shown (hop 1) but never walked, and nothing is walked into
+                # through it: the walk would write back the rows it learned through the partner, and a treaty is not
+                # transitive
+                _partner_rows = [(r.base_url, r.trust_domain) for r in rows if (r.peer_type or "").lower() == "partner"]
+                local_peers = [{"base_url": r.base_url, "name": r.name,
+                                "partner": (r.peer_type or "").lower() == "partner"} for r in rows]
         except Exception as _db_exc:
             logger.warning(f"[topology] local peer query failed: {_db_exc}")
             local_peers = []
+            _partner_rows = []
 
         # Self-reference filter: peers reachable from other registries tag us as
         # REGISTRY_DISPLAY_NAME / REGISTRY_NAME. Skip those echoes when building
@@ -2099,6 +2109,14 @@ def create_app() -> FastAPI:
         # writes back are peer rows that federation sync dials and transfer routing reads.
         from agentvault_registry.routers.agent_locations import _crawl_client, _crawl_get
 
+        _partner_marks: set = set()
+        for _pbase, _ptd in _partner_rows:
+            _ppub = _topo_public_url((_pbase or "").rstrip("/"))
+            if _ppub and _topo_domain_key(_ppub):
+                _partner_marks.add(_topo_domain_key(_ppub))
+            if (_ptd or "").strip():
+                _partner_marks.add((_ptd or "").strip().lower())
+
         queue: list = []
         for peer in local_peers:
             raw_url = (peer.get("base_url") or "").rstrip("/")
@@ -2113,6 +2131,8 @@ def create_app() -> FastAPI:
                 registries[dk] = {"name": peer.get("name", dk), "publicUrl": pub,
                                   "federationUrl": raw_url, "domain": dk, "hopDepth": 1}
             edges.add(_topo_edge_key("__local__", dk))
+            if peer.get("partner"):
+                continue  # V0685 85-B1: shown, never walked
             # rawUrl preserves the :8443 federation port used by Frame-B and
             # some operator nginxes. publicUrl (port-stripped) is for display.
             queue.append({"domain": dk, "publicUrl": pub, "rawUrl": raw_url, "hop": 1})
@@ -2158,6 +2178,11 @@ def create_app() -> FastAPI:
                             continue
                         # §2026-06-03 cross-env guard: never cross sandbox⊥prod
                         if _is_cross_env(dk):
+                            continue
+                        # V0685 85-B1: never into a frame of a partner root (this registry's partner rows, or an item
+                        # a peer lists as one)
+                        if (dk in _partner_marks or str(peer.get("peer_type") or "").lower() == "partner"
+                                or str(peer.get("trust_domain") or "").strip().lower() in _partner_marks):
                             continue
                         peer_name = peer.get("name", dk)
                         # Skip self-reference echoes: peers reporting us back
@@ -2457,7 +2482,11 @@ def create_app() -> FastAPI:
         Non-fatal: any DB failure returns the flat_data unchanged."""
         from sqlalchemy import select as _sel_t
         from .database import AsyncSessionLocal as _ASL_T
-        from .services.topology_facts import card_facts as _topology_card_facts, regulator_index as _topology_regulator_index
+        from .services.topology_facts import (
+            card_facts as _topology_card_facts,
+            regulator_index as _topology_regulator_index,
+            software_version as _topology_software_version,
+        )
         from .models import (
             PeerRegistry as _PR_T,
             FederationLicense as _FL_T,
@@ -2722,6 +2751,8 @@ def create_app() -> FastAPI:
                             },
                             "card_etag": (rc.get("lifecycle") or {}).get("card_etag"),
                             "card_signature_verified": bool(getattr(r, "card_signature_verified", False)),
+                            # V0685 85-LA3: the version the card publishes, from a verified card only (services/topology_facts.py)
+                            "software_version": _topology_software_version(rc, verified=bool(getattr(r, "card_signature_verified", False))),
                         }
                     rc_by_name: dict = {}
                     rc_by_domain: dict = {}
@@ -2776,6 +2807,8 @@ def create_app() -> FastAPI:
                             # signal in topology should reflect that reality, not the
                             # perf-skip artefact.
                             "card_signature_verified": True,
+                            # V0685 85-LA3: this registry's own version, so its own hover says it without a click
+                            "software_version": _topology_software_version(local_card, verified=True),
                         }
                     except Exception:
                         pass
@@ -4640,6 +4673,7 @@ def create_app() -> FastAPI:
         from agentvault_registry.services.registry_card_posture import posture_fields as _posture_fields
         from agentvault_registry.services.registry_card_posture import regulation_fields as _regulation_fields
         from agentvault_registry.services.regulatory_auth import regulation_catalogue as _regulation_catalogue
+        from agentvault_registry.core.landing_page import landing_page as _landing_page   # V0685 85-LB1
         return {
             **(await _posture_fields()),
             # V0680 80-RC: the regulation gates' modes (registry_card_posture.regulation_fields; not on the card), which the console's
@@ -4657,6 +4691,9 @@ def create_app() -> FastAPI:
             "cockpit_desk_enabled": _os.environ.get("COCKPIT_DESK_ENABLED", "").strip().lower() == "true",
             # §HELLOFRAME (2026-09-19): the applicant's frame page (/frame-kit) and its sidebar entry; off by default
             "frame_kit_enabled": _os.environ.get("FRAME_KIT_ENABLED", "").strip().lower() in ("1", "true", "yes", "on"),
+            # V0685 85-LB1: which landing page the console shows at its root (LANDING_PAGE: classic or story; anything else reads
+            # classic, core/landing_page.py). The root route reads this one answer to pick its view
+            "landing_page": _landing_page(),
             # D6-841 (agentvault2-5b, 2026-10-25): is the Phone Fabric on here (core/phone_fabric_gate.py,
             # the switch its rails answer 503 without)? Pocket Approvals reads an owner's phone sessions only where it is:
             # once owned agents act through the session (V0641), the read went out on every visit where it is off
@@ -4825,24 +4862,44 @@ def create_app() -> FastAPI:
             **(await _frame_manifest_fields()),
         }
 
-    _frame_head_cache: dict = {"key": None, "html": None}
+    _frame_head_cache: dict = {"key": None, "html": None, "story_missing_logged": False}
+
+    def _frame_index_read(reader) -> tuple[str, str]:
+        """V0685 85-LC3: (the built file's name, its text): the story index where this frame's landing page reads story
+        (core/landing_page.py), else index.html. A story index that is missing or unreadable serves index.html instead,
+        and says so once per worker, not on every request."""
+        from agentvault_registry.core import landing_page as _lp
+        name = _lp.index_file()
+        if name != _lp.CLASSIC_INDEX:
+            base = getattr(reader, "base_dir", None)
+            try:
+                if base is not None and not (base / name).is_file():
+                    raise FileNotFoundError(name)
+                return name, reader.get_content(name)
+            except (FileNotFoundError, IOError) as _e_story:
+                if not _frame_head_cache["story_missing_logged"]:
+                    _frame_head_cache["story_missing_logged"] = True
+                    logger.warning(f"[LandingPage] this frame's landing page is story but {name} cannot be read "
+                                   f"({_e_story}): serving {_lp.CLASSIC_INDEX}")
+        return _lp.CLASSIC_INDEX, reader.get_content(_lp.CLASSIC_INDEX)
 
     async def _frame_index_html(reader, host: str | None = None) -> str:
-        """§FEFRAME W2: index.html with THIS frame's head (core/frame_head.py): title, description, canonical, og:*,
+        """§FEFRAME W2: the built index with THIS frame's head (core/frame_head.py): title, description, canonical, og:*,
         twitter:* and the frame theme meta. V0676 76-IC: on an apex host (frame_head.is_apex) the head names the network
-        instead. Cached per worker on (the built file, the manifest's self block, the apex host or none); any failure
-        serves the page as built."""
-        html = reader.get_content("index.html")
+        instead. V0685 85-LC3: the built index is index.story.html on a story frame (_frame_index_read). Cached per worker
+        on (the file it read, the built text, the manifest's self block, the apex host or none); any failure serves the
+        page as built."""
+        name, html = _frame_index_read(reader)
         try:
             from agentvault_registry.core import frame_head as _fh
             me = (await _frame_manifest_fields()).get("self")
             apex = _fh._plain_host(host) if _fh.is_apex(host) else ""
-            key = (len(html), hash(html), json.dumps(me, sort_keys=True, default=str) if me else "", apex)
+            key = (name, len(html), hash(html), json.dumps(me, sort_keys=True, default=str) if me else "", apex)
             if _frame_head_cache["key"] != key:
                 _frame_head_cache.update(key=key, html=_fh.render_index(html, me, host=apex or None))
             return _frame_head_cache["html"]
         except Exception as _e_fh:  # noqa: BLE001
-            logger.warning(f"[FrameHead] serving index.html as built: {_e_fh}")
+            logger.warning(f"[FrameHead] serving {name} as built: {_e_fh}")
             return html
 
     async def _frame_manifest_fields() -> dict:
@@ -4875,6 +4932,16 @@ def create_app() -> FastAPI:
             _install_log_metrics()
         except Exception as _e:
             logger.warning(f"[LogMetrics] not installed (non-fatal): {_e}")
+
+        # V0685 85-B3X: from here on this worker binds every client certificate to a CA of its own trust domain whenever
+        # its copy of the binding holds is missing or stale (core/mtls_auth.binding_on); it reads them once now
+        try:
+            from agentvault_registry.core import mtls_auth as _mtls_holds
+            _mtls_holds.arm_binding_holds()
+            await _mtls_holds.refresh_binding_holds(force=True)
+        except Exception as _e:
+            logger.warning(f"[mtls-auth] binding holds not read at startup (this worker binds every client certificate "
+                           f"until it reads them): {_e}")
 
         # §BATCH0911 — the operating-state SINGLETON, seeded idempotently on every boot. The squashed
         # initial migration (0001) creates `registry_operating_state` but the old f036 seed was lost in

@@ -124,10 +124,13 @@ export function cardCertificates(card: unknown, now: number = Date.now()): { cer
   const list = (card as any)?.compliance?.regulatory_certificates
   if (!Array.isArray(list)) return { certificates: [], unreadable: 0 }
   const certificates: CardCertificate[] = []
+  const seen = new Set<string>()
   let unreadable = 0
   for (const j of list) {
+    // V0685 85-LA4: a certificate is one text: the same text published twice is the same certificate, drawn and counted once
+    if (typeof j === 'string' && seen.has(j)) continue
     const c = decodeCertificate(j, now)
-    if (c) certificates.push(c)
+    if (c) { certificates.push(c); if (typeof j === 'string') seen.add(j) }
     else unreadable += 1
   }
   return { certificates, unreadable }

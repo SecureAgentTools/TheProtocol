@@ -1257,6 +1257,10 @@ async def get_registry_cards_for_sync(
     for p in peers:
         if not isinstance(p.cached_registry_card, dict):
             continue
+        # V0685 85-B1: a frame of a partner root is this registry's peer alone: never relayed, so a treaty is not
+        # transitive through this fan-out (the partner itself reaches only the treaty's routes here)
+        if (p.peer_type or "").lower() == "partner":
+            continue
         # Don't echo back the requesting peer's OWN card to itself — they
         # always have a fresher local copy.
         peer_id_in_card = (p.cached_registry_card.get("identity") or {}).get("spiffe_id")

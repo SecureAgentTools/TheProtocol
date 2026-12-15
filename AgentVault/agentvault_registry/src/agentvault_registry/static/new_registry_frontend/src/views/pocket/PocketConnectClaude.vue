@@ -6,7 +6,7 @@
 <template>
   <div class="pc-wrap">
     <div class="pc-head">
-      <router-link class="pc-back" to="/pocket/more" :aria-label="t('pocket.connect.back', 'Back to More')"><Icon name="mdi:chevron-left" /></router-link>
+      <router-link class="pc-back" to="/pocket/assistant" :aria-label="t('pocket.connect.back', 'Back to the Assistant')"><Icon name="mdi:chevron-left" /></router-link>
       <h1 class="pc-title"><Icon name="mdi:robot-outline" /> {{ t('pocket.more.useClaude', 'Use Claude with this registry') }}</h1>
     </div>
 

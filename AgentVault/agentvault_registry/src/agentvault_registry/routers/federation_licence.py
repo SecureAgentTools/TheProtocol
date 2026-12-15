@@ -6,6 +6,8 @@ Public (anyone may verify a licence without trusting the frame that shows it):
   GET  /api/v1/federation/licence/own | /list        the same two, on the path a frame's federation proxy serves
   GET  /api/v1/public/federation/licences/{hash}     one licence this registry issued, as issued
   GET  /api/v1/federation/licence/verdicts           what this registry decided about each peer (its TEG copies it)
+  GET  /api/v1/federation/licence/root-list          this network's genesis's signed list (V0685 85-B1: the genesis its
+                                                     own, a frame the copy it verified), for a partner root's frames
 Federation (mTLS, this frame's own operators):
   GET  /api/v1/federation/licence/mine               an operator's own licence + its frame's network licence
 Admin (admin_federation):
@@ -18,6 +20,15 @@ Admin (admin_federation):
   GET  /api/v1/admin/federation/licence/issued       what this registry issued
   GET  /api/v1/admin/federation/licence/status       mode, root, own verdict, every peer's verdict, the last cycle
   POST /api/v1/admin/federation/licence/refresh      run one verdict cycle now (proofs; the worker runs it anyway)
+V0685 85-B1 (partner roots):
+  POST /api/v1/admin/federation/licence/partner      sign a partner certificate for another network's genesis (genesis
+                                                     only); revoked, suspended and reinstated by the routes above
+  GET  /api/v1/admin/federation/partners             the partner roots this registry knows, its opt-ins, their frames
+  POST /api/v1/admin/federation/partners/opt-in      this frame accepts frames of a partner root
+  POST /api/v1/admin/federation/partners/withdraw    this frame withdraws that (a local act; a cycle runs at once):
+                                                     V0685 85-B3: the treaty drains, or with `emergency` is severed
+  POST /api/v1/admin/federation/partners/binding     V0685 85-B3X: the host script asks it before it imports a peer's
+                                                     bundle: the issuer binding is put on here and on the TEG first
 V0673 73-R2 (a regulator frame serves the authority's binding of it; REGULATOR_ROLE_ENABLED for the writes):
   GET    /.well-known/theprotocol-regulator.json      the stored binding, byte for byte (404 when none is stored)
   PUT    /api/v1/admin/federation/regulator-binding   store it: refused unless it binds THIS frame's trust domain and licence key
@@ -95,6 +106,28 @@ async def well_known_issued_list(db: AsyncSession = Depends(get_db)) -> Dict[str
     return {"jws": jws, "payload": payload, "count": len(payload.get("licences") or [])}
 
 
+@router.get("/api/v1/federation/licence/root-list")
+async def root_list_mirror(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    """V0685 85-B1: this network's genesis's signed licence list, for the frames of a partner root, which read it through
+    any frame of this network they federate with: the genesis serves its own, a frame the copy it verified and kept. The
+    genesis's key signs it and its signed time dates it, so a frame can serve it but cannot change or re-date it."""
+    if _is_operator():
+        raise HTTPException(status_code=404, detail="an operator serves no list; its frame does")
+    gtd = fl.genesis_trust_domain()
+    if not gtd:
+        raise HTTPException(status_code=404, detail="no network is configured here")
+    if gtd == fl.local_trust_domain():
+        if await fl.active_key_jwk(db) is None:
+            raise HTTPException(status_code=404, detail="this genesis holds no licence key yet")
+        jws, payload = await fl.issued_list_jws(db, public_name=_public_name())
+        return {"jws": jws, "issuer": gtd, "generated_at": payload.get("generated_at"), "source": "genesis"}
+    row = await fl.stored_list(db, gtd)
+    if row is None:
+        raise HTTPException(status_code=404, detail="this frame holds no verified copy of its genesis's list yet")
+    return {"jws": row.jws, "issuer": gtd, "generated_at": fl._ts(row.generated_at),
+            "verified_at": row.verified_at.isoformat() if row.verified_at else None, "source": "mirror"}
+
+
 @router.get("/api/v1/public/federation/licences/{cert_hash}")
 async def public_licence_lookup(cert_hash: str = Path(..., pattern=_HASH_RE),
                                 db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
@@ -118,6 +151,7 @@ async def licence_verdicts() -> Dict[str, Any]:
     secret: every frame publishes its own licence and the genesis publishes the list of every licence it issued."""
     from agentvault_registry.core import mtls_auth
     await mtls_auth.refresh_peer_trust_domains()
+    await mtls_auth.refresh_binding_holds()
     return mtls_auth.licence_verdicts_snapshot()
 
 
@@ -181,6 +215,36 @@ class InstallBody(BaseModel):
 class StateBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str = Field("", max_length=240)
+
+
+class PartnerIssueBody(BaseModel):
+    """V0685 85-B1: the partner root's genesis certificate and the terms both roots agree to."""
+    model_config = ConfigDict(extra="forbid")
+    partner_genesis: str = Field(..., min_length=64, max_length=8192)
+    terms: Dict[str, Any]
+
+
+class OptInBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    trust_domain: str = Field(..., min_length=3, max_length=255)
+    genesis_hash: str = Field(..., pattern=_HASH_RE)
+
+
+class BindingBody(BaseModel):
+    """V0685 85-B3X: what the host script (frame-federate) sends before it imports a peer's bundle."""
+    model_config = ConfigDict(extra="forbid")
+    trust_domain: str = Field(..., min_length=3, max_length=255)
+    card: Dict[str, Any]                                   # the peer's registry card, as the script read it
+    bundle_endpoint: str = Field(..., min_length=8, max_length=512)   # where the script fetches the bundle from
+    wait: float = Field(15.0, ge=0, le=30)                 # how long this call waits for the binding to be honoured
+
+
+class WithdrawBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    trust_domain: str = Field(..., min_length=3, max_length=255)
+    reason: str = Field("", max_length=240)
+    # V0685 85-B3: an emergency withdrawal drains with a sunset of 0, so the cycle run at once severs the treaty
+    emergency: bool = False
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -279,6 +343,258 @@ async def issue_licence(body: IssueBody, db: AsyncSession = Depends(get_db),
     await db.commit()
     return {**fl.cert_row_brief(row), "certificate": cert.jws,
             "chain": ([root.jws] if (body.type == "frame" and root is not None) else [])}
+
+
+@router.post("/api/v1/admin/federation/licence/partner", dependencies=[Depends(require_mainframe_only), *_admin])
+async def issue_partner_certificate(body: PartnerIssueBody, db: AsyncSession = Depends(get_db),
+                                    current: models.Developer = Depends(security.get_current_developer)) -> Dict[str, Any]:
+    """V0685 85-B1: sign a partner certificate for another network's genesis root (only the genesis signs one). It rides
+    this network's list, so every frame of this network reads it at its next cycle; a frame accepts frames of that root
+    only once its own administrator opted in. The terms come back in their canonical form with their hash: the partner
+    root signs the same document for this network."""
+    try:
+        row, cert = await fl.issue_partner(db, partner_genesis=body.partner_genesis, terms=body.terms,
+                                           public_name=_public_name(), created_by=current.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    await db.commit()
+    logger.warning("[fedlicence] partner certificate %s for the root %s signed (admin %s)", cert.hash[:16], cert.sub_td,
+                   current.id)
+    return {**fl.cert_row_brief(row), "certificate": cert.jws, "terms": row.terms,
+            "terms_hash": fl.terms_hash(row.terms)}
+
+
+async def _cycle_now() -> Dict[str, Any]:
+    from agentvault_registry.background_tasks.federation_sync import licence_cycle
+    from agentvault_registry.core import mtls_auth
+    try:
+        out = await licence_cycle()
+    except Exception as exc:  # noqa: BLE001 - the act is recorded; the worker's own cycle follows anyway
+        out = {"error": f"the cycle did not run now: {type(exc).__name__}"}
+    await mtls_auth.refresh_peer_trust_domains(force=True)
+    return out
+
+
+def _treaty_brief(row: Any) -> Dict[str, Any]:
+    """V0685 85-B3: what an opt-in row records about its treaty (services/partner_treaty)."""
+    def _iso(d):
+        return d.isoformat() if d is not None else None
+    started = getattr(row, "drain_started_at", None)
+    sunset = getattr(row, "drain_sunset_seconds", None)
+    sunset_at = None
+    if started is not None and sunset is not None:
+        import datetime as _dt
+        sunset_at = (started + _dt.timedelta(seconds=int(sunset))).isoformat()
+    return {"treaty": fl.treaty_state_of(row), "genesis_hash": getattr(row, "partner_genesis_hash", None),
+            "opted_in_at": _iso(getattr(row, "opted_in_at", None)), "drain_started_at": _iso(started),
+            "drain_reason": getattr(row, "drain_reason", None), "drain_note": getattr(row, "drain_note", None),
+            "drain_sunset_seconds": sunset, "sunset_at": sunset_at,
+            "severed_at": _iso(getattr(row, "severed_at", None)), "sever_reason": getattr(row, "sever_reason", None),
+            "withdrawn_at": _iso(getattr(row, "withdrawn_at", None)),
+            "sever_report": getattr(row, "sever_report", None)}
+
+
+async def _teg_fx_peers() -> Dict[str, Any]:
+    """V0685 85-B3: what this frame's TEG says each named FX peer may take out of its reserve per window and took in the
+    last one (GET /api/v1/admin/fx/peers there). Never raises: {"error": ...} when it cannot be read."""
+    try:
+        from agentvault_registry.routers.teg_integration import (TEG_ADMIN_API_KEY, TEG_API_BASE_URL, TEG_API_V1_PREFIX,
+                                                                 _get_teg_client)
+        resp = await _get_teg_client().get(f"{TEG_API_BASE_URL}{TEG_API_V1_PREFIX}/admin/fx/peers",
+                                           headers={"Authorization": f"Bearer {TEG_ADMIN_API_KEY}"}, timeout=5.0)
+        if resp.status_code != 200:
+            return {"error": f"this frame's TEG answered HTTP {resp.status_code}"}
+        body = resp.json()
+        return body if isinstance(body, dict) else {"error": "this frame's TEG answered no object"}
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"this frame's TEG could not be read: {type(exc).__name__}"}
+
+
+@router.get("/api/v1/admin/federation/partners", dependencies=[Depends(require_mainframe_only), *_admin])
+async def partners_status(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    """V0685 85-B1: each partner root this network's list names (its partner certificate, the state, the terms hash),
+    this frame's opt-in, the partner root's own list as last verified here, and the peer rows of its frames.
+
+    V0685 85-B3: each treaty's state on this frame (active, draining, severed, with the drain's reason and sunset and what
+    the sever did), the FX dead letters still open that name the root, and for each of its frames what this frame's TEG
+    lets it take out of the FX reserve per window and what it took in the last one."""
+    import time as _time
+    from agentvault_registry.services import partner_treaty as pt
+    now_ts = int(_time.time())
+    root_row = await fl.get_cert(db, "root")
+    root_cert, why = fl.verify_root(root_row.jws if root_row else None, genesis_td=fl.genesis_trust_domain(),
+                                    pin=fl.genesis_cert_pin())
+    roots: List[Dict[str, Any]] = []
+    contexts: Dict[str, Any] = {}
+    if root_cert is not None:
+        contexts = await fl.partner_roots(db, root=root_cert, now_ts=now_ts)
+        for ptd, ctx in sorted(contexts.items()):
+            pc = fl.load_cert(ctx.certificate) if ctx.certificate else None
+            roots.append({"trust_domain": ptd, "partner_certificate": pc.hash if pc else None, "state": ctx.state,
+                          "terms_hash": (pc.partner or {}).get("terms_hash") if pc else None,
+                          "valid_until": pc.exp if pc else None, "opted_in": ctx.opted_in_hash,
+                          "their_list_signed_at": ctx.list_generated_at, "their_certificate_for_us": ctx.reciprocal,
+                          "this_networks_list_read_at": ctx.listed_at})
+    rows = (await db.execute(select(models.PeerRegistry).where(
+        models.PeerRegistry.peer_type == fl.PARTNER).order_by(models.PeerRegistry.name))).scalars().all()
+    treaties = await fl.newest_opt_ins(db)
+    names = await fl.partner_root_domains(db)
+    fx = await _teg_fx_peers() if treaties else {}
+    usage = {fl.normalize_trust_domain(e.get("trust_domain")): e for e in (fx.get("peers") or [])
+             if isinstance(e, dict)} if isinstance(fx, dict) else {}
+    opt_ins: List[Dict[str, Any]] = []
+    for td, r in sorted(treaties.items()):
+        entry: Dict[str, Any] = {"trust_domain": td, **_treaty_brief(r)}
+        try:
+            async with db.begin_nested():   # a failed read costs neither this page's other reads nor its session
+                letters = await pt.open_dead_letters(db, td)
+            entry["open_dead_letters"], entry["open_dead_letter_count"] = letters[:50], len(letters)
+        except Exception as exc:  # noqa: BLE001 - a page never fails on one read
+            entry["open_dead_letters"], entry["open_dead_letter_count"] = None, None
+            entry["open_dead_letters_error"] = type(exc).__name__
+        frames = await pt.frame_domains_of_root(db, td, names, pt.subjects_of(contexts.get(td)))
+        entry["frames"] = [{"trust_domain": f, "fx_cap": (usage.get(f) or {}).get("cap"),
+                            "fx_used": (usage.get(f) or {}).get("used")} for f in frames]
+        opt_ins.append(entry)
+    return {"roots": roots, "root_unreadable": (why if root_cert is None else None),
+            "opt_ins": opt_ins, "fx_window_hours": fx.get("window_hours") if isinstance(fx, dict) else None,
+            "fx_peers_error": fx.get("error") if isinstance(fx, dict) else None,
+            "settle_seconds": pt.settle_seconds(),
+            "partner_rows": [{"id": r.id, "name": r.name, "trust_domain": r.trust_domain, "status": r.status,
+                              "licence_state": r.licence_state, "licence_reason": r.licence_reason,
+                              "deactivated_reason": getattr(r, "deactivated_reason", None)} for r in rows]}
+
+
+@router.post("/api/v1/admin/federation/partners/opt-in", dependencies=[Depends(require_mainframe_only), *_admin])
+async def partner_opt_in(body: OptInBody, db: AsyncSession = Depends(get_db),
+                         current: models.Developer = Depends(security.get_current_developer)) -> Dict[str, Any]:
+    """V0685 85-B1: this frame accepts frames of the partner root (its genesis trust domain and the hash of its genesis
+    certificate), while this network's partner certificate for it is active and fresh on this network's list."""
+    try:
+        row = await fl.opt_in_partner(db, trust_domain=body.trust_domain, genesis_hash=body.genesis_hash, by=current.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    await db.commit()
+    logger.warning("[fedlicence] opt-in to the partner root %s (admin %s)", row.partner_trust_domain, current.id)
+    return {"trust_domain": row.partner_trust_domain, "genesis_hash": row.partner_genesis_hash,
+            "opted_in_at": row.opted_in_at.isoformat() if row.opted_in_at else None}
+
+
+def _same_address(a: Optional[str], b: Optional[str]) -> bool:
+    a, b = (a or "").strip().rstrip("/").lower(), (b or "").strip().rstrip("/").lower()
+    return bool(a) and a == b
+
+
+@router.post("/api/v1/admin/federation/partners/binding", dependencies=[Depends(require_mainframe_only), *_admin])
+async def partner_binding_before_import(body: BindingBody, db: AsyncSession = Depends(get_db),
+                                        current: models.Developer = Depends(security.get_current_developer)
+                                        ) -> Dict[str, Any]:
+    """V0685 85-B3X: asked by the host script (frame-federate) before it imports a peer's bundle into this frame's SPIRE
+    server, whatever the licence mode. Refused with 409, before anything is held or imported:
+      - a card whose identity.trust_domain is not `trust_domain`, or is this frame's own;
+      - a card of a frame of a partner root without a certificate of that root naming `trust_domain`, or with one naming
+        a trust domain this network holds;
+      - a trust domain a peer row here names for another peer: a row counts as the same peer when the bundle endpoint it
+        recorded is `bundle_endpoint`, or, when it recorded none, when its address is the card's federation address;
+        and every refusal of the invitation rail's row lookup (an address another trust domain holds, two rows) and of
+        its severed-row rule.
+    Otherwise the issuer binding is put on here and on this frame's TEG and read back (services/partner_binding), for a
+    frame of a partner root (or a peer whose row reads partner), and for a peer this network has not verified as one of
+    its frames while this network's list names partner roots. 200 names what was held (nothing when nothing needs it);
+    409 with Retry-After when the binding is honoured only after a longer wait than `wait`; 503 when it cannot be shown
+    on. The script checks this frame's SPIRE server itself (a bundle already held under the trust domain)."""
+    from agentvault_registry.routers import frame_invitations as fi
+    from agentvault_registry.services import partner_binding as pb
+    td = fl.normalize_trust_domain(body.trust_domain)
+    if not td or td == fl.local_trust_domain():
+        raise HTTPException(status_code=409, detail=f"{td or '(empty)'} is this frame's own trust domain")
+    fi._refuse_bad_namespace(td, site="binding")
+    ident = body.card.get("identity") if isinstance(body.card.get("identity"), dict) else {}
+    card_td = fl.normalize_trust_domain(str(ident.get("trust_domain") or ""))
+    if card_td != td:
+        raise HTTPException(status_code=409, detail=(
+            f"the card names the trust domain {card_td or '(none)'}, not {td}: nothing is held or imported"))
+    fed = body.card.get("federation") if isinstance(body.card.get("federation"), dict) else {}
+    lic = fed.get("licence") if isinstance(fed.get("licence"), dict) else {}
+    cert = lic.get("certificate") if isinstance(lic.get("certificate"), str) and lic.get("certificate") else None
+    chain = [c for c in (lic.get("chain") or []) if isinstance(c, str)][:2] if cert else []
+    verdict = (await fl.presented_verdict_db(db, cert, chain, expect_trust_domain=td, carried_root_list=None)
+               if cert else None)
+    roots = await fl.partner_root_domains(db)
+    root_of_card = fl.partner_root_of_card(body.card, roots)
+    partner_root = fl.took_partner_path(verdict)
+    if root_of_card and not partner_root:
+        raise HTTPException(status_code=409, detail=(
+            f"the card of {td} shows a frame of the partner root {root_of_card}, and no certificate of that root on it "
+            f"names {td} ({(verdict.state + ': ' + verdict.reason) if verdict else 'it carries no certificate'}): "
+            "nothing is held or imported"))
+    if partner_root and verdict.details.get("held_trust_domain"):
+        raise HTTPException(status_code=409, detail=(
+            f"{td} presents a certificate of the partner root {partner_root} for a trust domain this network holds: "
+            "nothing is held or imported"))
+    fed_url = str(ident.get("federation_base_url") or "").strip().rstrip("/") or None
+    rows = (await db.execute(select(models.PeerRegistry).where(
+        models.PeerRegistry.trust_domain.is_not(None)).order_by(models.PeerRegistry.id))).scalars().all()
+    for row in rows:
+        if fl.normalize_trust_domain(row.trust_domain or "") != td:
+            continue
+        recorded = (getattr(row, "spiffe_bundle_endpoint_url", None) or "").strip()
+        same = (_same_address(recorded, body.bundle_endpoint) if recorded
+                else _same_address(row.base_url, fed_url))
+        if not same:
+            raise HTTPException(status_code=409, detail=(
+                f"{td} is held here by peer row {row.id} ('{row.name}', {row.peer_type}, {row.status}) for another "
+                f"peer than this card: the row recorded {'the bundle endpoint ' + recorded if recorded else 'the address ' + (row.base_url or '(none)')}, "
+                f"this run uses {body.bundle_endpoint if recorded else (fed_url or 'no federation address')}. "
+                "Nothing is held or imported"))
+    existing = await fi._peer_row_for(db, trust_domain=td, base_url=fed_url, site="binding")
+    await fi._refuse_severed_row(db, existing, partner_root=partner_root, verdict=verdict, site="binding")
+    partner = bool(partner_root) or fi._row_is_partner(existing)
+    same_network = bool(verdict is not None and verdict.passes and not partner_root)
+    targets = pb.binding_targets(trust_domain=td, partner=partner,
+                                 partner_root=partner_root or getattr(existing, "partner_root", None),
+                                 same_network=same_network, partner_roots=roots)
+    try:
+        held = (await pb.ensure(targets, site="script", by=current.id, wait_max=body.wait) if targets
+                else {"held": [], "waited": 0.0})
+    except pb.BindingNotReady as exc:
+        raise HTTPException(
+            status_code=409 if exc.retry_after else 503,
+            detail=(f"the issuer binding is not on yet here and on this frame's TEG: {exc}. Import nothing"
+                    + (f"; ask again in {exc.retry_after} s" if exc.retry_after else "")),
+            headers=({"Retry-After": str(exc.retry_after)} if exc.retry_after else None))
+    return {"trust_domain": td, "partner": partner, "partner_root": partner_root, "same_network": same_network,
+            "verdict": (verdict.as_dict() if verdict else None),
+            "existing_row": ({"id": existing.id, "peer_type": existing.peer_type, "status": existing.status}
+                             if existing is not None else None),
+            **held}
+
+
+@router.post("/api/v1/admin/federation/partners/withdraw", dependencies=[Depends(require_mainframe_only), *_admin])
+async def partner_withdraw(body: WithdrawBody, db: AsyncSession = Depends(get_db),
+                           current: models.Developer = Depends(security.get_current_developer)) -> Dict[str, Any]:
+    """V0685 85-B1: withdraw this frame's opt-in to a partner root (a local act that needs nobody).
+
+    V0685 85-B3: the treaty drains: the root's frames read `draining`, no new swap starts either way, moves already
+    started settle; it is severed once no FX dead letter names the root (after PARTNER_TREATY_SETTLE_SECONDS) or at the
+    sunset its terms set. `emergency` severs it at once. This frame's TEG stops the root's frames' new moves at once
+    (services/partner_treaty.stop_on_teg), then the verdict cycle runs and the trust check reloads."""
+    from agentvault_registry.services import partner_treaty as pt
+    try:
+        row = await fl.withdraw_partner(db, trust_domain=body.trust_domain, by=current.id, reason=body.reason,
+                                        emergency=body.emergency)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    ptd = fl.normalize_trust_domain(row.partner_trust_domain)
+    stop = await pt.frame_domains_of_root(db, ptd, await fl.partner_root_domains(db),
+                                          pt.subjects_of(await fl.treaty_context(db, ptd)))
+    await db.commit()
+    logger.warning("[fedlicence] withdrew the opt-in to the partner root %s%s (admin %s): the treaty drains", ptd,
+                   " in an emergency" if body.emergency else "", current.id)
+    teg_stop = await pt.stop_on_teg(stop)
+    cycle = await _cycle_now()
+    await db.refresh(row)
+    return {"trust_domain": ptd, **_treaty_brief(row), "teg_stop": teg_stop, "cycle": cycle}
 
 
 @router.post("/api/v1/admin/federation/licence/install", dependencies=[Depends(require_mainframe_only), *_admin])

@@ -301,9 +301,7 @@ const CRITICAL_ALLOW: Record<'en' | 'de', RegExp> = {
 /** Key prefixes whose strings keep a critical word today, each for its reason; the list only shrinks. */
 const CRITICAL_KEPT: string[] = [
   // compliant statements: the negations the plan keeps (no insurance, zero revenue share)
-  'landingPage.sectionB.enfEyebrow', 'landingPage.sectionB.enfH3a', 'operator.pitch.subtitle',
-  // the licence's own terms, his and the legal texts' call
-  'enterpriseLandingView.topology.point3Text', 'operatorPageView.frames.fineprint',
+  'landingPage.sectionB.enfEyebrow', 'landingPage.sectionB.enfH3a',
   // earned marks: reputation from verified work, never money; the wording is W1's (agentvault2-69) to choose
   'discoveryView.filters.earnedMarks', 'pocket.cosmetics.earnedLine', 'pocket.cosmetics.earnedNone',
   // AGORA's words wait for his AGORA call (sessionlogs2026/BACKLOG_2026-09-21_AGORA_VOCABULARY.md)

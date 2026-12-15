@@ -76,6 +76,13 @@ def place(row: Any) -> Optional[Dict[str, Any]]:
     return {"stage": stage, "dest_teg_id": m.group(1) if m else None, "dest_registry_id": None, "placed_by": "note"}
 
 
+def dest_is_partner(row: Any) -> bool:
+    """V0685 85-B2: is the held swap's destination a frame of a partner root? Decided by the row alone: the swap's park
+    sites write its cross-root stamp (migration 0317) on a swap into a frame of a partner root and on no other, so a peer
+    row renamed or deleted since the swap cannot change the answer, and nothing is read to give it."""
+    return bool(getattr(row, "cross_root", None))
+
+
 # ── the two reads of a leg ─────────────────────────────────────────────────────────────────────────────────────────
 
 async def read_teg_leg(base: Optional[str], key: str) -> Dict[str, Any]:
@@ -145,6 +152,14 @@ async def read_legs(row: Any, placed: Dict[str, Any]) -> Dict[str, Dict[str, Any
     if placed["stage"] == "lock" and not placed.get("dest_teg_id"):
         legs["credit"] = {"key": keys["credit"], "teg": {"answer": "not_attempted",
                                                          "why": "the swap stops at a lock whose outcome is not known: no credit follows"},
+                          "store": {"answer": "not_read", "why": "the destination frame's store is not read from here"}}
+        return legs
+    if placed.get("dest_partner"):
+        # V0685 85-B2: a frame of a partner root is never sent the shared TEG key, and its TEG takes this frame's swap legs
+        # only, never a read of them: the credit is read there, by hand
+        legs["credit"] = {"key": keys["credit"],
+                          "teg": {"answer": "unreadable",
+                                  "why": "the destination is a frame of a partner root, whose TEG is not read from here"},
                           "store": {"answer": "not_read", "why": "the destination frame's store is not read from here"}}
         return legs
     base = None
@@ -237,6 +252,7 @@ async def close_held(db, row_id: str, *, actor: str, reason: str) -> Dict[str, A
     if placed is None:
         raise CloseRefused(409, "not_placed", "this act cannot tell where the swap stopped (no recorded stage, and its note is not the "
                                               "swap's wording): nothing is closed")
+    placed["dest_partner"] = dest_is_partner(row)
     first_at, first = _now().isoformat(), await read_legs(row, placed)
     outcome, sentence, leg = decide(placed["stage"], first)
     evidence: Dict[str, Any] = {"read_by": actor, "reason": reason, "swap_id": swap_id, "stage": placed["stage"],

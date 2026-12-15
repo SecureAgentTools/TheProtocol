@@ -243,7 +243,7 @@ with `409 registry_ballots`, and one that counts votes by membership with `409 f
 | Requirement | Registry ballots | Agent votes |
 |-------------|------------------|-------------|
 | Majority | at least two thirds of the for-and-against ballots are for | at least 66% of the weight cast is for |
-| Quorum | at least half of the eligible registries cast a ballot (an abstention counts as cast) | the weight cast reaches 20% of the units locked on the ledger of the frame that holds the proposal (unless `FEDGOV_NETWORK_POWER_BASELINE` sets that baseline on its event store); while the baseline reads zero, at least 3 votes |
+| Quorum | at least half of the eligible registries cast a ballot (an abstention counts as cast) | the weight cast reaches 20% of the voting weight the units locked on the ledger of the frame that holds the proposal carry at full weight (the sum, over its accounts, of the square root of the units each has locked: the unit a vote's weight is in; `FEDGOV_NETWORK_POWER_BASELINE` sets that baseline, in the same unit, on its event store); a frame with nothing locked has a baseline of zero, so its quorum cannot be met whatever weight is cast, and its proposals fail until something is locked; there is no vote count either way |
 | Multi-registry | ballots from at least 2 registries (a frame and one of its own cloud operators count as two); only ballots from registries still eligible at the tally count | votes from at least 2 distinct registries |
 | Voting period | set at elevation, 7 days by default | set at elevation, 7 days by default |
 
@@ -330,7 +330,7 @@ answers `403 commons_disabled`.
 |-----------|-----------|
 | Local gate | A federation proposal carries the tally of a passed local proposal |
 | Admin gate | Only an admin with `admin_platform` can raise one (not an agent) |
-| Quorum | Registry ballots: at least half of the eligible registries cast a ballot. Agent votes: 20% by weight of the units locked on the ledger of the frame that holds the proposal (at least 3 votes only while that baseline is zero) |
+| Quorum | Registry ballots: at least half of the eligible registries cast a ballot. Agent votes: 20% of the voting weight the units locked on the ledger of the frame that holds the proposal carry at full weight (a frame with nothing locked cannot meet the quorum, whatever weight is cast; there is no vote count) |
 | Majority | Two thirds of the for-and-against ballots, or 66% of the weight cast for agent votes |
 | Multi-registry | Ballots or votes from at least 2 distinct registries |
 | Veto | 7-day window after passage, held by the admins of the frame that holds the proposal |

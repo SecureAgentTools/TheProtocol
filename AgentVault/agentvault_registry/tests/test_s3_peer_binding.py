@@ -48,7 +48,8 @@ def test_the_frame_query_filters_on_the_authoritative_trust_domain_and_the_frame
     sql = str(fa._s3_canonical_query(("asia.theprotocol.cloud", "frame", "")).compile(
         compile_kwargs={"literal_binds": True})).lower()
     assert "lower(peer_registries.trust_domain) = 'asia.theprotocol.cloud'" in sql
-    assert "peer_registries.peer_type = 'frame'" in sql
+    # V0685 85-B1: a frame of a partner root binds to its own row, typed partner
+    assert "peer_registries.peer_type in ('frame', 'partner')" in sql
 
 
 def test_an_operator_query_does_not_restrict_the_peer_type():

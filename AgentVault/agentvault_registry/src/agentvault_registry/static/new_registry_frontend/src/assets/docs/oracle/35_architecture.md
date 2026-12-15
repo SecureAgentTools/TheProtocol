@@ -38,7 +38,7 @@ A system like this is easy to describe and hard to picture. Its frames are sover
 
 ## View 1 · The Network
 
-The reference network at theprotocol.cloud, as it runs today: two sovereign frames, each with two cloud operators (satellite registries that run under a frame, View 3), a sandbox pair where the testing happens, and three network-level services: the Directory, the Auditor and monitoring. Every frame stood up from the current template also runs its own index, auditor and monitoring (View 2b).
+The reference network at theprotocol.cloud, as it runs today: four production frames, of which EU and ASIA (drawn below) each have two cloud operators (satellite registries that run under a frame, View 3) and Rosa and Nila are demonstration regulator frames ([chapter 43](/docs/43)), a sandbox pair where the testing happens, and three network-level services: the Directory, the Auditor and monitoring. Every frame stood up from the current template also runs its own index, auditor and monitoring (View 2b).
 
 ```mermaid
 ---
@@ -432,7 +432,7 @@ node LIC | Frame licence | The admission key, issued inside the approval and han
 node TRUST | Trust roots exchanged | Each SPIRE server adds the other's root to its federation bundle, and the gateways' verify paths pick it up. Until then no gateway of the frame accepts the peer's certificate. | /docs/18
 node PEER | Active peer rows | Each registry records the other as an active frame peer, bound to its trust domain. Calls from the peer are matched to this row (an operator by its name as well). | /docs/05
 node CARDS | Signed cards | Each frame pulls the other's signed registry card and mirrors its agents' cards. A mirror is a copy that shows where it came from, never a second source. | /docs/05
-node REPL | Ledger replication | Each event store pulls every event the other records into a separate audit table, deduplicated by the source event's id. Those events never enter its own ledger, and no reconciler compares the two yet. | /docs/18
+node REPL | Ledger replication | Each event store pulls the other's events into a separate audit table, deduplicated by the source event's id; they never enter its own ledger. The registries do not compare the two. The auditor's seam step does (chapter 07), and it is switched off on production today. | /docs/18
 node FXP | FX pool | Each frame keeps a reserve of its own currency and publishes rates derived from both reserves. A transfer between the two currencies pays into the sender frame's reserve and out of the receiver frame's. | /docs/05
 ```
 
@@ -933,7 +933,7 @@ The blocks of View 8 do one of two jobs, and the map shows which: press **Accele
 
 ## View 11 · Rules, Readers and Regulators
 
-Three layers sit on top of everything above, and none of them moves a unit. An **organization's own rules** act at its registry's rails (V0673). An **outside auditor** reads what a developer or an organization lets them read, and every read is on the record before it is answered (V0671, the evidence in V0672). A **regulator frame**, the frame of a public authority, certifies another frame for named acts (V0671; its pages in V0674 and its officials' own permission in V0675). On the production frames all three are switched off for now: each switch (`COMPLIANCE_PACKS_MODE`, `AUDIT_GRANTS_MODE`, the regulator role and certificate switches) is a separate decision, and the regulators on the network today are demonstrations. The two guides walk the work step by step: [for a regulator's officials](/docs/44) and [for an auditor](/docs/45).
+Three layers sit on top of everything above, and none of them moves a unit. An **organization's own rules** act at its registry's rails (V0673). An **outside auditor** reads what a developer or an organization lets them read, and every read is on the record before it is answered (V0671, the evidence in V0672). A **regulator frame**, the frame of a public authority, certifies another frame for named acts (V0671; its pages in V0674 and its officials' own permission in V0675). Each frame decides whether each of the three is on: each switch (`COMPLIANCE_PACKS_MODE`, `AUDIT_GRANTS_MODE`, the regulator role and certificate switches) is a separate decision, and a frame's public registry-config says where it stands (`compliance_packs_mode`, `audit_grants_enabled`, `regulator_role_enabled` and `regulatory_certificates_mode`). The regulators on the network today are demonstrations. The two guides walk the work step by step: [for a regulator's officials](/docs/44) and [for an auditor](/docs/45).
 
 ```mermaid
 ---
@@ -1055,7 +1055,7 @@ Beyond one frame, the network's public code host and the SDK's proxy add these:
 | Home registry to the governing registry: the code passport | a fresh signed card for each act of a developer from another registry | relayed by the home over the federation lane; the governing registry takes it only for code governance, at most five minutes old, signed by the home and presented by the home itself |
 | The proxy to the registry, and to its legacy system | calls as its own agent; deliveries back | the registry checks the proxy's agent token like any agent's, its permissions and limits included; the legacy system checks each delivery's signature (`X-Signature-256`) and its key |
 
-The rules, readers and regulators of View 11 add these (each switched off on the production frames for now):
+The rules, readers and regulators of View 11 add these (each present only where its frame has turned the switch on):
 
 | Crossing | What it carries | How the far side checks it |
 |---|---|---|

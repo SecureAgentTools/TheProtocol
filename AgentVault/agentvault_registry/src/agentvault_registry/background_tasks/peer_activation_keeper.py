@@ -143,11 +143,20 @@ class PeerActivationKeeper(BackgroundWorker):
         if not names:
             return
         async with get_db_context() as db:
+            # V0685 85-B3: a row a treaty's sever with a partner root ended (its reason, or a sever's report naming it)
+            # is never flipped back; when the severed rows cannot be read, nothing is flipped this cycle
+            from ..services.partner_treaty import SEVER_DEACTIVATION_REASON, severed_row_ids
+            try:
+                severed = await severed_row_ids(db)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[peer_activation_keeper] the rows a treaty's sever ended could not be read (%s): "
+                               "nothing is flipped this cycle", type(exc).__name__)
+                return
             # Find rows whose name matches our expected sandbox peer
             for name in names:
                 rows = await db.execute(
                     text(
-                        "SELECT id, name, status FROM peer_registries "
+                        "SELECT id, name, status, deactivated_reason FROM peer_registries "
                         "WHERE name = :name"
                     ),
                     {"name": name},
@@ -156,6 +165,10 @@ class PeerActivationKeeper(BackgroundWorker):
                 for row in row_list:
                     rid, rname, rstatus = row[0], row[1], row[2]
                     if rstatus == "ACTIVE":
+                        continue
+                    if (row[3] or "") == SEVER_DEACTIVATION_REASON or rid in severed:
+                        logger.info("[peer_activation_keeper] peer %r (id=%s) was ended by a severed treaty with a "
+                                    "partner root: left %s", rname, rid, rstatus)
                         continue
                     # Flip back
                     await db.execute(

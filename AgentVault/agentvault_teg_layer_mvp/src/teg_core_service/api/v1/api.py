@@ -45,6 +45,7 @@ from . import (
     endpoints_bridge,  # SF-3: Wrapped token bridge (lock/unlock/mint/burn)
     endpoints_exchange_admin,  # AGORA: exchange escrow mover (2026-06-12)
     endpoints_funds_hold,  # V0682 82-FH: the funds hold's admin routes
+    endpoints_licence,  # V0685 85-B3: a partner root's frames stopped after a withdrawal
     endpoints_forensics,  # V0683 83-TR: read-only forensic reads for this frame's registry
 )
 
@@ -101,6 +102,8 @@ api_router.include_router(endpoints_exchange_admin.router, prefix="/admin", tags
 # V0682 82-FH: the funds hold (core/funds_hold): place, renew, release and escalate a hold, and read them. Admin scope,
 # this frame's own identity; no route here moves a unit (core/ledger_gate NO_VALUE).
 api_router.include_router(endpoints_funds_hold.router, prefix="/admin", tags=["Funds hold"])
+# V0685 85-B3: a partner root's frames stop starting moves at once after a withdrawal (core/partner_stop); own identities only
+api_router.include_router(endpoints_licence.router, prefix="/admin", tags=["Federation licence"])
 
 # V0683 83-TR: read-only reads of this TEG's transactions and balance journal for the registry's outflow walk. Admin
 # scope, this frame's own identity; every read runs in a READ ONLY transaction (core/ledger_gate NO_VALUE).

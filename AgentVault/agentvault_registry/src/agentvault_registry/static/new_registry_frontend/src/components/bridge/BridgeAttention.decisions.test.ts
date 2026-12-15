@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
 vi.mock('@/services/api/chat', () => ({ chatApi: { listWaitingApprovals: h.listWaitingApprovals } }))
 vi.mock('@/services/api/liability', () => ({ liabilityApi: { pendingChallenges: h.pendingChallenges } }))
 vi.mock('@/services/api/governance', () => ({ governanceApi: { getProposals: async () => [], getMyVotes: async () => [] } }))
+vi.mock('@/services/api/workflows', () => ({ workflowsApi: { mine: async () => ({ workflows: [] }), get: async () => ({ steps: [] }) } }))   // V0685 85-PM2: no run, no network
 vi.mock('@/services/api/contractsV2', () => ({ contractsV2Api: { mine: async () => [] } }))
 vi.mock('@/services/api/guild', () => ({ guildApi: { mine: async () => [] } }))
 vi.mock('@/services/api/staking', () => ({ stakingApi: { getMyStakingStats: async () => ({}) } }))

@@ -1,8 +1,9 @@
 # Federating a frame, call by call
 
 **Audience**: the admin of a frame stood up with `frame-up.py`, and the admin of the frame it asks to join
-**Checked against the source**: 2026-10-16 (`scripts/distribution/frame-federate.py`, the registry's
-`routers/frame_invitations.py` and `services/federation_licence.py`)
+**Checked against the source**: 2026-12-13 (`scripts/distribution/frame-federate.py`, the registry's
+`routers/frame_invitations.py`, `routers/federation_licence.py` and `services/federation_licence.py`); steps 3 and 4 against a run on
+the sandbox between two roots, each its own genesis
 
 Two frames take part. **Your frame** asks; **the peer** answers. Exactly one step needs the peer's admin: approving
 the invitation, in Frame Management or over the API. Everything on your side runs from your frame's host, through
@@ -46,9 +47,11 @@ commands below:
 |---|---|---|
 | 1 | your host | read `<stack>/.env.frame-test` and `<stack>/docker-compose.frame-test.yml` |
 | 2 | your host → peer | `GET <peer>/.well-known/registry-card.json` |
+| 3 | your host → your registry | `POST /api/v1/admin/federation/partners/binding` (the issuer binding, put on before anything is imported) |
 | 3 | your host → peer | `GET <the peer's bundle endpoint>` |
-| 3 | your host → your SPIRE server | `bundle set`, `federation create`, `entry show`, `entry update` for each service entry |
-| 4 | your host | wait until your frame's TLS terminators carry the peer's roots |
+| 3 | your host → your SPIRE server | `bundle set`, `federation create`, `entry show`, `entry update` for each lane entry |
+| 4 | your host | wait until your frame's lane terminators carry the peer's roots |
+| 4 | your host → your registry | `POST /api/v1/admin/svid/refresh`, then `GET /api/v1/federation/licence/verdicts` until its view files the peer's roots |
 | 5 | your host → your registry | `POST /api/v1/auth/login`, `GET /api/v1/admin/federation/frame-invitations?status=all&limit=200`, `POST /api/v1/admin/federation/frame-invitations/outbound` |
 | 5 | your registry → peer | `POST <peer>/api/v1/federation/frame-invitations` |
 | 5 | peer → your bundle endpoint | `GET https://<you>:8444/` (the peer checks it answers before it stores the invitation) |
@@ -59,11 +62,12 @@ commands below:
 | 6 | peer → your federation gateway | `POST https://<you>:8443/api/v1/federation/frame-invitations/<id>/finalize` (mutual TLS) |
 | 6 | peer → its own ledger | `POST /api/v1/admin/cross-frame-peers`, `POST /api/v1/admin/federation-operators` |
 | 7 | your host → your registry | `GET /api/v1/admin/federation/frame-invitations/<id>` every 5 s until `completed` |
+| 7 | your host → your registry, your SPIRE server | `GET /api/v1/admin/federation/licence/status`, then `entry update` for every other service and operator entry (not for a frame of a partner root) |
 | 8 | your host → your registry | `GET /api/v1/admin/federation/frame-invitations/<id>/licence-key` (once) |
 | 8 | your host | write `FEDERATION_LICENSE_KEY` into `<stack>/.env.frame-test`, recreate your registry alone |
 
-The script prints steps 1 to 5 as `[1/7]` to `[5/7]`, the wait and its outcome as `[6/7]`, and the licence as
-`[7/7]`. The one command:
+The script prints steps 1 to 5 as `[1/7]` to `[5/7]`, the wait, its outcome and the entries it held back as `[6/7]`, and
+the licence as `[7/7]`. The one command:
 
 ```bash
 cd scripts/distribution
@@ -108,7 +112,21 @@ resolves only to loopback here. `--dry-run` stops here.
 
 ### 3. Trust the peer's root in your SPIRE server
 
+The order matters: your registry is asked for the issuer binding first, and only then does anything of the peer's enter
+your SPIRE server. For a frame of a partner root, and for a peer your network has not verified as one of its frames while
+your network's list names partner roots, the registry holds the binding on itself and on your frame's TEG and reads both
+back: it ties the peer's trust domain to the roots its bundle carries, so that a certificate counts for that trust domain
+only when one of those roots signed it. For a frame your network verified there is nothing to hold, and the registry says
+so. The registry refuses (the script exits 2, with nothing imported) a card that does not name the trust domain, a trust
+domain one of its rows already holds for another peer, and a frame of a partner root that holds no certificate of that
+root naming it. It answers 409 with a `Retry-After` while a hold is still being honoured by every worker; the script asks
+again for up to its own limit, then stops (exit 4) with nothing imported.
+
 ```bash
+# the binding, over loopback, with your admin's token: the peer's card and its bundle endpoint
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+    http://127.0.0.1:<port>/api/v1/admin/federation/partners/binding \
+    -d '{"trust_domain": "<peer-td>", "card": <the peer's card, as step 2 read it>, "bundle_endpoint": "<the peer's bundle endpoint>", "wait": 15}'
 # the peer's bundle (a JWK set; see "Why the bundle fetch does not verify TLS" below)
 curl -sk <the peer's bundle endpoint> -o /tmp/peer.bundle
 # the SPIRE image has no shell, so the file goes in with docker cp
@@ -120,38 +138,63 @@ docker exec <name>-spire-server /opt/spire/bin/spire-server federation list
 docker exec <name>-spire-server /opt/spire/bin/spire-server federation create \
     -trustDomain <peer-td> -bundleEndpointURL <the bundle endpoint, scheme and host:port only> \
     -bundleEndpointProfile https_spiffe -endpointSpiffeID spiffe://<peer-td>/spire/server
-# every service and operator entry must federate with the peer, or its certificates will not carry the peer's root
+# only the lane entries federate with the peer now; the others wait for step 7
 docker exec <name>-spire-server /opt/spire/bin/spire-server entry show
 ```
 
-Then one `entry update` per entry whose SPIFFE ID path starts with `service/` or `operator/`, except `service/data`
-(your databases' identity is never federated). `entry update` replaces the entry, so it must carry everything the
-entry already has: `-entryID`, `-spiffeID`, `-parentID`, every `-selector`, `-x509SVIDTTL`, every `-dns`, every
+Then one `entry update` per lane entry: the entries whose SPIFFE ID path is `service/registry` or `service/teg-layer`, or
+ends in `-registry`, `-nginx-teg` or `-nginx-federation`. These are the identities that dial and answer the two lanes a
+peer needs: the federation lane (cards, licences, the invitation's callback) and the ledger lane. Every service and
+operator entry that is not a lane entry stays as it is until the invitation has completed (step 7); `service/data`
+(your databases' identity) is never federated. `entry update` replaces the entry, so it must carry everything the entry
+already has: `-entryID`, `-spiffeID`, `-parentID`, every `-selector`, `-x509SVIDTTL`, every `-dns`, every
 `-federatesWith` it already lists, and the new `-federatesWith spiffe://<peer-td>`. The script builds these from
 `entry show`; by hand, copy each entry's fields exactly.
 
+A peer your registry reads as a frame of a partner root (a root of its own, with its own genesis, that your frame's admin
+opted in to: `POST /api/v1/admin/federation/partners/opt-in`) stays on those two lanes: step 7 does not federate any other
+entry with it. An ordinary peer, a frame of your own network, gets every entry in step 7.
+
 ```
-[3/7] bundle for peer.example.org: 2659 bytes (spiffe), set into myframe-spire-server; relationship create (https://peer.example.org:8444, https_spiffe); workload entries updated 6, already 0, skipped 1
+[3/7] issuer binding for peer.example.org: held for peer.example.org here and on this frame's TEG, and read back; partner root peer.example.org
+[3/7] bundle for peer.example.org: 2651 bytes (spiffe), set into myframe-spire-server; relationship create (https://peer.example.org:8444, https_spiffe); the lanes' workload entries updated 5, already 0; held until the invitation completed 5; skipped 2
 ```
 
-When your SPIRE server already held the peer's root, the line says `(root already held)` and step 4 has nothing to
-wait for.
+The first line ends with `partner root <td>` only for a frame of a partner root. For a frame your network verified it reads
+`nothing to hold (a frame this network verified, or no partner root in this network's list)`. When your SPIRE server
+already held the peer's root, the second line says `(root already held)`. A trust domain your SPIRE server already holds
+is refused (exit 2) unless it is the same peer's unchanged bundle: the relationship dials that endpoint, and the bundle
+carries the same roots. Two numbers in the second line are worth reading: `held` counts the entries step 7 will federate,
+`skipped` the entries that are never federated (`service/data` and the broker's identity).
 
 ### 4. Wait for the new roots to reach your terminators
 
 Your cert-writers copy the trust bundle into `/certs/bundle.0.pem` on their own cycle (`FT_CW_REFRESH_SEC`, 300 s by
-default). The script counts certificates in each terminator until every count has grown, and gives up after two
-cycles plus 30 s (exit 4; re-run it, every step is idempotent):
+default). The script waits on the lane terminators (`<name>-nginx-federation`, `<name>-nginx-teg` and `<name>-registry`;
+the event store's terminator carries no lane and is not waited for) until each file holds the peer's root, found by its
+SHA-256 and not by a count (when your SPIRE server already held the peer's root, it prints the counts and has nothing to wait
+for), and gives up after two cycles plus 30 s (exit 4; re-run it, every step is idempotent):
 
 ```bash
 docker exec <name>-nginx-federation grep -c "BEGIN CERT" /certs/bundle.0.pem
 ```
 
-```
-[4/7] roots: myframe-nginx-federation 1->3, myframe-nginx-teg 1->3, myframe-nginx-event-store 1->3, myframe-registry 1->3
+Then it asks your registry to read its trust bundles again at once, and waits until the registry's own view, by trust domain,
+files the peer's roots: your registry verifies the peer's certificates only after that. The view is read again every 60 s
+by each worker, so the script waits one view period more.
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:<port>/api/v1/admin/svid/refresh
+curl -s http://127.0.0.1:<port>/api/v1/federation/licence/verdicts   # "bundle_domains" lists the roots filed under the peer's trust domain
 ```
 
-Each count grows by the number of X.509 roots the peer publishes: two while its CA rotates, as in this example.
+```
+[4/7] roots: the peer's root (sha256 814af0b530972ff5, 86c5246c815ff837) reached every terminator's bundle after 264 s (myframe-nginx-federation, myframe-nginx-teg, myframe-registry)
+[4/7] view: this frame's registry files the peer's roots under peer.example.org (it read its trust bundles again at once); one view period (60 s) more, so every worker has read them
+```
+
+A run on the sandbox took 264 s for the terminators and 60 s more for the view. The peer's roots are listed by hash: two
+while its CA rotates, as in this example, one otherwise.
 
 ### 5. Send the invitation
 
@@ -290,6 +333,17 @@ mails your contact address with its reason and your row stays `pending`, so the 
 A 401 during the wait means your admin session ended (a password change, or a logout of the same account anywhere,
 ends every session of that account): re-run the command.
 
+When the invitation has completed, the script reads your frame's own rows for the peer
+(`GET /api/v1/admin/federation/licence/status`). Only when none of them reads `partner` (the partner type, or the
+`partner` or `draining` verdict) does every other service and operator entry gain `-federatesWith spiffe://<peer-td>`,
+the entries step 3 held back, and the script waits for the remaining terminators. For a frame of a partner root it
+prints that the peer stays on its two lanes and changes nothing more; when the rows cannot be read it federates nothing
+more and the run ends with exit 3 after step 8.
+
+```
+[6/7] this frame's rows for peer.example.org read partner (Peer: type partner, verdict partner): the peer stays on its two lanes, no other entry is federated with it
+```
+
 ### 8. Apply the licence
 
 ```bash
@@ -399,7 +453,7 @@ seven minutes after the approval.
 
 ## If the peer refuses: undoing your half
 
-Steps 3 and 4 put the peer's root into your SPIRE server and your terminators before the peer decides anything. From
+Steps 3 and 4 put the peer's root into your SPIRE server and your lane terminators before the peer decides anything. From
 frame kit 1.0.0-beta.30, `frame-federate.py` takes that half back itself when the peer refuses at step 5 (exit 3); pass
 `--keep-trust-on-refusal` to keep it. With an older kit a refusal leaves the one-way trust in place: harmless, because
 your frame trusts the peer and not the other way round. If you give up on that peer, remove it on your frame:
@@ -412,7 +466,10 @@ docker exec <frame>-spire-server /opt/spire/bin/spire-server bundle delete -id s
 `-mode dissociate` is needed: the workload entries step 3 federated still name the peer, and SPIRE's default mode
 (`restrict`) refuses to delete a bundle an entry names; `dissociate` removes the bundle and takes it off those entries.
 
-The cert-writers drop the root from the terminators on their next cycle. Two refusals come from where your frame
+The cert-writers drop the root from the terminators on their next cycle. The issuer binding step 3 put on stays, on your
+registry and on your TEG, after an undo and after a severed treaty alike: it is kept on purpose, so that a peer you left
+cannot be bound again to other roots without a person noticing, and no command removes it yet. It blocks nothing for a
+frame name you do not reuse. Two refusals come from where your frame
 stands, not from what it sent. A peer only stores an invitation whose bundle endpoint is a public https address that
 answers: a frame on a private address (a dev machine without public DNS) is refused at step 5 before the peer
 connects anywhere. And a peer whose console uses its edge's own CA (`--edge-tls internal`) fails step 2 with

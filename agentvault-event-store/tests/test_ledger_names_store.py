@@ -122,6 +122,14 @@ class _Store:
     async def get_latest_snapshot(self):
         return None
 
+    # D6-202: the point-in-time balance asks the store's switch and its ledger changes; this history is a store
+    # without single_writer (the typed path, as these tests measure) and holds no LedgerBalanceChanged
+    async def single_writer(self):
+        return False
+
+    async def ledger_deltas(self, did, until):
+        return Decimal(0), Decimal(0), 0, None
+
     async def get_all_events(self, limit=200000):
         return list(self.events)
 

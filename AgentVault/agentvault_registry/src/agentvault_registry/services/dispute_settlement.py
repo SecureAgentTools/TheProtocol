@@ -196,10 +196,16 @@ async def preview(db: AsyncSession, dispute, ruling: str, worker_share: Optional
     enforcement: Optional[Dict[str, Any]] = None
     if rules.enforcement_applies(ruling, filed_by, reason):
         from agentvault_registry.services.enforcement_engine import get_enforcement_engine
+        # V0685 85-SR: the plan from the amount as filed, and the attestation reduction off the slash it planned
+        # (crud_disputes.RulingReduction, what the ruling hands the engine, so the preview and the ruling agree)
+        reduction = crud_disputes.RulingReduction(db, dispute)
         plan = await get_enforcement_engine().plan_dispute_outcome(
-            db, dispute.defendant_did, crud_disputes.enforcement_amount(dispute))
+            db, dispute.defendant_did, crud_disputes.enforcement_amount(dispute), slash_reduction=reduction)
         enforcement = {**plan, "agent_did": dispute.defendant_did, "agent_name": names.get(dispute.defendant_did),
-                       "slash_amount": None if plan.get("slash_amount") is None else str(plan["slash_amount"])}
+                       "slash_amount": None if plan.get("slash_amount") is None else str(plan["slash_amount"]),
+                       "attestation_reduction": reduction.record}
+        if plan.get("slash_amount_unreduced") is not None:
+            enforcement["slash_amount_unreduced"] = str(plan["slash_amount_unreduced"])
     return {"dispute_id": dispute.id, "ruling": ruling, "ruling_words": rules.ruling_words(ruling),
             "filed_by": filed_by, "reason": reason, "money": money, "reputation": reputation,
             "enforcement": enforcement}

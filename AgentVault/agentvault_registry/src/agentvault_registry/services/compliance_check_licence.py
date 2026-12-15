@@ -176,6 +176,18 @@ class LicenceCheck(cc.Check):
             return cc.unreadable(NAME, subject, source, f"{what} since {checked_at.isoformat()}", saw)
         if state == "unverified":
             return cc.unreadable(NAME, subject, "the licence verdict", f"unverified ({(reason or '').strip() or 'no reason given'})", saw)
+        if state == fl.PARTNER:
+            # V0685 85-B1: a frame of a partner root, admitted by the treaty: neither a member nor refused. What the reading
+            # saw keeps the state `partner`; its own licence's expiry still warns
+            saw = {**saw, "treaty": "a frame of a partner root: neither a member of this network nor refused"}
+            if exp is not None and exp - now <= _dt.timedelta(days=warn_days()):
+                return cc.Reading(NAME, subject, "soon", {**saw, "warn_days": warn_days()})
+            return cc.Reading(NAME, subject, "ok", saw)
+        if state == fl.DRAINING:
+            # V0685 85-B3: a frame of a partner root whose treaty with this frame drains: it ends on its own (severed once
+            # no parked swap names it, or at the treaty's sunset), so the reading says it ends soon
+            return cc.Reading(NAME, subject, "soon", {**saw, "treaty": "a frame of a partner root whose treaty with this "
+                                                                        "frame drains: no new swap starts either way"})
         if state in fl.REFUSED_STATES:
             return cc.Reading(NAME, subject, "drift", saw)
         if state in fl.PASSING_STATES:

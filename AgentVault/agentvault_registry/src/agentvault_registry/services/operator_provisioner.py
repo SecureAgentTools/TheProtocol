@@ -389,7 +389,20 @@ def _register_stack_time_entry(operator_name: str, fingerprint: str, role: str, 
     return 0
 
 
-def register_spire_entries(operator_name: str, fingerprint: str, domain: str = "") -> int:
+def _without_trust_domains(fed: str, exclude) -> tuple:
+    """(the comma list `fed` without the trust domains in `exclude`, the ones it dropped). Pure."""
+    def _n(v) -> str:
+        return str(v or "").strip().lower().removeprefix("spiffe://").strip("/")
+    drop = {_n(t) for t in (exclude or ()) if _n(t)}
+    kept, dropped = [], []
+    for item in (fed or "").split(","):
+        if not item.strip():
+            continue
+        (dropped if _n(item) in drop else kept).append(item.strip())
+    return ",".join(kept), dropped
+
+
+def register_spire_entries(operator_name: str, fingerprint: str, domain: str = "", *, federate_exclude=()) -> int:
     """
     Register 3 SPIRE workload entries for the operator (registry, svid-writer, teg).
     Uses Docker exec on the SPIRE server container.
@@ -398,6 +411,8 @@ def register_spire_entries(operator_name: str, fingerprint: str, domain: str = "
         operator_name: Operator name slug
         fingerprint: SHA-1 fingerprint of the attestation cert
         domain: Optional external domain for DNS SAN (e.g., 'acme.op.theprotocol.cloud')
+        federate_exclude: V0685 85-B2: trust domains the entries never federate with (the frames of partner roots
+            this frame holds a row of), whether the federation comes from SPIRE_FEDERATE_WITH or is inherited
 
     Returns the number of successfully registered entries.
     """
@@ -418,6 +433,12 @@ def register_spire_entries(operator_name: str, fingerprint: str, domain: str = "
         _fed = federation_from_spire_server(container)
         if _fed:
             logger.info(f"[provision:{operator_name}] federation inherited from {_spire_c}: {_fed}")
+    if federate_exclude:
+        # V0685 85-B2: an operator is never federated with a frame of a partner root: its terminators trust its bundle
+        # and forward what they accept with the marker, and it holds no partner row that would bind a certificate
+        _fed, _dropped = _without_trust_domains(_fed, federate_exclude)
+        if _dropped:
+            logger.info(f"[provision:{operator_name}] not federated with the partner frames {_dropped}")
 
     parent_id = f"spiffe://{_td}/spire/agent/x509pop/{fingerprint}"
 
@@ -955,7 +976,8 @@ def package_bundle(operator_name: str, output_dir: str) -> str:
     return str(bundle_path)
 
 
-def provision_operator(operator_name: str, operator_did: str, docker_pull_token: str = "") -> ProvisionResult:
+def provision_operator(operator_name: str, operator_did: str, docker_pull_token: str = "", *,
+                       federate_exclude=()) -> ProvisionResult:
     """
     Master orchestrator: provisions a complete operator bundle.
 
@@ -989,8 +1011,11 @@ def provision_operator(operator_name: str, operator_did: str, docker_pull_token:
         # Step 2: Export SPIRE trust bundle
         export_trust_bundle(operator_name, temp_dir)
 
-        # Step 3: Register SPIRE entries
-        entries_registered = register_spire_entries(operator_name, fingerprint)
+        # Step 3: Register SPIRE entries (V0685 85-B2: never federated with the frames of partner roots)
+        if federate_exclude:
+            entries_registered = register_spire_entries(operator_name, fingerprint, federate_exclude=federate_exclude)
+        else:
+            entries_registered = register_spire_entries(operator_name, fingerprint)
 
         # RP2 (2026-07-24, wiring audit): provisioning used to report SUCCESS with
         # 0/3 entries registered — the operator boots, federates over plain trust,

@@ -12,7 +12,7 @@ import type { Capture } from '../support/capture'
 import { createAgentApi, registerDeveloper, seedActiveAgent, seedSession } from '../support/accounts'
 import { adminCredentials } from '../support/env'
 import { currentRoute, navigationSince, openRoute, pageNow, recordNavigation, recordToasts, routerArrives, settle, toastsSince } from '../support/ui'
-import { EXPECTED_REFUSALS, NOT_DRIVEN, actingAgent, adminProblems, adminTallyLines, appRoutes, audienceOf, landsOnNotDriven, publicConfig, rawKeys, resetAdminTally, sciAuthoredOn, sciNumbers, resolvedRoute, sideScroll, type Audience } from '../support/pages'
+import { EXPECTED_REFUSALS, NOT_DRIVEN, SETS_THEME_ON_MOUNT, actingAgent, adminProblems, adminTallyLines, appRoutes, audienceOf, landsOnNotDriven, publicConfig, rawKeys, resetAdminTally, sciAuthoredOn, sciNumbers, resolvedRoute, sideScroll, type Audience } from '../support/pages'
 import { TAB_VIEWS, VISITOR_PARAM_PAGES, diagramsDrawn, linkedPaths, walkedPaths, type ParamSeen, type ParamSource } from '../support/routeSources'
 import { WORDING_ON, criticalWording, liveHits, recordsOn, wordingProblem, type WordingHit } from '../support/wording'
 
@@ -54,7 +54,8 @@ async function sweep(page: Page, steps: Steps, capture: Capture, a11y: (p: Page,
   audience: Audience, tier: Tier, variant = ''): Promise<void> {
   // a variant (the phone) keeps its own accessibility labels: the ratchet's baseline is per label
   const who = variant ? `${audience}-${variant}` : audience
-  await openRoute(page, audience === 'visitor' ? '/login' : '/mission-control')
+  const home = audience === 'visitor' ? '/login' : '/mission-control'
+  await openRoute(page, home)
   const all = await appRoutes(page)
   const mine = all.filter((r) => audienceOf(r) === audience)
   for (const r of all.filter((x) => audienceOf(x) === audience && NOT_DRIVEN[x.path])) {
@@ -105,6 +106,9 @@ async function sweep(page: Page, steps: Steps, capture: Capture, a11y: (p: Page,
       return landed === r.path ? 'landed' : `landed on ${landed} (a redirect the route declares)`
     })
     await wordingRow(steps, tier, `page${r.path}`, words)
+    // a page that sets its own theme on mount leaves it set (support/pages.ts SETS_THEME_ON_MOUNT): walk off it and reload, so the
+    // pages after it are read as a visitor arrives, in the frame's own theme (the same URL again reloads, openRoute)
+    if (SETS_THEME_ON_MOUNT.has(r.path)) { await openRoute(page, home); await openRoute(page, home) }
   }
   for (const r of mine.filter((x) => TAB_VIEWS[x.path] && !NOT_DRIVEN[x.path] && !into.get(x.path))) {
     for (const v of TAB_VIEWS[r.path]) {

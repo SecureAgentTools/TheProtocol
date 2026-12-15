@@ -42,6 +42,11 @@ STALE_HOURS = float(os.getenv("FEDERATION_SYNC_STALE_HOURS", "6"))
 # are not simultaneous, and a peer added minutes ago is not yet evidence of anything.
 NEVER_GRACE_HOURS = float(os.getenv("FEDERATION_NEVER_SYNCED_GRACE_HOURS", "24"))
 UNREACHABLE_FAILURES = int(os.getenv("FEDERATION_UNREACHABLE_FAILURES", "3"))
+# 85-HG (V0685, F17): what federation_sync writes on a peer's row when a sync with it ENDED AT THE TIMEOUT (the peer accepted the
+# connection and sent nothing back). It is a mark classify() reads, not a free text: a timeout the fan-out helpers record
+# keeps the three-failure rule, because those are single queries to a peer that may be slow; the sync is the corridor's own
+# heartbeat, and one that timed out is the answer to "is this peer answering".
+SYNC_TIMEOUT_MARK = "Timeout (federation sync):"
 
 STATE_OK = "OK"
 STATE_STALE = "STALE"
@@ -161,6 +166,11 @@ def classify(
         state = STATE_STALE
     elif failures >= UNREACHABLE_FAILURES:
         # Answered at some point, failing repeatedly now.
+        state = STATE_UNREACHABLE
+    elif failures >= 1 and (error or "").startswith(SYNC_TIMEOUT_MARK):
+        # 85-HG: the newest sync with this peer ended at the timeout and nothing has answered since (an answer clears the
+        # count and the text). Before this a hanging peer read OK on every series for as long as its last answer was under
+        # STALE_HOURS old, six hours, because the timeout wrote nothing on the row.
         state = STATE_UNREACHABLE
     else:
         state = STATE_OK

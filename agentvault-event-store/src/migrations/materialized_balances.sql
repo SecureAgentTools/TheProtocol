@@ -86,6 +86,13 @@ ALTER TABLE supply_summary
 -- net cross-frame flow otherwise. Idempotent add; default 0 = pre-§B behavior until re-baseline.
 ALTER TABLE supply_summary ADD COLUMN IF NOT EXISTS transit_net NUMERIC(36, 18) NOT NULL DEFAULT 0;
 
+-- D6-294 (V0666): tokens_fees_collected ("cumulative fees routed to fee_collector", reported by /supply-audit and copied
+-- into the registry's supply audits) was written by nothing and read 0 everywhere. The trigger counts it from now on
+-- (below), and the end of this file recomputes it from the store's own events at every apply (each boot), so a fee booked
+-- while an older image ran (a rollback window, whose trigger counts no fee) is counted at the next boot. This flag says
+-- the recompute ran; it guards nothing.
+ALTER TABLE supply_summary ADD COLUMN IF NOT EXISTS fees_backfilled BOOLEAN NOT NULL DEFAULT false;
+
 -- Index for fast lookups by update time
 CREATE INDEX IF NOT EXISTS idx_materialized_balances_updated
     ON materialized_balances(updated_at DESC);
@@ -115,6 +122,7 @@ DECLARE
     sw BOOLEAN;
     led_entry JSONB;
     led_did TEXT;
+    led_fee NUMERIC(36, 18) := 0;     -- D6-294: what this event routes INTO the fee account (fees in, never a payout)
     led_dl NUMERIC(36, 18);
     led_ds NUMERIC(36, 18);
     led_net NUMERIC(36, 18) := 0;
@@ -162,6 +170,9 @@ BEGIN
             END IF;
             led_dl := COALESCE((led_entry->>'delta_liquid')::numeric, 0);
             led_ds := COALESCE((led_entry->>'delta_staked')::numeric, 0);
+            IF led_entry->>'agent_did' = 'teg:system:fee_collector' AND led_dl > 0 THEN
+                led_fee := led_fee + led_dl;
+            END IF;
             PERFORM pg_advisory_xact_lock(lock_ns, hashtext(led_did));
             INSERT INTO materialized_balances (agent_did, liquid_balance, staked_balance, event_count, last_event_id, last_event_timestamp, updated_at, negative_since)
             VALUES (led_did, led_dl, led_ds, 1, NEW.id, NEW.timestamp, NOW(),
@@ -201,11 +212,11 @@ BEGIN
         --   tokens_issued − tokens_destroyed + transit_net = Σ(liquid+staked)  →  Δ = 0.
         led_kind := COALESCE(evt_data->>'kind', 'unknown');
         IF led_kind IN ('mint', 'dispute_comp') THEN
-            UPDATE supply_summary SET tokens_issued = tokens_issued + led_net, updated_at = NOW() WHERE id = 1;
+            UPDATE supply_summary SET tokens_issued = tokens_issued + led_net, tokens_fees_collected = tokens_fees_collected + led_fee, updated_at = NOW() WHERE id = 1;
         ELSIF led_kind IN ('slash', 'burn') THEN
-            UPDATE supply_summary SET tokens_destroyed = tokens_destroyed + ABS(led_net), updated_at = NOW() WHERE id = 1;
+            UPDATE supply_summary SET tokens_destroyed = tokens_destroyed + ABS(led_net), tokens_fees_collected = tokens_fees_collected + led_fee, updated_at = NOW() WHERE id = 1;
         ELSE
-            UPDATE supply_summary SET transit_net = transit_net + led_net, updated_at = NOW() WHERE id = 1;
+            UPDATE supply_summary SET transit_net = transit_net + led_net, tokens_fees_collected = tokens_fees_collected + led_fee, updated_at = NOW() WHERE id = 1;
         END IF;
         RETURN NEW;
     END IF;
@@ -347,8 +358,11 @@ BEGIN
                 last_event_id = NEW.id,
                 last_event_timestamp = NEW.timestamp,
                 updated_at = NOW();
-            -- fees are zero-sum (deducted from sender, credited to fee_collector)
-            -- tokens_fees_collected tracked lazily, not in hot path
+            -- fees are zero-sum (deducted from sender, credited to fee_collector); D6-294: and counted
+            UPDATE supply_summary SET
+                tokens_fees_collected = tokens_fees_collected + fee_amount,
+                updated_at = NOW()
+            WHERE id = 1;
 
         WHEN 'DisputeSlash' THEN
             amount := COALESCE((evt_data->>'amount')::numeric, 0);
@@ -377,7 +391,10 @@ BEGIN
                 last_event_id = NEW.id,
                 last_event_timestamp = NEW.timestamp,
                 updated_at = NOW();
+            -- D6-201 (V0666): a compensation is issuance, as the single-writer branch books a dispute_comp; before, only
+            -- this breakdown counter moved, which the audit formula never reads, so circulation rose without issuance
             UPDATE supply_summary SET
+                tokens_issued = tokens_issued + amount,
                 tokens_minted_compensation = tokens_minted_compensation + amount,
                 updated_at = NOW()
             WHERE id = 1;
@@ -416,3 +433,22 @@ CREATE TRIGGER trg_update_materialized_balances
     AFTER INSERT ON events
     FOR EACH ROW
     EXECUTE FUNCTION update_materialized_balances();
+
+-- D6-294 (V0666): the store's fees, recomputed at every apply (2.3 s on sbx-alpha's 3.6 million ledger events). Under single_writer: every positive delta_liquid a LedgerBalanceChanged entry
+-- gave teg:system:fee_collector (the rule the trigger applies from now on); without it: each TransactionFeeCollected's
+-- fee_amount. A SET, never an add, under the row's lock: an event the trigger books meanwhile waits for this statement,
+-- and one already booked is inside the sum, so nothing is counted twice. Not part of the supply invariant.
+UPDATE supply_summary SET
+    tokens_fees_collected = CASE
+        WHEN COALESCE((SELECT single_writer FROM projection_config WHERE id = 1), false) THEN (
+            SELECT COALESCE(SUM((e->>'delta_liquid')::numeric), 0)
+            FROM events ev, jsonb_array_elements(COALESCE(ev.data->'entries', '[]'::jsonb)) e
+            WHERE ev.event_type = 'LedgerBalanceChanged' AND e->>'agent_did' = 'teg:system:fee_collector'
+              AND COALESCE((e->>'delta_liquid')::numeric, 0) > 0)
+        ELSE (
+            SELECT COALESCE(SUM(COALESCE((data->>'fee_amount')::numeric, 0)), 0)
+            FROM events WHERE event_type = 'TransactionFeeCollected')
+    END,
+    fees_backfilled = true,
+    updated_at = NOW()
+WHERE id = 1;

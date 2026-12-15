@@ -1,22 +1,25 @@
 <!-- POCKET · Activity (AAA+ 2026-07-08) — your agents' ledger events, day-grouped.
-     Source: /developers/me/activity (EventStore events touching YOUR agents, 200-event window). -->
+     Source: /developers/me/activity (EventStore events touching YOUR agents, 200-event window).
+     V0685 85-PM2: `compact` is Home's "Recent activity": the newest few rows as one flat list, none of the page's own chrome
+     (title, scope, live section, pull-to-refresh), the same read and the same rows. -->
 <template>
-  <div class="pv-wrap" ref="ptrEl" @touchstart.passive="ptr.onTouchStart" @touchmove.passive="ptr.onTouchMove" @touchend="ptr.onTouchEnd">
-    <div class="pkx-ptr" :style="{ height: ptr.ptrH.value + 'px', opacity: ptr.ptrH.value ? 1 : 0 }" aria-hidden="true">
+  <div class="pv-wrap" :class="{ 'pv-compact': compact }" ref="ptrEl" data-testid="pv-wrap"
+       @touchstart.passive="compact || ptr.onTouchStart($event)" @touchmove.passive="compact || ptr.onTouchMove($event)" @touchend="compact || ptr.onTouchEnd()">
+    <div v-if="!compact" class="pkx-ptr" :style="{ height: ptr.ptrH.value + 'px', opacity: ptr.ptrH.value ? 1 : 0 }" aria-hidden="true">
       <Icon name="mdi:refresh" :class="{ 'pkx-spin': ptr.ptrArmed.value }" />
     </div>
-    <div class="pv-head">
+    <div v-if="!compact" class="pv-head">
       <h1 class="pv-title">{{ t('pocket.activity.title', 'Activity') }}</h1>
       <span v-if="!loading && rows.length" class="pv-count">{{ rows.length }}</span>
     </div>
     <!-- §POCKETBRIDGE5 W-G — pick ONE agent to read its OWN ledger record
          (complete per aggregate) instead of the sampled frame window. -->
-    <select v-if="credAgents.length" v-model="scopeDid" class="pv-scope-sel" data-testid="pv-scope-sel" :aria-label="t('pocket.activity.scopeLabel', 'Activity scope')" @change="reload">
+    <select v-if="credAgents.length && !compact" v-model="scopeDid" class="pv-scope-sel" data-testid="pv-scope-sel" :aria-label="t('pocket.activity.scopeLabel', 'Activity scope')" @change="reload">
       <option value="">{{ t('pocket.activity.scopeAll', 'All my agents · sampled window') }}</option>
       <option v-for="a in credAgents" :key="a.did" :value="a.did">{{ a.name || a.did.slice(0, 24) + '…' }} · {{ t('pocket.activity.ownRecord', 'own record') }}</option>
     </select>
     <p v-if="!loading && scopeErr" class="pv-scope pv-scope-err" data-testid="pv-scope-err" role="status">{{ scopeErr }}</p>
-    <p v-else-if="!loading && rows.length" class="pv-scope" data-testid="pv-scope">
+    <p v-else-if="!loading && rows.length && !compact" class="pv-scope" data-testid="pv-scope">
       <template v-if="scopeDid">{{ tp('pocket.activity.scopeAgent', "this agent's own ledger record · newest {n} events", { n: shownOf[0] }) }}{{ scopeComplete ? ' ' + t('pocket.activity.complete', '(complete)') : ' ' + t('pocket.activity.olderHidden', '(older history not shown)') }}</template>
       <template v-else>{{ tp('pocket.activity.scopeWindow', "your agents' events from the NEWEST {n} on this registry's ledger", { n: sampledWindow.toLocaleString(appLocale()) }) }}</template><span v-if="shownOf[0] > shownOf[1]"> · {{ tp('pocket.activity.showingOf', 'showing {shown} of {total}', { shown: shownOf[1], total: shownOf[0] }) }}</span>
     </p>
@@ -25,7 +28,7 @@
          client the bridge runs (S9); 'yours' via the SAME grammar predicate
          (S4). It counts what THIS SESSION saw — minutes before you arrived are
          absence, never quiet — and the caption states exactly that. -->
-    <section v-if="liveRows.length || liveSeen > 0" class="pv-day pv-live" data-testid="pv-live">
+    <section v-if="!compact && (liveRows.length || liveSeen > 0)" class="pv-day pv-live" data-testid="pv-live">
       <h2 class="pv-day-label"><span class="pv-live-dot" :class="{ on: connected }" aria-hidden="true"></span> {{ t('pocket.activity.liveThisSession', 'Live · this session') }}</h2>
       <ul v-if="liveRows.length" class="pv-list">
         <li v-for="r in liveRows" :key="r.key" class="pv-row pv-row-live">
@@ -41,8 +44,19 @@
       </p>
     </section>
 
-    <div v-if="loading" class="pv-list"><div v-for="n in 5" :key="n" class="pv-skel"></div></div>
-    <template v-else-if="groups.length">
+    <div v-if="loading" class="pv-list"><div v-for="n in (compact ? 3 : 5)" :key="n" class="pv-skel"></div></div>
+    <!-- V0685 85-PM2: Home's Recent activity, newest first, the day beside the time (there are no day headings in a flat list) -->
+    <ul v-else-if="compact && recent.length" class="pv-list" data-testid="pv-recent">
+      <li v-for="row in recent" :key="row.id" class="pv-row" :class="{ 'pv-sec': row.security }">
+        <span class="pv-ico" :class="row.security ? 'sec' : row.kind"><Icon :name="row.icon" /></span>
+        <div class="pv-body">
+          <div class="pv-label">{{ row.counter || row.label }}</div>
+          <div class="pv-sub">{{ row.day }} · {{ row.when }}<span v-if="row.counter"> · {{ row.label }}</span></div>
+        </div>
+        <div v-if="row.amount" class="pv-amt" :class="row.kind">{{ row.sign }}{{ amount(row.amount) }}<small v-if="row.unit">{{ ' ' }}{{ row.unit }}</small></div>
+      </li>
+    </ul>
+    <template v-else-if="!compact && groups.length">
       <section v-for="g in groups" :key="g.day" class="pv-day">
         <h2 class="pv-day-label">{{ g.day }}</h2>
         <ul class="pv-list">
@@ -67,10 +81,11 @@
     </div>
     <!-- §FESUITE (V0578): "all quiet" is what an answered read says; under a scope read that failed (or a server note that
          its read went wrong) the scope line above says so, and this claims nothing -->
+    <p v-else-if="compact && !scopeErr" class="pv-quiet-line" data-testid="pv-quiet">{{ t('pocket.activity.quietTitle', 'All quiet in the sampled window.') }}</p>
     <div v-else-if="!scopeErr" class="pv-empty" data-testid="pv-quiet">
       <span class="pv-empty-ring"><Icon name="mdi:history" /></span>
       <p><strong>{{ t('pocket.activity.quietTitle', 'All quiet in the sampled window.') }}</strong> {{ t('pocket.activity.quietSub', 'Ledger events from your agents land here as they transact.') }}</p>
-      <a class="pv-adv" href="#/eventstore" @click="setAdvanced">{{ t('pocket.activity.openLedger', 'Open the full ledger in Advanced mode →') }}</a>
+      <a class="pv-adv" href="#/eventstore" @click="setAdvanced">{{ t('pocket.activity.openLedgerConsole', 'Open the ledger in the full console →') }}</a>
     </div>
   </div>
 </template>
@@ -90,6 +105,7 @@ import { useI18n } from '@/composables/useI18n'
 import { liveOld } from '@/services/ledgerNames'
 import { partyName, sideOf, balanceMove, type Side, type Viewer } from '@/services/activityRows'
 
+const props = withDefaults(defineProps<{ compact?: boolean; limit?: number }>(), { compact: false, limit: 5 })
 const { t, tp } = useI18n()
 const ptrEl = ref<HTMLElement | null>(null)
 const ptr = usePullToRefresh(ptrEl, () => { reload() })
@@ -123,6 +139,7 @@ const viewer = computed<Viewer>(() => {
 })
 const mapped = computed(() => events.value.map((e, i) => mapEvent(e, viewer.value, i)).sort((a, b) => b.ts - a.ts))
 const rows = computed(() => mapped.value.slice(0, 60))
+const recent = computed(() => mapped.value.slice(0, Math.max(1, props.limit)))
 const loading = ref(true)
 
 function setAdvanced() { rememberUiMode('advanced') }
@@ -258,6 +275,8 @@ async function boot() {
   finally { if (seq === bootSeq) loading.value = false }
 }
 onMounted(boot)
+// Home's pull-to-refresh and refresh button read the activity again with the rest of the page
+defineExpose({ reload })
 </script>
 
 <style scoped>
@@ -274,6 +293,9 @@ onMounted(boot)
 .pv-count { font-size: 0.72rem; font-weight: 700; color: var(--nc-primary, #00d4ff);
   background: rgba(0,212,255,0.09); border: 1px solid rgba(0,212,255,0.24); border-radius: 7px; padding: 0.12rem 0.45rem;
   font-variant-numeric: tabular-nums; }
+.pv-compact { max-width: none; padding: 0; }
+.pv-compact .pv-empty { padding: 1rem 0.5rem; }
+.pv-quiet-line { margin: 0.2rem 0 0; font-size: 0.8rem; opacity: 0.6; }
 .pv-day { margin-bottom: 0.9rem; }
 .pv-day-label { font-size: 0.68rem; letter-spacing: 0.1em; text-transform: uppercase; opacity: 0.45; margin: 0 0 0.4rem 0.2rem; font-weight: 700; }
 .pv-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }

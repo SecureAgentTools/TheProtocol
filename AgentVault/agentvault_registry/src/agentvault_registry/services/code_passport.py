@@ -139,7 +139,7 @@ def bind_home(rows: Iterable[Sequence[Any]], peer_spiffe: str, home: str, licenc
     sign is refused by its own keys. Without frame_fallback the presenter must be the row `home` names (the home answering the governing
     registry's standing pull: another frame is never the governing registry). rows: (name, peer_type, status, trust_domain, licence_state).
     Answers {name: the row's own name, peer_type, trust_domain} or a refusal."""
-    from .federation_licence import REFUSED_STATES
+    from .federation_licence import PARTNER, REFUSED_STATES, is_partner_verdict
     td = trust_domain_of(peer_spiffe)
     mine = [r for r in rows if td and str(r[2] or "").upper() == "ACTIVE" and plain_trust_domain(r[3]) == td]
     if not mine:
@@ -152,6 +152,9 @@ def bind_home(rows: Iterable[Sequence[Any]], peer_spiffe: str, home: str, licenc
     if len(pick) > 1:
         return None, (403, "ambiguous_home", f"two peer rows answer for {td}: " + " and ".join(f"'{r[0]}'" for r in pick[:2]))
     row = pick[0]
+    # V0685 85-B1: a frame of a partner root presents nothing on these lanes (they do not cross roots), in every mode
+    if str(row[1] or "").lower() == PARTNER or is_partner_verdict(row[4]):
+        return None, (403, "partner_root", f"{row[0]} is a frame of a partner root: the {lane} lane does not cross roots")
     if str(row[4] or "") in REFUSED_STATES:
         if licence_mode == "enforce":
             return None, (403, "licence_refused", f"the home's federation licence is {row[4]}")

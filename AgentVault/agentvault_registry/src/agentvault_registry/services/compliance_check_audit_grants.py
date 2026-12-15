@@ -112,6 +112,10 @@ class AuditGrantsCheck(cc.Check):
         saw.update({"home_row": row.name, "trust_domain": td or None, "licence_state": row.licence_state})
         if recorded and td and td != recorded:
             return cc.Reading(NAME, subject, "drift", {**saw, "change": f"the row named {home} now carries another trust domain ({td})"})
+        # V0685 85-B1: an audit grant does not cross roots, so a home that is (now) a frame of a partner root no longer stands
+        if (row.peer_type or "").lower() == fl.PARTNER or fl.is_partner_verdict(row.licence_state):
+            return cc.Reading(NAME, subject, "drift", {**saw, "change": "its home is a frame of a partner root: an audit grant "
+                                                                        "does not cross roots"})
         reads, why_not = _reads_peer_verdicts()
         if reads:
             state = str(row.licence_state or "")

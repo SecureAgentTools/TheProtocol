@@ -19,6 +19,12 @@ EU = "eu.theprotocol.cloud"
 def _verdicts(monkeypatch):
     monkeypatch.setenv("SPIRE_TRUST_DOMAIN", EU)
     monkeypatch.setenv("FEDERATION_LICENCE_MODE", "enforce")
+    # V0685 cut 1: this test states the WHOLE world of one snapshot, so the partner roots' state (their trust domains, the
+    # binding domains and holds, the check times) is empty here: another test in the same worker may have left it set
+    # (the partner tests set it by a refresh), and `refused` lists every one of those domains
+    for name, empty in (("_PARTNER_TRUST_DOMAINS", frozenset()), ("_PARTNER_BINDING_DOMAINS", frozenset()),
+                        ("_BINDING_HOLDS", frozenset()), ("_PARTNER_CHECKED_AT", {})):
+        monkeypatch.setattr(mtls_auth, name, empty)
     saved = dict(mtls_auth._LICENCE_STATE_BY_TD)
     mtls_auth._LICENCE_STATE_BY_TD.clear()
     mtls_auth._LICENCE_STATE_BY_TD.update({

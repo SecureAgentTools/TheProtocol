@@ -7,6 +7,7 @@ import forexDesk from '@/views/ForexDesk.vue?raw'
 import pocketShell from '@/views/pocket/PocketShell.vue?raw'
 import bridge from '@/views/Bridge.vue?raw'
 import { STARTER_LAYOUTS } from '@/components/cockpit/paneRegistry'
+import { BASIC_CHOICE, barOf } from '@/services/pocket/pocketMenu'
 
 const steps = TOURS.flatMap((t) => t.steps.map((s) => ({ tour: t.id, ...s })))
 const words = (s: { title?: string; body?: string }) => `${s.title || ''} ${s.body || ''}`
@@ -51,12 +52,17 @@ describe("the guided tours' words name today's console (V0680 80-TW)", () => {
 })
 
 describe("part 2: what the full read found, each step against the fact it names (V0680 80-TW)", () => {
-  it("pocket: the tab bar the tour names is the shell's own, and Approvals is a door under More", () => {
-    const block = pocketShell.slice(pocketShell.indexOf('const tabs'), pocketShell.indexOf(']', pocketShell.indexOf('const tabs')))
-    const tabs = [...block.matchAll(/path: '\/pocket\/(\w+)'/g)].map((m) => m[1])
-    expect(tabs.slice(0, 6)).toEqual(['home', 'trade', 'payments', 'agents', 'ourchat', 'more'])
-    expect(step('pocket', 'tabbar').body).toContain('**Home**, **Trade**, **Payments**, **Agents**, **OurChat**, **More**')
-    expect(words(step('pocket', 'outro'))).toContain('More → Approvals')
+  it("pocket: the tab bar the tour names is the menu's own Basic bar, and Approvals is a door under Needs you", () => {
+    // V0685 85-PM: the bar is built from the person's choice (Basic: Home, Needs you, Chat, Menu); the tour names Basic's four
+    const basic = BASIC_CHOICE
+    const bar = barOf(basic, { desk: false }).map((m) => m.label)
+    expect(bar).toEqual(['Home', 'Needs you', 'Chat', 'Menu'])
+    expect(step('pocket', 'tabbar').body).toContain('**Home**, **Needs you**, **Chat** and **Menu**')
+    expect(words(step('pocket', 'outro'))).toContain('the leash under **Needs you**')
+    expect(words(step('pocket', 'outro'))).not.toMatch(/More/)
+    // the shell draws its bar from the choice, not from a list of six
+    expect(pocketShell).toContain('menu.bar')
+    expect(pocketShell).not.toContain("path: '/pocket/more'")
   })
 
   it("cockpit-desk: the starters the tour counts are the registry's own", () => {

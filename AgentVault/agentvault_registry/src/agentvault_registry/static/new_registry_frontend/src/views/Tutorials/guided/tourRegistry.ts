@@ -69,7 +69,7 @@ import { opMarketsTour } from './tours/opMarkets.tour'
 // launchable from the TutorialHub "Guided Tours" rail. NOT auto-started — a new
 // dev opts into whichever orientation they want (no first-run overload).
 // §2026-07-09 — exception: the `pocket` tour auto-starts ONCE on a user's first
-// /pocket/* visit (PocketShell, localStorage `pk_tour_done`); replay = More → App tour.
+// /pocket/* visit (PocketShell, localStorage `pk_tour_done`); replay = Menu → App tour.
 export const TOURS: GuidedTour[] = [
   firstStepsTour, // start here
   missionControlTour, // §BRIDGE R8 — the bridge, for people who already have a fleet

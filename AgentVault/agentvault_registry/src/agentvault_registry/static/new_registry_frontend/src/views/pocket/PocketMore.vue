@@ -1,52 +1,20 @@
-<!-- POCKET · More — devices/pairing (embedded), security posture, Advanced-mode switch, sign out. -->
+<!-- POCKET · Settings (V0685 85-PM, design section 5). What used to be the "More" page is the Menu now (PocketMenu.vue); this page is what
+     sits one level below it: THIS DEVICE (notifications, pairing, the biometric lock, language, opening Pocket first) and SECURITY (the
+     sealed vault, the posture). Voice settings live in the Assistant; chat settings behind the chat's gear; the doors that were rows here
+     (approvals, history, support, organizations, activity, the desk, the full console, sign out) each have ONE home now. -->
 <template>
-  <div class="pm-wrap">
-    <h1 class="pm-title">{{ t('pocket.tabs.more', 'More') }}</h1>
+  <div class="pm-wrap" data-testid="pocket-settings">
+    <router-link to="/pocket/menu" class="pm-back" data-testid="pm-back"><Icon name="mdi:chevron-left" />{{ t('pocket.tabs.menu', 'Menu') }}</router-link>
+    <h1 class="pm-title">{{ t('pocket.settings.title', 'Settings') }}</h1>
 
+    <p class="pm-sect">{{ t('pocket.settings.device', 'This device') }}</p>
     <section class="pm-group">
       <button class="pm-item" @click="showDevices = !showDevices">
         <Icon name="mdi:bell-ring" /><span>{{ t('pocket.more.devices', 'Devices & alerts') }}</span>
         <Icon name="mdi:chevron-right" class="pm-chev" :class="{ open: showDevices }" />
       </button>
       <div v-if="showDevices" class="pm-embed"><PocketFrame /></div>
-      <router-link to="/pocket/notifications" class="pm-item">
-        <Icon name="mdi:bell" /><span>{{ t('pocket.more.notifHistory', 'Notification history') }}</span>
-        <span class="pm-val">{{ t('pocket.more.notifHistoryVal', 'what fired, what was held back') }}</span>
-        <Icon name="mdi:chevron-right" class="pm-chev" />
-      </router-link>
-      <!-- D2 (§OURSTATE-1): OurState took the tab slot — Approvals keeps this
-           door (route + NEEDS YOU doors unchanged). -->
-      <router-link to="/pocket/approvals" class="pm-item" data-testid="pm-approvals">
-        <Icon name="mdi:shield-key" /><span>{{ t('pocket.more.approvals', 'Approvals') }}</span>
-        <span class="pm-val">{{ t('pocket.more.approvalsVal', 'sign-ins, spends and challenges waiting on you') }}</span>
-        <Icon name="mdi:chevron-right" class="pm-chev" />
-      </router-link>
 
-      <!-- §OURSTATE-7 D — support, as a thread. Filing here files a real
-           ticket on the support rail and then lands you in its conversation;
-           the reply arrives where you already read, not in a settings tab. -->
-      <div class="pm-item" data-testid="pm-support" @click="supportOpen = !supportOpen">
-        <Icon name="mdi:lifebuoy" /><span>{{ t('pocket.more.support', 'Contact support') }}</span>
-        <span class="pm-val">{{ t('pocket.more.supportVal', 'opens a thread — replies land in OurChat') }}</span>
-        <Icon name="mdi:chevron-right" class="pm-chev" :class="{ open: supportOpen }" />
-      </div>
-      <div v-if="supportOpen" class="pm-awaybox" data-testid="pm-support-box">
-        <input v-model="supportSubject" class="pm-awayinput" data-testid="pm-support-subject"
-               maxlength="200" :placeholder="t('pocket.more.supportSubject', 'Subject')" />
-        <textarea v-model="supportBody" class="pm-awayinput" data-testid="pm-support-body"
-                  rows="3" maxlength="4000"
-                  :placeholder="t('pocket.more.supportBody', 'What happened?')"></textarea>
-        <button class="pm-handlebtn" data-testid="pm-support-send"
-                :disabled="supportBusy || !supportSubject.trim() || !supportBody.trim()"
-                @click.stop="fileTicket">{{ t('pocket.more.supportSend', 'Open a ticket') }}</button>
-        <p v-if="supportMsg" class="pm-inline-msg" data-testid="pm-support-msg">{{ supportMsg }}</p>
-      </div>
-
-      <!-- V0652 (ak): your chat settings, one component with the console's (ChatYouSettings) -->
-      <ChatYouSettings />
-    </section>
-
-    <section class="pm-group">
       <div v-if="bioAvailable" class="pm-item" role="switch" :aria-checked="lock.enabled.value" @click="toggleBio">
         <Icon name="mdi:fingerprint" /><span>{{ t('pocket.more.bioLock', 'Biometric lock') }}</span>
         <span class="pm-switch" :class="{ on: lock.enabled.value }" aria-hidden="true"><span class="pm-knob"></span></span>
@@ -57,6 +25,31 @@
       </div>
       <p v-if="bioMsg" class="pm-inline-msg">{{ bioMsg }}</p>
 
+      <!-- §POCKETI18N A — the language picker, reachable WITHOUT leaving the
+           phone. Options are ENDONYMS on purpose: this is the one control that
+           must stay legible when the interface language is wrong. "Auto" is a
+           first-class state (clears the saved choice, the device governs) and
+           says what it detected. Same store as the desktop switcher. -->
+      <div class="pm-item pm-lang" data-testid="pm-language">
+        <Icon name="mdi:translate" /><span>{{ t('pocket.more.language', 'Language') }}</span>
+        <select v-model="langSel" class="pm-lang-sel" data-testid="pm-language-sel"
+                :aria-label="t('pocket.more.language', 'Language')" @change="applyLang">
+          <option value="">Auto · {{ SUPPORTED_LOCALES[detectedLocale] }}</option>
+          <option v-for="(name, code) in SUPPORTED_LOCALES" :key="code" :value="code">{{ name }}</option>
+        </select>
+      </div>
+      <!-- §POCKETBRIDGE2 P0.2 — the ONLY thing that makes Pocket a desktop
+           default is this switch (a visit is not a choice). Off = heuristic:
+           phones open Pocket, desktops open the bridge. -->
+      <div class="pm-item" role="switch" :aria-checked="pocketDefault" data-testid="pm-pocket-default" @click="togglePocketDefault">
+        <Icon name="mdi:cellphone" /><span>{{ t('pocket.settings.pocketFirst', 'Open Pocket first') }}</span>
+        <span class="pm-val">{{ pocketDefault ? t('pocket.more.everyLogin', 'every login opens Pocket') : t('pocket.more.phonesOnly', 'phones only (automatic)') }}</span>
+        <span class="pm-switch" :class="{ on: pocketDefault }" aria-hidden="true"><span class="pm-knob"></span></span>
+      </div>
+    </section>
+
+    <p class="pm-sect">{{ t('pocket.settings.security', 'Security') }}</p>
+    <section class="pm-group">
       <!-- #PK32 — THE SEALED VAULT. Agent secrets mint agent JWTs that move
            money; leaving them plaintext on a phone is the risk the Commander
            named. The rows below state the CURRENT storage truth and offer the
@@ -81,161 +74,28 @@
       </div>
       <p v-if="vaultMsg" class="pm-inline-msg" data-testid="pm-vault-msg">{{ vaultMsg }}</p>
 
-      <!-- §POCKETCREDS — the phone's credential doors. Both open the shell's
-           global agent sheet on the named lane (query watched there); the
-           header brand is the third door, on the SWITCH lane. -->
-      <router-link :to="{ query: { sheet: 'agent', tab: 'import' } }" class="pm-item" data-testid="pm-cred-import">
-        <Icon name="mdi:import" /><span>{{ t('pocket.more.credImport', 'Import agent credentials') }}</span>
-        <span class="pm-val">{{ t('pocket.more.credImportVal', 'paste or attach JSON') }}</span>
-        <Icon name="mdi:chevron-right" class="pm-chev" />
-      </router-link>
-      <router-link :to="{ query: { sheet: 'agent', tab: 'adopt' } }" class="pm-item" data-testid="pm-cred-adopt">
-        <Icon name="mdi:key" /><span>{{ t('pocket.more.credAdopt', 'Adopt an agent onto this phone') }}</span>
-        <span class="pm-val">{{ t('pocket.more.credAdoptVal', 'fresh credentials, no transport') }}</span>
-        <Icon name="mdi:chevron-right" class="pm-chev" />
-      </router-link>
-
-      <router-link to="/pocket/orgs" class="pm-item" data-testid="pm-orgs">
-        <Icon name="mdi:office-building" /><span>{{ t('pocket.orgs.title', 'Organizations') }}</span>
-        <span class="pm-val">{{ t('pocket.more.orgsVal', 'members, the room, the treasury') }}</span>
-        <Icon name="mdi:chevron-right" class="pm-chev" />
-      </router-link>
-      <router-link to="/pocket/activity" class="pm-item">
-        <Icon name="mdi:history" /><span>{{ t('pocket.activity.title', 'Activity') }}</span>
-        <Icon name="mdi:chevron-right" class="pm-chev" />
-      </router-link>
-      <div class="pm-item pm-static">
-        <Icon name="mdi:shield-check" /><span>{{ t('pocket.more.security', 'Security') }}</span>
+      <div class="pm-item pm-static" data-testid="pm-security-status">
+        <Icon name="mdi:shield-check" /><span>{{ t('pocket.settings.securityStatus', 'Security status') }}</span>
         <span class="pm-val">{{ ironkeyErr ? t('pocket.more.ironkeyUnreachable', 'IRONKEY status unreachable') : 'IRONKEY ' + (ironkeyMode || '—') }}</span>
       </div>
-      <div class="pm-item pm-static">
-        <Icon name="mdi:key" /><span>{{ t('pocket.more.session', 'Session') }}</span>
-        <span class="pm-val">{{ userLabel }}</span>
-      </div>
     </section>
 
-    <section class="pm-group">
-      <router-link :to="{ path: '/pocket/approvals', query: { panic: '1' } }" class="pm-item pm-emergency" data-tour="pk-more-emergency">
-        <Icon name="mdi:alert-octagon" /><span>{{ t('pocket.more.emergency', 'Emergency') }}</span>
-        <span class="pm-val">{{ t('pocket.more.emergencyVal', 'freeze all agents') }}</span>
-        <Icon name="mdi:chevron-right" class="pm-chev" />
-      </router-link>
-    </section>
-
-    <section class="pm-group">
-      <!-- §POCKETBRIDGE3 WS-D/WS-C — the assistant panel + Connect-Claude onboarding -->
-      <router-link class="pm-item" to="/pocket/assistant" data-testid="pm-assistant">
-        <Icon name="mdi:robot-outline" /><span>{{ t('pocket.assistant.title', 'Assistant') }}</span>
-        <span class="pm-val">{{ t('pocket.more.assistantVal', 'voice commands + Claude brains') }}</span>
-        <Icon name="mdi:chevron-right" class="pm-chev" />
-      </router-link>
-      <router-link class="pm-item" to="/pocket/claude" data-testid="pm-claude">
-        <Icon name="mdi:link-variant" /><span>{{ t('pocket.more.useClaude', 'Use Claude with this registry') }}</span>
-        <span class="pm-val">{{ t('pocket.more.useClaudeVal', 'connect your claude.ai subscription') }}</span>
-        <Icon name="mdi:chevron-right" class="pm-chev" />
-      </router-link>
-      <!-- V0677 77-M3: the microphone (its permission, the engine and where the voice goes, send on release) -->
-      <div class="pm-item pm-voice" data-testid="pm-voice"><VoiceSettings /></div>
-      <button class="pm-item" data-tour="pk-more-tour" @click="startTour">
-        <Icon name="mdi:map-marker-path" /><span>{{ t('pocket.more.tour', 'App tour') }}</span>
-        <span class="pm-val">{{ t('pocket.more.tourVal', 'replay the walkthrough') }}</span>
-        <Icon name="mdi:chevron-right" class="pm-chev" />
-      </button>
-      <!-- §COCKPITDESK (2026-10-14): the desk from the phone, where the registry serves it. The saved mode stays as it is:
-           this opens one surface, it does not switch the person to the desktop console. -->
-      <router-link v-if="cockpitDeskEnabled" class="pm-item" to="/desk" data-testid="pm-desk">
-        <Icon name="mdi:view-dashboard-variant-outline" /><span>{{ t('pocket.more.desk', 'Cockpit Desk') }}</span>
-        <span class="pm-val">{{ t('pocket.more.deskVal', 'your panes, one column') }}</span>
-        <Icon name="mdi:chevron-right" class="pm-chev" />
-      </router-link>
-      <a class="pm-item pm-adv" href="#/mission-control" data-tour="pk-more-adv" @click="setAdvanced">
-        <Icon name="mdi:cog" /><span>{{ t('pocket.agents.advancedMode', 'Advanced mode') }}</span>
-        <span class="pm-val">{{ t('pocket.more.advancedVal', 'full Mission Control') }}</span>
-        <Icon name="mdi:chevron-right" class="pm-chev" />
-      </a>
-      <!-- §POCKETI18N A — the language picker, reachable WITHOUT leaving the
-           phone. Options are ENDONYMS on purpose: this is the one control that
-           must stay legible when the interface language is wrong. "Auto" is a
-           first-class state (clears the saved choice, the device governs) and
-           says what it detected. Same store as the desktop switcher. -->
-      <div class="pm-item pm-lang" data-testid="pm-language">
-        <Icon name="mdi:translate" /><span>{{ t('pocket.more.language', 'Language') }}</span>
-        <select v-model="langSel" class="pm-lang-sel" data-testid="pm-language-sel"
-                :aria-label="t('pocket.more.language', 'Language')" @change="applyLang">
-          <option value="">Auto · {{ SUPPORTED_LOCALES[detectedLocale] }}</option>
-          <option v-for="(name, code) in SUPPORTED_LOCALES" :key="code" :value="code">{{ name }}</option>
-        </select>
-      </div>
-      <!-- §POCKETBRIDGE2 P0.2 — the ONLY thing that makes Pocket a desktop
-           default is this switch (a visit is not a choice). Off = heuristic:
-           phones open Pocket, desktops open the bridge. -->
-      <div class="pm-item" role="switch" :aria-checked="pocketDefault" data-testid="pm-pocket-default" @click="togglePocketDefault">
-        <Icon name="mdi:cellphone" /><span>{{ t('pocket.more.pocketDefault', 'Pocket by default') }}</span>
-        <span class="pm-val">{{ pocketDefault ? t('pocket.more.everyLogin', 'every login opens Pocket') : t('pocket.more.phonesOnly', 'phones only (automatic)') }}</span>
-        <span class="pm-switch" :class="{ on: pocketDefault }" aria-hidden="true"><span class="pm-knob"></span></span>
-      </div>
-    </section>
-
-    <section class="pm-group">
-      <button class="pm-item pm-out" @click="signOut">
-        <Icon name="mdi:logout" /><span>{{ t('pocket.more.signOut', 'Sign out') }}</span>
-      </button>
-    </section>
-
-    <p class="pm-foot">{{ t('pocket.more.foot', 'POCKET FRAME · sovereign agent economy in your pocket') }}</p>
+    <p class="pm-foot">{{ t('pocket.settings.foot', 'Voice settings live in the Assistant. Chat settings live behind the chat’s gear.') }}</p>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, onMounted } from 'vue'
 import Icon from '@/components/Icon.vue'
-import VoiceSettings from '@/components/voice/VoiceSettings.vue'
 import { rememberUiMode, savedUiMode, clearUiMode } from '@/services/uiMode'
 import PocketFrame from '@/views/PocketFrame.vue'
-import ChatYouSettings from '@/components/ourstate/ChatYouSettings.vue'
 import { apiClient } from '@/services/api/client'
-import { useAuthStore } from '@/stores/auth'
 import { usePocketLock } from '@/composables/usePocketLock'
 import { agentCredentialsStore } from '@/services/agentCredentialsStore'
-import { useGuidedTourStore } from '@/views/Tutorials/guided/tourStore'
 import { useI18n } from '@/composables/useI18n'
-import { useRegistryConfig } from '@/composables/useRegistryConfig'
-import { messageOf } from '@/utils/httpError'
 import { SUPPORTED_LOCALES, setLocale, getBrowserLocale, type SupportedLocale } from '@/i18n'
 
 const { t, tp } = useI18n()
-const { cockpitDeskEnabled } = useRegistryConfig()
-
-/* ── §OURSTATE-7 D — file a support ticket, land in its thread ───────────── */
-const supportOpen = ref(false)
-const supportSubject = ref('')
-const supportBody = ref('')
-const supportBusy = ref(false)
-const supportMsg = ref('')
-
-async function fileTicket() {
-  if (supportBusy.value) return
-  supportBusy.value = true
-  supportMsg.value = ''
-  try {
-    const r = await apiClient.post('/chat/support/open', {
-      subject: supportSubject.value.trim(), message: supportBody.value.trim() })
-    supportSubject.value = ''; supportBody.value = ''
-    const cid = r.data?.conversation_id
-    if (cid) {
-      supportOpen.value = false
-      router.push(`/pocket/ourchat/${cid}`).catch(() => {})
-    } else {
-      // The TICKET exists — say what did happen, not what did not. Its thread
-      // catches up on the next message.
-      supportMsg.value = r.data?.note || t('pocket.more.supportFiled',
-        'Ticket filed. Its thread will appear shortly.')
-    }
-  } catch (e: any) {
-    supportMsg.value = messageOf(e?.response?.data, e?.detail || String(e))
-  } finally { supportBusy.value = false }
-}
 
 /* §POCKETI18N A — '' = Auto (nothing saved; the device language governs and
  * keeps governing if the device changes). A named pick is recorded and shared
@@ -256,8 +116,6 @@ async function applyLang(): Promise<void> {
 const showDevices = ref(false)
 const ironkeyMode = ref('')
 const ironkeyErr = ref(false)
-const auth = useAuthStore()
-const router = useRouter()
 const lock = usePocketLock()
 const bioAvailable = ref(false)
 const bioMsg = ref('')
@@ -275,8 +133,6 @@ async function toggleBio() {
   bioMsg.value = ok ? t('pocket.more.bioOn', 'Biometric lock is on — Pocket will lock when reopened.') : t('pocket.more.bioEnrollFailed', 'Enrollment cancelled or failed.')
   refreshVault()
 }
-
-const userLabel = computed(() => (auth as any).user?.name || (auth as any).user?.email || t('pocket.more.authenticated', 'authenticated'))
 
 /* ── #PK32 sealed-vault state + ceremonies ── */
 const vaultUi = ref(lock.vaultInfo())
@@ -323,15 +179,12 @@ async function doUnseal() {
   refreshVault()
 }
 
-function setAdvanced() { rememberUiMode('advanced') }
 /* §POCKETBRIDGE2 P0.2 — the explicit default switch (and nothing else) records 'pocket'. */
 const pocketDefault = ref(savedUiMode() === 'pocket')
 function togglePocketDefault() {
   if (pocketDefault.value) { clearUiMode() } else { rememberUiMode('pocket') }
   pocketDefault.value = savedUiMode() === 'pocket'
 }
-function startTour() { useGuidedTourStore().start('pocket') }
-async function signOut() { try { await (auth as any).logout() } catch {} router.push('/login').catch(() => { window.location.hash = '#/login' }) }
 
 onMounted(async () => {
   refreshVault()
@@ -343,6 +196,9 @@ onMounted(async () => {
 <style scoped>
 .pm-wrap { max-width: 560px; margin: 0 auto; padding: 1rem; box-sizing: border-box; display: flex; flex-direction: column; gap: 0.8rem; }
 .pm-title { font-size: 1.15rem; margin: 0; }
+.pm-back { display: inline-flex; align-items: center; gap: 0.2rem; min-height: 44px; align-self: flex-start; color: var(--nc-primary, #00d4ff); font-size: 0.84rem; font-weight: 600; text-decoration: none; }
+.pm-back :deep(svg) { width: 1rem; height: 1rem; }
+.pm-sect { margin: 0.4rem 0 -0.4rem 0.3rem; font-size: 0.66rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.6; }
 .pm-group { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07); border-radius: 14px; overflow: hidden; }
 .pm-item { display: flex; align-items: center; gap: 0.7rem; width: 100%; text-align: left; background: none; border: none;
   color: inherit; padding: 0.9rem 1rem; font-size: 0.9rem; cursor: pointer; text-decoration: none; min-height: 48px;

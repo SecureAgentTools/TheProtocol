@@ -12,8 +12,13 @@
 //     --legal-config  V0670 70-D4: the registry's own answer to GET /api/v1/legal/config (read before this step: the step has no
 //              network). The legal pages render the provider's details from it, as the live console does; a page that still shows
 //              the placeholder ("[provider details unavailable]") refuses the step, so a release never serves an imprint without them.
+// V0685 85-LC3: the STORY landing page is rendered too, from its own view, and written beside the classic one as <dist>/index.story.html (the same
+//   index with the story page in #app); a frame whose landing page reads story serves that file (main.py). Both blocks are held back while a
+//   script runs and the app has not mounted, and shown (styled) when it does not come (src/staticPages/document.ts: landingBlock). The step runs
+//   in PRODUCTION mode, so the scoped-style ids on the markup are the ones the build's own stylesheets select (a development-mode render gave
+//   every element an id no built rule matched). Each stylesheet comes from the build: assets/LandingStory-*.css, assets/LandingPage-*.css.
 // It runs in a network namespace with no interfaces where the host allows (unshare -n, as root); the stand-ins keep the network out besides.
-import { mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync, existsSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, chmodSync, existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -27,6 +32,9 @@ if (args['legal-config']) {
     process.exit(2)
   }
 }
+
+// the pages are made as the app is built: production mode (vue's scoped-style ids, and every `import.meta.env` branch, read as the build reads them)
+process.env.NODE_ENV = 'production'
 
 // `unshare -n true` proves the namespace can be made here (a container without the privilege has unshare and cannot use it)
 if (process.env.STATIC_PAGES_NETNS !== 'inside' && process.getuid?.() === 0 && spawnSync('unshare', ['-n', 'true']).status === 0) {
@@ -43,7 +51,26 @@ const only = args.only ? new Set(args.only.split(',')) : null
 const indexPath = path.join(dist, 'index.html')
 if (!existsSync(indexPath)) { console.error(`no ${indexPath}: build the console first`); process.exit(2) }
 const indexHtml = readFileSync(indexPath, 'utf8')
-const css = [...indexHtml.matchAll(/<link\b[^>]*rel="stylesheet"[^>]*href="([^"]+)"[^>]*>/g)].map((m) => m[1])
+let css = []                                             // the head's own stylesheets: read from the index without a previous run's landing block (below)
+
+/** The stylesheets a landing block needs, as hrefs: the lazy view's own (named after it by the build, assets/<View>-<hash>.css: none or two of
+ *  them and the view is not found), and every other stylesheet of the build that holds scoped rules for a component the block carries (the
+ *  build splits a shared component's styles into a chunk of its own, loaded with the view). The head's own stylesheets are not repeated. */
+const sheetText = new Map()
+function viewCss(view, body) {
+  const dir = path.join(dist, 'assets')
+  const sheets = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.css')) : []
+  const own = sheets.filter((f) => new RegExp(`^${view}-[A-Za-z0-9_-]+\\.css$`).test(f))
+  if (own.length !== 1) return []
+  const ids = [...new Set([...body.matchAll(/data-v-([a-f0-9]{8})/g)].map((m) => m[1]))]
+  const shared = sheets.filter((f) => {
+    if (f === own[0] || css.includes(`/assets/${f}`)) return false
+    if (!sheetText.has(f)) sheetText.set(f, readFileSync(path.join(dir, f), 'utf8'))
+    const text = sheetText.get(f)
+    return ids.some((id) => text.includes(`[data-v-${id}]`))
+  }).sort()
+  return [...shared, own[0]].map((f) => `/assets/${f}`)
+}
 
 function writeAtomic(file, text) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 })
@@ -64,10 +91,12 @@ await withDom(async () => {
     ;(await load('/src/staticPages/noNetwork.ts')).installNoNetwork(globalThis)
     const legal = await load('/src/services/legal/config.ts')
     if (legalConfig) legal.seedLegalConfig(legalConfig)     // V0670 70-D4: the provider's details, as the registry states them
-    const { renderPage } = await load('/src/staticPages/render.ts')
-    const { PAGES, liveLink, plainPath } = await load('/src/staticPages/pages.ts')
-    const { pageDocument, injectLanding, pageText, pageGate } = await load('/src/staticPages/document.ts')
+    const { renderPage, renderStoryLanding } = await load('/src/staticPages/render.ts')
+    const { PAGES, STORY_LANDING, liveLink, plainPath } = await load('/src/staticPages/pages.ts')
+    const { pageDocument, injectLanding, landingBlock, stripLanding, pageText, pageGate } = await load('/src/staticPages/document.ts')
+    css = [...stripLanding(indexHtml).matchAll(/<link\b[^>]*rel="stylesheet"[^>]*href="([^"]+)"[^>]*>/g)].map((m) => m[1])
     const done = []
+    let story = null
     for (const page of PAGES) {
       if (only && !only.has(page.route)) continue
       for (const inst of page.instances) {
@@ -83,11 +112,23 @@ await withDom(async () => {
           description: r.description, body: r.body, chars: text.length })
       }
     }
+    // V0685 85-LC3: the story landing page, whenever the landing page is among the routes: its own render, its own gate, its own stylesheet
+    if (done.some((d) => d.path === '/')) {
+      const r = await renderStoryLanding()
+      const text = pageText(r.body)
+      const why = pageGate(text, STORY_LANDING)
+      const sheets = viewCss('LandingStory', r.body)
+      if (!sheets.length) why.push('no single assets/LandingStory-<hash>.css in the build: the story page would reach a reader without its styles')
+      if (why.length) failures.push(`/ (the story landing page): ${why.join('; ')}`)
+      else story = { body: r.body, css: sheets, chars: text.length }
+    }
     if (failures.length) return
     const nav = done.filter((d) => d.path !== '/').map((d) => ({ path: d.path, title: d.title }))
     for (const d of done) {
-      if (d.path === '/') writeAtomic(indexPath, injectLanding(indexHtml, d.body))
-      else writeAtomic(path.join(out, d.path, 'index.html'),
+      if (d.path === '/') {
+        writeAtomic(indexPath, injectLanding(indexHtml, landingBlock('classic', d.body, viewCss('LandingPage', d.body))))
+        if (story) writeAtomic(path.join(dist, 'index.story.html'), injectLanding(indexHtml, landingBlock('story', story.body, story.css)))
+      } else writeAtomic(path.join(out, d.path, 'index.html'),
         pageDocument({ path: d.path, live: d.live, title: d.title, description: d.description, body: d.body, css, nav }))
       written++
     }

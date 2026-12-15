@@ -11,10 +11,17 @@
       <button v-if="msgs.length" type="button" class="pa-clear" data-testid="pa-clear"
               :title="t('pocket.assistant.clearTitle', 'Clear this conversation. It is kept only in this browser tab, until you sign out.')"
               @click="clearConversation">{{ t('pocket.assistant.clear', 'Clear') }}</button>
+      <button type="button" class="pa-tts" data-testid="pa-voice-settings" :aria-expanded="voiceSettingsOpen ? 'true' : 'false'"
+              :aria-label="t('pocket.assistant.voiceSettings', 'Voice settings')" :title="t('pocket.assistant.voiceSettings', 'Voice settings')"
+              @click="voiceSettingsOpen = !voiceSettingsOpen"><Icon name="mdi:tune" /></button>
       <button class="pa-tts" :class="{ off: !voice.voiceReplies.value }" data-testid="pa-tts" :aria-pressed="voice.voiceReplies.value ? 'true' : 'false'" @click="voice.setReplies(!voice.voiceReplies.value)" :aria-label="voice.voiceReplies.value ? t('pocket.assistant.ttsOn', 'Voice replies on') : t('pocket.assistant.ttsOff', 'Voice replies off')">
         <Icon :name="voice.voiceReplies.value ? 'mdi:volume-high' : 'mdi:volume-off'" />
       </button>
     </div>
+
+    <!-- V0685 85-PM: the microphone settings (its permission, the engine and where the voice goes, send on release) moved here from the
+         options page: they are about talking to the assistant, so they sit where the microphone is -->
+    <div v-if="voiceSettingsOpen" class="pa-vs" data-testid="pm-voice"><VoiceSettings /></div>
 
     <!-- brain selector — S1: the active brain is always visible -->
     <div class="pa-brains" data-testid="pa-brains" data-tour="pk-assistant">
@@ -80,12 +87,14 @@ import Icon from '@/components/Icon.vue'
 import { useAssistantBrains } from '@/composables/useAssistantBrains'
 import { useVoice } from '@/composables/useVoice'
 import VoiceButton from '@/components/voice/VoiceButton.vue'
+import VoiceSettings from '@/components/voice/VoiceSettings.vue'
 import { useI18n } from '@/composables/useI18n'
 
 const { t } = useI18n()
 const voice = useVoice()
 const feedEl = ref<HTMLElement | null>(null)
 const draft = ref('')
+const voiceSettingsOpen = ref(false)
 
 // §POCKETBRIDGE4 WS-P — the brains moved to ONE composable shared with the
 // bridge dock; this view keeps the phone shell: mic, TTS, auto-opening doors.
@@ -132,6 +141,7 @@ onMounted(async () => {
 .pa-title :deep(svg) { width: 1.1rem; height: 1.1rem; color: var(--nc-primary, #00d4ff); }
 .pa-tts { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 10px; color: #e6edf3; width: 44px; height: 44px; display: grid; place-items: center; cursor: pointer; }
 .pa-tts.off { opacity: 0.45; }
+.pa-vs { margin: 0 0 0.6rem; padding: 0.4rem 0.6rem; border-radius: 14px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07); }
 .pa-tts :deep(svg) { width: 1.05rem; height: 1.05rem; }
 
 .pa-brains { display: flex; gap: 0.35rem; }

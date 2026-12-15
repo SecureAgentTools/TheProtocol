@@ -33,6 +33,7 @@ from .config import OperatorContext
 
 
 _AUDIT_ENABLED_ENV = "TP_OPERATOR_REMOTE_AUDIT"
+CLI_AUDIT_PATH = "/api/v1/federation/cli-audit"      # the same path on the console and on the federation lane
 
 
 def is_remote_audit_enabled() -> bool:
@@ -47,7 +48,7 @@ def emit_remote_audit(
     dry_run: bool = False,
     extra: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Best-effort emit. Never raises, never blocks > 2s.
+    """Best-effort emit. Never raises; bounded by parent_call's timeout (5 s plus the exec's own margin).
 
     Caller (audit.write_audit wrapper) should call this AFTER writing the
     local audit line, so even if the remote call fails, the local trail
@@ -57,9 +58,6 @@ def emit_remote_audit(
         return
     if ctx is None or not ctx.federation_license:
         return
-
-    # Import here to avoid circular import at module load.
-    from .http_client import FederationClient
 
     body = {
         "action": action[:64],
@@ -81,9 +79,12 @@ def emit_remote_audit(
             safe[k] = v
         body["extra"] = safe
 
+    # CB-291 (V0666): the post goes the way every licence-carrying call of this CLI goes (tp_operator.parent_call: inside
+    # the operator's registry, on the parent's federation lane with its certificate). It went to the parent's console
+    # with the licence alone, which every template-built frame clears, so no record ever arrived.
     try:
-        with FederationClient(ctx.mainframe_url, ctx.federation_license, timeout=2.0) as fc:
-            fc.post("/api/v1/federation/cli-audit", json=body)
+        from . import parent_call
+        parent_call.call_parent(ctx, "POST", CLI_AUDIT_PATH, CLI_AUDIT_PATH, json_body=body, timeout=5.0)
     except Exception:
         # Best-effort — never disturb the user-visible flow.
         pass

@@ -152,6 +152,8 @@ services:
       DATABASE_URL: postgresql+asyncpg://eventstore:${PG_PASS_EVENT_STORE}@es-db:5432/event_store
       DATABASE_URL_SYNC: postgresql://eventstore:${PG_PASS_EVENT_STORE}@es-db:5432/event_store
       INTERNAL_API_KEY: ${EVENT_STORE_INTERNAL_API_KEY}
+      # D6-291 (V0666): the kit's own registry, for the emission policies' skip flags
+      REGISTRY_URL: http://registry:8000
       # CB-012: this stack has no TLS terminator in front of the store, so the registry and the TEG write their events
       # with the internal key, and under EVENTSTORE_MTLS_REQUIRED (on by default) the store accepts a change by that key
       # only when told to. Without this every event was refused (403 mtls_required): the TEG moved balances, the

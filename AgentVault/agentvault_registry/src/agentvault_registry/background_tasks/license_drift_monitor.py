@@ -202,7 +202,7 @@ def detect_drift_for_frame(
     flags: List[str] = []
     _ = now  # reserved for future use; signature kept stable with operator rule
 
-    if peer is None or peer.peer_type != "frame":
+    if peer is None or peer.peer_type not in ("frame", "partner"):
         return flags
     # INACTIVE frames are decommissioned on purpose — not drift.
     if (peer.status or "").upper() != "ACTIVE":
@@ -571,7 +571,7 @@ async def run_once() -> Tuple[int, dict]:
         # fires even if the license self-gate below short-circuits.
         frame_peers_early = (await db.execute(
             select(PeerRegistry).where(
-                PeerRegistry.peer_type == "frame",
+                PeerRegistry.peer_type.in_(("frame", "partner")),
                 PeerRegistry.status == "ACTIVE",
             )
         )).scalars().all()
@@ -833,7 +833,7 @@ async def run_once() -> Tuple[int, dict]:
         all_active = (await db.execute(active_peers_q)).scalars().all()
         active_peers = [
             p for p in all_active
-            if (getattr(p, "peer_type", "") or "").lower() != "frame"
+            if (getattr(p, "peer_type", "") or "").lower() not in ("frame", "partner")
         ]
         not_dialled = 0
         skipped_by = {SKIP_IN_GRACE: 0, SKIP_UNFEDERATED: 0}

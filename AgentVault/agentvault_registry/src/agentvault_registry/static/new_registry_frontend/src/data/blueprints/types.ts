@@ -204,7 +204,12 @@ export interface ArchEdge {
 }
 
 export interface ArchStep {
-  edge: string
+  /** The edge this step sweeps (every blueprint's step names one). */
+  edge?: string
+  /** More edges swept at the same time as `edge` (the story canvas). */
+  edges?: string[]
+  /** Nodes this step lights by themselves, in order, besides the ends of its edges (the story canvas). */
+  nodes?: string[]
   dwellMs: number
   caption?: string
 }

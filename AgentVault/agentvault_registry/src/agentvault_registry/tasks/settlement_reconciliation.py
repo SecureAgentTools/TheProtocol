@@ -340,6 +340,29 @@ async def _compensate_from_slash_evidence(
     )
 
 
+async def _cited_for_resend(db: AsyncSession, settlement: CrossRegistrySettlement) -> list:
+    """V0685 85-SR: the attestations this registry's dispute cites, sent again with the request (none: the field is
+    left out, as the first request left it out). Only the dispute whose parties are the settlement's: a dispute id is
+    this registry's own number, and a settlement another registry asked for carries that registry's number. The field
+    is optional, so a dispute that cannot be read sends the request without it; the read runs in a savepoint, so a
+    failed one leaves the session's transaction working for the writes after it."""
+    from agentvault_registry.models import Dispute
+    from agentvault_registry.crud import attestation as crud_attestation
+    if settlement.dispute_id is None:
+        return []
+    try:
+        async with db.begin_nested():
+            dispute = await db.get(Dispute, settlement.dispute_id)
+    except Exception as e:  # noqa: BLE001 - the request goes out without the optional field
+        logger.warning(f"Settlement {settlement.id}: the dispute's cited attestations could not be read "
+                       f"({type(e).__name__}); the request is sent without them")
+        return []
+    if dispute is None or (dispute.defendant_did, dispute.complainant_did) != (
+            settlement.defendant_did, settlement.complainant_did):
+        return []
+    return crud_attestation.cited_for_request(dispute.referenced_attestations)
+
+
 async def _retry_slash_request(
     db: AsyncSession,
     settlement: CrossRegistrySettlement,
@@ -398,6 +421,7 @@ async def _retry_slash_request(
     # §MCPTEST30 V0639: the retry names the origin its settlement recorded (the address its callback lies under), and a
     # settlement with none the address core/settlement_origin names now; it computed the internal proxy before.
     origin_url = ((settlement.origin_registry_url or "").rstrip('/') or settlement_origin.origin_url())
+    cited = await _cited_for_resend(db, settlement)
     client_config = {'timeout': 15.0}
     answers: list = []          # each peer's answer, kept on the settlement if none takes it (settlement_origin)
     may_pass = False            # a transport error or a 5xx: the next cycle sends it again
@@ -427,6 +451,8 @@ async def _retry_slash_request(
                 f"{origin_url}/api/v1/federation/disputes/slash-confirmation"
             )
         }
+        if cited:
+            payload["referenced_attestations"] = cited   # V0685 85-SR: as the first request carried them
 
         try:
             async with httpx.AsyncClient(**client_config) as client:
