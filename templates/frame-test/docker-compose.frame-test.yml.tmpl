@@ -1045,6 +1045,7 @@ services:
       FEDERATION_ENABLED: ${FT_REG_FEDERATION_ENABLED}
       EXCHANGE_ENABLED: ${FT_REG_EXCHANGE_ENABLED}
       EXCHANGE_PASSPORT_ENABLED: ${FT_REG_EXCHANGE_PASSPORT_ENABLED}
+      FRAME_KIT_ENABLED: ${FT_REG_FRAME_KIT_ENABLED}
       ZKP_PHASE_6_ENABLED: ${FT_REG_ZKP_PHASE_6_ENABLED}
       ZKP_PHASE_5_ENABLED: ${FT_REG_ZKP_PHASE_5_ENABLED}
       ZKP_PHASE_4_ENABLED: ${FT_REG_ZKP_PHASE_4_ENABLED}
@@ -1277,6 +1278,11 @@ services:
       # docker-compose.operator.yml, generate-operator-env.sh, pgbouncer.ini
       # from here when packaging a chained operator bundle.
       - {{NGINX_TEMPLATES_DIR}}:/app/nginx-templates:ro
+      # 86-DK (V0686): the frame kit's download folder, read-only. FRAME_KIT_ENABLED (off in this template) makes the registry offer the
+      # kit release a frame's operator places in <stack dir>/frame-kit (manifest.json beside the one theprotocol-frame-kit-*.tar.gz it
+      # names; the registry reads FRAME_KIT_DIR, default /app/frame-kit). Docker creates the folder empty when it is absent, and
+      # nothing reads it while the switch is off. Contract R52.
+      - {{STACK_DIR}}/frame-kit:/app/frame-kit:ro
       # §LANTERNT3 (2026-09-16: routed through the frame runner): the OPERATOR socket, and
       # only that one. A frame's registry cannot provision its own cloud operator itself — the bundle is built
       # through the host Docker API and this template withholds that socket on purpose, because a docker socket

@@ -87,6 +87,15 @@ jobs:
         run: |
           sh .forgejo/checks/tree_proven.test.sh
 
+      # 86-DK (V0686): the public export refuses a #! file committed 100644 (its gate G7), but only when an export runs: V0685's
+      # cut 9 needed one extra mode-only commit found hours before the roll was published. This runs on the commit that adds
+      # the file. The fix for a refusal is `git update-index --chmod=+x PATH`. The self-test is its control (a 100644 #! file is
+      # refused, the same file at 100755 passes, a text file, a symlink and a one-byte file are never flagged).
+      - name: Every #! script is committed executable (the export's G7, on the commit that adds the file)
+        run: |
+          python3 .forgejo/checks/shebang_exec.py --self-test
+          python3 .forgejo/checks/shebang_exec.py
+
       - name: Compile gate (registry + TEG)
         run: |
           python -m compileall -q agentvault_registry/src/agentvault_registry agentvault_teg_layer_mvp/src
