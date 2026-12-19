@@ -8,6 +8,10 @@
  *     lies under its box
  *   - Menu with Contact support open scrolled to its end, the Chat thread's composer row (the You chip and the send button), Home and Needs you each
  *     scrolled to their end: the last control's bottom edge is above the tab bar's top edge, and elementFromPoint at its centre is the control itself
+ *   - V0686 86-CF: the end is the end of the page once it has stopped growing. Home and Needs you read their queue 1.2 s after they are drawn and grow
+ *     when its rows land (the console proof of cut 9: two open votes on sandbox-b put the Emergency door 3 px under the bar on a page scrolled to its
+ *     end BEFORE they arrived), so the step waits for the queue's own word (data-ready on the attention panel), scrolls to the end until the page's
+ *     height is steady, and scrolls again just before it measures a control
  * pocket_first_visit_has_no_note @phone-only @first-visit: a signed-in developer on a device with nothing stored (the suite's returning-visitor seed is off):
  * the note is not drawn on the first Pocket page, nor after a reload, and the device records the note as said.
  */
@@ -53,13 +57,29 @@ async function arrive(page: Page, route: string, width: number, noteShows: boole
   else await expect(page.locator(NOTE), 'a note that was said is not drawn').toHaveCount(0)
 }
 
-/** The page scrolled to its end, wherever the scrolling is (the window, or the main area). */
+/**
+ * The page scrolled to its end, wherever the scrolling is (the window, or the main area), once it has stopped growing: a page with the attention
+ * queue on it (Home, Needs you) is first drawn without the queue's rows, so the queue's word that it has read them comes first, and then the
+ * scrolling goes on until the height has been the same three times running.
+ */
 async function toTheEnd(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    window.scrollTo(0, document.documentElement.scrollHeight)
-    const m = document.querySelector('main'); if (m) m.scrollTop = m.scrollHeight
-  })
-  await page.waitForTimeout(250)
+  const queue = page.locator('[data-testid="bridge-attention"]')
+  if (await queue.count()) {
+    await expect(queue.first(), 'the attention queue has read its rows (data-ready)').toHaveAttribute('data-ready', 'true', { timeout: 30_000 })
+  }
+  let last = -1
+  let steady = 0
+  for (let i = 0; i < 40 && steady < 3; i++) {
+    const height = await page.evaluate(() => {
+      window.scrollTo(0, document.documentElement.scrollHeight)
+      const m = document.querySelector('main'); if (m) m.scrollTop = m.scrollHeight
+      return document.documentElement.scrollHeight + (m ? m.scrollHeight : 0)
+    })
+    steady = height === last ? steady + 1 : 0
+    last = height
+    await page.waitForTimeout(250)
+  }
+  if (steady < 3) throw new Error('the page kept growing for 10 s: its end could not be read')
 }
 
 /** The visible control of the main area whose bottom edge is lowest, marked so it can be asked about. */
@@ -82,6 +102,7 @@ async function markLast(page: Page): Promise<Locator> {
 
 /** The control's bottom edge is above the tab bar's top edge, and a finger at its centre lands on it. */
 async function sitsAboveTheBar(page: Page, control: Locator, what: string): Promise<void> {
+  await toTheEnd(page)                       // anything that arrived since the sweep scrolled has pushed the end down
   await control.scrollIntoViewIfNeeded()
   await expectReachable(page, control, `${what}: a thumb lands on it`, 5_000)
   const gap = await control.evaluate((el) => {

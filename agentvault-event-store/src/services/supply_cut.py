@@ -26,7 +26,7 @@ import hashlib
 import os
 import time
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from sqlalchemy import text
 
@@ -61,15 +61,16 @@ async def _one(db: Any, sql: str, params: Optional[Dict[str, Any]] = None) -> An
     return row
 
 
-async def handed_out(db: Any) -> int:
+async def handed_out(db: Any, sequence: str = SEQUENCE) -> int:
     """The highest value the sequence has handed out to anyone (non-transactional), refused unless it hands out one at a time."""
-    row = await _one(db, "SELECT s.seqcache FROM pg_sequence s WHERE s.seqrelid = to_regclass(:name)", {"name": SEQUENCE})
+    row = await _one(db, "SELECT s.seqcache FROM pg_sequence s WHERE s.seqrelid = to_regclass(:name)", {"name": sequence})
     if row is None:
-        raise CutRefusal(409, "no_sequence", f"this store has no {SEQUENCE}: nothing to settle")
+        raise CutRefusal(409, "no_sequence", f"this store has no {sequence}: nothing to settle")
     if int(row[0]) != 1:
-        raise CutRefusal(409, "sequence_cache", f"{SEQUENCE} hands out {int(row[0])} values per session at a time: a settled seq cannot be "
+        raise CutRefusal(409, "sequence_cache", f"{sequence} hands out {int(row[0])} values per session at a time: a settled seq cannot be "
                          "proved (a session may still hold values below one read now)")
-    row = await _one(db, f"SELECT last_value, is_called FROM {SEQUENCE}")
+    # the name is a code constant (never a request's), and to_regclass has just proved it names a sequence
+    row = await _one(db, f"SELECT last_value, is_called FROM {sequence}")
     return int(row[0]) if row[1] else int(row[0]) - 1
 
 
@@ -93,22 +94,32 @@ async def _still_open(db: Any, ids: List[str]) -> int:
     return int(row[0])
 
 
-async def settled_seq(db: Any, timeout_s: float = 10.0, poll_s: float = 0.05) -> Dict[str, Any]:
-    """The highest N such that every transaction that drew a seq at or below N has ended; CutRefusal(503) if one stays open past timeout_s."""
+async def settled_seqs(db: Any, sequences: Sequence[str], timeout_s: float = 10.0, poll_s: float = 0.05) -> Dict[str, Any]:
+    """For each named sequence, the highest N such that every transaction that drew a value at or below N has ended.
+
+    One wait serves them all: every sequence is read first, then the transactions open at that moment are waited for, so a transaction that drew from
+    any of them below its N started before that N was read and is in the set. CutRefusal(503) if one stays open past timeout_s."""
     timeout_s = max(0.0, min(float(timeout_s), MAX_WAIT_S))
     started = time.monotonic()
-    n = await handed_out(db)
+    handed = {name: await handed_out(db, name) for name in sequences}
     ids = await _open_transactions(db)
     waiting = len(ids)
+    first = next(iter(handed.values()), 0)
     while ids:
         left = await _still_open(db, ids)
         if left == 0:
             break
         if time.monotonic() - started >= timeout_s:
-            raise CutRefusal(503, "unsettled", f"{left} of the {waiting} transactions open when seq {n} was read had not ended after "
-                             f"{timeout_s:g} s: seq {n} is not settled yet, retry", seq=n, still_open=left)
+            raise CutRefusal(503, "unsettled", f"{left} of the {waiting} transactions open when seq {first} was read had not ended after "
+                             f"{timeout_s:g} s: seq {first} is not settled yet, retry", seq=first, still_open=left)
         await asyncio.sleep(poll_s)
-    return {"settled_seq": n, "waited_for": waiting, "waited_ms": int((time.monotonic() - started) * 1000)}
+    return {"settled": handed, "waited_for": waiting, "waited_ms": int((time.monotonic() - started) * 1000)}
+
+
+async def settled_seq(db: Any, timeout_s: float = 10.0, poll_s: float = 0.05) -> Dict[str, Any]:
+    """The highest N such that every transaction that drew a seq at or below N has ended; CutRefusal(503) if one stays open past timeout_s."""
+    got = await settled_seqs(db, [SEQUENCE], timeout_s=timeout_s, poll_s=poll_s)
+    return {"settled_seq": got["settled"][SEQUENCE], "waited_for": got["waited_for"], "waited_ms": got["waited_ms"]}
 
 
 def _dec(v: Any) -> Decimal:

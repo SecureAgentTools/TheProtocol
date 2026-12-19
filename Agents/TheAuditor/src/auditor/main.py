@@ -1032,6 +1032,69 @@ async def _per_user_integrity(frame: dict) -> Optional[dict]:
 # Cache for the heavy transit-by-kind decomposition: {frame_id: {"at": iso, "rows": [...]}}.
 _transit_cache: dict = {}
 _TRANSIT_REFRESH_SEC = float(os.getenv("TRANSIT_REFRESH_SEC", "1800"))  # 30 min default
+
+# 86-AB: a failed full-history breakdown backs off. Before, a failure left the cache stale and the
+# next check (about every 75 s) ran the whole query again, so a breakdown that took 56-126 s (the
+# retired frames) or ran into its 240 s limit was re-run for as long as it failed. After the Nth
+# failure in a row the frame is not tried again for 2^N check intervals (two, four, eight ...), up
+# to the cap; a success clears it. The wait skips checks only: the stale figures keep showing with
+# the age they have (transit_by_kind_at), and nothing here touches a verdict (delta, status).
+_TRANSIT_BACKOFF_CAP_SEC = float(os.getenv("TRANSIT_BACKOFF_CAP_SEC", "1800"))  # the longest wait between two attempts
+_transit_backoff: dict = {}   # frame id -> {"failures", "wait_s", "retry_at" (the clock below), "error", "failed_at"}
+_transit_clock = time.monotonic   # one name for the clock, so a test can move time
+
+
+def _transit_backoff_wait(failures: int) -> float:
+    """The wait after the Nth failure in a row: 2 check intervals, then 4, 8 ... up to the cap. The first
+    wait is two intervals, not one, so that the very next check is skipped (one interval is when it falls)."""
+    return min(_TRANSIT_BACKOFF_CAP_SEC, float(AUDIT_INTERVAL) * (2 ** min(int(failures), 30)))
+
+
+def _transit_backoff_active(fid: str) -> bool:
+    st = _transit_backoff.get(fid)
+    return bool(st and st["failures"] and _transit_clock() < st["retry_at"])
+
+
+def _transit_backoff_failed(fid: str, error: str) -> None:
+    st = _transit_backoff.setdefault(fid, {"failures": 0})
+    st["failures"] = int(st.get("failures") or 0) + 1
+    wait = _transit_backoff_wait(st["failures"])
+    st.update(wait_s=wait, retry_at=_transit_clock() + wait, error=error[:240],
+              failed_at=datetime.now(timezone.utc).isoformat())
+    logger.warning(f"[{fid}] transit-by-kind back-off: {st['failures']} failed refresh(es) in a row, "
+                   f"next attempt in {wait:.0f}s (cap {_TRANSIT_BACKOFF_CAP_SEC:.0f}s); the stale figures keep showing")
+
+
+def _transit_backoff_ok(fid: str) -> None:
+    st = _transit_backoff.get(fid)
+    if st and st.get("failures"):
+        logger.info(f"[{fid}] transit-by-kind back-off cleared after {st['failures']} failed refresh(es)")
+    _transit_backoff[fid] = {"failures": 0, "wait_s": 0.0, "retry_at": 0.0, "error": "", "failed_at": None}
+
+
+def _transit_backoff_metrics_lines() -> list:
+    """In-memory state only (/metrics does no database work). A frame that was never refreshed has no series:
+    no zero stands in for a reading that was not made."""
+    if not _transit_backoff:
+        return []
+    now = _transit_clock()
+    out = [
+        "# HELP auditor_transit_refresh_failures Failed full-history transit breakdown refreshes in a row (0 after a success)",
+        "# TYPE auditor_transit_refresh_failures gauge",
+    ]
+    out += [f'auditor_transit_refresh_failures{{frame="{fid}"}} {int(st["failures"])}' for fid, st in sorted(_transit_backoff.items())]
+    out += [
+        "# HELP auditor_transit_refresh_backoff_seconds The wait set after the last failed refresh (0 when there is none)",
+        "# TYPE auditor_transit_refresh_backoff_seconds gauge",
+    ]
+    out += [f'auditor_transit_refresh_backoff_seconds{{frame="{fid}"}} {st["wait_s"]:.0f}' for fid, st in sorted(_transit_backoff.items())]
+    out += [
+        "# HELP auditor_transit_refresh_retry_in_seconds Seconds until the next refresh attempt (0 when it is not backing off)",
+        "# TYPE auditor_transit_refresh_retry_in_seconds gauge",
+    ]
+    out += [f'auditor_transit_refresh_retry_in_seconds{{frame="{fid}"}} '
+            f'{(max(0.0, st["retry_at"] - now) if st["failures"] else 0.0):.0f}' for fid, st in sorted(_transit_backoff.items())]
+    return out
 # transit_net DRIFT monitoring: a per-frame baseline (persisted in meta) captures the
 # settled transit_net at a known-clean moment; going forward, drift = current − baseline
 # surfaces NEW stranding (escrow that locks but never releases, one-sided cross-frame legs)
@@ -1217,7 +1280,7 @@ async def _supply_composition(frame: dict) -> Optional[dict]:
         stale = (cached is None) or (
             (now - datetime.fromisoformat(cached["at"])).total_seconds() > _TRANSIT_REFRESH_SEC
         )
-        if stale:
+        if stale and not _transit_backoff_active(fid):
             try:
                 async with pool.acquire() as con:
                     # MEASURED 2026-08-22: the full-history breakdown takes 56-126s per
@@ -1237,10 +1300,12 @@ async def _supply_composition(frame: dict) -> Optional[dict]:
                               "net_to_balances": float(r["net_to_balances"])} for r in rows],
                 }
                 logger.info(f"[{fid}] transit-by-kind refreshed ({len(rows)} kinds, {time.time() - _t0:.1f}s)")
+                _transit_backoff_ok(fid)
             except Exception as e:
                 # {e!r}, never {e}: asyncpg timeout classes stringify EMPTY, and an
                 # empty message hid every one of these failures since the restart.
                 logger.warning(f"[{fid}] transit-by-kind refresh failed (serving cache): {e!r}")
+                _transit_backoff_failed(fid, repr(e))
         # Known transit kinds (escrow/stake legs). Append a single balancing
         # `transfer_settlement` remainder = transit_net − Σ(known) so the breakdown
         # sums EXACTLY to transit_net — nothing is "unknown", every cent is named.
@@ -3235,6 +3300,8 @@ async def metrics():
         # §MTLSHOPS (a): None means only public readings, so uptime is not measured
         if stats["uptime_pct"] is not None:
             lines.append(f'auditor_uptime_pct {stats["uptime_pct"]}')
+    # 86-AB: the breakdown refresh's back-off, from memory only (no series for a frame never refreshed)
+    lines.extend(_transit_backoff_metrics_lines())
     # V0677 77-S3: the seam's series, from the step's in-memory state only (none at all under off)
     lines.extend(seam_step.metrics_lines(SEAM_CHECK_MODE))
     lines.append("")

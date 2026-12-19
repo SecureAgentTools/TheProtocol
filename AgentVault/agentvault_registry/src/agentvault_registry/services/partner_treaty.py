@@ -50,10 +50,14 @@ def _aware(value: Optional[_dt.datetime]) -> Optional[_dt.datetime]:
     return value.replace(tzinfo=_dt.timezone.utc) if value.tzinfo is None else value
 
 
-def sever_due(row: Any, *, open_dead_letters: Optional[int], now: _dt.datetime) -> Optional[str]:
+def sever_due(row: Any, *, open_dead_letters: Optional[int], now: _dt.datetime,
+              open_items: Optional[Dict[str, Optional[int]]] = None) -> Optional[str]:
     """Why a draining treaty severs now, None while it keeps draining. The sunset decides first (0: at once); before it,
-    a drain that has lasted settle_seconds() with no open FX dead letter naming the partner severs early. An unreadable
-    count (None) never severs early. Pure."""
+    a drain that has lasted settle_seconds() with no open FX dead letter naming the partner severs early. V0686 86-AG:
+    `open_items` is what each act still holds toward the partner root ({act: count}, treaty_acts.open_item_counts: live
+    audit grants, open reservations); an act with one or more open items holds off the early sever, and so does an act
+    whose count could not be read. An unreadable count (None) never severs early, and the sunset still ends everything.
+    Pure."""
     if fl.treaty_state_of(row) != fl.TREATY_DRAINING:
         return None
     began = _aware(getattr(row, "drain_started_at", None))
@@ -66,8 +70,31 @@ def sever_due(row: Any, *, open_dead_letters: Optional[int], now: _dt.datetime) 
         return ("the emergency withdrawal severs at once" if sunset == 0
                 else f"the drain's sunset of {sunset} s has passed")
     if open_dead_letters == 0 and age >= min(settle_seconds(), sunset):
-        return "no open FX dead letter names the partner root"
+        held = {act: n for act, n in (open_items or {}).items() if n is None or n > 0}
+        if held:
+            return None
+        return ("no open FX dead letter names the partner root" if not open_items
+                else "no open FX dead letter and no open act item names the partner root")
     return None
+
+
+def sunset_at(row: Any) -> Optional[_dt.datetime]:
+    """V0686 86-TX: when a draining treaty ends at the latest (sever_due may end it sooner); None for one that does not drain. Pure."""
+    began = _aware(getattr(row, "drain_started_at", None))
+    if began is None or fl.treaty_state_of(row) != fl.TREATY_DRAINING:
+        return None
+    sunset = getattr(row, "drain_sunset_seconds", None)
+    return began + _dt.timedelta(seconds=fl.DRAIN_SUNSET_DEFAULT_SECONDS if sunset is None else max(0, int(sunset)))
+
+
+async def draining_until(db) -> Dict[str, float]:
+    """V0686 86-TX: {trust domain: when its treaty with this frame ends at the latest, epoch seconds} for every frame of a partner root
+    whose treaty drains here. Read from the opt-ins, so the end is known from the withdrawal on."""
+    ends = {ptd: sunset_at(row) for ptd, row in (await fl.newest_opt_ins(db)).items()}
+    if not any(ends.values()):
+        return {}
+    roots = await fl.partner_root_domains(db)
+    return {td: at.timestamp() for ptd, at in ends.items() if at is not None for td in await frame_domains_of_root(db, ptd, roots)}
 
 
 async def open_dead_letters(db, ptd: str) -> List[Dict[str, Any]]:
@@ -174,17 +201,22 @@ async def frame_domains_of_root(db, ptd: str, roots: Any, subjects: Any = None) 
 TEG_STOP_PATH = "/admin/licence/partner-stop"
 
 
-async def stop_on_teg(trust_domains: List[str], *, seconds: Optional[int] = None) -> Dict[str, Any]:
+async def stop_on_teg(trust_domains: List[str], *, seconds: Optional[int] = None, ended: bool = False) -> Dict[str, Any]:
     """Ask this frame's TEG to stop the new moves and reserve reads of these partner frames at once, on every worker
     (its route keeps them in its database until a time and reads this registry's verdicts again). A move such a frame
     already made is still answered there. Never raises: a TEG that cannot be reached stops them at its next read of this
-    registry's verdicts (TEG_LICENCE_REFRESH_SECONDS), as before."""
+    registry's verdicts (TEG_LICENCE_REFRESH_SECONDS), as before.
+
+    V0686 86-TX: while a treaty winds down the TEG still makes the moves it reserved room for before. `ended` (a severed treaty, an
+    emergency withdrawal) stops those too, and closes what these frames hold reserved there."""
     tds = sorted({fl.normalize_trust_domain(t) for t in (trust_domains or [])} - {""})[:64]
     if not tds:
         return {"asked": False, "why": "no partner frame to stop"}
     body: Dict[str, Any] = {"trust_domains": tds}
     if seconds is not None:
         body["seconds"] = int(seconds)
+    if ended:
+        body["ended"] = True
     try:
         from ..routers.teg_integration import TEG_ADMIN_API_KEY, TEG_API_BASE_URL, TEG_API_V1_PREFIX, _get_teg_client
         resp = await _get_teg_client().post(f"{TEG_API_BASE_URL}{TEG_API_V1_PREFIX}{TEG_STOP_PATH}", json=body,
@@ -207,15 +239,28 @@ async def stop_on_teg(trust_domains: List[str], *, seconds: Optional[int] = None
 
 async def after_commit(summary: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """After the licence cycle committed: the frames of every treaty that cycle moved to draining or severed are stopped
-    on this frame's TEG at once (stop_on_teg). None when no treaty moved."""
+    on this frame's TEG at once (stop_on_teg; those of a severed one as ended). None when no treaty moved."""
     steps = (summary or {}).get("treaties") or {}
-    tds: List[str] = []
+    stops: Dict[str, List[str]] = {fl.TREATY_DRAINING: [], fl.TREATY_SEVERED: []}
     for step in steps.values():
-        if isinstance(step, dict) and step.get("to") in (fl.TREATY_DRAINING, fl.TREATY_SEVERED):
-            tds.extend(step.get("stop") or [])
-    if not tds:
-        return None
-    return await stop_on_teg(tds)
+        if isinstance(step, dict) and step.get("notices"):   # V0686 86-AG: the audited side's notices, owed once the sever committed
+            try:
+                from . import audit_grants as ag
+                ag.send_notices(step.pop("notices"))
+            except Exception as exc:  # noqa: BLE001
+                step.pop("notices", None)
+                logger.warning("[partner-treaty] the notices of the revoked audit grants were not sent: %s", type(exc).__name__)
+        if isinstance(step, dict) and step.get("to") in stops:
+            stops[step["to"]].extend(step.get("stop") or [])
+    answers = []
+    if stops[fl.TREATY_SEVERED]:
+        answers.append(await stop_on_teg(stops[fl.TREATY_SEVERED], ended=True))
+    if stops[fl.TREATY_DRAINING]:
+        answers.append(await stop_on_teg(stops[fl.TREATY_DRAINING]))
+    if len(answers) < 2:
+        return answers[0] if answers else None
+    shown = next((a for a in answers if not a.get("ok")), answers[0])   # one answer for both: the one that did not go through, if any
+    return {**shown, "trust_domains": sorted({td for a in answers for td in a.get("trust_domains") or []})}
 
 
 async def _cut_spire(manager, tds: List[str]) -> Dict[str, Dict[str, Any]]:
@@ -236,11 +281,15 @@ def _spire_left(spire: Dict[str, Dict[str, Any]]) -> List[str]:
 
 
 async def sever(db, row: Any, ptd: str, *, why: str, roots: Any, subjects: Any = None, manager=None,
-                now: Optional[_dt.datetime] = None, known: Any = None) -> Dict[str, Any]:
+                now: Optional[_dt.datetime] = None, known: Any = None,
+                notices_out: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Sever this frame's treaty with the partner root `ptd` (its opt-in row `row`): every frame row of the root goes
     INACTIVE and reads `revoked`, the SPIRE relationship and bundle of each of their trust domains are deleted, and the
     opt-in is withdrawn. A partner row it cannot attribute to any root (unattributed_rows; `known`: the trust domains the
-    roots' own lists name) is named in the report and left as it is. Returns the report it keeps on the row."""
+    roots' own lists name) is named in the report and left as it is. Returns the report it keeps on the row. V0686 86-AG: the live audit
+    grants of the root's frames are revoked in the same transaction (the report counts them); the notices the audited side is owed are
+    appended to `notices_out`, for after_commit. V0686 86-TX: what this frame holds reserved on their ledgers is given back while they can
+    still be reached, and ends here in the same transaction."""
     from sqlalchemy import select
     from .. import models
     from .frame_trust_manager import get_frame_trust_manager
@@ -249,6 +298,7 @@ async def sever(db, row: Any, ptd: str, *, why: str, roots: Any, subjects: Any =
     rows = await rows_of_root(db, ptd, roots, subjects)
     sentence = f"this frame's treaty with {ptd} is severed ({why})"
     tds = sorted({fl.normalize_trust_domain(getattr(r, "trust_domain", "")) for r in rows} - {""})
+    given_back = await _give_back(db, ptd, tds)
     spire = await _cut_spire(manager or get_frame_trust_manager(), tds)
     deactivated = []
     for r in rows:
@@ -257,6 +307,10 @@ async def sever(db, row: Any, ptd: str, *, why: str, roots: Any, subjects: Any =
             r.status, r.deactivated_reason, r.deactivated_at = "INACTIVE", SEVER_DEACTIVATION_REASON, now
             deactivated.append(r.id)
     ids = [r.id for r in rows]
+    # V0686 86-AG: every live audit grant to an auditor homed on a frame of this root ends with the treaty, in this transaction (reading what
+    # the sever wrote: the rows above are INACTIVE and revoked); a failure leaves them to the next step, which revokes again until none is left
+    grants_revoked, grants_unrevoked, notices = await _end_grants(db, ptd, tds, now)
+    reservations_ended = await _end_reservations(db, ptd, tds)
     # V0685 85-B3: a partner row this sever cannot attribute to any root is named, and left as it is (typed partner or
     # holding a partner verdict, it keeps the issuer binding on)
     try:
@@ -272,7 +326,10 @@ async def sever(db, row: Any, ptd: str, *, why: str, roots: Any, subjects: Any =
         for inv in invs:
             inv.status, inv.revoked_at, inv.revoked_reason = "revoked", now, sentence[:2000]
     report = {"severed_at": now.isoformat(), "why": why, "rows": ids, "deactivated": deactivated,
-              "trust_domains": tds, "spire": spire, "spire_left": _spire_left(spire), "unattributed": loose}
+              "trust_domains": tds, "spire": spire, "spire_left": _spire_left(spire), "unattributed": loose,
+              "grants_revoked": grants_revoked, "grants_unrevoked": grants_unrevoked}
+    if given_back or reservations_ended != 0:
+        report["reservations_ended"], report["reservations_given_back"] = reservations_ended, given_back
     row.severed_at = now
     row.withdrawn_at = row.withdrawn_at or now
     row.withdrawn_reason = row.withdrawn_reason or (row.drain_note or why)[:240]
@@ -285,7 +342,52 @@ async def sever(db, row: Any, ptd: str, *, why: str, roots: Any, subjects: Any =
         logger.warning("[partner-treaty] the sever of %s could not attribute the partner rows %s to any root: they are "
                        "left as they are, and the issuer binding stays on", ptd, loose)
     await _emit_severed(rows, ptd, sentence, spire, now)
+    if notices_out is not None:
+        notices_out.extend(notices)   # sent by after_commit; never part of the report, which is stored on the opt-in row
     return report
+
+
+def grant_reason(ptd: str) -> str:
+    return f"the treaty with {fl.normalize_trust_domain(ptd)} is severed"
+
+
+async def _end_grants(db, ptd: str, tds: List[str], now: _dt.datetime):
+    """(grants revoked, grants a failure left live, the notices owed) for a sever of the treaty with `ptd`: audit_grants.revoke_for_frames in a
+    savepoint of its own, so a failed read costs the sever nothing."""
+    try:
+        from . import audit_grants as ag
+        async with db.begin_nested():
+            grants = await ag.revoke_for_frames(db, list(tds) + [ptd], reason=grant_reason(ptd), now=now)
+            notices = await ag.severed_notices(db, grants, ptd)
+        return len(grants), False, notices
+    except Exception as exc:  # noqa: BLE001 - the sever stands; the step for a severed treaty revokes again
+        logger.warning("[partner-treaty] the audit grants of the severed treaty with %s were not revoked now: %s", ptd, type(exc).__name__)
+        return 0, True, []
+
+
+async def _give_back(db, ptd: str, tds: List[str]) -> Dict[str, str]:
+    """V0686 86-TX: before the trust with a root's frames is cut, tell their ledgers what this frame still holds reserved there
+    (cross_root_reservations.give_back_before_sever): {frame: what it answered}, empty when nothing is held. A ledger that is not reached
+    closes them when its own side of the treaty ends. Never raises, and a failed read costs the sever nothing."""
+    try:
+        from . import cross_root_reservations as crr
+        async with db.begin_nested():
+            return await crr.give_back_before_sever(db, tds)
+    except Exception as exc:  # noqa: BLE001 - the sever stands
+        logger.warning("[partner-treaty] what is reserved with frames of %s was not given back: %s", ptd, type(exc).__name__)
+        return {}
+
+
+async def _end_reservations(db, ptd: str, tds: List[str]) -> Optional[int]:
+    """How many promised payouts to the root's frames end with the treaty, in the sever's transaction; None when they could not be ended now:
+    the step for a severed treaty ends them again. A payout that was running when it ended is kept as paid if it was made."""
+    try:
+        from . import cross_root_reservations as crr
+        async with db.begin_nested():
+            return await crr.end_frames(list(tds) + [ptd], grant_reason(ptd), db=db, told=True)
+    except Exception as exc:  # noqa: BLE001 - the sever stands
+        logger.warning("[partner-treaty] the reservations of the severed treaty with %s were not ended now: %s", ptd, type(exc).__name__)
+        return None
 
 
 async def _emit_severed(rows: List[Any], ptd: str, sentence: str, spire: Dict[str, Dict[str, Any]],
@@ -322,6 +424,25 @@ async def retry_spire(db, row: Any, *, manager=None) -> Optional[Dict[str, Any]]
     row.sever_report = report
     await db.flush()
     return report
+
+
+async def _revoke_late_grants(db, row: Any, ptd: str, now: _dt.datetime):
+    """(count, notices) when this step revoked a live audit grant to a frame of a severed treaty's root, else None. The frames are the ones the
+    sever's report names, with the root's own trust domain. Never raises: the next step tries again."""
+    try:
+        report = getattr(row, "sever_report", None) or {}
+        tds = list(report.get("trust_domains") or []) + [ptd]
+        from . import audit_grants as ag
+        async with db.begin_nested():
+            grants = await ag.revoke_for_frames(db, tds, reason=grant_reason(ptd), now=getattr(row, "severed_at", None) or now)
+            notices = await ag.severed_notices(db, grants, ptd) if grants else []
+        if not grants:
+            return None
+        logger.warning("[partner-treaty] revoked %d audit grant(s) issued to frames of %s after its sever", len(grants), ptd)
+        return len(grants), notices
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[partner-treaty] the audit grants of the severed treaty with %s were not read: %s", ptd, type(exc).__name__)
+        return None
 
 
 async def _reload_expired(db) -> None:
@@ -372,22 +493,55 @@ async def treaty_step(db, *, partners: Dict[str, Any], roots: Any = None, manage
                     logger.warning("[partner-treaty] the dead letters naming %s could not be read: %s", ptd,
                                    type(exc).__name__)
                     count = None
-                why = sever_due(row, open_dead_letters=count, now=now)
+                # V0686 86-AG: what each act still holds toward the root's frames (live audit grants, ...), WHATEVER ITS SWITCH SAYS: the switch
+                # decides only about new things, and what is open waits. An act that is off and holds nothing is not named (the report and the
+                # reason stay what V0685 wrote); one that holds something, or whose count could not be read, always is.
+                items: Dict[str, Optional[int]] = {}
+                try:
+                    from . import treaty_acts
+                    async with db.begin_nested():
+                        frames = await frame_domains_of_root(db, ptd, roots, subjects)
+                    async with db.begin_nested():
+                        counted = await treaty_acts.open_item_counts(db, frames)
+                    items = {a: n for a, n in counted.items() if n is None or n > 0 or treaty_acts.mode(a) != treaty_acts.OFF}
+                except Exception as exc:  # noqa: BLE001 - an unreadable count never severs early
+                    logger.warning("[partner-treaty] the open acts toward %s could not be counted: %s", ptd,
+                                   type(exc).__name__)
+                    items = {"unreadable": None}
+                why = sever_due(row, open_dead_letters=count, open_items=items, now=now)
                 if why:
                     known = set().union(*(subjects_of(c) for c in (partners or {}).values()))
+                    owed: List[Dict[str, Any]] = []
                     async with db.begin_nested():
                         report = await sever(db, row, ptd, why=why, roots=roots, subjects=subjects, manager=manager,
-                                             now=now, known=known)
+                                             now=now, known=known, notices_out=owed)
                     out[ptd] = {"from": out.get(ptd, {}).get("from", state), "to": fl.TREATY_SEVERED, "why": why,
                                 "spire_left": report["spire_left"],
                                 "stop": sorted(set(report["trust_domains"]) | {ptd})}
+                    if report.get("grants_revoked") or report.get("grants_unrevoked"):
+                        out[ptd]["grants_revoked"] = report.get("grants_revoked", 0)
+                    if owed:
+                        out[ptd]["notices"] = owed
                 elif ptd not in out:
                     out[ptd] = {"state": state, "open_dead_letters": count}
+                    if items:
+                        out[ptd]["open_items"] = items
             elif state == fl.TREATY_SEVERED:
                 async with db.begin_nested():
                     again = await retry_spire(db, row, manager=manager)
                 if again is not None:
                     out[ptd] = {"state": state, "spire_retried": True, "spire_left": again["spire_left"]}
+                # V0686 86-AG: a grant issued in the very moment of the sever must not stay live: revoke again, every step, until none is left
+                late = await _revoke_late_grants(db, row, ptd, now)
+                if late is not None:
+                    out[ptd] = {**(out.get(ptd) or {"state": state}), "grants_revoked": late[0]}
+                    if late[1]:
+                        out[ptd]["notices"] = late[1]
+                # V0686 86-TX: nor may a reservation that was asked for in that moment stay open
+                frames = list((getattr(row, "sever_report", None) or {}).get("trust_domains") or [])
+                ended = await _end_reservations(db, ptd, frames)
+                if ended:
+                    out[ptd] = {**(out.get(ptd) or {"state": state}), "reservations_ended": ended}
         except Exception as exc:  # noqa: BLE001 - reported; the next step tries again
             logger.warning("[partner-treaty] the treaty with %s could not be stepped: %s", ptd, type(exc).__name__)
             out[ptd] = {**(out.get(ptd) or {}), "error": type(exc).__name__}
@@ -399,5 +553,5 @@ async def treaty_step(db, *, partners: Dict[str, Any], roots: Any = None, manage
     return out
 
 
-__all__ = ["SEVER_DEACTIVATION_REASON", "settle_seconds", "sever_due", "open_dead_letters", "subjects_of", "rows_of_root",
+__all__ = ["SEVER_DEACTIVATION_REASON", "settle_seconds", "sever_due", "sunset_at", "draining_until", "open_dead_letters", "subjects_of", "rows_of_root",
            "unattributed_rows", "severed_row_ids", "row_was_severed", "frame_domains_of_root", "stop_on_teg", "after_commit", "sever", "retry_spire", "treaty_step"]

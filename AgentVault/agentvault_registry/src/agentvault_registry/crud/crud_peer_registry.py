@@ -2,7 +2,7 @@
 import logging
 import re
 import uuid
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1614,6 +1614,78 @@ async def upsert_agent_cards_from_peer(
 
 # --- Registry Card v0.3 (2026-05-21) ---------------------------------------
 
+# --- V0686 86-NW: the identity a peer's card answers under ---------------
+# A card names the registry it comes from (identity.spiffe_id, spiffe://<trust domain>/registry/<name>). A peer row's own
+# name can differ from the card's for good (a frame whose card always said another name than the one the invitation
+# gave it), so what is watched is a CHANGE: the identity of the first card cached for a row is accepted (or the one of
+# the card cached before this column existed), and a later card under another identity whose name is not the row's own
+# marks the row as moved, since when, until the card answers under the accepted identity again or an admin accepts the
+# new one (POST /api/v1/admin/federation/peers/{id}/accept-card-identity).
+
+card_identity_of = models.registry_card_identity   # the identity a card answers under, or None
+
+
+_CARD_IDENTITY_RE = re.compile(r"^spiffe://([^/]+)/registry/(.+)$", re.IGNORECASE)
+
+# What note_card_identity returns (for the caller's log line) when a card names no identity on a row that has one.
+CARD_NAMES_NO_IDENTITY = "(a card that names no identity)"
+
+
+def _card_identity_parts(sid: Optional[str]) -> Tuple[str, str]:
+    """(trust domain, registry name) of a card identity, both casefolded; ("", "") when it is not one."""
+    m = _CARD_IDENTITY_RE.match(sid or "")
+    return (m.group(1).strip().casefold(), m.group(2).strip().casefold()) if m else ("", "")
+
+
+def _mark_card_identity_moved(peer: Any, accepted: str, moved_to: str, now: Optional[datetime]) -> Optional[str]:
+    peer.card_identity = accepted
+    if getattr(peer, "card_identity_moved_at", None) is None:
+        peer.card_identity_moved_at = now or datetime.now(timezone.utc)
+        return moved_to
+    return None
+
+
+def note_card_identity(peer: Any, card: Optional[Dict[str, Any]], *, now: Optional[datetime] = None) -> Optional[str]:
+    """Keep peer.card_identity and peer.card_identity_moved_at in step with a card about to be cached on the row.
+    Returns what this card starts a move to (its identity, or CARD_NAMES_NO_IDENTITY when a card names none on a row
+    that has one; the caller logs it), else None. Touches nothing else.
+
+    Known without a move: the first identity, the accepted one again (any case), and the row's own name under the trust
+    domain the accepted identity names (the whole SPIFFE id is compared: the same name under another trust domain is a
+    move). No card at all changes nothing."""
+    accepted = getattr(peer, "card_identity", None) or card_identity_of(getattr(peer, "cached_registry_card", None))
+    new = card_identity_of(card)
+    if new is None:
+        if accepted is None or not isinstance(card, dict):
+            return None
+        return _mark_card_identity_moved(peer, accepted, CARD_NAMES_NO_IDENTITY, now)
+    if accepted is None or new.casefold() == accepted.casefold():
+        peer.card_identity = accepted or new
+        peer.card_identity_moved_at = None
+        return None
+    accepted_td, _ = _card_identity_parts(accepted)
+    new_td, new_name = _card_identity_parts(new)
+    own_name = str(getattr(peer, "name", "") or "").strip().casefold()
+    if new_td and new_td == accepted_td and new_name and new_name == own_name:
+        peer.card_identity = new
+        peer.card_identity_moved_at = None
+        return None
+    return _mark_card_identity_moved(peer, accepted, new, now)
+
+
+def card_identity_moves(rows: List[Any]) -> Dict[str, int]:
+    """{accepted identity: 1 while an ACTIVE row with it is moved, else 0} over peer rows (what the gauge publishes)."""
+    out: Dict[str, int] = {}
+    for r in rows:
+        ident = getattr(r, "card_identity", None)
+        if not ident:
+            continue
+        moved = 1 if (getattr(r, "card_identity_moved_at", None) is not None
+                      and str(getattr(r, "status", "") or "").upper() == "ACTIVE") else 0
+        out[ident] = max(out.get(ident, 0), moved)
+    return out
+
+
 async def upsert_registry_card_from_peer(
     db: AsyncSession,
     peer_id: int,
@@ -1634,6 +1706,16 @@ async def upsert_registry_card_from_peer(
     peer = (await db.execute(stmt)).scalar_one_or_none()
     if peer is None:
         return False
+    moved_to = note_card_identity(peer, card)
+    if moved_to == CARD_NAMES_NO_IDENTITY:
+        logger.warning("[RegistryCardSync] peer=%s card identity moved: %s -> %s (the card is cached as before, the row "
+                       "keeps the accepted identity and since when; a card under the accepted identity clears it)",
+                       peer.name, peer.card_identity, moved_to)
+    elif moved_to:
+        logger.warning("[RegistryCardSync] peer=%s card identity moved: %s -> %s (a name this frame did not know; the "
+                       "card is cached as before, the row keeps the accepted identity and since when; an admin accepts "
+                       "the new one with POST /api/v1/admin/federation/peers/%s/accept-card-identity)",
+                       peer.name, peer.card_identity, moved_to, peer.id)
     peer.cached_registry_card = card
     peer.card_etag = etag
     peer.card_last_pulled_at = datetime.now(timezone.utc)

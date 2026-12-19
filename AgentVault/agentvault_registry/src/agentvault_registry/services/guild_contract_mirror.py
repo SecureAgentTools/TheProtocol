@@ -11,6 +11,8 @@ MIRROR MODE ONLY: guild money paths are untouched; every function here is idempo
 flag-gated, wrapped, and NEVER raises into a guild flow. The contract_reaper's convergence sweep
 re-syncs any order the inline hooks missed — a persistent order↔contract disagreement is the
 P3b no-go signal, which is the whole point of running the mirror first.
+
+The contract routes act on no mirrored contract: contract_settlement.refuse_mirrored answers 409 and names the order.
 """
 from __future__ import annotations
 

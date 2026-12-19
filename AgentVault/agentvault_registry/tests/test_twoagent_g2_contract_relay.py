@@ -80,7 +80,7 @@ class _DB:
 
 def _contract_row(**kw):
     d = {"id": CID, "status": "offered", "client_did": CLIENT, "provider_did": PROVIDER,
-         "counterparty_home_registry": "asia"}
+         "counterparty_home_registry": "asia", "origin_surface": "direct"}
     d.update(kw)
     return d
 

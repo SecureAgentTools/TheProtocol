@@ -39,8 +39,10 @@ SELLER = "did:theprotocol:asia.theprotocol.cloud:seller-0000"
 def _no_funds_holds(monkeypatch):
     # V0683 83-FF: a payout asks the funds holds in every mode; the stand-in session holds no hold table, and no hold
     # binds anyone here (the holds' own tests: test_funds_hold_*_db.py)
-    from tests._doubles import no_funds_holds
+    # V0686 86-TX: nor is a payee here homed on another network's frame
+    from tests._doubles import no_funds_holds, no_partner_frames
     no_funds_holds(monkeypatch)
+    no_partner_frames(monkeypatch)
 
 
 def _run(coro):

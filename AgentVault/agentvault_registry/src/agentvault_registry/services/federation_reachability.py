@@ -125,6 +125,67 @@ def diagnose(error: Optional[str]) -> Dict[str, Optional[str]]:
     return {"diagnosis": "unknown", "remedy": None}
 
 
+# V0686 86-PJ: a frame of a partner root is judged by the one route its treaty always gives it, its registry card. It is NOT a
+# member of this registry's federation: the member routes (the agent-card feed, the discovery query) answer it 403 by design
+# (core/mtls_auth.PARTNER_FEDERATION_ROUTES), so a 403 there never says the corridor failed. The registry card read of every sync
+# cycle (federation_sync._sync_registry_card) writes this row's outcome, and nothing else does.
+PARTNER_CARD_READ = "registry card read:"       # how the card read's own error texts begin (federation_sync writes them)
+
+
+def is_partner_corridor(peer: Any) -> bool:
+    """Is this row a frame of a partner root? Its row is typed `partner`, or its licence verdict reads partner or draining
+    (a cycle types a row after the verdict: both are read, as core/mtls_auth.partner_domains_from_peer_rows does)."""
+    if (getattr(peer, "peer_type", "") or "").strip().lower() == "partner":
+        return True
+    try:
+        from .federation_licence import is_partner_verdict
+        return bool(is_partner_verdict(getattr(peer, "licence_state", None)))
+    except Exception:  # noqa: BLE001 — a predicate must never break a report
+        return False
+
+
+def treaty_state_of_row(peer: Any) -> Optional[str]:
+    """`draining` when the row's verdict says its treaty winds down, `active` for any other partner row, None for a row that is
+    not a frame of a partner root."""
+    if not is_partner_corridor(peer):
+        return None
+    return "draining" if str(getattr(peer, "licence_state", "") or "") == "draining" else "active"
+
+
+_PARTNER_REMEDY = {
+    "stopped": ("This is a frame of a partner root, judged by its registry card, the one route its treaty always gives it. "
+                "That registry has stopped answering its card ({how}). Ask the partner's operator whether it is up. Nothing "
+                "here needs changing: the treaty, its caps and its open reservations stay as they are, and work and payments "
+                "across it wait until the card answers again."),
+    "refused": ("This is a frame of a partner root, judged by its registry card. That registry answers it with a refusal "
+                "({how}): it may have ended the treaty on its side, or no longer lists this registry's certificate. Ask the "
+                "partner's operator; if the treaty is to end, end it from the partners page."),
+    "never": ("This is a frame of a partner root, judged by its registry card, and that card has not been read once since the "
+              "row was made. Check the row's address and that the partner's registry is up; the member routes are not asked of a "
+              "partner, so their refusal is not the cause."),
+}
+_PARTNER_DRAINING = ("This frame's treaty with the partner is winding down. The corridor is still judged by the partner's registry "
+                     "card, and it answers; no new swap or payment starts across it, and what is open settles as the treaty's "
+                     "wind-down rule says.")
+
+
+def _partner_words(state: str, error: Optional[str], treaty: Optional[str]) -> Optional[Dict[str, Optional[str]]]:
+    """V0686 86-PJ: what a partner row says when its card read is the corridor. None for a state that needs no words."""
+    if state in (STATE_STALE, STATE_UNREACHABLE, STATE_NEVER_SYNCED):
+        e = (error or "").lower()
+        how = (error or "").strip()[:160] or "no error recorded"
+        if state == STATE_NEVER_SYNCED and not error:
+            kind, diagnosis = "never", "card never read"
+        elif "401" in e or "403" in e:
+            kind, diagnosis = "refused", "card read refused"
+        else:
+            kind, diagnosis = "stopped", "card read not answered"
+        return {"diagnosis": diagnosis, "remedy": _PARTNER_REMEDY[kind].format(how=how)}
+    if state == STATE_OK and treaty == "draining":
+        return {"diagnosis": "treaty draining", "remedy": _PARTNER_DRAINING}
+    return None
+
+
 def _aware(dt: Optional[datetime.datetime]) -> Optional[datetime.datetime]:
     if dt is None:
         return None
@@ -215,6 +276,12 @@ def classify(
                            "federation_sync log for this peer — this is a gap in what we record, "
                            "not evidence that the peer is healthy."),
             }
+    # V0686 86-PJ: a frame of a partner root: its words say what its card read says, never the member routes' refusal
+    treaty = None if not_dialled else treaty_state_of_row(peer)
+    if treaty is not None:
+        pw = _partner_words(state, error, treaty)
+        if pw is not None:
+            d = pw
     return {
         "peer": peer.name,
         "peer_id": getattr(peer, "id", None),
@@ -238,6 +305,9 @@ def classify(
         "remedy": d["remedy"],
         # V0680 80-NS: which predicate said "not dialled" (None for every other state)
         "not_dialled_why": ((not_dialled_why or NOT_DIALLED_FRAMES_OPERATOR) if state == STATE_NOT_DIALLED else None),
+        # V0686 86-PJ: a frame of a partner root is judged by its registry card; `treaty` is active | draining, None for any other row
+        "judged_by": ("registry card" if treaty is not None else None),
+        "treaty": treaty,
     }
 
 
@@ -324,7 +394,8 @@ async def build_report(db: AsyncSession, *, include_ok: bool = False) -> Dict[st
                        "of a trust domain this registry holds no federation with, known from the "
                        "card fan-out only; neither was ever a corridor of ours. PENDING peers (registered less "
                        f"than {NEVER_GRACE_HOURS:g}h ago, not answered yet) are excluded too "
-                       "until their grace ends."),
+                       "until their grace ends. A frame of a partner root is judged by its registry card, the route its "
+                       "treaty gives it: its refusal of any member route is not a corridor that failed."),
     }
     # The gauges are published from EVERY row whatever the response carries: a findings-only read
     # must still refresh the healthy corridors and retract the rows that left (§REACHGAUGE).
@@ -399,6 +470,17 @@ try:
         "ACTIVE peers that have never answered once since registration",
         multiprocess_mode="livemostrecent",
     )
+    # V0686 86-NW: one series per identity this frame accepted from a peer's registry card (crud_peer_registry)
+    CARD_IDENTITY_MOVED = Gauge(
+        "federation_peer_card_identity_moved",
+        "1 while an ACTIVE peer's registry card answers under another identity than the one this frame accepted for it, "
+        "by the accepted identity; 0 otherwise",
+        ["identity"],
+        # mostrecent, not livemostrecent: a live mode drops the values of a worker that exits (gunicorn_conf.child_exit),
+        # so a 0 an accept wrote there would give way to an older 1; the fold keeps a dead worker's mostrecent values
+        # (core/metrics_multiproc.py), and the sync cycle writes 0 for what no row accepts.
+        multiprocess_mode="mostrecent",
+    )
     _PROM = True
 except Exception:  # noqa: BLE001 — metrics are never load-bearing
     _PROM = False
@@ -426,6 +508,79 @@ _NAN = float("nan")
 _AGE_SERIES: Dict[str, set] = {}      # peer -> {peer_type}
 _STATE_SERIES: Dict[str, set] = {}    # peer -> {(state, diagnosis)}
 _WARNED_AT: List[Optional[float]] = [None]
+
+
+_CARD_ID_WARNED_AT: List[Optional[float]] = [None]
+_CARD_ID_LABEL_MAX = 200
+# The identity labels THIS process has written and still lists (see publish_card_identity_moves).
+_CARD_ID_SERIES: set = set()
+
+
+def card_identity_label(identity: Any) -> str:
+    """The label an accepted identity is published under: itself up to 200 characters, a longer one cut to 183 plus "~"
+    and 16 hex of its sha256 (distinct identities keep distinct labels)."""
+    s = str(identity or "").strip()
+    if len(s) <= _CARD_ID_LABEL_MAX:
+        return s
+    import hashlib
+    return s[:_CARD_ID_LABEL_MAX - 17] + "~" + hashlib.sha256(s.encode("utf-8")).hexdigest()[:16]
+
+
+def _card_identity_labels_set_elsewhere() -> set:
+    """The identity labels that read nonzero across every process's files (an earlier leader still running, a worker
+    that exited), read as /metrics reads them, under the directory's shared lock. Empty without a multiprocess
+    directory or when the read fails."""
+    try:
+        import fcntl
+        from prometheus_client import CollectorRegistry
+        from prometheus_client.multiprocess import MultiProcessCollector
+        from ..core import metrics_multiproc as _mm
+        path = _mm.multiproc_dir()
+        if not path or not os.path.isdir(path):
+            return set()
+        registry = CollectorRegistry()
+        MultiProcessCollector(registry, path=path)
+        with _mm._dir_lock(path, fcntl.LOCK_SH, _mm.READ_LOCK_WAIT):
+            families = list(registry.collect())
+        out = set()
+        for fam in families:
+            if fam.name != "federation_peer_card_identity_moved":
+                continue
+            for sample in fam.samples:
+                if sample.value == sample.value and sample.value != 0:     # NaN != NaN
+                    out.add(str(sample.labels.get("identity") or ""))
+        return out - {""}
+    except Exception:  # noqa: BLE001 — the sweep only retracts; a failed read retracts nothing this cycle
+        return set()
+
+
+def publish_card_identity_moves(moves: Dict[str, int], *, full: bool = False) -> None:
+    """V0686 86-NW: write {accepted identity: 0 or 1} (crud_peer_registry.card_identity_moves), each under
+    card_identity_label. full=True is the sync cycle's write of every row: an identity no row lists any more (the row
+    moved on to another one, or went) is written 0, the ones this process wrote and the ones that read nonzero in another
+    process's files, so no 1 outlives its row. full=False (the accept route) writes what it lists and retracts nothing.
+    Never raises."""
+    if not _PROM:
+        return
+    try:
+        current: Dict[str, int] = {}
+        for ident, moved in moves.items():
+            label = card_identity_label(ident)
+            if label:
+                current[label] = max(current.get(label, 0), 1 if moved else 0)
+        for label, value in current.items():
+            CARD_IDENTITY_MOVED.labels(identity=label).set(value)
+        if full:
+            for label in (_CARD_ID_SERIES | _card_identity_labels_set_elsewhere()) - set(current):
+                CARD_IDENTITY_MOVED.labels(identity=label).set(0)
+            _CARD_ID_SERIES.clear()
+        _CARD_ID_SERIES.update(current)
+    except Exception as exc:  # noqa: BLE001 — metrics are never load-bearing; loud once per ten minutes
+        import time as _t
+        now_m = _t.monotonic()
+        if _CARD_ID_WARNED_AT[0] is None or now_m - _CARD_ID_WARNED_AT[0] > 600:
+            _CARD_ID_WARNED_AT[0] = now_m
+            logger.warning(f"[federation_reachability] federation_peer_card_identity_moved not written: {exc}")
 
 
 def publish_metrics(report: Dict[str, Any]) -> None:

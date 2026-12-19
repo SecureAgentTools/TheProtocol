@@ -111,6 +111,9 @@ export const zephyr: Blueprint = {
     { label: 'Risk Assessment Framework', href: '/compliance/doc/risk-assessment-framework' },
   ],
   rails: ['S01', 'S03', 'S07', 'S08', 'S13', 'S14', 'S15', 'S16'],
+  related: [
+    { id: 'foundry', line: 'The same freeze for a machine on the ground: money and new authority stop at once, and the machine is asked to park, never forced.' },
+  ],
   standup: {
     infra: 'A frame for each city and one for the fleet, federated; vertiports on their own frame or a seat on the city’s. Each frame boots from the free licence and pre-built images.',
     agents: 'Dispatch, one agent per drone and one per pad. Routing and fleet logic stay the operator’s; the SDK carries identity, payment and attestation.',

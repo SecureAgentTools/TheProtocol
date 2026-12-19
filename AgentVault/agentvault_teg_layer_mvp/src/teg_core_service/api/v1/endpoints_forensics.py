@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from ...core.cross_teg.coordination_store import BOTH_COMMITTED, EXPIRED_IN_COMMIT
 from ...core.security import verify_admin_token
 from ...database.crud import SystemConfigCRUD
 from ...database.db_session import get_db
@@ -65,12 +66,16 @@ class OutflowsRequest(BaseModel):
 MEMO_SPAN = timedelta(days=2)
 SENT_WITH_MEMO_LIMIT = 20
 ROWS_BY_MESSAGE_LIMIT = 400
+# V0686 86-DS: `booked` asks for this TEG's own bookings alone, whatever text agents put on their transfers: what its treasury or fee collector
+# sent, and what the treasury's routes booked. The cap above counts only these then.
+BOOKED_SQL = ("AND (sender_agent_id = ANY(:own) OR starts_with(transaction_type, 'treasury_') "
+              "OR starts_with(transaction_type, 'reward_fund_')) ")
 # V0684 84-RR: a two-phase transfer keeps its memo on the sending side's record only (an FX route's refund leg:
 # fxroute:<route>:refund). Read through the sender-and-time index (idx_cross_teg_source): the sender and its window
 # select the rows, the memo and the role only filter them.
 SENT_WITH_MEMO_SQL = (
     "SELECT transfer_id, source_agent_id, target_agent_id, target_registry_id, amount, status, memo, initiated_at, "
-    "completed_at FROM cross_teg_transfers WHERE source_agent_id = :s AND initiated_at >= :a AND initiated_at <= :b "
+    "completed_at, phase, error_message FROM cross_teg_transfers WHERE source_agent_id = :s AND initiated_at >= :a AND initiated_at <= :b "
     "AND role = 'source' AND memo = ANY(:m) ORDER BY initiated_at, transfer_id LIMIT :n")
 
 
@@ -102,6 +107,8 @@ class RowsRequest(BaseModel):
     transaction_ids: List[str] = Field(default_factory=list, max_length=200)
     attached_messages: List[str] = Field(default_factory=list, max_length=200)
     sent_with_memo: List[SentWithMemo] = Field(default_factory=list, max_length=10)
+    booked: bool = Field(default=False, description="by attached message, only the rows this TEG's own accounts sent or its treasury's "
+                                                    "routes booked, never an agent's own transfer that carries the same text")
 
     @field_validator("transaction_ids")
     @classmethod
@@ -149,7 +156,15 @@ def _sent(t: Any, window: int) -> Dict[str, Any]:
     return {"transfer_id": t.transfer_id, "sender": t.source_agent_id, "receiver": t.target_agent_id,
             "receiver_registry": t.target_registry_id, "amount": _amount(t.amount),
             "status": str(status or "").lower() or None, "memo": t.memo, "initiated_at": _when(t.initiated_at),
-            "completed_at": _when(t.completed_at), "window": window}
+            "completed_at": _when(t.completed_at), "window": window, **_how_far(str(status or "").lower(), t)}
+
+
+def _how_far(status: str, t: Any) -> Dict[str, bool]:
+    """How far a transfer got, whatever its record ended as (V0686 86-DS). `commit_decided`: somebody was told to commit it. When nobody was,
+    one that ended moved nothing; else the far TEG may have credited it, without a debit here too. A record the sweep ended in an earlier
+    release says so in its reason only. `confirmed`: both TEGs said that they committed; a debit alone does not say that of the far one."""
+    return {"commit_decided": status in ("committed", "completed") or t.phase == "commit" or (t.error_message or "").startswith(EXPIRED_IN_COMMIT),
+            "confirmed": status == "completed" and t.phase == BOTH_COMMITTED}
 
 
 def _begin_read_only(db: Session) -> None:
@@ -200,9 +215,10 @@ def forensic_rows(req: RowsRequest, is_admin: Annotated[bool, Security(verify_ad
                         db: Session = Depends(get_db)) -> Dict[str, Any]:
     """The transactions named by id, and those carrying one of the attached messages (an FX leg's fxref:<key>, a
     trade's exref:<ref>, a fee collector's ref:<reference>), each once, at most ROWS_BY_MESSAGE_LIMIT by message, oldest
-    first, the cap named (`messages_truncated`). With `sent_with_memo`, the two-phase transfers a sender sent in its
-    window under one of the memos (`sent`, each with its window's index, the cap named) and their rows. `fee_collector`
-    is the account this TEG's fees are collected in and its fee collector pays from."""
+    first, the cap named (`messages_truncated`); with `booked`, agents' own transfers are left out before it. With
+    `sent_with_memo`, the two-phase transfers a sender sent in its window under one of the memos (`sent`, each with its
+    window's index and how far it got, the cap named) and their rows. `fee_collector` is the account this TEG's fees are
+    collected in and its fee collector pays from."""
     _begin_read_only(db)
     try:
         rows: Dict[str, Any] = {}
@@ -211,10 +227,12 @@ def forensic_rows(req: RowsRequest, is_admin: Annotated[bool, Security(verify_ad
                                 {"ids": req.transaction_ids}).fetchall():
                 rows[r.transaction_id] = _tx(r)
         messages_truncated = False
+        fee_collector = SystemConfigCRUD.get_fee_collection_address(db)
         if req.attached_messages:
+            own = {"own": [SystemConfigCRUD.get_treasury_did(db), fee_collector]} if req.booked else {}
             got = db.execute(text(f"SELECT {TX_COLUMNS} FROM teg_transactions WHERE attached_message = ANY(:m) "
-                                  "ORDER BY timestamp, transaction_id LIMIT :n"),
-                             {"m": req.attached_messages, "n": ROWS_BY_MESSAGE_LIMIT + 1}).fetchall()
+                                  f"{BOOKED_SQL if req.booked else ''}ORDER BY timestamp, transaction_id LIMIT :n"),
+                             {"m": req.attached_messages, "n": ROWS_BY_MESSAGE_LIMIT + 1, **own}).fetchall()
             messages_truncated = len(got) > ROWS_BY_MESSAGE_LIMIT
             for r in got[:ROWS_BY_MESSAGE_LIMIT]:
                 rows.setdefault(r.transaction_id, _tx(r))
@@ -230,7 +248,6 @@ def forensic_rows(req: RowsRequest, is_admin: Annotated[bool, Security(verify_ad
             for r in db.execute(text(f"SELECT {TX_COLUMNS} FROM teg_transactions WHERE transaction_id = ANY(:ids)"),
                                 {"ids": legs}).fetchall():
                 rows.setdefault(r.transaction_id, _tx(r))
-        fee_collector = SystemConfigCRUD.get_fee_collection_address(db)
     except Exception as e:  # noqa: BLE001
         first = (str(e).splitlines() or [""])[0][:200]
         logger.warning(f"[forensics] a rows read did not finish: {type(e).__name__}: {first}")

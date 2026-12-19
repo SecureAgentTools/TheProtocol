@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Optional, Dict, Any
 
-from sqlalchemy import select, and_
+from sqlalchemy import select, and_, update
 from sqlalchemy.orm import Session
 
 from ...database.models import (
@@ -24,6 +24,12 @@ from ...database.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Why the sweep ends a transfer that broke off after it was decided: the far TEG may have credited it, so an operator looks
+EXPIRED_IN_COMMIT = "expired_in_commit_phase_operator_review_required"
+# The phase of a transfer whose two TEGs both said that they committed. The debit alone completes the sender's record in its own step
+# (protocol._complete_transfer) and leaves the phase at "commit": the far TEG's credit is not confirmed then.
+BOTH_COMMITTED = "done"
 
 
 class CoordinationStore:
@@ -147,6 +153,28 @@ class CoordinationStore:
         finally:
             self._close_session(session, gen)
 
+    def decide_commit(self, transfer_id: str) -> bool:
+        """Keep the decision to commit. True only when this call wrote it, and only then may anyone be told to commit
+        (V0686 86-DS): a transfer that has ended in the meantime stays ended (the sweep returned its funds), and a decision
+        that could not be written would leave a record that says nobody was told."""
+        session, gen = self._get_session()
+        try:
+            written = session.execute(
+                update(CrossTEGTransfer).where(
+                    CrossTEGTransfer.transfer_id == transfer_id,
+                    CrossTEGTransfer.role == "source",
+                    CrossTEGTransfer.status == CrossTEGTransferStatus.INITIATED,
+                ).values(phase="commit", status=CrossTEGTransferStatus.COMMITTED)
+            ).rowcount == 1
+            session.commit()
+            return written
+        except Exception as e:
+            session.rollback()
+            logger.error(f"[CoordStore] The decision to commit {transfer_id} could not be kept: {e}")
+            return False
+        finally:
+            self._close_session(session, gen)
+
     def update_phase(self, transfer_id: str, phase: str, status: CrossTEGTransferStatus):
         """Update the 2PC phase and status."""
         session, gen = self._get_session()
@@ -168,8 +196,8 @@ class CoordinationStore:
             self._close_session(session, gen)
 
     def mark_completed(self, transfer_id: str):
-        """Mark coordination as completed."""
-        self.update_phase(transfer_id, "commit", CrossTEGTransferStatus.COMPLETED)
+        """Mark coordination as completed: both TEGs committed."""
+        self.update_phase(transfer_id, BOTH_COMMITTED, CrossTEGTransferStatus.COMPLETED)
         session, gen = self._get_session()
         try:
             result = session.execute(
@@ -186,19 +214,20 @@ class CoordinationStore:
         finally:
             self._close_session(session, gen)
 
-    def mark_failed(self, transfer_id: str, error_message: str):
-        """Mark coordination as failed/aborted."""
+    def mark_failed(self, transfer_id: str, error_message: str, phase: str = "abort"):
+        """Mark coordination as failed/aborted. `phase` is "commit" for a transfer that was decided (decide_commit) and broke
+        off afterwards. One that has ended stays as it ended: marked failed, it would have its funds released again."""
         session, gen = self._get_session()
         try:
             result = session.execute(
                 select(CrossTEGTransfer).where(
                     CrossTEGTransfer.transfer_id == transfer_id
-                )
+                ).with_for_update()
             )
             record = result.scalar_one_or_none()
-            if record:
+            if record and record.status not in (CrossTEGTransferStatus.COMPENSATED, CrossTEGTransferStatus.COMPLETED):
                 record.status = CrossTEGTransferStatus.FAILED
-                record.phase = "abort"
+                record.phase = phase
                 record.error_message = error_message[:1000]
                 record.completed_at = datetime.now(timezone.utc)
                 session.commit()

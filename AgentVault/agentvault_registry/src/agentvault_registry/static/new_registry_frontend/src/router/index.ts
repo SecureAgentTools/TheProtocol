@@ -1206,6 +1206,14 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: true, requiresRole: 'admin', requiresAdminFlag: 'platform', title: 'Switches', viewAmbientTone: 'admin' }
       },
       {
+        // V0686 86-FX: every file uploaded to this registry, its uploader, its place and the storage it takes
+        // (GET /admin/files and /admin/files/summary, admin_platform, read-only)
+        path: 'admin/files',
+        name: 'admin-files',
+        component: () => import('@/views/AdminFiles.vue'),
+        meta: { requiresAuth: true, requiresRole: 'admin', requiresAdminFlag: 'platform', title: 'Files', viewAmbientTone: 'admin' }
+      },
+      {
         // §pass49 F1 (2026-05-19): Admin CI/CD Fleet view
         path: 'admin/cicd',
         name: 'admin-cicd',

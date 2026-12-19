@@ -131,6 +131,15 @@
           >
             <span class="at-tab-glyph"><Icon name="mdi:cog" /></span> {{ t('adminTreasuryView.tabs.rewardPolicy') }}
           </button>
+          <!-- V0686 86-TR: the tutorial rewards of this registry -->
+          <button
+            class="at-tab"
+            :class="{ 'at-tab--active': activeTab === 'tutorial-rewards' }"
+            data-testid="at-tab-tutorial-rewards"
+            @click="setTab('tutorial-rewards')"
+          >
+            <span class="at-tab-glyph"><Icon name="mdi:cog" /></span> {{ t('adminTreasuryView.tabs.tutorialRewards', 'Tutorial Grants') }}
+          </button>
         </div>
       </div>
     </section>
@@ -663,6 +672,14 @@
           </div>
         </template>
       </div><!-- /Reward Policy -->
+
+      <!-- ── Tutorial Rewards tab content (V0686 86-TR): the amounts a finished tutorial pays on THIS registry ── -->
+      <div v-else-if="activeTab === 'tutorial-rewards'">
+        <TutorialRewardsPanel v-if="isLocalFrameSel" />
+        <p v-else class="at-policy-note" data-testid="at-tutorial-rewards-local">
+          {{ t('adminTreasuryView.tutorialRewardsLocal', 'The tutorial grants are set on the registry that serves this console. Select its own frame above to read and set them.') }}
+        </p>
+      </div><!-- /Tutorial Rewards -->
       </template>
     </div>
 
@@ -979,6 +996,7 @@ const { t, tp } = useI18n()
 import { usePolledData } from '@/composables/usePolledData'
 import ConfirmActionModal from '@/components/common/ConfirmActionModal.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import TutorialRewardsPanel from '@/components/admin/TutorialRewardsPanel.vue'   // V0686 86-TR
 import {
   treasuryAdminService,
   type TreasuryAggregate,
@@ -1010,7 +1028,7 @@ const { canMintAvt } = usePermissions()
 
 // ── P1 (2026-05-08) — tab state + fee collector + modals ──
 // ── P3 (2026-05-08) — added 'reward-policy' tab ──
-type TreasuryTab = 'overview' | 'fee-collector' | 'reward-policy'
+type TreasuryTab = 'overview' | 'fee-collector' | 'reward-policy' | 'tutorial-rewards'
 const activeTab = ref<TreasuryTab>('overview')
 
 const feeData = ref<FeeCollectorInfo | null>(null)

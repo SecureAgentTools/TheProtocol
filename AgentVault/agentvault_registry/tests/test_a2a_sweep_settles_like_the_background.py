@@ -76,10 +76,12 @@ class _Redis:
 def env(monkeypatch):
     eng = sa.create_engine("sqlite://", poolclass=StaticPool)
     T.__table__.create(eng)
-    # V0683 83-FE: the sweep's keeper reads the funds holds in every mode of the switch (none here: it keeps nothing)
+    # V0683 83-FE: the sweep's keeper reads the funds holds in every mode of the switch (none here: it keeps nothing);
+    # V0686 86-TX: and the sweep the reservations of payments to another network (none here)
     with eng.begin() as _c:
         _c.exec_driver_sql("CREATE TABLE agent_funds_holds (id INTEGER PRIMARY KEY, purse_did TEXT, mode TEXT, "
                            "released_at TIMESTAMP, teg_released_at TIMESTAMP)")
+        _c.exec_driver_sql("CREATE TABLE cross_root_reservations (id TEXT PRIMARY KEY, act TEXT)")
     C.__table__.create(eng)
     c = eng.connect()
     sent = []

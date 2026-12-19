@@ -148,6 +148,46 @@ KAFKA_CONSUMER_BATCH_SIZE_HIST = Histogram(
     buckets=(1, 2, 5, 10, 20, 50, 100, 150, 200, 300, 500),
 )
 
+# 86-E0 (ES-0): the write path measured, so that every "when" in the event store design reads a number. Before, the write
+# path had only the HTTP step's coarse buckets (0.1 s first, which every write passes) and no timing at all of the batch
+# transaction, the insert, the pool or the consumer's lag (sessionlogs2026/handins_v0686/86-ES_DESIGN.md, sections 1 and 9).
+# Observed only on success, so a failed batch (which the consumer redelivers) never reads as a fast one; its cost is in the
+# existing batch-failure log lines.
+KAFKA_BATCH_TRANSACTION_SECONDS = Histogram(
+    'eventstore_kafka_batch_transaction_seconds',
+    "The consumer's batch transaction, from its first statement (the advisory locks, then the insert) to its commit, "
+    "for a batch that stored or skipped rows",
+    buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5),
+)
+WRITE_STEP_SECONDS = Histogram(
+    'eventstore_write_step_seconds',
+    "The store's write step, with finer buckets than the HTTP histogram's. step: publish (the append route's Kafka publish, "
+    "which ends at the broker's acknowledgement) | insert (the consumer's bulk INSERT statement, triggers included) | "
+    "direct (the append route's own add and commit, when it does not go through Kafka)",
+    ['step'],
+    buckets=(0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5),
+)
+DB_POOL_CHECKOUT_SECONDS = Histogram(
+    'eventstore_db_pool_checkout_seconds',
+    "Seconds to obtain a pooled database connection: the wait for a free one when the pool is full, plus the connect when "
+    "it had to open a new one (a checkout that finds an idle connection takes microseconds)",
+    buckets=(0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0),
+)
+KAFKA_CONSUMER_LAG_SECONDS = Histogram(
+    'eventstore_kafka_consumer_lag_seconds',
+    "Per topic: the age of each record when its batch was committed (the broker's record time to the commit): the time "
+    "an event waited between the writer's acknowledgement and the ledger",
+    ['topic'],
+    buckets=(0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0),
+)
+KAFKA_CONSUMER_LAG_RECORDS = Gauge(
+    'eventstore_kafka_consumer_lag_records',
+    "Per topic: records the broker holds beyond the last one the consumer committed, as the consumer last saw it "
+    "(set when a batch is committed; the sum of the live workers' partitions)",
+    ['topic'],
+    multiprocess_mode='livesum',
+)
+
 # V0677 77-S2: the copy of each peer's events (services/cross_frame_replicator.py), labelled by the peer's frame id only.
 # Set by the worker that polls the peer, every poll turn. The lag gauge freezes if that worker's loop stops: for "is the
 # copy still moving" alert on time() - eventstore_replication_last_stored_batch_unixtime as well.

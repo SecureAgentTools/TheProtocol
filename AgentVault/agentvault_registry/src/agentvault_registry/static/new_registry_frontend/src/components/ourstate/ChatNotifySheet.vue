@@ -122,6 +122,6 @@ function done() {
   color: #c4ccd6; font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: .68rem; letter-spacing: .05em; cursor: pointer; }
 .cns-chip.on { border-color: var(--nc-primary, #00d2d2); color: var(--nc-primary, #00d2d2); background: rgba(var(--nc-primary-rgb, 0, 210, 210), .1); }
 .cns-until, .cns-note { margin: 0; font-size: .8rem; line-height: 1.45; color: #8b96a5; }
-.cns-door { color: var(--nc-primary, #00d2d2); text-decoration: none; white-space: nowrap; }
+.cns-door { color: var(--nc-primary, #00d2d2); text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }   /* V0686 86-CF: it ends a sentence: told apart by more than its colour */
 .cns-err { margin: 0; font-size: .82rem; color: var(--warning-color, #f59e0b); }
 </style>

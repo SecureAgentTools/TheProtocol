@@ -312,7 +312,7 @@ defineExpose({ reload })
 .pv-label { font-size: 0.85rem; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pv-sub { font-size: 0.68rem; opacity: 0.5; font-variant-numeric: tabular-nums; }
 .pv-amt { font-variant-numeric: tabular-nums; font-weight: 650; font-size: 0.86rem; flex: 0 0 auto; }
-.pv-amt small { font-size: 0.62rem; font-weight: 600; opacity: 0.6; }
+.pv-amt small { font-size: 0.62rem; font-weight: 600; opacity: 0.75; }
 .pv-amt.in { color: #34d399; } .pv-amt.out { color: #ff8a8a; } .pv-amt.neutral { opacity: 0.85; }
 .pv-empty { display: flex; flex-direction: column; align-items: center; gap: 0.7rem; padding: 3rem 1rem 2rem; text-align: center; }
 .pv-empty-ring { width: 3.4rem; height: 3.4rem; border-radius: 50%; display: grid; place-items: center;

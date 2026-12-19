@@ -190,5 +190,6 @@ def test_the_status_block_names_domains_only():
                       "partner", "partner_read_seconds_ago",   # V0685 85-B2: the live partner list and its age
                       "binding",   # V0685 85-B2: the partner frames the fence keeps binding, in any row status
                       "draining",   # V0685 85-B3: the partner frames whose treaty drains, as last read live
+                      "acts_on",   # V0686 86-TX: the acts this frame takes promises for from partner frames (names)
                       "bundle_view",   # V0685 85-B3X: the trust domains of the registry's view (names, no CAs)
                       "own_cas"}   # V0685 85-B3X: how many CAs of this frame's own trust domain the copy holds

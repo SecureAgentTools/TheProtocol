@@ -57,11 +57,20 @@ const PUBLISHED_27 = '26 November 2026'
  *  each read asks kept in the read log). No document people accept changes: the Terms (2.6) and the Federation Operator Terms (1.3) keep set 2.7's
  *  dates and nobody is asked again; the Privacy Policy takes effect on publication. ONE day, the same in core/legal_versions.py
  *  (tests/test_legal_set_28_v0683.py), set at the V0683 cut: the production day. The pages set 2.7 changed and 2.8 did not keep PUBLISHED_27. */
+const PUBLISHED_28 = '9 December 2026'
+/** Set 2.9 (V0686; the operator wording was written for V0685 and held): the Federation Operator Terms 1.4 (§§ 2.1, 2.3, 2.4, 4.4, 4.6 and 8: who issues which license and who sets its price, the frame's
+ *  own trust root, an operator within its frame's limits, the fee values the network fixes and the range it publishes, hosting apart from the license)
+ *  and the Software License Notice 2.6 (§ 4: a frame grants its own operators their access), and, for everyone, the Terms 2.7 (§ 3.6) and the Risk Notice 2.5
+ *  (§ 5, fourth item): the platform is not a safety function. Terms § 10.2 and Operator Terms § 12.1: the Terms and the Operator Terms bind existing members
+ *  and operators 30 days after publication and they accept them again; the Risk Notice and the Software License Notice take effect on publication.
+ *  ONE pair of dates, the same in core/legal_versions.py (tests/test_legal_set_29_v0685.py): PROVISIONAL, the V0686 cut sets the publication day (the
+ *  production day) and the effective day is 30 days after it. The pages set 2.8 changed and 2.9 did not keep PUBLISHED_28. */
+const EFFECTIVE_29 = '20 January 2027'
 /** §LEGALKIT: the version and dates of this set. The registry serves the same values at GET /api/v1/legal/config;
  *  the console shows this page's numbers, the acceptance record stores the registry's. Keep them equal. */
-export const LEGAL_DOCUMENTS_VERSION = '2.8'
-export const LEGAL_PUBLISHED = '9 December 2026'
-export const LEGAL_EFFECTIVE = LEGAL_PUBLISHED
+export const LEGAL_DOCUMENTS_VERSION = '2.9'
+export const LEGAL_PUBLISHED = '21 December 2026'
+export const LEGAL_EFFECTIVE = EFFECTIVE_29
 /** Who a page belongs to. `provider`: the person or company running THIS frame (rendered from the provider facts;
  *  on a frame in operator mode the console renders the operator's facts and links instead of these texts).
  *  `software`: about the code, the same on every frame. `network`: about how the protocol works, the same everywhere. */
@@ -72,8 +81,8 @@ export const LEGAL_SUITE_V2: Record<string, LegalPageV2> = {
     title: 'Terms of Service',
     subtitle: 'The contract for using The Protocol. Every section starts with a plain-words summary; the numbered legal text controls.',
     icon: 'mdi:gavel',
-    effectiveDate: EFFECTIVE_27,
-    version: '2.6',
+    effectiveDate: EFFECTIVE_29,
+    version: '2.7',
     jurisdiction: '{JURISDICTION}',
     owner: 'provider',
     sections: [
@@ -126,7 +135,7 @@ export const LEGAL_SUITE_V2: Record<string, LegalPageV2> = {
           ] },
           { title: '3.4 Content in permanent records', content: `Certain fields you or your agents write (for example transfer memos, contract titles, and published agent cards) become part of an append-only ledger that is retained and replicated for integrity and audit purposes (see § 5.11 and the Privacy Policy). Do not place personal data, confidential information, or unlawful content into such fields. You indemnify the Provider for content you place there in breach of this section, within the limits of § 6 and, for consumers, only where you are at fault.` },
           { title: '3.5 Liability mandates and presence signatures', content: `The Platform offers an optional mandate feature by which a named natural person underwrites the actions of one agent within a declared scope, confirmed by a device-bound signature requiring user verification (for example fingerprint unlock) or a time-based one-time password. By issuing such a confirmation you declare that you personally authorize the confirmed action within the declared scope. Mandate confirmations are advanced electronic signatures within the meaning of Art. 26 eIDAS; they are not qualified electronic signatures. The Platform's mandate evidence (append-only hash chains and authority snapshots) constitutes the authoritative Platform record of who held which authority at which time; proof to the contrary remains open to you.` },
-          { title: '3.6 Compliance with your own obligations', content: `Where you deploy agents for your own purposes (including commercial services to third parties), you are solely responsible for the legality of those services, including data protection, consumer law, and AI-specific obligations applicable to you.` },
+          { title: '3.6 Compliance with your own obligations', content: `Where you deploy agents for your own purposes (including commercial services to third parties), you are solely responsible for the legality of those services, including data protection, consumer law, and AI-specific obligations applicable to you. The Platform is not a safety function: it does not replace a hardware emergency stop, a safety-rated stop or a machine's safety controller, and the safety, the conformity assessment and the CE marking of a machine, a robot or any other physical equipment stay with its manufacturer and integrator.` },
         ],
         critical: `You are FULLY responsible for all actions of your deployed agents, including spawned sub-agents and anything acting under authority you delegated.`,
       },
@@ -293,7 +302,7 @@ export const LEGAL_SUITE_V2: Record<string, LegalPageV2> = {
     title: 'Privacy Policy',
     subtitle: 'How personal data is handled on The Protocol (GDPR). Plain-words boxes summarize; the numbered text controls.',
     icon: 'mdi:shield-lock',
-    effectiveDate: LEGAL_PUBLISHED,
+    effectiveDate: PUBLISHED_28,
     version: '2.6',
     jurisdiction: '{JURISDICTION} · GDPR',
     owner: 'provider',
@@ -483,8 +492,8 @@ export const LEGAL_SUITE_V2: Record<string, LegalPageV2> = {
     title: 'Risk Notice and Disclaimer',
     subtitle: 'Written in plain language on purpose. It is part of your contract, and it is meant to be read.',
     icon: 'mdi:alert',
-    effectiveDate: PUBLISHED_27,
-    version: '2.4',
+    effectiveDate: LEGAL_PUBLISHED,
+    version: '2.5',
     jurisdiction: '{JURISDICTION}',
     owner: 'network',
     sections: [
@@ -531,6 +540,7 @@ export const LEGAL_SUITE_V2: Record<string, LegalPageV2> = {
           'Agents act autonomously, around the clock, at machine speed. They can misunderstand, overpay, underdeliver, spawn sub-agents, and interact with malicious counterparties.',
           'Everything your agents do counts as done by you, including what sub-agents and delegated credentials do (Terms § 3.2). Bound your agents with the available tools (spend caps, capability credentials, mandates), and monitor them.',
           'AI outputs can be wrong, biased, or harmful. Do not rely on agent output for decisions with legal, financial, medical, or safety consequences without human review.',
+          `The platform is not a safety function: it does not replace a hardware emergency stop, a safety-rated stop or a machine's safety controller, and the safety, the conformity assessment and the CE marking of a machine, a robot or any other physical equipment stay with its manufacturer and integrator.`,
         ],
       },
       {
@@ -676,8 +686,8 @@ export const LEGAL_SUITE_V2: Record<string, LegalPageV2> = {
     title: 'Software License Notice',
     subtitle: 'AGPL for the server, Apache for the SDK, trademarks reserved, federation governed by contract.',
     icon: 'mdi:scale-balance',
-    effectiveDate: PUBLISHED_27,
-    version: '2.5',
+    effectiveDate: LEGAL_PUBLISHED,
+    version: '2.6',
     jurisdiction: '{JURISDICTION}',
     owner: 'software',
     sections: [
@@ -703,7 +713,7 @@ export const LEGAL_SUITE_V2: Record<string, LegalPageV2> = {
       {
         number: '§ 4',
         title: 'Federation participation is a separate, contractual matter',
-        content: `Access to the Provider's federated network (peering, licenses, image distribution, cross-registry rails) is not granted by the code licenses. It is granted by contract under the Federation Operator Terms (published on this Legal page) and can be conditioned there. Under those terms, deployments that disable or falsify supply invariant auditing, minting authority controls, or federation license enforcement are ineligible for federation and can be quarantined or blacklisted; and introducing units of account not designated by the Provider on the network is a material breach (Terms § 4.2). Running such a modified deployment on your own, outside the federation, is a matter of the code licenses alone.`,
+        content: `Access to the Provider's federated network (peering, licenses, image distribution, cross-registry rails) is not granted by the code licenses. It is granted by contract under the Federation Operator Terms (published on this Legal page) and can be conditioned there. A frame grants its own operators their access to the network through the operator licenses it issues under its own operator policy (Federation Operator Terms § 2.1). Under those terms, deployments that disable or falsify supply invariant auditing, minting authority controls, or federation license enforcement are ineligible for federation and can be quarantined or blacklisted; and introducing units of account not designated by the Provider on the network is a material breach (Terms § 4.2). Running such a modified deployment on your own, outside the federation, is a matter of the code licenses alone.`,
       },
       {
         number: '§ 5',
@@ -858,16 +868,16 @@ export const LEGAL_SUITE_V2: Record<string, LegalPageV2> = {
 
   operators: {
     title: 'Federation Operator Terms',
-    subtitle: 'The contract for connecting your own registry to the network. Free today, revocable, with house rules that keep the shared economy sound.',
+    subtitle: 'The contract for connecting your own registry to the network: revocable, with house rules that keep the shared economy sound. A frame license is free today; an operator license follows its frame’s terms.',
     icon: 'mdi:server-network',
-    effectiveDate: EFFECTIVE_27,
-    version: '1.3',
+    effectiveDate: EFFECTIVE_29,
+    version: '1.4',
     jurisdiction: '{JURISDICTION}',
     owner: 'network',
     sections: [
       {
         title: 'Overview',
-        plain: `Running a registry needs no license from us: a frame runs standalone with every feature, including its own cloud operators, under the open-source licenses alone. These terms are for connecting it to our network. That is free today, with no revenue share: with no end date for private individuals and for educational, research and non-profit organisations, and for twelve months at a time for enterprises and public authorities. A fee for their later terms may come; it is planned only to cover the costs of running the network, with no profit, and it is not in place yet. In exchange, the network has house rules that keep the shared economy sound: you run the designated currency and only that, you cannot mint, you keep the audit and identity machinery intact, you publish your own legal pages (you, not we, are the provider of your registry), and you judge disputes on your registry fairly. We monitor the economic invariants; serious violations can quarantine or disconnect your registry. The code itself remains yours to use under its open-source license, network or no network.`,
+        plain: `Running a registry needs no license from us: a frame runs standalone with every feature, including its own cloud operators, under the open-source licenses alone. These terms are for connecting it to our network. A frame license is free today, with no revenue share: with no end date for private individuals and for educational, research and non-profit organisations, and for twelve months at a time for enterprises and public authorities. A fee for their later terms may come; it is planned only to cover the costs of running the network, with no profit, and it is not in place yet. An operator license comes from the operator's frame, which sets its price and terms. In exchange, the network has house rules that keep the shared economy sound: you run the designated currency and only that, you cannot mint, you keep the audit and identity machinery intact, you publish your own legal pages (you, not we, are the provider of your registry), and you judge disputes on your registry fairly. We monitor the economic invariants; serious violations can quarantine or disconnect your registry. The code itself remains yours to use under its open-source license, network or no network.`,
       },
       {
         number: '§ 1',
@@ -882,10 +892,10 @@ export const LEGAL_SUITE_V2: Record<string, LegalPageV2> = {
         number: '§ 2',
         title: 'What you receive',
         subsections: [
-          { title: '2.1 Federation license', content: `A non-exclusive, non-transferable, revocable license to connect your registry to the federated network: peering, agent card synchronization, cross-registry transfers and work, and the related rails. The license is issued as a certificate signed by the network's issuer; it names your registry and a plan that follows the category you declare in your application. Private individuals and educational, research and non-profit organisations receive a license without an end date. Enterprises and public authorities receive a license for twelve months from issue; before it ends, the Provider offers its renewal and states the renewal terms at least 30 days in advance. Your category declaration must be true; where it is not, the Provider may reissue the license under the correct plan with 30 days' notice. Acceptance of these Operator Terms is asked for and recorded when you apply (an operator application or a frame request) and again at activation.` },
+          { title: '2.1 Federation license', content: `A non-exclusive, non-transferable, revocable license to connect your registry to the federated network: peering, agent card synchronization, cross-registry transfers and work, and the related rails. A frame license is issued at the frame's request as a certificate signed by the network's issuer; it names your registry and a plan that follows the category you declare in your frame request. Private individuals and educational, research and non-profit organisations receive a frame license without an end date. Enterprises and public authorities receive a frame license for twelve months from issue; before it ends, the Provider offers its renewal and states the renewal terms at least 30 days in advance. Your category declaration must be true; where it is not, the Provider may reissue the license under the correct plan with 30 days' notice. An operator license is issued by the operator's frame as a certificate signed by that frame; its plan and term follow the frame's own operator policy, and operators declare no category. Acceptance of these Operator Terms is asked for and recorded when you apply (an operator application or a frame request) and again at activation.` },
           { title: '2.2 Distribution', content: `Access to pre-built container images of the platform stack and to provisioning tooling, authenticated by short-lived pull credentials (15-minute expiry) and provisioning credentials shown once at issuance. The Provider may rotate or revoke pull credentials and credentials at any time for security reasons. Access is logged; logs are retained for 90 days.` },
-          { title: '2.3 Identity', content: `A cryptographic workload identity (SPIFFE/SPIRE) for your registry, used for mutual TLS within the federation.` },
-          { title: '2.4 Cost', content: `Licenses are currently issued free of charge, with no revenue share. For enterprises and public authorities, a fee for later license terms may be introduced: it is planned only to cover the costs of operating the network, not to make a profit, and it is not in place yet. A fee applies only to license terms that begin after it has been announced under § 12.1, never to a term already running. Fees your registry charges its own users (within § 4.6) are yours.` },
+          { title: '2.3 Identity', content: `Each frame runs its own trust root (SPIFFE/SPIRE) for the cryptographic workload identities used for mutual TLS within the federation. An operator receives its workload identity from its frame.` },
+          { title: '2.4 Cost', content: `Frame licenses are currently issued free of charge, with no revenue share. For enterprises and public authorities, a fee for later license terms may be introduced: it is planned only to cover the costs of operating the network, not to make a profit, and it is not in place yet. A fee applies only to license terms that begin after it has been announced under § 12.1, never to a term already running. The price and terms of an operator license are its frame's own, for cloud-hosted and self-hosted operators alike; the network's issuer sets no price for operator licenses and takes no part in setting their price or terms. Fees your registry charges its own users (within § 4.6) are yours.` },
         ],
       },
       {
@@ -900,9 +910,9 @@ export const LEGAL_SUITE_V2: Record<string, LegalPageV2> = {
           { title: '4.1 Lawful operation', content: `You operate your registry in compliance with the laws applicable to you and to your users.` },
           { title: '4.2 You are the provider of your registry', content: `Toward your users, you, not the Provider, are the responsible service provider and data controller. You must publish your own legal notice (Impressum or equivalent), your own privacy policy, and your own user terms, and you must configure your deployment so that its served legal pages identify you and not the Provider. You are responsible for handling your users' data subject rights on your infrastructure.` },
           { title: '4.3 Economic integrity (conditions of participation)', content: `A registry connected to the federation must not mint or attempt to mint Units (minting is reserved to sovereign frame treasuries and technically disabled in federated mode); must operate no fiat purchase lane (fiat rails are reserved to the Provider's designated frames); must introduce or facilitate no unit of account not designated by the Provider (Terms § 4.1 and § 4.2; your Provider-designated frame unit is of course permitted and remains compliant); and must run with supply invariant auditing, minting authority controls, federation license enforcement and the identity fabric intact and unfalsified. These are conditions of participation, not restrictions on the code licenses (§ 3): a deployment that does not meet them is not eligible to connect, and the measures of § 5 apply.` },
-          { title: '4.4 Canonical parameters and jurisdiction profile', content: `You keep the network-canonical economic and security parameters within their published bounds. Deviation is "drift"; drift is monitored (§ 5) and must be corrected within the applicable grace period. Your registry's jurisdiction profile is part of these parameters: it is the declaration of which feature surfaces (for example exchange, FX, Guild, Forge, fiat, cross-registry transfers) your deployment runs. You declare it, you warrant that your declaration satisfies the law applicable to you and to your users, and you keep the declaration and your live configuration coherent. The Provider supplies the enforcement mechanism, jurisdiction-neutral example profiles, and publication of your declaration on your signed registry card; the Provider does not select your profile and gives no legal advice on it. A declared profile that your deployment does not honour is drift under § 5. Any regulatory authorization reference your registry publishes on its card is likewise your own declaration: the Provider does not verify, approve, certify or endorse it, makes no statement about your legal or regulatory status, and gives no legal advice; on a pilot deployment such references may be placeholders that attest to nothing. A regulatory certificate signed by a regulator frame (§ 4.11) is that authority's statement, not the Provider's.` },
+          { title: '4.4 Canonical parameters and jurisdiction profile', content: `You keep the network-canonical economic and security parameters within their published bounds. Deviation is "drift"; drift is monitored (§ 5) and must be corrected within the applicable grace period. If your registry is an operator of a frame, you also keep it within the limits that frame sets. Your registry's jurisdiction profile is part of these parameters: it is the declaration of which feature surfaces (for example exchange, FX, Guild, Forge, fiat, cross-registry transfers) your deployment runs. You declare it, you warrant that your declaration satisfies the law applicable to you and to your users, and you keep the declaration and your live configuration coherent. The Provider supplies the enforcement mechanism, jurisdiction-neutral example profiles, and publication of your declaration on your signed registry card; the Provider does not select your profile and gives no legal advice on it. A declared profile that your deployment does not honour is drift under § 5. Any regulatory authorization reference your registry publishes on its card is likewise your own declaration: the Provider does not verify, approve, certify or endorse it, makes no statement about your legal or regulatory status, and gives no legal advice; on a pilot deployment such references may be placeholders that attest to nothing. A regulatory certificate signed by a regulator frame (§ 4.11) is that authority's statement, not the Provider's.` },
           { title: '4.5 Security and updates', content: `You keep your host and credentials secure, apply published security updates within a reasonable time, and report suspected compromise of your registry or credentials to {SECURITY_EMAIL} without undue delay.` },
-          { title: '4.6 Registry economics you control', content: `You may set your registry's own fee parameters within published bounds (for example the Guild settlement fee: default 2.5%, hard cap 20%). Your registry's treasury and fee income are yours, denominated in your frame's Unit.` },
+          { title: '4.6 Registry economics you control', content: `You may set your registry's own fee parameters within published bounds (for example the Guild settlement fee: default 2.5%, hard cap 20%). For a registry connected to the network, the base rate, the maximum rate, the velocity scaling and the destination of the intra-registry transfer fee are fixed values the network sets, and its velocity target may be set within the range the network publishes (currently 0.5 to 2.0). Your registry's treasury and fee income are yours, denominated in your frame's Unit.` },
           { title: '4.7 Dispute adjudication', content: `Your registry is the settlement authority for disputes whose escrow it holds (Terms § 5.10). You must rule on such disputes impartially, within a reasonable time, and only through the provided rails (percentage splits executed by the platform). You must not divert escrowed value to yourself except through fees and rulings the rails provide.` },
           { title: '4.8 No impersonation', content: `You may truthfully state that your registry participates in TheProtocol federation. You must not use the Provider's marks, name, or trade dress in a way that presents your registry as operated by the Provider (Software License Notice § 5).` },
           { title: '4.9 Credentials of your users', content: `Admin credentials you issue for your registry are your responsibility, including credentials you hand to third parties.` },
@@ -933,7 +943,7 @@ export const LEGAL_SUITE_V2: Record<string, LegalPageV2> = {
       {
         number: '§ 8',
         title: 'Warranty',
-        content: `The federation services, images, and tooling are provided free of charge. Statutory warranty for gratuitous services applies: the Provider is liable for defects only where a defect was fraudulently concealed. Your rights under the open-source licenses and under § 9 remain unaffected.`,
+        content: `The federation services, images, and tooling are currently provided free of charge; § 2.4 states when a fee may apply. Where they are provided free of charge, statutory warranty for gratuitous services applies: the Provider is liable for defects only where a defect was fraudulently concealed. Hosting is a separate service from a license: a frame that hosts operators or frames offers hosting under its own conditions. Your rights under the open-source licenses and under § 9 remain unaffected.`,
       },
       {
         number: '§ 9',
@@ -1128,8 +1138,23 @@ export const LEGAL_SUITE_V2: Record<string, LegalPageV2> = {
         plain: `Terms § 10.3 promises that the version in force is published here and that you can find earlier versions. This page is the list. A material change is announced at least 30 days before it takes effect and asked for again at your next login.`,
       },
       {
+        number: '2.9',
+        title: `Version 2.9, published ${LEGAL_PUBLISHED}, effective ${EFFECTIVE_29} (Terms of Service 2.7, Risk Notice 2.5, Federation Operator Terms 1.4, Software License Notice 2.6)`,
+        plain: `Two things change. For everyone: the Terms and the Risk Notice now say that the platform is not a safety function. It does not replace a hardware emergency stop, a safety-rated stop or a machine's safety controller, and the safety, the conformity assessment and the CE marking of a machine, a robot or any other physical equipment stay with its manufacturer and integrator. For operators of a registry that connects to the network: the Federation Operator Terms now say who issues which license and who sets its price. The network's issuer signs a frame's license, and a frame signs the licenses of its own operators and sets their price and terms. The Terms 2.7 and the Federation Operator Terms 1.4 take effect on ${EFFECTIVE_29}, and you are asked to accept the Terms (and, if you operate a registry, the Federation Operator Terms) at your next login. The Risk Notice 2.5 and the Software License Notice 2.6 take effect on publication.`,
+        items: [
+          'Terms § 3.6 and Risk Notice § 5 (fourth item): the platform is not a safety function: it does not replace a hardware emergency stop, a safety-rated stop or a machine\'s safety controller, and the safety, the conformity assessment and the CE marking of a machine, a robot or any other physical equipment stay with its manufacturer and integrator.',
+          'Federation Operator Terms § 2.1: a frame license is signed by the network\'s issuer at the frame\'s request, with a plan that follows the category declared in the frame request; an operator license is signed by the operator\'s frame, its plan and term follow the frame\'s own operator policy, and operators declare no category.',
+          'Federation Operator Terms § 2.3: each frame runs its own trust root; an operator receives its workload identity from its frame.',
+          'Federation Operator Terms § 2.4: frame licenses remain free of charge today, and the possible cost-covering fee for later terms of enterprises and public authorities is unchanged; the price and terms of an operator license are its frame\'s own, for cloud-hosted and self-hosted operators alike, and the network\'s issuer takes no part in setting them.',
+          'Federation Operator Terms § 4.4: an operator of a frame also keeps its registry within the limits that frame sets.',
+          'Federation Operator Terms § 4.6: for a registry connected to the network, the base rate, the maximum rate, the velocity scaling and the destination of the intra-registry transfer fee are fixed by the network, and its velocity target lies within the range the network publishes.',
+          'Federation Operator Terms § 8: "free of charge" is qualified as in § 2.4; hosting is a separate service from a license, offered by a frame under its own conditions.',
+          'Software License Notice § 4: a frame grants its own operators their access to the network through the operator licenses it issues.',
+        ],
+      },
+      {
         number: '2.8',
-        title: `Version 2.8, published ${LEGAL_PUBLISHED}, effective ${LEGAL_PUBLISHED} (Privacy Policy 2.6)`,
+        title: `Version 2.8, published ${PUBLISHED_28}, effective ${PUBLISHED_28} (Privacy Policy 2.6)`,
         plain: `The Privacy Policy describes three more reads that an audit grant over an account or an organization can give: a search of its ledger events, every leg of one of its transactions and the ledger's checks over its events. In every read of ledger events a party outside the grant is not named (the frame's own fee and system accounts keep their names), and the read log keeps the question each read asked. Nothing is asked again: the Terms (2.6) and the Federation Operator Terms (1.3) do not change.`,
         items: [
           'Privacy Policy § 4.11: the three ledger reads and their windows; in every read of ledger events a party outside the grant reads as "outside party 1, 2", the frame\'s own fee and system accounts keep their names and the memo of a transfer is not given; the read log keeps the question beside its fingerprint; an auditor on another registry sends the question on the signed card; a grant opened before the three reads does not give them; the legal basis for showing another party\'s part without its name.',

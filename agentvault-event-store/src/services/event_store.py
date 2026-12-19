@@ -1,4 +1,5 @@
 import os
+import time
 from decimal import Decimal
 from typing import List, Optional
 from sqlalchemy import select, or_
@@ -9,6 +10,7 @@ from ..models.events import Event
 from ..models.db_models import EventModel
 from .. import ledger_names
 from .lockdown_state import GLOBAL_LOCKDOWN
+from ..metrics_exporter import WRITE_STEP_SECONDS
 import logging
 
 # Phase 2b: Double-entry balance validation gate
@@ -117,8 +119,13 @@ class EventStore:
                 source_operator_id=source_operator_id,  # Federation operator tracking
             )
 
+            _t_direct = time.perf_counter()   # 86-E0 (ES-0): the route's own add and commit, when it does not go through Kafka
             self.db.add(db_event)
             await self.db.commit()
+            try:
+                WRITE_STEP_SECONDS.labels(step="direct").observe(time.perf_counter() - _t_direct)
+            except Exception:
+                pass
             
             logger.info(f"Stored event {event.event_type} for {event.aggregate_id}")
             

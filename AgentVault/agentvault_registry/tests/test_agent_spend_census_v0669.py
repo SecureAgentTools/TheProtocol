@@ -26,6 +26,7 @@ EXEMPT: Dict[str, str] = {
     "routers/guild.py::_dispute_payout": "a payout leg of an existing escrow, ruled by an admin",
     "routers/guild.py::guild_cross_registry_proxy": "the bidder's collateral for a bid, which comes back (as place_bid)",
     "services/contract_settlement.py::drive_release": "a release leg of an existing escrow",
+    "services/held_release.py::_not_paid": "the same leg's way back: the contract's units return to its escrow on an administrator's word",
     "services/reputation_bond.py::deposit": "a self-lock: the reputation bond is the agent's own collateral that comes back",
     "routers/account_deletion.py::_teg_drain_to_treasury": "a system sweep on an account deletion, not the agent's spend",
     "routers/contracts_v2.py::accept_as": "the escrow of an offered contract: its spend check ran when the contract was minted (contracts_v2.mint_contract)",

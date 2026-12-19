@@ -54,6 +54,12 @@ def _marker_key() -> Optional[bytes]:
     return hmac.new(secret.encode("utf-8"), _CONTEXT, hashlib.sha256).digest()
 
 
+def can_mark() -> bool:
+    """Whether this registry can mark its own settlements at all. Without a marker a settlement is checked as a new commitment, and one to
+    another network cannot name the promise it pays (services/cross_root_reservations): such a promise is refused before it is made."""
+    return _marker_key() is not None
+
+
 def settlement_marker(idempotency_key: Optional[str], body: bytes) -> Optional[str]:
     """The marker a settlement of an earlier commitment carries, bound to its Idempotency-Key and the SHA-256 of its exact body."""
     key = _marker_key()

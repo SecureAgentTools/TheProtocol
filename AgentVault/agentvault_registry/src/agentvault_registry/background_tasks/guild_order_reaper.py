@@ -291,6 +291,7 @@ async def _sweep_stuck_money_states(db) -> int:
             # amounts → same rail param-hash → dedup). Import inside to avoid module cycles.
             from decimal import Decimal as D
             from agentvault_registry.routers.guild import _payout_with_royalty, _resolve_worker_stake, _order_fee_bps
+            from agentvault_registry.services.escrow import OtherAmount
             bounty = D(str(o["bounty"]))
             fee = (bounty * D(_order_fee_bps(dict(o))) / D(10000)).quantize(D("0.0000000001"))
             payout = bounty - fee
@@ -298,7 +299,19 @@ async def _sweep_stuck_money_states(db) -> int:
             # V0682 82-FH: a stuck payout of the poster's bounty waits while the poster's funds are held (re-driven after)
             if waiting is None or await _fh.waits_in(db, waiting, o["poster_did"], payee):
                 continue
-            await _payout_with_royalty(db, payee, payout, oid)
+            # V0686 86-DS: the payout that stopped may have been sent, days ago when the poster's funds were held since: the
+            # ledger is asked, its rows outlast the rail's 24-hour key. The order stays as it is, and is asked about again, while
+            # the ledger cannot be read, shows another amount than was due, or gave no clear answer now. Only a payee that the ledger
+            # refuses brings the order before an administrator
+            try:
+                await _payout_with_royalty(db, payee, payout, oid, ask_first=True)
+            except Exception as e:  # noqa: BLE001
+                if getattr(e, "status_code", None) in (403, 404, 422):
+                    raise
+                await db.rollback()
+                (logger.error if isinstance(e, OtherAmount) else logger.warning)(
+                    "[GUILD-REAPER] stuck 'settling' %s waits: %s: %s", oid, type(e).__name__, getattr(e, "detail", None) or e)
+                continue
             await db.execute(text(
                 "UPDATE guild_work_orders SET status='settled', fee_charged=:f, settled_at=now() "
                 "WHERE id=:o AND status='settling'"), {"f": fee, "o": oid})

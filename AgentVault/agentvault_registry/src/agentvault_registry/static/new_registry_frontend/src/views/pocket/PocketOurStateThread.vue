@@ -1118,6 +1118,8 @@
                   { reg: hosting.registry, copies: hosting.copies.join(', ') }) }}</template>
             <template v-else>{{ tp('ourstate.privacy.host', 'The operator of {reg} — this thread is hosted there and is not end-to-end encrypted.',
                   { reg: hosting?.registry || t('pocket.send.thisRegistry', 'this registry') }) }}</template></li>
+          <li data-testid="ost-privacy-files"><Icon name="mdi:paperclip" />
+            {{ t('ourstate.privacy.files', "This registry's admins: each file's name, type, size, uploader, when it was sent or removed, and a fingerprint of its content; the conversation it was sent in (its title and kind) and its organization, listed in public or not; how often other registries fetched it, and when. Never the content itself.") }}</li>
           <li v-if="room?.assistant_present" data-testid="ost-privacy-assistant"><Icon name="mdi:robot-outline" />
             {{ t('ourstate.privacy.assistant', '@assistant — answers when addressed, reading org records only (receipts, roster, treasury).') }}</li>
           <li v-if="room?.transparency_public" data-testid="ost-privacy-public"><Icon name="mdi:earth" />
@@ -4626,7 +4628,7 @@ watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belon
   background: rgba(var(--nc-primary-rgb, 0, 210, 210), .1); }
 .ost-ghost-btn { background: none; }
 .ost-settings-word { white-space: nowrap; }
-.ost-roster-door { color: var(--nc-primary, #00d2d2); text-decoration: none; white-space: nowrap; }
+.ost-roster-door { color: var(--nc-primary, #00d2d2); text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }   /* V0686 86-CF: it ends a sentence: told apart by more than its colour */
 .ost-who { flex: 1; min-width: 0; }
 .ost-menu { display: flex; flex-direction: column; border-bottom: 1px solid var(--border-color, rgba(128,128,128,.2)); }
 .ost-menu-row { position: relative; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 16px; border: none; background: none; color: inherit; text-align: left; cursor: pointer; overflow: hidden; }

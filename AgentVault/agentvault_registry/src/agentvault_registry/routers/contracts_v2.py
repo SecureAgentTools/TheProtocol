@@ -22,10 +22,10 @@ import logging
 import os
 import secrets
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Security, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,7 +33,7 @@ from agentvault_registry import models
 from agentvault_registry.database import get_db
 from agentvault_registry.security import (
     admin_credential, get_current_agent, get_current_developer, get_current_actor_for_read,
-    require_agent_permission, enforce_agent_spend,
+    require_admin_flag, require_agent_permission, enforce_agent_spend,
 )
 from agentvault_registry.services import escrow
 from agentvault_registry.services import contract_settlement as cs
@@ -273,6 +273,14 @@ class ResolveIn(BaseModel):
     note: Optional[str] = Field(None, max_length=500)
 
 
+class HeldReleaseIn(BaseModel):
+    ending: Literal["paid", "not_paid"] = Field(..., description="`paid`: the provider has the units. `not_paid`: the provider has none of them.")
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=300)] = Field(
+        ..., description="Why, for the contract's events")
+    checked: bool = Field(False, description="You have looked at the provider's account on its own registry. Asked for when no record "
+                                             "here settles whether the provider has the units.")
+
+
 class EngageIn(BaseModel):
     total_amount: Optional[Any] = None          # override the card's price (else card price)
     message: Optional[str] = Field(None, max_length=2000)
@@ -403,6 +411,7 @@ async def offer_contract(cid: str, request: Request = None, agent: models.Agent 
     c = await _must_load(db, cid)
     if c["client_did"] not in (agent.did, await _party_of_record(db, agent, request)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the client can offer")
+    cs.refuse_mirrored(c)      # V0686 86-MR
     ttl = int(os.getenv("CONTRACT_OFFER_TTL_DAYS", "30")) * 86400
     res = await db.execute(text(
         "UPDATE contracts SET status='offered', offer_expires_at=now() + make_interval(secs => :t), "
@@ -432,6 +441,8 @@ async def accept_contract_v2(cid: str, request: Request,
         c = await _must_load(db, cid)
         if c["client_did"] in (agent.did, provider_did):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="A client cannot accept their own contract")
+        if c["provider_did"] == provider_did:
+            cs.refuse_mirrored(c)      # V0686 86-MR: before the gates, one of which may ask the owner for a proof
     # §REPBOND — accepting as the provider is a provider act: the bond gate applies (to the provider of record).
     await _rb.gate(db, provider_did, site="contract_accept")
     await _ep.gate(db, provider_did, site="contract_accept")
@@ -459,6 +470,7 @@ async def accept_as(db: AsyncSession, cid: str, provider_did: str) -> dict:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="A client cannot accept their own contract")
     if c["provider_did"] and c["provider_did"] != provider_did:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="This offer names a different provider")
+    cs.refuse_mirrored(c)      # V0686 86-MR
     was_open = c["provider_did"] is None
     # CLAIM offered→agreed FIRST (guarded+committed) — only one accepter wins; money moves after.
     res = await db.execute(text(
@@ -478,13 +490,10 @@ async def accept_as(db: AsyncSession, cid: str, provider_did: str) -> dict:
         try:
             await escrow.escrow_deposit(c["client_did"], total, f"ctrref:{cid}:hold",
                                         reason="contract_escrow")
-            await db.execute(text(
-                "UPDATE contracts SET escrow_ref=:r, updated_at=now() WHERE id=:c"),
-                {"r": f"ctrref:{cid}", "c": cid})
-            await cs.audit(db, cid, await cs.next_seq(db, cid), "escrowed", None,
-                           {"amount": str(total), "ref": f"ctrref:{cid}:hold"})
-            await db.commit()
-        except escrow.EscrowError as e:
+        except Exception as e:  # noqa: BLE001 — whatever it was, only a proof that nothing was taken opens the offer again
+            from agentvault_registry.services.payout_outcome import deposit_took_nothing
+            if not deposit_took_nothing(e):
+                raise await cs.accept_unconfirmed(db, cid, provider_did, e) from e
             # guarded revert: the claim is ours, nobody else could advance past 'agreed'
             await db.execute(text(
                 "UPDATE contracts SET status='offered', provider_did=CASE WHEN :open THEN NULL "
@@ -492,27 +501,13 @@ async def accept_as(db: AsyncSession, cid: str, provider_did: str) -> dict:
                 "WHERE id=:c AND status='agreed' AND escrow_ref IS NULL"),
                 {"c": cid, "open": was_open})
             await cs.audit(db, cid, await cs.next_seq(db, cid), "escrow_failed", provider_did,
-                           {"error": e.message[:300]})
+                           {"error": cs.why_stopped(e)})
             await db.commit()
             from agentvault_registry.services.ledger_unavailable import refusal_from_error  # §LEDGERGATE (V0598)
             raise refusal_from_error(e) or HTTPException(
-                status.HTTP_402_PAYMENT_REQUIRED, detail=f"Escrow failed (client has insufficient balance?): {e.message}")
-    # P4: a template's usage_count counts REAL agreements, not clicks
-    if c.get("template_version_id"):
-        await db.execute(text("""
-            UPDATE contract_templates SET usage_count = usage_count + 1, updated_at=now()
-            WHERE id = (SELECT template_id FROM contract_template_versions WHERE id=:v)
-        """), {"v": c["template_version_id"]})
-        await db.commit()
-    c = await cs.load_contract(db, cid)
-    cs.emit("ContractAgreed", cid, {"client": c["client_did"], "provider": provider_did,
-                                    "total": str(total), "currency": c["currency"],
-                                    "escrowed": bool(c.get("escrow_ref"))})
-    cs.webhook("contract.agreed", c)
-    # §DEALTHREADS — accepted card into an EXISTING deal thread only (post-commit, best-effort)
-    from agentvault_registry.services import deal_thread_events as dte
-    await dte.post_accepted(db, c)
-    return c
+                status.HTTP_402_PAYMENT_REQUIRED, detail=f"Escrow failed (client has insufficient balance?): {cs.why_stopped(e)}")
+        await cs.units_set_aside(db, cid, total)
+    return await cs.announce_accept(db, cid)
 
 
 @router.post("/api/v1/contracts/v2/{cid}/milestones/{seq}/submit",
@@ -537,8 +532,12 @@ async def submit_as(db: AsyncSession, cid: str, seq: int, provider_did: str, del
     c = await _must_load(db, cid)
     if c["provider_did"] != provider_did:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the provider can submit")
+    cs.refuse_mirrored(c)
+    at = await cs.lock_contract(db, cid)      # V0686 86-DS: as it stands now, and nothing is delivered before the units are set aside
+    c = at.row
     if c["status"] not in ("agreed", "in_progress"):
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Contract is {c['status']}")
+    cs.refuse(at.no_delivery())
     lowest = (await db.execute(text(
         "SELECT MIN(seq) FROM contract_milestones WHERE contract_id=:c AND status='pending'"),
         {"c": cid})).scalar()
@@ -583,6 +582,7 @@ async def release_milestone(cid: str, seq: int, body: ReleaseIn, request: Reques
     party_did = await _party_of_record(db, agent, request)   # D6-274 (V0639): the token resolved here too
     if c["client_did"] not in (agent.did, party_did):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the client can release")
+    cs.refuse_mirrored(c)   # before the gates below, which may spend a presence proof
     # §SUBAGENT-LIABILITY gate — fires ONLY when a HAND releases for its principal. A walletless hand
     # paying out a milestone must have its principal (the client of record) human-underwritten
     # (enforce → 403, shadow → log, off → no-op). A NORMAL agent releasing its OWN contract is never
@@ -652,6 +652,10 @@ async def release_milestone(cid: str, seq: int, body: ReleaseIn, request: Reques
     # enforce waits; PHYSICAL_WEIGHTS_MODE); before the claim
     from agentvault_registry.services import physical_weights as _pw
     await _pw.release_gate(db, cid, seq, m, agent.did)
+    # V0686 86-DS: the contract's row first. An act that ended the contract while this one was checked leaves nothing to release.
+    at = await cs.lock_contract(db, cid)
+    c = at.row
+    cs.refuse(at.no_release())
     # CLAIM submitted→releasing FIRST (+ dated audit in the SAME commit — the reaper age-gates on it)
     res = await db.execute(text(
         "UPDATE contract_milestones SET status='releasing' WHERE contract_id=:c AND seq=:s "
@@ -659,15 +663,19 @@ async def release_milestone(cid: str, seq: int, body: ReleaseIn, request: Reques
     if getattr(res, "rowcount", 0) == 0:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             detail="Milestone is not submitted (already releasing/released?)")
-    await cs.audit(db, cid, await cs.next_seq(db, cid), "releasing", agent.did, {"seq": seq})
+    claim = await cs.claim_release(db, cid, seq, agent.did)
     await db.commit()
     m = await cs.load_milestone(db, cid, seq)
     # §XHIRE — a cross-registry provider is paid by staging through the CLIENT
     # onto /teg/cross-registry-transfer, which needs the client's OWN bearer on
     # this very request (the legacy release at contracts.py:484 already forwards
     # it; without it drive_release honestly 409s on any hr-set contract).
-    out = await cs.drive_release(db, c, m, actor_did=agent.did, stars=body.stars,
-                                 auth_header=request.headers.get("Authorization", "") if request else "")
+    try:
+        out = await cs.drive_release(db, c, m, actor_did=agent.did, stars=body.stars, claim=claim,
+                                     auth_header=request.headers.get("Authorization", "") if request else "")
+    except escrow.EscrowError as e:
+        from agentvault_registry.services.ledger_unavailable import refusal_from_error  # §LEDGERGATE (V0598)
+        raise refusal_from_error(e) or HTTPException(e.status_code, detail=e.message)
     return {"ok": True, "contract_id": cid, **out}
 
 
@@ -680,6 +688,10 @@ async def reject_milestone(cid: str, seq: int, body: RejectIn, request: Request 
     c = await _must_load(db, cid)
     if c["client_did"] not in (agent.did, await _party_of_record(db, agent, request)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the client can reject")
+    cs.refuse_mirrored(c)
+    c = (await cs.lock_contract(db, cid)).row      # V0686 86-DS: the contract's row before the milestone's
+    if c["status"] not in ("agreed", "in_progress", "disputed"):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Contract is {c['status']}")
     res = await db.execute(text(
         "UPDATE contract_milestones SET status='rejected' WHERE contract_id=:c AND seq=:s "
         "AND status='submitted'"), {"c": cid, "s": seq})
@@ -720,6 +732,7 @@ async def cancel_as(db: AsyncSession, cid: str, actor_did: str) -> dict:
     is_client, is_provider = c["client_did"] == actor_did, c["provider_did"] == actor_did
     if not (is_client or is_provider):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Not a party to this contract")
+    cs.refuse_mirrored(c)
     if c["status"] in ("draft", "offered"):
         if not is_client:
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the client can withdraw an offer")
@@ -733,17 +746,13 @@ async def cancel_as(db: AsyncSession, cid: str, actor_did: str) -> dict:
         cs.emit("ContractCancelled", cid, {"by": actor_did, "phase": "offer"})
         cs.webhook("contract.cancelled", c)
         return {"ok": True, "contract_id": cid, "status": "cancelled", "refund": "0"}
+    at = await cs.lock_contract(db, cid)      # V0686 86-DS: read anew under the lock, and claimed below in the same transaction
+    c = at.row
     if c["status"] not in ("agreed", "in_progress"):
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Contract is {c['status']}")
-    # §MCPTEST30 (2026-10-01): nobody cancels while a milestone is `releasing` (a release in flight, or a cross-registry
-    # stage held for admin with its funds already with the client): refund_remainder counts it as unreleased and would
-    # pay it a second time.
-    releasing = (await db.execute(text(
-        "SELECT COUNT(*) FROM contract_milestones WHERE contract_id=:c AND status='releasing'"),
-        {"c": cid})).scalar() or 0
-    if releasing:
-        raise HTTPException(status.HTTP_409_CONFLICT,
-                            detail="A milestone release is in flight; the contract cannot be cancelled until it settles")
+    # §MCPTEST30 (2026-10-01): nobody cancels while a milestone is `releasing` (a release under way, or a cross-registry
+    # stage held for admin with its funds already with the client). V0686 86-DS: nor while the client's units are still taken.
+    cs.refuse(at.no_exit())
     if is_client:
         # a client cannot cancel out from under submitted work — release it or reject→dispute
         submitted = (await db.execute(text(
@@ -758,12 +767,12 @@ async def cancel_as(db: AsyncSession, cid: str, actor_did: str) -> dict:
         "WHERE id=:c AND status IN ('agreed','in_progress')"), {"c": cid})
     if getattr(res, "rowcount", 0) == 0:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="No longer cancellable")
-    await cs.audit(db, cid, await cs.next_seq(db, cid), "cancelling", actor_did, {})
+    await cs.claim_end(db, cid, "cancelling", actor_did)
     await db.commit()
-    refunded = await cs.refund_remainder(db, c, leg="refund")
-    await cs.audit(db, cid, await cs.next_seq(db, cid), "cancelled", actor_did,
-                   {"refunded": str(refunded)})
-    await db.commit()
+    try:
+        refunded = await cs.refund_remainder(db, c, actor=actor_did)
+    except escrow.EscrowError as e:
+        raise HTTPException(e.status_code, detail=e.message)
     cs.emit("ContractCancelled", cid, {"by": actor_did, "refunded": str(refunded)})
     cs.webhook("contract.cancelled", c, {"refunded": str(refunded)})
     return {"ok": True, "contract_id": cid, "status": "cancelled", "refund": str(refunded)}
@@ -967,20 +976,27 @@ async def admin_resolve_contract(cid: str, body: ResolveIn,
     if not admin_credential(dev):   # D6-057 (§POCKETPAIR): an admin's scoped key (a paired phone, an MCP OAuth key) is not admin
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Admin only")
     c = await _must_load(db, cid)
+    cs.refuse_mirrored(c)
     if c["status"] != "disputed":
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Contract is {c['status']}, not disputed")
     if body.provider_pct > 0:   # V0682 82-FH: the provider's share of the client's escrow waits while the client is held
         from agentvault_registry.services import funds_hold as _fh
         await _fh.payout_gate(db, c["client_did"], c.get("payee_did") or c.get("provider_did"), "contract_resolve")
+        cs.refuse(await cs.share_waits(db, c, body.provider_pct))      # V0686 86-DS: a provider on another registry that cannot be paid now
+    at = await cs.lock_contract(db, cid)      # V0686 86-DS: read anew under the lock, and claimed in the same transaction
+    c = at.row
+    cs.refuse(at.no_exit())
     claimed = await db.execute(text(
         "UPDATE contracts SET status='completed', completed_at=now(), updated_at=now() "
         "WHERE id=:c AND status='disputed'"), {"c": cid})
     if getattr(claimed, "rowcount", 0) == 0:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="No longer disputed")
-    await cs.audit(db, cid, await cs.next_seq(db, cid), "resolving", f"admin:{dev.id}",
-                   {"provider_pct": body.provider_pct})
+    await cs.claim_end(db, cid, "resolving", f"admin:{dev.id}", {"provider_pct": body.provider_pct})
     await db.commit()
-    out = await cs.resolve_split(db, c, body.provider_pct, actor=f"admin:{dev.id}")
+    try:
+        out = await cs.resolve_split(db, c, body.provider_pct, actor=f"admin:{dev.id}")
+    except escrow.EscrowError as e:      # V0686 86-DS: the split stands and stays owed; the reaper ends it and closes the record
+        raise HTTPException(e.status_code, detail=e.message)
     # DDR wiring (2026-07-25): the split settled the money — close the linked dispute with the
     # ruling it implies (reputation folds; NO wallet compensation runs from this path, ever).
     ddr_ruling = await cs.close_linked_dispute(db, c, body.provider_pct, actor=f"admin:{dev.id}")
@@ -988,6 +1004,36 @@ async def admin_resolve_contract(cid: str, body: ResolveIn,
                {"resolution": out, "ddr_ruling": ddr_ruling})
     return {"ok": True, "contract_id": cid, "status": "completed",
             "ddr_ruling": ddr_ruling, **out}
+
+
+@router.post("/api/v1/admin/contracts/{cid}/milestones/{seq}/held-release",
+             summary="End a held release: the provider has the units, or they go back (admin)")
+async def admin_end_held_release(cid: str, seq: int, body: HeldReleaseIn,
+                                 dev: models.Developer = Security(require_admin_flag("admin_enforcement")),  # as the queue that offers it
+                                 db: AsyncSession = Depends(get_db)):
+    """
+    A release to a provider on another registry that stopped without a clear answer is held, because its units may have reached
+    the provider. End it in one of two ways. `paid`: the provider has the units, the milestone is released and nothing more goes
+    to the provider. `not_paid`: the units come back from the client's account to the escrow, and the milestone can be released
+    again; when the client no longer holds them, nothing changes. An ending that the ledger's own record of the transfer
+    contradicts is refused (409). When no record settles whether the provider has the units, the answer (409,
+    `held_release_unchecked`) names what may have carried them: look at the provider's account on its own registry, then send the
+    ending again with `checked`. While the ledger cannot be read nothing is changed (503). The first ending chosen is the only one;
+    sending it again is safe.
+    """
+    _require_enabled()
+    who = str(dev.id)
+    cs.refuse_mirrored(await _must_load(db, cid))
+    from agentvault_registry.services import held_release
+    from agentvault_registry.services.admin_audit import log_admin_action
+    try:
+        out = await held_release.end(db, cid, seq, body.ending, body.reason, actor=f"admin:{who}", checked=body.checked)
+    except escrow.EscrowError as e:
+        from agentvault_registry.services.ledger_unavailable import refusal_from_error
+        raise refusal_from_error(e) or HTTPException(e.status_code, detail=e.message)
+    await log_admin_action(db, action="contract.held_release.end", actor_id=who, target_type="contract", target_id=cid,
+                           details={**out, "reason": body.reason, "checked": body.checked})
+    return {"ok": True, **out}
 
 
 # ── P3: agent-discovery "Engage" — the card's engagement block mints a contract ──────────────

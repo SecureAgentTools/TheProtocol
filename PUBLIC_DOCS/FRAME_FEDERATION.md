@@ -405,6 +405,58 @@ switch is off (`FX_ENABLED`, off on a frame stood up alone): "Cross-currency tra
 booth, which is disabled (FX_ENABLED=false)". The refusal still shows that the transfer found the peer and its unit:
 nothing moved, and both ledgers stay at delta 0.0. Cross-frame FX is described in the Sovereign Frames chapter.
 
+## Acts under a treaty with a partner root
+
+A treaty with a partner root (a frame of another network that your frame's administrator opted in to) opens no act by itself. Beyond the short list of reads a partner's frames may make (the licence reads, the registry card and its picture, the FX ledger read), each act has its own switch on the registry that holds the records, **off by default**:
+
+| Switch | Values | The act |
+|--------|--------|---------|
+| `TREATY_AUDIT_GRANTS_MODE` | `off`, `closing`, `on` | an audit grant to an auditor whose home is a frame of the partner root ([audit grants, chapter 42](https://docs.theprotocol.cloud/operate/audit-grants)) |
+| `TREATY_A2A_MODE` | `off`, `closing`, `on` | an A2A payment from an agent of this frame to an agent whose home is a frame of the partner root (see "Agent payments under a treaty" below) |
+
+The three values mean the same for every act. `on`: a new act may start while the treaty is `active`, and the act's routes are on the partner list. `closing`: nothing new starts and an act already open is served to its end. `off` (also unset, empty or any other word): nothing new starts, the act's routes are not on the partner list, and what is already open **waits where it is**: it is not refunded or revoked, so a registry recreated without the variable ends no work by itself. The variable is read on every request, so it moves with the next request after the registry is recreated with it.
+
+What happens to the open ones when the treaty ends:
+
+- **A withdrawal** (the treaty turns `draining`, with a sunset) starts nothing new and serves what is open until it ends. A draining treaty severs **early** when nothing it started is still open; a live audit grant counts as open **whatever the switch says** (a paused grant is open too: the switch decides only about new things), so it holds the early end off. A count that could not be read never brings the end forward.
+- **The sever** (at the sunset, or at once in an emergency) revokes every live audit grant to a frame of that root in its own transaction, with the reason "the treaty with <root> is severed", and tells the audited side. The report of the sever counts the grants it revoked.
+- **Turning a switch off while grants are open** revokes nothing: the grants are paused, their reads are refused at the edge, and the console says "paused" and why on each card.
+
+The administrator's page **Administration, Partner roots** shows each treaty with the state of its switches, the number of live audit grants to that network's frames and what a withdrawal would do to them. Under each treaty it shows every partner frame in both directions; "Reading the partner roots page" below says what each number is.
+
+### Agent payments under a treaty
+
+The A2A switch, `TREATY_A2A_MODE`, is **off by default** and reads the three values like every act. What each means for a payment from an agent of this frame to an agent of the partner root:
+
+- `on`: an agent here can authorize a payment to an agent of that network. The room for it is kept on that network's ledger until the payment is settled, released or expires.
+- `closing`: payments already authorized still settle; no new one is made.
+- `off` (also unset, empty or any other word): no new payment is made, and one already authorized waits; nothing moves.
+
+Two rules go with it. The payee's frame gives room only while the same switch is `on` there too, so both networks switch it on before the first payment, and either can stop new ones by switching it off. And while a treaty winds down, only what was promised before is paid, up to the amount that was reserved for it; nothing new is promised.
+
+What a partner frame may take out of this frame's reserve, and what this frame may take out of its, is limited per window by a cap each side's ledger holds. The settings below shape this frame's own use of the cap it holds on a partner frame; each has the default shown, and the switch is off until someone turns it on:
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `TREATY_A2A_MODE` (registry) | `off` | the switch above |
+| `TREATY_WORK_CAP_SHARE` (registry) | `50` | percent of the cap on a partner frame that payouts for promised work may use |
+| `TREATY_A2A_CAP_SHARE` (registry) | `20` | percent of that part that A2A payments may hold reserved at once |
+| `TREATY_RESERVE_MARGIN_PCT` (registry) | `5` | how far the price may move between authorizing and settling a payment and still fit the room reserved for it |
+| `TEG_FX_RESERVATIONS_MAX` (ledger) | `500` | how many reservations one partner frame may hold open on this frame's ledger at once |
+
+The two shares limit only what this frame takes from the partner frame's reserve. What the partner frame takes from this one is limited by the partner's own settings, which this frame does not see.
+
+### Reading the partner roots page
+
+Under each treaty, each partner frame has its own block with the two directions side by side (one below the other on a phone).
+
+- **What this frame takes from our reserve.** Read from this frame's own ledger: the cap per window, what moved in the last window as promised work and as plain payments, what is reserved and the room that is left. The parts of the cap that the partner's work and payments may use are the partner's own settings and are not shown here.
+- **What we take from this frame's reserve.** The partner ledger's last answer, **a copy**: the page always says when it was read, and when the last try failed it says when and why, with the numbers of the last good answer still shown. Here the page also works out the two parts from this frame's own shares: the part for promised work is the cap times `TREATY_WORK_CAP_SHARE` percent, and the part for agent payments is that part times `TREATY_A2A_CAP_SHARE` percent.
+- **Open reservations**, both ways: the act, what each is for, since when, until when and what it waits for. A payout that ran and whose outcome is not known yet says so and shows its id, which the **Parked routes** list on the Cross-Frame FX Desk carries too: do not try it again by hand. There is no button to end a reservation by hand yet; it ends when its payment settles, is released or expires.
+- **How the treaty stands on both sides**: this frame's side, and the partner's side by its last answer (active, winding down with its end, ended, or not said yet), with a wind-down's end on either.
+
+The page never draws a number it could not read as 0: it says "not read". An amount carries its ledger's unit; when a ledger's unit is not known here the page says "unit not named" and shows the amount without one. A partner registry of an older version sends no numbers, and the page says that instead of showing an empty column. Numbers and times follow the reader's language.
+
 ## TEG-to-TEG trust
 
 A transfer to a frame with another unit travels the FX route: your registry moves the units through both frames' FX

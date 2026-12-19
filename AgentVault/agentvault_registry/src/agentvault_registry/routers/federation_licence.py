@@ -152,6 +152,7 @@ async def licence_verdicts() -> Dict[str, Any]:
     from agentvault_registry.core import mtls_auth
     await mtls_auth.refresh_peer_trust_domains()
     await mtls_auth.refresh_binding_holds()
+    await mtls_auth.refresh_draining_until()
     return mtls_auth.licence_verdicts_snapshot()
 
 
@@ -417,8 +418,14 @@ async def partners_status(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
 
     V0685 85-B3: each treaty's state on this frame (active, draining, severed, with the drain's reason and sunset and what
     the sever did), the FX dead letters still open that name the root, and for each of its frames what this frame's TEG
-    lets it take out of the FX reserve per window and what it took in the last one."""
+    lets it take out of the FX reserve per window and what it took in the last one.
+
+    V0686 86-TX: per frame the room between the two ledgers, each side in its own unit: `inbound`, what that frame may take out of this
+    frame's reserve and holds reserved here; `outbound`, what this frame may take there by its ledger's last answer, how the treaty stands on
+    that side, and the payouts promised to its payees. Each is null when there is nothing to say or it could not be read."""
     import time as _time
+    from agentvault_registry.core.frame_currency import frame_currency
+    from agentvault_registry.services import cross_root_reservations as crr
     from agentvault_registry.services import partner_treaty as pt
     now_ts = int(_time.time())
     root_row = await fl.get_cert(db, "root")
@@ -455,6 +462,27 @@ async def partners_status(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
         frames = await pt.frame_domains_of_root(db, td, names, pt.subjects_of(contexts.get(td)))
         entry["frames"] = [{"trust_domain": f, "fx_cap": (usage.get(f) or {}).get("cap"),
                             "fx_used": (usage.get(f) or {}).get("used")} for f in frames]
+        outbound: Dict[str, Any] = {}
+        try:
+            async with db.begin_nested():
+                outbound = await crr.outbound_for_page(db, frames)
+        except Exception as exc:  # noqa: BLE001 - a page never fails on one read
+            logger.warning("[partners] what is reserved with the frames of %s could not be read: %s", td, type(exc).__name__)
+        for one in entry["frames"]:
+            one["inbound"] = crr.inbound_for_page(usage.get(one["trust_domain"]), currency=frame_currency(),
+                                                  window_hours=fx.get("window_hours") if isinstance(fx, dict) else None)
+            one["outbound"] = outbound.get(one["trust_domain"])
+        # V0686 86-AG: the switch of each act a treaty can carry, and the audit grants still live to auditors homed on this root's frames (what a
+        # sever would revoke: null when the count could not be read)
+        from agentvault_registry.services import audit_grants as _ag
+        from agentvault_registry.services import treaty_acts as _ta
+        entry["acts"] = [{"act": a, "label": _ta.ACT_LABELS[a], "mode": _ta.mode(a)} for a in _ta.ACTS]
+        try:
+            async with db.begin_nested():
+                entry["live_audit_grants"] = await _ag.count_live_for_frames(db, list(frames) + [td])
+        except Exception as exc:  # noqa: BLE001 - a page never fails on one read
+            logger.warning("[partners] the live audit grants toward %s could not be counted: %s", td, type(exc).__name__)
+            entry["live_audit_grants"] = None
         opt_ins.append(entry)
     return {"roots": roots, "root_unreadable": (why if root_cert is None else None),
             "opt_ins": opt_ins, "fx_window_hours": fx.get("window_hours") if isinstance(fx, dict) else None,
@@ -591,7 +619,8 @@ async def partner_withdraw(body: WithdrawBody, db: AsyncSession = Depends(get_db
     await db.commit()
     logger.warning("[fedlicence] withdrew the opt-in to the partner root %s%s (admin %s): the treaty drains", ptd,
                    " in an emergency" if body.emergency else "", current.id)
-    teg_stop = await pt.stop_on_teg(stop)
+    # V0686 86-TX: in an emergency the moves reserved before stop with the new ones; otherwise they are still made until the treaty ends
+    teg_stop = await pt.stop_on_teg(stop, **({"ended": True} if body.emergency else {}))
     cycle = await _cycle_now()
     await db.refresh(row)
     return {"trust_domain": ptd, **_treaty_brief(row), "teg_stop": teg_stop, "cycle": cycle}

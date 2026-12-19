@@ -300,6 +300,11 @@ async def startup_event():
             await conn.execute(text(
                 "DROP INDEX IF EXISTS idx_aggregate_timestamp"
             ))
+            # V0686 86-E1: the copy's local insert order (the sequence, the column and its default; catalog-only, and only when one is
+            # missing). The index is built by hand on an existing store (migrations/005_foreign_events_local_seq.sql).
+            from .services import foreign_local_seq as _fls
+            if await _fls.ensure(conn):
+                logging.info("foreign_events.local_seq: sequence, column and default are in place")
             logging.info("Schema migrations complete (this worker held the advisory lock)")
 
     # Phase 1 Scaling: Materialized balance views (trigger-maintained).

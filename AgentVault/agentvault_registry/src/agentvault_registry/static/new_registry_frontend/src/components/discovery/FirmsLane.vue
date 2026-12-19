@@ -21,7 +21,7 @@ import Icon from '@/components/Icon.vue'
 import { useI18n } from '@/composables/useI18n'
 import { apiClient } from '@/services/api/client'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
-import { AGENTS_NONE_WHY, agentsWorkIsNone } from '@/services/firmCounts'
+import { AGENTS_NONE_WHY, agentsNoneText, agentsWorkIsNone } from '@/services/firmCounts'
 import { firmBountyDoor } from './firmBountyDoor'
 // V0670 70-V5: the federation's firms beside this registry's own, drawn by the one rule the directory beside the open books reads too
 import { loadFederatedFirms } from '@/services/federatedFirms'
@@ -181,6 +181,8 @@ onMounted(load)
               <span class="fl-stat"><strong>{{ f.byAgents.jobs }}</strong></span>
               <span class="fl-stat"><strong>{{ f.byAgents.commissioned }}</strong></span>
             </template>
+            <!-- 86-FW: no work for others in the headline, but the agents' work sits in the split (in-house, not stated): it is said, with its group, never "none yet" -->
+            <span v-else-if="agentsNoneText(f.byAgents, tp)" class="fl-stat fl-none" data-testid="fl-members-split">{{ agentsNoneText(f.byAgents, tp) }}</span>
             <span v-else class="fl-stat fl-stat--zero fl-none" data-testid="fl-members-none">{{ t('firmsLane.agentsNone', 'none yet') }} · {{ t('firmsLane.agentsWhy', AGENTS_NONE_WHY) }}</span>
           </div>
           <div v-else-if="byAgentsNotStated(f)" class="fl-srow fl-members fl-members--unstated" data-testid="fl-members-unstated"

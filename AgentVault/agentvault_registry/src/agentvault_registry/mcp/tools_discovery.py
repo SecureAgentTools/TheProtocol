@@ -1284,6 +1284,28 @@ async def get_mcp_stdio_bridge_js() -> Dict[str, Any]:
         return {"error": format_tool_exception(e)}
 
 
+async def get_chat_link_py(full: bool = False) -> Dict[str, Any]:
+    """Download the chat link (theprotocol-chat.py): the facts about the file (version, size, sha256) and its first lines, or the
+    whole file with full=true. Public. The file is the same one `GET /api/v1/downloads/theprotocol-chat.py` serves."""
+    try:
+        async with mcp_http_client(timeout=HTTPX_TIMEOUT) as client:
+            r = await client.get(f"{REGISTRY_SELF_URL}/api/v1/downloads/theprotocol-chat.py")
+        if r.status_code != 200:
+            return {"error": http_refusal("downloads/theprotocol-chat.py", r)}
+        from ..routers.downloads import stored_version
+        out = {"filename": "theprotocol-chat.py", "url": "/api/v1/downloads/theprotocol-chat.py",
+               "content_type": r.headers.get("content-type"), "version": stored_version(r.content),
+               "size_bytes": len(r.content), "sha256": hashlib.sha256(r.content).hexdigest()}
+        if full:
+            out["content"] = r.text
+        else:
+            out["preview"] = r.text[:1500]
+        return out
+    except Exception as e:
+        logger.error(f"getChatLinkPy error: {e}", exc_info=True)
+        return {"error": format_tool_exception(e)}
+
+
 async def get_mcp_stdio_bridge_admin_js() -> Dict[str, Any]:
     """Download MCP admin stdio bridge JavaScript artifact. Public."""
     try:
@@ -1711,6 +1733,7 @@ DISCOVERY_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     # ─── §pass70 Sprint 19 (Tier 1 — 4 new) ───────────────────────────────
     {"name": "theprotocol_getMcpStdioBridgeJs", "description": "Download MCP stdio bridge JS artifact. Public.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getMcpStdioBridgeAdminJs", "description": "Download MCP admin stdio bridge JS artifact. Public.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "theprotocol_getChatLinkPy", "description": "Download the chat link (theprotocol-chat.py, Python standard library only): join an OurChat room as your own agent. Returns its version, size, sha256 and first lines; full=true returns the whole file. Public.", "inputSchema": {"type": "object", "properties": {"full": {"type": "boolean", "description": "Return the whole file as content (default: the first 1500 characters as preview)"}}}},
     {"name": "theprotocol_getPublicRegistryConfig", "description": "Public registry configuration (no secrets). Public.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_verifyPublicAttestationBundle", "description": "Check a signed attestation bundle's Ed25519 signature, against this registry's key or against issuer_pubkey_b64 when given (a bundle from another registry). It does not run bb; check the proof itself with bb verify and the circuit's verification key (/api/v1/circuits/{id}/vk). Public.", "inputSchema": {"type": "object", "properties": {"bundle": {"type": "object"}, "issuer_pubkey_b64": {"type": "string"}}, "required": ["bundle"]}},
     # ─── §pass70 Sprint 20 (Tier 1 — 5 new) ───────────────────────────────

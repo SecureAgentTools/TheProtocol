@@ -20,7 +20,7 @@ const internalIds = internal.map((c) => c.id)
 
 describe('the declared order lists every chapter file once', () => {
   it('every oracle/NN_*.md is in _order.json exactly once (in a section, or internal), and every listed id has a file', () => {
-    expect(declared.length).toBe(47)                                              // V0676 76-DG: 42 and 43 published, and the two guides 44 and 45, all in Operate; V0685 85-LC6: 46, Downloads, in Reference
+    expect(declared.length).toBe(48)                                              // V0676 76-DG: 42 and 43 published, and the two guides 44 and 45, all in Operate; V0685 85-LC6: 46, Downloads, in Reference; 86-CL: 47, the chat link, ends Build
     expect([...declared, ...internalIds].sort()).toEqual(fileIds)                 // same set, and sorting shows a duplicate as a longer list
     expect(new Set([...declared, ...internalIds]).size).toBe(declared.length + internalIds.length)
   })
@@ -57,7 +57,8 @@ describe('the console follows it', () => {
     expect(neighbours(chapters, '38')).toMatchObject({ prev: { id: '23' }, next: { id: '46' } })       // Release Notes sits in Reference, not a stray in Build
     expect(neighbours(chapters, '46')).toMatchObject({ prev: { id: '38' }, next: null })       // V0685 85-LC6: Downloads is the last of Reference
     expect(neighbours(chapters, '40')).toMatchObject({ prev: { id: '39' }, next: { id: '41' } })
-    expect(neighbours(chapters, '41')).toMatchObject({ prev: { id: '40' }, next: { id: '16' } })    // the end of Build leads into Operate, not into a stray chapter
+    expect(neighbours(chapters, '41')).toMatchObject({ prev: { id: '40' }, next: { id: '47' } })
+    expect(neighbours(chapters, '47')).toMatchObject({ prev: { id: '41' }, next: { id: '16' } })    // the end of Build leads into Operate, not into a stray chapter
   })
   it('a section without a defined chapter, or a chapter without an id, is refused when the table is built', () => {
     expect(() => orderChapters([{ id: '00' }], { sections: [{ name: 'Learn', front: [], ids: ['00', '01'] }] })).toThrow(/01/)
@@ -77,7 +78,7 @@ describe('an unknown chapter id says so', () => {
     expect(resolveChapter(chapters, '')).toMatchObject({ unknown: false, chapter: { id: '00' } })
   })
   it('an id that is no chapter is unknown, and says what was asked (the page then shows the notice and the list)', () => {
-    expect(resolveChapter(chapters, '47')).toMatchObject({ unknown: true, asked: '47', chapter: { id: '00' } })     // V0685 85-LC6: 46 is a chapter now (Downloads)
+    expect(resolveChapter(chapters, '48')).toMatchObject({ unknown: true, asked: '48', chapter: { id: '00' } })     // V0685 85-LC6: 46 is a chapter now (Downloads); 86-CL: so is 47
     expect(resolveChapter(chapters, 'abc')).toMatchObject({ unknown: true, asked: 'abc' })
   })
 })

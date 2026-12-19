@@ -162,7 +162,7 @@ def test_a_refused_flare_charge_is_503_and_its_row_failed(teg_answers):
 SITES = {
     # module: how many times its source asks refusal_from_error (each guarded catch, plus its import where module-level)
     "agentvault_registry.routers.contract_templates": 2,    # the purchase's deposit and (V0669 T1b) its payout
-    "agentvault_registry.routers.contracts_v2": 1,
+    "agentvault_registry.routers.contracts_v2": 3,          # the accept's deposit and (V0686 86-DS) the release and a held one's ending
     "agentvault_registry.routers.contracts": 2,
     "agentvault_registry.services.reputation_bond": 1,
     "agentvault_registry.routers.guild": 5,          # V0677 77-A10: _post_order's escrow after a test named at posting asks it too

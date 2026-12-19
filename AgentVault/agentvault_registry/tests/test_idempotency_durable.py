@@ -79,6 +79,12 @@ class FakeRedis:
 
     async def eval(self, script, numkeys, *args):
         self._call("eval")
+        if script == cache._STOPPED_LUA:
+            ck, beat, claim = args
+            if self._alive(ck) != claim or self._alive(beat) is not None:
+                return 0
+            del self.data[ck]
+            return 1
         assert script == cache._CLAIM_LUA and numkeys == 2
         k1, k2, claim, ttl, token, beat_ttl = args
         if self._alive(k1) is not None:
@@ -261,6 +267,51 @@ def test_a_key_given_back_runs_again_and_leaves_no_row(redis, copy):
     assert (SCOPE, DK) not in copy.rows
     w = _Work(answer=ANSWER)
     assert _run(_attempt(w)) == ("ran", ANSWER) and w.runs == 1
+
+
+def _give_back():
+    return _run(cache.give_back_stopped(SCOPE, "k1", (CALLER,), (BODY,)))
+
+
+@pytest.mark.parametrize("evicted", [False, True])
+def test_a_stopped_claim_is_given_back_in_both_stores(redis, copy, evicted):
+    """Its caller knows that nothing moved. A claim only the copy has is taken as stopped when the copy reads it so, never before."""
+    a = _run(cache.begin_attempt(SCOPE, "k1", BODY, principal=CALLER))
+    a.mark_dispatched()
+    if evicted:
+        _evict(redis)
+        assert _give_back() is False and (SCOPE, DK) in copy.rows, "it may be running: Redis lost the beat with the claim"
+        redis.now += cache.DURABLE_CLAIM_RUNNING_S - 1
+        assert _give_back() is False
+        redis.now += 1
+    else:
+        assert _give_back() is False, "its beat runs"
+        redis.now += cache.IDEMPOTENCY_BEAT_TTL_SECONDS + 1
+    assert _give_back() is True and (SCOPE, DK) not in copy.rows and CK not in redis.data
+    w = _Work(answer=ANSWER)
+    assert _run(_attempt(w)) == ("ran", ANSWER) and w.runs == 1
+
+
+@pytest.mark.parametrize("state", ["answer", "error"])
+def test_an_evicted_answer_is_never_given_back(redis, copy, state):
+    if state == "answer":
+        _run(_attempt(_Work(answer=ANSWER)))
+    else:
+        with pytest.raises(HTTPException):
+            _run(_attempt(_Work(raises=HTTPException(status_code=502, detail="the leg's answer was lost (outcome not known)"))))
+    _evict(redis)
+    redis.now += cache.DURABLE_CLAIM_RUNNING_S + 1
+    assert _give_back() is False and copy.rows[(SCOPE, DK)]["state"] == state
+
+
+def test_a_claim_whose_copy_cannot_be_taken_back_stays(redis, copy):
+    """The copy first: a claim only Redis gave back would come back from the copy as ended without an answer."""
+    _run(cache.begin_attempt(SCOPE, "k1", BODY, principal=CALLER)).mark_dispatched()
+    redis.now += cache.IDEMPOTENCY_BEAT_TTL_SECONDS + 1
+    copy.fail = {"release"}
+    assert _give_back() is False and CK in redis.data and (SCOPE, DK) in copy.rows
+    copy.fail = set()
+    assert _give_back() is True
 
 
 def test_another_body_under_an_evicted_key_is_refused(redis, copy):

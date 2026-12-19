@@ -1053,14 +1053,14 @@ class Runner:
             # §NIGHTPROV: the pair's sandbox shape, derived here and never taken from a caller: the tester runs against
             # the frame itself (the docker socket, his "tester keeps socket"), both frames share the job's fixture set
             # and one identity net the job created, and b federates with a (FX pool and all, standup_federate.py)
+            # V0686 86-NW: the frame advertises the driver's default bundle endpoint, the public host and the published
+            # port, so a peer's public intake takes its invitation (it refuses a compose-internal name). Inside the
+            # pair, where a container cannot reach the published port of a SPIRE server it shares a network with (the
+            # hairpin falls to the docker proxy and ufw drops it on INPUT, measured 2026-09-27 14:36Z), the federate
+            # step names the server by its container name itself (standup_federate.invitation_bundle_url and
+            # align_relationships)
             argv += ["--tester-self", "--tester-fixture-secrets", self.nightly_fixtures(nightly["pair"]),
-                     "--identity-net", f"{nightly['pair']}-identity", "--identity-net-external",
-                     # the bundle endpoint by its name on the pair's identity net. The driver's default since §F6 A4 is
-                     # the public host and the published port, which a container on this host cannot reach when it
-                     # shares a network with the SPIRE server behind that port (the hairpin falls to the docker proxy,
-                     # and ufw drops it on INPUT): measured 2026-09-27 14:36Z, nt260927x1b's invitation probe to
-                     # https://nt260927x1a.theprotocol.cloud:8515/ timed out while nt260927x1a-spire-server:8443 answered
-                     "--bundle-public-url", f"https://{name}-spire-server:8443/"]
+                     "--identity-net", f"{nightly['pair']}-identity", "--identity-net-external"]
             if self.cfg.nightly_registry_workers and "registry_workers" not in spec:   # 85-WK: a request's own count wins
                 argv += ["--registry-workers", str(self.cfg.nightly_registry_workers)]
             if nightly.get("federate_with"):

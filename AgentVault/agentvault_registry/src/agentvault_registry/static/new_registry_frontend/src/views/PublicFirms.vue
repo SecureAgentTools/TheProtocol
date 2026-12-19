@@ -137,7 +137,7 @@ import ViewAmbient from '@/components/common/ViewAmbient.vue'
 import apiClient from '@/services/api/client'
 import OrgDirectory from '@/components/organizations/OrgDirectory.vue'
 import { safeLogo } from '@/services/orgMark'
-import { agentsWork, agentsWorkIsNone, AGENTS_NONE_WHY } from '@/services/firmCounts'
+import { agentsWork, agentsWorkIsNone, agentsNoneText, AGENTS_NONE_WHY } from '@/services/firmCounts'
 import { useRoute } from 'vue-router'
 import { loadFederatedFirms } from '@/services/federatedFirms'
 import { firmSplit, hasOtherWork, totalJobs } from '@/services/trackRecord/workSplit'
@@ -223,7 +223,12 @@ function agentsOf(r: FirmRecord) { return agentsWork(r.member_work) }
 function agentsLine(r: FirmRecord): string {
   const w = agentsOf(r)
   if (!w) return ''
-  if (agentsWorkIsNone(w)) return `${t('publicFirms.agentsNone', 'By its agents: none yet.')} ${t('publicFirms.agentsWhy', AGENTS_NONE_WHY)}`
+  if (agentsWorkIsNone(w)) {
+    // 86-FW: no work for others in the headline, but the agents' work sits in the split (in-house, not stated): said, with its group
+    const other = agentsNoneText(w, tp)
+    if (other) return tp('publicFirms.agentsOther', 'By its agents: {rest}.', { rest: other })
+    return `${t('publicFirms.agentsNone', 'By its agents: none yet.')} ${t('publicFirms.agentsWhy', AGENTS_NONE_WHY)}`
+  }
   return tp('publicFirms.agentsWork', 'By its agents: {d} jobs delivered, {c} commissioned', { d: w.jobs, c: w.commissioned })
 }
 

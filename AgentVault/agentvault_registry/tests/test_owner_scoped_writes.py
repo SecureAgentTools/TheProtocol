@@ -269,13 +269,13 @@ def test_the_deliverable_is_the_parties(monkeypatch, dev, db_kw, sees):
 # ── the contract cancel doors ────────────────────────────────────────────────────────────────────────────────────────
 
 def _contract_db(milestones, status="in_progress"):
-    c = {"id": "c1", "client_did": "did:client", "provider_did": "did:provider", "status": status}
+    c = {"id": "c1", "origin_surface": "direct", "client_did": "did:client", "provider_did": "did:provider", "status": status}
 
     def handler(sql, p):
-        if "GROUP BY status" in sql:
-            return _R(rows=[(k, v) for k, v in milestones.items() if v])
-        if "status='releasing'" in sql and "COUNT" in sql:
-            return _R(scalar=milestones.get("releasing", 0))
+        if "FROM contracts WHERE id=:c FOR NO KEY UPDATE" in sql:      # V0686 86-DS: the row is locked, then the releases are read
+            return _R(row={**c, "setting_aside": False})
+        if "m.status = 'releasing'" in sql:
+            return _R(rows=[(1, False)] if milestones.get("releasing") else [])
         if "status='submitted'" in sql and "COUNT" in sql:
             return _R(scalar=milestones.get("submitted", 0))
         return _R()

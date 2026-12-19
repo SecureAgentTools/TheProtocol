@@ -20,6 +20,7 @@ from fastapi import HTTPException
 from agentvault_registry.routers import a2a_payment as ap
 from agentvault_registry.services import enforcement_propagation as ep
 from agentvault_registry.services import reputation_bond as rb
+from tests._doubles import no_partner_frames
 
 _DID = "did:theprotocol:sandbox-a.theprotocol.cloud:d506dd2e-ea2c-4908-9833-3e368f30abb5"
 
@@ -94,6 +95,7 @@ def test_the_enforcement_gate_applies_decide(monkeypatch, counted, mode, standin
 
 
 def test_payee_refusal_asks_the_bond_then_enforcement(monkeypatch):
+    no_partner_frames(monkeypatch)
     order = []
 
     def _decider(name, why):
@@ -117,6 +119,8 @@ def test_payee_refusal_asks_the_bond_then_enforcement(monkeypatch):
 
 def test_authorize_refuses_with_the_sentence_the_preview_says(monkeypatch, counted):
     """The real decisions under enforce: authorize's 403 is the preview's sentence, word for word."""
+    no_partner_frames(monkeypatch)
+
     async def _no(db, did):
         return False
 

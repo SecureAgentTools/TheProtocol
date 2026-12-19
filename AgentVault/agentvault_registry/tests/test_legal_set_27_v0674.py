@@ -51,40 +51,37 @@ def _version(text: str, page: str) -> str:
 
 def test_the_versions_are_the_set_27_in_both_places_and_the_untouched_pages_stay():
     """V0683 moved the set to 2.8 (the Privacy Policy 2.6 alone; tests/test_legal_set_28_v0683.py pins the set, the Privacy Policy and the dates).
-    What set 2.7 fixed of its other pages stays true."""
+    V0685 moved it to 2.9: the Federation Operator Terms 1.4 and the Software License Notice 2.6; V0686 put the Terms 2.7 and the Risk Notice 2.5 into the same
+    set (tests/test_legal_set_29_v0685.py pins them). What set 2.7 fixed of its other pages stays true."""
     from agentvault_registry.config import settings
-    assert lv.TOS_VERSION == settings.TOS_VERSION == "2.6"
-    assert (_version(EN, "terms"), _version(DE, "terms")) == ("2.6", "2.6")
-    assert (_version(EN, "disclaimer"), _version(DE, "disclaimer")) == ("2.4", "2.4")
-    assert _version(EN, "operators") == "1.3"
-    assert lv.OPERATOR_TERMS_SET_VERSION == "2.7"                      # the Operator Terms changed (§ 4.4, § 4.11): operators accept them again
-    assert lv.ACCEPTABLE_DOCUMENTS["terms"] == "2.6" and lv.ACCEPTABLE_DOCUMENTS["operators"] == "2.7"
+    assert lv.TOS_VERSION == settings.TOS_VERSION == "2.7"                                # the Terms 2.6 came with set 2.7; set 2.9 (V0686) moved them to 2.7
+    assert (_version(EN, "terms"), _version(DE, "terms")) == ("2.7", "2.7")
+    assert (_version(EN, "disclaimer"), _version(DE, "disclaimer")) == ("2.5", "2.5")     # 2.4 was set 2.7's; set 2.9 put the safety sentence in
+    assert lv.ACCEPTABLE_DOCUMENTS["terms"] == "2.7"                                      # the Operator Terms moved again in set 2.9 (1.4)
     for page, v in (("dpa", "2.3"), ("sla", "2.3"), ("evaluation", "1.1"), ("imprint", "2.3")):
         assert _version(EN, page) == v, page                           # every other page keeps its version
     # 74-LW changed the wording of these two (no token word): a changed legal text does not keep a published version number. Neither is an accepted
     # document (ACCEPTABLE_DOCUMENTS: terms, operators, age18), so nobody is asked again; they take effect on publication like the Privacy Policy.
     assert (_version(EN, "cookies"), _version(DE, "cookies")) == ("2.4", "2.4")
-    assert _version(EN, "license") == "2.5"
     assert set(lv.ACCEPTABLE_DOCUMENTS) == {"terms", "operators", "age18"}
 
 
 def test_one_pair_of_dates_thirty_days_apart_in_step_and_in_both_languages():
     """V0683 (set 2.8) keeps set 2.7's pair under its own names: the Terms and the Operator Terms take effect on EFFECTIVE_27 (served as their own day,
-    core/legal_versions.TERMS_EFFECTIVE), and the pages 2.7 changed and 2.8 did not keep PUBLISHED_27."""
+    core/legal_versions.TERMS_EFFECTIVE), and the pages 2.7 changed and 2.8 did not keep PUBLISHED_27. Set 2.9 (V0685 held, V0686) gives the Terms, the Operator
+    Terms, the Risk Notice and the Software License Notice set 2.9's days (tests/test_legal_set_29_v0685.py); the Cookie Policy keeps set 2.7's."""
     pub, eff = dt.date(2026, 11, 26), dt.date(2026, 12, 26)
     assert eff - pub == dt.timedelta(days=30)
     label = lambda d: f"{d.day} {d.strftime('%B')} {d.year}"          # noqa: E731
-    assert lv.TERMS_EFFECTIVE == eff.isoformat() and lv.TERMS_EFFECTIVE_LABEL == label(eff)
-    assert _const(EN, "PUBLISHED_27") == label(pub) and _const(EN, "EFFECTIVE_27") == label(eff)
-    for page in ("terms", "operators"):
-        assert re.search(r"effectiveDate: EFFECTIVE_27\b", _page(EN, page)), page
-    for page in ("disclaimer", "cookies", "license"):                          # wording changed in set 2.7 (74-LW), not accepted documents: effective on publication
-        assert re.search(r"effectiveDate: PUBLISHED_27\b", _page(EN, page)), page
+    assert _const(EN, "PUBLISHED_27") == label(pub) and _const(EN, "EFFECTIVE_27") == label(eff)     # the day set 2.7 took (the change log names it)
+    assert re.search(r"effectiveDate: EFFECTIVE_29\b", _page(EN, "terms")) and lv.TERMS_EFFECTIVE == lv.EFFECTIVE   # the Terms 2.7 took set 2.9's day
+    assert re.search(r"effectiveDate: LEGAL_PUBLISHED\b", _page(EN, "disclaimer"))                  # the Risk Notice 2.5: on publication
+    assert re.search(r"effectiveDate: PUBLISHED_27\b", _page(EN, "cookies"))                        # wording changed in set 2.7 (74-LW), not accepted: effective on publication
     assert re.search(r"effectiveDate: PUBLISHED_27_DE\b", _page(DE, "cookies"))
     assert _const(DE, "EFFECTIVE_27_DE") == f"{eff.day}. {MONTHS_DE[eff.month - 1]} {eff.year}"
     assert _const(DE, "PUBLISHED_27_DE") == f"{pub.day}. {MONTHS_DE[pub.month - 1]} {pub.year}"
-    assert re.search(r"effectiveDate: EFFECTIVE_27_DE\b", _page(DE, "terms"))
-    assert re.search(r"effectiveDate: PUBLISHED_27_DE\b", _page(DE, "disclaimer"))
+    assert re.search(r"effectiveDate: EFFECTIVE_29_DE\b", _page(DE, "terms"))                        # set 2.9's day (tests/test_legal_set_29_v0685.py)
+    assert re.search(r"effectiveDate: PUBLISHED_29_DE\b", _page(DE, "disclaimer"))
 
 
 def test_operator_terms_411_says_what_the_draft_says():

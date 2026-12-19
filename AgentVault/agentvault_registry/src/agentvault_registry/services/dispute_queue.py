@@ -5,7 +5,9 @@ in `disputed` (the contract reaper files no record, by design D6-443, and POST /
 screen). The queue lists:
 - every OPEN dispute record (with the order or contract it is about and what is at stake);
 - every Guild order in `disputed` with no open record, and every contract in `disputed` with no open record (a Guild
-  order's contract mirror is the order's, never listed twice).
+  order's contract mirror is the order's, never listed twice);
+- every move of a contract's units that is held, or has not ended by itself within the hour (services/held_release, V0686):
+  a held release names the endings an administrator can choose for it.
 file_record() gives an order or a contract without one its record (filed by the system, linked), so every dispute is
 ruled from the same screen, by the same rules, through the same settlement authority.
 """
@@ -60,8 +62,8 @@ async def queue(db: AsyncSession) -> Dict[str, Any]:
                       "opened_at": _iso(o["created_at"])})
     contracts = (await db.execute(text(
         "SELECT c.id, c.title, c.client_did, c.provider_did, c.currency, c.dispute_id, c.updated_at, "
-        "(SELECT COALESCE(SUM(m.amount),0) FROM contract_milestones m WHERE m.contract_id = c.id "
-        " AND m.status NOT IN ('released','cancelled')) AS remainder "
+        "CASE WHEN c.escrow_ref IS NULL THEN 0 ELSE (SELECT COALESCE(SUM(m.amount),0) FROM contract_milestones m "
+        " WHERE m.contract_id = c.id AND m.status NOT IN ('released','cancelled','releasing')) END AS remainder "
         "FROM contracts c LEFT JOIN disputes d ON CAST(d.id AS TEXT) = c.dispute_id "
         "WHERE c.status = 'disputed' AND c.origin_surface <> 'guild' "
         "AND (c.dispute_id IS NULL OR d.id IS NULL OR d.status <> 'OPEN') ORDER BY c.updated_at"))).mappings().all()
@@ -72,12 +74,30 @@ async def queue(db: AsyncSession) -> Dict[str, Any]:
                       "at_stake": {"amount": str(c["remainder"]), "currency": c["currency"],
                                    "what": "the contract's unreleased escrow"},
                       "opened_at": _iso(c["updated_at"])})
+    from . import held_release
+    for w in await held_release.waiting(db):
+        why = SENT_ON if w["what"] == "release" and w["held"] and w["away"] else WAITS[(w["what"], bool(w["held"]))]
+        items.append({"kind": "held", "id": w["id"] if w["seq"] is None else f"{w['id']}:m{w['seq']}", "dispute_id": None,
+                      "title": w["title"], "complainant_did": w["client_did"], "defendant_did": w["provider_did"],
+                      "contract_ref": w["id"], "seq": w["seq"], "endings": w["endings"], "reason": None, "reason_text": why,
+                      "at_stake": {"amount": str(w["amount"]), "currency": w["currency"], "what": "the contract's escrow"},
+                      "opened_at": _iso(w["since"])})
     names = await names_for(db, [x for i in items for x in (i.get("complainant_did"), i.get("defendant_did")) if x])
     for i in items:
         i["complainant_name"] = names.get(i.get("complainant_did"))
         i["defendant_name"] = names.get(i.get("defendant_did"))
-    counts = {k: sum(1 for i in items if i["kind"] == k) for k in ("dispute", "guild", "contract")}
+    counts = {k: sum(1 for i in items if i["kind"] == k) for k in ("dispute", "guild", "contract", "held")}
     return {"items": items, "counts": counts, "total": len(items)}
+
+
+# V0686 86-DS: why a move of a contract's units stands here, by what it is and whether it is held for an administrator
+WAITS = {("release", True): "The release stopped, and the ledger shows another amount for it than was due",
+         ("release", False): "The release has not ended yet. The registry tries again by itself",
+         ("end", True): "The contract has ended, and the ledger shows another amount for its last payout than was due",
+         ("end", False): "The contract has ended, and its last payout is not confirmed yet. The registry tries again by itself",
+         ("accept", True): "The ledger shows another amount than the client was to set aside",
+         ("accept", False): "The client's units are still being set aside. The registry tries again by itself"}
+SENT_ON = "The release to another registry stopped, and its units may have reached the provider"
 
 
 class QueueRefused(ValueError):

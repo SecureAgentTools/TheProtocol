@@ -338,6 +338,8 @@ async def accept_contract(
                     "registry accepts there (POST /api/v1/contracts/v2/{cid}/accept), which carries it here.")
         )
     c = await _resolve(db, contract_id)
+    if c and c["provider_did"] == current_agent.did:
+        cs.refuse_mirrored(c)      # V0686 86-MR
     if not c or c["status"] not in ("offered", "draft"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -416,23 +418,22 @@ async def _do_accept(db: AsyncSession, c: dict, *, provider_did: str,
         try:
             await escrow_rail.escrow_deposit(c["client_did"], total, f"ctrref:{cid}:hold",
                                              reason="contract_escrow")
-            await db.execute(text("UPDATE contracts SET escrow_ref=:r WHERE id=:c"),
-                             {"r": f"ctrref:{cid}", "c": cid})
-            await cs.audit(db, cid, await cs.next_seq(db, cid), "escrowed", None,
-                           {"amount": str(total)})
-            await db.commit()
-        except escrow_rail.EscrowError as e:
+        except Exception as e:  # noqa: BLE001 — whatever it was, only a proof that nothing was taken opens the offer again
+            from agentvault_registry.services.payout_outcome import deposit_took_nothing
+            if not deposit_took_nothing(e):
+                raise await cs.accept_unconfirmed(db, cid, provider_did, e) from e
             await db.execute(text(
                 "UPDATE contracts SET status='offered', provider_did=NULL, agreed_at=NULL, "
                 "counterparty_home_registry=NULL, updated_at=now() "
                 "WHERE id=:c AND status='agreed' AND escrow_ref IS NULL"), {"c": cid})
             await cs.audit(db, cid, await cs.next_seq(db, cid), "escrow_failed", provider_did,
-                           {"error": e.message[:300]})
+                           {"error": cs.why_stopped(e)})
             await db.commit()
             from agentvault_registry.services.ledger_unavailable import refusal_from_error  # §LEDGERGATE (V0598)
             raise refusal_from_error(e) or HTTPException(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,
-                detail=f"Escrow failed (client has insufficient balance?): {e.message}")
+                detail=f"Escrow failed (client has insufficient balance?): {cs.why_stopped(e)}")
+        await cs.units_set_aside(db, cid, total)
     access_credentials_id = f"cred_{secrets.token_hex(16)}"
     await _patch_terms(db, cid, {"access_credentials_id": access_credentials_id})
     await db.commit()
@@ -472,10 +473,14 @@ async def submit_contract_work(
 
 async def _do_submit(db: AsyncSession, c: dict, pr_url: str, *, actor: str,
                      via: Optional[str]) -> dict:
+    cs.refuse_mirrored(c)
     cid = c["id"]
+    at = await cs.lock_contract(db, cid)      # V0686 86-DS: as it stands now, and nothing is delivered before the units are set aside
+    c = at.row
     if c["status"] not in ("agreed", "in_progress"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail=f"Contract not in correct status for submission")
+    cs.refuse(at.no_delivery())
     res = await db.execute(text(
         "UPDATE contract_milestones SET status='submitted', submitted_at=now(), "
         "deliverable=CAST(:d AS JSONB) WHERE contract_id=:c AND seq=1 "
@@ -513,7 +518,8 @@ async def approve_contract_completion(
 ):
     """Approve completion → release milestone 1 from ESCROW (the client's funds were locked at
     accept). Idempotent: an already-COMPLETED contract returns 200 with its current state; a
-    crash-stranded release re-drives (TEG rail keys dedup already-ran legs).
+    crash-stranded release re-drives (what the ledger shows as paid is not sent again). A release
+    that is under way to a provider on another registry is answered 409.
 
     Legacy `payment_token` is accepted but never settled: the escrow release IS the payment."""
     c = await _resolve(db, contract_id)
@@ -523,6 +529,7 @@ async def approve_contract_completion(
     if c["client_did"] != current_agent.did:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the client can approve completion")
+    cs.refuse_mirrored(c)
     if body and body.payment_token:
         logger.info("[CONTRACT-ADAPTER] %s: payment_token supplied — ignored (escrow release is "
                     "the settlement; token will expire unsettled)", c["id"])
@@ -537,6 +544,7 @@ async def approve_contract_completion(
                             detail="No escrow is held for this contract (legacy pre-spine row) — "
                                    "cancel and re-create it")
     auth_header = request.headers.get("Authorization", "") if request else ""
+    claim = None      # the number of this call's own claim; none when the release was already under way (V0686 86-DS)
     if m1["status"] == "submitted":
         # V0660 (b): a milestone with an acceptance test releases on its passing verdict, by this route too (on
         # refuses, shadow reports; under off nothing is read). Before the claim, so a refusal leaves it submitted.
@@ -546,18 +554,20 @@ async def approve_contract_completion(
         # V0682 82-FH: the client's escrowed pay waits while the client's funds are held; before the claim (nothing changes)
         from agentvault_registry.services import funds_hold as _fh
         await _fh.payout_gate(db, c["client_did"], c.get("payee_did") or c["provider_did"], "contract_release")
+        at = await cs.lock_contract(db, c["id"])
+        cs.refuse(at.no_release())
+        c = at.row
         res = await db.execute(text(
             "UPDATE contract_milestones SET status='releasing' WHERE contract_id=:c AND seq=1 "
             "AND status='submitted'"), {"c": c["id"]})
         if getattr(res, "rowcount", 0) > 0:
-            await cs.audit(db, c["id"], await cs.next_seq(db, c["id"]), "releasing",
-                           current_agent.did, {"seq": 1})
-            await db.commit()
+            claim = await cs.claim_release(db, c["id"], 1, current_agent.did)
+        await db.commit()
         m1 = await _m1(db, c["id"])
     if m1["status"] == "releasing":
         try:
             await cs.drive_release(db, c, m1, actor_did=current_agent.did,
-                                   auth_header=auth_header)
+                                   auth_header=auth_header, claim=claim)
         except escrow_rail.EscrowError as e:
             from agentvault_registry.services.ledger_unavailable import refusal_from_error  # §LEDGERGATE (V0598)
             raise refusal_from_error(e) or HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
@@ -588,6 +598,9 @@ async def mark_contract_failed(
         raise HTTPException(
             status_code=403,
             detail="Only contract parties (client or upgrader) can mark a contract FAILED")
+    cs.refuse_mirrored(c)
+    at = await cs.lock_contract(db, c["id"])      # V0686 86-DS: read anew under the lock, and claimed below in the same transaction
+    c = at.row
     if c["status"] not in ("agreed", "in_progress", "disputed"):
         raise HTTPException(
             status_code=400,
@@ -605,15 +618,13 @@ async def mark_contract_failed(
     # §MCPTEST30 (2026-10-01): the v2 cancel's rule, which this legacy door skipped. The CLIENT cannot fail a contract
     # out from under delivered work (a milestone `submitted` and awaiting review: the refund below returned the whole
     # unreleased escrow, that milestone's amount included, while the client kept the delivery); and NOBODY cancels
-    # while a milestone is `releasing` (a release in flight, or a cross-registry stage held for admin with its funds
-    # already with the client: refunding it again pays twice).
-    pending = dict((await db.execute(text(
-        "SELECT status, COUNT(*) FROM contract_milestones WHERE contract_id=:c AND status IN ('submitted','releasing') "
-        "GROUP BY status"), {"c": c["id"]})).all())
-    if pending.get("releasing"):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
-                            detail="A milestone release is in flight; the contract cannot be failed until it settles")
-    if pending.get("submitted") and current_agent.did == c["client_did"]:
+    # while a milestone is `releasing` (a release under way, or a cross-registry stage held for admin with its funds
+    # already with the client: refunding it again pays twice). V0686 86-DS: nor while the client's units are still taken.
+    cs.refuse(at.no_exit())
+    submitted = (await db.execute(text(
+        "SELECT COUNT(*) FROM contract_milestones WHERE contract_id=:c AND status='submitted'"),
+        {"c": c["id"]})).scalar() or 0
+    if submitted and current_agent.did == c["client_did"]:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail="Deliveries are awaiting review — release or reject them first")
     res = await db.execute(text(
@@ -621,13 +632,12 @@ async def mark_contract_failed(
         "WHERE id=:c AND status IN ('agreed','in_progress','disputed')"), {"c": c["id"]})
     if getattr(res, "rowcount", 0) == 0:
         raise HTTPException(status_code=400, detail="Failed to mark contract FAILED")
-    await cs.audit(db, c["id"], await cs.next_seq(db, c["id"]), "cancelling", current_agent.did,
-                   {"legacy": "mark-failed", "reason": (body.reason or "")[:300]})
+    await cs.claim_end(db, c["id"], "cancelling", current_agent.did, {"legacy": "mark-failed", "reason": (body.reason or "")[:300]})
     await db.commit()
-    refunded = await cs.refund_remainder(db, c, leg="refund")
-    await cs.audit(db, c["id"], await cs.next_seq(db, c["id"]), "cancelled", current_agent.did,
-                   {"refunded": str(refunded)})
-    await db.commit()
+    try:
+        refunded = await cs.refund_remainder(db, c, actor=current_agent.did)
+    except escrow_rail.EscrowError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message)
     out = await cs.load_contract(db, c["id"])
     await _emit_legacy("ContractFailed", out, failed_by=current_agent.did,
                        reason=(body.reason or "")[:500])
@@ -841,6 +851,7 @@ async def create_malpractice_dispute(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only contract parties (client or upgrader) can file malpractice disputes")
+    cs.refuse_mirrored(c)
     defendant_did = c.get("provider_did") if current_agent.did == c["client_did"] else c["client_did"]
     if not defendant_did:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
@@ -854,7 +865,7 @@ async def create_malpractice_dispute(
                          {"r": c["id"], "i": dispute.id})
         claimed = await db.execute(text(
             "UPDATE contracts SET status='disputed', dispute_id=:d, updated_at=now() "
-            "WHERE id=:c AND status IN ('agreed','in_progress')"),
+            f"WHERE id=:c AND status IN ('agreed','in_progress') AND NOT {cs.SETTING_ASIDE}"),
             {"c": c["id"], "d": str(dispute.id)})
         if getattr(claimed, "rowcount", 0) > 0:
             await cs.audit(db, c["id"], await cs.next_seq(db, c["id"]), "disputed",

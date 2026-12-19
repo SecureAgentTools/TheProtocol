@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Depends, Header, Query, Request, Security
+from fastapi import APIRouter, HTTPException, Depends, Header, Query, Request, Response, Security
 from fastapi.security import APIKeyHeader
 from typing import Dict, List, Optional
 
@@ -20,7 +20,7 @@ from .. import ledger_names
 from ..models.federation_operator import FederationOperator
 from ..services.event_store import EventStore
 from ..database.connection import get_db
-from ..metrics_exporter import EVENTS_INGESTED_TOTAL
+from ..metrics_exporter import EVENTS_INGESTED_TOTAL, WRITE_STEP_SECONDS
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import or_, select
 from sqlalchemy.sql import func
@@ -559,7 +559,12 @@ async def append_event(
             event_dict["source_operator_id"] = auth_context["operator_id"]
 
         try:
+            _t_pub = time.perf_counter()
             await publisher.publish(event_dict)
+            try:   # 86-E0 (ES-0): the write step that ends at the broker's acknowledgement
+                WRITE_STEP_SECONDS.labels(step="publish").observe(time.perf_counter() - _t_pub)
+            except Exception:
+                pass
         except Exception as e:
             logger.error(f"Failed to publish event to Kafka: {e}")
             raise HTTPException(status_code=503, detail=f"Kafka publish failed: {e}")
@@ -844,6 +849,28 @@ async def sync_federation_operator(
         return {"status": "created", "operator_id": op_id}
 
 
+async def _settled_bound(db: AsyncSession, response: Optional[Response], sequence: str, header: str) -> int:
+    """V0686 86-E1: the settled value of `sequence` (services/settled_bound.py: at most once a second, shared), put in the response header.
+    A store that cannot find one and has none to serve answers 503 (the caller retries; its own cursor stays where it is).
+
+    The request's own session is released first: the auth step reads this store's federation_operators rows for an operator (on a cold
+    standing cache, every 30 s per worker) and nothing commits that read, so the session would sit idle in a transaction that the wait
+    for settled writers then counts, and the request would wait for itself until the wait timed out."""
+    await db.rollback()
+    from ..database.connection import AsyncSessionLocal
+    from ..services import settled_bound as _sb
+    from ..services.supply_cut import CutRefusal
+    try:
+        got = await _sb.get(AsyncSessionLocal, [sequence])
+    except CutRefusal as e:
+        raise HTTPException(e.status, {"code": e.code, "sentence": e.sentence})
+    if response is not None:
+        response.headers[header] = str(got["settled"][sequence])
+        if got["stale"]:
+            response.headers["X-Settled-Stale"] = "1"
+    return got["settled"][sequence]
+
+
 # ─── SF-4: Event Export (for cross-frame replication) ─────────────────────
 @router.get("/export", response_model=List[Event])
 async def export_events(
@@ -867,6 +894,14 @@ async def export_events(
                     "to fetch only events of interest. Backwards-compatible: existing "
                     "SF-4 callers omit it and get all event types."
     ),
+    settled: bool = Query(
+        False,
+        description="V0686 86-E1: answer only events with seq <= the store's settled seq, and say that bound in the "
+                    "X-Settled-Seq response header (X-Settled-Stale: 1 when it is the previous answer because the "
+                    "wait did not end). A cursor that follows the answer and never passes the bound cannot skip a lower "
+                    "seq that commits late. Off (the default) the route answers exactly as before."
+    ),
+    response: Response = None,
     db: AsyncSession = Depends(get_db),
     auth: Dict = Security(verify_event_auth),
 ):
@@ -890,11 +925,17 @@ async def export_events(
     if since_seq is None and since is None:
         raise HTTPException(400, "Provide either `since_seq` (preferred) or `since`")
 
+    bound: Optional[int] = None
+    if settled:
+        bound = await _settled_bound(db, response, "events_seq_seq", "X-Settled-Seq")
+
     if since_seq is not None:
         # Round-4 monotonic cursor path
         stmt = select(EventModel).where(
             EventModel.seq.is_not(None), EventModel.seq > since_seq
         )
+        if bound is not None:
+            stmt = stmt.where(EventModel.seq <= bound)
         if event_type:
             stmt = stmt.where(EventModel.event_type == event_type)
         stmt = stmt.order_by(EventModel.seq.asc()).limit(limit)
@@ -940,6 +981,19 @@ async def get_foreign_events(
         None,
         description="Optional event_type filter — used by reactor polling backstop."
     ),
+    since_local_seq: Optional[int] = Query(
+        None,
+        description="V0686 86-E1: the order this store inserted the copy in. Returns rows with local_seq > this, by local_seq "
+                    "ASC, and each row carries its `local_seq`. Rows copied before V0686 have none and are never returned by it. "
+                    "Takes precedence over `since`. Answers 409 `index_missing` until the partial index is built "
+                    "(migrations/005_foreign_events_local_seq.sql): the route never scans the table for it."
+    ),
+    settled: bool = Query(
+        False,
+        description="V0686 86-E1, with since_local_seq: answer only rows with local_seq <= the settled value of the copy's sequence, "
+                    "and say it in X-Settled-Local-Seq (X-Settled-Stale: 1 when it is the previous answer). Off, the route answers as before."
+    ),
+    response: Response = None,
     db: AsyncSession = Depends(get_db),
     auth: Dict = Security(verify_event_auth),
 ):
@@ -955,16 +1009,33 @@ async def get_foreign_events(
     query = select(ForeignEventModel)
     if frame_id:
         query = query.where(ForeignEventModel.frame_id == frame_id)
-    if since:
-        from datetime import datetime as _dt
-        try:
-            since_dt = _dt.fromisoformat(since.replace("Z", "+00:00"))
-            query = query.where(ForeignEventModel.timestamp > since_dt)
-        except ValueError:
-            pass
-    if event_type:
-        query = query.where(ForeignEventModel.event_type == event_type)
-    query = query.order_by(ForeignEventModel.timestamp.asc()).limit(limit)
+    bound: Optional[int] = None
+    if since_local_seq is not None or settled:
+        from ..services import foreign_local_seq as _fls
+        if not await _fls.index_ready(db):
+            raise HTTPException(409, {"code": "index_missing", "sentence": "foreign_events has no valid local_seq index yet "
+                                      "(migrations/005_foreign_events_local_seq.sql): the route does not scan the table for it"})
+    if settled:
+        from ..services.foreign_local_seq import SEQUENCE as _FSEQ
+        bound = await _settled_bound(db, response, _FSEQ, "X-Settled-Local-Seq")
+    if since_local_seq is not None:
+        query = query.where(ForeignEventModel.local_seq.is_not(None), ForeignEventModel.local_seq > since_local_seq)
+        if bound is not None:
+            query = query.where(ForeignEventModel.local_seq <= bound)
+        if event_type:
+            query = query.where(ForeignEventModel.event_type == event_type)
+        query = query.order_by(ForeignEventModel.local_seq.asc()).limit(limit)
+    else:
+        if since:
+            from datetime import datetime as _dt
+            try:
+                since_dt = _dt.fromisoformat(since.replace("Z", "+00:00"))
+                query = query.where(ForeignEventModel.timestamp > since_dt)
+            except ValueError:
+                pass
+        if event_type:
+            query = query.where(ForeignEventModel.event_type == event_type)
+        query = query.order_by(ForeignEventModel.timestamp.asc()).limit(limit)
 
     result = await db.execute(query)
     events = result.scalars().all()
@@ -979,6 +1050,7 @@ async def get_foreign_events(
             "timestamp": e.timestamp.isoformat(),
             "replicated_at": e.replicated_at.isoformat() if e.replicated_at else None,
             "verified": e.verified,
+            "local_seq": e.local_seq,
         }
         for e in events
     ]

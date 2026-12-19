@@ -111,6 +111,9 @@ export const enclave: Blueprint = {
     { label: 'Compliance Audit Procedures', href: '/compliance/doc/compliance-audit-procedures' },
   ],
   rails: ['S01', 'S03', 'S04', 'S14', 'S15', 'S16'],
+  related: [
+    { id: 'crucible', line: 'An answer computed on someone else’s hardware can be checked within an agreed tolerance before it is paid.' },
+  ],
   standup: {
     infra: 'Each data owner on a frame of its own, booted from the free licence. Buyers fund their seats from their own frames or from a hosted account.',
     agents: 'One query agent per approved template on the owner’s side, and a seat per licensee. The query logic is the owner’s; the SDK carries identity, payment verification and signing.',

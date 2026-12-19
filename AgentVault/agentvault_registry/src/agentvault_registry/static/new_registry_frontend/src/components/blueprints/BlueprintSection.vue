@@ -201,6 +201,17 @@
       </div>
     </div>
 
+    <!-- Related chambers: one line each, a real link to the other chamber (the data holds the line and the id) -->
+    <div v-if="relatedRows.length" class="bps-block bps-related" data-testid="bp-related">
+      <span class="bps-label">{{ t('blueprintsView.section.related', 'See also') }}</span>
+      <ul class="bps-related-list">
+        <li v-for="r in relatedRows" :key="r.id" class="bps-related-row">
+          <router-link :to="`/blueprints/${r.id}`" class="bps-related-link" :data-testid="`bp-related-${r.id}`">{{ r.name }}</router-link>
+          <span class="bps-related-line">{{ r.line }}</span>
+        </li>
+      </ul>
+    </div>
+
     <!-- Wiring diagram (mermaid, lazy) -->
     <details v-if="bp.mermaid" class="bps-wiring" @toggle="onWiringToggle">
       <summary>{{ t('blueprintsView.section.wiring', 'Wiring diagram (technical)') }}</summary>
@@ -219,6 +230,7 @@ import { useRegistryConfig } from '@/composables/useRegistryConfig'
 import FlowLoom from './FlowLoom.vue'
 import { RAIL_BY_ID } from '@/data/blueprints/rails'
 import type { Blueprint } from '@/data/blueprints/types'
+import { BLUEPRINTS } from '@/data/blueprints'
 import { PROXY_DOCS_URL, proxyRecipeUrl } from '@/data/blueprints/proxy'
 
 const props = defineProps<{ bp: Blueprint }>()
@@ -234,6 +246,13 @@ const attackDone = ref(false)
 const attack = computed(() => props.bp.attacks[activeAttack.value])
 
 const recipeUrl = computed(() => proxyRecipeUrl(props.bp.id))
+
+// a related line names a chamber by id; its name is read from that chamber, so the two never drift, and an id the data
+// does not hold draws nothing (the data test holds every id)
+const relatedRows = computed(() => (props.bp.related ?? []).flatMap((r) => {
+  const target = BLUEPRINTS.find((b) => b.id === r.id)
+  return target && target.id !== props.bp.id ? [{ id: target.id, name: target.systemName, line: r.line }] : []
+}))
 
 function railName(id: string): string {
   return RAIL_BY_ID[id]?.name ?? id
@@ -396,6 +415,12 @@ a.bps-badge:hover { filter: brightness(1.25); }
 .bps-comprefs-k { font-family: var(--bp-mono); font-size: 0.6rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: var(--bp-faint); }
 .bps-compref { font-family: var(--bp-mono); font-size: 0.64rem; font-weight: 700; color: rgba(var(--flow-rgb), 0.95); border: 1px solid rgba(var(--flow-rgb), 0.3); border-radius: 20px; padding: 0.22rem 0.6rem; text-decoration: none; }
 .bps-compref:hover { background: rgba(var(--flow-rgb), 0.08); }
+
+.bps-related-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+.bps-related-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.8rem; font-size: 0.78rem; color: var(--bp-dim); line-height: 1.6; }
+.bps-related-link { font-family: var(--bp-mono); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.08em; color: rgba(var(--flow-rgb), 0.95); border: 1px solid rgba(var(--flow-rgb), 0.3); border-radius: 20px; padding: 0.22rem 0.7rem; text-decoration: none; white-space: nowrap; }
+.bps-related-link:hover { background: rgba(var(--flow-rgb), 0.08); }
+.bps-related-line { flex: 1 1 18rem; min-width: 0; overflow-wrap: anywhere; }
 
 .bps-riskref { margin-top: 0.6rem; font-size: 0.74rem; color: var(--bp-dim); }
 .bps-riskref-link { font-family: var(--bp-mono); font-weight: 800; color: #f59e0b; text-decoration: none; border-bottom: 1px dotted rgba(245, 158, 11, 0.5); }

@@ -14,6 +14,8 @@ import os
 import threading
 import time
 
+import pytest
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 DRIVER_DIR = os.path.dirname(HERE)
 
@@ -77,16 +79,19 @@ def test_the_refresh_it_runs_finds_the_lock_free(tmp_path, monkeypatch):
     assert marker.read_text().strip() == "free", "the refresh ran while unregister_bundle still held the lock"
 
 
-def test_a_lock_that_cannot_be_opened_is_named_and_the_step_goes_on(tmp_path, monkeypatch):
+def test_a_lock_that_cannot_be_opened_is_named_and_nothing_is_written(tmp_path, monkeypatch):
+    """V0686 86-NW: no lock, no write (the step used to go on without it)."""
     m, lock, frames, net_list, marker = _fixture(tmp_path, monkeypatch)
     monkeypatch.setattr(sc, "FRAME_SPIRE_BUNDLE_LOCK", str(tmp_path / "no-such-dir" / "bundle.lock"))
+    before = frames.read_text(), net_list.read_text()
     logs = []
-    sc.unregister_bundle(m, NAME, "zznet", log=logs.append)
-    assert PEM not in frames.read_text()
-    assert any("not opened" in x and "without the refresh lock" in x for x in logs), logs
+    with pytest.raises(SystemExit, match="nothing written"):
+        sc.unregister_bundle(m, NAME, "zznet", log=logs.append)
+    assert (frames.read_text(), net_list.read_text()) == before
+    assert any("not opened" in x and "no bundle list is written" in x for x in logs), logs
 
 
-def test_a_lock_held_past_the_wait_is_named_and_the_step_goes_on(tmp_path, monkeypatch):
+def test_a_lock_held_past_the_wait_is_named_with_its_holder(tmp_path, monkeypatch):
     m, lock, frames, net_list, marker = _fixture(tmp_path, monkeypatch)
     fd = os.open(str(lock), os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
@@ -94,7 +99,7 @@ def test_a_lock_held_past_the_wait_is_named_and_the_step_goes_on(tmp_path, monke
         logs = []
         with sc._bundle_writer_lock(logs.append, timeout=0.6) as held:
             assert held is False
-        assert any("still held after" in x for x in logs), logs
+        assert any("still held after" in x and f"pid {os.getpid()} (" in x for x in logs), logs
     finally:
         os.close(fd)
     with sc._bundle_writer_lock(lambda s: None, timeout=0.6) as held:

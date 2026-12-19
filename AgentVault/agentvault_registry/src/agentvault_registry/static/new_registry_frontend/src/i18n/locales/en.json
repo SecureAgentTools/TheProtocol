@@ -679,6 +679,244 @@
     "validating": "⟳ Validating…",
     "waterfall": "Waterfall order"
   },
+  "adminFiles": {
+    "col": {
+      "created": "Uploaded",
+      "files": "Files",
+      "name": "Name",
+      "place": "Place",
+      "size": "Size",
+      "state": "State",
+      "type": "Type",
+      "uploader": "Uploader"
+    },
+    "convKind": {
+      "agent_service": "an agent's service thread",
+      "dm": "a direct chat",
+      "group": "a group chat",
+      "org": "an organization's room",
+      "room": "a room",
+      "support": "a support ticket",
+      "system": "a system thread"
+    },
+    "days": {
+      "bar": "{day}: {files} files, {bytes}",
+      "barOne": "{day}: 1 file, {bytes}",
+      "day": "Day",
+      "title": "The last 30 days",
+      "total": "{files} files, {bytes}, by the day they were uploaded (UTC)",
+      "totalOne": "1 file, {bytes}, by the day it was uploaded (UTC)"
+    },
+    "detail": {
+      "bundleContent": "A bundle's content is not shown here.",
+      "bytes": "{n} bytes",
+      "bytesOne": "1 byte",
+      "cache": "Served copy on disk",
+      "close": "Close",
+      "fetchLine": "{served} served, {refused} refused, {gone} gone",
+      "fetchNone": "never",
+      "fetches": "Fetched by other registries",
+      "file": "The file",
+      "filesHere": "Every file here",
+      "id": "Id",
+      "kind": "Kind",
+      "lastFetch": "last {at}",
+      "no": "no",
+      "noPreview": "No preview could be shown.",
+      "notApplicable": "does not apply",
+      "onDisk": "On disk",
+      "openDocument": "Open the published document",
+      "previewAlt": "Preview of {name}",
+      "readers": "Who can open it",
+      "roomOnly": "Its content stays readable only by the people of its room. This page shows the file's details, never its content.",
+      "rowBytes": "Bytes in the row",
+      "storage": {
+        "database": "in the database row",
+        "disk": "a file in the store's folder",
+        "title": "Where the bytes are"
+      },
+      "theirFiles": "Every file of this uploader",
+      "title": "The file",
+      "unchecked": "could not be checked",
+      "yes": "yes"
+    },
+    "disk": {
+      "count": "{n}, {bytes}",
+      "database": "Held in the database",
+      "files": "Files on disk",
+      "match": "Every row has its file and every file its row.",
+      "missing": "{n} rows whose file is not there ({bytes})",
+      "missingOne": "A row whose file is not there ({bytes})",
+      "more": "and {n} more",
+      "noFolder": "The store's folder is not there.",
+      "orphans": "{n} files on disk that no row names ({bytes})",
+      "orphansOne": "A file on disk that no row names ({bytes})",
+      "outside": "{n} rows name a path outside the store's folder.",
+      "outsideOne": "A row names a path outside the store's folder.",
+      "partial": "The folder holds more files than one read counts: the missing files are not counted.",
+      "quarantined": "Set aside by the bundle cleaner, removed after 7 days: {n} files, {bytes}",
+      "quarantinedOne": "Set aside by the bundle cleaner, removed after 7 days: 1 file, {bytes}",
+      "rows": "Rows that name a file",
+      "title": "On disk and in the rows",
+      "unreadable": "The registry may not read {what} here: the files there are not counted, and no file is called missing.",
+      "unreadableBoth": "{folders} and {files}",
+      "unreadableFileOne": "1 file",
+      "unreadableFiles": "{n} files",
+      "unreadableFolderOne": "1 folder",
+      "unreadableFolders": "{n} folders"
+    },
+    "filters": {
+      "any": "any",
+      "asc": "ascending",
+      "clear": "Show every file",
+      "desc": "descending",
+      "kinds": "Kinds",
+      "place": "Place",
+      "placeholder": "Name, sha256, uploader, email, DID, room or organization",
+      "remove": "Remove this filter",
+      "search": "Search",
+      "since": "From",
+      "size": "Size",
+      "sort": "Sort by",
+      "states": "States",
+      "type": "Type",
+      "until": "Before",
+      "uploader": "Uploader"
+    },
+    "kind": {
+      "bundle": "Agent bundles",
+      "card_image": "Registry card images",
+      "chat": "Chat files",
+      "org_logo": "Organization logos",
+      "room_logo": "Room logos"
+    },
+    "list": {
+      "next": "Next page",
+      "noMatch": "No file matches these filters.",
+      "none": "No file has been uploaded here yet.",
+      "notOnDisk": "not on disk",
+      "perPage": "Per page",
+      "prev": "Previous page",
+      "shown": "{from} to {to} of {total} files ({bytes})",
+      "shownOne": "1 file ({bytes})",
+      "title": "The files"
+    },
+    "listFailed": "The files could not be read just now.",
+    "place": {
+      "card": "The registry card",
+      "carries": "The agent it carries",
+      "hostedAt": "hosted at {host}",
+      "none": "Not in a room or organization",
+      "orgListed": "Its public page: the organizations listed in public.",
+      "orgNotListed": "Not listed in public: its page opens for its members only.",
+      "roomMembers": "The room opens for its members only.",
+      "untitled": "A conversation without a title"
+    },
+    "quota": {
+      "bundleNone": "No bundles here.",
+      "bundleRule": "Each developer's bundles against their quota: by default {count} bundles, {bytes} in all, {max} a bundle; an admin can set a developer's own.",
+      "bundleTitle": "The bundle quota",
+      "bundlesUsed": "{n} of {cap} bundles",
+      "bundlesUsedOne": "{n} of 1 bundle",
+      "bytesUsed": "{n} of {cap}",
+      "chatNone": "No chat uploads in the last 24 hours.",
+      "chatRule": "Each uploader may send {files} files and {bytes} a day, {max} a file. Removed files count: the quota counts every upload of the last 24 hours.",
+      "chatRuleOne": "Each uploader may send 1 file and {bytes} a day, {max} a file. Removed files count: the quota counts every upload of the last 24 hours.",
+      "chatTitle": "The daily chat quota",
+      "filesUsed": "{n} of {cap} files",
+      "filesUsedOne": "{n} of 1 file",
+      "own": "own quota"
+    },
+    "readAgain": "Read again",
+    "readAt": "Read",
+    "readers": {
+      "org": "its organization",
+      "private": "its developer only",
+      "public": "everyone: it is public",
+      "room": "only the people of its room"
+    },
+    "reading": "Reading…",
+    "sizes": {
+      "100k1m": "100 KB to 1 MB",
+      "1m5m": "1 MB to 5 MB",
+      "gt5m": "over 5 MB",
+      "lt100k": "under 100 KB"
+    },
+    "sort": {
+      "created": "time uploaded",
+      "kind": "kind",
+      "name": "name",
+      "size": "size"
+    },
+    "stale": "The last read failed: this is the read before it.",
+    "state": {
+      "kept_on_host": "stays on this host",
+      "relayed": "from another registry",
+      "removed": "removed",
+      "stored": "stored"
+    },
+    "storage": {
+      "kindLine": "{files} files, {bytes}",
+      "kindLineOne": "1 file, {bytes}",
+      "removed": "Not counted here: {n} removed files ({bytes} when they were uploaded). Their rows stay; their bytes are gone.",
+      "removedOne": "Not counted here: 1 removed file ({bytes} when it was uploaded). Its row stays; its bytes are gone.",
+      "title": "Storage",
+      "totals": "{files} files, {bytes}",
+      "totalsOne": "1 file, {bytes}"
+    },
+    "subtitle": "Every file uploaded to this registry: who uploaded it, where it lives and the storage it takes. A chat file's content stays readable only by the people of its room; this page shows its details, never its content. Nothing here changes or deletes a file.",
+    "subtype": {
+      "avatar": "avatar",
+      "icon": "icon",
+      "migration": "migration",
+      "regulator": "regulator binding document",
+      "snapshot": "snapshot",
+      "template": "template"
+    },
+    "summaryFailed": "The storage summary could not be read just now.",
+    "summaryLoading": "Reading the storage…",
+    "title": "Files",
+    "top": {
+      "byBytes": "By bytes",
+      "byCount": "By files",
+      "filter": "Show their files",
+      "none": "No files yet.",
+      "title": "Top uploaders",
+      "unrecorded": "Uploader not recorded: {n} files, {bytes}",
+      "unrecordedOne": "Uploader not recorded: 1 file, {bytes}"
+    },
+    "tree": {
+      "all": "All files",
+      "hide": "Hide the tree",
+      "placesOf": "Places of {name}",
+      "show": "Show the tree",
+      "title": "Files by kind, uploader and place",
+      "truncated": "The tree shows the {shown} largest groups of {total}; the list and the search reach every file.",
+      "uploadersOf": "Uploaders of {name}"
+    },
+    "types": {
+      "application": "other documents",
+      "audio": "audio",
+      "image": "images",
+      "pdf": "PDF documents",
+      "text": "text",
+      "video": "video"
+    },
+    "uploader": {
+      "developerN": "developer {id}",
+      "homeRegistry": "Their home registry: {host}",
+      "hostCopy": "A copy this registry fetched from the room's host for its members here.",
+      "itsDeveloper": "Its developer",
+      "kind": {
+        "agent": "an agent",
+        "developer": "a developer",
+        "host": "the room's host",
+        "remote": "a member of another registry",
+        "unknown": "not recorded"
+      },
+      "unrecorded": "not recorded"
+    }
+  },
   "adminFxView": {
     "amountLabel": "Amount",
     "auditNotExposed": "Cross-frame audit not exposed on this frame (non-FX frame, or admin sign-in required). The external auditor + supply-audit remain the continuous gate.",
@@ -1060,7 +1298,8 @@
     "tabs": {
       "feeCollector": "Fee Collector",
       "overview": "Overview",
-      "rewardPolicy": "Funding Policy"
+      "rewardPolicy": "Funding Policy",
+      "tutorialRewards": "Tutorial Grants"
     },
     "toolbar": {
       "frame": "FRAME",
@@ -1068,7 +1307,8 @@
     },
     "truncated": "truncated",
     "txCount": "{n} tx",
-    "unavailable": "Unavailable"
+    "unavailable": "Unavailable",
+    "tutorialRewardsLocal": "The tutorial grants are set on the registry that serves this console. Select its own frame above to read and set them."
   },
   "adminWebhooksView": {
     "error": {
@@ -3403,6 +3643,7 @@
       "confirm": "Rule",
       "contract": "Contract {ref}",
       "contractSettled": "The contract is not disputed any more: this ruling moves no money.",
+      "contractShareAway": "The provider is on another registry, {home}: this registry's market sends the share there, and it arrives in that registry's unit, less the transfer's fee.",
       "contractSplit": "The contract's unreleased escrow ({rem}): the provider gets {p}, the client gets {c}.",
       "corApplied": "Applied",
       "corConfirm": "Correct the ruling",
@@ -3483,7 +3724,20 @@
       "wordsDismissed": "dismissed",
       "corrApplying": "Still being applied: a failure stopped it midway. Finishing it does the steps it has not done, once.",
       "finishCorrection": "Finish the correction",
-      "finishFailed": "The correction was not finished"
+      "finishFailed": "The correction was not finished",
+      "kindHeld": "Contract payout",
+      "queueHeld": "Contract payouts held or late: {n}",
+      "endRelease": "End the release",
+      "heldHow": "How did it end? Look at the provider's account first.",
+      "heldChecked": "I have looked at the provider's account on its own registry.",
+      "heldWhy": "Why (kept in the contract's history, where its parties read it)",
+      "heldPaid": "Paid.",
+      "heldPaidWhat": "The provider has the units. The milestone is released, and nothing more goes to the provider.",
+      "heldNotPaid": "Not paid.",
+      "heldNotPaidWhat": "The provider has none of them. They go from the client back to the escrow, and the milestone can be released again.",
+      "heldBusy": "Asking the records…",
+      "heldDone": "The release has ended",
+      "heldFailed": "The release was not ended."
     }
   },
   "eigenTrustView": {
@@ -6519,8 +6773,8 @@
       "lead": "Your ledger, your unit, your fees, your governance, your members.",
       "operator": "Apply for a cloud operator",
       "operatorNote": "A registry of your own under this frame, run for you.",
-      "frame": "Your own frame from the kit",
-      "frameNote": "A frame on your own machines, with its own ledger and unit.",
+      "frame": "Request a frame",
+      "frameNote": "Your own registry, treasury, ledger and trust domain, run for you and federated with the network when you choose.",
       "active": "Active development"
     },
     "arch": {
@@ -7775,6 +8029,7 @@
       "consoleSuite": "Console Suite",
       "emissionPolicy": "Emission Policy",
       "switches": "Switches",
+      "files": "Files",
       "firms": "Firms",
       "chatDelivery": "Chat Delivery",
       "codeChanges": "Code changes",
@@ -9744,6 +9999,7 @@
       "host": "The operator of {reg} — this thread is hosted there and is not end-to-end encrypted.",
       "assistant": "@assistant — answers when addressed, reading org records only (receipts, roster, treasury).",
       "public": "The public — work RECORDS only (receipts, system rows, the topic). Written messages stay private.",
+      "files": "This registry's admins: each file's name, type, size, uploader, when it was sent or removed, and a fingerprint of its content; the conversation it was sent in (its title and kind) and its organization, listed in public or not; how often other registries fetched it, and when. Never the content itself.",
       "grant": "The support desk — read-only, for ticket #{id}; the grant dies with the ticket.",
       "grantsUnknown": "Support-review state could not be read just now — an honest gap, not a \"nobody\".",
       "noRetention": "No disappearing timer — messages stay until deleted or burned.",
@@ -12839,6 +13095,26 @@
     "tracksSubOff": "These tracks need the sandbox tier, which is switched off on this registry right now, so every track below is locked. The guided tours above run against the live app.",
     "tracksOff": "sandbox offline"
   },
+  "tutorialRewardsPanel": {
+    "noticeTitle": "A finished tutorial is the browser's report",
+    "noticeBody": "The console sends it to POST /achievements/record when a person finishes a track, and the registry does not check it. An amount above 0 is therefore paid once per account to whoever records it. Where registration is open, any amount above 0 is a faucet: each account can collect it once. Each frame decides, so every row pays 0 until you set it.",
+    "path": "A payout keeps the one path it has: once per account and achievement, to an agent the person owns, through the funding waterfall. A track finished while its amount was 0 stays pending; raising the amount makes that record claimable, once, at the amount set then.",
+    "loading": "Loading the tutorial grants…",
+    "retry": "Retry",
+    "bounds": "An amount is in {unit}, from 0 to {max}, with at most {places} decimal places. 0 pays nothing.",
+    "colReward": "Grant",
+    "colAmount": "Amount ({unit})",
+    "colEnabled": "Switched on",
+    "colSave": "Save",
+    "amountLabel": "amount",
+    "saving": "Saving…",
+    "save": "Save",
+    "loadFailed": "The tutorial grants could not be read.",
+    "savedTitle": "Tutorial grant",
+    "unchanged": "Nothing changed.",
+    "saved": "{name} now pays {amount}.",
+    "saveFailed": "The change was not made."
+  },
   "tutorialRunner": {
     "liveEventsNone": "Live events are not shown here: this console does not stream the tutorial sandbox's ledger. Each step shows the answer it got.",
     "lostSafe": "No answer came back from the console. Run the step again.",
@@ -13299,6 +13575,7 @@
     "counting": "A firm's own record counts the work it delivered or commissioned as the firm. The work its agents did or posted as themselves is counted by the organization each belonged to when the order was awarded, and shown apart.",
     "ownNone": "As the firm: none yet. Work counts here when an order is posted through the organization's work-order door, or won with a bid made as the firm.",
     "agentsWork": "By its agents: {d} jobs delivered, {c} commissioned",
+    "agentsOther": "By its agents: {rest}.",
     "agentsNone": "By its agents: none yet.",
     "agentsWhy": "A job counts here once an order its agents were awarded, or posted, settles. Work by an agent that has not joined, or that hides its organization, is not counted.",
     "elsewhere": "On other registries",
@@ -13445,7 +13722,7 @@
     "fxUnread": "The FX caps could not be read:",
     "emergencyTitle": "Sever this treaty now?",
     "withdrawTitle": "Withdraw from this treaty?",
-    "emergencyMessage": "The treaty is severed at once: the partner's frames are refused, their trust is removed and swaps still parked are left to the dead-letter desk.",
+    "emergencyMessage": "The treaty is severed at once: the partner's frames are refused, their trust is removed and swaps still parked stay in the Parked routes list on the Cross-Frame FX Desk.",
     "withdrawMessage": "The treaty drains: no new swap starts either way, swaps already started settle, and it is severed once nothing is parked or at its sunset.",
     "emergencyConfirm": "Sever now",
     "withdrawConfirm": "Withdraw",
@@ -13457,7 +13734,67 @@
     "whyRootRevoked": "this network revoked its partner certificate",
     "whyPartnerRevoked": "the partner revoked its certificate for this network",
     "tegNotStopped": "the ledger was not reached; it stops the partner at its next read",
-    "failed": "That did not work."
+    "failed": "That did not work.",
+    "actsTitle": "Acts under this treaty",
+    "actGuild": "Guild work",
+    "actContracts": "Contracts",
+    "actA2a": "A2A payments",
+    "actAuditGrants": "Audit grants",
+    "modeOn": "on",
+    "modeClosing": "closing",
+    "modeOff": "off",
+    "liveGrants": "Live audit grants to this network's frames",
+    "drainOff": "The audit switch is off here: no audit grant opens for this network, a live one is paused (nothing is revoked) and its reads are refused. A sever revokes the live grants.",
+    "drainUnread": "The live audit grants could not be counted, so a sever is not brought forward for them.",
+    "drainNone": "A withdrawal now: no new audit grant opens. No live grant is held.",
+    "drainLive": "A withdrawal now: no new audit grant opens, and the live grants ({n}) read on until they end. The sever, at the sunset or at once in an emergency, revokes them and tells the audited side.",
+    "sideOurs": "Our side",
+    "sideTheirs": "Their side",
+    "windDownRule": "While a treaty winds down, only what was promised before is paid, up to the amount that was reserved.",
+    "dirIn": "What this frame takes from our reserve",
+    "dirMissing": "This registry sent no numbers for this direction (an older version sends none).",
+    "inError": "Our own ledger could not be read for this frame:",
+    "unitNotNamed": "Unit not named: the unit of this ledger is not known here, so the amounts carry none.",
+    "window": "Moved amounts cover the last {n} hours.",
+    "inParts": "How much of the cap this frame's work and payments may use is set by its own settings, which this registry does not see.",
+    "dirOut": "What we take from this frame's reserve",
+    "neverSaid": "Nothing has been read from the partner's ledger yet. A partner registry of an older version sends no numbers.",
+    "said": "Read from the partner's ledger at {when}. These numbers are a copy.",
+    "tryFailed": "The last try, at {when}, failed: {error}",
+    "outOpenTitle": "Reservations we hold on this frame's reserve",
+    "openUnread": "The open ones could not be read.",
+    "noneOpen": "None open.",
+    "rsvAct": "Act",
+    "rsvPayee": "Payee",
+    "rsvPayment": "Payment",
+    "rsvAmount": "Amount",
+    "rsvReserved": "Reserved there",
+    "rsvState": "State",
+    "rsvSince": "Since",
+    "rsvUntil": "Until",
+    "rsvWaits": "Waits for",
+    "rsvSwap": "A payout ran and its outcome is not known yet. Do not try it again by hand: the Parked routes list on the Cross-Frame FX Desk shows it under {id}.",
+    "inOpenTitle": "Reservations this frame holds on our reserve",
+    "rsvNoEnd": "A reservation cannot be ended by hand yet: it ends when its payment settles, is released or expires.",
+    "notRead": "not read",
+    "rowCap": "Cap per window",
+    "rowWorkMoved": "Moved as promised work",
+    "rowPlainMoved": "Moved as plain payments",
+    "rowReserved": "Reserved",
+    "rowRoom": "Room left",
+    "reservedByAct": "{act}: {n} open, {amount}",
+    "rowPartWork": "Part for promised work",
+    "rowPartA2a": "Part for agent payments",
+    "endsAt": "ends {when}",
+    "theirActive": "active",
+    "theirWinding": "winding down",
+    "theirEnded": "ended",
+    "theirUnsaid": "not said yet",
+    "stateAsked": "being asked: the room is asked, the payment is not made yet",
+    "stateOpen": "open",
+    "a2aOn": "On: an agent here can authorize a payment to an agent of that network. The room is kept on that network's ledger until the payment is settled, released or expires.",
+    "a2aClosing": "Closing: payments already authorized still settle; no new one is made.",
+    "a2aOff": "Off: no new payment is made, and one already authorized waits; nothing moves."
   },
   "firmsLane": {
     "title": "Firms",
@@ -13481,6 +13818,9 @@
     "memberLabel": "By its agents",
     "agentsNone": "none yet",
     "agentsWhy": "A job counts here once an order its agents were awarded, or posted, settles. Work by an agent that has not joined, or that hides its organization, is not counted.",
+    "agentsNoneInHouse": "none for others yet; {d} delivered and {c} commissioned in-house",
+    "agentsNoneNotStated": "none for others yet; {d} delivered and {c} commissioned, not stated",
+    "agentsNoneBoth": "none for others yet; {d} delivered and {c} commissioned in-house; {nd} delivered and {nc} commissioned, not stated",
     "home": "On {home}",
     "homeUnknown": "another registry",
     "settled": "Settled work",
@@ -16862,6 +17202,9 @@
     },
     "legacy": {
       "proxyConsoleLink": "Build a spec in the console"
+    },
+    "section": {
+      "related": "See also"
     }
   },
   "cardCompare": {
@@ -18353,7 +18696,12 @@
     "qTx": "a transaction id",
     "qWindow": "a window of at most {days} days, its start before its end",
     "qLimit": "1 to {max} a page",
-    "question": "asked:"
+    "question": "asked:",
+    "otherNetworkForm": "{registry} belongs to another network ({network}). Reads under this grant go through the treaty between that network and this one: they stop if the treaty is severed, and if this registry switches that access off, the grant waits and nothing is revoked.",
+    "otherNetworkClosed": "This registry opens no new grant for an auditor of another network now.",
+    "otherNetworkCard": "The auditor's home belongs to another network: {network}.",
+    "grantPaused": "Paused: this registry's access for auditors of another network is switched off. Nothing was revoked; the grant reads again when it is switched back on.",
+    "readUnderTreaty": "under the treaty with {network}"
   },
   "ourstate.rooms.row.mtlsOnHeld": "{by} asked every agent here for an active mTLS identity; held until their registry vouches for them: {held}",
   "regulator": {

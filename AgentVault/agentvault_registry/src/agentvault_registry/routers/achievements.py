@@ -19,10 +19,26 @@ from agentvault_registry import models
 from agentvault_registry.database import get_db
 from agentvault_registry.security import get_current_developer
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
+from agentvault_registry.teg_client import TEGClientError
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()  # §pass56 PR-5: tags= via main.py "Achievements"
+
+# V0686 86-TR: ONE reason and ONE key for an achievement's payout, whichever path pays it (record, or claim-pending for a
+# row left pending). The TEG's idempotency record hashes the reason with the rest of the request, so a claim under another
+# reason was a different request for the same key: refused inside 24 hours, and paid a second time after them.
+PAYOUT_REASON = "achievement"
+
+
+def payout_key(developer_id: Any, achievement_type: str) -> str:
+    return f"achievement-{developer_id}-{achievement_type}"
+
+
+def is_idempotency_refusal(err: BaseException) -> bool:
+    """The TEG answered 409 to the payout: the same key is being paid by another request right now, or an earlier
+    request under it is still on the TEG's books with other parameters. Whether money moved is not known here."""
+    return getattr(err, "teg_status_code", None) == 409
 
 
 class RecordAchievementRequest(BaseModel):
@@ -107,9 +123,9 @@ async def record_achievement(
                 db,
                 target_agent_did=request.agent_did,
                 amount=str(reward.payout_avt),
-                reason="achievement",
+                reason=PAYOUT_REASON,
                 reference_id=request.achievement_type,
-                idempotency_key=f"achievement-{current_developer.id}-{request.achievement_type}",
+                idempotency_key=payout_key(current_developer.id, request.achievement_type),
             )
             if res["status"] == "completed":
                 payout_avt = reward.payout_avt
@@ -124,6 +140,20 @@ async def record_achievement(
                     f"[Achievement] Payout PARTIAL for {request.achievement_type}: "
                     f"funded {res['funded_amount']} of {reward.payout_avt} — "
                     f"legs committed + emitted; record stays pending")
+        except TEGClientError as e:
+            if is_idempotency_refusal(e):
+                # V0686 86-TR: another request is paying this same achievement, or an earlier one is still on the TEG's
+                # books. Storing a pending row here could leave a paid achievement claimable a second time, so nothing is
+                # stored and nothing more is asked of the TEG: the caller asks again, and gets the stored answer.
+                logger.warning(f"[Achievement] Payout of {request.achievement_type} for dev {current_developer.id} "
+                               f"answered 409 by the TEG: nothing recorded ({e})")
+                raise HTTPException(
+                    status_code=409,
+                    detail=("This achievement's payout is being settled by another request, so nothing was recorded. "
+                            "Wait a moment and record it again."),
+                    headers={"Retry-After": "30"},
+                )
+            logger.warning(f"[Achievement] Payout error (non-fatal): {e}")
         except Exception as e:
             logger.warning(f"[Achievement] Payout error (non-fatal): {e}")
 
@@ -286,9 +316,9 @@ async def claim_pending_payouts(
                 db,
                 target_agent_did=request.agent_did,
                 amount=str(reward.payout_avt),
-                reason="achievement_claim",
+                reason=PAYOUT_REASON,
                 reference_id=achievement.achievement_type,
-                idempotency_key=f"achievement-{achievement.developer_id}-{achievement.achievement_type}",
+                idempotency_key=payout_key(achievement.developer_id, achievement.achievement_type),
             )
             if res["status"] == "completed":
                 tx_id = res["first_transaction_id"]

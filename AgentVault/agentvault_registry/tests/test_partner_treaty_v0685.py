@@ -166,6 +166,11 @@ def test_the_stop_asks_the_teg_with_the_admin_key_at_its_route(teg):
     assert call.headers == {"Authorization": "Bearer test-admin-key-of-a-made-up-value"} and call.timeout == 10.0
     _run(m.stop_on_teg([f"p{i:03d}.example" for i in range(70)]))
     assert len(teg.calls[-1].json["trust_domains"]) == 64 and "seconds" not in teg.calls[-1].json
+    # V0686 86-TX: a treaty that ended is said to have ended, and only that one
+    _run(m.stop_on_teg([PFTD], ended=True))
+    assert teg.calls[-1].json == {"trust_domains": [PFTD], "ended": True}
+    _run(m.stop_on_teg([PFTD]))
+    assert teg.calls[-1].json == {"trust_domains": [PFTD]}
 
 
 def test_a_stop_of_nobody_asks_nothing(teg):
@@ -186,12 +191,13 @@ def test_a_teg_that_refuses_or_cannot_be_reached_is_reported_never_raised(teg):
 
 
 def test_after_the_commit_only_a_treaty_the_cycle_moved_is_stopped(monkeypatch):
+    """V0686 86-TX: the frames of a severed treaty are stopped as ended, apart from those of a treaty that only winds down."""
     m = _module()
-    asked = []
+    asked, answers = [], {}
 
     async def stop(tds, **kw):
-        asked.append(sorted(tds))
-        return {"asked": True, "ok": True}
+        asked.append((sorted(tds), kw))
+        return {"asked": True, "ok": True, "trust_domains": sorted(tds), **answers.get(bool(kw.get("ended")), {})}
     monkeypatch.setattr(m, "stop_on_teg", stop)
     assert _run(m.after_commit({})) is None and _run(m.after_commit({"treaties": {}})) is None
     quiet = {"treaties": {PTD: {"state": "draining", "open_dead_letters": 2},
@@ -201,8 +207,18 @@ def test_after_the_commit_only_a_treaty_the_cycle_moved_is_stopped(monkeypatch):
     moved = {"treaties": {PTD: {"from": "active", "to": "draining", "stop": [PFTD, PTD]},
                           "other.example": {"from": "draining", "to": "severed", "stop": ["other.example"]},
                           "third.example": {"state": "draining", "open_dead_letters": 0}}}
-    assert _run(m.after_commit(moved)) == {"asked": True, "ok": True}
-    assert asked == [sorted([PFTD, PTD, "other.example"])]
+    both = sorted([PFTD, PTD, "other.example"])
+    assert _run(m.after_commit(moved)) == {"asked": True, "ok": True, "trust_domains": both}
+    assert asked == [(["other.example"], {"ended": True}), (sorted([PFTD, PTD]), {})]
+    for which in (True, False):   # one answer for both: the stop that did not go through is the one it shows
+        answers.clear()
+        answers[which] = {"ok": False, "status": 503, "error": "busy"}
+        assert _run(m.after_commit(moved)) == {"asked": True, "ok": False, "status": 503, "error": "busy", "trust_domains": both}
+    answers.clear()
+    for step, ended in (("draining", {}), ("severed", {"ended": True})):
+        asked.clear()
+        assert _run(m.after_commit({"treaties": {PTD: {"to": step, "stop": [PTD]}}}))["trust_domains"] == [PTD]
+        assert asked == [([PTD], ended)]
 
 
 # ------------------------------------------------------------------------------------------------ the licence cycle

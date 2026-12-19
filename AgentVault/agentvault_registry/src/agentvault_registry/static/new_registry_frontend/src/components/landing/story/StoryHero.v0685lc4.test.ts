@@ -45,6 +45,10 @@ vi.mock('@/views/AgentWorldCesium.vue', async () => {
 
 import { __resetStoryLive } from '@/composables/landing/useStoryLive'
 import StoryHero from './StoryHero.vue'
+import { requireNoMountsLeft } from '@/test/noMountsLeft'
+
+// each test leaves nothing mounted (V0686 86-VF)
+requireNoMountsLeft(afterEach)
 
 type Rule = { media: string | null; selectors: string[]; decls: Record<string, string> }
 const STORY = path.resolve(__dirname)

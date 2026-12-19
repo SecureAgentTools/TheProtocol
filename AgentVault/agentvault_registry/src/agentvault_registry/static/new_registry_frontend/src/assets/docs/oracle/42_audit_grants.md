@@ -72,6 +72,28 @@ An auditor whose account is on another registry reads through **their own home**
 - The audited registry checks the card's shape, purpose and age, that the presenter is the card's home (an active peer whose licence verdict passes), and the signature against the home's published keys. A home in bad standing for its developer reads nothing.
 - Then the grant's own checks run, with the read logged naming the remote reader.
 
+## An auditor on another network
+
+A frame of **another network** (a partner root that this frame's administrator opted in to, with a treaty between the two networks) is not "another registry" of this one, and an audit grant does not cross to it by default. The switch is `TREATY_AUDIT_GRANTS_MODE` on the registry that holds the audited records, and it is **off by default**: unset, empty or any other value reads `off`.
+
+| Switch | What it does |
+|--------|--------------|
+| `off` | No grant to an auditor of another network can be issued (the answer is 403, `partner_root`). A grant that is already open is **paused**: reads under it are refused, **nothing is revoked**, and it reads again when the switch is back. |
+| `closing` | No new grant. The grants already open read on until they end. |
+| `on` | A new grant may be issued while the treaty is `active`. A draining treaty opens no new grant (403, `treaty_draining`). |
+
+What holds while it is on:
+
+- **Only a person's own account, or an organization.** The two frame-wide scopes (`frame_money`, `frame_compliance`) stay closed to an auditor of another network, with or without a second factor (403, `partner_frame_scope`).
+- **The form says so before the grant is given.** Typing a registry that is a frame of a partner root shows that its home belongs to another network and names it; the grant's card and its read log say the same afterwards, with the treaty each read ran under.
+- **The grant carries a stamp**: the partner's root (`home_root`), this network's root (`host_root`), the hash of the treaty's partner certificate (`treaty`) and the policy that governs the act (`governing_policy`, always `host_frame`: this registry's own rules govern). The stamp is on the grant, on every read's log row and in the signed evidence manifest (a `cross_root` key that is present only for such grants, so the manifest of any other grant is byte for byte what it was).
+- **Both homes ask first.** The auditor's home refuses before it writes a disclosure row or signs a card when its own switch is off or its treaty does not serve the act; this registry refuses at its edge the same way. A refusal writes and discloses nothing.
+- **A draining treaty** (a withdrawal, with a sunset) opens no new grant and lets the open ones read on. Grants still open hold the treaty's early end off, whatever the switch says (a paused grant is open too): the treaty does not sever early while one is live.
+- **A severed treaty revokes every live grant** to a frame of that root, in the sever's own transaction, with the reason "the treaty with <root> is severed". The audited side gets a notice for each, and the partners page of the console counts them beforehand. A grant that was written after the sever is revoked by the next cycle of the severed-state step.
+- **The code lane is unchanged.** A developer of a frame of a partner root still cannot use a code passport here; the audit lane is the only one this switch opens.
+
+The administrator's **Partner roots** page shows, per treaty, the state of each act's switch, the number of live audit grants to that network's frames and, in words, what a withdrawal would do to them.
+
 ## The evidence manifest
 
 `GET /api/v1/audit-grants/{grant_id}/evidence` returns a signed manifest of the grant's reads, for the audited side and the auditor. The registry signs **the read log, never the answers**: each read records the digest of the exact answer it served. The manifest lists every read in order, a Merkle root over them, the grant it was served under and who issued it, and is signed in the attestation bundle's own format with the key the registry publishes at `/api/v1/attestations/signing-pubkey`.

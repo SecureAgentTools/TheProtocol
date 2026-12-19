@@ -11,6 +11,8 @@ close_linked_dispute); this is the Guild's twin:
   ruler's split), through the Guild's own split_disputed_order, BEFORE the ruling is written: the ruling lands only when
   its money did. An order no longer disputed is left alone (settled elsewhere: the single-authority invariant).
 - close_record_for_guild_resolve(): the Guild's resolve closes the order's record with the ruling its split implies.
+- closes_alone(): a record about a contract that mirrors a Guild order. The order's own record carries the ruling; this
+  one is only closed, by a dismissal that changes nothing else (V0686 86-MR).
 - preview(): what a ruling would do, read only, from the same rules the ruling applies (services/dispute_rules.py and
   the enforcement engine's plan).
 Wallet compensation never runs for a dispute about an escrow (crud_disputes.is_escrow_dispute).
@@ -86,6 +88,29 @@ async def settle_guild_for_ruling(db: AsyncSession, dispute, ruling: str, *, wor
     return out
 
 
+async def _mirrors_an_order(db: AsyncSession, dispute) -> Optional[Dict[str, Any]]:
+    """What a ruling on this record does with the money when it is about a contract that mirrors a Guild order: nothing,
+    and why. None for any other record."""
+    from agentvault_registry.services import contract_settlement as cs
+    c = await cs.find_linked_contract(db, dispute)
+    why = None if c is None else cs.mirror_refusal(c)
+    if why is None:
+        return None
+    return {"kind": "none", "contract_id": c["id"], "moves": False,
+            "why": f"{why} A dismissal closes this record and changes nothing else."}
+
+
+async def closes_alone(db: AsyncSession, dispute, ruling: str) -> Optional[Dict[str, Any]]:
+    """V0686 86-MR, asked before a ruling is written. None for a record a ruling settles. For one about a contract that
+    mirrors a Guild order: a ruling for a side is refused (409, naming the order, whose own record carries it); a
+    dismissal closes the record, and what is returned says why nothing else follows."""
+    shown = await _mirrors_an_order(db, dispute)
+    if shown is not None and ruling != "DISMISSED":
+        from fastapi import HTTPException
+        raise HTTPException(409, detail=shown["why"])
+    return shown
+
+
 async def close_record_for_guild_resolve(db: AsyncSession, o: dict, worker_share: Decimal, *, ruled_by: Optional[int],
                                          note: Optional[str], money: Optional[dict]) -> Optional[Dict[str, Any]]:
     """After the Guild's resolve split an order: its dispute record, if still open, closes with the ruling the split
@@ -151,6 +176,10 @@ async def preview(db: AsyncSession, dispute, ruling: str, worker_share: Optional
 
     money: Dict[str, Any]
     o = await linked_guild_order(db, dispute)
+    shown = None if o is not None else await _mirrors_an_order(db, dispute)
+    if shown is not None:      # V0686 86-MR: see closes_alone
+        return {"dispute_id": dispute.id, "ruling": ruling, "ruling_words": rules.ruling_words(ruling),
+                "filed_by": filed_by, "reason": reason, "money": shown, "reputation": [], "enforcement": None}
     if o is not None:
         share = rules.guild_worker_share(ruling, handed_in(o), worker_share)
         bounty = Decimal(str(o.get("bounty") or 0))
@@ -174,14 +203,16 @@ async def preview(db: AsyncSession, dispute, ruling: str, worker_share: Optional
             money = {"kind": "none", "moves": False, "why": "No linked contract was found."}
         else:
             pct = cs.ruling_to_provider_pct(c, dispute, ruling)
-            remainder = (await db.execute(text(
-                "SELECT COALESCE(SUM(amount),0) FROM contract_milestones WHERE contract_id=:c "
-                "AND status NOT IN ('released','cancelled')"), {"c": c["id"]})).scalar() or 0
-            remainder = Decimal(str(remainder))
+            remainder = await cs.still_held(db, c)
             prov = (remainder * Decimal(pct) / Decimal(100)).quantize(_Q)
             money = {"kind": "contract_split", "contract_id": c["id"], "contract_status": c.get("status"),
                      "moves": c.get("status") == "disputed", "provider_pct": pct, "remainder": str(remainder),
-                     "provider_gets": str(prov), "client_gets": str(remainder - prov)}
+                     "provider_gets": str(prov), "client_gets": str(remainder - prov),
+                     # V0686 86-DS: the registry the market sends the provider's share to, when that is another one
+                     "provider_home": cs.provider_home(c) if prov > 0 else None}
+            waits = await cs.ruling_waits(db, dispute, ruling)      # V0686 86-DS: the ruling is refused while this holds
+            if waits is not None:
+                money.update({"moves": False, "why": waits})
     else:
         claimed = getattr(dispute, "amount_claimed", None)
         amount = Decimal(str(claimed)) if (claimed is not None and ruling == "IN_FAVOR_OF_COMPLAINANT") else Decimal(0)

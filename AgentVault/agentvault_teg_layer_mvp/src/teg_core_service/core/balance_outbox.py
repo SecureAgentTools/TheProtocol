@@ -61,7 +61,7 @@ def _teg_id() -> str:
 
 # Prometheus (lazy, best-effort — mirrors the sweeper's pattern).
 try:
-    from prometheus_client import Counter as _C, Gauge as _G
+    from prometheus_client import Counter as _C, Gauge as _G, Histogram as _H
 
     OUTBOX_CYCLE_TOTAL = _C("teg_balance_outbox_cycle_total", "Outbox cycles run (leader only)", ["teg_id"])
     OUTBOX_GROUPS_TOTAL = _C("teg_balance_outbox_groups_total", "LedgerBalanceChanged events emitted", ["teg_id"])
@@ -71,6 +71,14 @@ try:
     OUTBOX_TXID_BEHIND = _G("teg_balance_outbox_txid_behind_history",
                             "1 while this database's transaction counter is below its own journal's highest txid "
                             "(a restore into a new cluster restarted it)", ["teg_id"], multiprocess_mode="max")
+    # 86-E0 (ES-0): how long a balance change waits in the journal before the store holds it. One observation per journal
+    # row, at the stamp: emitted_at - changed_at, so it runs from the change's own transaction to the cycle that
+    # stamped it (the cycle's interval, plus any cycle that could not reach the store). Read by the event store design's
+    # money-write trigger (sessionlogs2026/handins_v0686/86-ES_DESIGN.md, sections 2 and 6).
+    OUTBOX_WAIT_SECONDS = _H("teg_balance_outbox_wait_seconds",
+                             "Seconds from a journal row's change to its emission being stamped (the TEG's commit to "
+                             "the store's acknowledgement, with the cycle's interval in it)", ["teg_id"],
+                             buckets=(0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 15.0, 30.0, 60.0, 120.0))
     _METRICS = True
 except Exception:  # pragma: no cover
     _METRICS = False
@@ -140,6 +148,13 @@ SELECT_GROUPS_SQL = text("""
     WHERE j.emitted_at IS NULL
     ORDER BY flagged.first_id, j.id
 """)
+
+# The stamp: the cycle's rows are emitted. RETURNING reads each row's wait inside the same statement (86-E0), so the
+# metric costs no second query; the statement's effect on the rows is what it always was.
+STAMP_SQL = text(
+    "UPDATE balance_ledger_journal SET emitted_at=now() WHERE id IN :ids "
+    "RETURNING EXTRACT(EPOCH FROM (emitted_at - changed_at))::float8"
+).bindparams(bindparam("ids", expanding=True))
 
 # The next transaction id this cluster will assign against the journal's highest txid. In one cluster every
 # assigned txid is below the next one, so "next <= highest" happens only after the counter restarted.
@@ -392,12 +407,7 @@ class BalanceOutboxEmitter:
                     break
 
         if emitted_ids:
-            stamp = text("UPDATE balance_ledger_journal SET emitted_at=now() WHERE id IN :ids").bindparams(
-                bindparam("ids", expanding=True)
-            )
-            async with AsyncSessionLocal() as db:
-                await db.execute(stamp, {"ids": emitted_ids})
-                await db.commit()
+            await self._stamp_emitted(AsyncSessionLocal, emitted_ids)
 
         dur = int((time.time() - t0) * 1000)
         self._last_cycle_iso = datetime.now(timezone.utc).isoformat()
@@ -430,6 +440,24 @@ class BalanceOutboxEmitter:
                 f"[BalanceOutbox] cycle: emitted {n_groups} groups / {n_rows} rows, "
                 f"errors={n_err}, in {dur}ms"
             )
+
+    async def _stamp_emitted(self, session_factory, ids) -> None:
+        """Stamp the rows of the groups the store took, and (86-E0) observe how long each waited. The waits are read from
+        the statement's own result and observed after the commit; reading or observing them can never fail the stamp."""
+        async with session_factory() as db:
+            result = await db.execute(STAMP_SQL, {"ids": ids})
+            try:
+                waits = [float(r[0]) for r in result.fetchall()]
+            except Exception:
+                waits = []
+            await db.commit()
+        if _METRICS and waits:
+            try:
+                series = OUTBOX_WAIT_SECONDS.labels(teg_id=self.teg_id)
+                for w in waits:
+                    series.observe(max(0.0, w))
+            except Exception:
+                pass
 
     # ---------------------------------------------------------------- §LEDGERGATE: the ledger's health
     async def _seed_health(self) -> None:

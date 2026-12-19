@@ -77,6 +77,7 @@ class EnhancedTransferService(OriginalTransferService):
         entry_type: Optional[str] = "transfer",   # §MONEY-R18: was None -> kind='unknown'
         entry_ref: Optional[str] = None,          # V0677: the fx mover's leg key (77-S1); the base sets it in its own transaction
         funds_hold_mark: Optional[str] = None,    # V0682 82-FH: the drain's escalation mark; the base sets it in its own transaction
+        transaction_type: Optional[str] = None,   # V0686 86-DS: the deposit's type; the base writes it with the row
     ) -> TEGTransaction:
         """
         Execute atomic token transfer with validation and event emission.
@@ -98,6 +99,7 @@ class EnhancedTransferService(OriginalTransferService):
                                      # module's TransferService at boot, so an argument the base takes and this override does
                                      # not is a TypeError at the route (teg0677: every fx/move leg answered 500)
             funds_hold_mark=funds_hold_mark,   # V0682 82-FH: forwarded for the same reason (treasury/receive passes it)
+            transaction_type=transaction_type,   # V0686 86-DS: forwarded for the same reason (treasury/receive passes it)
         )
         
         # Emit event if transfer was successful

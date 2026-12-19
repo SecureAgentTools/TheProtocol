@@ -68,6 +68,12 @@ class ForeignEventModel(Base):
     # positions it holds. Nullable: rows copied before V0677 have none. An existing table gains it at startup (main.py)
     # and its index from migrations/003_foreign_events_source_seq.sql; create_all builds both on a new store.
     source_seq = Column(BigInteger, nullable=True)
+    # V0686 86-E1: the order this store inserted the copy in (services/foreign_local_seq.py): the cursor of GET /events/foreign's `since_local_seq`.
+    # The sequence's value is drawn by the INSERT itself (the same declaration as events.seq above, so a row built through the ORM is numbered and
+    # not written with an explicit NULL), and the database default (nextval of foreign_events_local_seq, added at startup) numbers a writer that
+    # names no column; rows copied before V0686 have none. The index is built CONCURRENTLY by hand on an existing store
+    # (migrations/005_foreign_events_local_seq.sql).
+    local_seq = Column(BigInteger, Sequence("foreign_events_local_seq"), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("frame_id", "source_event_id", name="uq_foreign_frame_event"),
@@ -77,6 +83,8 @@ class ForeignEventModel(Base):
         # Serves "the highest source seq held for a frame" and "which seqs of a window are held" (seq_gaps). Partial:
         # the rows copied before V0677 (NULL) stay out of it.
         Index("idx_foreign_frame_source_seq", "frame_id", "source_seq", postgresql_where=text("source_seq IS NOT NULL")),
+        # V0686 86-E1: serves "the rows after local_seq N, in order" (GET /events/foreign since_local_seq). Partial: the rows copied before V0686 stay out.
+        Index("idx_foreign_local_seq", "local_seq", postgresql_where=text("local_seq IS NOT NULL")),
     )
 
 

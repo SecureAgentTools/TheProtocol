@@ -83,6 +83,8 @@ PAGED_ADMIN: Tuple[Tuple[str, str, Dict[str, Any]], ...] = (
     # its breaker trips are the system actor's only rows) no longer leaves too few rows to page.
     ("theprotocol_getAdminAuditLogs", "admin", {"actor_type": "system", "since_hours": 720}),
     ("theprotocol_getAdminFiatPurchases", "admin", {}),
+    # V0686 86-FX: every file uploaded here, newest first; the order ends in kind and id, so a page never repeats a row
+    ("theprotocol_listRegistryFiles", "admin", {}),
 )
 
 _LIST_KEYS = ("agents", "items", "cards", "agent_cards", "results", "transactions", "bundles", "tickets", "disputes",

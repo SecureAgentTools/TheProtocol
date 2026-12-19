@@ -103,6 +103,10 @@ export const alembic: Blueprint = {
     { label: 'Risk Assessment Framework', href: '/compliance/doc/risk-assessment-framework' },
   ],
   rails: ['S01', 'S03', 'S05', 'S06', 'S07', 'S14', 'S15', 'S16'],
+  related: [
+    { id: 'foundry', line: 'The instruments are machines: signed evidence of what a robot did, and a freeze that asks it to stand.' },
+    { id: 'crucible', line: 'Where a campaign’s rounds go next: graded by a bonded jury, with the negative results kept.' },
+  ],
   standup: {
     infra: 'A consortium frame, or each lab on a frame of its own, federated, booted from the free licence and pre-built images.',
     agents: 'Planner, procurement desk and one agent per instrument. The campaign logic is the lab’s own; the SDK carries identity, payment and attestation.',

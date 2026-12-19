@@ -12,6 +12,9 @@ an agent-facing endpoint can auto-detect HOW to move value to any receiver:
              currency-match router inside that endpoint routes the FX swap booth /
              Model-C gateway delegation — it is the authoritative method engine)
 
+A receiver homed on a frame of a partner root (V0686 86-TX) is always `fx`: that endpoint pays it by the
+FX swap alone, one hop, and refuses when the treaty or the switches say so.
+
 The derivation here is ADVISORY (preview-grade): the inner endpoint re-resolves
 the counterparty currency authoritatively and refuses on unresolvable (never a
 silent 1:1 fallback). This module deliberately does NOT refactor ironhand_probe —
@@ -32,6 +35,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import models
 
 logger = logging.getLogger(__name__)
+
+CROSS_REGISTRY_ENDPOINT = "/api/v1/teg/cross-registry-transfer"
 
 
 @dataclass
@@ -60,6 +65,43 @@ def _fx_origination_capable() -> bool:
     _on = ("1", "true", "yes", "on")
     return (os.getenv("FX_ENABLED", "").strip().lower() in _on or
             os.getenv("FX_ROUTE_ENABLED", "").strip().lower() in _on)
+
+
+async def _partner_route(db: AsyncSession, dec: RouteDecision, *, amount: str, message: str) -> Optional[RouteDecision]:
+    """V0686 86-TX: the route to a receiver homed on a frame of a partner root, or None for any other one. The cross-registry
+    endpoint asks the same question before it resolves anything else (teg_integration._partner_target) and then pays by the FX
+    swap alone; a card or a name that resolves elsewhere does not change that. Asked only while this registry holds a row of
+    such a frame. A question that cannot be answered refuses (503): nothing was sent."""
+    from fastapi import HTTPException
+    from ..routers import teg_integration as ti
+    from .payout_outcome import NO_FUNDS_MOVED
+    if await ti._partner_rows_held() is False:
+        return None
+    try:
+        partner_td = await ti._partner_target(db, dec.receiver_did)
+        currency = await ti._resolve_peer_currency(db, trust_domain=partner_td) if partner_td else None
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail=(
+            f"Whether the receiver {dec.receiver_did} is homed on a frame of a partner root could not be read "
+            f"({type(e).__name__}) {NO_FUNDS_MOVED}"))
+    if not partner_td:
+        return None
+    dec.target_trust_domain = dec.target_registry = partner_td
+    dec.currency_received, dec.currency_source = currency or "", "authoritative"
+    dec.is_cross_currency, dec.fx_capable = True, ti._fx_enabled()
+    refusal = None
+    if not dec.fx_capable:
+        refusal = (f"A payment to the partner frame {partner_td} runs only as an FX swap, and the swap booth is disabled "
+                   f"here (FX_ENABLED=false)")
+    elif not currency:
+        refusal = (f"Cannot resolve the settlement currency of the partner frame {partner_td} (its signed registry card is "
+                   f"missing here)")
+    if refusal:
+        dec.method, dec.refusal_detail = "refused", f"{refusal} {NO_FUNDS_MOVED}"
+        return dec
+    dec.method, dec.endpoint = "fx", CROSS_REGISTRY_ENDPOINT
+    dec.body = {"receiver_did": dec.receiver_did, "amount": amount, **({"message": message} if message else {})}
+    return dec
 
 
 async def derive_route(
@@ -115,6 +157,12 @@ async def derive_route(
         if backend_hint:
             dec.notes.append("backend hint ignored for local transfers")
         return dec
+
+    partner = await _partner_route(db, dec, amount=amount, message=message)
+    if partner is not None:
+        if backend_hint:
+            dec.notes.append("backend hint ignored for cross-currency routes (engine decides)")
+        return partner
 
     # ── Target home (trust domain + display registry) from the federated card cache —
     # reliable even for indirect child ops the resolver can't reach. ──

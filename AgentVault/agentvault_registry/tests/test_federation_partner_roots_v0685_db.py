@@ -932,6 +932,8 @@ async def test_revoke_and_resync_take_a_partner_row(rail, monkeypatch):
 
 async def test_a_withdrawal_drains_then_reads_revoked_through_the_cycle_however_old_the_lists_grow(frame, monkeypatch):
     monkeypatch.setenv("FEDERATION_LICENCE_MODE", "enforce")
+    from tests._doubles import no_partner_reservations
+    no_partner_reservations(monkeypatch)   # V0686 86-TX
     _no_spire_no_events(monkeypatch)
     t = _now()
     answers = {fl.FED_LIST_PATH: _list(frame.a, GTD, [_partner_item(frame.pcert, frame.terms)], at=t - 30)[0],

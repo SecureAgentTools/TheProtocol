@@ -72,6 +72,10 @@ _ADMIN = "sandbox-A-admin"
 # Entries marked `# observed` have live rows in the EventStore and are the ones
 # the shape contract below actually reads.
 _UNCOVERED_BASELINE: Set[str] = {
+    # ── V0686 86-TX 2026-12-18 (a payment to an agent of a partner's network) ─
+    # The receipt of such a payment (services/a2a_cross_root): it takes two networks with a treaty between them and the act's
+    # switch on at both, which no sweep over one network has. Coverage DEBT: the treaty walk between two networks reads it.
+    "A2APaymentSettled",                 # V0686 86-TX: one per payment that settled on a partner's network
     # ── V0682 82-FH 2026-12-05 (session-code, the funds hold) ─────────────────
     # A funds hold's acts (services/funds_hold): placing, renewing, ending and escalating a hold each take a person's
     # presence (a two-factor code or the phone's fingerprint), which no sweep can give, by design; the worker's expiry

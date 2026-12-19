@@ -132,7 +132,7 @@ defineExpose({ tryClose })
 .crs-val { font-size: .95rem; }
 .crs-pre { white-space: pre-wrap; }
 .crs-note { font-size: .76rem; line-height: 1.4; color: #8b96a5; }
-.crs-door { color: var(--nc-primary, #00d2d2); text-decoration: none; white-space: nowrap; margin-left: 4px; }
+.crs-door { color: var(--nc-primary, #00d2d2); text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; margin-left: 4px; }   /* V0686 86-CF: it ends a sentence: told apart by more than its colour */
 .crs-opt { display: flex; gap: 12px; padding: 8px 2px; border: 0; background: none; color: inherit; text-align: left; font: inherit; cursor: pointer; }
 .crs-dot { flex: none; width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; border: 1px solid #6b7685; position: relative; }
 .crs-opt.on .crs-dot { border-color: var(--nc-primary, #00d2d2); }

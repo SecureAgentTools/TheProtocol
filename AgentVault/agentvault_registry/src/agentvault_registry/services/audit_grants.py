@@ -467,6 +467,80 @@ def live(grant: Any, now: Optional[dt.datetime] = None) -> bool:
     return grant is not None and grant.revoked_at is None and _aware(grant.expires_at) > now
 
 
+async def count_live_for_frames(db: Any, frame_domains: Any, now: Optional[dt.datetime] = None) -> int:
+    """V0686 86-AG: how many live grants (not revoked, not expired) name an auditor whose home is one of `frame_domains` (trust domains, any case):
+    what a draining treaty with the frames' root still holds, and what its sever revokes. Counts the grants of every scope."""
+    from sqlalchemy import func, select
+    from agentvault_registry import models
+    tds = _frame_tds(frame_domains)
+    if not tds:
+        return 0
+    now = now or _now()
+    G = models.AuditGrant
+    return int((await db.execute(select(func.count()).select_from(G).where(
+        _plain_td(G.grantee_remote_trust_domain).in_(tds), G.revoked_at.is_(None), G.expires_at > now))).scalar() or 0)
+
+
+def _frame_tds(frame_domains: Any) -> List[str]:
+    return sorted({str(t or "").strip().lower().removeprefix("spiffe://").strip("/") for t in (frame_domains or ())} - {""})
+
+
+def _plain_td(column: Any) -> Any:
+    """The SQL form of federation_licence.normalize_trust_domain over a stored trust domain (any case, a spiffe:// prefix, spaces, edge slashes):
+    a grant stored with its home written another way is still the frame's grant."""
+    from sqlalchemy import func
+    return func.regexp_replace(func.lower(column), r"^\s*(spiffe://)?/*|[/\s]+$", "", "g")
+
+
+async def revoke_for_frames(db: Any, frame_domains: Any, *, reason: str, now: Optional[dt.datetime] = None) -> List[Any]:
+    """V0686 86-AG: revoke every LIVE grant whose auditor is homed on one of `frame_domains` (a severed treaty's frames), in the caller's transaction
+    (nothing is committed here): `revoked_at` is `now` (the sever's own time), by nobody, with `reason`. The rows are locked first, so a read being
+    logged against one waits for this transaction. Returns the grants revoked."""
+    from sqlalchemy import select
+    from agentvault_registry import models
+    tds = _frame_tds(frame_domains)
+    if not tds:
+        return []
+    now = now or _now()
+    G = models.AuditGrant
+    rows = list((await db.execute(select(G).where(_plain_td(G.grantee_remote_trust_domain).in_(tds), G.revoked_at.is_(None), G.expires_at > now)
+                                  .order_by(G.created_at).with_for_update())).scalars().all())
+    for g in rows:
+        g.revoked_at, g.revoked_by_developer_id, g.revoke_reason = now, None, _text(reason, REASON_MAX)
+    if rows:
+        await db.flush()
+    return rows
+
+
+async def severed_notices(db: Any, grants: Any, root: str) -> List[Dict[str, Any]]:
+    """V0686 86-AG: the notices the audited side is owed for grants a sever revoked, composed now (the people are read inside the sever's
+    transaction) and sent by send_notices after it committed: an organization's every active member (as _tell_org_members_ended does), else the
+    person whose account the grant reads. Never raises."""
+    out: List[Dict[str, Any]] = []
+    for g in grants or ():
+        try:
+            people: List[int]
+            type_key = "audit.grant_issued"
+            if g.scope_kind == "organization":
+                from agentvault_registry.services import audit_grant_notices as gn
+                people, type_key = list(await gn.members_to_tell(db, g.scope_ref, exclude=[])), gn.ENDED
+            else:
+                people = list(await _audited_people(db, g))
+            if people:
+                out.append({"type": type_key, "ids": [int(i) for i in people], "title": "An audit grant ended: the treaty ended",
+                            "message": (f"The audit grant {g.id} for an auditor on {g.grantee_remote_registry} ended because the treaty with "
+                                        f"{root} is severed. Nothing more is read under it.")[:1900]})
+        except Exception:  # noqa: BLE001 - the revoke stands; the notice is owed, not a condition
+            logger.warning("[AUDIT] the audited side of grant %s was not told that the treaty ended", getattr(g, "id", "?"), exc_info=True)
+    return out
+
+
+def send_notices(notices: Any) -> None:
+    """Send what severed_notices composed (after the sever's commit)."""
+    for n in notices or ():
+        _notice(str(n.get("type")), list(n.get("ids") or []), title=str(n.get("title") or ""), message=str(n.get("message") or ""))
+
+
 def state_of(grant: Any, now: Optional[dt.datetime] = None) -> str:
     if grant.revoked_at is not None:
         return "revoked"
@@ -517,7 +591,26 @@ def public(grant: Any, now: Optional[dt.datetime] = None) -> Dict[str, Any]:
             "read_count": int(grant.read_count or 0), "last_read_at": _iso(grant.last_read_at), "state": state_of(grant, now),
             "presence_method": getattr(grant, "presence_method", None),
             "reads_version": int(getattr(grant, "reads_version", None) or 1),
-            "reads_available": read_list(grant.scope_kind, getattr(grant, "reads_version", None))}
+            "reads_available": read_list(grant.scope_kind, getattr(grant, "reads_version", None)),
+            **treaty_view(grant, now)}
+
+
+def treaty_view(grant: Any, now: Optional[dt.datetime] = None) -> Dict[str, Any]:
+    """V0686 86-AG: what a person is told of a grant whose auditor's home belongs to another network: nothing for any other grant (no keys), else
+    `cross_root` (the stamp), `other_network` (the partner root's name, for the form's and the card's sentence) and `paused` with `paused_why`
+    while this registry's audit switch for partner roots is not on or closing (the grant stays open and nothing was revoked: its reads are
+    refused until the switch is back). A grant that is revoked or past its day is not paused: it reads no more whatever the switch says."""
+    stamp = getattr(grant, "cross_root", None)
+    if not isinstance(stamp, dict) or not stamp:
+        return {}
+    from . import treaty_acts as ta
+    root = str(stamp.get("home_root") or "")
+    out: Dict[str, Any] = {"cross_root": dict(stamp), "other_network": root, "paused": False, "paused_why": None}
+    if ta.mode(ta.AUDIT_GRANTS) not in (ta.ON, ta.CLOSING) and live(grant, now):
+        out["paused"] = True
+        out["paused_why"] = ("this registry's audit access for auditors of another network is switched off: reads under this grant are "
+                             "refused until it is back on, and nothing was revoked")
+    return out
 
 
 def _require_enabled() -> None:
@@ -557,7 +650,8 @@ async def issue(db: Any, actor: Any, body: Dict[str, Any]) -> Dict[str, Any]:
         raise AuditRefusal(422, "expires_in_days", f"a grant lasts 1 to {MAX_DAYS} days")
     if not 1 <= days <= MAX_DAYS:
         raise AuditRefusal(422, "expires_in_days", f"a grant lasts 1 to {MAX_DAYS} days")
-    remote = await _remote_grantee(db, body)
+    remote = await _remote_grantee(db, body, scope)
+    stamp = await _stamp_for(db, remote)
     grantee = None
     if remote is None:
         grantee = await _resolve_grantee(db, body)
@@ -572,7 +666,7 @@ async def issue(db: Any, actor: Any, body: Dict[str, Any]) -> Dict[str, Any]:
         grantee_remote_identity=remote[2] if remote else None, purpose=purpose,
         reference=_text(body.get("reference"), REFERENCE_MAX) or None, granted_by_developer_id=int(actor.id), created_at=now,
         expires_at=now + dt.timedelta(days=days), rate_per_hour=default_rate_per_hour(), read_count=0, presence_method=presence,
-        reads_version=READS_VERSION)
+        reads_version=READS_VERSION, cross_root=stamp)
     db.add(row)
     await db.commit()
     await db.refresh(row)
@@ -588,6 +682,27 @@ async def issue(db: Any, actor: Any, body: Dict[str, Any]) -> Dict[str, Any]:
             _notice("audit.grant_issued", others, title="An audit grant was issued",
                     message=f"Read access to your {scope} for {days} days: {purpose[:120]}")
     return public(row, now)
+
+
+async def _stamp_for(db: Any, remote: Any) -> Optional[Dict[str, str]]:
+    """V0686 86-AG: for a grant to an auditor homed on a frame of a partner root, the cross-root stamp (services/treaty_stamp), and the peer row
+    held for share until this transaction ends, so that a treaty's sever, which updates that row, waits for the grant to be written (and the
+    grant, seeing the row no longer ACTIVE, is refused). None for any other grant."""
+    peer = getattr(remote, "peer", None)
+    if remote is None or peer is None or not _is_partner_peer(peer):
+        return None
+    from sqlalchemy import select
+    from agentvault_registry import models
+    from .treaty_stamp import StampRefusal, for_partner_frame
+    held = (await db.execute(select(models.PeerRegistry.id).where(models.PeerRegistry.id == peer.id, models.PeerRegistry.status == "ACTIVE")
+                             .with_for_update(read=True))).scalar_one_or_none()
+    if held is None:
+        raise AuditRefusal(404, "no_peer", f"{peer.name} is not an active peer of this registry")
+    try:
+        return await for_partner_frame(db, peer)
+    except StampRefusal as e:
+        raise AuditRefusal(403, "treaty_unnamed", f"{peer.name} is a frame of a partner root, and the treaty this grant would run under "
+                                                  f"cannot be named here: {e.reason}")
 
 
 async def _tell_org_members_opened(db: Any, row: Any, actor: Any, grantee: Any, remote: Any) -> None:
@@ -669,10 +784,68 @@ def presence_max_fails() -> int:
         return 5
 
 
-async def _remote_grantee(db: Any, body: Dict[str, Any]) -> Optional[Tuple[str, Optional[str], str]]:
+class Remote(tuple):
+    """What _remote_grantee answers: (the peer's own name, its trust domain, the id there), exactly as before, and `.peer`, the peer row it was
+    read from (None when a caller built it without one)."""
+
+    def __new__(cls, name: str, trust_domain: Optional[str], ident: str, peer: Any = None):
+        self = super().__new__(cls, (name, trust_domain, ident))
+        self.peer = peer
+        return self
+
+
+def _is_partner_peer(peer: Any) -> bool:
+    from .federation_licence import PARTNER, is_partner_verdict
+    return (str(getattr(peer, "peer_type", "") or "").lower() == PARTNER) or is_partner_verdict(getattr(peer, "licence_state", None))
+
+
+async def _td_holds_partner_row(db: Any, trust_domain: Any) -> bool:
+    """V0686 86-AG: does an ACTIVE peer row of this trust domain (any row type) stand as a frame of a partner root (typed partner, or a partner or
+    draining verdict)? The edge's fence is by trust domain, so a row of that domain is the partner's too."""
+    from sqlalchemy import select
+    from agentvault_registry import models
+    from .federation_licence import normalize_trust_domain
+    td = normalize_trust_domain(trust_domain)
+    if not td:
+        return False
+    rows = (await db.execute(select(models.PeerRegistry).where(models.PeerRegistry.status == "ACTIVE",
+                                                               models.PeerRegistry.trust_domain.isnot(None)))).scalars().all()
+    return any(normalize_trust_domain(r.trust_domain) == td and _is_partner_peer(r) for r in rows)
+
+
+def _partner_refusal(peer: Any, scope: Optional[str]) -> Optional[AuditRefusal]:
+    """V0686 86-AG: why an auditor homed on a frame of a partner root may not be given a grant of `scope` now (None: they may). The audit switch
+    must be `on`; the row must be the partner's own row (typed partner, with a trust domain on record) and read `partner`; a draining treaty
+    opens no new grant; and the two frame-wide scopes stay closed to an auditor of another network."""
+    from . import treaty_acts as ta
+    name = getattr(peer, "name", "")
+    mode = ta.mode(ta.AUDIT_GRANTS)
+    if mode == ta.CLOSING:
+        return AuditRefusal(403, "partner_root", f"{name} is a frame of a partner root, and audit access for auditors of another network is "
+                                                 "closing on this registry: it opens no new grant, and the ones open read on until they end")
+    if mode != ta.ON:
+        return AuditRefusal(403, "partner_root", f"{name} is a frame of a partner root: an audit grant does not cross roots")
+    from .federation_licence import PARTNER
+    state = ta.state_of_verdict(getattr(peer, "licence_state", None))
+    if str(getattr(peer, "peer_type", "") or "").lower() != PARTNER or state is None:
+        return AuditRefusal(403, "partner_root", f"{name} is a frame of a partner root: an audit grant does not cross roots")
+    if not getattr(peer, "trust_domain", None):
+        return AuditRefusal(403, "partner_root", f"{name} is a frame of a partner root with no trust domain on record here: an audit grant "
+                                                 "does not cross roots")
+    if state == ta.DRAINING:
+        return AuditRefusal(403, "treaty_draining", f"the treaty with {name}'s network is draining: it opens no new audit grant, and the ones "
+                                                    "open read on until they end")
+    if scope in FRAME_SCOPES:
+        return AuditRefusal(403, "partner_frame_scope", f"a frame-wide audit grant ({scope}) goes to an auditor of this network only: an "
+                                                        f"auditor of another network ({name}) reads a person's own account or an organization")
+    return None
+
+
+async def _remote_grantee(db: Any, body: Dict[str, Any], scope: Optional[str] = None) -> Optional[Tuple[str, Optional[str], str]]:
     """V0671 71-A3: an auditor on another registry, named by that registry and their id there: (the peer's own name, its trust domain, the id).
-    The registry must be an ACTIVE peer whose licence verdict is not refused; their reads arrive over the passport lane with their home's card."""
-    from .federation_licence import PARTNER, REFUSED_STATES, is_partner_verdict
+    The registry must be an ACTIVE peer whose licence verdict is not refused; their reads arrive over the passport lane with their home's card.
+    V0686 86-AG: a home that is a frame of a partner root is accepted only under the audit switch and the treaty's state (_partner_refusal)."""
+    from .federation_licence import REFUSED_STATES
     reg = str(body.get("grantee_remote_registry") or "").strip()
     ident = _text(body.get("grantee_remote_identity"), 255)
     if not reg and not ident:
@@ -687,11 +860,14 @@ async def _remote_grantee(db: Any, body: Dict[str, Any]) -> Optional[Tuple[str, 
         raise AuditRefusal(404, "no_peer", f"{reg} is not an active peer of this registry")
     if str(getattr(peer, "licence_state", "") or "") in REFUSED_STATES:
         raise AuditRefusal(403, "licence_refused", f"{peer.name}'s federation licence is {peer.licence_state}")
-    # V0685 85-B1: an auditor's home that is a frame of a partner root: an audit grant does not cross roots
-    if (str(getattr(peer, "peer_type", "") or "").lower() == PARTNER
-            or is_partner_verdict(getattr(peer, "licence_state", None))):
-        raise AuditRefusal(403, "partner_root", f"{peer.name} is a frame of a partner root: an audit grant does not cross roots")
-    return str(peer.name), (getattr(peer, "trust_domain", None) or None), ident
+    # V0685 85-B1: an auditor's home that is a frame of a partner root: an audit grant does not cross roots, unless the treaty's audit act is on.
+    # V0686 86-AG: also a row of a trust domain that holds a partner row (an operator or discovered row of the partner's frame): the edge fences by
+    # trust domain, so a grant to it would read there with no stamp and any scope
+    if _is_partner_peer(peer) or await _td_holds_partner_row(db, getattr(peer, "trust_domain", None)):
+        refusal = _partner_refusal(peer, scope)
+        if refusal is not None:
+            raise refusal
+    return Remote(str(peer.name), (getattr(peer, "trust_domain", None) or None), ident, peer)
 
 
 async def _resolve_grantee(db: Any, body: Dict[str, Any]) -> Any:
@@ -726,7 +902,45 @@ async def list_for(db: Any, actor: Any) -> Dict[str, Any]:
                              .order_by(models.AuditGrant.created_at.desc()).limit(200))).scalars().all()
     about_out, held_out = [public(g, now) for g in about], [public(g, now) for g in held]
     await _with_names(db, about_out + held_out)
-    return {"about_me": about_out, "held": held_out}
+    return {"about_me": about_out, "held": held_out, "partner_homes": await partner_homes(db)}
+
+
+async def partner_homes(db: Any) -> List[Dict[str, Any]]:
+    """V0686 86-AG: the registries this one holds as frames of a partner root (another network), for the grant form, which says before a grant
+    is given that the auditor's home belongs to another network and names it: [{name, other_network, open}], one entry for the row's name and one
+    for the name its card gives itself when that differs (a person types either; peer_identity resolves both). `other_network` is the partner
+    root; `open` is whether a NEW grant to an auditor homed there would be accepted now (the same test the issue makes: _partner_refusal). Never
+    raises: a form without the list says nothing about other networks, and the server refuses all the same."""
+    try:
+        from sqlalchemy import select
+        from agentvault_registry import models
+        from . import federation_licence as fl
+        from .peer_identity import card_registry_name
+        roots = await fl.partner_root_domains(db)
+        if not roots:
+            return []
+        rows = (await db.execute(select(models.PeerRegistry).where(models.PeerRegistry.status == "ACTIVE")
+                                 .order_by(models.PeerRegistry.name))).scalars().all()
+        out: List[Dict[str, Any]] = []
+        ours = {str(r.name).casefold() for r in rows if not _is_partner_peer(r)}       # a partner's card may call itself what one of ours is called
+        for row in rows:
+            if not _is_partner_peer(row):
+                continue
+            home = fl.normalize_trust_domain(getattr(row, "partner_root", None) or "") or fl.partner_root_of_card(
+                getattr(row, "cached_registry_card", None), roots)
+            home = fl.normalize_trust_domain(home or "")
+            if not home:
+                continue
+            is_open = _partner_refusal(row, "developer") is None
+            names = [str(row.name)]
+            card_name = card_registry_name(getattr(row, "cached_registry_card", None))
+            if card_name and card_name.casefold() not in {n.casefold() for n in names} | ours:
+                names.append(card_name)
+            out.extend({"name": n, "other_network": home, "open": is_open} for n in names)
+        return out
+    except Exception:  # noqa: BLE001 - the list is a courtesy of the form
+        logger.warning("[AUDIT] the registries of other networks could not be listed for the grant form", exc_info=True)
+        return []
 
 
 def _public_name(*candidates: Any) -> Optional[str]:
@@ -786,8 +1000,17 @@ async def reads_of(db: Any, grant_id: str, limit: int = 500) -> List[Dict[str, A
     return [{"read_name": r.read_name, "endpoint": r.endpoint, "params_sha256": r.params_sha256, "question": getattr(r, "question", None),
              "rows_returned": r.rows_returned,
              "reader_developer_id": r.reader_developer_id, "reader_remote": getattr(r, "reader_remote", None),
-             "answer_sha256": getattr(r, "answer_sha256", None), "read_at": _iso(r.read_at)}
+             "answer_sha256": getattr(r, "answer_sha256", None), "read_at": _iso(r.read_at), **_read_treaty(r)}
             for r in rows]
+
+
+def _read_treaty(read: Any) -> Dict[str, Any]:
+    """V0686 86-AG: the treaty a read ran under (`cross_root`, and `other_network`: the partner root), only on a read under a grant to an auditor of
+    another network: no key at all on any other read."""
+    stamp = getattr(read, "cross_root", None)
+    if not isinstance(stamp, dict) or not stamp:
+        return {}
+    return {"cross_root": dict(stamp), "other_network": str(stamp.get("home_root") or "")}
 
 
 async def detail(db: Any, actor: Any, grant_id: str) -> Dict[str, Any]:
@@ -804,6 +1027,9 @@ async def revoke(db: Any, actor: Any, grant_id: str, reason: Any) -> Dict[str, A
     audited = grant is not None and await _audited_side(db, grant, actor.id)
     if grant is None or not (audited or grant.grantee_developer_id == actor.id):
         raise AuditRefusal(404, "not_found", NOT_FOUND)
+    # V0686 86-AG: read again under the row's lock: a sever (or another person) that revoked it first is seen, and its time, its reason and its
+    # notice are not written over
+    await db.refresh(grant, with_for_update=True)
     if grant.revoked_at is not None:
         raise AuditRefusal(409, "already_revoked", "this grant was revoked already")
     grant.revoked_at = _now()
@@ -851,7 +1077,8 @@ async def _log_read(db: Any, grant: Any, read_name: str, endpoint: str, params: 
     db.add(models.AuditGrantRead(grant_id=grant.id, read_name=read_name, endpoint=endpoint[:300], params_sha256=params_digest(params),
                                  question=dict(params) if params else None,
                                  rows_returned=int(rows), reader_developer_id=int(reader_id) if reader_id is not None else None,
-                                 reader_remote=reader_remote[:255] if reader_remote else None, answer_sha256=answer_sha256, read_at=now))
+                                 reader_remote=reader_remote[:255] if reader_remote else None, answer_sha256=answer_sha256, read_at=now,
+                                 cross_root=dict(grant.cross_root) if isinstance(getattr(grant, "cross_root", None), dict) else None))
     grant.read_count = int(grant.read_count or 0) + 1
     grant.last_read_at = now
     await db.commit()
@@ -926,6 +1153,8 @@ async def serve_read(db: Any, actor: Any, grant_id: str, read_name: str, *, endp
         params=params, question=question, valid=asked_wrong is None), python_allow, label="audit_grant")
     if not grant_live:
         raise AuditRefusal(403, state_of(grant, now), f"this grant is {state_of(grant, now)}")
+    if remote is not None:
+        await _partner_presenter_refusal(db, grant, remote_home)       # V0686 86-AG: before anything is read
     if not in_scope:
         raise AuditRefusal(403, "out_of_scope", f"this {grant.scope_kind} grant reads only: {', '.join(available)}")
     if issuer is None:
@@ -959,6 +1188,31 @@ async def serve_read(db: Any, actor: Any, grant_id: str, read_name: str, *, endp
         _notice("audit.grant_read", await _audited_people(db, grant), title="Your audit grant was read",
                 message=f"First read today under a {grant.scope_kind} grant ({read_name}).")
     return answer
+
+
+async def _partner_presenter_refusal(db: Any, grant: Any, remote_home: Optional[Dict[str, Any]]) -> None:
+    """V0686 86-AG: a read presented by a frame of a partner root (its row typed partner, or its trust domain held by a partner row) is served only
+    under a grant issued for such an auditor: one with the cross-root stamp, not frame-wide, whose treaty still serves (active, or draining and
+    before its sunset: the opt-in row's own state, not the verdict the next licence cycle copies onto the peer rows). The audit lane opens to the
+    partner's trust domain at the edge; this is the grant's own side of the same fence."""
+    from .federation_licence import PARTNER, newest_opt_ins, normalize_trust_domain, treaty_state_of, TREATY_ACTIVE, TREATY_DRAINING, DRAIN_SUNSET_DEFAULT_SECONDS
+    td = normalize_trust_domain((remote_home or {}).get("trust_domain"))
+    if not (str((remote_home or {}).get("peer_type") or "").lower() == PARTNER or (td and await _td_holds_partner_row(db, td))):
+        return
+    stamp = getattr(grant, "cross_root", None)
+    if not isinstance(stamp, dict) or not stamp or grant.scope_kind in FRAME_SCOPES:
+        raise AuditRefusal(403, "partner_root", "an auditor of another network reads only under a grant issued to an auditor of another network, "
+                                                "and this grant was not")
+    row = (await newest_opt_ins(db)).get(normalize_trust_domain(stamp.get("home_root")))
+    state = treaty_state_of(row)
+    served = state == TREATY_ACTIVE
+    if state == TREATY_DRAINING:
+        began = _aware(getattr(row, "drain_started_at", None))
+        sunset = getattr(row, "drain_sunset_seconds", None)
+        sunset = DRAIN_SUNSET_DEFAULT_SECONDS if sunset is None else max(0, int(sunset))
+        served = began is not None and _now() < began + dt.timedelta(seconds=sunset)
+    if not served:
+        raise AuditRefusal(403, "treaty_ended", "the treaty this grant runs under no longer serves reads")
 
 
 def _observe_read_logged(grant_id: str, digest: str, served: bool) -> None:

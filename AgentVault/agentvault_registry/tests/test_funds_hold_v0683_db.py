@@ -1251,7 +1251,8 @@ async def test_the_stuck_settle_sweep_reaches_a_free_posters_order_behind_held_o
     by = await _waiting_poster(w, ids, monkeypatch, poster, held, "STUCK_PAGES")
     paid = []
 
-    async def payout(db, payee, amount, oid):
+    async def payout(db, payee, amount, oid, *, ask_first=False):
+        assert ask_first, "a settle that may have been sent before asks the ledger first (V0686)"
         paid.append((oid, payee, D(str(amount))))
 
     async def stake(*a, **k):

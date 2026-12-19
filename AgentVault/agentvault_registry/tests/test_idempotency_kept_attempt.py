@@ -79,6 +79,12 @@ class FakeRedis:
 
     async def eval(self, script, numkeys, *args):
         self._call("eval")
+        if script == cache._STOPPED_LUA:
+            ck, beat, claim = args
+            if self._alive(ck) != claim or self._alive(beat) is not None:
+                return 0
+            del self.data[ck]
+            return 1
         assert script == cache._CLAIM_LUA and numkeys == 2
         k1, k2, claim, ttl, token, beat_ttl = args
         if self._alive(k1) is not None:
@@ -396,6 +402,108 @@ def test_a_release_deletes_only_its_own_claim(redis):
         await a.release()
     _run(_go())
     assert redis.data[CK][0] == "someone else's"
+
+
+# ── a request that stopped, where a record of its own says that nothing moved ──────────────────────────────────────
+
+OTHER = cache.agent_caller("did:theprotocol:another")
+
+
+@pytest.fixture
+def redis_alone(redis, monkeypatch):
+    """The durable copy's side has its own tests (test_idempotency_durable)."""
+    monkeypatch.setenv("IDEMPOTENCY_DURABLE", "off")
+    return redis
+
+
+def _dispatched(redis, beats=False):
+    """A request that sent its work and then left no answer; `beats`: its worker still runs."""
+    async def _go():
+        (await _begin()).mark_dispatched()
+    _run(_go())
+    if not beats:
+        redis.now += cache.IDEMPOTENCY_BEAT_TTL_SECONDS + 1
+
+
+def _give_back(callers=(CALLER,), bodies=(BODY,), key="k1", scope=SCOPE):
+    return _run(cache.give_back_stopped(scope, key, callers, bodies))
+
+
+def test_a_stopped_requests_key_is_given_back_and_the_request_runs(redis_alone):
+    """Only its caller can know that nothing moved; from then on the same request under the same key is a new one."""
+    redis = redis_alone
+    _dispatched(redis)
+    w = _Work(answer={"status": "completed"})
+    with pytest.raises(HTTPException):
+        _kept(w)   # control: without it the key answers that the earlier request ended without an answer
+    assert _give_back((OTHER, CALLER), ({"another": "request"}, BODY)) is True and CK not in redis.data
+    assert _kept(w) == ("ran", {"status": "completed"}) and w.runs == 1
+
+
+@pytest.mark.parametrize("why", ["it still runs", "another caller's", "another request's", "no claim", "an answer", "an error", "a claim that is not kept"])
+def test_what_is_not_a_stopped_request_of_this_caller_keeps_its_key(redis_alone, why):
+    redis = redis_alone
+    if why == "an answer":
+        _kept(_Work(answer={"status": "completed"}))
+    elif why == "an error":
+        with pytest.raises(HTTPException):
+            _kept(_Work(raises=HTTPException(502, detail=HELD)))
+    elif why == "a claim that is not kept":
+        redis.data[CK] = (json.dumps({"body_hash": cache._record_hash(CALLER, BODY), "pending": True}), None)
+    elif why != "no claim":
+        _dispatched(redis, beats=True)
+    if why != "it still runs":   # no beat stands before what each of them is about
+        redis.now += cache.IDEMPOTENCY_BEAT_TTL_SECONDS + 1
+    before = redis.data.get(CK)
+    assert _give_back((OTHER,) if why == "another caller's" else (CALLER,), ({**BODY, "amount": "1"},) if why == "another request's" else (BODY,)) is False
+    assert redis.data.get(CK) == before
+
+
+def test_a_claim_that_changed_meanwhile_is_not_taken(redis_alone, monkeypatch):
+    """Read, and then another request of this caller holds the key: it is deleted only as it was read."""
+    redis = redis_alone
+    _dispatched(redis)
+    real = redis.exists
+
+    async def _changed(k):
+        out = await real(k)
+        redis.data[CK] = (redis.data[CK][0].replace('"owner": "', '"owner": "x'), None)
+        return out
+    monkeypatch.setattr(redis, "exists", _changed)
+    assert _give_back() is False and CK in redis.data
+
+
+def test_a_beat_that_begins_again_keeps_its_claim(redis_alone, monkeypatch):
+    """The worker stood still, and goes on between the two questions."""
+    redis = redis_alone
+    _dispatched(redis)
+    real = redis.exists
+
+    async def _beats_again(k):
+        out = await real(k)
+        redis.data[cache._beat_key(CK)] = ("beat", None)
+        return out
+    monkeypatch.setattr(redis, "exists", _beats_again)
+    assert _give_back() is False and CK in redis.data
+
+
+@pytest.mark.parametrize("trouble", ["get", "exists", "eval"])
+def test_a_store_that_cannot_be_asked_gives_nothing_back(redis_alone, trouble):
+    redis = redis_alone
+    _dispatched(redis)
+    redis.fail = {trouble}
+    assert _give_back() is False
+    redis.fail = set()
+    assert CK in redis.data and _give_back() is True
+
+
+def test_without_a_store_nothing_is_given_back(monkeypatch):
+    from agentvault_registry.background_tasks import leader
+
+    async def _none():
+        return None
+    monkeypatch.setattr(leader, "get_redis", _none)
+    assert _give_back() is False
 
 
 # ── the lane and the console read the same answers ───────────────────────────────────────────────────────────────────

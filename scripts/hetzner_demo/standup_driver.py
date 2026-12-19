@@ -696,6 +696,31 @@ def preflight(args):
     log(f"preflight OK (load1={facts['load1']}, avail={facts['avail_gib']}GiB, free={facts['free_gb']}GB)")
 
 
+def federate_posture_problems(args):
+    """V0686 86-NW: the federate step writes into and recreates both frames, so it runs only between frames that state they
+    are sandboxes (standup_federate.sandbox_refusal). This frame states it only when it is stood up with both --posture and
+    --env-label sandbox (then the env file says REGISTRY_ENVIRONMENT=sandbox); each --federate-with stack must say so in
+    its own env file. A stack that cannot be read is named by the preflight's own check."""
+    peers = getattr(args, "federate_with", None) or []
+    if not peers:
+        return []
+    out = []
+    posture, label = getattr(args, "posture", ""), getattr(args, "env_label", "")
+    if not (posture == "sandbox" and label == "sandbox"):
+        out.append(f"--federate-with: this frame is stood up with --posture {posture} --env-label {label}, so it will not "
+                   f"state REGISTRY_ENVIRONMENT=sandbox (written only when both say sandbox), and the federate step federates "
+                   f"only frames that state they are sandboxes")
+    for pd in peers:
+        try:
+            pf = federate.frame_facts(pd)
+        except Exception:  # noqa: BLE001 — preflight_problems names a stack it cannot read
+            continue
+        why = federate.sandbox_refusal(pf)
+        if why:
+            out.append(f"--federate-with {pf['name']}: {why}")
+    return out
+
+
 def preflight_problems(args):
     """The preflight checks, RETURNED (§FRAMEPROV P1: `--plan` reports them, the run refuses on them). Read-only: /proc,
     `docker image|network inspect`, `docker ps`, `ss`, the sidecar manifest, a peer's /health. -> (problems, facts)"""
@@ -781,6 +806,7 @@ def preflight_problems(args):
                 problems.append(f"{'--wire-prod' if _only is None else '--wire-only'}: {_p}")
         except sidecars.SidecarsMissing as _e:
             problems.append(str(_e))
+    problems += federate_posture_problems(args)
     for _pd in (getattr(args, "federate_with", None) or []):
         try:
             _pf = federate.frame_facts(_pd)

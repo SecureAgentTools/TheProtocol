@@ -71,15 +71,18 @@ async def test_a_hold_is_kept_once_with_its_first_time_and_every_worker_reads_it
             yield s
     monkeypatch.setattr("agentvault_registry.database.get_db_context", ctx)
     assert sorted(await ma._fetch_binding_holds()) == sorted([BFTD, BTD])
+    # V0686 86-PJ: monkeypatch puts back the value a name had when IT first set it. This test used to arm the worker first and
+    # set the names in a `finally` afterwards, so each was put back as the ARMED value, and every test that ran next in the
+    # same worker met an armed binding holding two trust domains (tests/test_cert_chain_verification.py and
+    # tests/test_registry_proxy_trust.py failed in the whole run and passed alone). The clean values are set before the arming.
+    monkeypatch.setattr(ma, "_BINDING_ARMED", False)
+    monkeypatch.setattr(ma, "_BINDING_HOLDS", frozenset())
+    monkeypatch.setattr(ma, "_BINDING_READ_STARTED", 0.0)
+    monkeypatch.setattr(ma, "_BINDING_LAST_TRY", 0.0)
+    monkeypatch.setattr(ma, "_BINDING_LAST_ERROR", "")
     ma.arm_binding_holds()
-    try:
-        held = await ma.refresh_binding_holds(force=True)
-        assert held == {BFTD, BTD} and ma.binding_on() is True
-    finally:
-        monkeypatch.setattr(ma, "_BINDING_ARMED", False)
-        monkeypatch.setattr(ma, "_BINDING_HOLDS", frozenset())
-        monkeypatch.setattr(ma, "_BINDING_READ_STARTED", 0.0)
-        monkeypatch.setattr(ma, "_BINDING_LAST_TRY", 0.0)
+    held = await ma.refresh_binding_holds(force=True)
+    assert held == {BFTD, BTD} and ma.binding_on() is True
 
 
 async def test_two_first_holds_at_once_both_return_the_one_time_kept(genesis):

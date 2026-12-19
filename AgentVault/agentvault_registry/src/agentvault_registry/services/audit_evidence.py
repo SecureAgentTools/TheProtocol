@@ -61,9 +61,13 @@ def _iso(t: Optional[dt.datetime]) -> Optional[str]:
 
 def leaf_of(i: int, r: Any) -> Dict[str, Any]:
     """One read as the manifest lists it (the read log's own columns, nothing of the answer but its digest)."""
-    return {"i": i, "read": r.read_name, "endpoint": r.endpoint, "params_sha256": r.params_sha256, "rows_returned": int(r.rows_returned or 0),
+    leaf = {"i": i, "read": r.read_name, "endpoint": r.endpoint, "params_sha256": r.params_sha256, "rows_returned": int(r.rows_returned or 0),
             "answer_sha256": getattr(r, "answer_sha256", None), "read_at": _iso(r.read_at),
             "reader": (f"developer:{r.reader_developer_id}" if r.reader_developer_id is not None else (r.reader_remote or None))}
+    stamp = getattr(r, "cross_root", None)
+    if isinstance(stamp, dict) and stamp:      # V0686 86-AG: a read under a grant to an auditor of another network names its treaty (no key otherwise)
+        leaf["cross_root"] = stamp
+    return leaf
 
 
 async def _settled_seq() -> Optional[int]:
@@ -109,12 +113,15 @@ async def manifest(db: Any, actor: Any, grant_id: str) -> Dict[str, Any]:
                              .order_by(models.AuditGrantRead.read_at, models.AuditGrantRead.id))).scalars().all()
     reads = [leaf_of(i, r) for i, r in enumerate(rows)]
     pub = ag.public(grant)
+    granted = {k: pub.get(k) for k in ("id", "scope_kind", "scope_ref", "purpose", "reference", "granted_by_developer_id",
+                                       "grantee_developer_id", "grantee_remote_registry", "grantee_remote_identity", "presence_method",
+                                       "created_at", "expires_at", "revoked_at", "state")}
+    if pub.get("cross_root"):                  # V0686 86-AG: the grant's own stamp, only on a grant that has one
+        granted["cross_root"] = pub["cross_root"]
     body: Dict[str, Any] = {
         "kind": KIND,
         "issued_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-        "grant": {k: pub.get(k) for k in ("id", "scope_kind", "scope_ref", "purpose", "reference", "granted_by_developer_id",
-                                           "grantee_developer_id", "grantee_remote_registry", "grantee_remote_identity", "presence_method",
-                                           "created_at", "expires_at", "revoked_at", "state")},
+        "grant": granted,
         "issuer": {"trust_domain": fl.local_trust_domain(), "signing_pubkey_b64": attestation_signer.get_pubkey_b64(),
                    "registry_card": await _signed_card(db), "trust_bundle_pem": _trust_bundle()},
         "cut": {"settled_seq": await _settled_seq()},

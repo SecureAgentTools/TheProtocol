@@ -5288,7 +5288,7 @@ select.op-form-input { appearance: none; -webkit-appearance: none; background-im
 .lbp-divider { width: 1px; background: rgba(255, 255, 255, 0.08); }
 
 /* Flagship trio */
-.lbp-featured { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; margin-bottom: 1.6rem; }
+.lbp-featured { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); gap: 1rem; margin-bottom: 1.6rem; }
 .lbp-card {
   position: relative; display: flex; flex-direction: column; gap: 0.55rem;
   padding: 1.4rem 1.3rem 1.15rem;

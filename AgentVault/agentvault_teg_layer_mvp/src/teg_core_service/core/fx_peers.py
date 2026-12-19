@@ -24,6 +24,9 @@ Unset or empty: no FX peer. This frame's own identities are no peers: their move
 TEG_ADMIN_SCOPE_MODE applies as on every admin route: shadow logs what enforce would refuse and lets it through (and
 still records each move, so the cap starts from the truth when enforce follows); off is the old rule. V0685 85-B2: a
 partner root's frame (TEG_FX_PARTNERS, core/partner_fence) is held to these rules in every mode.
+V0686 86-TX: a partner root's frame may ask for room in its cap for a payout it has promised (a reservation,
+core/fx_reservations): what it holds reserved counts as taken for its other moves, and a move that names its reservation
+uses that room, once. A frame that holds none is counted as before.
 """
 from __future__ import annotations
 
@@ -34,7 +37,8 @@ from typing import Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-FX_ROUTES = frozenset({("GET", "/api/v1/admin/fx/reserve"), ("POST", "/api/v1/admin/fx/move")})
+FX_ROUTES = frozenset({("GET", "/api/v1/admin/fx/reserve"), ("POST", "/api/v1/admin/fx/move"),
+                       ("POST", "/api/v1/admin/fx/reservation"), ("POST", "/api/v1/admin/fx/reservations")})   # V0686 86-TX
 WINDOW_HOURS = 24
 
 USED_SQL = ("SELECT COALESCE(SUM(t.amount), 0) FROM fx_peer_moves m "
@@ -152,20 +156,30 @@ def refuse_shape(peer: Tuple[str, Optional[Decimal]], why: str) -> None:
 
 
 def take_within_cap(db, peer: Tuple[str, Optional[Decimal]], key: str, amount: Decimal, *, reserve: str,
-                    moving_out: bool) -> None:
+                    moving_out: bool, payee: str = "", reservation: str = "", winding_down: bool = False) -> None:
     """The last step before a peer frame's move: take the frame's lock, read what it moved out of the reserve in the last
     24 hours under its other keys, refuse a move out of the reserve past its cap (429), and record which frame asked for
     this move. The lock
     and the record are committed by the transfer's first commit (TransactionCRUD.create_transfer), so nothing may commit
     between this step and the transfer. A cap or a record that cannot be read or written refuses the move (503) under
-    enforce; shadow logs it and goes on."""
+    enforce; shadow logs it and goes on.
+
+    V0686 86-TX: what the frame holds reserved (core/fx_reservations) counts as taken. A move that names its
+    `reservation` uses that room: to its `payee`, once, and while the treaty winds down not past its amount (403
+    otherwise; 409 only while the move under this very key has it, core/fx_reservations.move_refusal); its row names the
+    move in the same commit as the record."""
     from sqlalchemy import text
+    from . import fx_reservations
     from .error_handling import ErrorCode, TEGException
     domain, cap = peer
     enforce = _enforcing(domain)
+    row = None
     try:
         db.execute(text(LOCK_SQL), {"lock": f"teg-fx-peer:{domain}"})
         used = Decimal(str(db.execute(text(USED_SQL), {"peer": domain, "reserve": reserve, "key": key}).scalar() or 0))
+        reserved = fx_reservations.reserved_total(db, domain, reserve=reserve)
+        if reservation:
+            row = fx_reservations.read_row(db, domain, reservation, reserve=reserve)
     except Exception as exc:  # noqa: BLE001  fail closed
         db.rollback()
         logger.error(f"[TEG-FX-PEER] the cap of {domain} could not be read: {type(exc).__name__}: {str(exc)[:160]}")
@@ -173,10 +187,21 @@ def take_within_cap(db, peer: Tuple[str, Optional[Decimal]], key: str, amount: D
             raise TEGException(status_code=503, error_code=ErrorCode.SYS_DATABASE_ERROR,
                                message="fx/move: this frame's FX cap could not be read; nothing was moved. Try again shortly.")
         return
-    if moving_out and (cap is None or used + amount > cap):
+    if reservation:
+        refused = fx_reservations.move_refusal(row, reservation, key=key, payee=payee, amount=amount, winding_down=winding_down)
+        if refused:
+            db.rollback()
+            status, why = refused
+            logger.warning(f"[TEG-FX-RESERVE] REFUSED a move of {domain} ({status}): {why}")
+            raise TEGException(status_code=status, error_code=ErrorCode.AUTH_INSUFFICIENT_PERMISSIONS if status == 403
+                               else ErrorCode.VALIDATION_INVALID_INPUT,
+                               message=f"fx/move: {why}" + ("; nothing was moved" if status == 403 else ""))
+        reserved -= row.amount   # its own room is what this move uses
+    if moving_out and (cap is None or used + reserved + amount > cap):
         why = (f"{domain} is not named as an FX peer of this TEG (TEG_FX_PEERS)" if cap is None else
-               f"{domain}'s cap on this TEG's FX reserve is {cap} per {WINDOW_HOURS} hours: it moved {used} and asked "
-               f"{amount}")
+               f"{domain}'s cap on this TEG's FX reserve is {cap} per {WINDOW_HOURS} hours: it moved {used}"
+               + (f", holds {fx_reservations.plain(reserved)} reserved for other payouts" if reserved else "")
+               + f" and asked {amount}")
         if enforce:
             db.rollback()
             logger.warning(f"[TEG-FX-PEER] REFUSED {why}")
@@ -185,6 +210,8 @@ def take_within_cap(db, peer: Tuple[str, Optional[Decimal]], key: str, amount: D
         logger.warning(f"[TEG-FX-PEER] WOULD-DENY {why}")
     try:
         db.execute(text(RECORD_SQL), {"key": key, "peer": domain})
+        if reservation:
+            fx_reservations.mark(db, domain, reservation, key)
     except Exception as exc:  # noqa: BLE001
         db.rollback()
         logger.error(f"[TEG-FX-PEER] the move of {domain} could not be recorded: {type(exc).__name__}: {str(exc)[:160]}")

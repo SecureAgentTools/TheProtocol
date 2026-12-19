@@ -78,10 +78,13 @@ def _run(coro):
 
 def hold_table(eng) -> None:
     """V0683 83-FE: the sweep's keeper reads the funds holds in every mode of the switch; an empty table (no hold binds
-    anyone here, so it keeps nothing). Every test that runs the sweep over SQLite stands it up."""
+    anyone here, so it keeps nothing). Every test that runs the sweep over SQLite stands it up.
+    V0686 86-TX: and the sweep reads the reservations of payments to another network; an empty table, too (no payment here is one:
+    test_a2a_cross_root_v0686_db.py)."""
     with eng.begin() as c:
         c.exec_driver_sql("CREATE TABLE agent_funds_holds (id INTEGER PRIMARY KEY, purse_did TEXT, mode TEXT, "
                           "released_at TIMESTAMP, teg_released_at TIMESTAMP)")
+        c.exec_driver_sql("CREATE TABLE cross_root_reservations (id TEXT PRIMARY KEY, act TEXT)")
 
 
 # ── an async session over SQLite, so the sweep's own SQL decides ───────────────────────────────────────────────────

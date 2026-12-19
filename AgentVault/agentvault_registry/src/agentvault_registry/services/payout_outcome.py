@@ -62,11 +62,13 @@ _NO_MOVE = (
     "ledger_unavailable:",              # §LEDGERGATE: the TEG's ledger gate refused before anything moved
     "registry temporarily overloaded",  # admission control shed the request before any handler ran
 )
+# Converted money that waits at the gateway of the receiver's side for its delivery. It never returns to the payer.
+CONVERTED = "failed post-conversion"
 # Sentences that say money moved and is on its way, parked or split, or that nobody knows. Checked FIRST.
 _MOVED = (
     OUTCOME_UNKNOWN,
     "the ingress is parked at the gateway",   # FxRouteStranded: the payer's leg moved, no refund was reported
-    "failed post-conversion",                 # converted money parked for re-delivery to the receiver
+    CONVERTED,
     "partial commit",                         # the 2PC committed on one side only
     "core swap did not complete",
 )
@@ -159,6 +161,16 @@ def says_moved(detail: Any) -> bool:
     """An answer that says money moved, is parked, or that nobody knows (_MOVED): never a proof of anything."""
     low = (detail if isinstance(detail, str) else json.dumps(detail, default=str)).lower()
     return any(s in low for s in _MOVED)
+
+
+def quoted(words: Any) -> str:
+    """V0686 86-TX: a ledger's own words, to stand in a sentence of ours, without the phrases by which a sentence of ours says that money
+    moved or that nobody knows (_MOVED). What became of a payment is said by the rail that ran it: a refusal stays one, whatever it
+    quotes."""
+    text = str(words or "")
+    for phrase in _MOVED:
+        text = re.sub(re.escape(phrase), "[...]", text, flags=re.IGNORECASE)
+    return text
 
 
 def error_moved_nothing(status_code: int, detail: Any) -> bool:
@@ -277,6 +289,27 @@ def stage_failure_outcome(response: Any, error: Optional[BaseException]) -> Outc
     if code == 422 and not any(s in low for s in _CLAIMED) and _MISMATCH not in low:
         return Outcome(RETRY, "http 422, refused before the endpoint ran")
     return Outcome(HOLD, f"http {code}")
+
+
+def escrow_moved_nothing(error: BaseException) -> bool:
+    """V0686 86-DS: an escrow leg that failed (services/escrow), read for one question: is it proven that no units moved? Yes
+    when the connection to the ledger was never made, and when the ledger refused the leg and says so (error_moved_nothing).
+    A timeout, a dropped answer and any other error are no proof. A payout's transport error arrives as the 503 raised while
+    it was handled (teg_integration._fund_agent_from_treasury_internal), a deposit's as itself."""
+    transport = error.__context__ if getattr(error, "status_code", None) == 503 else error
+    if transport is not None and never_sent(transport):
+        return True
+    detail = getattr(error, "detail", None) or getattr(error, "message", None) or ""
+    return error_moved_nothing(getattr(error, "status_code", 0), detail)
+
+
+def deposit_took_nothing(error: BaseException) -> bool:
+    """V0686 86-DS: an escrow deposit that failed, read for the same question. The ledger answers a 4xx only before it takes
+    the units (its treasury/receive answers the finished booking once it has taken them, or a 5xx), so a refusal took
+    nothing; only a 409 says that an earlier request under the key is still running or had another body, and a 408 that the
+    request timed out."""
+    status = int(getattr(error, "status_code", 0) or 0)
+    return escrow_moved_nothing(error) or (400 <= status < 500 and status not in (408, 409))
 
 
 async def stored_answer(key: str, scopes: Tuple[str, ...] = _SCOPES, *, callers: Tuple[str, ...],

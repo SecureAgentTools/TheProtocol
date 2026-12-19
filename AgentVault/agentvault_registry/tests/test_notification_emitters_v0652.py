@@ -329,6 +329,7 @@ def test_the_terms_are_said_once_per_version_and_not_at_the_first_pass(monkeypat
     monkeypatch.setattr(leader, "get_redis", _redis)
     devs = [(6, "2.3"), (7, lv.TOS_VERSION), (8, None)]
     r.kv[sn._LEGAL_MARK] = lv.TERMS_SET_VERSION                          # V0683 83-GR: this registry said the set the Terms came with
+    r.kv[sn._DOC_MARKS["operators"]] = lv.OPERATOR_TERMS_SET_VERSION     # the Operator Terms' own notice: tests/test_legal_set_29_v0685.py
     assert run(sn.tell_terms_updated(_DB(_Result(devs)))) == 0          # the first pass records the version, and says nothing again
     assert run(sn.tell_terms_updated(_DB(_Result(devs)))) == 0          # the same version: nothing
     r.kv[sn._DOC_MARKS["terms"]] = "2.0"                                 # the Terms moved on since the last pass (V0683 83-GR: their own mark)

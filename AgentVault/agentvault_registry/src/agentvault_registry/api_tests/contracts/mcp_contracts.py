@@ -1476,7 +1476,7 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     # V0678 78-AG: the one failure of V0677's sweep (run 8fa5bc3539254336) was a contract gap here: no entry, no harvested keys,
     # no outputSchema. GET /api/v1/audit-grants declares no response model; its answer is what services/audit_grants.list_for
     # returns, so the keys are read from that return (tests/test_mcp_contract_list_audit_grants_v0678.py pins them to it).
-    "theprotocol_listAuditGrants": McpContract(tier="3", expect_keys=["about_me", "held"]),
+    "theprotocol_listAuditGrants": McpContract(tier="3", expect_keys=["about_me", "held", "partner_homes"]),
     "theprotocol_listTransparentOrganizations": McpContract(
         tier="1", arguments={}, expect_keys=["organizations"]),
     # §CLOUDOPMCP2 2026-09-05 — OurChat is DUAL-PRINCIPAL, so an agent JWT is a
@@ -2463,6 +2463,15 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     # --- Misc reads that auto-skipped for "destructive substring match" ---
     "theprotocol_getMcpStdioBridgeJs": McpContract(tier="1"),
     "theprotocol_getMcpStdioBridgeAdminJs": McpContract(tier="1"),
+    # V0686 86-CL: the chat link's download answers with the facts of the file it serves (mcp/tools_discovery.py get_chat_link_py: the
+    # keys of its `out` dict), and the file itself under `preview` (the first lines) or, with full=true, `content`. The two last depend
+    # on the argument, so the contract holds the answer to the six that are always there (tests/test_mcp_contract_chat_link_backlog_v0686.py
+    # reads them from that dict). It sat here with no keys, and a sweep reads a tool with neither expect_keys nor outputSchema.required
+    # as a contract gap.
+    "theprotocol_getChatLinkPy": McpContract(
+        tier="1", expect_keys=["filename", "url", "content_type", "version", "size_bytes", "sha256"],
+        notes="the file's facts; preview or content (full=true) follow the argument, so they are not held",
+    ),
 
     # Add more contracts as bugs are found / phase 4 sprints land.
 
@@ -2870,6 +2879,14 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     ),
     "theprotocol_getCodeChangeAuthority": McpContract(
         tier="1", arguments={}, expect_status="success", expect_keys=["governing", "self", "sentence"],
+    ),
+    # V0686 86-CL: the protocol's backlog (mcp/tools_backlog.py list_backlog passes the route's answer through; the route returns what
+    # services/backlog.py _page builds, so the keys are read from that return: tests/test_mcp_contract_chat_link_backlog_v0686.py pins
+    # them to it). The tool is listed only where CODE_BACKLOG_ENABLED is on (mcp/tool_switches.py NEEDS_CODE_BACKLOG), so a target
+    # that has it off never reaches this contract.
+    "theprotocol_listBacklog": McpContract(
+        tier="1", arguments={"limit": 5}, expect_status="success",
+        expect_keys=["items", "total", "counts", "filters", "limit", "offset", "authority", "protocol_treasury"],
     ),
     "theprotocol_getCodeChange": McpContract(
         tier="1", requires_fixtures=["sample_code_change_id"], arguments={"code_change_id": "${sample_code_change_id}"},
@@ -5444,6 +5461,27 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         side_effect_assert=lambda inner, bag: inner["side"]["reads"]["teg"] == "ok",
         override_coverage_fan=True,
         notes="One frame's side of a transaction that does not exist: empty, with the TEG read measured.",
+    ),
+    "theprotocol_listRegistryFiles": McpContract(
+        tier="admin",
+        arguments={"kind": ["card_image", "org_logo"], "sort": "size", "limit": 5},
+        expect_keys=["items", "total", "total_bytes", "next_offset", "filters"],
+        side_effect_assert=lambda inner, bag: inner["filters"] == {"kind": ["card_image", "org_logo"]}
+        and all(i["kind"] in ("card_image", "org_logo") for i in inner["items"]),
+        override_coverage_fan=True,
+        excerpt_shape_only=True,      # names, emails and file names: the run record keeps the shape only
+        notes="The registry's logos and card images, largest first: the filter is echoed and holds on every row.",
+    ),
+    "theprotocol_getRegistryFilesSummary": McpContract(
+        tier="admin",
+        expect_keys=["kinds", "totals", "stores", "top_uploaders", "per_day", "chat_quota", "bundle_quota", "tree_included"],
+        side_effect_assert=lambda inner, bag: len(inner["per_day"]) == 30
+        and set(inner["kinds"]) == {"chat", "org_logo", "room_logo", "bundle", "card_image"}
+        and inner["tree_included"] is False and "tree" not in inner,      # the tree only when include_tree asks for it
+        override_coverage_fan=True,
+        excerpt_shape_only=True,      # names, emails and file names: the run record keeps the shape only
+        notes="Totals per kind (the bytes held leave out removed files), disk against rows, top uploaders, 30 days and "
+              "quota use; the tree only with include_tree.",
     ),
     "theprotocol_suspendAgent": McpContract(
         tier="admin",

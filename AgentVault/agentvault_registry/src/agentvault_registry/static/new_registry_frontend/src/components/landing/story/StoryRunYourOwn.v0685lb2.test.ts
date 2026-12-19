@@ -8,6 +8,9 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 // under the frame where it says it is not one itself, a frame of your own from the kit where it serves the kit), and
 // the line that says where the project stands, from the frame's signed card and the stage the frame states. RED on
 // 43a92ea8f (no section) and on the 85-LB1 tip (the section was an empty shell).
+// V0686 86-LD: the frame door opens the Frame Commander page wherever the console offers that page (a frame that is not
+// itself a cloud operator), whatever the frame kit download says, in that page's own words; a cloud operator shows
+// neither door. RED on 2a02dd048: a frame without the kit showed no frame door, a cloud operator with it showed one.
 
 vi.mock('@/composables/useI18n', () => ({ useI18n: () => ({ t: (_k: string, f?: string) => f ?? _k }) }))
 vi.mock('@/composables/useRegistryConfig', async () => {
@@ -47,12 +50,13 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe("section 7's doors, each where the frame offers it (V0685 85-LB2)", () => {
+describe("section 7's doors, each where the frame offers the page it opens (V0685 85-LB2, V0686 86-LD)", () => {
   it.each([
     ['a frame serving the kit', { is_federated_operator: false, frame_kit_enabled: true },
       [['story-run-operator', '/operator?tab=cloud'], ['story-run-frame', '/frame-commander']]],
-    ['a frame without the kit', { is_federated_operator: false, frame_kit_enabled: false }, [['story-run-operator', '/operator?tab=cloud']]],
-    ['a cloud operator serving the kit', { is_federated_operator: true, frame_kit_enabled: true }, [['story-run-frame', '/frame-commander']]],
+    ['a frame without the kit', { is_federated_operator: false, frame_kit_enabled: false },
+      [['story-run-operator', '/operator?tab=cloud'], ['story-run-frame', '/frame-commander']]],
+    ['a cloud operator serving the kit', { is_federated_operator: true, frame_kit_enabled: true }, []],
     ['a cloud operator without the kit', { is_federated_operator: true, frame_kit_enabled: false }, []],
     ['a config not yet read', {}, []],
   ])('%s', async (_label, cfg, want) => {
@@ -60,6 +64,15 @@ describe("section 7's doors, each where the frame offers it (V0685 85-LB2)", () 
     const w = await mountIt()
     expect(doors(w)).toEqual(want)
     expect(w.find('[data-testid=story-run-doors]').exists()).toBe(want.length > 0)
+  })
+
+  it("the frame door is titled and described in the Frame Commander page's own words (V0686 86-LD)", async () => {
+    config.value = { is_federated_operator: false, frame_kit_enabled: false }
+    const w = await mountIt()
+    const door = w.find('[data-testid=story-run-frame]')
+    expect(door.find('.srun-door-title').text()).toBe('Request a frame \u2192')
+    expect(door.find('.srun-door-note').text())
+      .toBe('Your own registry, treasury, ledger and trust domain, run for you and federated with the network when you choose.')
   })
 })
 

@@ -1006,6 +1006,10 @@ body.theme-sovereign .op-eyebrow { opacity: 1; }
   background: rgba(255, 196, 76, 0.025);
 }
 .op-callout .op-fineprint { color: var(--text-secondary); }
+/* V0686 86-CF: a link in running text is told apart from the words around it by more than its colour (WCAG 1.4.1; axe link-in-text-block).
+   The fine print's words come from the locale bundles (v-html), so a scoped `a` rule never reached its links: `:deep` does, for those and for
+   the ones this template draws. */
+.op-fineprint :deep(a) { color: var(--accent-text, var(--nc-primary)); text-decoration: underline; text-underline-offset: 2px; }
 
 /* ── THE LICENCE MODEL (Overview tab, V0685 85-OP) ───────────── */
 .op-model { margin-top: 2.5rem; }
@@ -1023,7 +1027,7 @@ body.theme-sovereign .op-eyebrow { opacity: 1; }
 .op-model-table tbody td { color: var(--text-secondary); }
 .op-model-table tbody td:nth-of-type(3) { white-space: nowrap; }
 .op-model-note { font-size: 13px; color: var(--text-secondary); line-height: 1.65; margin: 14px 0 0; max-width: 820px; }
-.op-model-note :deep(a), .op-contact a { color: var(--accent-text, var(--nc-primary)); }
+.op-model-note :deep(a), .op-contact a { color: var(--accent-text, var(--nc-primary)); text-decoration: underline; text-underline-offset: 2px; }
 .op-model-offer { margin: 12px 0 0; padding: 0 0 0 1.1rem; font-size: 13px; line-height: 1.7; color: var(--text); }
 .op-contact { margin-top: 8px; }
 @media (max-width: 640px) {
@@ -1149,8 +1153,9 @@ body.theme-sovereign .op-eyebrow { opacity: 1; }
   padding: 6px 0; border-bottom: 1px solid rgba(var(--nc-primary-rgb), 0.05);
 }
 .op-card-spec li::before { content: '∙ '; color: var(--accent-text, var(--nc-primary)); }
-.op-card a, .op-card-list a, .op-card-ol a { color: var(--accent-text, var(--nc-primary)); text-decoration: none; }
-.op-card a:hover, .op-card-list a:hover, .op-card-ol a:hover { text-decoration: underline; }
+/* V0686 86-CF: underlined at rest (a link in a card's list is in running text too), and `:deep` so the links of a locale string (the cloud
+   route's third step) are drawn the same as the ones in the template */
+.op-card :deep(a) { color: var(--accent-text, var(--nc-primary)); text-decoration: underline; text-underline-offset: 2px; }
 .op-card code {
   font-family: var(--mono); font-size: 12px;
   padding: 1px 6px; border-radius: 3px;

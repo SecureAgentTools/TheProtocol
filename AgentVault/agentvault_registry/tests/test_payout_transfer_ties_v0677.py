@@ -203,10 +203,10 @@ def test_a_remote_milestone_release_records_the_transfer(monkeypatch):
     monkeypatch.setattr(cs, "announce_release", lambda *a, **k: None)
     monkeypatch.setattr(dte, "post_settled", _nothing)
     monkeypatch.setattr(httpx, "AsyncClient", _Client)
-    c = {"id": "ctr_1", "counterparty_home_registry": "asia", "client_did": "did:theprotocol:eu:client",
+    c = {"id": "ctr_1", "origin_surface": "direct", "counterparty_home_registry": "asia", "client_did": "did:theprotocol:eu:client",
          "provider_did": "did:theprotocol:asia:provider", "payee_did": None, "total_amount": Decimal("10"), "currency": "ECU"}
     asyncio.run(cs.drive_release(db, c, {"seq": 1, "amount": Decimal("10")}, actor_did="did:theprotocol:eu:client",
-                                 auth_header="Bearer the-clients-own"))
+                                 auth_header="Bearer the-clients-own", claim=2))
     tied = [p for s, p in db.calls if "UPDATE contract_milestones SET payout_transfer_id" in s]
     assert tied == [{"t": XFER, "c": "ctr_1", "s": 1}], db.calls
     released = [i for i, (s, _p) in enumerate(db.calls) if "SET status='released'" in s]

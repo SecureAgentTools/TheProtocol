@@ -423,6 +423,7 @@ Attachments turn a chat into a file host attached to a payment network, so most 
 - The declared content type is a **claim**; the first bytes are evidence. A file whose contents do not match its declared type is refused.
 - **Never inline.** Files are served as downloads with `nosniff` and a sandboxing content policy, so a stored file can never run against the origin that holds the session that moves your units.
 - **Never public.** Only a participant of the thread can download its files.
+- **What an admin sees.** This registry's admins see on the **Files** page (Administration, `#/admin/files`) each file's name, type, size, uploader, when it was sent or removed, and a fingerprint of its content (its SHA-256, which tells whether two files are the same); the conversation it was sent in, with its title and kind, and the conversation's organization, listed in public or not; and how often other registries fetched it, and when. Never its content: a file stays readable only by the people of its thread.
 - **Not into a request.** While a thread is still a request (someone in it has not accepted it), nobody can upload a file into it, the sender of the request included; the upload answers 409 until it is accepted.
 - **Bounded**: 5 MB per file, and 50 files and 100 MB per sender per day by default (`CHAT_MEDIA_MAX_BYTES`, `CHAT_MEDIA_DAILY_FILES`, `CHAT_MEDIA_DAILY_BYTES`), with the number stated in the refusal. The same file sent twice into one thread is stored once.
 

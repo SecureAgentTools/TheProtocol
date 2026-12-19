@@ -76,12 +76,40 @@ async def relay_read(db: Any, dev: Any, registry: str, grant_id: str, read_name:
     home = cp._home_name()
     if registry.casefold() == home.casefold():
         return _out(409, "same_registry", "this grant is on this registry: read it here")
+    closed = await _partner_relay_refusal(db, registry)      # V0686 86-AG: before any disclosure row and before the card is signed
+    if closed is not None:
+        return closed
     payload = card_payload(dev, agent, home, grant_id, read_name, dt.datetime.now(dt.timezone.utc), params)
     db.add(models.DevCardDisclosure(developer_id=dev.id, agent_did=agent.did, requested_by=registry[:255], purpose=PURPOSE))
     await db.flush()
     env = await sign_devcard_payload(db, payload)
     await db.commit()
     return await send(db, registry, {"dev_card": env})
+
+
+async def _partner_relay_refusal(db: Any, registry: str) -> Optional[Tuple[int, Dict[str, Any]]]:
+    """V0686 86-AG: our developer reads on a frame of a partner root only while this registry's audit switch is on or closing and the treaty reads
+    active or draining (the partner's own switch governs its side). The refusal is ours, at our edge, and nothing was written or disclosed."""
+    from . import treaty_acts as ta
+    from .federation_licence import PARTNER, is_partner_verdict
+    from .peer_identity import peer_for_name
+    peer = await peer_for_name(db, registry)
+    if peer is None:
+        # a row that is no longer ACTIVE (a severed treaty's frames are deactivated) is not an unknown name: it was a frame of a partner root
+        from sqlalchemy import func, select
+        from .. import models
+        gone = (await db.execute(select(models.PeerRegistry).where(func.lower(models.PeerRegistry.name) == registry.casefold())
+                                 .order_by(models.PeerRegistry.id))).scalars().all()
+        if any(str(getattr(r, "peer_type", "") or "").lower() == PARTNER or is_partner_verdict(getattr(r, "licence_state", None)) for r in gone):
+            return _out(403, "partner_root", f"{registry} was a frame of a partner root, and its treaty has ended: audit reads do not cross roots now")
+        return None
+    if not (str(getattr(peer, "peer_type", "") or "").lower() == PARTNER or is_partner_verdict(getattr(peer, "licence_state", None))):
+        return None
+    if ta.audit_lane_open(getattr(peer, "peer_type", None), getattr(peer, "licence_state", None)):
+        return None
+    if ta.mode(ta.AUDIT_GRANTS) in (ta.ON, ta.CLOSING):
+        return _out(403, "partner_root", f"{peer.name} is a frame of a partner root, and the treaty does not serve audit reads now")
+    return _out(403, "partner_root", f"{peer.name} is a frame of a partner root: audit reads do not cross roots on this registry")
 
 
 async def accept_read(db: Any, peer_spiffe: str, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -101,7 +129,7 @@ async def accept_read(db: Any, peer_spiffe: str, body: Dict[str, Any]) -> Tuple[
     if p.get("params") is not None and not isinstance(p.get("params"), dict):
         return _out(403, "card_malformed", "the card's question is not a set of named values")
     mode = (os.getenv("FEDERATION_LICENCE_MODE", "off") or "off").strip().lower()
-    bound, refused = cp.bind_home(await cp._peer_rows(db), peer_spiffe, p["home_registry"], mode, lane="audit-passport")
+    bound, refused = cp.bind_home(await cp._peer_rows(db), peer_spiffe, p["home_registry"], mode, lane="audit-passport", partner_audit=True)
     if refused:
         return _out(*refused)
     home = bound["name"]

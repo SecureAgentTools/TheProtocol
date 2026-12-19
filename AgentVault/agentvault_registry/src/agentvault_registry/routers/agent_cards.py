@@ -1579,8 +1579,10 @@ async def discover_agent_cards(
     selection: Optional[str] = Query(
         None, pattern="^landing$",
         description="landing: the landing page's six, the same for every visitor: the agents the frame's admin pinned, "
-                    "then agents of this registry that are answerable, alive in the last 24 hours and no session, one "
-                    "per developer, in the proven order. Every other filter, the sort and the offset are not applied."),
+                    "then agents of this registry that are answerable and alive in the last 24 hours, one per developer, "
+                    "the agent that settled the most Guild orders as the worker in the last 30 days first (a session's "
+                    "agent among them) and the proven order between equals. Every other filter, the sort and the "
+                    "offset are not applied."),
 ):
     t_start = time.monotonic()
     # V0685 85-LA2: the landing's selection takes no filter and reads as the public would, whoever asks; the pins and the
@@ -1774,17 +1776,21 @@ async def discover_agent_cards(
         _slim_cte = _discover_cte_for(_served)
         landing_dids: List[str] = []
         if landing:
-            # V0685 85-LA2: the rule's candidates (this registry's agents, answerable and alive in the last 24 hours, in
-            # the order above) and the pinned agents the public population holds; the page is then exactly the
-            # selection, in its order (services/landing_selection.pick).
+            # V0685 85-LA2: the rule's candidates (this registry's agents, answerable and alive in the last 24 hours) and
+            # the pinned agents the public population holds; the page is then exactly the selection, in its order
+            # (services/landing_selection.pick). V0686 86-LS: the candidates come most settled Guild orders first (the
+            # worker's, in the last SETTLED_DAYS days), the order above between equals, so the cut at CANDIDATES keeps
+            # the agents with settled work whatever their rank.
             cand_rows = (await db.execute(text(
                 _slim_cte
                 + "\n            -- the landing selection: the rule's candidates\n"
-                + "            SELECT agent_did, developer_id, is_local, card_data FROM base\n"
+                + f"            SELECT agent_did, developer_id, is_local, {_ls.SETTLED_SELECT_SQL} FROM base\n"
+                + f"            {_ls.SETTLED_JOIN_SQL}\n"
                 + "            WHERE is_local AND developer_id IS NOT NULL\n            "
-                + sort_sql + "\n            LIMIT :landing_candidates\n"),
+                + sort_sql.replace("ORDER BY ", f"ORDER BY {_ls.SETTLED_COLUMN} DESC, ", 1)
+                + "\n            LIMIT :landing_candidates\n"),
                 {**base_params, **sort_params, "answerable_only": True, "active_24h": True,
-                 "landing_candidates": _ls.CANDIDATES})).mappings().all()
+                 "landing_days": _ls.SETTLED_DAYS, "landing_candidates": _ls.CANDIDATES})).mappings().all()
             landing_pins = await _ls.get_pins(db)
             pin_rows = []
             if landing_pins:

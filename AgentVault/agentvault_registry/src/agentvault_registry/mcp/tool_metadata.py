@@ -66,6 +66,7 @@ TITLE_OVERRIDES: Dict[str, str] = {
     "smartSend": "Smart Send (auto-routing transfer)",
     "getMcpStdioBridgeJs": "Download MCP stdio Bridge (JS)",
     "getMcpStdioBridgeAdminJs": "Download Admin MCP stdio Bridge (JS)",
+    "getChatLinkPy": "Download the Chat Link (Python)",
 }
 
 

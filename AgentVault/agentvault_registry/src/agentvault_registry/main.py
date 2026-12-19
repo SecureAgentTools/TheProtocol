@@ -54,6 +54,8 @@ from agentvault_registry.routers import (
     teg_transactions,               # TEG advanced transactions
     admin_health,                   # Health monitoring for all endpoints
     admin_forensic_outflow,         # V0683 83-TR: the outflow walk and the made-whole verdict
+    admin_achievement_rewards,      # V0686 86-TR: the tutorial rewards a frame's admin can set
+    admin_files,                    # V0686 86-FX: Administration > Files, every file uploaded here (read-only)
     admin_api_test,                 # Comprehensive API testing suite
     admin_tutorial,                  # Tutorial sandbox proxy (lightweight)
     tutorial_sessions,               # V0681 80-LC: the tutorials' sandbox sessions, one per person, made on the server
@@ -1076,6 +1078,8 @@ def create_app() -> FastAPI:
         tags=["Admin — Platform"]
     )
     app.include_router(admin_forensic_outflow.router, prefix=settings.API_V1_STR, tags=["Admin — Platform"])
+    app.include_router(admin_achievement_rewards.router, prefix=settings.API_V1_STR, tags=["Admin — Platform"])   # V0686 86-TR
+    app.include_router(admin_files.router, prefix=settings.API_V1_STR, tags=["Admin — Platform"])
     
     # Admin API testing endpoints (§pass58 PR-6b: feature-area tag)
     app.include_router(

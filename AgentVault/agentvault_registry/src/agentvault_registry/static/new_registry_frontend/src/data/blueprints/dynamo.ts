@@ -77,6 +77,9 @@ export const dynamo: Blueprint = {
     { label: 'Incident Response (the P1 clock)', href: '/compliance/doc/incident-response-procedures' },
   ],
   rails: ['S02', 'S03', 'S04', 'S07', 'S08', 'S09', 'S15'],
+  related: [
+    { id: 'foundry', line: 'Machines that move: the same revocable identity, with a vehicle paid per finished route segment and asked to park after a freeze.' },
+  ],
   standup: {
     infra: 'One registry per operator region, booted from the free licence.',
     agents: '3 to 4 roles; the device fleet enrolls through the identity fabric, not hand-provisioning.',

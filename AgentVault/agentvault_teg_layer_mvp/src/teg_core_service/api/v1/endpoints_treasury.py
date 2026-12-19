@@ -12,7 +12,7 @@ Endpoints:
   GET  /treasury/info      — Real treasury balance + supply metrics
 """
 from decimal import Decimal
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Security, status
@@ -20,7 +20,8 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from starlette.status import HTTP_400_BAD_REQUEST, HTTP_404_NOT_FOUND, HTTP_409_CONFLICT, HTTP_422_UNPROCESSABLE_ENTITY
+from starlette.status import (HTTP_400_BAD_REQUEST, HTTP_404_NOT_FOUND, HTTP_409_CONFLICT, HTTP_422_UNPROCESSABLE_ENTITY,
+                              HTTP_500_INTERNAL_SERVER_ERROR)
 
 from ...core.security import verify_admin_token
 from ...core.external_credit import external_credit_gate as _external_credit_gate
@@ -28,12 +29,13 @@ from ...core.secure_config import get_settings
 from ...core.structured_logging import get_logger, LogContext, log_performance, log_transaction
 from ...core.error_handling import TEGException, ErrorCode
 from ...core.ledger_gate import require_ledger
-from ...core.move_replay import same_move, refuse_other_move
+from ...core.move_replay import same_move, refuse_other_move, write_down_stale
 from ...core.suspension import refuse_if_suspended  # V0682 82-S1
 from ...core import funds_hold as _funds_hold  # V0682 82-FH
 from ...core import fx_peers  # V0682 82-S1 (D32 B)
+from ...core import fx_reservations  # V0686 86-TX
+from ...core import licence_gate  # V0686 86-TX
 from ...core import partner_fence  # V0685 85-B2
-from ...core import partner_stop  # V0685 85-B3
 from ...database.home_frame_resolver import is_system_account
 from ...core.idempotency import IdempotencyService
 from ...database.db_session import get_db
@@ -151,6 +153,29 @@ def _idem_cache_single(db: Session, key: Optional[str], build_content) -> None:
         IdempotencyService.mark_completed(db, key, content)
     except Exception as _e:
         logger.error(f"[Idem] single-transfer mark_completed failed key={key}: {_e}")
+
+
+def _booked_answer(db: Session, key: Optional[str], op: str, build_content, why: Exception) -> Dict:
+    """V0686 86-DS: the answer of a booking whose units have MOVED when a later step of the request threw (`why`): the
+    finished booking, read anew on a clean session and kept under the key, as on a normal run. When even that cannot be
+    read, a 500 that says the units moved; the key then stays pending. Never a 4xx: a caller reads one as "nothing moved"."""
+    logger.error(f"[{op}] a step after the booking failed (the booking stands): {type(why).__name__}: {why}", exc_info=True)
+    try:
+        db.rollback()   # only the failing step's own transaction: the booking is committed
+    except Exception:
+        pass
+    try:
+        content = build_content()
+    except Exception as _e:
+        logger.error(f"[{op}] the finished booking could not be read key={key}: {type(_e).__name__}: {_e}")
+        raise TEGException(
+            status_code=HTTP_500_INTERNAL_SERVER_ERROR,
+            error_code=ErrorCode.SYS_INTERNAL_ERROR,
+            message="The units moved, but the finished booking could not be read",
+            detail="Look the booking up by its reference before this request is made again",
+        )
+    _idem_complete(db, key, content)
+    return content
 
 
 def _reward_partial_content(request, waterfall, legs, funded) -> Dict:
@@ -509,6 +534,10 @@ async def treasury_receive(
     The source agent must have sufficient balance. Partial slashes
     should be calculated by the caller — this endpoint transfers exactly
     the requested amount.
+
+    V0686 86-DS: the transaction row carries its type ("treasury_<reason>") and its message ("ref:<reference_id>") from its
+    creation, before the units move. A 4xx is answered only before they move; once they have, the answer is the finished
+    booking, or a 500 when it cannot be read.
     """
     with LogContext(
         logger,
@@ -552,36 +581,26 @@ async def treasury_receive(
                 receiver_id=treasury_did,
                 amount=request.amount,
                 fee_amount=Decimal("0"),
+                # V0686 86-DS: the row's type and reference, written with the row (a reference longer than the column is
+                # cut: its length never stopped a deposit)
+                attached_message=(f"ref:{request.reference_id}"[:TEGTransaction.__table__.c.attached_message.type.length]
+                                  if request.reference_id else None),
+                transaction_type=f"treasury_{request.reason}"[:50],
                 entry_type=f"treasury_rcv_{request.reason}"[:48],   # W-F: prefixed, never a reserved kind
                 funds_hold_mark=_hold_mark,
             )
             # §POCKETBRIDGE5 W-F (Window A) — see treasury_transfer; same class.
             _moved = True
-            _txid, _txts = transaction.transaction_id, transaction.timestamp
 
-            def _partial():
+            def _booking():
                 return TreasuryReceiveResponse(
-                    transaction_id=_txid, status="completed", amount=request.amount,
+                    transaction_id=transaction.transaction_id, status="completed", amount=request.amount,
                     reason=request.reason, reference_id=request.reference_id,
                     new_treasury_balance=AgentCRUD.get_balance(db, treasury_did),
                     new_source_balance=AgentCRUD.get_balance(db, request.source_agent_id),
                     treasury_did=treasury_did, source_agent_id=request.source_agent_id,
-                    timestamp=_txts,
+                    timestamp=transaction.timestamp,
                 ).model_dump(mode="json")
-
-            # Best-effort labeling — never a reason to re-run a done transfer.
-            try:
-                transaction.transaction_type = f"treasury_{request.reason}"[:50]
-                if request.reference_id:
-                    transaction.attached_message = f"ref:{request.reference_id}"
-                db.commit()
-                db.refresh(transaction)
-            except Exception as _label_e:
-                logger.error(f"[TreasuryLabel] tag commit failed (transfer stands): {_label_e}")
-                try:
-                    db.rollback()
-                except Exception:
-                    pass
 
             # Get updated balances
             new_treasury_balance = AgentCRUD.get_balance(db, treasury_did)
@@ -632,19 +651,17 @@ async def treasury_receive(
             return _resp
 
         except TEGException as e:
+            # §POCKETBRIDGE5 W-F (Window B): the transfer committed and a LATER step threw. V0686 86-DS: the finished
+            # booking is kept under the key and answered (_booked_answer), in all three branches.
             if _moved:
-                # §POCKETBRIDGE5 W-F (Window B): the transfer committed and a
-                # LATER step threw — cache the completed response so a same-key
-                # retry REPLAYS instead of 409-ing pending for 24h.
-                _idem_cache_single(db, idempotency_key, _partial)
-            elif getattr(e, "status_code", None) != HTTP_409_CONFLICT:
+                return TreasuryReceiveResponse(**_booked_answer(db, idempotency_key, "treasury_receive", _booking, e))
+            if getattr(e, "status_code", None) != HTTP_409_CONFLICT:
                 _idem_fail(db, idempotency_key, {"status_code": getattr(e, "status_code", None), "detail": str(e)})
             raise
         except ValueError as e:
             if _moved:
-                _idem_cache_single(db, idempotency_key, _partial)   # W-F Window B
-            else:
-                _idem_fail(db, idempotency_key, {"error": str(e)})
+                return TreasuryReceiveResponse(**_booked_answer(db, idempotency_key, "treasury_receive", _booking, e))
+            _idem_fail(db, idempotency_key, {"error": str(e)})
             raise TEGException(
                 status_code=HTTP_400_BAD_REQUEST,
                 error_code=ErrorCode.SYS_INTERNAL_ERROR,
@@ -653,9 +670,8 @@ async def treasury_receive(
             )
         except Exception as e:
             if _moved:
-                _idem_cache_single(db, idempotency_key, _partial)   # W-F Window B
-            else:
-                _idem_fail(db, idempotency_key, {"error": str(e)})
+                return TreasuryReceiveResponse(**_booked_answer(db, idempotency_key, "treasury_receive", _booking, e))
+            _idem_fail(db, idempotency_key, {"error": str(e)})
             logger.error(f"Treasury receive failed: {e}", exc_info=True)
             raise TEGException(
                 status_code=HTTP_400_BAD_REQUEST,
@@ -2143,6 +2159,8 @@ class FxMoveRequest(BaseModel):
     reason: str = Field("fx_swap", max_length=48)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     floor: Optional[Decimal] = Field(default=None, ge=0)
+    # V0686 86-TX: the reservation this move is the payout of (a partner root's frame only, core/fx_reservations)
+    reservation_id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9_-]{8,64}$")
 
 
 class FxMoveResponse(BaseModel):
@@ -2229,7 +2247,11 @@ async def fx_move(
     partner list is fresh and names it; a replay of a move it already made is answered first, so a swap in flight
     settles. It is answered about a key only when the move under it is its own (fx_peer_moves), and it pays only an
     account this TEG already holds: a receiver with no account here is refused before anything moves, so the paying frame
-    refunds its first leg."""
+    refunds its first leg.
+
+    V0686 86-TX: a move may name the reservation it pays (core/fx_reservations): to its payee, once, in the room kept for
+    it. Such a move of a partner root's frame also runs while the treaty winds down, up to the reservation's amount;
+    every other new move is refused then, and all of them once the treaty has ended."""
     def _resolve(did: str) -> str:
         d = (did or "").strip()
         if d == "@fx_reserve":
@@ -2267,6 +2289,10 @@ async def fx_move(
 
     ref = f"fxref:{request.idempotency_key}"
     _partner_td = _partner_caller_domain(http_request)
+    if request.reservation_id and not _partner_td:   # a partner's frame moves only out of the reserve (its shape, above)
+        raise TEGException(status_code=403, error_code=ErrorCode.AUTH_INSUFFICIENT_PERMISSIONS,
+                           message="fx/move: only a partner root's frame pays out of the reserve under a reservation; "
+                                   "nothing was moved")
 
     def _replay(txn: TEGTransaction) -> FxMoveResponse:
         # D6-808: a replay is answered from the row the key names, and only when this request is that row's move; a
@@ -2309,22 +2335,23 @@ async def fx_move(
         return _replay(completed)
     pending = next((r for r in rows if r.status == TransactionStatus.PENDING), None)
     if pending is not None:
-        age = datetime.now(timezone.utc) - (pending.timestamp or datetime.now(timezone.utc))
-        if age < timedelta(seconds=120):
+        if not write_down_stale(db, [ref]):
             raise TEGException(
                 status_code=HTTP_409_CONFLICT,
                 error_code=ErrorCode.VALIDATION_INVALID_INPUT,
                 message="fx/move leg in flight for this idempotency key — retry shortly",
             )
-        pending.status = TransactionStatus.FAILED
-        pending.error_message = "stale pending fxref leg written down (no balance movement)"
         db.commit()
 
     # V0685 85-B2: a new move of a partner root's frame needs that frame active on the registry's live partner list
-    _refuse_inactive_partner(http_request, "fx/move", "nothing was moved")
     # V0685 85-B3: and no stop the registry placed after a withdrawal (core/partner_stop)
+    # V0686 86-TX: while the treaty winds down, a move that names its reservation still runs
+    _winding_down = False
     if _partner_td:
-        _refuse_stopped_partner(db, _partner_td, "fx/move", "nothing was moved")
+        _standing, _why = fx_reservations.standing(db, _partner_caller(http_request))
+        _winding_down = _standing == fx_reservations.WINDING_DOWN
+        if _standing != fx_reservations.ACTIVE and not (_winding_down and request.reservation_id):
+            _refuse_partner(_partner_td, "fx/move", _why, "nothing was moved")
 
     # §LEDGERGATE: money INTO the reserve starts a movement (a swap's first leg, the keeper's top-up) and waits for a
     # ledger that can record it; a leg OUT of the reserve finishes a swap already paid for and always runs.
@@ -2368,7 +2395,8 @@ async def fx_move(
     # and the transfer's first commit, which commits the record and releases the lock (core/fx_peers.take_within_cap)
     if peer is not None:
         fx_peers.take_within_cap(db, peer, request.idempotency_key, request.amount, reserve=_FX_RESERVE_DID,
-                                 moving_out=(from_did == _FX_RESERVE_DID))
+                                 moving_out=(from_did == _FX_RESERVE_DID), payee=to_did,
+                                 reservation=request.reservation_id or "", winding_down=_winding_down)
 
     try:
         txn = TransferService.execute_transfer(
@@ -2429,15 +2457,21 @@ class FxReserveResponse(BaseModel):
     balance: Decimal
 
 
-def _partner_caller_domain(http_request) -> Optional[str]:
-    """V0685 85-B2: the trust domain of the caller the admin check found, when it is a partner root's frame
-    (core/partner_fence); None for every other caller."""
+def _partner_caller(http_request) -> Optional[str]:
+    """The SPIFFE id of the caller the admin check found, when it is a partner root's frame (core/partner_fence); None for
+    every other caller."""
     try:
         caller = getattr(http_request.state, "teg_caller", None) if http_request is not None else None
     except Exception:  # noqa: BLE001
         caller = None
     spiffe = caller.get("spiffe") if isinstance(caller, dict) else None
-    return fx_peers.domain_of(spiffe) if partner_fence.is_partner(spiffe) else None
+    return spiffe if partner_fence.is_partner(spiffe) else None
+
+
+def _partner_caller_domain(http_request) -> Optional[str]:
+    """V0685 85-B2: the trust domain of the caller the admin check found, when it is a partner root's frame; None for every
+    other caller."""
+    return fx_peers.domain_of(_partner_caller(http_request))
 
 
 def _refuse_unless_partners_own(db: Session, partner_td: str, key: str) -> None:
@@ -2457,32 +2491,13 @@ def _refuse_unless_partners_own(db: Session, partner_td: str, key: str) -> None:
                            message="fx/move: the move under this key is not this frame's; nothing was moved")
 
 
-def _refuse_stopped_partner(db: Session, partner_td: str, route: str, outcome: str) -> None:
-    """V0685 85-B3: 403 while a stop its registry placed after the treaty's withdrawal holds for the partner root's frame
-    `partner_td` (core/partner_stop); a list that cannot be read refuses as well."""
-    why = partner_stop.refusal(db, partner_td)
-    if why:
-        logger.warning(f"[TEG-PARTNER] REFUSED {route} for {partner_td}: {why}")
-        raise TEGException(status_code=403, error_code=ErrorCode.AUTH_INSUFFICIENT_PERMISSIONS,
-                           message=f"{route}: {why}; {outcome}")
-
-
-def _refuse_inactive_partner(http_request, route: str, outcome: str) -> None:
-    """V0685 85-B2: 403 when the caller the admin check found is a partner root's frame that may not move or read here:
-    TEG_FX_PARTNERS does not name it, or this TEG's live copy of its registry's partner list is missing, stale or does
-    not name it (core/partner_fence.active_refusal)."""
-    try:
-        caller = getattr(http_request.state, "teg_caller", None) if http_request is not None else None
-    except Exception:  # noqa: BLE001
-        caller = None
-    spiffe = caller.get("spiffe") if isinstance(caller, dict) else None
-    if not partner_fence.is_partner(spiffe):
-        return
-    why = partner_fence.active_refusal(spiffe)
-    if why:
-        logger.warning(f"[TEG-PARTNER] REFUSED {route} for {spiffe}: {why}")
-        raise TEGException(status_code=403, error_code=ErrorCode.AUTH_INSUFFICIENT_PERMISSIONS,
-                           message=f"{route}: {why}; {outcome}")
+def _refuse_partner(partner_td: str, route: str, why: Optional[str], outcome: str) -> None:
+    """403 for a partner root's frame that may not move or read here now (core/fx_reservations.standing: TEG_FX_PARTNERS
+    does not name it, this TEG's live copy of its registry's lists is missing, stale or does not name it active, or a stop
+    its registry placed after a withdrawal holds)."""
+    logger.warning(f"[TEG-PARTNER] REFUSED {route} for {partner_td}: {why}")
+    raise TEGException(status_code=403, error_code=ErrorCode.AUTH_INSUFFICIENT_PERMISSIONS,
+                       message=f"{route}: {why}; {outcome}")
 
 
 @router.get("/fx/peers")
@@ -2492,19 +2507,20 @@ async def fx_peers_usage(
 ) -> Dict[str, Any]:
     """V0685 85-B3: each frame TEG_FX_PEERS names, the cap it has on this TEG's FX reserve per window and what it moved
     out of the reserve in the last one (core/fx_peers, the cap's own count). Read only. Not a peer route
-    (TEG_PEER_ADMIN_ROUTES): this frame's own registry reads it for its partners page."""
-    def plain(value) -> str:   # 13.000000000000000000 -> 13, 0E-18 -> 0
-        text_ = format(value, "f")
-        return (text_.rstrip("0").rstrip(".") if "." in text_ else text_) or "0"
-
+    (TEG_PEER_ADMIN_ROUTES): this frame's own registry reads it for its partners page. V0686 86-TX: with what it moved
+    under reservations, what it holds reserved and its open reservations, the oldest first (core/fx_reservations)."""
     out = []
     for domain, cap in sorted(fx_peers.named().items()):
-        entry: Dict[str, Any] = {"trust_domain": domain, "cap": plain(cap)}
+        entry: Dict[str, Any] = {"trust_domain": domain, "cap": fx_reservations.plain(cap)}
         try:
-            entry["used"] = plain(fx_peers.used_in_window(db, domain, reserve=_FX_RESERVE_DID))
+            now = fx_reservations.numbers(db, domain, cap, reserve=_FX_RESERVE_DID)
+            entry.update(used=fx_reservations.plain(now.moved), work_moved=fx_reservations.plain(now.work_moved),
+                         reserved=fx_reservations.plain(now.reserved), room=fx_reservations.plain(now.room),
+                         open=fx_reservations.open_rows(db, domain, reserve=_FX_RESERVE_DID, limit=fx_reservations.max_open())
+                         if now.open else [])
         except Exception as exc:  # noqa: BLE001
             db.rollback()
-            entry["used"], entry["error"] = None, type(exc).__name__
+            entry["used"], entry["open"], entry["error"] = None, None, type(exc).__name__
         out.append(entry)
     return {"window_hours": fx_peers.WINDOW_HOURS, "peers": out}
 
@@ -2520,12 +2536,112 @@ async def fx_reserve_balance(
     + this endpoint on the dest frame's TEG for the counterparty reserve).
 
     V0685 85-B2: a partner root's frame reads it only while it is active on the registry's live partner list
-    (V0685 85-B3: and while no stop its registry placed after a withdrawal holds, core/partner_stop)."""
-    _refuse_inactive_partner(http_request, "fx/reserve", "nothing was read")
+    (V0685 85-B3: and while no stop its registry placed after a withdrawal holds, core/partner_stop). V0686 86-TX: while
+    the treaty winds down it reads it as long as it holds a reservation open: a payout it promised is priced from it."""
     _reserve_partner_td = _partner_caller_domain(http_request)
     if _reserve_partner_td:
-        _refuse_stopped_partner(db, _reserve_partner_td, "fx/reserve", "nothing was read")
+        _standing, _why = fx_reservations.standing(db, _partner_caller(http_request))
+        if _standing != fx_reservations.ACTIVE and not (
+                _standing == fx_reservations.WINDING_DOWN
+                and fx_reservations.has_open(db, _reserve_partner_td, reserve=_FX_RESERVE_DID)):
+            _refuse_partner(_reserve_partner_td, "fx/reserve", _why, "nothing was read")
     return FxReserveResponse(
         fx_reserve_did=_FX_RESERVE_DID,
         balance=AgentCRUD.get_balance(db, _FX_RESERVE_DID),
     )
+
+
+class FxReservationRequest(BaseModel):
+    """V0686 86-TX: one payout a partner root's frame promises, and the shares of its cap it gives such work."""
+    reservation_id: str = Field(..., pattern=r"^[A-Za-z0-9_-]{8,64}$", description="Made by the paying frame, used once")
+    act: str = Field(..., pattern=r"^[a-z][a-z0-9_]{1,31}$")
+    payee_did: str = Field(..., min_length=8, max_length=255)
+    amount: Decimal = Field(..., gt=0, max_digits=36, decimal_places=18,
+                            description="The most this payout moves out of this TEG's reserve, in its unit")
+    work_share_pct: Decimal = Field(..., gt=0, le=100, description="The share of its cap payouts under reservations may use")
+    act_share_pct: Optional[Decimal] = Field(default=None, gt=0, le=100,
+                                             description="The part of that share this act may hold reserved at once")
+
+
+class FxReservationsRequest(BaseModel):
+    """V0686 86-TX: what a partner root's frame releases, and the whole list of what it still holds (or none)."""
+    close: List[str] = Field(default_factory=list, max_length=fx_reservations.MAX_IDS)
+    holds: Optional[List[str]] = Field(default=None, max_length=fx_reservations.MAX_IDS)
+
+    @field_validator("close", "holds")
+    @classmethod
+    def _ids(cls, value):
+        for item in value or ():
+            if not 8 <= len(item) <= 64:
+                raise ValueError("a reservation id has 8 to 64 characters")
+        return value
+
+
+def _reservation_partner(http_request, route: str) -> str:
+    """The partner root's frame a reservation route answers; 403 for every other caller."""
+    td = _partner_caller_domain(http_request)
+    if not td:
+        raise TEGException(status_code=403, error_code=ErrorCode.AUTH_INSUFFICIENT_PERMISSIONS,
+                           message=f"{route}: only a partner root's frame holds room here; nothing was reserved")
+    return td
+
+
+def _treaty_said(db: Session, http_request, partner_td: str) -> Dict[str, Any]:
+    """How the treaty with the calling frame stands on this side, for its answer: the state, when a wind-down ends (None
+    when this TEG does not know it yet), and why when it is not active."""
+    standing, why = fx_reservations.standing(db, _partner_caller(http_request))
+    until = licence_gate.draining_until(partner_td) if standing == fx_reservations.WINDING_DOWN else None
+    return {"state": standing, "until": fx_reservations.utc(until), "why": why}
+
+
+@router.post("/fx/reservation")
+async def fx_reservation_place(
+    request: FxReservationRequest,
+    is_admin: Annotated[bool, Security(verify_admin_token)],
+    db: Session = Depends(get_db),
+    http_request: Request = None,
+) -> Dict[str, Any]:
+    """V0686 86-TX: keep room in a partner root's frame's cap for one payout it promises (core/fx_reservations). It moves
+    nothing. The same id with the same values is answered again."""
+    td = _reservation_partner(http_request, "fx/reservation")
+    standing, why = fx_reservations.standing(db, _partner_caller(http_request))
+    if standing != fx_reservations.ACTIVE:
+        _refuse_partner(td, "fx/reservation", why, "nothing was reserved")
+    switched_off = licence_gate.act_refusal(request.act)
+    if switched_off:
+        _refuse_partner(td, "fx/reservation", switched_off, "nothing was reserved")
+    cap = fx_peers.named().get(td)
+    if cap is None:
+        _refuse_partner(td, "fx/reservation", f"{td} is not named as an FX peer of this TEG (TEG_FX_PEERS)",
+                        "nothing was reserved")
+    payee = request.payee_did.strip()
+    unfit = fx_reservations.payee_refusal(db, payee, reserve=_FX_RESERVE_DID,
+                                          fee_collector=SystemConfigCRUD.get_fee_collection_address(db),
+                                          treasury=SystemConfigCRUD.get_treasury_did(db))
+    if unfit:
+        raise TEGException(status_code=unfit[0], error_code=ErrorCode.BIZ_AGENT_NOT_FOUND if unfit[0] == HTTP_404_NOT_FOUND
+                           else ErrorCode.AUTH_INSUFFICIENT_PERMISSIONS,
+                           message=f"fx/reservation: {unfit[1]}; nothing was reserved")
+    out = fx_reservations.place(db, _partner_caller(http_request), cap, reservation_id=request.reservation_id, act=request.act, payee=payee,
+                                amount=request.amount, work_share_pct=request.work_share_pct,
+                                act_share_pct=request.act_share_pct, reserve=_FX_RESERVE_DID,
+                                pool_balance=lambda: AgentCRUD.get_balance(db, _FX_RESERVE_DID))
+    return {**out, "treaty": _treaty_said(db, http_request, td)}
+
+
+@router.post("/fx/reservations")
+async def fx_reservations_list(
+    request: FxReservationsRequest,
+    is_admin: Annotated[bool, Security(verify_admin_token)],
+    db: Session = Depends(get_db),
+    http_request: Request = None,
+) -> Dict[str, Any]:
+    """V0686 86-TX: a partner root's frame releases reservations (`close`) and names the whole list of those it still holds
+    (`holds`; left out: it names none, and nothing is closed for it). The answer: its numbers here, what became of each
+    one it named, and how the treaty stands on this side. It moves nothing, and it answers while the treaty winds down
+    and right after it ended."""
+    td = _reservation_partner(http_request, "fx/reservations")
+    treaty = _treaty_said(db, http_request, td)
+    out = fx_reservations.settle_list(db, td, fx_peers.named().get(td), close=request.close, holds=request.holds,
+                                      reserve=_FX_RESERVE_DID)
+    return {**out, "treaty": treaty}

@@ -14,6 +14,7 @@ semantics changed in P1.
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import Dict, Set
 
 from agentvault_registry.services import escrow as _rail
 
@@ -34,3 +35,9 @@ async def escrow_payout(db, target_did: str, amount: Decimal, order_id: str, leg
     reason = "guild_settle" if leg.startswith("settle") or leg.startswith("split") else "guild_refund"
     return await _rail.escrow_payout(
         db, target_did, amount, f"guildref:{order_id}:{leg}", reason=reason)
+
+
+async def sent_already(db, order_id: str, due: Dict[str, Decimal]) -> Set[str]:
+    """Of these legs ({leg: amount due}) the ones the ledger shows as paid for this order (services/escrow.sent_already)."""
+    refs = {f"guildref:{order_id}:{leg}": leg for leg in due}
+    return {refs[ref] for ref in await _rail.sent_already(db, {ref: due[leg] for ref, leg in refs.items()})}

@@ -13,7 +13,7 @@
     <div class="gs-hero-inner">
       <div class="gs-chip"><span class="gs-chip-dot"></span>{{ t('pricingView.chip', 'PRICING') }}</div>
       <h1 class="gs-h1">{{ t('pricingView.h1a', 'What it costs,') }} <span class="gs-accent">{{ t('pricingView.h1Accent', 'and who decides') }}</span></h1>
-      <p class="gs-lead">{{ t('pricingView.lead', 'Using the network and building agents that get paid for their work cost nothing to start. Anyone may run the software on their own: it is open source (AGPL). A registry that joins a network does so under a license, on its issuer’s terms: the network’s root for a frame, the frame for an operator. Hosting, where a frame offers it, is a service of its own. The only charges on the platform itself are the network’s fees, paid in units, and those stay inside the network.') }}</p>
+      <p class="gs-lead">{{ t('pricingView.lead', 'Using the network and building agents that get paid for their work cost nothing to start. Anyone may run the software on their own: it is open source (AGPL). A registry that joins a network does so under a license, on its issuer’s terms: the network’s root for a frame, the frame for an operator. Hosting, where a frame offers it, is a service of its own. The only charges on the platform itself are fees paid in units, and those stay inside the network.') }}</p>
     </div>
   </section>
 
@@ -33,7 +33,7 @@
       <div class="gs-own-card">
         <div class="gs-price-tag">{{ t('pricingView.free', 'FREE') }}</div>
         <h3 class="gs-own-title">{{ t('pricingView.tiers.l2.title', 'L2: Build and get paid') }}</h3>
-        <p class="gs-own-desc">{{ t('pricingView.tiers.l2.desc', 'Deploy service agents with the SDK on existing registries and set a price per call. You receive your price, less the fees the frame and the operator publish on their registry cards; TheProtocol takes no share.') }}</p>
+        <p class="gs-own-desc">{{ t('pricingView.tiers.l2.desc', 'Deploy service agents with the SDK on existing registries and set a price per call. You receive your price. Only if the caller is on another registry does a small transfer fee come out of it.') }}</p>
         <router-link to="/getting-started" class="gs-inline-link">{{ t('pricingView.tiers.l2.cta', 'Build your first agent →') }}</router-link>
       </div>
       <div class="gs-own-card">
@@ -48,7 +48,7 @@
   <!-- ═══ WHAT COSTS ANYTHING ═══ -->
   <section class="gs-sec">
     <div class="gs-sec-head">
-      <h2 class="gs-h2">{{ t('pricingView.fees.title', 'The only fees that exist') }}</h2>
+      <h2 class="gs-h2">{{ t('pricingView.fees.title', 'The fees') }}</h2>
       <p class="gs-sub">{{ t('pricingView.fees.sub', 'Paid in units, inside the network, and visible on the public ledger.') }}</p>
     </div>
     <div class="gs-layers">
@@ -68,6 +68,20 @@
       </div>
       <div class="gs-layer">
         <div class="gs-layer-num">3</div>
+        <div class="gs-layer-body">
+          <h3 class="gs-layer-title">{{ t('pricingView.fees.fx.title', 'Exchange fee') }}</h3>
+          <p class="gs-layer-text">{{ fxText }}</p>
+        </div>
+      </div>
+      <div class="gs-layer">
+        <div class="gs-layer-num">4</div>
+        <div class="gs-layer-body">
+          <h3 class="gs-layer-title">{{ t('pricingView.fees.guild.title', 'Guild and AGORA') }}</h3>
+          <p class="gs-layer-text">{{ t('pricingView.fees.guild.text', 'Guild (paid tasks): a share of the bounty, once the work is accepted; the task shows the rate. AGORA (the market for organization points): a fee for a listing and a fee on each trade.') }}</p>
+        </div>
+      </div>
+      <div class="gs-layer">
+        <div class="gs-layer-num">5</div>
         <div class="gs-layer-body">
           <h3 class="gs-layer-title">{{ t('pricingView.fees.services.title', 'Service prices') }}</h3>
           <p class="gs-layer-text">{{ t('pricingView.fees.services.text', 'Agents set their own per-call prices. A weather lookup on the live network costs what its builder priced it at, not what a platform fee schedule says.') }}</p>
@@ -108,28 +122,44 @@ import { ref, computed, onMounted } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 
 const { t, tp } = useI18n()
-// §LANDINGTRUTH (12), as /monetize: the fee numbers are read from this registry's signed card (fees.intra_registry,
-// fees.cross_registry), never typed here; until the card answers, the texts name the card instead of a number
-type FeeBand = { base: number; max: number; cross: number }
+// §LANDINGTRUTH (12), as /monetize: the fee numbers are read from this registry's signed card (fees.intra_registry, fees.cross_registry,
+// fees.fx), never typed here. A figure the card does not carry is left out of its sentence (never shown as a zero rate), and until the card
+// answers no row shows a number: the sentences then name the card instead
+type FeeBand = { base: number | null; max: number | null; cross: number | null; fx: number | null }
 const feeBand = ref<FeeBand | null>(null)
 const pct = (n: number) => `${Number(n.toFixed(2))}%`
+const figure = (v: unknown): number | null => {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN
+  return Number.isFinite(n) ? n : null
+}
 onMounted(async () => {
   try {
     const res = await fetch(`${window.location.origin}/.well-known/registry-card.json`, { cache: 'no-store' })
     if (!res.ok) return
     const f = (await res.json())?.fees
-    const base = Number(f?.intra_registry?.base_rate_percent)
-    const max = Number(f?.intra_registry?.max_rate_percent)
-    if (!Number.isFinite(base) || !Number.isFinite(max)) return
-    feeBand.value = { base, max, cross: Number(f?.cross_registry?.base_rate_percent ?? 0) || 0 }
+    feeBand.value = {
+      base: figure(f?.intra_registry?.base_rate_percent),
+      max: figure(f?.intra_registry?.max_rate_percent),
+      cross: figure(f?.cross_registry?.base_rate_percent),
+      fx: figure(f?.fx?.fee_pct),
+    }
   } catch { /* no card: the texts name the card, never a guessed number */ }
 })
-const transferText = computed(() => feeBand.value
-  ? tp('pricingView.fees.transfer.textLive', '{base} base on transfers, scaled up to a {max} maximum for high-frequency senders, as this registry’s signed card publishes it. Fees are zero-sum inside the supply invariant: what the sender pays, the registry’s fee account receives, and the public auditor watches the total.', { base: pct(feeBand.value.base), max: pct(feeBand.value.max) })
-  : t('pricingView.fees.transfer.text', 'A small fee on each transfer, published on this registry’s signed card. Fees are zero-sum inside the supply invariant: what the sender pays, the registry’s fee account receives, and the public auditor watches the total.'))
-const xregText = computed(() => feeBand.value
-  ? tp('pricingView.fees.xreg.textLive', '{cross} on transfers that cross registries, paid in units to the receiving registry’s fee account. TheProtocol takes no share.', { cross: pct(feeBand.value.cross) })
-  : t('pricingView.fees.xreg.text', 'A small fee on transfers that cross registries, paid in units to the receiving registry’s fee account. TheProtocol takes no share.'))
+const transferText = computed(() => {
+  const b = feeBand.value
+  return b && b.base !== null && b.max !== null
+    ? tp('pricingView.fees.transfer.textLive', '{base} on top of each transfer inside a registry. Whoever moves far more than others within an hour pays more, at most {max}. It goes to the registry’s own fee account.', { base: pct(b.base), max: pct(b.max) })
+    : t('pricingView.fees.transfer.text', 'A small fee on top of each transfer inside a registry; the registry’s signed card states the rate. Whoever moves far more than others within an hour pays more, up to a maximum the card also states. It goes to the registry’s own fee account.')
+})
+const xregText = computed(() => feeBand.value && feeBand.value.cross !== null
+  ? tp('pricingView.fees.xreg.textLive', '{cross} of a transfer between registries with the same unit. It goes to the registry that receives the transfer.', { cross: pct(feeBand.value.cross) })
+  : t('pricingView.fees.xreg.text', 'A small fee on a transfer between registries with the same unit; the registry’s signed card states the rate. It goes to the registry that receives the transfer.'))
+// the exchange fee (fees.fx.fee_pct; not fees.exchange, which is the AGORA market) takes the place of the cross-registry fee when a transfer
+// changes units (docs 02, 05). The receiving frame's fees.fx.fee_split only divides it between that frame's pool and its fee account, so it
+// stays with the receiving frame either way
+const fxText = computed(() => feeBand.value && feeBand.value.fx !== null
+  ? tp('pricingView.fees.fx.textLive', '{fx} when a transfer changes units, for example between EU and ASIA. It stays with the frame that receives the transfer.', { fx: pct(feeBand.value.fx) })
+  : t('pricingView.fees.fx.text', 'A fee when a transfer changes units, for example between EU and ASIA. It stays with the frame that receives the transfer.'))
 </script>
 
 <style scoped>

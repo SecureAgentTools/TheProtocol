@@ -38,6 +38,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import time
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
@@ -163,12 +164,42 @@ def federated_bundle_for_net(m: Dict[str, Any], net: str) -> Tuple[str, str]:
     return f"/etc/theprotocol/{tag}-federated-bundle.list", f"/etc/nginx/{tag}-federated-spire-bundle.pem"
 
 
+def _write_atomic(path: str, text: str, mode: int = 0o640) -> None:
+    """V0686 86-NW: the whole file replaced in one rename (a temp file in the same directory), so a reader sees the old list
+    or the new one, never an empty or half-written one. An existing file keeps its mode (and its owner, where this process
+    may set it); a new one gets `mode`."""
+    d = os.path.dirname(path) or "."
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        st = None
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=f".{os.path.basename(path)}.")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, (st.st_mode & 0o7777) if st else mode)
+        if st:
+            try:
+                os.chown(tmp, st.st_uid, st.st_gid)
+            except PermissionError:
+                pass
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+
+
 def _append_line(path: str, line: str, mode: int = 0o640) -> bool:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     lines = [l.rstrip("\n") for l in open(path)] if os.path.exists(path) else []
     if line in lines:
         return False
-    open(path, "w").write("\n".join([*lines, line]) + "\n"); os.chmod(path, mode)
+    _write_atomic(path, "\n".join([*lines, line]) + "\n", mode)
     return True
 
 
@@ -178,8 +209,26 @@ def _remove_lines(path: str, pred) -> int:
     lines = [l.rstrip("\n") for l in open(path)]
     keep = [l for l in lines if not pred(l)]
     if len(keep) != len(lines):
-        open(path, "w").write("\n".join(keep) + ("\n" if keep else ""))
+        _write_atomic(path, "\n".join(keep) + ("\n" if keep else ""))
     return len(lines) - len(keep)
+
+
+def append_lines(pairs, *, log=extras.log) -> List[Tuple[str, str]]:
+    """V0686 86-NW: each (list file, line) appended once, all or none: when a write fails, the lines this call added are
+    taken back and the failure raised. Returns the pairs it added (a line already there is not added again)."""
+    added: List[Tuple[str, str]] = []
+    try:
+        for path, line in pairs:
+            if _append_line(path, line):
+                added.append((path, line))
+    except Exception:
+        for path, line in reversed(added):
+            try:
+                _remove_lines(path, lambda l, _x=line: l == _x)
+            except Exception as exc:  # noqa: BLE001 - said, and the first failure is raised below
+                log(f"sidecars: could not take back {line!r} from {path} ({exc}): remove it by hand")
+        raise
+    return added
 
 
 # §NIGHTPROV (2026-10-06, agentvault2-09): the lock frame-spire-bundle.sh holds for its whole run. A teardown takes it
@@ -188,18 +237,39 @@ def _remove_lines(path: str, pred) -> int:
 # removed its line and pem (01:05:02Z), fetched from the still-running server, found the file absent ("was 0 / 0
 # valid") and wrote it back; the pair's leftover check failed on it. The same path in the shell script.
 FRAME_SPIRE_BUNDLE_LOCK = os.getenv("FRAME_SPIRE_BUNDLE_LOCK", "/run/lock/theprotocol-frame-spire-bundle.lock")
+BUNDLE_LOCK_WAIT_S = 180.0
+
+
+def lock_holder(path: str) -> str:
+    """V0686 86-NW: who holds the flock on `path`, from /proc/locks: its pid and process name, or that it cannot be named."""
+    try:
+        ino = str(os.stat(path).st_ino)
+        with open("/proc/locks") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) >= 6 and parts[1] == "FLOCK" and parts[5].rsplit(":", 1)[-1] == ino:
+                    try:
+                        comm = open(f"/proc/{parts[4]}/comm").read().strip() or "no name"
+                    except OSError:
+                        comm = "no longer running"
+                    return f"pid {parts[4]} ({comm})"
+    except OSError:
+        pass
+    return "a process this host does not name"
 
 
 @contextlib.contextmanager
-def _bundle_writer_lock(log=extras.log, timeout: float = 180.0):
+def _bundle_writer_lock(log=extras.log, timeout: Optional[float] = None):
     """Hold FRAME_SPIRE_BUNDLE_LOCK (flock, the same lock `flock(1)` takes in the refresh script). Yields whether it is
-    held. It guards a race, it grants nothing: a lock that cannot be opened, or is not free within `timeout`, is
-    logged and the step goes on without it. Never call the refresh script while holding it (the refresh waits on it)."""
+    held; a lock that cannot be opened, or is not free within `timeout` (BUNDLE_LOCK_WAIT_S), is logged with its holder,
+    and a writer then writes nothing (bundle_lock_refusal). Never call the refresh script while holding it (the refresh
+    waits on it)."""
+    timeout = BUNDLE_LOCK_WAIT_S if timeout is None else timeout
     fd = None
     try:
         fd = os.open(FRAME_SPIRE_BUNDLE_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError as exc:
-        log(f"sidecars: {FRAME_SPIRE_BUNDLE_LOCK} not opened ({exc}); going on without the refresh lock")
+        log(f"sidecars: {FRAME_SPIRE_BUNDLE_LOCK} not opened ({exc}): no bundle list is written without it")
     held = False
     if fd is not None:
         deadline = time.monotonic() + timeout
@@ -210,7 +280,8 @@ def _bundle_writer_lock(log=extras.log, timeout: float = 180.0):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    log(f"sidecars: {FRAME_SPIRE_BUNDLE_LOCK} still held after {timeout:.0f} s; going on without it")
+                    log(f"sidecars: {FRAME_SPIRE_BUNDLE_LOCK} still held after {timeout:.0f} s, by "
+                        f"{lock_holder(FRAME_SPIRE_BUNDLE_LOCK)}: no bundle list is written without it")
                     break
                 time.sleep(0.5)
     try:
@@ -220,15 +291,26 @@ def _bundle_writer_lock(log=extras.log, timeout: float = 180.0):
             os.close(fd)   # closing the descriptor releases the flock
 
 
+def bundle_lock_refusal(what: str) -> str:
+    """V0686 86-NW: the sentence a writer stops with when it does not hold the bundle writer lock."""
+    holder = lock_holder(FRAME_SPIRE_BUNDLE_LOCK) if os.path.exists(FRAME_SPIRE_BUNDLE_LOCK) else "nothing (it cannot be opened)"
+    return (f"sidecars: {what}: nothing written, the bundle writer lock {FRAME_SPIRE_BUNDLE_LOCK} is not held (held by "
+            f"{holder}). Run again once it is free")
+
+
 def register_bundle(m: Dict[str, Any], name: str, net: str, *, log=extras.log) -> Dict[str, str]:
     """The frame's per-frame PEM under the 5-minute refresh, its identity net's federated bundle rebuilt.
     Returns {'pem': per-frame pem, 'federated_pem': the net's file the ES vhost must name}."""
     b = m["bundles"]
     pem = f"/etc/nginx/{name}-spire-bundle.pem"
     fl, fpem = federated_bundle_for_net(m, net)
-    a1 = _append_line(resolve(m, b["frames_list"]), f"{pem} {name}-spire-server")
-    a2 = _append_line(fl, pem)
-    a3 = _append_line(resolve(m, b["federated_lists"]), f"{fl} {fpem}")
+    want = [(resolve(m, b["frames_list"]), f"{pem} {name}-spire-server"), (fl, pem), (resolve(m, b["federated_lists"]), f"{fl} {fpem}")]
+    # V0686 86-NW: the three lines under the refresh script's lock, all or none (released before the refresh, which takes it)
+    with _bundle_writer_lock(log) as held:
+        if not held:
+            raise SystemExit(bundle_lock_refusal(f"registering the bundle of {name}"))
+        added = append_lines(want, log=log)
+    a1, a2, a3 = (w in added for w in want)
     r = subprocess.run([resolve(m, b["refresh"])], env={**os.environ, "FORCE": "1"}, capture_output=True, text=True, timeout=300)
     roots = open(pem).read().count("BEGIN CERTIFICATE") if os.path.exists(pem) else 0
     froots = open(fpem).read().count("BEGIN CERTIFICATE") if os.path.exists(fpem) else 0
@@ -240,35 +322,118 @@ def register_bundle(m: Dict[str, Any], name: str, net: str, *, log=extras.log) -
     return {"pem": pem, "federated_pem": fpem, "federated_list": fl}
 
 
-def unregister_bundle(m: Dict[str, Any], name: str, net: str, *, log=extras.log) -> None:
+def nginx_test() -> Tuple[Optional[bool], str]:
+    """`nginx -t` on this host: (True, output) when it passes, (False, output) when it fails, (None, why) when it cannot run."""
+    try:
+        r = subprocess.run(["nginx", "-t"], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, str(exc)
+    return r.returncode == 0, (r.stderr or r.stdout or "")
+
+
+def vhosts_naming(path: str, enabled_dir: Optional[str] = None) -> Optional[List[str]]:
+    """V0686 86-NW: the enabled vhost files whose text names `path`, [] when none does, None when they cannot all be read
+    (the caller then keeps the file)."""
+    d = enabled_dir or extras.NGINX_ENABLED
+    try:
+        entries = sorted(os.listdir(d))
+    except OSError:
+        return None
+    out = []
+    for e in entries:
+        fp = os.path.join(d, e)
+        if os.path.isdir(fp):
+            continue
+        try:
+            with open(fp, errors="replace") as fh:
+                if path in fh.read():
+                    out.append(fp)
+        except OSError:
+            return None
+    return out
+
+
+def _put_back(path: str, data: bytes, st: os.stat_result) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, st.st_mode & 0o7777)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    os.chmod(path, st.st_mode & 0o7777)
+    try:
+        os.chown(path, st.st_uid, st.st_gid)
+    except PermissionError:
+        pass
+
+
+def remove_bundle_files(files: List[str], *, log=extras.log, enabled_dir: Optional[str] = None) -> List[str]:
+    """V0686 86-NW: delete the bundle files a teardown leaves behind, each only when no enabled vhost names it (nginx -t
+    fails for the WHOLE host on a missing ssl_client_certificate, and this host's nginx serves production too). `nginx
+    -t` runs before and after: a host whose config fails before keeps every file, and files whose removal makes it fail
+    are put back. Returns the files deleted."""
+    present = [p for p in files if p and os.path.exists(p)]
+    if not present:
+        return []
+    ok, out = nginx_test()
+    if ok is not True:
+        log(f"sidecars: nginx -t {'cannot run' if ok is None else 'fails'} before {present} would go ({out.strip()[-200:]}): "
+            f"kept; remove them once it passes")
+        return []
+    gone: List[Tuple[str, bytes, os.stat_result]] = []
+    with _bundle_writer_lock(log) as held:
+        if not held:
+            log(bundle_lock_refusal(f"removing {present}"))
+            return []
+        for p in present:
+            named = vhosts_naming(p, enabled_dir)
+            if named is None:
+                log(f"sidecars: {p} kept: the enabled vhosts could not all be read")
+                continue
+            if named:
+                log(f"sidecars: {p} is still named by {named}: kept (disable that vhost first, then remove the file)")
+                continue
+            data, st = open(p, "rb").read(), os.stat(p)
+            os.remove(p)
+            gone.append((p, data, st))
+    if not gone:
+        return []
+    ok, out = nginx_test()
+    if ok is not True:
+        for p, data, st in gone:
+            _put_back(p, data, st)
+        again, _ = nginx_test()
+        raise SystemExit(f"sidecars: nginx -t failed after {[g[0] for g in gone]} went ({out.strip()[-300:]}): put back, "
+                         f"nginx -t now {'passes' if again else 'still fails'}")
+    log(f"sidecars: removed {[g[0] for g in gone]} (no enabled vhost names them; nginx -t passes before and after)")
+    return [g[0] for g in gone]
+
+
+def unregister_bundle(m: Dict[str, Any], name: str, net: str, *, log=extras.log, remove_files: bool = True) -> List[str]:
+    """The frame's lines out of the bundle lists (under the refresh script's own lock: no lock, no write); the net's
+    federated file rebuilt from the frames left, or, when none is left, the net's list line removed too. The files the
+    frame leaves (its pem, and the net's list and federated pem when it was the last) go through remove_bundle_files;
+    with remove_files=False they are returned instead, for a teardown that removes the vhosts naming them first."""
     b = m["bundles"]
     pem = f"/etc/nginx/{name}-spire-bundle.pem"
     fl, fpem = federated_bundle_for_net(m, net)
-    # the lines and the files go under the refresh script's own lock (see _bundle_writer_lock); the refresh this
-    # function runs afterwards takes that lock itself, so it is released first
-    with _bundle_writer_lock(log):
+    # the refresh this function runs afterwards takes the lock itself, so it is released first
+    with _bundle_writer_lock(log) as held:
+        if not held:
+            raise SystemExit(bundle_lock_refusal(f"unregistering the bundle of {name}"))
         n1 = _remove_lines(resolve(m, b["frames_list"]), lambda l: l.split(" ")[0] == pem)
         n2 = _remove_lines(fl, lambda l: l.strip() == pem)
         left = [l for l in open(fl)] if os.path.exists(fl) else []
         left = [l for l in left if l.strip() and not l.startswith("#")]
-        # never delete a file a vhost still names: nginx -t fails for the WHOLE host on a missing
-        # ssl_client_certificate (measured 2026-09-12: a torn-down node's vhost still named the pem)
-        still = subprocess.run(["grep", "-rl", pem, extras.NGINX_ENABLED], capture_output=True, text=True).stdout.split()
-        if os.path.exists(pem) and still:
-            log(f"sidecars: {pem} is still named by {still} — kept (disable that vhost first, then remove the file)")
-        elif os.path.exists(pem):
-            os.remove(pem)
         if not left:
             _remove_lines(resolve(m, b["federated_lists"]), lambda l: l.split(" ")[0] == fl)
-            for p in (fl, fpem):
-                if os.path.exists(p):
-                    os.remove(p)
+    files = [pem] + ([] if left else [fl, fpem])
     if left:
         subprocess.run([resolve(m, b["refresh"])], env={**os.environ, "FORCE": "1"}, capture_output=True, text=True, timeout=300)
         log(f"sidecars: bundle of {name} unregistered ({n1}+{n2} line(s)); {fpem} rebuilt from {len(left)} remaining frame(s)")
     else:
-        subprocess.run(["nginx", "-t"], capture_output=True)
-        log(f"sidecars: bundle of {name} unregistered; net {net} had no other frame — {fl} and {fpem} removed")
+        log(f"sidecars: bundle of {name} unregistered; net {net} had no other frame: {fl} and {fpem} go once no vhost names them")
+    if not remove_files:
+        return files
+    remove_bundle_files(files, log=log)
+    return []
 
 
 # ── wire / unwire ───────────────────────────────────────────────────────────────────────────────
@@ -826,6 +991,103 @@ def wire(m: Dict[str, Any], f: Dict[str, Any], *, only: Optional[set] = None, lo
     return done
 
 
+def _list_lines(path: str) -> List[str]:
+    try:
+        return [l.strip() for l in open(path) if l.strip() and not l.startswith("#")]
+    except OSError:
+        return []
+
+
+def net_member_names(net: str) -> List[str]:
+    """V0686 86-NW: every container on `net`, running or stopped (`docker network inspect` lists the running ones only, so
+    a stopped sibling read as gone). Stops the teardown's bundle step when docker cannot answer: no line is dropped on a
+    list that could not be read."""
+    r = subprocess.run(["docker", "ps", "-a", "--filter", f"network={net}", "--format", "{{.Names}}"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit(f"sidecars: the containers on {net} could not be listed (docker ps rc={r.returncode}: "
+                         f"{(r.stderr or '').strip()[:200]})")
+    return r.stdout.split()
+
+
+def unwire_identity_net(m: Dict[str, Any], net: str, *, log=extras.log, net_members=None) -> Optional[int]:
+    """The identity net's opt-in line goes only when no container is left on the net, running or stopped (V0686 86-NW: a
+    stopped sibling frame still uses it, and `docker network inspect` lists the running ones only); when docker cannot
+    list them, the line stays. Returns the lines removed, None when the line stays."""
+    try:
+        left = (net_members or net_member_names)(net)
+    except SystemExit as exc:
+        log(f"{exc}: the opt-in line of identity net {net} stays")
+        return None
+    if left:
+        log(f"sidecars: identity net {net} still has {len(left)} container(s), running or stopped: its opt-in line stays")
+        return None
+    k = _remove_lines(resolve(m, m.get("identity_nets", extras.IDENTITY_NETS_FILE)), lambda l: l.strip() == net)
+    log(f"sidecars: identity net {net} has no container left: its opt-in line removed ({k})")
+    return k
+
+
+def plan_unjoin(m: Dict[str, Any], name: str, own_net: str, *, read=_list_lines, net_members=net_member_names) -> Dict[str, List[str]]:
+    """V0686 86-NW: {bundle list: lines} a teardown removes beyond its own line in its own net's list. A frame that joined
+    another network's frames (the federate step writes each frame's root into the list the other's store vhost verifies
+    with) leaves: its own root in the other net's list, and in its own net's list the other frames' roots. The first
+    goes always; the second once no other frame on its own net is left to need them. The production network's list is
+    never touched here, and a standing net's list (the manifest's federated_by_net) only loses this frame's own line."""
+    b = m.get("bundles") or {}
+    pem = f"/etc/nginx/{name}-spire-bundle.pem"
+    pairs = [l.split() for l in read(resolve(m, b["federated_lists"]))] if b.get("federated_lists") else []
+    production = {p[0] for p in pairs if len(p) == 2 and p[1] == extras.FEDERATED_BUNDLE_PEM}
+    standing = {v.get("list") for v in (b.get("federated_by_net") or {}).values()}
+    own_list = federated_bundle_for_net(m, own_net)[0] if own_net else ""
+    out: Dict[str, List[str]] = {}
+    for p in pairs:
+        if len(p) == 2 and p[0] not in (own_list, *production) and pem in read(p[0]):
+            out[p[0]] = [pem]
+    if own_list and own_list not in standing and own_list not in production:
+        rest = [l for l in read(own_list) if l != pem]
+        others_on_net = {f"/etc/nginx/{c[:-len('-spire-server')]}-spire-bundle.pem" for c in net_members(own_net)
+                         if c.endswith("-spire-server") and c != f"{name}-spire-server"}
+        if rest and not any(l in others_on_net for l in rest):
+            out[own_list] = rest
+    return out
+
+
+def unwire_bundle(m: Dict[str, Any], f: Dict[str, Any], done: Dict[str, Any], *, log=extras.log) -> Tuple[List[str], bool]:
+    """The teardown's bundle step for a frame on an identity net: the lines it joined other frames with (plan_unjoin), its
+    own lines (unregister_bundle) and its net's opt-in line. Returns (the files that go once its vhosts are gone, whether
+    another net's federated file is rebuilt after them). V0686 86-NW: a list that cannot be written (the bundle writer
+    lock is not free) or a net whose containers cannot be listed keeps its lines, named in `done`, and the teardown goes
+    on, so the frame's vhosts still go before its containers do."""
+    bundle_files: List[str] = []
+    refresh_after_vhosts = False
+    try:
+        try:
+            unjoin = plan_unjoin(m, f["name"], f["identity_net"])
+        except SystemExit as exc:   # a net whose containers cannot be listed loses no line
+            unjoin = {}
+            done["joined_lines_kept"] = str(exc)
+            log(f"{exc}: the lines {f['name']} joined stay")
+        if unjoin:
+            with _bundle_writer_lock(log) as held:
+                if not held:
+                    raise SystemExit(bundle_lock_refusal(f"removing the lines {f['name']} joined"))
+                for lst, lines in unjoin.items():
+                    _remove_lines(lst, lambda l, lines=lines: l.strip() in lines)
+            own_list = federated_bundle_for_net(m, f["identity_net"])[0]
+            refresh_after_vhosts = any(lst != own_list for lst in unjoin)
+            done["joined_lines_removed"] = {lst: len(lines) for lst, lines in unjoin.items()}
+            log(f"sidecars: {f['name']} had joined other frames: removed {done['joined_lines_removed']}")
+        # its files go after its vhosts (unwire): until then its own store vhost names the net's federated pem
+        bundle_files = unregister_bundle(m, f["name"], f["identity_net"], log=log, remove_files=False)
+    except SystemExit as exc:
+        done["bundle_lines_kept"] = str(exc)
+        log(f"{exc}: {f['name']}'s own bundle lines and files stay (its root with them) until they are removed by hand; "
+            f"the teardown goes on")
+    # the identity-net opt-in line goes only when the net has no container left (a sibling frame may still use it)
+    done["identity_net_line_removed"] = unwire_identity_net(m, f["identity_net"], log=log)
+    return bundle_files, refresh_after_vhosts
+
+
 def unwire(m: Dict[str, Any], f: Dict[str, Any], *, log=extras.log) -> Dict[str, Any]:
     """Remove exactly this frame's slot from each sidecar. Never a shared line, never another frame's."""
     done: Dict[str, Any] = {}
@@ -854,16 +1116,10 @@ def unwire(m: Dict[str, Any], f: Dict[str, Any], *, log=extras.log) -> Dict[str,
     done["sni_removed_rc"] = r.returncode
     done["apex_ws_removed"] = _apex_remove_ws(m, f["name"])
     done["fresh_network_removed"] = _fresh_network_remove(m, f["name"])
+    refresh_after_vhosts = False
+    bundle_files: List[str] = []
     if f.get("identity_net"):
-        unregister_bundle(m, f["name"], f["identity_net"], log=log)
-        # the identity-net opt-in line goes only when the net has no container left (a sibling frame may still use it)
-        r = subprocess.run(["docker", "network", "inspect", f["identity_net"], "--format", "{{len .Containers}}"], capture_output=True, text=True)
-        left = r.stdout.strip() if r.returncode == 0 else "gone"
-        if left in ("0", "gone"):
-            done["identity_net_line_removed"] = _remove_lines(resolve(m, m.get("identity_nets", extras.IDENTITY_NETS_FILE)),
-                                                              lambda l: l.strip() == f["identity_net"])
-        else:
-            log(f"sidecars: identity net {f['identity_net']} still has {left} container(s) — its opt-in line stays")
+        bundle_files, refresh_after_vhosts = unwire_bundle(m, f, done, log=log)
     # the frame's own five vhosts and its docker networks (the old teardown removed the hetzner names only)
     removed_vh = 0
     for fname in extras.vhost_names(f["name"]).values():
@@ -879,6 +1135,12 @@ def unwire(m: Dict[str, Any], f: Dict[str, Any], *, log=extras.log) -> Dict[str,
         assert rc.returncode == 0, f"nginx -t failed after removing {f['name']}'s vhosts: {rc.stderr[-300:]}"
         subprocess.run(["nginx", "-s", "reload"], check=True)   # the binary, not the unit: the edge runs in a container (nginx is its shim)
     done["vhosts_removed"] = removed_vh
+    if bundle_files:
+        done["bundle_files_removed"] = remove_bundle_files(bundle_files, log=log)
+    if refresh_after_vhosts:   # another net's federated file still carries this frame's root: rebuilt now its vhosts are gone
+        r = subprocess.run([resolve(m, (m.get("bundles") or {})["refresh"])], env={**os.environ, "FORCE": "1"},
+                           capture_output=True, text=True, timeout=300)
+        done["joined_refresh_rc"] = r.returncode
     for net in (frame_net_name(f["name"]), frame_net_name(f["name"]) + "_identity"):
         r = subprocess.run(["docker", "network", "rm", net], capture_output=True, text=True)
         done.setdefault("networks_removed", []).append((net, r.returncode == 0))
@@ -935,14 +1197,7 @@ if __name__ == "__main__":
         p = require(m, need_apex="--apex" in cmd)
         print("\n".join(p) if p else "sidecars: everything --wire-prod needs is here"); sys.exit(1 if p else 0)
     elif cmd[0] == "unwire-net" and len(cmd) >= 2:
-        net = cmd[1]
-        r = subprocess.run(["docker", "network", "inspect", net, "--format", "{{len .Containers}}"], capture_output=True, text=True)
-        left = r.stdout.strip() if r.returncode == 0 else "gone"
-        if left in ("0", "gone"):
-            k = _remove_lines(resolve(m, m.get("identity_nets", extras.IDENTITY_NETS_FILE)), lambda l: l.strip() == net)
-            print(f"sidecars: identity net {net} is empty ({left}) — opt-in line removed: {k}")
-        else:
-            print(f"sidecars: identity net {net} still has {left} container(s) — its opt-in line stays")
+        unwire_identity_net(m, cmd[1], log=print)
     elif cmd[0] == "unwire" and len(cmd) >= 2:
         sd = cmd[1]
         meta = json.load(open(os.path.join(sd, "hetzner-demo-run.json")))

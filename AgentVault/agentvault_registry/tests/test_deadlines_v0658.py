@@ -143,6 +143,7 @@ def test_a_contract_goes_to_dispute_after_the_same_grace(monkeypatch):
     monkeypatch.setattr(funds_hold, "waiting_purses", nobody_waits)
     monkeypatch.setattr(funds_hold, "waits_in", not_held)
     db = _Db([("SELECT id, client_did", _Result([("ctr-1", "did:c", "did:p")])),
+              ("FOR NO KEY UPDATE", _Result([{"id": "ctr-1", "status": "agreed", "setting_aside": False}])),   # V0686 86-DS: its lock
               ("UPDATE contracts SET status='disputed'", _Result([]))])
     asyncio.run(cr._sweep_deadline_disputes(db))
     assert asked == [("waiting_purses", timedelta(hours=30)), ("waits_in", "did:c", "did:p")], asked

@@ -15,10 +15,11 @@ import os
 import re
 import time
 import uuid
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Awaitable, Callable, Optional, List, Dict, Any, NamedTuple, Tuple
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta, timezone
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
+from pydantic.json_schema import SkipJsonSchema
 import httpx
 from ..es_ssl_helper import get_httpx_verify, spire_trust_loaded, svid_stamp
 from ..core.network_profile import money_knob  # §MONEY-M2: the profile owns this amount
@@ -57,7 +58,8 @@ from ..services.ledger_unavailable import (  # §LEDGERGATE: the TEG's "nothing 
 # reads (services/payout_outcome.py): NO_FUNDS_MOVED, refused before any money moved; NOT_DELIVERED, an FX route's payment
 # reached nobody and nothing will deliver it later (the gateway returned it to the payer); OUTCOME_UNKNOWN, a failure that
 # may have moved money, which a payer must never send again on its own.
-from ..services.payout_outcome import NO_FUNDS_MOVED, NOT_DELIVERED, OUTCOME_UNKNOWN, never_sent as _never_sent
+from ..services.payout_outcome import NO_FUNDS_MOVED, NOT_DELIVERED, OUTCOME_UNKNOWN, never_sent as _never_sent, quoted as _quoted
+from ..services.cross_root_reservations import TransferCommitment  # V0686 86-TX: the promise a settlement pays
 # The TEG's 2PC refusals that come only after the coordinator aborted the transfer cleanly (teg_core_service
 # core/cross_teg/coordinator.coordinate_transfer: PREPARE_FAILED, REMOTE_PREPARE_FAILED) or refused before preparing
 # (api/cross_teg_router: this TEG is not the source). A partial commit, a timeout or an unexpected error is not here.
@@ -277,14 +279,32 @@ def _get_teg_client() -> httpx.AsyncClient:
 _FX_TEG_RETRY_EXC = (httpx.RemoteProtocolError, httpx.ConnectError, httpx.ConnectTimeout)
 
 
+def _whole_within(admin_key: str, timeout: float) -> Optional[float]:
+    """V0686 86-TX: how long one attempt of a call may take, its whole answer included: a little more than its `timeout` on a partner
+    frame's TEG (the one called without a key), so that a connection that was never made still says so first; None, no such limit, on this
+    network's own. httpx limits each wait for the next bytes and never their sum: an answer sent a byte at a time needs an end too."""
+    return None if admin_key else timeout + 5.0
+
+
+async def _answered_whole(call, whole: Optional[float]):
+    if whole is None:
+        return await call
+    try:
+        return await asyncio.wait_for(call, whole)
+    except asyncio.TimeoutError:
+        raise httpx.ReadTimeout(f"no whole answer within {whole:g} s") from None
+
+
 async def _teg_post_with_retry(client, url, *, json, headers, timeout, retries: int = 2,
-                               trace: Optional[list] = None):
+                               trace: Optional[list] = None, whole: Optional[float] = None):
     """POST that retries stale-keepalive/connect drops only. Endpoint MUST be server-idempotent.
     `trace` (§REPATLANE V0603), when given, collects every connection failure this call caught, the last one too, so
-    the caller can tell "no attempt ever connected" from "an earlier attempt may have been delivered"."""
+    the caller can tell "no attempt ever connected" from "an earlier attempt may have been delivered".
+    `whole` (_whole_within): the seconds one attempt may take with its whole answer; past them httpx.ReadTimeout, as for any
+    answer that did not come."""
     for _attempt in range(retries + 1):
         try:
-            return await client.post(url, json=json, headers=headers, timeout=timeout)
+            return await _answered_whole(client.post(url, json=json, headers=headers, timeout=timeout), whole)
         except _FX_TEG_RETRY_EXC as _e:
             if trace is not None:
                 trace.append(_e)
@@ -296,11 +316,11 @@ async def _teg_post_with_retry(client, url, *, json, headers, timeout, retries: 
             raise
 
 
-async def _teg_get_with_retry(client, url, *, headers, timeout, retries: int = 2):
-    """GET that retries stale-keepalive/connect drops only (reads are trivially idempotent)."""
+async def _teg_get_with_retry(client, url, *, headers, timeout, retries: int = 2, whole: Optional[float] = None):
+    """GET that retries stale-keepalive/connect drops only (reads are trivially idempotent). `whole`: as _teg_post_with_retry."""
     for _attempt in range(retries + 1):
         try:
-            return await client.get(url, headers=headers, timeout=timeout)
+            return await _answered_whole(client.get(url, headers=headers, timeout=timeout), whole)
         except _FX_TEG_RETRY_EXC as _e:
             if _attempt < retries:
                 await asyncio.sleep(0.05 * (2 ** _attempt))
@@ -912,14 +932,17 @@ def _fx_safe_detail(resp) -> str:
 
 async def _fx_teg_move(teg_base: str, admin_key: str, *, from_did: str, to_did: str,
                        amount, reason: str, idem_key: str, floor=None, trace: Optional[list] = None,
-                       timeout: float = 20.0):
-    """POST one leg to a TEG's /admin/fx/move (the fx_reserve-constrained mover)."""
+                       timeout: float = 20.0, reservation_id: Optional[str] = None):
+    """POST one leg to a TEG's /admin/fx/move (the fx_reserve-constrained mover). `reservation_id` (V0686 86-TX): the
+    reservation the credit on a partner root's frame takes (services/cross_root_reservations)."""
     payload = {
         "from_did": from_did, "to_did": to_did, "amount": str(amount),
         "reason": reason, "idempotency_key": idem_key,
     }
     if floor is not None:
         payload["floor"] = str(floor)
+    if reservation_id:
+        payload["reservation_id"] = reservation_id
     c = _get_teg_client()  # pooled keep-alive + SVID self-heal (reuse mTLS conn, no per-leg handshake)
     # §2026-06-09: retry stale-keepalive drops — /admin/fx/move dedupes server-side on
     # idempotency_key (fxref:<idem_key> replay), so a re-POST cannot double-move (safe even on a
@@ -928,7 +951,7 @@ async def _fx_teg_move(teg_base: str, admin_key: str, *, from_did: str, to_did: 
     return await _teg_post_with_retry(
         c, f"{teg_base}/api/v1/admin/fx/move",
         json=payload, headers=({"Authorization": f"Bearer {admin_key}"} if admin_key else {}), timeout=timeout,
-        trace=trace,
+        trace=trace, whole=_whole_within(admin_key, timeout),
     )
 
 
@@ -957,7 +980,7 @@ async def _fx_move_until_known(teg_base: str, admin_key: str, **move) -> Tuple[s
             continue
         if r.status_code == 200:
             return "moved", r, ""
-        why = f"TEG {r.status_code}: {_fx_safe_detail(r)}"
+        why = f"TEG {r.status_code}: {_quoted(_fx_safe_detail(r))}"   # its words; what became of the payment is ours to say
         if not ambiguous and _leg_refused(r) and _trace_never_sent(trace):
             return "refused", r, why
         ambiguous = True
@@ -1132,12 +1155,17 @@ def _fx_fee_pool_pct(default: Decimal) -> Decimal:
 
 
 async def _fx_read_reserve(teg_base: str, admin_key: str) -> Decimal:
-    """GET a frame's fx_reserve balance (for the Phase-2 cross-frame AMM curve)."""
+    """GET a frame's fx_reserve balance (for the Phase-2 cross-frame AMM curve). Raises ValueError for a number no ledger can hold (its
+    amounts have 18 digits before the point): nothing is priced from it."""
     c = _get_teg_client()  # pooled keep-alive + SVID self-heal
     r = await _teg_get_with_retry(c, f"{teg_base}/api/v1/admin/fx/reserve",   # V0685 85-B2: no key, no header
-                                  headers=({"Authorization": f"Bearer {admin_key}"} if admin_key else {}), timeout=10.0)
+                                  headers=({"Authorization": f"Bearer {admin_key}"} if admin_key else {}), timeout=10.0,
+                                  whole=_whole_within(admin_key, 10.0))
     r.raise_for_status()
-    return Decimal(str(r.json().get("balance", "0")))
+    balance = Decimal(str(r.json().get("balance", "0")))
+    if not balance.is_finite() or not 0 <= balance < Decimal("1e18"):
+        raise ValueError("the reserve's balance is no amount a ledger can hold")
+    return balance
 
 
 def _fx_pool_quote(x_avt, y_bvt, amount_in, src_is_avt: bool, fee_rate: Decimal) -> dict:
@@ -4650,6 +4678,16 @@ class CrossRegistryTransferRequest(BaseModel):
     receiver_did: str = Field(..., max_length=120, description="Full DID of receiver agent on another registry")
     amount: str = Field(..., description="Amount to transfer as string")
     message: Optional[str] = Field(None, max_length=256, description="Optional transfer message")
+    # V0686 86-TX: this registry's own settlements only (TransferCommitment), so the published schema does not offer it
+    commitment: SkipJsonSchema[Optional[TransferCommitment]] = None
+
+    @model_serializer(mode="wrap")
+    def _as_before_without_a_commitment(self, handler):
+        """A request without one dumps as it always did: its kept answer is found under the same body."""
+        out = handler(self)
+        if isinstance(out, dict) and out.get("commitment") is None:
+            out.pop("commitment", None)
+        return out
 
     @field_validator('receiver_did')
     @classmethod
@@ -6061,22 +6099,50 @@ async def _partner_teg_identity_refusal(base: str, partner_td: str) -> Optional[
     return None
 
 
-async def _partner_fx_send(*, db: AsyncSession, request: Request, attempt, xfer_req: "CrossRegistryTransferRequest",
-                           current_agent: "models.Agent", sender_did: str, partner_td: str):
-    """Pay a receiver homed on the partner frame `partner_td`: the FX swap alone, one hop, only while this registry holds
-    that frame active (its verdict reads partner and the licence cycle checked it recently, as the TEG's copy of the
-    partner list reads it). Every refusal comes before the first leg and says that nothing moved."""
+class PartnerFrame(NamedTuple):
+    """A frame of a partner root a swap may pay into now (_partner_frame): everything a payout asks before its first leg that this
+    registry can answer by itself."""
+    trust_domain: str
+    peer: Any                 # its ACTIVE row
+    registry_id: str
+    teg_id: str
+    local_currency: str
+    currency: str
+    stamp: Dict[str, str]     # {home_root, host_root, treaty, governing_policy}
+    treaty_state: str         # active | draining
+
+
+def _partner_names(name: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+    """(registry id, TEG id): how the money paths name a partner frame, from its row's name; (None, None) for a row without one."""
+    slug = _slug(name or "")
+    if not slug:
+        return None, None
+    return (slug if slug.startswith("registry-") else f"registry-{slug}"), f"teg-layer-{slug.replace('registry-', '')}"
+
+
+async def _partner_frame(db: AsyncSession, *, receiver_did: str, partner_td: str, actor_did: str, kept=None) -> PartnerFrame:
+    """The partner frame `partner_td` a receiver is homed on, or the refusal: this registry holds it active (its verdict reads
+    partner and the licence cycle checked it recently, as the TEG's copy of the partner list reads it), under a registry name of
+    its own, outside quarantine, with two unit names and a treaty that can be named. One function for a payout and for the promise
+    of one (services/cross_root_reservations), so the two cannot differ. `kept`: the reservation a payout pays from: its frame may
+    be draining too, and the treaty is the one named when the promise was made. Every refusal says that nothing moved."""
     from agentvault_registry.core import mtls_auth
+    from agentvault_registry.services import federation_licence as _fl
     from agentvault_registry.services.federation_license_gate import assert_registry_not_quarantined
     rows = await _rows_of_trust_domain(db, partner_td)
     tuples = [((r.peer_type or ""), (r.status or ""), (r.trust_domain or ""), r.licence_state,
                getattr(r, "licence_checked_at", None)) for r in rows]
     states = mtls_auth.licence_states_from_peer_rows(tuples)
-    active = mtls_auth.active_partners_from(states, mtls_auth.partner_checked_at_from_peer_rows(tuples),
-                                            local=_norm_td(os.getenv("SPIRE_TRUST_DOMAIN", "")))
-    if partner_td not in active:
+    own_td = _norm_td(os.getenv("SPIRE_TRUST_DOMAIN", ""))
+    treaty_state = None
+    if partner_td in mtls_auth.active_partners_from(states, mtls_auth.partner_checked_at_from_peer_rows(tuples), local=own_td):
+        treaty_state = _fl.TREATY_ACTIVE
+    elif kept is not None and partner_td in mtls_auth.active_partners_from(
+            states, mtls_auth.partner_checked_at_from_peer_rows(tuples, verdict=_fl.DRAINING), local=own_td, verdict=_fl.DRAINING):
+        treaty_state = _fl.TREATY_DRAINING
+    if treaty_state is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=(
-            f"The receiver {xfer_req.receiver_did} is homed on {partner_td}, a frame of a partner root that this registry "
+            f"The receiver {receiver_did} is homed on {partner_td}, a frame of a partner root that this registry "
             f"does not hold active now (verdict {states.get(partner_td) or 'none'}, or not checked recently) "
             f"{NO_FUNDS_MOVED}"))
     live = sorted((r for r in rows if _is_partner_row(r) and (r.status or "").upper() == "ACTIVE"),
@@ -6086,11 +6152,10 @@ async def _partner_fx_send(*, db: AsyncSession, request: Request, attempt, xfer_
             f"No ACTIVE row of the partner frame {partner_td} on this registry {NO_FUNDS_MOVED}"))
     target_peer = live[0]
     pslug = _slug(target_peer.name or "")
-    if not pslug:
+    target_registry_id, target_teg_id = _partner_names(target_peer.name)
+    if not target_registry_id:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=(
             f"The partner frame {partner_td}'s row names no registry {NO_FUNDS_MOVED}"))
-    target_registry_id = pslug if pslug.startswith("registry-") else f"registry-{pslug}"
-    target_teg_id = f"teg-layer-{pslug.replace('registry-', '')}"
     # V0685 85-B2: the money paths key the quarantine, the breaker, the dead letter and the ledger event on that registry
     # name, so it must be this partner frame's alone here: a name a row of another trust domain also carries, in any
     # status, is refused until one of them is renamed
@@ -6102,7 +6167,7 @@ async def _partner_fx_send(*, db: AsyncSession, request: Request, attempt, xfer_
             f"The partner frame {partner_td}'s registry name {target_registry_id} is also a row of {', '.join(_shared)} "
             f"on this registry: a partner frame is paid only under a name that is its own here {NO_FUNDS_MOVED}"))
     await assert_registry_not_quarantined(db, target_registry_id, context="cross_registry_transfer",
-                                          actor_agent_did=current_agent.did)
+                                          actor_agent_did=actor_did)
     from agentvault_registry.services import federation_license_gate as _flg
     try:   # and by its trust domain: any row of the partner frame held in quarantine stops it
         _q = await _flg.quarantined_trust_domain(db, partner_td)
@@ -6123,16 +6188,158 @@ async def _partner_fx_send(*, db: AsyncSession, request: Request, attempt, xfer_
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=(
             f"The partner frame {partner_td} names its unit {peer_ccy}, as this frame does: money crosses roots only "
             f"through the FX swap, which needs two unit names, and never on the 1:1 rail {NO_FUNDS_MOVED}"))
-    stamp = await _cross_root_stamp(db, target_peer, partner_td)
+    if kept is not None and (kept.currency, kept.reserved_currency) != (local_ccy, peer_ccy):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=(
+            f"The payment was promised from {kept.currency} into {kept.reserved_currency}, and the two frames now settle in "
+            f"{local_ccy} and {peer_ccy} {NO_FUNDS_MOVED}"))
+    stamp = dict(kept.cross_root) if kept is not None else await _cross_root_stamp(db, target_peer, partner_td)
+    return PartnerFrame(trust_domain=partner_td, peer=target_peer, registry_id=target_registry_id, teg_id=target_teg_id,
+                        local_currency=local_ccy, currency=peer_ccy, stamp=stamp, treaty_state=treaty_state)
+
+
+async def _partner_teg_checked(partner_td: str) -> str:
+    """The address of the partner frame's TEG (FX_PARTNER_TEGS, by its trust domain alone), once the server there presented that
+    frame's own identity. V0685 85-B2: that TEG is dialled over mTLS or not at all, and nothing is read from it or sent to it
+    before. Every refusal says that nothing moved."""
+    td = _norm_td(partner_td)
+    base = _partner_teg_base(td)
+    if not str(base or "").startswith("https://"):
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=(
+            f"FX: the partner frame {td or '?'}'s TEG has no mTLS address here (FX_PARTNER_TEGS) "
+            f"{NO_FUNDS_MOVED}"))
+    _who = await _partner_teg_identity_refusal(base, td)
+    if _who:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=(
+            f"FX: the TEG at {base} is not the partner frame {td}'s: {_who} {NO_FUNDS_MOVED}"))
+    return base
+
+
+async def _partner_teg_post(base: str, path: str, body: Dict[str, Any], *, timeout: float) -> httpx.Response:
+    """POST to a partner frame's TEG (an address _partner_teg_checked returned) over mTLS alone: no key is ever sent there. Only for
+    its reservation routes, which answer the same request again (services/cross_root_reservations): they move nothing."""
+    return await _teg_post_with_retry(_get_teg_client(), f"{base}{path}", json=body, headers={}, timeout=timeout,
+                                      whole=_whole_within("", timeout))
+
+
+async def _partner_quote(db: AsyncSession, frame: "PartnerFrame", amount: Decimal) -> Tuple[str, "FxPrice"]:
+    """(the address of the partner frame's TEG, what a payout of `amount` into that frame costs now): what the swap asks between
+    _partner_frame and its first leg, and nothing of it is kept. Every refusal says that nothing moved."""
+    if not _fx_enabled():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=(
+            f"A payment to the partner frame {frame.trust_domain} runs only as an FX swap, and the swap booth is disabled "
+            f"here (FX_ENABLED=false) {NO_FUNDS_MOVED}"))
+    if amount <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"FX: amount must be positive {NO_FUNDS_MOVED}")
+    base = await _partner_teg_checked(frame.trust_domain)
+    price = await _fx_price(db, amount_in=amount, source_currency=frame.local_currency, dest_currency=frame.currency,
+                            target_peer=frame.peer, local_teg_base=os.environ.get("TEG_API_BASE_URL", "http://teg-layer:8080"),
+                            dest_teg_base=base, admin_key=os.environ.get("TEG_ADMIN_API_KEY", ""), dest_key="", breaker=False)
+    return base, price
+
+
+async def _partner_fx_send(*, db: AsyncSession, request: Request, attempt, xfer_req: "CrossRegistryTransferRequest",
+                           current_agent: "models.Agent", sender_did: str, partner_td: str):
+    """Pay a receiver homed on the partner frame `partner_td`: the FX swap alone, one hop, only while this registry holds
+    that frame active (_partner_frame). Every refusal comes before the first leg and says that nothing moved.
+
+    V0686 86-TX: a settlement of this registry's own that names its promise (`commitment`) pays from the room that frame's
+    ledger keeps for it (services/cross_root_reservations.paying_from): to its payee, from its wallet, up to its amount, once,
+    while the treaty is active or draining, under the treaty named when the promise was made."""
     from agentvault_registry.services.regulated_transfers import check_fx_dispatch as _rt_fx
-    await _rt_fx(db, request, actor=current_agent.did)   # the fx feature and act, before FX money moves
-    logger.info(f"[FX-PARTNER] {local_ccy}->{peer_ccy} for {sender_did} -> {xfer_req.receiver_did} on the partner frame "
-                f"{partner_td} (host root {stamp['host_root']}, treaty {stamp['treaty'][:16]})")
-    attempt.mark_dispatched()
-    return await _fx_cross_currency_swap(
-        xfer_req=xfer_req, current_agent=current_agent, sender_did=sender_did, target_teg_id=target_teg_id,
-        target_registry_id=target_registry_id, target_peer=target_peer, source_currency=local_ccy,
-        dest_currency=peer_ccy, db=db, partner_leg=stamp)
+    kept, promise = None, getattr(xfer_req, "commitment", None)
+    if promise is not None:
+        from agentvault_registry.services import cross_root_reservations as _crr
+        kept = await _crr.paying_from(promise.act, promise.reference, payee_did=xfer_req.receiver_did, wallet_did=sender_did,
+                                      amount=Decimal(str(xfer_req.amount)), partner_frame=partner_td)
+    try:
+        frame = await _partner_frame(db, receiver_did=xfer_req.receiver_did, partner_td=partner_td, actor_did=current_agent.did,
+                                     kept=kept)
+        if kept is not None:
+            _crr.assert_served(kept, frame.treaty_state)
+        await _rt_fx(db, request, actor=current_agent.did)   # the fx feature and act, before FX money moves
+    except HTTPException as exc:
+        if kept is not None:
+            await _crr.note_refusal(kept.id, exc.detail)     # why the payout waits, for the partners page
+        raise
+    logger.info(f"[FX-PARTNER] {frame.local_currency}->{frame.currency} for {sender_did} -> {xfer_req.receiver_did} on the "
+                f"partner frame {partner_td} (host root {frame.stamp['host_root']}, treaty {frame.stamp['treaty'][:16]}"
+                + (f", reservation {kept.id}" if kept is not None else "") + ")")
+
+    async def _swap(**named):
+        attempt.mark_dispatched()
+        return await _fx_cross_currency_swap(
+            xfer_req=xfer_req, current_agent=current_agent, sender_did=sender_did, target_teg_id=frame.teg_id,
+            target_registry_id=frame.registry_id, target_peer=frame.peer, source_currency=frame.local_currency,
+            dest_currency=frame.currency, db=db, partner_leg=frame.stamp, **named)
+
+    if kept is None:
+        return await _swap()
+    return await _crr.pay(kept, _swap)
+
+
+class FxPrice(NamedTuple):
+    """What a swap pays out and what it costs, at the moment it was asked (_fx_price)."""
+    mode: str                          # pool | fixed
+    rate: Decimal
+    fee: Decimal
+    net: Decimal                       # what the receiver is credited
+    fee_to_collector: Decimal          # the part of the fee that leaves the destination's reserve
+    split_source: str
+    reserves: Optional[Dict[str, str]]   # V0677 77-S1: the two reserves the pool priced from (pool only)
+
+
+async def _fx_price(db: AsyncSession, *, amount_in: Decimal, source_currency: str, dest_currency: str, target_peer,
+                    local_teg_base: str, dest_teg_base: str, admin_key: str, dest_key: str, breaker: bool) -> FxPrice:
+    """Price `amount_in` (FX_RATE_MODE: fixed | pool) and refuse what the swap refuses before its first leg: a reserve that cannot
+    be read, the size and slippage caps, an amount that buys nothing, and, for a swap that moves (`breaker`), the rate-move
+    breaker, which keeps the rate it saw as its next baseline: a price asked for a promise leaves it alone."""
+    q = Decimal("0.000001")
+    fee_rate = _fx_fee_rate()
+    _mode = (os.environ.get("FX_RATE_MODE", "fixed") or "fixed").strip().lower()
+    # P2-4: the DEST (trade-hosting) frame's PUBLISHED fee-split is the authority
+    # (it hosts the fee_collector); the source applies it, else falls back to own env.
+    _dest_pool_pct = await _resolve_peer_fx_pool_pct(db, target_peer=target_peer)
+    _split_src = "dest-card" if _dest_pool_pct is not None else "source-env"
+    _priced_reserves: Optional[Dict[str, str]] = None   # V0677 77-S1: the two reserves the pool priced from (pool only)
+    if _mode == "pool":
+        # Cross-frame constant-product AMM — price off BOTH reserves (x=AVT, y=BVT).
+        try:
+            local_res = await _fx_read_reserve(local_teg_base, admin_key)
+            dest_res = await _fx_read_reserve(dest_teg_base, dest_key)
+        except Exception as e:
+            # §REPATLANE (V0603): the swap prices before its first leg, so this refusal says that nothing moved
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                                detail=internal_detail(e, f"FX pool: reserve read failed {NO_FUNDS_MOVED}", logger))
+        _priced_reserves = {"source_reserve": str(local_res), "dest_reserve": str(dest_res)}
+        _src_is_avt = (source_currency == "AVT")
+        x_avt = local_res if _src_is_avt else dest_res
+        y_bvt = dest_res if _src_is_avt else local_res
+        pq = _fx_pool_quote(x_avt, y_bvt, amount_in, _src_is_avt, fee_rate)
+        amount_out_gross = pq["gross"]
+        fee = pq["fee"]
+        amount_out_net = pq["net"]
+        rate = (amount_out_gross / amount_in) if amount_in > 0 else Decimal("0")
+        # P2-2: size + slippage caps, then the rate-move circuit breaker (all pre-leg).
+        _fx_enforce_caps(amount_in, source_currency, pq["slippage"])
+        if breaker:
+            await _fx_breaker_check_and_update(pq["spot"], k_now=pq["k"], pair=f"{source_currency}:{dest_currency}")
+        _fee_pool_pct = _dest_pool_pct if _dest_pool_pct is not None else _fx_fee_pool_pct(default=Decimal("100"))  # P2-4 dest-authority; else source env (pool retain)
+    else:
+        rate = _fx_rate(source_currency, dest_currency)
+        amount_out_gross = (amount_in * rate).quantize(q)
+        fee = (amount_out_gross * fee_rate).quantize(q)
+        amount_out_net = amount_out_gross - fee
+        # P2-2: size cap only (fixed rate has no slippage / price move).
+        _fx_enforce_caps(amount_in, source_currency, None)
+        _fee_pool_pct = _dest_pool_pct if _dest_pool_pct is not None else _fx_fee_pool_pct(default=Decimal("0"))  # P2-4 dest-authority; else source env (fixed collect)
+    if amount_out_net <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"FX: computed amount_out is non-positive (amount too small) {NO_FUNDS_MOVED}")
+    # Fee split (P2-3): the fee_collector portion LEAVES the dest reserve; the
+    # rest (pool portion) stays in the reserve (deepens the pool). Δ=0 regardless.
+    _fee_to_collector = (fee * (Decimal("100") - _fee_pool_pct) / Decimal("100")).quantize(q)
+    return FxPrice(mode=_mode, rate=rate, fee=fee, net=amount_out_net, fee_to_collector=_fee_to_collector,
+                   split_source=_split_src, reserves=_priced_reserves)
 
 
 async def _fx_cross_currency_swap(
@@ -6147,8 +6354,15 @@ async def _fx_cross_currency_swap(
     dest_currency: str,
     db: AsyncSession,
     partner_leg: Optional[Dict[str, str]] = None,
+    swap_id: Optional[str] = None,
+    reservation_id: Optional[str] = None,
+    starting: Optional[Callable[[], Awaitable[None]]] = None,
 ):
     """Reserve-mediated cross-frame FX swap (WS-D).
+
+    V0686 86-TX: `swap_id`, `reservation_id` and `starting` (services/cross_root_reservations.pay only): the id this payout runs
+    under, the reservation its credit takes on the partner root's frame, and what is asked right before the first leg: it writes
+    that id on the reservation, or refuses, and then nothing has moved.
 
     V0685 85-B2: `partner_leg` (from _partner_fx_send only) is the cross-root stamp of a swap into a frame of a partner
     root: the destination's reserve is read and moved over mTLS alone (no shared TEG key is ever sent to it), its TEG is
@@ -6203,24 +6417,20 @@ async def _fx_cross_currency_swap(
     if amount_in <= 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"FX: amount must be positive {NO_FUNDS_MOVED}")
 
-    q = Decimal("0.000001")
-    fee_rate = _fx_fee_rate()
     dest_floor = _fx_reserve_floor(dest_currency)
 
-    swap_id = str(uuid.uuid4())
+    swap_id = swap_id or str(uuid.uuid4())
     leg1_key   = str(uuid.uuid5(uuid.NAMESPACE_URL, f"fx:{swap_id}:leg1-lock"))
     credit_key = str(uuid.uuid5(uuid.NAMESPACE_URL, f"fx:{swap_id}:leg2-credit"))
     fee_key    = str(uuid.uuid5(uuid.NAMESPACE_URL, f"fx:{swap_id}:leg2-fee"))
     refund_key = str(uuid.uuid5(uuid.NAMESPACE_URL, f"fx:{swap_id}:refund"))
 
     local_teg_base = os.environ.get("TEG_API_BASE_URL", "http://teg-layer:8080")
-    _partner_dest_td = ""
     if partner_leg is not None:
         # V0685 85-B2: the partner frame's TEG by its trust domain alone (FX_PARTNER_TEGS), never by a name, never an FX
-        # entry that shares the unit name
+        # entry that shares the unit name; over mTLS or not at all, and only once it presented that frame's identity
         _peer_teg_id, _peer_reg_id = target_teg_id, target_registry_id
-        _partner_dest_td = _norm_td(getattr(target_peer, "trust_domain", "") or "")
-        dest_teg_base = _partner_teg_base(_partner_dest_td)
+        dest_teg_base = await _partner_teg_checked(getattr(target_peer, "trust_domain", "") or "")
     else:
         try:   # V0680 80-FX: the destination's reserve through its FX entry (one entry or none: as derived, byte for byte)
             _peer_teg_id, _peer_reg_id = _fx_peer_teg_ids(dest_currency, target_teg_id, target_registry_id)
@@ -6228,66 +6438,19 @@ async def _fx_cross_currency_swap(
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"{e} {NO_FUNDS_MOVED}")
         dest_teg_base  = await _resolve_dest_teg_mtls_base(_peer_teg_id, _peer_reg_id)
     admin_key      = os.environ.get("TEG_ADMIN_API_KEY", "")
-    # V0685 85-B2: the shared key never goes to a partner frame's TEG, and that TEG is dialled over mTLS or not at all
+    # V0685 85-B2: the shared key never goes to a partner frame's TEG
     dest_key       = "" if partner_leg is not None else admin_key
-    if partner_leg is not None and not str(dest_teg_base or "").startswith("https://"):
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=(
-            f"FX: the partner frame {_partner_dest_td or '?'}'s TEG has no mTLS address here (FX_PARTNER_TEGS) "
-            f"{NO_FUNDS_MOVED}"))
-    if partner_leg is not None:
-        # V0685 85-B2: the server at that address must present the partner frame's own identity before anything is read
-        # from it or sent to it
-        _who = await _partner_teg_identity_refusal(dest_teg_base, _partner_dest_td)
-        if _who:
-            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=(
-                f"FX: the TEG at {dest_teg_base} is not the partner frame {_partner_dest_td}'s: {_who} {NO_FUNDS_MOVED}"))
     local_teg_id   = _get_local_teg_id()
     src_frame      = os.environ.get("SPIRE_TRUST_DOMAIN", "agentvault.com")
     dst_frame      = (getattr(target_peer, "trust_domain", None) or "")
 
-    # ── Pricing (FX_RATE_MODE seam: fixed | pool) ────────────────────────────
-    _mode = (os.environ.get("FX_RATE_MODE", "fixed") or "fixed").strip().lower()
-    # P2-4: the DEST (trade-hosting) frame's PUBLISHED fee-split is the authority
-    # (it hosts the fee_collector); the source applies it, else falls back to own env.
-    _dest_pool_pct = await _resolve_peer_fx_pool_pct(db, target_peer=target_peer)
-    _split_src = "dest-card" if _dest_pool_pct is not None else "source-env"
-    _priced_reserves: Optional[Dict[str, str]] = None   # V0677 77-S1: the two reserves the pool priced from (pool only)
-    if _mode == "pool":
-        # Cross-frame constant-product AMM — price off BOTH reserves (x=AVT, y=BVT).
-        try:
-            local_res = await _fx_read_reserve(local_teg_base, admin_key)
-            dest_res = await _fx_read_reserve(dest_teg_base, dest_key)
-        except Exception as e:
-            # §REPATLANE (V0603): the swap prices before its first leg, so this refusal says that nothing moved
-            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                                detail=internal_detail(e, f"FX pool: reserve read failed {NO_FUNDS_MOVED}", logger))
-        _priced_reserves = {"source_reserve": str(local_res), "dest_reserve": str(dest_res)}
-        _src_is_avt = (source_currency == "AVT")
-        x_avt = local_res if _src_is_avt else dest_res
-        y_bvt = dest_res if _src_is_avt else local_res
-        pq = _fx_pool_quote(x_avt, y_bvt, amount_in, _src_is_avt, fee_rate)
-        amount_out_gross = pq["gross"]
-        fee = pq["fee"]
-        amount_out_net = pq["net"]
-        rate = (amount_out_gross / amount_in) if amount_in > 0 else Decimal("0")
-        # P2-2: size + slippage caps, then the rate-move circuit breaker (all pre-leg).
-        _fx_enforce_caps(amount_in, source_currency, pq["slippage"])
-        await _fx_breaker_check_and_update(pq["spot"], k_now=pq["k"], pair=f"{source_currency}:{dest_currency}")
-        _fee_pool_pct = _dest_pool_pct if _dest_pool_pct is not None else _fx_fee_pool_pct(default=Decimal("100"))  # P2-4 dest-authority; else source env (pool retain)
-    else:
-        rate = _fx_rate(source_currency, dest_currency)
-        amount_out_gross = (amount_in * rate).quantize(q)
-        fee = (amount_out_gross * fee_rate).quantize(q)
-        amount_out_net = amount_out_gross - fee
-        # P2-2: size cap only (fixed rate has no slippage / price move).
-        _fx_enforce_caps(amount_in, source_currency, None)
-        _fee_pool_pct = _dest_pool_pct if _dest_pool_pct is not None else _fx_fee_pool_pct(default=Decimal("0"))  # P2-4 dest-authority; else source env (fixed collect)
-    if amount_out_net <= 0:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                            detail=f"FX: computed amount_out is non-positive (amount too small) {NO_FUNDS_MOVED}")
-    # Fee split (P2-3): the fee_collector portion LEAVES the dest reserve; the
-    # rest (pool portion) stays in the reserve (deepens the pool). Δ=0 regardless.
-    _fee_to_collector = (fee * (Decimal("100") - _fee_pool_pct) / Decimal("100")).quantize(q)
+    # ── Pricing (FX_RATE_MODE seam: fixed | pool), _fx_price: before the first leg ────────────────────────────
+    _priced = await _fx_price(db, amount_in=amount_in, source_currency=source_currency, dest_currency=dest_currency,
+                              target_peer=target_peer, local_teg_base=local_teg_base, dest_teg_base=dest_teg_base,
+                              admin_key=admin_key, dest_key=dest_key, breaker=True)
+    _mode, rate, fee, amount_out_net = _priced.mode, _priced.rate, _priced.fee, _priced.net
+    _fee_to_collector, _split_src = _priced.fee_to_collector, _priced.split_source
+    _priced_reserves = _priced.reserves
 
     logger.info(
         f"[FX-SWAP {swap_id}] mode={_mode} {amount_in} {source_currency} → {amount_out_net} {dest_currency} "
@@ -6301,6 +6464,8 @@ async def _fx_cross_currency_swap(
     # and nothing is refunded; the swap is held for a ledger read.
     _src_held = (f"swap {swap_id}: lock key={leg1_key}, refund key={refund_key}, {amount_in} {source_currency} "
                  f"from {sender_did} into the local fx_reserve; memo {xfer_req.message or ''}")[:470]
+    if starting is not None:
+        await starting()
     st1, r1, why1 = await _fx_move_until_known(local_teg_base, admin_key, from_did=sender_did, to_did="@fx_reserve",
                                                amount=amount_in, reason="fx_swap_lock", idem_key=leg1_key)
     if st1 == "refused":
@@ -6333,7 +6498,8 @@ async def _fx_cross_currency_swap(
              f"memo {xfer_req.message or ''}")[:470]
     st2, r2, credit_detail = await _fx_move_until_known(
         dest_teg_base, dest_key, from_did="@fx_reserve", to_did=xfer_req.receiver_did, amount=amount_out_net,
-        reason="fx_swap_credit", idem_key=credit_key, floor=(dest_floor + _fee_to_collector))
+        reason="fx_swap_credit", idem_key=credit_key, floor=(dest_floor + _fee_to_collector),
+        **({"reservation_id": reservation_id} if reservation_id else {}))
     if st2 == "unknown":
         await _record_fx_dead_letter(db, route_id=swap_id, origin_did=sender_did, amount=amount_in,
                                      currency=source_currency, parked_at_did="@fx_reserve", phase="swap_unknown",
@@ -6368,7 +6534,8 @@ async def _fx_cross_currency_swap(
                                      note=f"the credit was refused, the source refund {st_r} ({why_r}); {_held}",
                                      swap_stage="refund", dest_teg_id=target_teg_id, dest_registry_id=target_registry_id,
                                      cross_root=partner_leg)
-        _what = ("the source refund FAILED" if st_r == "refused"
+        # V0686 86-TX: both say so: the first leg is in the local reserve, whatever the other ledger's words behind it read like
+        _what = (f"the source refund FAILED {OUTCOME_UNKNOWN}" if st_r == "refused"
                  else f"the source refund's outcome is not known {OUTCOME_UNKNOWN}")
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail=(f"FX swap refused at destination; {_what}: held for a ledger read (swap {swap_id}, "
@@ -7189,6 +7356,9 @@ async def cross_registry_transfer(
     _settles = await _rt.request_settles(request, idempotency_key)
     _rt.mark_settles(request, _settles)
     if not _settles:
+        if xfer_req.commitment is not None:   # V0686 86-TX: a payment that names its promise is paid from it or not at all
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=(
+                f"Only a settlement of this registry's own names the promise it pays {NO_FUNDS_MOVED}"))
         await _rt.check_cross_registry(db, amount=xfer_req.amount, actor=current_agent.did)
     # §pass57: request-level idempotency check
     # §REPATLANE-5 (V0606): a kept attempt: every answer that may be the payment is kept under the key and answered again
@@ -7265,6 +7435,10 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
     if _partner_td is not None:
         return await _partner_fx_send(db=db, request=request, attempt=attempt, xfer_req=xfer_req,
                                       current_agent=current_agent, sender_did=sender_did, partner_td=_partner_td)
+    if xfer_req.commitment is not None:   # V0686 86-TX: the promise was made toward a frame this registry holds no row of any more
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=(
+            f"The receiver {xfer_req.receiver_did} is not homed on a frame of a partner root this registry holds now, and the promise this "
+            f"payment names was made to one {NO_FUNDS_MOVED}"))
 
     # Step 1: Resolve receiver to target TEG
     target_teg_id, target_registry_id = await _resolve_receiver_registry(
@@ -9334,7 +9508,9 @@ async def _fx_route_origin_reserve(
             db, route_id=route_id, origin_did=sender_did, amount=fx_credited,
             currency=dest_ccy, parked_at_did=gd_router, phase="post_conversion_remote",
             origin_teg_id=_get_local_teg_id(), origin_registry_id=_get_local_registry_id(),
-            receiver_did=xfer_req.receiver_did)
+            receiver_did=xfer_req.receiver_did,
+            # V0686 86-DS: what was given for it and for which payment, as a held swap's note says it (services/transfer_records.py reads it)
+            note=f"converted from {amount} {local_ccy} and not delivered by {gd_reg}; memo {xfer_req.message or ''}")
         # §FXEGRESS — count it. Once the streak hits the threshold the NEXT origination is
         # refused before any conversion, so a dead gateway can no longer bill the sender
         # once per retry.
@@ -9614,15 +9790,17 @@ async def _record_fx_dead_letter(db: AsyncSession, *, route_id: str, origin_did:
                                  receiver_did: Optional[str] = None, note: Optional[str] = None,
                                  swap_stage: Optional[str] = None, dest_teg_id: Optional[str] = None,
                                  dest_registry_id: Optional[str] = None,
-                                 cross_root: Optional[Dict[str, str]] = None) -> None:
+                                 cross_root: Optional[Dict[str, str]] = None,
+                                 began: Optional[datetime] = None) -> None:
     """Idempotently record funds parked at @fx_router by a failed-compensation route so the
     fx_router_keeper can refund the original sender (true auto-refund). One row per route_id;
     best-effort — NEVER raise into the hot path (the route already failed; this is bookkeeping).
     §FXSELFHEAL: receiver_did is captured AT PARKING TIME so remote recovery never needs the
     EventStore join (whose admin search caps at 1000 rows — the 08-04 near-miss).
     V0685 85-B2: `cross_root` (a held swap into a frame of a partner root) is written beside it; absent, the row is
-    written as before."""
+    written as before. V0686 86-TX: `began`, for a row written long after its swap: the time its legs are looked for."""
     try:
+        _at = {"began": began} if began else {}
         _cr_col, _cr_val, _cr = "", "", {}
         if cross_root:
             _cr_col, _cr_val = ", cross_root", ", CAST(:cross_root AS JSONB)"
@@ -9634,12 +9812,12 @@ async def _record_fx_dead_letter(db: AsyncSession, *, route_id: str, origin_did:
                  parked_at_did, phase, status, retries, receiver_did, last_error, created_at,
                  swap_stage, dest_teg_id, dest_registry_id{_cr_col})
             VALUES (:id, :route_id, :origin_did, :otid, :orid, :amount, :ccy,
-                    :parked, :phase, 'pending', 0, :receiver, :note, now(),
+                    :parked, :phase, 'pending', 0, :receiver, :note, {":began" if began else "now()"},
                     :stage, :dtid, :drid{_cr_val})
             ON CONFLICT (route_id) DO NOTHING
             RETURNING id
             """
-        ), {**_cr, "id": str(uuid.uuid4()), "route_id": route_id, "origin_did": origin_did,
+        ), {**_cr, **_at, "id": str(uuid.uuid4()), "route_id": route_id, "origin_did": origin_did,
             "otid": origin_teg_id, "orid": origin_registry_id, "amount": str(amount),
             "ccy": currency, "parked": parked_at_did, "phase": phase,
             "receiver": receiver_did, "note": (note or None) and str(note)[:480],
@@ -9894,9 +10072,10 @@ async def fx_dead_letter_close_held(
 ):
     """Close a held swap dead letter (phase swap_unknown) on what the ledger itself holds, never on the caller's word. Each of the
     swap's legs is read by its key on the TEG that ran it, and the legs on this frame in its event store beside it. Nothing moved:
-    the row closes, nothing owed. Only the lock moved: the row is handed to the keeper, which refunds the sender on the swap's own
-    refund leg. The credit moved: refused (409), the moved leg named. Anything not known now refuses and says what could not be read.
-    One conditional write after a second read; a second call is refused by name.
+    the row closes, nothing owed; into a partner root's frame not in its first five minutes (425, too_early), while its lock may still be on
+    its way. Only the lock moved: the row is handed to the keeper, which refunds the sender on the swap's own refund leg. The credit moved:
+    refused (409), the moved leg named. Anything not known now refuses and says what could not be read. One conditional write after a second
+    read; a second call is refused by name.
 
     \f
     V0679 78-HS (services/fx_held_close.py). A refusal answers its evidence beside its sentence, and is audited too."""

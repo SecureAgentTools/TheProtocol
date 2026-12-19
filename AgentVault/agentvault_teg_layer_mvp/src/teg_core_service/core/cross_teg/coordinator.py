@@ -23,7 +23,7 @@ from .messages import (
     TransferStatusUpdate
 )
 from .protocol import CrossTEGTransferProtocol, TransferState
-from .coordination_store import CoordinationStore
+from .coordination_store import EXPIRED_IN_COMMIT, CoordinationStore
 
 logger = logging.getLogger(__name__)
 
@@ -258,12 +258,16 @@ class DistributedTransactionCoordinator:
                     request, "Target TEG rejected transfer", "REMOTE_PREPARE_FAILED"
                 )
             
-            # Phase 2: Decision — persist to DB
+            # Phase 2: Decision. V0686 86-DS: kept in the database before anyone is told to commit, or nothing is committed. An ended
+            # record without it says that nobody was told, and whoever reads it returns or sends the funds again on that word.
             logger.info(f"All participants prepared for transfer {coordination_id}")
+            if not self.store.decide_commit(coordination_id):
+                await self._abort_coordination(coordination_id, "The decision to commit was not kept")
+                return self._create_failure_response(
+                    request, "The decision to commit was not kept: nothing was committed", "DECISION_NOT_KEPT"
+                )
             self.active_coordinations[coordination_id]["decision"] = "commit"
             self.active_coordinations[coordination_id]["phase"] = TransferPhase.COMMIT
-            from ...database.models import CrossTEGTransferStatus as _CTTS
-            self.store.update_phase(coordination_id, "commit", _CTTS.COMMITTED)
 
             # Phase 3: Commit
             commit_success = await self._commit_all_participants(coordination_id)
@@ -482,7 +486,7 @@ class DistributedTransactionCoordinator:
             return
 
         logger.warning(f"Aborting coordination {coordination_id}: {reason}")
-        self.store.mark_failed(coordination_id, reason)
+        self.store.mark_failed(coordination_id, reason, phase="commit" if coordination["decision"] == "commit" else "abort")
         
         coordination["phase"] = TransferPhase.ABORT
         coordination["decision"] = "abort"
@@ -797,10 +801,7 @@ class DistributedTransactionCoordinator:
                 elif row.status == CrossTEGTransferStatus.COMMITTED:
                     # Partial-commit case — flag for operator review rather than
                     # risk auto-retry without persisted auth_token.
-                    self.store.mark_failed(
-                        row.transfer_id,
-                        "expired_in_commit_phase_operator_review_required",
-                    )
+                    self.store.mark_failed(row.transfer_id, EXPIRED_IN_COMMIT, phase="commit")
                     stats["resumed"] += 1
                     logger.warning(
                         f"[CrossTegSweeper] Flagged expired COMMITTED transfer "

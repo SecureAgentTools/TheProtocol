@@ -130,7 +130,7 @@ def plain_trust_domain(v: Any) -> str:
 
 
 def bind_home(rows: Iterable[Sequence[Any]], peer_spiffe: str, home: str, licence_mode: str, *, frame_fallback: bool = True,
-              lane: str = "code-passport") -> Tuple[Optional[Dict[str, Any]], Optional[Refusal]]:
+              lane: str = "code-passport", partner_audit: bool = False) -> Tuple[Optional[Dict[str, Any]], Optional[Refusal]]:
     """The presenting registry as the federation verified it, never by the name a card gives itself (V0673 73-F3 for the audit lane; V0674
     74-PB moved it here, one helper for both lanes). The presenter's trust domain (its mTLS SVID) picks this registry's ACTIVE peer rows of
     that domain; among them the row `home` names (one), else, with frame_fallback, the frame's row (one). A card naming its home by its card's
@@ -138,7 +138,10 @@ def bind_home(rows: Iterable[Sequence[Any]], peer_spiffe: str, home: str, licenc
     no row is renamed. The caller then checks the card's signature against THAT row's published keys, so a frame relaying a card it did not
     sign is refused by its own keys. Without frame_fallback the presenter must be the row `home` names (the home answering the governing
     registry's standing pull: another frame is never the governing registry). rows: (name, peer_type, status, trust_domain, licence_state).
-    Answers {name: the row's own name, peer_type, trust_domain} or a refusal."""
+    Answers {name: the row's own name, peer_type, trust_domain} or a refusal. V0686 86-AG: with `partner_audit` (the audit lane, and no other) a frame
+    of a partner root presents when its row is the partner's own (typed partner, verdict partner or draining) and the audit switch is on or closing
+    (treaty_acts.audit_lane_open); its card's name may differ from this registry's row's name, so the frame's stand-in covers a partner row on that lane
+    too, and only there."""
     from .federation_licence import PARTNER, REFUSED_STATES, is_partner_verdict
     td = trust_domain_of(peer_spiffe)
     mine = [r for r in rows if td and str(r[2] or "").upper() == "ACTIVE" and plain_trust_domain(r[3]) == td]
@@ -146,7 +149,8 @@ def bind_home(rows: Iterable[Sequence[Any]], peer_spiffe: str, home: str, licenc
         return None, (403, "unknown_peer", "the presenting registry is not an active peer of this registry")
     pick = [r for r in mine if str(r[0] or "").casefold() == str(home or "").casefold()]
     if not pick and frame_fallback:
-        pick = [r for r in mine if str(r[1] or "").lower() == "frame"]
+        stand_in = ("frame", "partner") if partner_audit else ("frame",)
+        pick = [r for r in mine if str(r[1] or "").lower() in stand_in]
     if not pick:
         return None, (403, "home_mismatch", f"the card names a home this registry holds no row for under the presenter's trust domain {td}")
     if len(pick) > 1:
@@ -154,7 +158,9 @@ def bind_home(rows: Iterable[Sequence[Any]], peer_spiffe: str, home: str, licenc
     row = pick[0]
     # V0685 85-B1: a frame of a partner root presents nothing on these lanes (they do not cross roots), in every mode
     if str(row[1] or "").lower() == PARTNER or is_partner_verdict(row[4]):
-        return None, (403, "partner_root", f"{row[0]} is a frame of a partner root: the {lane} lane does not cross roots")
+        from .treaty_acts import audit_lane_open
+        if not (partner_audit and audit_lane_open(row[1], row[4])):
+            return None, (403, "partner_root", f"{row[0]} is a frame of a partner root: the {lane} lane does not cross roots")
     if str(row[4] or "") in REFUSED_STATES:
         if licence_mode == "enforce":
             return None, (403, "licence_refused", f"the home's federation licence is {row[4]}")
@@ -181,7 +187,8 @@ async def same_home(verified: Optional[Dict[str, Any]], home: str, stored_name: 
         return False
     if name_same:
         return True
-    return str(verified.get("peer_type") or "").lower() == "frame" and str(await row_type(str(stored_name)) or "").lower() == "frame"
+    kind = str(verified.get("peer_type") or "").lower()
+    return kind in ("frame", "partner") and str(await row_type(str(stored_name)) or "").lower() == kind
 
 
 def standing_change(current: str, card: str) -> Tuple[str, Optional[str]]:

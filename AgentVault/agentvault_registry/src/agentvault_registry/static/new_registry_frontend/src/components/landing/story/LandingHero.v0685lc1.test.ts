@@ -55,6 +55,10 @@ vi.mock('@/views/AgentWorldCesium.vue', () => ({ __esModule: true, default: { re
 import * as i18n from '@/composables/useI18n'
 import StoryHero from './StoryHero.vue'
 import { HEADER_LINKS, STORY_SECTIONS } from '@/services/landing/story'
+import { requireNoMountsLeft } from '@/test/noMountsLeft'
+
+// each test leaves nothing mounted (V0686 86-VF)
+requireNoMountsLeft(afterEach)
 
 const locale = (i18n as unknown as { __locale: { value: string } }).__locale
 const LOCALES = ['en', 'de', 'es', 'fr', 'ja', 'ko', 'pt', 'ru', 'zh'] as const

@@ -4,6 +4,7 @@ A2A Payment Token Expiry + Settlement Recovery Worker — f045
 Runs every 60 seconds:
   1. Expires AUTHORIZED tokens past their TTL
   2. Recovers stale SETTLING tokens (background task died mid-settlement), asking first whether the transfer completed
+  3. Brings the payments to payees on another network together with their reservations (services/a2a_cross_root.reconcile)
 Uses Redis leader election (same pattern as other background tasks).
 """
 import asyncio
@@ -254,7 +255,9 @@ async def _expire_stale_tokens():
             # V0683 83-FE: a token a hold keeps must not lapse because the holds could not be read: then no token
             # expires this sweep (the next sweep asks again); the recovery of stale settlements below still runs
             lapse_before = now
+            from ..services import a2a_cross_root as _xr
             try:
+                await _xr.keep_while_off(db, now)   # V0686 86-TX: a verified payment waits while its switch is off
                 kept = await _keep_held_tokens(db, now)
                 if kept.checked_to is not None and kept.checked_to < lapse_before:
                     lapse_before = kept.checked_to      # V0683 83-FE: a token the keeper did not reach does not lapse
@@ -310,7 +313,7 @@ async def _expire_stale_tokens():
                 select(A2APaymentAuthorization.id, A2APaymentAuthorization.token_hash,
                        A2APaymentAuthorization.target_agent_did, A2APaymentAuthorization.caller_did,
                        A2APaymentAuthorization.amount, A2APaymentAuthorization.task_id,
-                       A2APaymentAuthorization.contract_id)
+                       A2APaymentAuthorization.contract_id, A2APaymentAuthorization.payee_home_root)
                 .where(A2APaymentAuthorization.status == A2APaymentStatus.SETTLING.value)
                 .where(or_(
                     A2APaymentAuthorization.consumed_at < stale_cutoff,
@@ -322,8 +325,8 @@ async def _expire_stale_tokens():
             )).all()
             await db.commit()
             from ..routers import a2a_payment as _a2a
-            stale_recovered = stale_settled = stale_waiting = 0
-            for token_id, token_hash, target_did, caller_did, amount, task_id, contract_id in stale:
+            stale_recovered = stale_settled = stale_waiting = stale_back = 0
+            for token_id, token_hash, target_did, caller_did, amount, task_id, contract_id, home_root in stale:
                 # the endpoint the settlement used: the payee's locality, decided as the settlement decides it
                 local = await _a2a._is_local_agent(db, target_did)
                 scope = _a2a._settlement_scope(local)
@@ -331,10 +334,20 @@ async def _expire_stale_tokens():
                 await db.commit()
                 # the request the settlement sent under its key, rebuilt from the token's row: only its record counts
                 bodies = tuple(_a2a._settlement_record_bodies(target_did, amount,
-                                                              _a2a._settlement_message(token_id, task_id), local))
+                                                              _a2a._settlement_message(token_id, task_id), local,
+                                                              *([_xr.commitment(token_id)] if home_root else [])))
                 outcome, tx_id = await _settlement_outcome(token_id, token_hash, scope, callers, bodies=bodies)
+                if outcome == "wait" and home_root and await _xr.never_ran(   # V0686 86-TX: stopped before its swap began
+                        db, token_id, scope=scope, key=_a2a._settlement_key(token_id, token_hash), callers=callers, bodies=bodies):
+                    outcome = "failed"
                 if outcome == "wait":
                     stale_waiting += 1
+                    continue
+                if home_root:   # V0686 86-TX: its reservation says what became of it
+                    became = await _xr.after_attempt(db, token_id, paid=outcome == "paid", tx_id=tx_id, since=stale_cutoff)
+                    stale_settled += became == _xr.SETTLED_
+                    stale_waiting += became == _xr.WAITS
+                    stale_back += became == _xr.BACK
                     continue
                 values = ({"status": A2APaymentStatus.SETTLED.value, "settlement_tx_id": tx_id, "settled_at": now}
                           if outcome == "paid" else {"status": A2APaymentStatus.FAILED.value})
@@ -355,11 +368,17 @@ async def _expire_stale_tokens():
                     await _a2a._after_settled(db, settled, tx_id, contract_id)
                 elif result2.rowcount:
                     stale_recovered += 1
+            try:
+                await _xr.reconcile(db)
+            except Exception as e:  # noqa: BLE001  the next sweep brings them together
+                await db.rollback()
+                logger.error("[A2APay] the payments to another network could not be brought together with their "
+                             "reservations: %s: %s", type(e).__name__, e, exc_info=True)
 
-            if expired or expired_consumed or stale_recovered or stale_settled or stale_waiting:
+            if expired or expired_consumed or stale_recovered or stale_settled or stale_waiting or stale_back:
                 logger.info(f"[A2APay] Sweep: {expired} authorized-expired, {expired_consumed} consumed-expired, "
                             f"{stale_recovered} stale settlements failed, {stale_settled} settled by their kept "
-                            f"transfer, {stale_waiting} still waiting on their transfer")
+                            f"transfer, {stale_waiting} still waiting on their transfer, {stale_back} back to their payer")
             else:
                 logger.debug("[A2APay] Expiry sweep completed (no changes)")
     except Exception as e:

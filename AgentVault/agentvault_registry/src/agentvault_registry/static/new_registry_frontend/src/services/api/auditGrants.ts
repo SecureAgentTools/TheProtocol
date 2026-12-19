@@ -10,6 +10,30 @@ export type ScopeKind = 'developer' | 'organization' | 'frame_money' | 'frame_co
 /** V0671 71-A2: the frame-wide scopes, issued by an administrator holding admin_platform with a two-factor code */
 export const FRAME_SCOPES: readonly ScopeKind[] = ['frame_money', 'frame_compliance']
 
+/** V0686 86-AG: what a grant to an auditor whose home belongs to ANOTHER network carries: the root of that network, this registry's own, the
+ *  certificate of the treaty between them and the policy that governs the act (always this registry's: the host frame). */
+export interface CrossRootStamp { home_root: string; host_root: string; treaty: string; governing_policy: string }
+
+/** V0686 86-AG: a registry this one holds as a frame of a partner root, as the grant form needs it: `other_network` is that root, `open` whether
+ *  this registry gives a NEW grant to an auditor homed there now (its audit switch is on and the treaty is active). */
+export interface PartnerHome { name: string; other_network: string; open: boolean }
+
+/** A registry name in the spellings the server answers to (peer_identity.name_forms): as written lowercased, its spaces as hyphens, and with no hyphens */
+const nameForms = (name: string | null | undefined): string[] => {
+  const n = String(name || '').trim().toLowerCase()
+  if (!n) return []
+  const hy = n.replace(/\s+/g, '-')
+  return [n, hy, hy.replace(/-/g, '')]
+}
+
+/** The partner home a typed registry name stands for (trimmed, case ignored, in any of the spellings the server accepts), or null: the form says
+ *  before the grant is given that it crosses networks. */
+export function partnerHomeOf(name: string | null | undefined, homes: readonly PartnerHome[] | null | undefined): PartnerHome | null {
+  const typed = nameForms(name)
+  if (!typed.length) return null
+  return (homes || []).find(h => nameForms(h.name).some(f => typed.includes(f))) || null
+}
+
 export interface AuditGrant {
   id: string
   scope_kind: ScopeKind
@@ -34,6 +58,11 @@ export interface AuditGrant {
   reads_available: { name: string; reads: string }[]
   /** V0683 83-GR: the list of reads the grant was opened with (1 before the ledger reads existed) */
   reads_version?: number
+  /** V0686 86-AG: set only on a grant to an auditor of another network (the stamp, that network's root, and whether this registry has paused its reads) */
+  cross_root?: CrossRootStamp | null
+  other_network?: string | null
+  paused?: boolean
+  paused_why?: string | null
 }
 
 export interface AuditRead {
@@ -44,6 +73,9 @@ export interface AuditRead {
   read_at: string
   /** V0683 83-GR: the question the read asked, as the server checked it (none for a read that takes none) */
   question?: Record<string, unknown> | null
+  /** V0686 86-AG: the treaty the read ran under, set only on a read under a grant to an auditor of another network */
+  cross_root?: CrossRootStamp | null
+  other_network?: string | null
 }
 
 // V0683 83-GR: the reads that take a question (services/audit_ledger.QUESTIONS) and the keys each takes. The server checks every key and bound
@@ -140,7 +172,7 @@ export interface AgentOpening {
 }
 
 export const auditGrantsApi = {
-  async list(): Promise<{ about_me: AuditGrant[]; held: AuditGrant[] }> {
+  async list(): Promise<{ about_me: AuditGrant[]; held: AuditGrant[]; partner_homes?: PartnerHome[] }> {
     return (await apiClient.get('/audit-grants')).data
   },
   async detail(id: string): Promise<AuditGrant & { reads: AuditRead[] }> {

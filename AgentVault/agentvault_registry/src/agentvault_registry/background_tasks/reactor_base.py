@@ -99,6 +99,17 @@ except ImportError:  # pragma: no cover — prometheus_client is in requirements
     REACTOR_WS_CONNECTED = None  # type: ignore[assignment]
 
 
+_IMMEDIATE_REPEATS_MAX = 60   # V0686 86-E1: a catch-up that reads full pages runs its next cycle at once, at most this many times in a row
+
+
+def _event_ts(ev: Any) -> Optional[datetime]:
+    try:
+        ts = datetime.fromisoformat(str(ev.get("timestamp", "")).replace("Z", "+00:00"))
+        return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
 def _registry_label() -> str:
     return os.getenv("REGISTRY_NAME", "registry")
 
@@ -129,6 +140,61 @@ _REPLAY_FALLBACK_MAX_AGE_SEC = int(
 # reconnect replay or the polling backstop can re-fire the handler. Past the
 # cap the id stays in the ring as poison and is dropped for good.
 _HANDLER_RETRY_CAP = int(os.getenv("REACTOR_HANDLER_RETRY_CAP", "3"))
+
+
+def backstop_client_config() -> Optional[tuple]:
+    """V0686 86-E1: how a poll reaches the event store: (client kwargs, headers, store url), or None when no credential is available.
+
+    One place for the reactors' own backstop cycle and the registry's shared poller (reactor_poller.py). Auth mirrors the SF-4 replicator:
+      1. mTLS with the SPIRE SVID when the store url is https (the nginx-event-store sidecar terminates it and passes X-SSL-Client-*);
+      2. X-Internal-Key / X-Federation-License headers, always attached as defence in depth.
+
+    TRUST (the defect this closes): a poll was given a context that trusted the SPIRE bundle ALONE. An operator's EVENT_STORE_URL is its
+    parent's PUBLIC address (https://<frame events host>), whose certificate is a public CA's, so the handshake failed ("certificate verify
+    failed: unable to get local issuer certificate") before a request left; the failure is logged at DEBUG, so every operator registry's
+    backstop was silent and its parent's store never saw it (sandbox alpha's operator, read 2026-12-15: both routes raised at the handshake while
+    the frame's own registry, whose sidecar address is an internal SPIRE-signed one, got 200s). The WebSocket and the event emitter already
+    use es_ssl_helper's context, which trusts the SPIRE bundle AND the system roots and presents the SVID; the poll uses it now too.
+    """
+    cert_dir = os.getenv("SVID_CERT_DIR", os.getenv("CERT_DIR", "/certs"))
+    cert_file = os.path.join(cert_dir, "svid.0.pem")
+    key_file = os.path.join(cert_dir, "svid.0.key")
+    bundle_file = os.path.join(cert_dir, "bundle.0.pem")
+
+    client_kwargs: Dict[str, Any] = {"timeout": 10}
+    headers: Dict[str, str] = {}
+    es_url = os.getenv("EVENT_STORE_URL", "http://event-store:8200")
+    es_uses_https = es_url.startswith("https://")
+
+    # ALWAYS attach header auth as defense in depth. ES's verify_event_auth prioritizes mTLS over headers; if mTLS is not negotiated
+    # (plain HTTP URL, no nginx-event-store sidecar) the header authenticates (2026-05-04: registry-a got 403'd with neither).
+    federation_license = os.getenv("FEDERATION_LICENSE_KEY", "")
+    api_key = (
+        os.getenv("EVENT_STORE_INTERNAL_API_KEY")
+        or os.getenv("INTERNAL_API_KEY")
+        or os.getenv("EVENT_STORE_API_KEY")
+        or ""
+    )
+    if api_key:
+        headers["X-Internal-Key"] = api_key
+    if federation_license:
+        headers["X-Federation-License"] = federation_license
+
+    # Cert-based auth on top, only when the URL is HTTPS: the cert cannot be presented over plain HTTP.
+    has_cert = False
+    if es_uses_https and os.path.exists(cert_file) and os.path.exists(key_file):
+        has_cert = True
+        ctx = get_es_ssl_context()  # SPIRE bundle + system roots, the SVID already loaded (the WebSocket's and the emitter's context)
+        if ctx is not None:
+            client_kwargs["verify"] = ctx  # the chain is in the context: a second `cert=` would load it into the shared context again
+        else:
+            from ..core.tls_client import client_cert_verify  # §DEPS: httpx 0.28 drops `cert` beside a bundle PATH
+            client_kwargs["cert"] = (cert_file, key_file)
+            client_kwargs["verify"] = client_cert_verify(bundle_file if os.path.exists(bundle_file) else True, client_kwargs["cert"])
+
+    if not headers and not has_cert:
+        return None
+    return client_kwargs, headers, es_url
 
 
 class EventStoreReactor(abc.ABC):
@@ -235,6 +301,20 @@ class EventStoreReactor(abc.ABC):
         self._task: Optional[asyncio.Task] = None
         self._poll_task: Optional[asyncio.Task] = None
         self._last_polled_ts: Optional[datetime] = None
+        # V0686 86-E1: True once this reactor, as leader, has caught up by its own cycle; from then the registry's shared poller
+        # (reactor_poller.py) covers it. Reset when leadership is lost, so the next leader catches up again.
+        self._poll_caught_up: bool = False
+        # V0686 86-E1 (the lead's read, last section): `_lead_epoch` moves each time leadership is lost (_lose_leadership), so a cycle that began under
+        # one lead cannot mark the reactor caught up under the next; `_lead_refreshed` is False from a loss until the reactor, leading again, has read
+        # its position and its dedup ring afresh from Redis (another worker led meanwhile and moved both: _refresh_on_lead).
+        self._lead_epoch: int = 0
+        self._lead_refreshed: bool = False
+        # V0686 86-E1 (the lead's read): what the last own cycle says about itself. `_cycle_complete`: every request was answered 200 with a
+        # list and no page came back full, so nothing lies between this reactor's position and now; None until a cycle has said (an override of
+        # the cycle that does not say keeps the old reading: its True means caught up). `_cycle_more`: a page came back full and the position
+        # moved, so the next cycle should run at once.
+        self._cycle_complete: Optional[bool] = None
+        self._cycle_more: bool = False
         self._label: str = self.name or self.event_type or type(self).__name__
 
         # §reactor-cqrs (2026-06-24): resolve the effective dispatch mode ONCE.
@@ -313,15 +393,37 @@ class EventStoreReactor(abc.ABC):
                 self._polling_backstop_loop(),
                 name=f"reactor-poll:{self._label}",
             )
+            from . import reactor_poller  # V0686 86-E1: one poller per process hands the events to every reactor that leads here
+            reactor_poller.ensure_started()
         logger.info(
             f"[Reactor:{self._label}] Task started (channel=events:{self.event_type}, "
             f"polling_backstop={'on' if self.polling_backstop_enabled else 'off'})"
         )
 
+    def _lose_leadership(self) -> None:
+        """The one place a reactor stops being the leader. V0686 86-E1: it must catch up again before the shared poller may cover it, and a
+        leadership lost and retaken inside one poll interval (a Redis blip: the same worker takes the lease straight back) is a loss like any other,
+        so the flag is reset here, not when the poll loop next looks."""
+        self._is_leader = False
+        self._poll_caught_up = False
+        self._lead_epoch += 1
+        self._lead_refreshed = False
+
+    async def _refresh_on_lead(self) -> None:
+        """V0686 86-E1 (the lead's read): a worker that takes the lead takes it from wherever another worker left it. Its own position is the one it
+        stopped at when it led last, and its dedup ring the one it warmed at its start: another worker has moved the durable position and filled the
+        durable ring since, so going on from its own hands over, a second time, everything that worker handled (600 of 600 in the lead's probe, with
+        the shared poller off too). So at every new lead the position becomes the later of its own and the durable one, and the ring is filled again
+        from Redis, as at the start (`_warm_dedup_from_redis`). Fail-open like both: no Redis leaves the reactor as it was."""
+        cur = await self._load_cursor_from_redis()
+        if cur is not None and (self._last_polled_ts is None or cur > self._last_polled_ts):
+            self._last_polled_ts = cur
+        await self._warm_dedup_from_redis()
+
     async def stop(self) -> None:
         """Stop the reactor. Cancels both the WS loop and the polling backstop."""
         self._running = False
-        self._is_leader = False
+        self._lose_leadership()
         self._ws_connected = False
         for task_attr in ("_task", "_poll_task"):
             t = getattr(self, task_attr, None)
@@ -520,6 +622,18 @@ class EventStoreReactor(abc.ABC):
             await r.set(self._redis_cursor_key, ts.isoformat())
         except Exception as e:
             logger.debug(f"[Reactor:{self._label}] cursor save failed (fail-open): {e}")
+
+    async def _note_polled_through(self, ts: datetime) -> None:
+        """V0686 86-E1: the shared poller delivered an event of this reactor's type stamped `ts`: move the reactor's own cursor (and its durable
+        copy) as its own cycle would have, so a reactor that must catch up after a restart or a change of leader resumes from here.
+
+        Only a reactor that has caught up: before that, its cursor is the one its own catch-up cycle loads from the durable copy (it runs when
+        `_last_polled_ts` is None), and the first event the poller hands it would replace that cursor with a newer stamp and lose the gap."""
+        if not self._poll_caught_up:
+            return
+        if self._last_polled_ts is None or ts > self._last_polled_ts:
+            self._last_polled_ts = ts
+            await self._save_cursor_to_redis(ts)
 
     async def _record_dedup(self) -> None:
         """Increment dedup_count locally and (best-effort) in Redis."""
@@ -809,7 +923,7 @@ class EventStoreReactor(abc.ABC):
             became_leader = False
             try:
                 if not await try_acquire_leadership(self.leader_key):
-                    self._is_leader = False
+                    self._lose_leadership()
                     self._ws_connected = False
                     if _PROM_AVAILABLE:
                         REACTOR_IS_LEADER.labels(
@@ -879,7 +993,7 @@ class EventStoreReactor(abc.ABC):
                                     logger.info(
                                         f"[Reactor:{self._label}] Leadership lost — disconnecting"
                                     )
-                                    self._is_leader = False
+                                    self._lose_leadership()
                                     break
                                 continue
 
@@ -897,7 +1011,7 @@ class EventStoreReactor(abc.ABC):
                                     logger.info(
                                         f"[Reactor:{self._label}] Leadership lost — disconnecting"
                                     )
-                                    self._is_leader = False
+                                    self._lose_leadership()
                                     break
                                 last_renew = now
 
@@ -1116,17 +1230,45 @@ class EventStoreReactor(abc.ABC):
         await asyncio.sleep(self.initial_delay_seconds)
 
         consec_failures = 0
+        immediate = 0
         while self._running:
             cycle_ok = True
             try:
                 # Leader-only — non-leaders sleep cheaply.
                 if not self._is_leader:
+                    self._poll_caught_up = False
+                    await asyncio.sleep(self.polling_backstop_interval_seconds)
+                    continue
+
+                # V0686 86-E1: a leader that has caught up is covered by the registry's shared poller (one request pair per cycle for
+                # every reactor of the process, not one pair per reactor). The reactor's own cycle runs on gaining leadership, to
+                # catch up from its durable cursor, and whenever the poller is not healthy (switch off, store unreachable or too old).
+                if not self._lead_refreshed:
+                    lead = self._lead_epoch
+                    await self._refresh_on_lead()
+                    self._lead_refreshed = self._lead_epoch == lead      # a lead lost while the refresh ran is refreshed again at the next one
+                from . import reactor_poller
+                if reactor_poller.covers(self):
                     await asyncio.sleep(self.polling_backstop_interval_seconds)
                     continue
 
                 # None (a future override forgetting the contract) counts as
                 # success — only an explicit False or a raise backs off.
+                # V0686 86-E1: a reactor has caught up only after a cycle in which every request was answered 200 and no page was full; and not
+                # when the shared poller took its positions meanwhile (its epoch moved: what lies between the reactor's read and the poller's
+                # start is nobody's, so the cycle is run again). Until then it repeats its own cycle, at once when a page was full.
+                self._cycle_complete, self._cycle_more = None, False
+                epoch, lead = reactor_poller.get().epoch, self._lead_epoch
                 cycle_ok = (await self._do_polling_backstop_cycle()) is not False
+                complete = cycle_ok if self._cycle_complete is None else bool(self._cycle_complete)
+                # (a cycle counts only when the lead was not lost while it ran: _lose_leadership puts the flag back, and this end must not set it again)
+                if cycle_ok and complete and reactor_poller.get().epoch == epoch and self._lead_epoch == lead and self._is_leader:
+                    self._poll_caught_up = True
+                if cycle_ok and self._cycle_more and immediate < _IMMEDIATE_REPEATS_MAX:
+                    immediate += 1
+                    await asyncio.sleep(0)
+                    continue
+                immediate = 0
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -1199,50 +1341,12 @@ class EventStoreReactor(abc.ABC):
           2. X-Federation-License / X-Internal-Key headers (fallback when
              no SVID is mounted, e.g. dev / sandbox / mainframe-internal).
         """
-        cert_dir = os.getenv("SVID_CERT_DIR", os.getenv("CERT_DIR", "/certs"))
-        cert_file = os.path.join(cert_dir, "svid.0.pem")
-        key_file = os.path.join(cert_dir, "svid.0.key")
-        bundle_file = os.path.join(cert_dir, "bundle.0.pem")
-
-        client_kwargs: Dict[str, Any] = {"timeout": 10}
-        headers: Dict[str, str] = {}
-
-        es_url = os.getenv("EVENT_STORE_URL", "http://event-store:8200")
-        es_uses_https = es_url.startswith("https://")
-
-        # ALWAYS attach header auth as defense in depth. ES's verify_event_auth
-        # prioritizes mTLS over headers — if mTLS works, the header is ignored;
-        # if mTLS isn't actually negotiated (e.g., URL is plain HTTP and no
-        # nginx-event-store sidecar terminates TLS), the header authenticates.
-        # 2026-05-04: previously the cert path was mutually exclusive with the
-        # header path, so registry-a (HTTP URL + certs present) sent neither
-        # working credential and got 403'd by ES. Defense-in-depth fixes that
-        # without changing EVENT_STORE_URL (which would break _ws_loop, see
-        # `feedback_event_store_url_https_breaks_reactors.md`).
-        federation_license = os.getenv("FEDERATION_LICENSE_KEY", "")
-        api_key = (
-            os.getenv("EVENT_STORE_INTERNAL_API_KEY")
-            or os.getenv("INTERNAL_API_KEY")
-            or os.getenv("EVENT_STORE_API_KEY")
-            or ""
-        )
-        if api_key:
-            headers["X-Internal-Key"] = api_key
-        if federation_license:
-            headers["X-Federation-License"] = federation_license
-
-        # Add cert-based auth on top, but only when URL is HTTPS — the cert
-        # cannot be presented over plain HTTP, so loading it would be wasted
-        # work that also masks the auth failure (current bug).
-        if es_uses_https and os.path.exists(cert_file) and os.path.exists(key_file):
-            from ..core.tls_client import client_cert_verify  # §DEPS: httpx 0.28 drops `cert` beside a bundle PATH
-            client_kwargs["cert"] = (cert_file, key_file)
-            client_kwargs["verify"] = client_cert_verify(bundle_file if os.path.exists(bundle_file) else True,
-                                                         client_kwargs["cert"])
-
-        # Skip polling only if NO auth method is available
-        if not headers and "cert" not in client_kwargs:
-            return True  # config state, not an ES failure — no backoff
+        self._cycle_complete, self._cycle_more = None, False     # what THIS cycle says about itself (set below once it has read)
+        # V0686 86-E1: the client's trust and credentials are built in one place (backstop_client_config), shared with the registry's poller.
+        cfg = backstop_client_config()
+        if cfg is None:
+            return True  # no auth method is available: a config state, not an ES failure, so no backoff
+        client_kwargs, headers, es_url = cfg
 
         # Initialize watermark on first cycle: look back N seconds to absorb
         # any events that may have been missed during a brief WS hiccup
@@ -1289,15 +1393,19 @@ class EventStoreReactor(abc.ABC):
         # 200 this cycle, the loop backs off instead of re-polling at full
         # cadence against a degraded ES.
         es_answered = False
+        answered_all = True          # V0686 86-E1: every request answered 200 with a list (one 503 of two leaves its events unread)
+        full_page_ends: list = []    # the last stamp of each page that came back full: the position may not pass the lowest of them
         for resp in results:
             if isinstance(resp, Exception):
                 logger.debug(f"[Reactor:{self._label}] Polling fetch failed: {resp}")
+                answered_all = False
                 continue
             if resp.status_code != 200:
                 logger.debug(
                     f"[Reactor:{self._label}] Polling endpoint returned "
                     f"{resp.status_code}"
                 )
+                answered_all = False
                 continue
             es_answered = True
             try:
@@ -1307,9 +1415,16 @@ class EventStoreReactor(abc.ABC):
                         foreign_events.extend(events)
                     else:
                         local_events.extend(events)
+                    if len(events) >= self.polling_backstop_limit:
+                        end = max((t for t in (_event_ts(e) for e in events) if t is not None), default=None)
+                        full_page_ends.append(end)
+                else:
+                    answered_all = False
             except Exception as e:
                 logger.debug(f"[Reactor:{self._label}] Polling parse error: {e}")
+                answered_all = False
 
+        self._cycle_complete = answered_all and not full_page_ends
         all_events = local_events + foreign_events
         if not all_events:
             return es_answered  # empty poll on a live ES is success
@@ -1353,6 +1468,13 @@ class EventStoreReactor(abc.ABC):
                     latest_ts = ts
             except (ValueError, AttributeError, TypeError):
                 pass
+
+        if full_page_ends:
+            # A page that came back full ends where its LIMIT cut it: a later event from the other route (or another name) must not carry the
+            # position past what that page left unread. The next cycle reads on from the end of the lowest full page, at once.
+            ceiling = min((t for t in full_page_ends if t is not None), default=self._last_polled_ts)
+            latest_ts = min(latest_ts, ceiling)
+            self._cycle_more = latest_ts > self._last_polled_ts
 
         if latest_ts > self._last_polled_ts:
             self._last_polled_ts = latest_ts

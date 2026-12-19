@@ -146,6 +146,10 @@ const nowMs = ref(Date.now())
 const foreign = ref<Array<{ host: string; count: number }>>([])
 const foreignFailed = ref<string[]>([])
 const foreignDone = ref(false)
+/* V0686 86-CF: the queue's rows arrive after the page does (the first read is deferred 1.2 s, then the other registries are asked), and the
+ * page grows when they land. This says when the last of them has: the first read done, none running, the other registries answered or named.
+ * A suite that scrolls a Pocket page to its end waits for it, because a page measured before its rows arrive is measured too short. */
+const ready = computed(() => loadedOnce.value && !loading.value && foreignDone.value)
 /* The panel loads on mount, on an agent change AND on open, which is right for
  * the local queue (cheap, same-origin) and wrong for this one: measured on the
  * canary, opening the panel fired THREE token mints and two full fetch rounds
@@ -444,7 +448,7 @@ defineExpose({
 </script>
 
 <template>
-  <div v-if="show" class="bat-wrap" :class="{ 'bat-inline': inline }" data-testid="bridge-attention">
+  <div v-if="show" class="bat-wrap" :class="{ 'bat-inline': inline }" data-testid="bridge-attention" :data-ready="ready ? 'true' : 'false'">
     <div v-if="!inline" class="bat-scrim" @click="emit('close')"></div>
     <section ref="trapEl" class="bat" :role="inline ? 'region' : 'dialog'" :aria-modal="inline ? undefined : 'true'" :aria-label="t('bridge.attention.title', 'Needs you')">
       <header v-if="!inline" class="bat-hdr">

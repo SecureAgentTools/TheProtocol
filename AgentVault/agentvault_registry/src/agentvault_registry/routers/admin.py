@@ -404,13 +404,22 @@ async def update_dispute_ruling_endpoint(
     if share is not None and guild is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="worker_share applies only to a dispute about a Guild order")
+    # V0686 86-MR: a record about a contract that mirrors a Guild order takes no ruling for a side (409: the order's own
+    # record does); a dismissal closes it and changes nothing else
+    closed_alone = None if guild is not None else await dispute_settlement.closes_alone(db, dispute_before, r)
+    # V0686 86-DS: a ruling splits what its contract still holds, so it is not written while a release of that contract is under
+    # way or held for an administrator, nor while the provider's share cannot be sent to its registry (409, nothing changes)
+    if guild is None and closed_alone is None:
+        from agentvault_registry.services import contract_settlement
+        contract_settlement.refuse(await contract_settlement.ruling_waits(db, dispute_before, r))
 
     # Update the dispute ruling
     # D2: SELECT FOR UPDATE inside CRUD prevents concurrent ruling race.
     # D6: DisputeAlreadyRuled raised if dispute already CLOSED with a ruling.
     try:
         updated_dispute = await crud_disputes.update_dispute_ruling(
-            db, dispute_id, r, ruled_by=current_admin.id, note=note, money=guild)
+            db, dispute_id, r, ruled_by=current_admin.id, note=note, money=guild or closed_alone,
+            closes_alone=closed_alone is not None)
     except crud_disputes.DisputeAlreadyRuled as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -433,31 +442,39 @@ async def update_dispute_ruling_endpoint(
     if guild is not None:
         compensation = {"applied": False, "amount": 0,
                         "skipped_reason": "the Guild order's escrow split is the settlement", "guild": guild}
+    elif closed_alone is not None:
+        compensation = {"applied": False, "amount": 0, "skipped_reason": closed_alone["why"]}
     else:
         # CONTRACT SPINE wiring (2026-07-25): ONE settlement authority per grievance. If this dispute
         # is linked to a spine contract, the money at issue is the ESCROWED REMAINDER — the ruling
         # drives the escrow split (claim-first; no-ops if already settled) and wallet compensation is
         # SKIPPED entirely, otherwise the defendant pays twice (wallet slash + lost escrow).
-        contract_settlement = None
+        about_a_contract = updated_dispute.contract_ref or updated_dispute.contract_id is not None
+        contract_split = None
         try:
-            from agentvault_registry.services import contract_settlement as _cs
-            contract_settlement = await _cs.settle_linked_contract_for_ruling(db, updated_dispute, r)
+            contract_split = await contract_settlement.settle_linked_contract_for_ruling(db, updated_dispute, r)
         except Exception as _e:  # noqa: BLE001 — wiring must never 500 a ruling
             logger.error(f"[DisputeRuling] linked-contract settlement hook failed: {_e}", exc_info=True)
+            # V0686 86-DS: the contract's escrow stays the one settlement when its split stopped: no wallet pays as well
+            await db.rollback()
+            if about_a_contract:
+                contract_split = {"escrow_is_settlement": True,
+                                  "split": "stopped: an administrator settles the contract's escrow"}
+        await db.refresh(updated_dispute)      # a rollback on the way expired the row
 
-        if contract_settlement is not None:
+        if contract_split is not None:
             compensation = {"applied": False, "amount": 0,
                             "skipped_reason": "contract escrow split is the settlement",
-                            "contract": contract_settlement}
+                            "contract": contract_split}
         else:
             # Phase 1: Process compensation (no escrow): the complainant's explicit claim (V0657 (a), item 2)
             compensation = await crud_disputes.process_compensation(db, updated_dispute, r)
         # V0657 (a), item 22: the money is the record's too
         updated_dispute.outcome = {**(updated_dispute.outcome or {}), "money": crud_disputes._jsonable(compensation)}
         await db.commit()
-        # the commit expired the row; read after it without this, it lazy-loads outside the greenlet (MissingGreenlet,
-        # answered 500 after the ruling had landed: V0657's pair proof, room seq 1879)
-        await db.refresh(updated_dispute)
+    # the last commit expired the row; read after it without this, it lazy-loads outside the greenlet (MissingGreenlet,
+    # answered 500 after the ruling had landed: V0657's pair proof, room seq 1879). V0686 86-MR: for every kind of record
+    await db.refresh(updated_dispute)
 
     logger.info(
         f"Dispute #{dispute_id} resolved: ruling={r}, "

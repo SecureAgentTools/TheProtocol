@@ -14,8 +14,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { appLocale } from '@/services/appLocale'
 import { apiClient } from '@/services/api/client'
-import { auditGrantsApi, FRAME_SCOPES, grantsInOrder, issueProblems, LEDGER_LIMIT_MAX, LEDGER_READS, LEDGER_WINDOW_DAYS, ledgerQuestion, MAX_DAYS, questionProblems,
-  questionWords, type AuditGrant, type AuditOpening, type AuditRead, type LedgerForm, type ScopeKind } from '@/services/api/auditGrants'
+import { auditGrantsApi, FRAME_SCOPES, grantsInOrder, issueProblems, LEDGER_LIMIT_MAX, LEDGER_READS, LEDGER_WINDOW_DAYS, ledgerQuestion, MAX_DAYS, partnerHomeOf,
+  questionProblems, questionWords, type AuditGrant, type AuditOpening, type AuditRead, type LedgerForm, type PartnerHome, type ScopeKind } from '@/services/api/auditGrants'
 import { refusalWords } from '@/services/api/regulatoryAdmin'
 import { openingProblems } from '@/services/regulatory'
 import { useAuthStore } from '@/stores/auth'
@@ -37,6 +37,8 @@ const isFrame = computed(() => FRAME_SCOPES.includes(scope.value))
 const listRead = ref<'loading' | 'ok' | 'failed'>('loading')
 const aboutMe = ref<AuditGrant[]>([])
 const held = ref<AuditGrant[]>([])
+// V0686 86-AG: the registries this one holds as frames of a partner root, by name: a typed registry that is one of them is another network's home
+const partnerHomes = ref<PartnerHome[]>([])
 const busy = ref('')
 const msg = ref('')
 const msgOk = ref(false)
@@ -62,6 +64,7 @@ const problems = computed(() => issueProblems({
   expires_in_days: days.value, totp_code: totp.value,
   grantee_remote_registry: remoteAuditor.value ? remoteRegistry.value : null, grantee_remote_identity: remoteAuditor.value ? remoteIdentity.value : null,
 }))
+const remotePartner = computed(() => (remoteAuditor.value ? partnerHomeOf(remoteRegistry.value, partnerHomes.value) : null))
 const aboutSorted = computed(() => grantsInOrder(aboutMe.value))
 const heldSorted = computed(() => grantsInOrder(held.value))
 
@@ -74,6 +77,7 @@ async function load() {
     const r = await auditGrantsApi.list()
     aboutMe.value = r.about_me || []
     held.value = r.held || []
+    partnerHomes.value = r.partner_homes || []
     listRead.value = 'ok'
   } catch {
     if (listRead.value !== 'ok') listRead.value = 'failed'
@@ -297,6 +301,14 @@ onMounted(() => { void load(); void loadOrgs() })
         <input v-model="remoteRegistry" class="aap-input" :placeholder="t('auditAccess.remoteRegistryPh', 'Their registry (a peer of this one)')" data-testid="audit-access-remote-registry" />
         <input v-model="remoteIdentity" class="aap-input" :placeholder="t('auditAccess.remoteIdentityPh', 'Their developer id there')" data-testid="audit-access-remote-id" />
       </div>
+      <!-- V0686 86-AG: said before the grant is given, and naming the network -->
+      <p v-if="remotePartner" class="aap-network" data-testid="audit-access-other-network">
+        <Icon name="mdi:earth" />
+        {{ tp('auditAccess.otherNetworkForm', '{registry} belongs to another network ({network}). Reads under this grant go through the treaty between that network and this one: they stop if the treaty is severed, and if this registry switches that access off, the grant waits and nothing is revoked.', { registry: remotePartner.name, network: remotePartner.other_network }) }}
+        <span v-if="!remotePartner.open" class="aap-problems" data-testid="audit-access-other-network-closed">
+          {{ t('auditAccess.otherNetworkClosed', 'This registry opens no new grant for an auditor of another network now.') }}
+        </span>
+      </p>
       <textarea v-model="purpose" class="aap-input" rows="2" maxlength="500" :placeholder="t('auditAccess.purposePh', 'The purpose (the auditor and you both read it)')" data-testid="audit-access-purpose" />
       <div class="aap-row2">
         <input v-model="reference" class="aap-input" maxlength="200" :placeholder="t('auditAccess.referencePh', 'A reference, if any (an engagement number)')" />
@@ -330,6 +342,12 @@ onMounted(() => { void load(); void loadOrgs() })
           <span v-if="g.grantee_developer_id" class="aap-muted">{{ t('auditAccess.to', 'to developer') }} #{{ g.grantee_developer_id }}</span>
           <span v-else class="aap-muted">{{ t('auditAccess.toRemote', 'to a developer of') }} {{ g.grantee_remote_registry }} (#{{ g.grantee_remote_identity }})</span>
         </div>
+        <div v-if="g.other_network" class="aap-network" data-testid="audit-access-grant-network">
+          <Icon name="mdi:earth" /> {{ tp('auditAccess.otherNetworkCard', 'The auditor\'s home belongs to another network: {network}.', { network: g.other_network }) }}
+          <span v-if="g.paused" class="aap-problems" data-testid="audit-access-grant-paused">
+            {{ t('auditAccess.grantPaused', 'Paused: this registry\'s access for auditors of another network is switched off. Nothing was revoked; the grant reads again when it is switched back on.') }}
+          </span>
+        </div>
         <div class="aap-purpose">{{ g.purpose }}<span v-if="g.reference" class="aap-muted"> · {{ g.reference }}</span></div>
         <div class="aap-meta">
           {{ t('auditAccess.issuedAt', 'issued') }} {{ when(g.created_at) }} · {{ t('auditAccess.ends', 'ends') }} {{ when(g.expires_at) }}
@@ -348,6 +366,7 @@ onMounted(() => { void load(); void loadOrgs() })
           <li v-for="(r, i) in (readsOf[g.id] as AuditRead[])" :key="i">
             <span class="aap-mono">{{ r.read_name }}</span> · {{ when(r.read_at) }} · {{ r.rows_returned }} {{ t('auditAccess.rows', 'rows') }}
             <span v-if="r.question" class="aap-muted" data-testid="aap-read-question"> · {{ t('auditAccess.question', 'asked:') }} {{ questionWords(r.question) }}</span>
+            <span v-if="r.other_network" class="aap-muted" data-testid="aap-read-network"> · {{ tp('auditAccess.readUnderTreaty', 'under the treaty with {network}', { network: r.other_network }) }}</span>
           </li>
         </ul>
       </div>
@@ -465,6 +484,7 @@ onMounted(() => { void load(); void loadOrgs() })
 .aap-row2 { display: flex; gap: 10px; align-items: center; }
 .aap-days { display: flex; gap: 6px; align-items: center; font-size: 11px; color: var(--cmd-text-muted, #758296); }
 .aap-problems { font-size: 11px; color: #ffd479; }
+.aap-network { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--cmd-text, #d7e3ef); }
 .aap-btn { align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; padding: 6px 14px; font-size: 11px; font-weight: 600;
   border-radius: 6px; cursor: pointer; background: transparent; color: var(--nc-primary, #58a6ff); border: 1px solid rgba(var(--nc-primary-rgb, 64 156 255) / 0.45); }
 .aap-btn:disabled { opacity: 0.5; cursor: default; }

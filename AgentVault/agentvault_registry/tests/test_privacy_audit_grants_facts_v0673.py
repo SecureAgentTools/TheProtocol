@@ -61,8 +61,10 @@ def test_what_never_leaves_is_dropped_by_field_name_and_value_shape_and_free_tex
 def test_the_read_log_records_who_what_when_and_a_fingerprint_never_the_answer():    # "which read, when, who read, how many rows and a fingerprint of the answer, never the answer"
     cols = {c.name for c in models.AuditGrantRead.__table__.columns}
     # V0683 83-GR: and the question a read asked ("what was asked"), never the answer
+    # V0686 86-AG: and, for a read under a grant to an auditor of another network, the treaty it was read under (a fact about the grant: the two
+    # roots, the treaty's hash and the policy that governs; empty for every other read)
     assert cols == {"id", "grant_id", "read_name", "endpoint", "params_sha256", "question", "rows_returned", "reader_developer_id", "reader_remote",
-                    "answer_sha256", "read_at"}
+                    "answer_sha256", "read_at", "cross_root"}
     assert not any(c in cols for c in ("answer", "body", "data", "payload", "result"))
     a = {"x": [1, 2]}
     assert ag.answer_digest(a) == ag.answer_digest({"x": [1, 2]}) and len(ag.answer_digest(a)) == 64 and ag.answer_digest(a) != ag.answer_digest({"x": [1]})

@@ -299,6 +299,9 @@ def gateway_did() -> str:
 
 GATEWAY_DID = gateway_did()
 REPAT_DUST = Decimal(os.getenv("EXCHANGE_REPAT_DUST", "0.5"))
+# V0686 86-DS: what a contract's split gives a provider on another registry (services/contract_settlement). One payment for one piece
+# of work, so it goes home whatever its size; the floor above is for fragments that add up.
+CONTRACT_SHARE = "contract_dispute"
 REPAT_MAX_ATTEMPTS = int(os.getenv("EXCHANGE_REPAT_MAX_ATTEMPTS", "6"))
 # §REPATLANE (V0603): the payout lane's states besides pending / paid / failed / abandoned. 'sending' (per credit) and
 # 'batched' (a bundle of fragments) are claimed for a send whose answer has not been applied yet; 'unresolved' is a payout
@@ -3398,7 +3401,7 @@ async def repatriate_gateway_credits(db: AsyncSession, batch: int = 20) -> int:
             select(ExchangeGatewayCredit)
             .where(
                 ExchangeGatewayCredit.status == "pending",
-                ExchangeGatewayCredit.amount >= REPAT_DUST,
+                or_(ExchangeGatewayCredit.amount >= REPAT_DUST, ExchangeGatewayCredit.origin == CONTRACT_SHARE),
                 ExchangeGatewayCredit.attempts < REPAT_MAX_ATTEMPTS,
                 or_(and_(ExchangeGatewayCredit.attempts == 0, ExchangeGatewayCredit.rearm_count == 0),
                     ExchangeGatewayCredit.tx_ref.like(_RETRY_MARK)),

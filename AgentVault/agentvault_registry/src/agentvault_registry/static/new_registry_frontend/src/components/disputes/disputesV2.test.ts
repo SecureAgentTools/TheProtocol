@@ -5,7 +5,8 @@
  *    reputation change, the enforcement step; confirm only with a ruling, a reason and a preview that answered.
  *  - DisputeEvidence: the order as evidence (item 8): linked, "nothing was handed in" when nothing was, the deadline.
  *  - CorrectionPanel: the correction rail, its preview, why required.
- *  - RulerQueue: one queue, and a record for a disputed order that has none (item 3).
+ *  - RulerQueue: one queue, and a record for a disputed order that has none (item 3). V0686 86-DS: a contract's release that is
+ *    held is ended from its row (HeldReleaseForm).
  * RED on origin/v0656/cut: none of these components exist.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -13,13 +14,13 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
 const h = vi.hoisted(() => ({
-  previewRuling: vi.fn(), previewCorrection: vi.fn(), correctRuling: vi.fn(), rulerQueue: vi.fn(), fileQueueRecord: vi.fn(),
+  previewRuling: vi.fn(), previewCorrection: vi.fn(), correctRuling: vi.fn(), rulerQueue: vi.fn(), fileQueueRecord: vi.fn(), endHeldRelease: vi.fn(),
   updateRuling: vi.fn(),
 }))
 vi.mock('@/services/api/disputes', async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   disputesApi: { previewRuling: h.previewRuling, previewCorrection: h.previewCorrection, correctRuling: h.correctRuling,
-    rulerQueue: h.rulerQueue, fileQueueRecord: h.fileQueueRecord },
+    rulerQueue: h.rulerQueue, fileQueueRecord: h.fileQueueRecord, endHeldRelease: h.endHeldRelease },
 }))
 vi.mock('@/stores/disputes', () => ({ useDisputesStore: () => ({ updateRuling: h.updateRuling }) }))
 
@@ -119,6 +120,31 @@ describe('DisputeEvidence', () => {
   })
 })
 
+describe('RulingPanel on a contract (V0686 86-DS)', () => {
+  beforeEach(() => { setActivePinia(createPinia()); Object.values(h).forEach((f) => f.mockReset()) })
+
+  it.each([
+    [{ why: 'The release of milestone 1 of contract ctr_1 is held for an administrator.' }, 'is held for an administrator'],
+    [{}, 'The contract is not disputed any more'],
+  ])('says why a ruling moves no money', async (more, said) => {
+    h.previewRuling.mockResolvedValue({ ...guildPreview, money: { kind: 'contract_split', moves: false, ...more } })
+    const w = mount(RulingPanel, { props: { dispute: dispute({ guild_order_id: null }) } })
+    await w.find('[data-ruling="DISMISSED"] input').setValue(true)
+    await flushPromises()
+    expect(w.text()).toContain(said)
+  })
+
+  it.each([['there', true], [null, false]])('says when the share goes to another registry (%s)', async (home, away) => {
+    h.previewRuling.mockResolvedValue({ ...guildPreview, money: { kind: 'contract_split', moves: true, provider_pct: 100, remainder: '100',
+      provider_gets: '100', client_gets: '0', provider_home: home } })
+    const w = mount(RulingPanel, { props: { dispute: dispute({ guild_order_id: null }) } })
+    await w.find('[data-ruling="DISMISSED"] input').setValue(true)
+    await flushPromises()
+    expect(w.text()).toContain('the provider gets 100')
+    expect(w.text().includes('The provider is on another registry, there:')).toBe(away)
+  })
+})
+
 describe('CorrectionPanel', () => {
   beforeEach(() => { setActivePinia(createPinia()); Object.values(h).forEach((f) => f.mockReset()) })
 
@@ -169,5 +195,104 @@ describe('RulerQueue', () => {
     await flushPromises()
     expect(h.fileQueueRecord).toHaveBeenCalledWith('guild', 'gwo_orphan')
     expect(w.emitted('open')![1]).toEqual([31])
+  })
+
+  // V0686 86-DS: the payouts of contracts that are held or late
+  const held = (over: Record<string, any> = {}) => ({ kind: 'held', id: 'ctr_1:m2', dispute_id: null, contract_ref: 'ctr_1', seq: 2, title: 'Port survey',
+    reason_text: 'The release to another registry stopped, and its units may have reached the provider', endings: ['paid', 'not_paid'],
+    complainant_did: POSTER, defendant_did: WORKER, at_stake: { amount: '40', currency: 'ECU', what: "the contract's escrow" }, ...over })
+  const queued = async (...items: any[]) => {
+    h.rulerQueue.mockResolvedValue({ items })
+    const w = mount(RulerQueue)
+    await flushPromises()
+    return w
+  }
+  const row = (w: any, id: string) => w.findAll('[data-testid="ruler-queue-row"]').find((r: any) => r.text().includes(id))!
+
+  it('counts the held payouts apart from what waits for a ruling, and offers an act only where there is one', async () => {
+    const w = await queued({ kind: 'dispute', id: 1, dispute_id: 1, title: 'Fix the board' }, held(),
+      held({ id: 'ctr_2', contract_ref: 'ctr_2', seq: null, title: 'Late refund', endings: [], reason_text: 'The registry tries again by itself' }))
+    expect(w.find('.dsp-q__head').text()).toContain('1 waiting for a ruling')
+    expect(w.find('[data-testid="ruler-queue-held"]').text()).toBe('Contract payouts held or late: 2')
+    expect(row(w, 'Port survey').find('[data-testid="ruler-queue-end"]').exists()).toBe(true)
+    expect(row(w, 'Late refund').findAll('button')).toHaveLength(0)
+    expect(w.find('[data-testid="held-release"]').exists()).toBe(false)
+    expect((await queued({ kind: 'dispute', id: 1, dispute_id: 1 })).find('[data-testid="ruler-queue-held"]').exists()).toBe(false)
+  })
+
+  it('ends a held release with a reason, and reads the queue again', async () => {
+    const w = await queued(held())
+    await w.find('[data-testid="ruler-queue-end"]').trigger('click')
+    const form = w.find('[data-testid="held-release"]')
+    expect(form.findAll('[data-ending]').map((o) => o.attributes('data-ending'))).toEqual(['paid', 'not_paid'])
+    const confirm = form.find('[data-testid="held-release-confirm"]')
+    await form.find('[data-testid="held-release-reason"]').setValue('It has nothing.')
+    expect(confirm.attributes('disabled')).toBeDefined()                     // no ending chosen
+    await form.find('[data-ending="not_paid"] input').setValue(true)
+    await form.find('[data-testid="held-release-reason"]').setValue('  a  ')
+    expect(confirm.attributes('disabled')).toBeDefined()                     // no reason
+    await form.trigger('submit')
+    expect(h.endHeldRelease).not.toHaveBeenCalled()
+    await form.find('[data-testid="held-release-reason"]').setValue('  It has nothing.  ')
+    h.endHeldRelease.mockResolvedValue({ status: 'submitted', records: 'No record says whether the transfer went through.' })
+    h.rulerQueue.mockResolvedValue({ items: [] })
+    await form.trigger('submit')
+    await flushPromises()
+    expect(h.endHeldRelease.mock.calls).toEqual([['ctr_1', 2, 'not_paid', 'It has nothing.', false]])
+    expect(h.rulerQueue).toHaveBeenCalledTimes(2)
+    expect(w.findAll('[data-testid="ruler-queue-row"]')).toHaveLength(0)
+  })
+
+  it('shows why an ending was refused, and keeps what was written', async () => {
+    const w = await queued(held())
+    await w.find('[data-testid="ruler-queue-end"]').trigger('click')
+    await w.find('[data-ending="not_paid"] input').setValue(true)
+    await w.find('[data-testid="held-release-reason"]').setValue('It has nothing.')
+    h.endHeldRelease.mockRejectedValue({ response: { status: 409, data: { detail: 'This release can only be ended as paid. The ledger debited the payer for transfer x-1.' } } })
+    await w.find('[data-testid="held-release"]').trigger('submit')
+    await flushPromises()
+    expect(w.find('[data-testid="held-release-said"]').text()).toContain('can only be ended as paid')
+    expect(w.find('[data-testid="held-release-checked"]').exists()).toBe(false)      // a record contradicts it: a look changes nothing
+    expect((w.find('[data-testid="held-release-reason"]').element as HTMLTextAreaElement).value).toBe('It has nothing.')
+    expect(h.rulerQueue).toHaveBeenCalledTimes(1)
+    // a refusal that carries its sentence in an object (a funds hold's) is read too: the registry sends that object as JSON text
+    h.endHeldRelease.mockRejectedValue({ response: { status: 423, data: { detail: JSON.stringify({ code: 'funds_hold_waits', message: "The client's funds are held." }) } } })
+    await w.find('[data-testid="held-release"]').trigger('submit')
+    await flushPromises()
+    expect(w.find('[data-testid="held-release-said"]').text()).toBe("The client's funds are held.")
+  })
+
+  it('asks for a look at the provider\'s account where no record settles it, and sends the ending once that is said', async () => {
+    const w = await queued(held())
+    await w.find('[data-testid="ruler-queue-end"]').trigger('click')
+    await w.find('[data-ending="not_paid"] input').setValue(true)
+    await w.find('[data-testid="held-release-reason"]').setValue('It has nothing.')
+    const unsettled = { response: { status: 409, data: { detail: JSON.stringify({ error: 'held_release_unchecked', message: 'No record says whether the transfer went through.' }) } } }
+    h.endHeldRelease.mockRejectedValue(unsettled)
+    const confirm = () => w.find('[data-testid="held-release-confirm"]').attributes('disabled')
+    const look = () => w.find('[data-testid="held-release-checked"]')
+    const send = async () => { await w.find('[data-testid="held-release"]').trigger('submit'); await flushPromises() }
+    expect([look().exists(), confirm()]).toEqual([false, undefined])
+    await send()
+    expect(w.find('[data-testid="held-release-said"]').text()).toBe('No record says whether the transfer went through.')
+    expect([look().exists(), confirm() !== undefined]).toEqual([true, true])
+    await send()
+    expect(h.endHeldRelease).toHaveBeenCalledTimes(1)                        // nothing is sent before it is said
+    await look().setValue(true)
+    expect(confirm()).toBeUndefined()
+    await w.find('[data-ending="paid"] input').setValue(true)                // the other ending is another decision
+    expect([(look().element as HTMLInputElement).checked, confirm() !== undefined]).toEqual([false, true])
+    await look().setValue(true)
+    h.endHeldRelease.mockResolvedValue({ status: 'released', records: 'No record says whether the transfer went through.' })
+    h.rulerQueue.mockResolvedValue({ items: [] })
+    await send()
+    expect(h.endHeldRelease.mock.calls[1]).toEqual(['ctr_1', 2, 'paid', 'It has nothing.', true])
+    expect(w.findAll('[data-testid="ruler-queue-row"]')).toHaveLength(0)
+  })
+
+  it('offers only the endings the registry names', async () => {
+    const w = await queued(held({ endings: ['paid'] }))
+    await w.find('[data-testid="ruler-queue-end"]').trigger('click')
+    expect(w.findAll('[data-ending]').map((o) => o.attributes('data-ending'))).toEqual(['paid'])
   })
 })

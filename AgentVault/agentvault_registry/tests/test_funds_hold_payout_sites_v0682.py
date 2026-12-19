@@ -24,7 +24,7 @@ import agentvault_registry
 
 ROOT = pathlib.Path(agentvault_registry.__file__).resolve().parent
 
-RAILS = {"escrow_payout", "_payout_with_royalty", "drive_release", "resolve_split", "_add_gateway_credit",
+RAILS = {"escrow_payout", "_payout_with_royalty", "drive_release", "resolve_split", "_pay_legs", "_pay_end", "_add_gateway_credit",
          "_process_settlement_async", "anonymize_developer", "_drain", "payout"}
 GATES = {"payout_wait", "payout_gate", "deletion_wait", "_deletion_waits_for_holds", "_wait_while_funds_held",
          "waits_in"}   # V0683 83-FE: a sweep reads the holds once (waiting_purses) and asks each row by that read
@@ -34,6 +34,7 @@ SKIP_DIRS = ("api_tests", "static")
 GATED = {
     "background_tasks/account_deletion_worker.py::AccountDeletionWorker._scan_and_anonymize": "F21: the deletion",
     "background_tasks/contract_reaper.py::_sweep_stuck_releasing": "a contract release the reaper re-drives",
+    "background_tasks/contract_reaper.py::_sweep_owed_payouts": "a split the reaper finishes (a refund goes back to the client)",
     "background_tasks/forfeiture_retry.py::ForfeitureRetry._cycle_once": "F21: a deleted account's drain",
     "background_tasks/guild_order_reaper.py::_sweep_stuck_money_states": "a Guild payout the reaper re-drives",
     "routers/a2a_payment.py::settle_payment": "the A2A settlement",
@@ -75,9 +76,12 @@ EXEMPT = {
     "routers/guild.py::guild_cross_registry_proxy._unwind_stake": "a failed remote bid's stake goes back to its bidder",
     "routers/org_commission.py::end_held_payout": "the replay is a transfer from the agent's own account (the TEG "
                                                   "checks its hold); the rest goes back to the poster",
+    "services/contract_settlement.py::_pay_legs": "the legs of a release, a split and a refund: each of the three is listed here",
+    "services/contract_settlement.py::_pay_end": "the legs of a split and of a refund: both are listed here",
     "services/contract_settlement.py::drive_release": "the release helper: every caller is gated",
     "services/contract_settlement.py::resolve_split": "the split helper: every caller is gated",
     "services/contract_settlement.py::refund_remainder": "the remainder goes back to the client that set it aside",
+    "services/held_release.py::_paid": "what a held release still owes others: end() asks the hold before it writes this ending",
     "services/exchange_service.py::settle_pending_trades": "a matched trade (shares for units): out of this census",
     "services/exchange_service.py::refund_terminal_buys": "a terminal buy's escrow goes back to the buyer",
     "services/exchange_service.py::process_dividends": "a declared distribution: out of this census",

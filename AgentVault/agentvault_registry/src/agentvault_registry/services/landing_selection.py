@@ -4,13 +4,14 @@ The frame's admin pins up to six agents; a rule fills the rest. Only a discover 
 (GET /api/v1/agent-cards/discover?selection=landing, routers/agent_cards.py); /explore's pages and their order are
 the ones they were.
 
-The rule reads discovery's public population (what a visitor may see, whoever asks) and takes, in discover's proven
-order (the order /explore opens with, bonded first where the reputation bond is on):
+The rule reads discovery's public population (what a visitor may see, whoever asks) and takes:
   - an agent of this registry: a mirror's developer is not known here, so "one per developer" cannot hold for it,
   - answerable: its card has described itself and no health probe came back unreachable (discover's answerable_only),
-  - seen alive in the last 24 hours (discover's active_24h),
-  - never a session agent: a card that declares a session (one of its skills carries the tag `session`, as the
-    sessions' own cards do),
+  - seen alive in the last 24 hours (discover's active_24h), so an agent with settled work that is not alive is not taken,
+  - in this order: first the agent that settled the most Guild orders as the worker in the last SETTLED_DAYS days (work
+    for its own organization counts: the landing page shows work done, it is not a reputation score), then discover's
+    proven order (the order /explore opens with, bonded first where the reputation bond is on); a session's agent is a
+    candidate like any other, and the work it settled puts it where that work puts it,
   - at most one agent per developer: a developer the selection already shows, by a pin or by the rule, is passed over.
 
 The pins live in the registry's per-frame text store (exchange_flags, key `landing_pins`, where the jurisdiction
@@ -29,10 +30,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 SIZE = 6
 #: the per-frame text store's key for the pins
 FLAG_KEY = "landing_pins"
-#: the skill tag a session's card carries
-SESSION_TAG = "session"
-#: how many rule candidates are read, in order, before the per-developer and session filters
+#: the window, in days, of the Guild orders an agent settled as the worker that the rule counts
+SETTLED_DAYS = 30
+#: how many rule candidates are read, in order, before the per-developer filter
 CANDIDATES = 200
+#: the column the candidates' statement carries: the orders the agent settled as the worker in the last SETTLED_DAYS days
+SETTLED_COLUMN = "settled_30d"
+#: the join that gives each candidate that count (one grouped read of the Guild's table, :landing_days bound to SETTLED_DAYS)
+SETTLED_JOIN_SQL = (
+    "LEFT JOIN (SELECT worker_did, COUNT(*) AS settled_n FROM guild_work_orders\n"
+    "                       WHERE status = 'settled' AND settled_at >= now() - make_interval(days => :landing_days)\n"
+    "                       GROUP BY worker_did) landing_settled ON landing_settled.worker_did = base.agent_did"
+)
+#: the column the statement reads it as
+SETTLED_SELECT_SQL = f"COALESCE(landing_settled.settled_n, 0) AS {SETTLED_COLUMN}"
 _DID_MAX = 255   # agent_cards.agent_did
 
 
@@ -66,30 +77,21 @@ def parse_pins(raw: Optional[str]) -> List[str]:
     return [] if problems else pins
 
 
-def is_session_card(card_data: Any) -> bool:
-    """Whether a card declares a session: one of its skills carries the tag `session`."""
-    if isinstance(card_data, (str, bytes)):
-        try:
-            card_data = json.loads(card_data)
-        except (TypeError, ValueError):
-            return False
-    skills = card_data.get("skills") if isinstance(card_data, dict) else None
-    if not isinstance(skills, list):
-        return False
-    for skill in skills:
-        tags = skill.get("tags") if isinstance(skill, dict) else None
-        if isinstance(tags, list) and any(isinstance(t, str) and t.strip().lower() == SESSION_TAG for t in tags):
-            return True
-    return False
+def settled_of(row: Mapping[str, Any]) -> int:
+    """The Guild orders a candidate settled as the worker in the last SETTLED_DAYS days, as its row states them
+    (0 for a row that states none, or states something that is not a whole number of at least 0)."""
+    n = row.get(SETTLED_COLUMN)
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
 
 
 def pick(pins: Sequence[Mapping[str, Any]], candidates: Iterable[Mapping[str, Any]], size: int = SIZE) -> List[str]:
-    """The selection's agent DIDs in the order they show: the pins as given, then the rule's candidates in their order.
+    """The selection's agent DIDs in the order they show: the pins as given, then the rule's candidates, the one with
+    the most settled orders first and discover's proven order (the order the rows come in) between equals.
 
     `pins` are the pinned agents the public population holds, in the admin's order; `candidates` the rows the rule's
-    query read (already answerable and alive in the last 24 hours), each {agent_did, developer_id, is_local, card_data}.
-    A candidate is taken when it is an agent of this registry with a developer, declares no session, and its developer
-    is not shown yet."""
+    query read (already answerable and alive in the last 24 hours), each {agent_did, developer_id, is_local,
+    settled_30d}. A candidate is taken when it is an agent of this registry with a developer and its developer is not
+    shown yet; a session's agent is taken like any other."""
     out: List[str] = []
     shown_developers = set()
     for row in pins:
@@ -99,13 +101,13 @@ def pick(pins: Sequence[Mapping[str, Any]], candidates: Iterable[Mapping[str, An
         out.append(did)
         if row.get("developer_id") is not None:
             shown_developers.add(row.get("developer_id"))
-    for row in candidates:
+    for row in sorted(candidates, key=lambda r: -settled_of(r)):   # stable: equals keep the proven order
         if len(out) >= size:
             break
         did, developer = row.get("agent_did"), row.get("developer_id")
         if not did or did in out or developer is None or developer in shown_developers:
             continue
-        if not row.get("is_local") or is_session_card(row.get("card_data")):
+        if not row.get("is_local"):
             continue
         out.append(did)
         shown_developers.add(developer)

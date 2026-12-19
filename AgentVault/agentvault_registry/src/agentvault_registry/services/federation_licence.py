@@ -143,7 +143,12 @@ def list_max_age_seconds() -> int:
 
 
 def terms_version() -> str:
-    return (os.getenv("FEDERATION_LICENCE_TERMS", "fot-2.2") or "fot-2.2").strip()[:32]
+    """The terms tag a license is issued under (the `terms` of the certificate): `fot-` and the set in which the Federation Operator Terms took the version
+    served (core/legal_versions.OPERATOR_TERMS_SET_VERSION), so it moves with the legal set (V0686: the Operator Terms 1.4, set 2.9; it read `fot-2.2` since
+    the first licenses). A frame sets its own with FEDERATION_LICENCE_TERMS."""
+    from ..core import legal_versions as lv
+    default = f"fot-{lv.OPERATOR_TERMS_SET_VERSION}"
+    return (os.getenv("FEDERATION_LICENCE_TERMS", default) or default).strip()[:32]
 
 
 def operator_policy() -> Dict[str, Any]:
@@ -525,11 +530,15 @@ class Verdict:
         return d
 
 
+# the reason a verdict carries when this frame holds no root at all (unknown_root_advice keys on it)
+NO_ROOT_REASON = "no genesis certificate known"
+
+
 def verify_root(root_jws: Optional[str], *, genesis_td: str, pin: str = "") -> Tuple[Optional[Cert], str]:
     """(root cert, "") when `root_jws` is a self-signed genesis certificate for `genesis_td` (and matches the pin when
     one is set), else (None, why)."""
     if not root_jws:
-        return None, "no genesis certificate known"
+        return None, NO_ROOT_REASON
     try:
         root = load_cert(root_jws)
     except ValueError as exc:
@@ -1915,8 +1924,7 @@ async def install_network_licence(db, certificate: str, chain: List[str]) -> Tup
         v = evaluate(cert.jws, [root.jws], expect_trust_domain=local_td, root_jws=trusted_root.jws, genesis_td=gtd,
                      pin=pin, lists=_LISTS)
     else:
-        v = Verdict("unverified", "the network's root is not trusted here yet: the next sync cycle fetches it from the "
-                                  "genesis over mTLS (or set FEDERATION_GENESIS_CERT_HASH)",
+        v = Verdict("unverified", UNPINNED_ROOT_REASON,
                     hash=cert.hash, type=cert.type, plan=cert.plan, issuer=cert.iss_td,
                     network=normalize_trust_domain(cert.payload.get("network")) or None, expires_at=cert.exp)
     row.state, row.state_reason, row.checked_at = v.state, v.reason[:240], _now()
@@ -1924,6 +1932,33 @@ async def install_network_licence(db, certificate: str, chain: List[str]) -> Tup
     logger.info("[fedlicence] installed this frame's network licence %s (verdict %s: %s)", cert.hash[:16], v.state,
                 v.reason)
     return row, v
+
+
+# V0686 86-NW: a delivered root is stored only through the pin, and the sync cycle fetches one only from a genesis this
+# frame already federates with (a peer row the approve of that genesis writes, and that approve needs the root): a new
+# frame's way in is the pin. Kept under 240 characters, the stored reason's width.
+UNPINNED_ROOT_REASON = ("the network's root is not trusted here yet: set FEDERATION_GENESIS_CERT_HASH to the licence hash "
+                        "on the genesis's registry card and recreate the registry (the sync cycle fetches the root only "
+                        "from a genesis this frame federates with)")
+
+
+def unknown_root_advice(verdict: Optional[Verdict], initiator_td: str) -> Optional[str]:
+    """V0686 86-NW: what the approve tells an admin whose frame could not judge a presented licence because it holds no
+    root yet (the verdict's reason is NO_ROOT_REASON): pin the genesis, and when the frame asking is not the genesis,
+    federate with the genesis first. None for any other verdict, so the caller keeps its own sentence."""
+    if verdict is None or verdict.state != "unverified" or verdict.reason != NO_ROOT_REASON:
+        return None
+    gtd = genesis_trust_domain()
+    if not gtd:
+        return ("This frame names no network genesis: set FEDERATION_GENESIS_TRUST_DOMAIN and "
+                "FEDERATION_GENESIS_CERT_HASH (the licence hash on the genesis's registry card), recreate the registry, "
+                "then approve again.")
+    pin = (f"set FEDERATION_GENESIS_CERT_HASH to the licence hash on {gtd}'s registry card and recreate the registry "
+           "(the sync cycle fetches the root only from a genesis this frame already federates with)")
+    if normalize_trust_domain(initiator_td) == gtd:
+        return f"This frame does not trust the network's root yet, and {gtd} is the genesis that holds it: {pin}, then approve again."
+    return (f"This frame does not trust the network's root yet: {pin}, and federate with the genesis {gtd} first (it "
+            "issues this frame's licence, which every other licensed frame asks for), then approve again.")
 
 
 def presented_verdict(certificate: Optional[str], chain: Optional[List[str]], *, expect_trust_domain: str,

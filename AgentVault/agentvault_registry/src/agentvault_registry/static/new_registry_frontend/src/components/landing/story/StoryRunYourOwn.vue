@@ -21,9 +21,10 @@
 
 <script setup lang="ts">
 /**
- * V0685 85-LB2: section 7, run your own: the doors this frame offers (a cloud operator under it where it is not itself
- * one, a frame of your own from the kit where it serves the kit; none it does not offer) and the line that says where the
- * project stands: the release the frame's signed card states and the stage the frame states.
+ * V0685 85-LB2: section 7, run your own: the doors this frame offers and the line that says where the project stands:
+ * the release the frame's signed card states and the stage the frame states. V0686 86-LD: each door where the page it
+ * opens is offered: on a frame that is not itself a cloud operator, a cloud operator under it and the Frame Commander page
+ * to request a frame of your own (whatever the frame kit download says); on a cloud operator neither.
  */
 import { computed } from 'vue'
 import StorySection from './StorySection.vue'

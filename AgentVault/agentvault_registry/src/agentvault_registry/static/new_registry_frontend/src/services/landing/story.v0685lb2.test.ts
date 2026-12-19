@@ -152,13 +152,14 @@ describe('verify it yourself (V0685 85-LB2)', () => {
   })
 })
 
-describe('run your own: the doors this frame offers (V0685 85-LB2)', () => {
+describe('run your own: the doors this frame offers (V0685 85-LB2; V0686 86-LD: the frame door wherever its page is offered)', () => {
   const ids = (cfg: Parameters<typeof runYourOwnDoors>[0]) => runYourOwnDoors(cfg).map((d) => [d.id, d.to])
+  const both = [['operator', '/operator?tab=cloud'], ['frame', '/frame-commander']]
   it.each([
-    [{ is_federated_operator: false, frame_kit_enabled: true }, [['operator', '/operator?tab=cloud'], ['frame', '/frame-commander']]],
-    [{ is_federated_operator: false, frame_kit_enabled: false }, [['operator', '/operator?tab=cloud']]],
-    [{ is_federated_operator: false }, [['operator', '/operator?tab=cloud']]],
-    [{ is_federated_operator: true, frame_kit_enabled: true }, [['frame', '/frame-commander']]],
+    [{ is_federated_operator: false, frame_kit_enabled: true }, both],
+    [{ is_federated_operator: false, frame_kit_enabled: false }, both],
+    [{ is_federated_operator: false }, both],
+    [{ is_federated_operator: true, frame_kit_enabled: true }, []],
     [{ is_federated_operator: true, frame_kit_enabled: false }, []],
     [{}, []],
     [null, []],
@@ -181,7 +182,7 @@ describe('the English strings (V0685 85-LB2)', () => {
   const get = (key: string): unknown => key.split('.').reduce<any>((o, k) => (o == null ? o : o[k]), en)
 
   it('each link and door reads the same English from the bundle as its fallback', () => {
-    const doors = runYourOwnDoors({ is_federated_operator: false, frame_kit_enabled: true })
+    const doors = runYourOwnDoors({ is_federated_operator: false })
     expect(doors).toHaveLength(2)
     for (const v of verifyLinks('')) expect(get(v.labelKey)).toBe(v.fallback)
     for (const d of doors) {

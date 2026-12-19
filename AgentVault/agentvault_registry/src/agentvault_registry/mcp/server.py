@@ -152,6 +152,7 @@ from .tools_discovery import (
     # §pass70 Sprint 19 (Tier 1)
     get_mcp_stdio_bridge_js,
     get_mcp_stdio_bridge_admin_js,
+    get_chat_link_py,
     get_public_registry_config,
     verify_public_attestation_bundle,
     # §pass70 Sprint 20 (Tier 1)
@@ -1003,6 +1004,7 @@ TOOL_DISPATCH: Dict[str, Any] = {
     # ─── §pass70 Sprint 19 (Tier 1 — 4 new) ───────────────────────────────
     "theprotocol_getMcpStdioBridgeJs": get_mcp_stdio_bridge_js,
     "theprotocol_getMcpStdioBridgeAdminJs": get_mcp_stdio_bridge_admin_js,
+    "theprotocol_getChatLinkPy": get_chat_link_py,
     "theprotocol_getPublicRegistryConfig": get_public_registry_config,
     "theprotocol_verifyPublicAttestationBundle": verify_public_attestation_bundle,
     # ─── §pass70 Sprint 19 (Tier 2 — 10 new) ──────────────────────────────

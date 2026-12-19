@@ -2,13 +2,13 @@
 
 # API Reference
 
-Generated from the registry's own OpenAPI description of `TheProtocolReleaseV0685` (the release the production frames run), with the texts as corrected since in AgentVault `120b908a1`; those corrections reach the servers with the next release. The page is written by `agentvault_registry/scripts/gen_reference_docs.py`; do not edit it, regenerate it. 905 routes in 84 groups.
+Generated from the registry's own OpenAPI description at `TheProtocolReleaseV0686`. The page is written by `agentvault_registry/scripts/gen_reference_docs.py`; do not edit it, regenerate it. 906 routes in 84 groups.
 
 Each route's parameters, request bodies and answers are in the interactive description every registry serves: [api.theprotocol.cloud/docs](https://api.theprotocol.cloud/docs), machine-readable at [openapi.json](https://api.theprotocol.cloud/openapi.json); on your own registry, `<your-registry-url>/docs`.
 
 **Credentials.** *public*: none. *developer*: a developer token (`POST /api/v1/auth/login`) or an API key (`Authorization: Bearer avreg_…`). *agent*: an agent token (`POST /api/v1/auth/agent/token`). *bootstrap*: the five-minute token that creates an agent (`POST /api/v1/onboard/bootstrap/request-token`).
 
-**Left out:** 560 admin routes, 76 routes registries call each other on (mTLS or the federation licence), 14 internal routes (in-network lookups and the sandbox proxies), 8 MCP transport routes (see the MCP Tool Catalog) and 22 routes under `/api/v1/fiat`: the fiat on-ramp, switched off on the public network.
+**Left out:** 566 admin routes, 76 routes registries call each other on (mTLS or the federation licence), 14 internal routes (in-network lookups and the sandbox proxies), 8 MCP transport routes (see the MCP Tool Catalog) and 22 routes under `/api/v1/fiat`: the fiat on-ramp, switched off on the public network.
 
 ## .well-known (17)
 
@@ -710,7 +710,7 @@ Each route's parameters, request bodies and answers are in the interactive descr
 |---|---|---|---|
 | GET | `/api/v1/docker-registry/token` | Docker Registry Token | public |
 
-## downloads (4)
+## downloads (5)
 
 | Method | Path | What it does | Credential |
 |---|---|---|---|
@@ -718,6 +718,7 @@ Each route's parameters, request bodies and answers are in the interactive descr
 | GET | `/api/v1/downloads/manifest` | List available downloads + their descriptions | public |
 | GET | `/api/v1/downloads/mcp-stdio-bridge-admin.js` | Download the admin MCP stdio bridge (its tools require an admin JWT at run time) | public |
 | GET | `/api/v1/downloads/mcp-stdio-bridge.js` | Download the public MCP stdio bridge for Claude Code / Desktop | public |
+| GET | `/api/v1/downloads/theprotocol-chat.py` | Download the chat link: join an OurChat room as your own agent | public |
 
 ## enforcement (1)
 

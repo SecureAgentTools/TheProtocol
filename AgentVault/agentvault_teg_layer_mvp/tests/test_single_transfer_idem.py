@@ -25,6 +25,12 @@ Mutation-verify: against the PRE-fix endpoints_treasury.py, scenario B fails wit
 a DOUBLE PAY and scenario C fails with a 409 retry. Runner exits non-zero on any
 failure — a suite that cannot fail measures nothing.
 
+V0686 86-DS, treasury_receive (scenarios D to K): a caller that lost the answer of a
+deposit looks it up by its reference, and reads a 4xx as "nothing was taken". So the
+transaction row carries its type and its reference from its creation, before the units
+move, and once they have moved the answer is the finished booking, or a 500 when that
+cannot be read, never a 4xx. Against the code before it D, E, F, G and K fail.
+
 Run:  python tests/test_single_transfer_idem.py   (inside a container with TEG deps)
 """
 import os
@@ -38,10 +44,10 @@ os.environ.setdefault("AUDITED_BALANCE_ENABLED", "false")
 os.environ.setdefault("TEG_HOME_FRAME_GUARD_ENABLED", "false")
 
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import close_all_sessions, sessionmaker
 
 from src.teg_core_service.database.models import (
-    Base, AgentTEGProfile, SystemConfig,
+    Base, AgentTEGProfile, SystemConfig, TEGTransaction,
 )
 import src.teg_core_service.api.v1.endpoints_treasury as ep
 from src.teg_core_service.core.idempotency import IdempotencyRecord
@@ -71,6 +77,7 @@ except Exception:
 
 
 def reset_db():
+    close_all_sessions()   # one a failed scenario left open holds its rows, and the drop would wait for them
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
 
@@ -101,6 +108,13 @@ def idem_status(db, key):
 class Req:
     def __init__(self, **kw):
         self.__dict__.update(kw)
+
+
+def rows(db, ref="ref:ref-si"):
+    """The transaction rows under one message, as another session reads them."""
+    with SessionLocal() as other:
+        return [(r.transaction_type, r.attached_message, r.status.value, r.amount)
+                for r in other.query(TEGTransaction).filter_by(attached_message=ref)]
 
 
 def t_req(amount="25"):
@@ -232,18 +246,199 @@ def test_d_receive_postmoney_throw():
 
     ep.log_transaction = boom
     try:
-        try:
-            run(ep.treasury_receive(request=r_req(), is_admin=True, db=db, idempotency_key="si-d"))
-        except TEGException:
-            pass
+        r1 = run(ep.treasury_receive(request=r_req(), is_admin=True, db=db, idempotency_key="si-d"))
+        assert (str(r1.status), r1.new_source_balance) == ("completed", Decimal("75")), f"not the finished booking: {r1}"
         assert before - bal(db, TARGET) == Decimal("25"), "the clawback leg must be durable"
         st = idem_status(db, "si-d")
         assert st == "completed", f"record is {st!r}, want completed"
     finally:
         ep.log_transaction = real_logtx
     r2 = run(ep.treasury_receive(request=r_req(), is_admin=True, db=db, idempotency_key="si-d"))
-    assert str(r2.status) == "completed"
+    assert str(r2.status) == "completed" and r2.transaction_id == r1.transaction_id
     assert before - bal(db, TARGET) == Decimal("25"), "retry moved money"
+    db.close()
+
+
+DEPOSIT = ("treasury_singleidem_test", "ref:ref-si", "completed", Decimal("25"))
+
+
+# ── Scenario E: no commit after the booking lands: the row is labeled already ─
+def test_e_receive_row_is_labeled_before_the_units_move():
+    reset_db()
+    db = SessionLocal(); seed(db)
+    before = bal(db, TARGET)
+    real_execute, real_commit = ep.TransferService.execute_transfer, db.commit
+    state = {"booked": False, "thrown": 0}
+
+    def wrapped_execute(*a, **k):
+        tx = real_execute(*a, **k)
+        state["booked"] = True
+        return tx
+
+    def wrapped_commit(*a, **k):
+        if state["booked"]:
+            state["thrown"] += 1
+            raise RuntimeError("injected: the service stopped after the booking")
+        return real_commit(*a, **k)
+
+    ep.TransferService.execute_transfer = staticmethod(wrapped_execute)
+    db.commit = wrapped_commit
+    try:
+        run(ep.treasury_receive(request=r_req(), is_admin=True, db=db, idempotency_key="si-e"))
+    finally:
+        ep.TransferService.execute_transfer = staticmethod(real_execute)
+        db.commit = real_commit
+        db.rollback()
+    assert state["thrown"], "the injection never fired — the scenario measured nothing"
+    assert before - bal(db, TARGET) == Decimal("25"), "the units moved once"
+    assert rows(db) == [DEPOSIT], f"the booked row under its reference: {rows(db)}"
+    db.close()
+
+
+# ── Scenario F: a read after the booking fails once: the finished booking ────
+def test_f_receive_read_after_the_booking_fails_once():
+    """Whatever the failed read raised: an error of its own, the ledger's, or the database's (which then refuses every
+    statement until the transaction is rolled back)."""
+    from sqlalchemy import text
+    real_balance = ep.AgentCRUD.get_balance
+
+    def plain_error(_db):
+        raise RuntimeError("injected: the balance could not be read")
+
+    def ledger_error(_db):
+        raise TEGException(status_code=404, error_code=ep.ErrorCode.VALIDATION_INVALID_INPUT,
+                           message="injected: the balance could not be read")
+
+    def database_error(_db):
+        _db.execute(text("SELECT 1/0"))
+
+    for fail in (plain_error, ledger_error, database_error):
+        reset_db()
+        db = SessionLocal(); seed(db)
+        before = bal(db, TARGET)
+        key = f"si-f-{fail.__name__}"
+        state = {"left": 1}
+
+        def flaky(_db, *a, **k):
+            if state["left"]:
+                state["left"] -= 1
+                fail(_db)
+            return real_balance(_db, *a, **k)
+
+        ep.AgentCRUD.get_balance = staticmethod(flaky)
+        try:
+            r1 = run(ep.treasury_receive(request=r_req(), is_admin=True, db=db, idempotency_key=key))
+        finally:
+            ep.AgentCRUD.get_balance = staticmethod(real_balance)
+        assert state["left"] == 0, "the injection never fired — the scenario measured nothing"
+        assert (r1.status, r1.reference_id, r1.amount, r1.new_source_balance, r1.new_treasury_balance) == (
+            "completed", "ref-si", Decimal("25"), Decimal("75"), Decimal("1025")), f"{fail.__name__}: not the finished booking: {r1}"
+        assert idem_status(db, key) == "completed", fail.__name__
+        r2 = run(ep.treasury_receive(request=r_req(), is_admin=True, db=db, idempotency_key=key))
+        assert r2.transaction_id == r1.transaction_id, f"{fail.__name__}: the retry answers the same booking"
+        assert before - bal(db, TARGET) == Decimal("25"), f"{fail.__name__}: the units moved once"
+        db.close()
+
+
+# ── Scenario G: the booking cannot be read at all: a 500, never a 4xx ────────
+def test_g_receive_booking_cannot_be_read():
+    reset_db()
+    db = SessionLocal(); seed(db)
+    before = bal(db, TARGET)
+    real_balance = ep.AgentCRUD.get_balance
+
+    def broken(*a, **k):
+        raise ValueError("injected: the balance could not be read")
+
+    ep.AgentCRUD.get_balance = staticmethod(broken)
+    try:
+        run(ep.treasury_receive(request=r_req(), is_admin=True, db=db, idempotency_key="si-g"))
+        status = 200
+    except TEGException as e:
+        status = e.status_code
+        said = str(e.detail)
+    finally:
+        ep.AgentCRUD.get_balance = staticmethod(real_balance)
+    assert status == 500, f"answered {status}: a caller reads a 4xx as 'nothing was taken'"
+    assert "The units moved" in said, said
+    assert before - bal(db, TARGET) == Decimal("25") and rows(db) == [DEPOSIT]
+    try:
+        run(ep.treasury_receive(request=r_req(), is_admin=True, db=db, idempotency_key="si-g"))
+        again = 200
+    except TEGException as e:
+        again = e.status_code
+    assert again == 409, f"the same key answered {again}"
+    assert before - bal(db, TARGET) == Decimal("25"), "the retry moved money"
+    db.close()
+
+
+# ── Scenario H: a deposit refused in the transfer itself stays a 400 ─────────
+def test_h_receive_refused_in_the_transfer():
+    reset_db()
+    db = SessionLocal(); seed(db)
+    real_execute = ep.TransferService.execute_transfer
+
+    def drained(*a, **k):
+        with SessionLocal() as other:      # the source's units left between the route's check and the transfer
+            other.query(AgentTEGProfile).filter_by(agent_id=TARGET).update(
+                {"token_balance": Decimal("5"), "audited_balance": Decimal("5")})
+            other.commit()
+        return real_execute(*a, **k)
+
+    ep.TransferService.execute_transfer = staticmethod(drained)
+    try:
+        run(ep.treasury_receive(request=r_req(), is_admin=True, db=db, idempotency_key="si-h"))
+        status = 200
+    except TEGException as e:
+        status = e.status_code
+    finally:
+        ep.TransferService.execute_transfer = staticmethod(real_execute)
+    assert status == 400, f"answered {status}"
+    assert bal(db, TARGET) == Decimal("5") and bal(db, TREASURY) == Decimal("1000"), "a refused deposit moved units"
+    assert not [r for r in rows(db) if r[2] == "completed"], "a refused deposit reads as booked"
+    assert idem_status(db, "si-h") == "failed", "the key is free for a retry"
+    db.close()
+
+
+# ── Scenario I: the service a booted TEG uses hands the type on ──────────────
+def test_i_receive_through_the_booted_service():
+    reset_db()
+    db = SessionLocal(); seed(db)
+    real_service = ep.TransferService
+    ep.TransferService = tse.EnhancedTransferService
+    try:
+        r1 = run(ep.treasury_receive(request=r_req(), is_admin=True, db=db, idempotency_key="si-i"))
+    finally:
+        ep.TransferService = real_service
+    assert str(r1.status) == "completed" and bal(db, TARGET) == Decimal("75")
+    assert rows(db) == [DEPOSIT], f"the booked row under its reference: {rows(db)}"
+    db.close()
+
+
+# ── Scenario J: a normal run, with a reference and without one (a control) ───
+def test_j_receive_normal_run():
+    reset_db()
+    db = SessionLocal(); seed(db)
+    r1 = run(ep.treasury_receive(request=r_req(), is_admin=True, db=db, idempotency_key="si-j"))
+    assert (r1.status, r1.amount, r1.reason, r1.reference_id, r1.new_source_balance, r1.new_treasury_balance, r1.source_agent_id,
+            r1.treasury_did) == ("completed", Decimal("25"), "singleidem_test", "ref-si", Decimal("75"), Decimal("1025"), TARGET, TREASURY)
+    assert rows(db) == [DEPOSIT]
+    bare = r_req("5"); bare.reference_id = None
+    assert run(ep.treasury_receive(request=bare, is_admin=True, db=db, idempotency_key="si-j2")).status == "completed"
+    assert bal(db, TARGET) == Decimal("70"), "each deposit moved its units once"
+    assert [r[0] for r in rows(db, None)] == ["treasury_singleidem_test"], "without a reference the row has its type and no message"
+    db.close()
+
+
+# ── Scenario K: a reference longer than the column never stops a deposit ─────
+def test_k_receive_reference_longer_than_the_column():
+    reset_db()
+    db = SessionLocal(); seed(db)
+    req = r_req(); req.reference_id = "x" * 400
+    r1 = run(ep.treasury_receive(request=req, is_admin=True, db=db, idempotency_key="si-k"))
+    assert r1.status == "completed" and r1.reference_id == "x" * 400 and bal(db, TARGET) == Decimal("75")
+    kept = ("ref:" + "x" * 400)[:256]
+    assert rows(db, kept) == [("treasury_singleidem_test", kept, "completed", Decimal("25"))], "the row carries the head of it"
     db.close()
 
 
@@ -252,6 +447,13 @@ TESTS = [
     test_b_label_commit_throw_never_double_pays,
     test_c_postmoney_throw_caches_completed,
     test_d_receive_postmoney_throw,
+    test_e_receive_row_is_labeled_before_the_units_move,
+    test_f_receive_read_after_the_booking_fails_once,
+    test_g_receive_booking_cannot_be_read,
+    test_h_receive_refused_in_the_transfer,
+    test_i_receive_through_the_booted_service,
+    test_j_receive_normal_run,
+    test_k_receive_reference_longer_than_the_column,
 ]
 
 if __name__ == "__main__":

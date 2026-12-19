@@ -67,6 +67,8 @@ def _a(id_: str, name: str, names: str, paths: str = "") -> Area:
 # (16 importers over nine areas: SHARED_PATHS below). Each is named inside a glob that also names a file of this tree, so the ratchet holds when
 # the cut brings them.
 # V0683: mcp/learned_toolsets (the listing ?mode=learned answers, read by mcp/server) is area 2's, beside the other listing modules.
+# V0686: routers/admin_files, services/admin_files and mcp/tools_files (the admin Files page: one filtered, paged list and one summary over every
+# store) are area 13's, beside the other admin reads; its probes of filters, pages, bounds and refusals are the ones that list needs.
 AREAS: Tuple[Area, ...] = (
     _a("1", "Code changes", "earned_code_changes earned_code_distributions",
        """{routers,services}/code_*.py mcp/tools_code_*.py {routers,services}/content_change*.py {routers,services}/repo_account*.py
@@ -84,7 +86,7 @@ AREAS: Tuple[Area, ...] = (
        "earn_workflow_templates earned_contracts contract_safe_paths contract_submit_paths earned_contract_template_purchase "
        "earn_agent_workflows earn_acceptance_tests",
        """{routers,services}/workflow*.py mcp/tools_workflow*.py {routers,services}/contract*.py {routers,services}/acceptance*.py mcp/tools_acceptance.py
-          services/{escrow,service_purchase,settlement_saga,liability,deadline_grace,physical_weights,numeric_tolerance}.py
+          services/{escrow,held_release,transfer_records,service_purchase,settlement_saga,liability,deadline_grace,physical_weights,numeric_tolerance}.py
           routers/{liability,quantum_acceptance}.py
           background_tasks/{contract_reaper,contract_xframe_worker,reactor_contract_mirrored,org_workflow_sweeper,liability_expiry}.py"""),
     _a("5", "Rooms and chat", "chat_requests_blocks_and_leave earn_chat_tools_v0652 earn_chat_approvals",
@@ -102,7 +104,7 @@ AREAS: Tuple[Area, ...] = (
        "earned_system_transfer earn_bridge_retired treasury_jwks_shape earned_engagement",
        """routers/{a2a_payment,teg_*,token_bridge,staking*,funding_requests,fiat_onramp,exchange*,endpoints_tokenomics_proxy,balance_reconcile,system,
           reputation_bond,solvency_card,stock_card,track_record,supply_auditor_admin,saga_timeout_admin,cross_teg_sweeper_admin}.py
-          services/{escrow,settlement_saga,smart_transfer,regulated_transfers,reward_funding,dynamic_apy_engine,vetoken_calculator,force_unstake,slash_steps,held_units,
+          services/{escrow,settlement_saga,smart_transfer,regulated_transfers,a2a_cross_root,cross_root_reservations,reward_funding,dynamic_apy_engine,vetoken_calculator,force_unstake,slash_steps,held_units,
           spend_approvals,solvency_card_builder,stock_card_builder,share_certificate,transaction_fee_service,teg_*,fx_*,exchange_*,staking_rewards_service,
           stripe_checkout,fiat_*,reputation_bond,payout_*,spawn_anchor,ledger_unavailable,track_record,membership}.py services/fiat_providers/**
           background_tasks/{a2a_payment_expiry,bridge_expiry,staking_distributor,velocity_snapshot,supply_auditor,auditor_worker,saga_timeout_checker,
@@ -117,7 +119,7 @@ AREAS: Tuple[Area, ...] = (
        "revocation self_revocation_safe earn_onboard_agent_name earned_onboard_bundle flare flare_celebration_ack earn_flare achievement_claims achievement_claim",
        """{routers,services}/agent*.py routers/{agents*,internal_agents,onboarding,flare_shop,agent_delegation_api,agent_authz_api,agent_mtls,
           developers_signing,public_badge,enforcement_admin,enforcement_agent,agent_signing_keys_admin,dev_card,physical}.py {routers,services}/onboard*.py
-          {routers,services}/flare*.py {routers,services}/achievement*.py identity/** agent_templates/** core/{registry_identity,machine_proxy_mode}.py
+          {routers,services}/flare*.py {routers,services}/achievement*.py routers/admin_achievement_rewards.py identity/** agent_templates/** core/{registry_identity,machine_proxy_mode}.py
           services/{spiffe_canonical,spawn_anchor,export_import_service,coordinated_suspension,showcase_visitor,anp_enrollment,home_extensions,card_*,
           xreg_*,enforcement_*,owner_freeze,safe_park,evidence_anchors,physical_caveats,physical_presence}.py
           background_tasks/{agent_*,attestation_*,reactor_agent_*,showcase_visitor_sweeper,revocation_drill}.py
@@ -148,7 +150,7 @@ AREAS: Tuple[Area, ...] = (
           canary_*,admin_canary,agent_card_drift_admin,agent_card_pullsync_admin,spire_jwks,mcp_tester_sandbox}.py
           services/{peer_*,registry_card*,registry_key_archive,registry_logos,directory_*,trust_*,cloud_provisioner,jurisdiction,compliance_*,regulat*,
           listing_propagation,enforcement_propagation,xreg_*,slash_order,slash_steps,topology_facts,reachability_card,agent_reachability,host_observe,oauth_*,
-          audit_*,card_address,spire_ops_client,agent_spire,licence*,partner_treaty,partner_binding,mcp_tester_targets}.py
+          audit_*,card_address,spire_ops_client,agent_spire,licence*,partner_treaty,partner_binding,treaty_acts,treaty_stamp,mcp_tester_targets}.py
           background_tasks/{peer_*,compliance_*,license_drift_monitor,directory_*,regauth_countersign_watch,agent_card_pullsync,canary_*,
           reactor_canary_validator,reactor_federation_*,reactor_frame_federation_*,reactor_registry_*,reactor_peer_*,reactor_operator_*,
           reactor_jws_verify_failed_throttle,reactor_compliance_dry_run_drift,reactor_drift_detected,reactor_agent_card_drift,reactor_cross_frame_*,
@@ -172,10 +174,10 @@ AREAS: Tuple[Area, ...] = (
        """routers/{public_*,metrics,admin_health,admin_forensic_outflow,admin_diagnostics,mcp_audit_log,mcp_tester*,admin_api_test,console_suite,quantum_*,compute_agent_cards,physical_agent_cards,
           voice_pack,speech,
           admin_simulation,admin_opa,admin_command,outside_images,demo_responder,card_icons,admin_agents,agent_flags_admin,agent_health_admin,
-          enforcement_admin}.py
+          enforcement_admin,admin_files}.py
           services/diagnostics/** services/{quantum_*,compute_*,physical_agent_card,speech_pack,log_metrics,active_alerts,env_catalog,emission_policy_view,admin_audit,admin_route_rule,
           mcp_tester_targets,outside_images,host_observe,teg_stream_metrics,switch_manifest,switch_tree,forensic_findings,swarm_detect,forensic_flow,forensic_seam,
-          forensic_outflow,forensic_readers,forensic_verdict}.py mcp/{tools_quantum,tools_forensics}.py
+          forensic_outflow,forensic_readers,forensic_verdict,admin_files}.py mcp/{tools_quantum,tools_forensics,tools_files}.py
           background_tasks/{recent_events_ring,vitals,forensic_scanner,swarm_scanner,audit_retention_worker,idle_txn_reaper,agent_request_rollup,
           release_channel_checker,reactor_admin_broadcast_received}.py core/{quantum_mode,compute_mode,physical_mode,showcase_input}.py
           api_tests/contracts/{enum_filter,filter_honesty,input_hygiene,list_detail,pagination_partition,type_confusion,unique_race,value_range,
@@ -195,7 +197,7 @@ SHARED_PATHS: Tuple[str, ...] = _globs("""
   routers/{__init__,utils,auth,auth_secure}.py services/{__init__,funds_hold}.py services/idempotency/**
   mcp/{__init__,server,server_admin,auth_bridge,audit,audit_sanitizer,arguments,tool_result,refusal,tool_switches,route_constraints,binary_answers,
   oauth,tools_developer,tools_agent,tools_admin,tools_discovery}.py
-  background_tasks/{__init__,leader,_worker_base,reactor_base,reactor_helpers,funds_hold_expiry}.py
+  background_tasks/{__init__,leader,_worker_base,reactor_base,reactor_helpers,reactor_poller,funds_hold_expiry}.py
   core/{__init__,access_log_mask,auth_tiers,caller_errors,client_ip,dsn,es_url_for_target,event_catalog,first_boot,image_sniff,journal,log_identity,
   metrics_multiproc,metrics_public,outbound_guard,path_segment,process_identity,prom_self,public_url,registry_environment,registry_slug,sandbox_creds,
   secret_hash,tls_client,web_address,base_network_params,card_stub,policy_marks,legacy_surfaces,mtls_auth,observability_urls,provider_facts,

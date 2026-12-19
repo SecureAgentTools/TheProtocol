@@ -113,8 +113,9 @@ def test_a_nightly_frame_is_a_sandbox_derived_from_its_name(rig):
     assert val(argv, "--tester-fixture-secrets") == os.path.join(str(tmp_path / "nightly"), "nt260927x1", "fixtures.secret.json")
     assert val(argv, "--identity-net") == "nt260927x1-identity" and "--identity-net-external" in argv
     assert val(argv, "--wire-only") == "sni,bundle" and "--wire-prod" not in argv
-    # the pair reaches each other's bundle endpoint over their identity net, never through the host's published port
-    assert val(argv, "--bundle-public-url") == "https://nt260927x1a-spire-server:8443/"
+    # V0686 86-NW: the frame advertises the driver's public default (a peer's public intake refuses a compose-internal
+    # name); inside the pair the federate step names each SPIRE server by its container name itself
+    assert "--bundle-public-url" not in argv
     assert "--federate-with" not in argv, "the pair's a is the anchor; it federates with nothing at its own standup"
     assert not any(k.startswith("FRAME_MAIL_") for k in c["env_keys"]), "a nightly sandbox mails nobody"
 

@@ -43,7 +43,7 @@ P, Q = "did:theprotocol:org-agent-p", "did:theprotocol:org-agent-q"
 
 
 class FakeRedis:
-    """The commands the cache sends (GET, SET with NX and EX, DELETE, EXISTS, TTL and the kept claim's EVAL), no clock."""
+    """The commands the cache sends (GET, SET with NX and EX, DELETE, EXISTS, TTL and the EVALs of a kept claim), no clock."""
 
     def __init__(self):
         self.data = {}
@@ -67,6 +67,12 @@ class FakeRedis:
         return 60 if k in self.data else -2
 
     async def eval(self, script, numkeys, *args):
+        if script == cache._STOPPED_LUA:
+            ck, beat, claim = args
+            if self.data.get(ck) != claim or beat in self.data:
+                return 0
+            del self.data[ck]
+            return 1
         k1, k2, claim, _ttl, token, _beat = args
         if k1 in self.data:
             return 0
@@ -251,6 +257,8 @@ class _A2ADb:
 def a2a(monkeypatch, redis):
     async def _admit(*a, **k):
         return None
+    from tests._doubles import no_partner_frames
+    no_partner_frames(monkeypatch)
     monkeypatch.setattr(a2a_payment._rb, "gate", _admit)
     monkeypatch.setattr(a2a_payment._ep, "gate", _admit)
     monkeypatch.setattr(a2a_payment, "enforce_agent_spend", _admit)

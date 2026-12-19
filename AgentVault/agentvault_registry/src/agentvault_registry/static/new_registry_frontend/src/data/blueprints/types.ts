@@ -145,6 +145,9 @@ export interface Blueprint {
   /** Links into the compliance suite (0..3): the canonical, caveated
    *  statements behind this blueprint's posture. Linked, never restated. */
   complianceRefs?: { label: string; href: string }[]
+  /** One-line pointers to other chambers, drawn as links to /blueprints/<id> under the non-claims. Each id names a chamber
+   *  in the data and never this one (a test holds both); the line says why a reader of this chamber wants that one. */
+  related?: { id: string; line: string }[]
   /** [steps on LIVE / LIVE (gated) rails, total steps] — must be majority live
    *  (strategy §10.2). CI-checked. */
   liveRatio: [number, number]

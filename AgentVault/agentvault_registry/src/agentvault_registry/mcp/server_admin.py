@@ -838,6 +838,19 @@ ADMIN_TOOL_DISPATCH.update({
 })
 ADMIN_TOOL_SCHEMAS.extend(FORENSICS_ADMIN_TOOL_SCHEMAS)
 
+# V0686 86-FX: Administration > Files, the list and the summary (admin_platform; mcp/tools_files.py)
+from .tools_files import (  # noqa: E402
+    FILES_ADMIN_TOOL_SCHEMAS,
+    get_registry_files_summary,
+    list_registry_files,
+)
+
+ADMIN_TOOL_DISPATCH.update({
+    "theprotocol_listRegistryFiles": list_registry_files,
+    "theprotocol_getRegistryFilesSummary": get_registry_files_summary,
+})
+ADMIN_TOOL_SCHEMAS.extend(FILES_ADMIN_TOOL_SCHEMAS)
+
 ADMIN_TOOL_DISPATCH.update({
     tools_gateway.SEARCH_TOOL: _gateway_admin_search_tools,
     tools_gateway.DESCRIBE_TOOL: _gateway_admin_describe_tools,

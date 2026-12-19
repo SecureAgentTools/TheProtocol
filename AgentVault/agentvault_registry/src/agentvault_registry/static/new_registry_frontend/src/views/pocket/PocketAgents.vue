@@ -326,7 +326,7 @@ function setAdvanced() { rememberUiMode('advanced') }
 .pg-create { font-size: 0.85rem; font-weight: 600; padding: 0.55rem 1.1rem; border-radius: 10px; cursor: pointer; opacity: 1;
   border: 1px solid rgba(var(--nc-primary-rgb, 0,229,255), 0.55); background: rgba(var(--nc-primary-rgb, 0,229,255), 0.12); color: var(--nc-primary, #00e5ff); }
 .pg-hint { margin-top: 1rem; font-size: 0.74rem; opacity: 0.5; text-align: center; }
-.pg-adv { color: var(--nc-primary, #00d4ff); }
+.pg-adv { color: var(--nc-primary, #00d4ff); text-decoration: underline; text-underline-offset: 2px; }   /* V0686 86-CF: a link in a sentence is told apart by more than its colour */
 .pg-skel { height: 3.6rem; border-radius: 15px; background: linear-gradient(90deg, rgba(255,255,255,0.05), rgba(255,255,255,0.11), rgba(255,255,255,0.05)); background-size: 200% 100%; animation: pg-shim 1.3s ease-in-out infinite; }
 @keyframes pg-shim { to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { .pg-skel { animation: none; } }

@@ -1547,6 +1547,18 @@ def _count(site: str, mode: str, decision: str) -> None:
             pass
 
 
+def cross_root_escrow(site: str) -> Dict[str, Any]:
+    """V0686 86-TX: the gate's decision for a party homed on a frame of a partner root, once that act's treaty switch let it start
+    (services/treaty_acts). Its home bond is not read: a bond is slashed by the network that holds it, and none is slashed across roots. What
+    stands for it is the room kept for the payment. Counted as a decision of its own, so the population is visible."""
+    if site not in GATE_SITES:
+        raise ValueError(f"unknown gate site {site!r}")
+    m = bond_mode()
+    if m != "off":
+        _count(site, m, "cross_root_escrow")
+    return {"site": site, "mode": m, "decision": "cross_root_escrow" if m != "off" else "skipped", "bonded": None}
+
+
 async def decide(db: AsyncSession, did: str, *, site: str, mode: Optional[str] = None,
                  policy: Optional[Dict[str, Any]] = None) -> Tuple[Dict[str, Any], Optional[str]]:
     """The bond gate's decision at one site, and the sentence it refuses with under enforce (None

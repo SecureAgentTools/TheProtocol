@@ -53,6 +53,14 @@ describe('disputes v2 in the console', () => {
     expect(h.post).toHaveBeenLastCalledWith('/admin/disputes/queue/guild/gwo_x/record')
   })
 
+  it('a held release of a contract is ended on its own route (V0686 86-DS)', async () => {
+    h.post.mockResolvedValue({ data: { ok: true, status: 'submitted', records: 'No record says it.' } })
+    expect(await disputesApi.endHeldRelease('ctr_1', 2, 'not_paid', 'It has nothing.')).toMatchObject({ status: 'submitted' })
+    expect(h.post).toHaveBeenLastCalledWith('/admin/contracts/ctr_1/milestones/2/held-release', { ending: 'not_paid', reason: 'It has nothing.' })
+    await disputesApi.endHeldRelease('ctr_1', 2, 'paid', 'It has them.', true)
+    expect(h.post).toHaveBeenLastCalledWith('/admin/contracts/ctr_1/milestones/2/held-release', { ending: 'paid', reason: 'It has them.', checked: true })
+  })
+
   it('a correction a failure left applying is finished on its own route (session-lead, room seq 1597)', async () => {
     h.post.mockResolvedValue({ data: { status: 'applied', correction_id: 3 } })
     expect(await disputesApi.finishCorrection('1', 3)).toEqual({ status: 'applied', correction_id: 3 })

@@ -203,6 +203,32 @@ def draining_partner_domains(*, now=None) -> frozenset:
     return active_partners_from(_LICENCE_STATE_BY_TD, _DRAINING_CHECKED_AT, now=now, local=local, verdict=DRAINING)
 
 
+# V0686 86-TX: when each of those treaties ends at the latest (epoch seconds), for this frame's TEG: it names the end to a
+# frame that still holds a reservation there. Read with the answer the TEG copies, never by the trust check.
+_DRAINING_UNTIL: dict = {}
+
+
+async def _fetch_draining_until() -> dict:
+    from ..database import get_db_context
+    from ..services import partner_treaty
+    async with get_db_context() as db:
+        return await partner_treaty.draining_until(db)
+
+
+async def refresh_draining_until(*, fetch=None) -> dict:
+    """V0686 86-TX: read the ends of the treaties that drain, while this frame holds a partner. A failed read names no end
+    (the other side keeps the one it was told last). Never raises."""
+    global _DRAINING_UNTIL
+    ends: dict = {}
+    if partner_binding_active():
+        try:
+            ends = dict(await (fetch or _fetch_draining_until)())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[mtls-auth] the ends of the draining treaties could not be read: %s", type(exc).__name__)
+    _DRAINING_UNTIL = ends
+    return ends
+
+
 # V0685 85-B2X: while this frame holds a partner, a client certificate counts only when it names exactly one SPIFFE
 # trust domain and a CA root of that same trust domain in the trust bundle signed it directly
 # (issuer_binding_refusal). The bundle is one flat file holding every federated trust domain's root, a partner root's
@@ -402,6 +428,8 @@ async def refresh_peer_trust_domains(*, fetch=_fetch_peer_rows, now=time.monoton
 # V0685 85-B1: what a frame of a partner root may call on this registry's federation lane (method, path): the licence
 # reads, the card and its keys, and the FX ledger read. Every other route that asks the caller's federation identity
 # answers 403 naming the treaty's scope. Inert without partner rows.
+# V0686 86-AG: the routes of an act (services/treaty_acts.ACT_ROUTES) join this list while that act's switch is `on` or
+# `closing`; with every switch off the list is exactly this set.
 PARTNER_FEDERATION_ROUTES = frozenset({
     ("GET", "/.well-known/registry-card.json"),
     ("GET", "/.well-known/registry-jwks.json"),
@@ -409,6 +437,8 @@ PARTNER_FEDERATION_ROUTES = frozenset({
     ("GET", "/api/v1/federation/licence/list"),
     ("GET", "/api/v1/federation/licence/root-list"),
     ("GET", "/api/v1/federation/fx/ledger"),
+    # V0686 86-PJ: the registry's picture belongs to its card: a partner may read it wherever it may read the card
+    ("GET", "/api/v1/federation/registry-card/icon"),
 })
 
 
@@ -417,9 +447,10 @@ class TreatyScopeRefusal(HTTPException):
     the federation identity's other lanes re-raise it."""
 
     def __init__(self, td: str, method: str, path: str):
+        from ..services.treaty_acts import scope_sentence
         super().__init__(status_code=status.HTTP_403_FORBIDDEN, detail=(
-            f"{td} is a frame of a partner root: on this registry's federation lane a partner reaches only the licence "
-            f"reads, the registry card and the FX ledger read, not {method} {path}"))
+            f"{td} is a frame of a partner root: on this registry's federation lane a partner reaches only "
+            f"{scope_sentence()}, not {method} {path}"))
 
 
 def partner_trust_domains() -> frozenset:
@@ -434,6 +465,9 @@ def treaty_scope_refusal_for_td(td: str, method: str, path: str) -> Optional[Tre
     m = str(method or "").upper()
     pth = "/" + str(path or "").split("?", 1)[0].strip("/")
     if (m, pth) in PARTNER_FEDERATION_ROUTES or (m == "HEAD" and ("GET", pth) in PARTNER_FEDERATION_ROUTES):
+        return None
+    from ..services.treaty_acts import route_act
+    if route_act(m, pth) is not None:   # V0686 86-AG: a route of an act whose switch is on or closing
         return None
     return TreatyScopeRefusal(td, m, pth)
 
@@ -528,6 +562,7 @@ def licence_verdicts_snapshot() -> dict:
     peers, for its own TEG. The TEG never evaluates a certificate: it copies this and refuses the `refused` trust domains
     while `mode` is enforce, so the one list of refusing states (REFUSED_STATES) stays here. Read the verdicts as last
     refreshed; the route refreshes first (at most once per PEER_TRUST_TTL_SECONDS)."""
+    from ..services.cross_root_reservations import acts_on
     from ..services.federation_licence import REFUSED_STATES, is_partner_verdict
     mode = (os.getenv("FEDERATION_LICENCE_MODE", "off") or "off").strip().lower()
     if mode not in ("observe", "enforce"):
@@ -558,6 +593,10 @@ def licence_verdicts_snapshot() -> dict:
         # V0685 85-B3: the frames of partner roots whose treaty drains (verdict `draining`, checked recently). They stay
         # in `refused`; a TEG with the partner fence lets one reach the FX move only to answer a move already started
         "draining": sorted(draining_partner_domains()),
+        # V0686 86-TX: the treaty acts this frame has switched on (a TEG reserves room for a partner frame's payout only
+        # under one of them), and when each draining treaty ends at the latest, epoch seconds
+        "acts_on": acts_on(),
+        "draining_until": dict(sorted(_DRAINING_UNTIL.items())),
         "verdicts_available": _LICENCE_VERDICTS_AVAILABLE,
         "refreshed_seconds_ago": (round(time.monotonic() - _PEER_TRUST_READ_AT, 1) if _PEER_TRUST_READ_AT else None),
         "last_error": _PEER_TRUST_LAST_ERROR or None,

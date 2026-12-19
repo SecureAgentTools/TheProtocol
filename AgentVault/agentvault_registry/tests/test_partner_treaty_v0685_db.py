@@ -84,11 +84,13 @@ async def _row(db, name, td, *, peer_type=fl.PARTNER, status="ACTIVE", verdict=N
 
 
 @pytest.fixture
-async def two(frame):
+async def two(frame, monkeypatch):
     """This frame (FTD) holds this network's list naming partner certificates for B (terms binding a sunset of 7200 s)
     and for Q, B's and Q's own lists naming their frames, an opt-in to both, and rows: B's genesis, a frame of B typed
     partner whose card now names another network (B's own list names it), a frame of B with the partner verdict and a
     card naming B, a frame of B an administrator deactivated, a frame of Q, a frame of this network."""
+    from tests._doubles import no_partner_reservations
+    no_partner_reservations(monkeypatch)   # V0686 86-TX: the drains here are about dead letters and grants
     f = frame
     q = _key()
     qroot = _genesis(q, QTD)
@@ -343,8 +345,8 @@ async def test_an_emergency_withdrawal_severs_while_licensing_is_off_and_no_verd
     calls = _no_spire_no_events(monkeypatch)
     asked = []
 
-    async def stop(tds, seconds=None):
-        asked.append(sorted(tds))
+    async def stop(tds, **kw):
+        asked.append((sorted(tds), kw))
         return {"asked": True, "ok": True, "trust_domains": sorted(tds)}
 
     async def fetch(peer, path):
@@ -365,7 +367,7 @@ async def test_an_emergency_withdrawal_severs_while_licensing_is_off_and_no_verd
     assert "skipped" not in out, out
     assert out["treaties"][BTD]["to"] == fl.TREATY_SEVERED, out
     b_tds = sorted([BTD, BFTD, BF2, BOFF])
-    assert asked == [b_tds], asked
+    assert asked == [(b_tds, {"ended": True})], asked   # V0686 86-TX: what was reserved there ends with the treaty
     assert [c for c in calls if c[0] == "spire"] == [("spire", td) for td in b_tds]
     async with two.mk() as db:
         assert fl.treaty_state_of(await _opt_in(db, BTD)) == fl.TREATY_SEVERED

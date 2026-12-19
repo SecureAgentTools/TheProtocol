@@ -1,6 +1,7 @@
 """Batch B P5 O1 (order gwo_f2a49921, session-volume; reviewed by session-code): the registry logo routes (services/registry_logos says why).
 
-  GET /api/v1/federation/registry-card/icon        this registry's own card icon, to a peer (a peer registry's identity is required; the proxy already passes /api/v1/federation/)
+  GET /api/v1/federation/registry-card/icon        this registry's own card icon, to a peer (a peer registry's identity is required; the proxy already passes /api/v1/federation/;
+                                                   V0686 86-PJ: a frame of a partner root may read it too, as it may read the card: core/mtls_auth.PARTNER_FEDERATION_ROUTES)
   GET /api/v1/public/registry-cards/{name}/icon    an ACTIVE peer's logo by name, re-encoded and cached (public, as the card is)
 The second takes a NAME and nothing else: the address comes from the card this registry stored for the peer, so the route cannot be pointed anywhere. A path on the peer is
 read from the peer's federation route; an absolute address goes through the outbound guard, as /public/images does.

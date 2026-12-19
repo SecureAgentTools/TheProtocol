@@ -181,6 +181,7 @@ _TIER_1_TOOLS = {
     # Sprint 19 (Tier 1 — 4 new)
     "theprotocol_getMcpStdioBridgeJs",
     "theprotocol_getMcpStdioBridgeAdminJs",
+    "theprotocol_getChatLinkPy",
     "theprotocol_getPublicRegistryConfig",
     "theprotocol_verifyPublicAttestationBundle",
     # Sprint 20 (Tier 1 — 5 new)

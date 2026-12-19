@@ -11,9 +11,9 @@ TEG_ALWAYS_ALLOWED is the TEG's own allow that no row overrides (agentvault_teg_
 LedgerBalanceChanged whatever the table says). BALANCE_MOVING is event_emitter.BALANCE_MOVING_EVENT_TYPES, the event
 store's set: a type in it is counted by the balance projection and may never be marked skip_in_projection."""
 
-REGISTRY_EMITS = frozenset({   # 287 types (V0682 82-FH: the funds hold's three acts, +3) (V0679 79-CD0: the compliance checks' four state changes, +4) (V0677 77-H1: the door's permit issue, +1) (V0677 cut: AgentHeartbeat out, 77-HB2's heartbeat writes presence only) (V0677 77-HB1: LedgerProbe, the ledger-write check's own event) the registry emits (V0669: the agent door's audit events, +3) (V0669 T6: the organization's audit events, +23) (V0658 (k): SlashMoved) (V0651 (p): the token bridge's three left with it; their
+REGISTRY_EMITS = frozenset({   # 288 types (V0686 86-TX: the receipt of an A2A payment to another network, +1) (V0682 82-FH: the funds hold's three acts, +3) (V0679 79-CD0: the compliance checks' four state changes, +4) (V0677 77-H1: the door's permit issue, +1) (V0677 cut: AgentHeartbeat out, 77-HB2's heartbeat writes presence only) (V0677 77-HB1: LedgerProbe, the ledger-write check's own event) the registry emits (V0669: the agent door's audit events, +3) (V0669 T6: the organization's audit events, +23) (V0658 (k): SlashMoved) (V0651 (p): the token bridge's three left with it; their
                                # policy rows stay as history, and BridgeTransferExpired stays: the expiry worker)
-    "A2APaymentAuthorized", "AccountAnonymized", "AccountDeletionRequested", "AdminBroadcastEdited",
+    "A2APaymentAuthorized", "A2APaymentSettled", "AccountAnonymized", "AccountDeletionRequested", "AdminBroadcastEdited",
     "AdminBroadcastRetracted", "AdminBroadcastSent", "AdminBulkRefreshCards", "AdminDirectNoticeSent",
     "AgentActTokenMinted", "AgentAutoEnrolled", "AgentCapabilityAttenuated", "AgentCapabilityCircuitBreakerTripped",
     "AgentCapabilityConsumed", "AgentCapabilityIssued", "AgentCapabilityRevoked", "AgentCardJWSVerifyFailed",

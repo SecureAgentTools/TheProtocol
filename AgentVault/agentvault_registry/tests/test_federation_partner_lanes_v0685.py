@@ -49,6 +49,8 @@ def partners(monkeypatch):
     ("GET", "/api/v1/federation/licence/list"),
     ("GET", "/api/v1/federation/licence/root-list?x=1"),
     ("GET", "/api/v1/federation/fx/ledger"),
+    ("GET", "/api/v1/federation/registry-card/icon"),                  # V0686 86-PJ: the card's picture
+    ("HEAD", "/api/v1/federation/registry-card/icon"),
 ])
 def test_a_partner_reaches_the_card_the_licence_reads_and_the_fx_ledger(partners, method, path):
     assert mtls_auth.treaty_scope_refusal(f"spiffe://{BFTD}/registry/pframe", method, path) is None
@@ -61,6 +63,8 @@ def test_a_partner_reaches_the_card_the_licence_reads_and_the_fx_ledger(partners
     ("POST", "/api/v1/teg/fx/route-hop"),
     ("GET", "/api/v1/federation/peers/"),
     ("PUT", "/api/v1/federation/fx/ledger"),
+    ("POST", "/api/v1/federation/registry-card/icon"),                 # V0686 86-PJ: the picture is a read, nothing else of the card's path opens
+    ("GET", "/api/v1/federation/registry-card/icon/extra"),
 ])
 def test_every_other_route_answers_403_naming_the_treaty(partners, method, path):
     r = mtls_auth.treaty_scope_refusal(f"spiffe://{BFTD}/registry/pframe", method, path)
@@ -546,6 +550,10 @@ def test_an_audit_grant_names_no_auditor_on_a_frame_of_a_partner_root(monkeypatc
     async def _peer_for_name(_db, _name):
         return peer["row"]
     monkeypatch.setattr(peer_identity, "peer_for_name", _peer_for_name)
+
+    async def _no_sibling(_db, _td):                                   # V0686 86-AG: no row of the same trust domain holds a partner row
+        return False
+    monkeypatch.setattr(ag, "_td_holds_partner_row", _no_sibling)
     body = {"grantee_remote_registry": "pframe", "grantee_remote_identity": "auditor-7"}
     for row in (_row("pframe", "partner", "partner", td=BFTD), _row("pframe", "frame", "partner", td=BFTD)):
         peer["row"] = row

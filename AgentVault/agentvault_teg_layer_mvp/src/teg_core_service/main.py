@@ -588,8 +588,9 @@ from .core.ledger_gate import LedgerGate, LedgerUnavailableError, problem_respon
 
 app.add_middleware(LedgerGate)
 
-# V0685 85-B2: a partner root's frame (TEG_FX_PARTNERS) reaches only GET fx/reserve and POST fx/move: 403 before any
-# route runs (core/partner_fence). Inside the Host check and the security headers, outside the ledger gate.
+# V0685 85-B2: a partner root's frame (TEG_FX_PARTNERS) reaches only GET fx/reserve and POST fx/move (and, since V0686
+# 86-TX, the two routes of a reservation, core/fx_reservations): 403 before any route runs (core/partner_fence). Inside the
+# Host check and the security headers, outside the ledger gate.
 from .core.partner_fence import PartnerFence
 
 app.add_middleware(PartnerFence)

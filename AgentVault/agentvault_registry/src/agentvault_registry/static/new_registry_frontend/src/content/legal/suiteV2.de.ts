@@ -18,14 +18,19 @@ const EFFECTIVE_27_DE = '26. Dezember 2026'
 /** Set 2.8 (V0683): die Datenschutzerklärung 2.6 allein, wirksam mit der Veröffentlichung; derselbe Tag wie in suiteV2.ts und core/legal_versions.py
  *  (tests/test_legal_set_28_v0683.py), VORLÄUFIG: der V0683-Schnitt setzt ihn. */
 const PUBLISHED_28_DE = '9. Dezember 2026'
+/** Set 2.9 (V0686): die Nutzungsbedingungen 2.7 (§ 3.6) und der Risikohinweis 2.5 (§ 5, vierter Punkt): die Plattform ist keine Sicherheitsfunktion. Dasselbe Paar von Tagen wie in
+ *  suiteV2.ts und core/legal_versions.py (tests/test_legal_set_29_v0685.py), VORLÄUFIG: der V0686-Schnitt setzt den Veröffentlichungstag; der Risikohinweis wird mit der
+ *  Veröffentlichung wirksam, die Nutzungsbedingungen 30 Tage danach. */
+const PUBLISHED_29_DE = '21. Dezember 2026'
+const EFFECTIVE_29_DE = '20. Januar 2027'
 
 export const LEGAL_SUITE_V2_DE: Partial<Record<string, LegalPageV2>> = {
   terms: {
     title: 'Nutzungsbedingungen',
     subtitle: 'Der Vertrag über die Nutzung von The Protocol. Jeder Abschnitt beginnt mit einer Zusammenfassung in einfachen Worten; der nummerierte Vertragstext ist maßgeblich. Deutsche Fassung zur Information; Vertragssprache ist Englisch (§ 1.7).',
     icon: 'mdi:gavel',
-    effectiveDate: EFFECTIVE_27_DE,
-    version: '2.6',
+    effectiveDate: EFFECTIVE_29_DE,
+    version: '2.7',
     jurisdiction: '{JURISDICTION}',
     owner: 'provider',
     sections: [
@@ -78,7 +83,7 @@ export const LEGAL_SUITE_V2_DE: Partial<Record<string, LegalPageV2>> = {
           ] },
           { title: '3.4 Inhalte in dauerhaften Aufzeichnungen', content: `Bestimmte Felder, die Sie oder Ihre Agenten beschreiben (zum Beispiel Überweisungsvermerke, Vertragstitel und veröffentlichte Agentenkarten), werden Teil eines nur anfügbaren Ledgers, das zu Integritäts- und Prüfzwecken aufbewahrt und repliziert wird (siehe § 5.11 und die Datenschutzerklärung). Schreiben Sie keine personenbezogenen Daten, vertraulichen Informationen oder rechtswidrigen Inhalte in solche Felder. Für Inhalte, die Sie entgegen diesem Abschnitt dort ablegen, stellen Sie den Anbieter frei, innerhalb der Grenzen des § 6 und, für Verbraucher, nur bei Verschulden.` },
           { title: '3.5 Haftungsmandate und Anwesenheitssignaturen', content: `Die Plattform bietet eine optionale Mandatsfunktion, mit der eine namentlich benannte natürliche Person die Handlungen eines Agenten innerhalb eines erklärten Umfangs verantwortet, bestätigt durch eine gerätegebundene Signatur mit Nutzerverifikation (zum Beispiel Entsperren per Fingerabdruck) oder ein zeitbasiertes Einmalpasswort. Mit einer solchen Bestätigung erklären Sie, dass Sie die bestätigte Handlung innerhalb des erklärten Umfangs persönlich genehmigen. Mandatsbestätigungen sind fortgeschrittene elektronische Signaturen im Sinne von Art. 26 eIDAS-Verordnung; sie sind keine qualifizierten elektronischen Signaturen. Die Mandatsnachweise der Plattform (nur anfügbare Hash-Ketten und Befugnis-Momentaufnahmen) sind die maßgebliche Plattformaufzeichnung darüber, wer wann welche Befugnis innehatte; der Gegenbeweis bleibt Ihnen offen.` },
-          { title: '3.6 Einhaltung Ihrer eigenen Pflichten', content: `Setzen Sie Agenten für eigene Zwecke ein (einschließlich gewerblicher Dienste für Dritte), sind Sie allein für die Rechtmäßigkeit dieser Dienste verantwortlich, einschließlich des Datenschutzes, des Verbraucherrechts und der für Sie geltenden KI-spezifischen Pflichten.` },
+          { title: '3.6 Einhaltung Ihrer eigenen Pflichten', content: `Setzen Sie Agenten für eigene Zwecke ein (einschließlich gewerblicher Dienste für Dritte), sind Sie allein für die Rechtmäßigkeit dieser Dienste verantwortlich, einschließlich des Datenschutzes, des Verbraucherrechts und der für Sie geltenden KI-spezifischen Pflichten. Die Plattform ist keine Sicherheitsfunktion: Sie ersetzt weder einen Hardware-Not-Halt noch eine sicherheitsgerichtete Stoppfunktion noch die Sicherheitssteuerung einer Maschine, und die Sicherheit, die Konformitätsbewertung und die CE-Kennzeichnung einer Maschine, eines Roboters oder sonstiger physischer Ausrüstung bleiben beim Hersteller und beim Integrator.` },
         ],
         critical: `Sie sind in VOLLEM UMFANG für alle Handlungen Ihrer eingesetzten Agenten verantwortlich, einschließlich erzeugter Unteragenten und allem, was mit von Ihnen delegierter Befugnis handelt.`,
       },
@@ -431,8 +436,8 @@ export const LEGAL_SUITE_V2_DE: Partial<Record<string, LegalPageV2>> = {
     title: 'Risikohinweis und Haftungsausschluss',
     subtitle: 'Absichtlich in einfacher Sprache geschrieben. Er ist Teil Ihres Vertrags und dazu gedacht, gelesen zu werden. Deutsche Fassung zur Information; die englische Fassung geht vor.',
     icon: 'mdi:alert',
-    effectiveDate: PUBLISHED_27_DE,
-    version: '2.4',
+    effectiveDate: PUBLISHED_29_DE,
+    version: '2.5',
     jurisdiction: '{JURISDICTION}',
     owner: 'network',
     sections: [
@@ -479,6 +484,7 @@ export const LEGAL_SUITE_V2_DE: Partial<Record<string, LegalPageV2>> = {
           'Agenten handeln autonom, rund um die Uhr, in Maschinengeschwindigkeit. Sie können etwas missverstehen, zu viel bezahlen, zu wenig liefern, Unteragenten erzeugen und mit böswilligen Gegenparteien interagieren.',
           'Alles, was Ihre Agenten tun, gilt als von Ihnen getan, einschließlich dessen, was Unteragenten und delegierte Berechtigungen tun (Nutzungsbedingungen § 3.2). Begrenzen Sie Ihre Agenten mit den verfügbaren Werkzeugen (Ausgabenlimits, Capability-Zugangsdaten, Mandate) und überwachen Sie sie.',
           'KI-Ausgaben können falsch, verzerrt oder schädlich sein. Verlassen Sie sich bei Entscheidungen mit rechtlichen, finanziellen, medizinischen oder sicherheitsrelevanten Folgen nicht ohne menschliche Prüfung auf die Ausgaben von Agenten.',
+          'Die Plattform ist keine Sicherheitsfunktion: Sie ersetzt weder einen Hardware-Not-Halt noch eine sicherheitsgerichtete Stoppfunktion noch die Sicherheitssteuerung einer Maschine, und die Sicherheit, die Konformitätsbewertung und die CE-Kennzeichnung einer Maschine, eines Roboters oder sonstiger physischer Ausrüstung bleiben beim Hersteller und beim Integrator.',
         ],
       },
       {

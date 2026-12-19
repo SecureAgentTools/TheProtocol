@@ -97,16 +97,19 @@ class FrameReaders:
         absent row from an unread one otherwise."""
         return (await self.rows_read(transaction_ids=transaction_ids, attached_messages=attached_messages))[0]
 
-    async def rows_read(self, *, transaction_ids: Optional[List[str]] = None,
-                        attached_messages: Optional[List[str]] = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    async def rows_read(self, *, transaction_ids: Optional[List[str]] = None, attached_messages: Optional[List[str]] = None,
+                        booked: bool = False) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
         """The rows (as `rows`) and what the TEG said of its read (V0684 84-RR): `fee_collector`, the account its fees
         are collected in and its fee collector pays from (None when it named none), and `messages_truncated`, true when
-        its read by attached message reached its cap. A failed read raises."""
+        its read by attached message reached its cap. `booked` (V0686 86-DS): by attached message, only what the TEG's own
+        accounts sent or its treasury's routes booked, and the cap counts only these; a TEG that does not know the word
+        answers agents' own transfers under the same text too. A failed read raises."""
         ids, msgs = list(dict.fromkeys(transaction_ids or [])), list(dict.fromkeys(attached_messages or []))
         rows: List[Dict[str, Any]] = []
         info: Dict[str, Any] = {"fee_collector": None, "messages_truncated": False}
         for i in range(0, max(len(ids), len(msgs), 1), ROWS_BATCH):
-            body = {"transaction_ids": ids[i:i + ROWS_BATCH], "attached_messages": msgs[i:i + ROWS_BATCH]}
+            body = {"transaction_ids": ids[i:i + ROWS_BATCH], "attached_messages": msgs[i:i + ROWS_BATCH],
+                    **({"booked": True} if booked else {})}
             if not body["transaction_ids"] and not body["attached_messages"]:
                 break
             got = await self._teg_post("rows", body)

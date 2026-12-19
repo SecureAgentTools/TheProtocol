@@ -116,6 +116,8 @@ def _approve_run(monkeypatch, answers):
         calls.append((method, url))
         if url.endswith("frame-invitations?status=completed"):
             return 200, {"invitations": []}
+        if "frame-invitations?status=pending" in url:   # the step lists what is pending before it sends (V0686 86-NW)
+            return 200, {"invitations": []}
         if url.endswith("/api/v1/federation/frame-invitations"):
             return 200, {"id": "inv-1"}
         return answers.pop(0)

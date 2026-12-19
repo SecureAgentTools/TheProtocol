@@ -449,17 +449,19 @@ class FxRouterKeeper(BackgroundWorker):
         """V0679 78-HS: a held swap an admin closed as refundable on the ledger's own evidence (services/fx_held_close.py, phase
         swap_refundable: only its lock moved). The swap's OWN refund leg (fx/move from @fx_reserve to the sender, under the swap's refund
         key: the leg the swap itself runs when its credit is refused) is asked until it moves. Never a new money path: one key, so the TEG
-        keeps one execution whatever the passes. Its outcome not known: held (refund_unknown), never sent again on its own."""
+        keeps one execution whatever the passes. V0686 86-TX: so it is asked again after an outcome that is not known, too (the TEG answers
+        with the execution it has, or runs the leg), and after any number of refusals: nothing else returns these units. Those asked most
+        often come last, and a pass stops at the first one left without an answer."""
         from .. import models
         from ..routers.teg_integration import _fx_move_until_known, swap_leg_keys
         rows = (await db.execute(
             select(models.FxRouteDeadLetter)
             .where(models.FxRouteDeadLetter.status == "pending")
             .where(models.FxRouteDeadLetter.phase == "swap_refundable")
-            .order_by(models.FxRouteDeadLetter.created_at).limit(20)
+            .order_by(models.FxRouteDeadLetter.retries, models.FxRouteDeadLetter.created_at).limit(20)
         )).scalars().all()
         rows = [r for r in rows if getattr(r, "phase", None) == "swap_refundable" and getattr(r, "status", None) == "pending"]
-        out = {"refunded": 0, "held": 0, "retry": 0, "failed": 0}
+        out = {"refunded": 0, "held": 0, "retry": 0}
         if not rows:
             return {}
         teg_base = os.environ.get("TEG_API_BASE_URL", "http://teg-layer:8080")
@@ -481,23 +483,18 @@ class FxRouterKeeper(BackgroundWorker):
                 dl.last_error = f"refunded on the swap's own refund leg (key={key})"[:480]
                 out["refunded"] += 1
                 logger.info(f"[fx_router_keeper] held swap {dl.route_id} REFUNDED {dl.amount} {dl.currency} -> {dl.origin_did} (tx={tx})")
-            elif st == "unknown":
-                dl.phase = "refund_unknown"
-                dl.last_error = (f"the swap's refund leg (key={key}) ended with its outcome not known: {why}; read its key on the TEG "
-                                 f"before anything else")[:480]
-                out["held"] += 1
-                logger.error(f"[fx_router_keeper] held swap {dl.route_id}: {dl.last_error}")
             else:
+                unknown = st == "unknown"
                 dl.retries = (dl.retries or 0) + 1
-                dl.last_error = (f"the swap's refund leg was refused ({why}); asked again next pass under key={key}")[:480]
-                if dl.retries >= max_retries:
-                    dl.status = "failed"
-                    out["failed"] += 1
-                    logger.error(f"[fx_router_keeper] held swap {dl.route_id} FAILED after {dl.retries} refusals: the sender's "
-                                 f"{dl.amount} {dl.currency} stays in the local fx_reserve; escalate to the FX Desk")
-                else:
-                    out["retry"] += 1
+                dl.last_error = (f"the swap's refund leg {'ended with its outcome not known' if unknown else 'was refused'} ({why}); asked "
+                                 f"again next pass under key={key}")[:480]
+                out["held" if unknown else "retry"] += 1
+                if unknown or dl.retries % max_retries == 0:
+                    logger.error(f"[fx_router_keeper] held swap {dl.route_id}, asked {dl.retries} time(s): the sender's {dl.amount} "
+                                 f"{dl.currency} is not returned yet: {dl.last_error}")
             await db.commit()
+            if st == "unknown":
+                break
         return out
 
     async def _finish_unknown_egress(self, db, dl, router_agent, router_did: str, max_retries: int) -> str:

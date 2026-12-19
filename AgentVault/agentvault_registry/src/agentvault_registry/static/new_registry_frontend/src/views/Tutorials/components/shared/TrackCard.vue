@@ -106,7 +106,7 @@ const completionTime = computed(() => {
       </p>
 
       <!-- Grant badge (where the registry's achievement catalog holds an amount) -->
-      <div v-if="payoutAvt && payoutAvt > 0" class="flex items-center gap-2 mb-3 px-2.5 py-1.5 rounded-lg bg-amber-500/5 border border-amber-500/15">
+      <div v-if="payoutAvt && payoutAvt > 0" data-testid="track-payout" class="flex items-center gap-2 mb-3 px-2.5 py-1.5 rounded-lg bg-amber-500/5 border border-amber-500/15">
         <span class="text-amber-400 text-xs font-bold">{{ payoutAvt }} units</span>
         <span class="text-amber-400/50 text-[10px]">grant</span>
         <span v-if="isPaidOut" class="ml-auto text-emerald-400 text-[10px] font-semibold">✓ Received</span>

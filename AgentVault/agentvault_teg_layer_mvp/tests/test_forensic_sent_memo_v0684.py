@@ -10,7 +10,8 @@ What the read must do, and never do:
   bounds     a window is checked before any read (since before until, at most two days); one to ten memos of 1 to 500
              characters; a request naming only a sender with a memo is a request
   read only  the read runs in the request's READ ONLY transaction
-  message    the rows read by attached message: at most 400, the oldest, the cap named
+  message    the rows read by attached message: at most 400, the oldest, the cap named; with `booked`, agents' own
+             transfers under the same text are left out before the cap (V0686)
   collector  the answer names the account this TEG's fee collector pays from (its configured address, else the default)
 
 Integration test (real Postgres, the route function called with a real session) against a THROWAWAY database
@@ -33,6 +34,7 @@ from sqlalchemy import create_engine, text                                      
 from sqlalchemy.orm import sessionmaker                                           # noqa: E402
 
 from src.teg_core_service.core.db_url import sync_engine_url                      # noqa: E402
+from src.teg_core_service.database.crud import SystemConfigCRUD                   # noqa: E402
 from src.teg_core_service.database.models import (                                # noqa: E402
     Base, CrossTEGTransfer, CrossTEGTransferStatus)
 import src.teg_core_service.api.v1.endpoints_forensics as fr                      # noqa: E402
@@ -209,6 +211,26 @@ def test_the_read_by_attached_message_keeps_the_oldest_and_names_its_cap():
     assert "messages_truncated" not in read(transaction_ids=["msg-few-000"])
 
 
+def test_agents_own_transfers_never_fill_the_read_of_what_the_teg_booked():
+    """With `booked` the cap counts the TEG's own bookings alone, however many transfers carry the same text."""
+    treasury, ref = SystemConfigCRUD.get_treasury_did(SessionLocal()), "ref:ctrref:c-1:hold"
+    _insert_messages(ref, fr.ROWS_BY_MESSAGE_LIMIT + 1, 50)                   # X's own, all of them older than what the TEG booked
+    booked = [("b-deposit", O, treasury, "treasury_contract_escrow"), ("b-payout", treasury, O, "reward_fund_contract_settle"),
+              ("b-untyped", treasury, O, "transfer"), ("b-fees", "teg:system:fee_collector", O, "transfer"),
+              ("b-other-source", "did:theprotocol:here:pool", O, "reward_fund_contract_settle")]
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO teg_transactions (transaction_id, sender_agent_id, receiver_agent_id, amount, fee_amount, status, "
+                       "transaction_type, timestamp, attached_message) VALUES (:t, :s, :r, 1, 0, CAST('completed' AS transactionstatus), :k, "
+                       ":ts, :m)"), [{"t": t, "s": s, "r": r, "k": k, "ts": at(100), "m": ref} for t, s, r, k in booked])
+    mixed = read(attached_messages=[ref])
+    assert mixed["messages_truncated"] is True and {r["sender"] for r in mixed["rows"]} == {X}, "nothing the TEG booked is in it"
+    out = read(attached_messages=[ref], booked=True)
+    assert out["messages_truncated"] is False and {r["transaction_id"] for r in out["rows"]} == {b[0] for b in booked}, out["rows"]
+    with engine.begin() as c:
+        c.execute(text("UPDATE teg_transactions SET transaction_type = 'treasury_x' WHERE attached_message = :m"), {"m": ref})
+    assert read(attached_messages=[ref], booked=True)["messages_truncated"] is True, "its own cap is named too"
+
+
 def test_the_rows_answer_names_the_fee_collector_its_teg_pays_from():
     assert read(transaction_ids=[LEG])["fee_collector"] == "teg:system:fee_collector"
     with engine.begin() as c:
@@ -230,6 +252,7 @@ TESTS = [
     test_a_memo_window_is_checked_before_any_read,
     test_the_memo_read_runs_in_the_read_only_transaction,
     test_the_read_by_attached_message_keeps_the_oldest_and_names_its_cap,
+    test_agents_own_transfers_never_fill_the_read_of_what_the_teg_booked,
     test_the_rows_answer_names_the_fee_collector_its_teg_pays_from,
 ]
 

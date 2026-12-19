@@ -346,7 +346,7 @@ async def test_a_grant_opened_now_is_written_with_the_read_list_its_owner_is_sho
     async def resolve(db, body):
         return grantee
 
-    async def not_remote(db, body):
+    async def not_remote(db, body, scope=None):
         return None
 
     async def nobody(db, g):

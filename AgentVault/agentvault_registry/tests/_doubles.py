@@ -123,6 +123,28 @@ def no_funds_holds(monkeypatch) -> None:
     monkeypatch.setattr(funds_hold, "teg_holds_on", _nothing)
 
 
+def no_partner_frames(monkeypatch) -> None:
+    """V0686 86-TX: authorize and the Buy preview ask whether their payee is homed on a frame of a partner root, and read the peer rows
+    until they were read once in the process (services/cross_root_reservations.partner_frame_of). For the tests about something else: this
+    registry holds no such row. The payments to such a payee: test_a2a_cross_root_v0686_db.py."""
+    from agentvault_registry.routers import teg_integration
+
+    async def _none_held():
+        return False
+    monkeypatch.setattr(teg_integration, "_partner_rows_held", _none_held)
+
+
+def no_partner_reservations(monkeypatch) -> None:
+    """V0686 86-TX: a draining treaty asks this frame's own ledger what the partner root's frames still hold reserved there, and a ledger that
+    cannot be read never ends a treaty early (services/cross_root_reservations.count_open). For the tests about something else, which have
+    no ledger: it holds nothing. The reservations' own tests: test_cross_root_reservations_v0686_db.py."""
+    from agentvault_registry.services import cross_root_reservations
+
+    async def _nothing():
+        return {}
+    monkeypatch.setattr(cross_root_reservations, "own_ledger_peers", _nothing)
+
+
 def no_teg_holds(monkeypatch) -> None:
     """V0683 83-FF: a slash asks the TEG's own holds on the account (services/funds_hold.teg_holds_on), in every mode, and
     a TEG that cannot be read makes the slash wait. For the tests about something else on a REAL Postgres, which have

@@ -1336,7 +1336,8 @@ async def _redrive_ruling_splits(db: AsyncSession, purses: set, spenders: List[s
         rows = (await db.execute(text(
             "SELECT c.id, c.client_did, c.payee_did, c.provider_did, d.id, d.ruling FROM contracts c JOIN disputes d "
             "ON (d.contract_ref = c.id OR (c.legacy_ruc_id IS NOT NULL AND d.contract_id = c.legacy_ruc_id)) "
-            "WHERE c.status = 'disputed' AND d.ruling IS NOT NULL AND c.client_did = ANY(:s) "
+            "WHERE c.status = 'disputed' AND c.origin_surface <> 'guild' AND d.ruling IS NOT NULL "
+            "AND c.client_did = ANY(:s) "
             "AND (c.id > :ac OR (c.id = :ac AND d.id > :ad)) ORDER BY c.id, d.id LIMIT :n"),
             {"s": spenders, "ac": after[0], "ad": after[1], "n": REDRIVE_PAGE})).all()
         for cid, client, payee, provider, dispute_id, ruling in rows:

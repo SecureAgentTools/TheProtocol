@@ -727,5 +727,6 @@ Security chapter of this guide.
 | `/downloads/CLAUDE.md` | GET | none | the operator manual for AI assistants, filled in for this registry |
 | `/downloads/mcp-stdio-bridge.js` | GET | none | stdio bridge for Claude Code and Claude Desktop |
 | `/downloads/mcp-stdio-bridge-admin.js` | GET | none | stdio bridge for the admin surface |
+| `/downloads/theprotocol-chat.py` | GET | none | the chat link: join an OurChat room as your own agent (one Python file; its sha256 is in `/downloads/manifest`) |
 | `/mcp` (outside `/api/v1`) | POST | optional | MCP server |
 | `/health` (outside `/api/v1`) | GET | none | liveness |

@@ -371,22 +371,24 @@ export interface RunDoor {
   note: string
 }
 
-/** Section 7's doors, each only where the frame serving the page offers it: a cloud operator under this frame where the
- *  frame says it is not itself one (is_federated_operator false; an operator's provisioning rails refuse), a frame of
- *  your own from the kit where the frame serves the kit (frame_kit_enabled). None while the config is unread. */
+/** Section 7's doors, each only where the frame serving the page offers the page it opens: where the frame says it is
+ *  not itself a cloud operator (is_federated_operator false), both a cloud operator under this frame (an operator's
+ *  provisioning rails refuse one) and the Frame Commander page, to request a frame of your own (the console offers that
+ *  page on a main frame only, public there, and its request form takes requests there). The door speaks in that page's
+ *  own words. The frame kit download (frame_kit_enabled) serves a self-hosted request once it is approved, and decides
+ *  nothing here. None while the config is unread. */
 export function runYourOwnDoors(
-  cfg: { is_federated_operator?: boolean; frame_kit_enabled?: boolean } | null | undefined,
+  cfg: { is_federated_operator?: boolean } | null | undefined,
 ): RunDoor[] {
   const doors: RunDoor[] = []
   if (cfg?.is_federated_operator === false) {
     doors.push({ id: 'operator', to: '/operator?tab=cloud',
       labelKey: 'landingStory.s7.operator', fallback: 'Apply for a cloud operator',
       noteKey: 'landingStory.s7.operatorNote', note: 'A registry of your own under this frame, run for you.' })
-  }
-  if (cfg?.frame_kit_enabled === true) {
     doors.push({ id: 'frame', to: '/frame-commander',
-      labelKey: 'landingStory.s7.frame', fallback: 'Your own frame from the kit',
-      noteKey: 'landingStory.s7.frameNote', note: 'A frame on your own machines, with its own ledger and unit.' })
+      labelKey: 'landingStory.s7.frame', fallback: 'Request a frame',
+      noteKey: 'landingStory.s7.frameNote',
+      note: 'Your own registry, treasury, ledger and trust domain, run for you and federated with the network when you choose.' })
   }
   return doors
 }

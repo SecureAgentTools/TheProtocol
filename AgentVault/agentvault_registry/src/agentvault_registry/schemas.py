@@ -646,12 +646,23 @@ class PeerRegistryRead(PeerRegistryPublicRead):
     # MCP-tester getMyFederationRegistrations → federation_peers.py:190.
     # See [[feedback_emailstr_rejects_rfc6761_tlds]].
     admin_contact_email: str
+    # V0686 86-NW: the identity this frame accepted from the peer's registry card, the one the cached card answers under
+    # now, and since when they differ (None: they do not). POST /admin/federation/peers/{id}/accept-card-identity
+    card_identity: Optional[str] = None
+    card_identity_now: Optional[str] = None
+    card_identity_moved_at: Optional[datetime.datetime] = None
 
 class PeerRegistryAdminUpdateStatus(BaseModel):
     """Schema for admin status updates to peer registries."""
     status: Literal["ACTIVE", "INACTIVE", "REJECTED"] = Field(
         ..., description="New status for the peer registry."
     )
+
+class PeerCardIdentityAccept(BaseModel):
+    """V0686 86-NW: the identity an admin saw on a peer's card (card_identity_now) and accepts. Refused when the cached
+    card answers under another one by the time of the click."""
+    identity: str = Field(..., min_length=1, max_length=500)
+
 
 class PeerRegistryUpdate(BaseModel):
     """Schema for updating peer registry details by the owner."""

@@ -1224,10 +1224,12 @@ async def _file_ddr_dispute(db: AsyncSession, complainant_did: str, defendant_di
 
 
 # ── GÖDEL FORGE (FG-2/FG-4) — royalty-carved payouts + eval_bounty auto-settle ────────────────
-async def _payout_with_royalty(db: AsyncSession, payee: str, payout: Decimal, oid: str) -> None:
+async def _payout_with_royalty(db: AsyncSession, payee: str, payout: Decimal, oid: str, *, ask_first: bool = False) -> None:
     """LOCAL settle legs via the SAME escrow rail. When FORGE_ROYALTY_ENABLED, the payout is carved
     up the payee's bundle fork lineage — legs sum EXACTLY to ``payout`` (fee untouched) → Δ=0 by
-    construction (the eval-pay carve's guild twin). Off/no-lineage/any error → one undivided leg."""
+    construction (the eval-pay carve's guild twin). Off/no-lineage/any error → one undivided leg.
+    ``ask_first`` (the reaper) when an earlier attempt may have paid some: what the ledger shows is not
+    paid again (services/escrow.sent_already)."""
     legs = [(payee, payout)]
     try:
         from agentvault_registry.forge_flags import royalty_enabled
@@ -1237,11 +1239,12 @@ async def _payout_with_royalty(db: AsyncSession, payee: str, payout: Decimal, oi
     except Exception as e:  # noqa: BLE001
         logger.warning("[GUILD] royalty carve unavailable (%s) — paying undivided", e)
         legs = [(payee, payout)]
-    for i, (rdid, amt) in enumerate(legs):
-        if amt <= 0:
-            continue
-        leg_name = "settle" if (i == 0 and rdid == payee) else f"settle_roy{i}"
-        await guild_escrow.escrow_payout(db, rdid, amt, oid, leg_name)
+    named = [(rdid, amt, "settle" if (i == 0 and rdid == payee) else f"settle_roy{i}")
+             for i, (rdid, amt) in enumerate(legs) if amt > 0]
+    sent = await guild_escrow.sent_already(db, oid, {leg: amt for _did, amt, leg in named}) if ask_first else set()
+    for rdid, amt, leg_name in named:
+        if leg_name not in sent:
+            await guild_escrow.escrow_payout(db, rdid, amt, oid, leg_name)
     if len(legs) > 1:
         logger.info("[GUILD][FORGE] royalty carve on settle %s: %d legs, payee=%s", oid, len(legs), payee)
         # §NOTIFV2 forge.royalty_received — AFTER the payout loop above, so the money has moved.

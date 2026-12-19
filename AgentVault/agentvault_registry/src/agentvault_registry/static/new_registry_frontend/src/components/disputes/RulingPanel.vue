@@ -114,9 +114,12 @@ const moneyLines = computed<string[]>(() => {
     return lines
   }
   if (m.kind === 'contract_split') {
-    if (!m.moves) return [t('disputesView.v2.contractSettled', 'The contract is not disputed any more: this ruling moves no money.')]
-    return [tp('disputesView.v2.contractSplit', 'The contract\'s unreleased escrow ({rem}): the provider gets {p}, the client gets {c}.',
+    if (!m.moves) return [m.why || t('disputesView.v2.contractSettled', 'The contract is not disputed any more: this ruling moves no money.')]
+    const lines = [tp('disputesView.v2.contractSplit', 'The contract\'s unreleased escrow ({rem}): the provider gets {p}, the client gets {c}.',
       { rem: amt(m.remainder), p: amt(m.provider_gets), c: amt(m.client_gets) })]
+    if (m.provider_home) lines.push(tp('disputesView.v2.contractShareAway', 'The provider is on another registry, {home}: this registry\'s market sends the share there, and it arrives in that registry\'s unit, less the transfer\'s fee.',
+      { home: m.provider_home }))
+    return lines
   }
   if (m.kind === 'wallet_compensation') {
     if (!m.moves) return [m.why || t('disputesView.v2.noMoney', 'This ruling moves no money.')]

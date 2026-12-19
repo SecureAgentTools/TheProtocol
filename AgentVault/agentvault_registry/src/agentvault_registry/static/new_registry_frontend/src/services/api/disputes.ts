@@ -130,8 +130,12 @@ export interface CorrectionPreview {
   money: string
 }
 
+/** V0686 86-DS: how a held release of a contract's milestone can be ended */
+export type HeldEnding = 'paid' | 'not_paid'
+
 export interface QueueItem {
-  kind: 'dispute' | 'guild' | 'contract'
+  /** `held`: a contract's payout that is held, or has not ended by itself within the hour (V0686 86-DS) */
+  kind: 'dispute' | 'guild' | 'contract' | 'held'
   id: string | number
   dispute_id: number | null
   title?: string | null
@@ -144,6 +148,9 @@ export interface QueueItem {
   defendant_name?: string | null
   guild_order_id?: string | null
   contract_ref?: string | null
+  /** of a `held` item: the milestone, and how an administrator can end it (none: the registry does, or it is settled by hand) */
+  seq?: number | null
+  endings?: HeldEnding[]
   at_stake?: { amount: string; currency?: string; what: string } | null
   opened_at?: string | null
 }
@@ -375,6 +382,14 @@ class DisputesAPI {
   /** POST /admin/disputes/queue/{kind}/{ref}/record — give a disputed order or contract its record */
   async fileQueueRecord(kind: 'guild' | 'contract', ref: string): Promise<{ dispute_id: number }> {
     const response = await apiClient.post(`/admin/disputes/queue/${kind}/${encodeURIComponent(ref)}/record`)
+    return response.data
+  }
+
+  /** POST /admin/contracts/{cid}/milestones/{seq}/held-release: end a held release: the provider has the units, or they go back.
+   *  `checked`: the administrator has looked at the provider's account (asked for with `held_release_unchecked` where no record settles it) */
+  async endHeldRelease(contractId: string, seq: number, ending: HeldEnding, reason: string, checked = false): Promise<{ status: string; records: string }> {
+    const response = await apiClient.post(`/admin/contracts/${encodeURIComponent(contractId)}/milestones/${seq}/held-release`,
+      { ending, reason, ...(checked ? { checked } : {}) })
     return response.data
   }
 

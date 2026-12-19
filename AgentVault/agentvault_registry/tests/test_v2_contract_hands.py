@@ -126,7 +126,7 @@ def wired(monkeypatch):
 
 
 def _contract(client=PRINCIPAL, provider=OTHER, status="offered"):
-    return {"id": CID, "client_did": client, "provider_did": provider, "status": status, "total_amount": "7",
+    return {"id": CID, "origin_surface": "direct", "client_did": client, "provider_did": provider, "status": status, "total_amount": "7",
             "currency": "SBXA", "counterparty_home_registry": None}
 
 
@@ -232,8 +232,8 @@ def test_a_hand_rejects_for_its_principal_and_a_stranger_cannot(wired):
     state["contract"] = _contract(client=PRINCIPAL, provider=OTHER, status="in_progress")
 
     class _DB:
-        async def execute(self, *a, **k):
-            return types.SimpleNamespace(rowcount=0)
+        async def execute(self, *a, **k):      # the contract's row (V0686 86-DS: read under its lock); no milestone is submitted
+            return types.SimpleNamespace(rowcount=0, all=lambda: [], mappings=lambda: types.SimpleNamespace(first=lambda: dict(state["contract"])))
     with pytest.raises(HTTPException) as e:     # past the party check: no submitted milestone (409)
         _run(ctr.reject_milestone(CID, 1, ctr.RejectIn(), None, agent=_agent(HAND), db=_DB()))
     assert e.value.status_code == 409

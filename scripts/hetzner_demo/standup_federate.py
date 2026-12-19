@@ -321,7 +321,12 @@ def frame_facts(stack_dir: str) -> Dict[str, Any]:
     _ov = admin_creds_override(name) or extras.frame_admin_login(name, env)
     return {
         "name": name, "ts": meta.get("ts"), "stack_dir": sd,
-        "frame_label": meta.get("frame_label") or name, "env_label": meta.get("env_label") or "sandbox",
+        # V0686 86-NW: a label the run record does not carry is unknown, never "sandbox" (the status page's group keeps its own
+        # default); what the frame STATES it is comes as written, nothing defaulted, for sandbox_refusal(): REGISTRY_ENVIRONMENT
+        # (the statement its registry serves), FRAME_POSTURE (the standup's birth declaration) and the record's own label
+        "frame_label": meta.get("frame_label") or name, "env_label": meta.get("env_label") or "",
+        "registry_environment": env.get("REGISTRY_ENVIRONMENT"), "frame_posture": env.get("FRAME_POSTURE"),
+        "env_label_stated": meta.get("env_label"),
         "td": env.get("SPIRE_TRUST_DOMAIN") or env.get("FT_SPIRE_TRUST_DOMAIN") or meta.get("trust_domain") or "",
         "ticker": meta.get("ticker") or env.get("FRAME_CURRENCY") or "", "currency_name": meta.get("currency_name") or "",
         "public_url": public_url, "host": host,
@@ -336,7 +341,34 @@ def frame_facts(stack_dir: str) -> Dict[str, Any]:
         "registry_port": (meta.get("ports") or {}).get("registry") or port("8000"),
         "es_port": (meta.get("ports") or {}).get("es") or port("8200"),
         "has_license": bool(env.get("FEDERATION_LICENSE_KEY")),
+        # V0686 86-NW: the network licence settings, so the step can tell a frame that joins a network from one that runs it
+        "genesis_td": env.get("FEDERATION_GENESIS_TRUST_DOMAIN", ""), "licence_mode": env.get("FEDERATION_LICENCE_MODE", ""),
+        "genesis_pin": env.get("FEDERATION_GENESIS_CERT_HASH", ""),
     }
+
+
+def _stated_value(v: Any) -> str:
+    v = str(v or "").strip().lower()
+    return "production" if v in ("production", "prod") else ("sandbox" if v == "sandbox" else "another value")
+
+
+def sandbox_refusal(f: Dict[str, Any]) -> Optional[str]:
+    """V0686 86-NW: None when the frame positively reads as a sandbox, else why this step refuses it. The step writes into
+    both frames' env files and registries and recreates both, so it runs only on frames that STATE they are sandboxes:
+    REGISTRY_ENVIRONMENT exactly "sandbox" in the frame's own env file (the statement its registry serves, where unset or
+    empty reads production), with FRAME_POSTURE and the run record's env_label, where either is written, saying sandbox
+    too. Nothing is defaulted: a frame that states nothing is refused."""
+    name = f.get("name") or "a frame"
+    stated = str(f.get("registry_environment") or "").strip()
+    if stated != "sandbox":
+        what = "is not set (its registry reads production)" if not stated else "names another environment"
+        return (f"{name} does not state that it is a sandbox: REGISTRY_ENVIRONMENT in its env file {what}. This step writes "
+                f"into and recreates both frames, so it federates only frames whose env file says REGISTRY_ENVIRONMENT=sandbox")
+    for key, value in (("FRAME_POSTURE", f.get("frame_posture")), ("env_label", f.get("env_label_stated"))):
+        if str(value or "").strip() and _stated_value(value) != "sandbox":
+            return (f"{name} states REGISTRY_ENVIRONMENT=sandbox but its {key} says {_stated_value(value)}: this step "
+                    f"federates only a frame whose statements all say sandbox")
+    return None
 
 
 def base(f: Dict[str, Any]) -> str:
@@ -399,14 +431,38 @@ def seed_license(f: Dict[str, Any], key: str, issuer: str) -> bool:
 # licence-signing key and the licence it holds. Measured by the kit dry run (agentvault2-a4, 2026-09-28): without these
 # facts both approves answer 403 in enforce, so no new frame could join a network that enforces.
 
-def licence_facts(f: Dict[str, Any]) -> Dict[str, Any]:
-    """The frame's own licence block from its public route ({state, key, certificate, chain, ...}); {} from an image
-    without licences (404) or on any failure, and then the frame federates exactly as before."""
+def _licence_route(f: Dict[str, Any]) -> Dict[str, Any]:
     try:
         st, r = http("GET", f"{base(f)}/api/v1/federation/licence/own", timeout=20)
     except Exception:  # noqa: BLE001 - a frame that cannot say is a frame without licence facts
         return {}
     return r if st == 200 and isinstance(r, dict) else {}
+
+
+def licence_route_refusal(f: Dict[str, Any], lic: Dict[str, Any]) -> Optional[str]:
+    """V0686 86-NW: None when the licence route answered for the frame itself (it names the trust domain the frame's env
+    file carries) or did not answer at all, else why the step reads nothing from it. The route is read from whatever
+    answers on the frame's loopback port, and a genesis's hash read there becomes another frame's pin."""
+    if not lic:
+        return None
+    named, own = _td(lic.get("trust_domain")), _td(f.get("td"))
+    if named and named == own:
+        return None
+    return (f"{f.get('name') or 'a frame'}'s licence route at 127.0.0.1:{f.get('registry_port')} answers for "
+            f"{named or 'no trust domain'}, not for {own or '(its env file names no trust domain)'}: the step reads no "
+            f"licence (and no genesis pin) from another registry")
+
+
+def licence_facts(f: Dict[str, Any]) -> Dict[str, Any]:
+    """The frame's own licence block from its public route ({trust_domain, state, key, certificate, chain, ...}); {} from
+    an image without licences (404) or on any failure, and then the frame federates exactly as before. A route that
+    answers for another trust domain stops the step (licence_route_refusal)."""
+    lic = _licence_route(f)
+    why = licence_route_refusal(f, lic)
+    if why:
+        log(f"federate: REFUSED — {why}")
+        raise SystemExit(2)
+    return lic
 
 
 def licence_invitation_fields(lic: Dict[str, Any]) -> Dict[str, Any]:
@@ -460,6 +516,365 @@ def install_issued_licence(issuer: Dict[str, Any], holder: Dict[str, Any], holde
     return f"installed {h[:16]}: {v.get('state')} ({str(v.get('reason') or '')[:120]})"
 
 
+# ── V0686 86-NW: what a frame joining a network needs before the dance, done by this step ────────────────────────────
+# A runner frame joining a network that holds licences needed four hand steps before this step would run: the licence
+# settings with the genesis pinned, a licence-signing key, its root in the bundle list the peer's store vhost verifies
+# with (and the peer's in its own), and a join of the peer's identity net; and the genesis had to be wired first. The
+# step does the first three itself and orders the genesis first or refuses with a sentence naming it. The identity-net
+# join stays a hand step; the step's own recreates keep it (compose_recreate).
+
+HELD = ("genesis", "licensed")
+
+
+def holds_licence(lic: Dict[str, Any]) -> bool:
+    return (lic or {}).get("state") in HELD
+
+
+def is_joiner(lic: Dict[str, Any]) -> bool:
+    """A frame whose licence route answers and that holds no verified network licence (unlicensed, or unverified)."""
+    return bool(lic) and not holds_licence(lic)
+
+
+def _td(x: Any) -> str:
+    return str(x or "").strip().lower()
+
+
+def licence_env_plan(joiner: Dict[str, Any], joiner_lic: Dict[str, Any], genesis: Dict[str, Any],
+                     genesis_lic: Dict[str, Any]) -> Dict[str, str]:
+    """The licence settings `joiner` needs in its env to be admitted by `genesis` and to verify it back: the genesis's
+    trust domain, its licence mode, and its licence hash as FEDERATION_GENESIS_CERT_HASH (the pin: a delivered root is
+    stored only through it until a sync cycle fetches one, and that cycle reads a genesis this frame already federates
+    with). {} when there is nothing to write: `genesis` is no genesis, the joiner holds a verified licence, it names
+    another genesis (a frame of another network: left as it is), or it already names this one and carries the pin."""
+    if (genesis_lic or {}).get("state") != "genesis" or not is_joiner(joiner_lic):
+        return {}
+    named = _td(joiner.get("genesis_td"))
+    if named and named != _td(genesis.get("td")):
+        return {}
+    out: Dict[str, str] = {}
+    if not named:
+        out["FEDERATION_GENESIS_TRUST_DOMAIN"] = _td(genesis.get("td"))
+        if genesis.get("licence_mode") and not joiner.get("licence_mode"):
+            out["FEDERATION_LICENCE_MODE"] = str(genesis["licence_mode"]).strip().lower()
+    if not joiner.get("genesis_pin") and genesis_lic.get("hash"):
+        out["FEDERATION_GENESIS_CERT_HASH"] = str(genesis_lic["hash"]).strip().lower()
+    return out
+
+
+def write_licence_env(f: Dict[str, Any], plan: Dict[str, str], genesis_name: str, log_fn=None) -> bool:
+    """Write `plan` into the frame's env (its bak first) and read it back; the caller recreates the registry. Values are
+    not logged (the hash and the trust domain are public, the habit is not to print env values)."""
+    if not plan:
+        return False
+    envp = os.path.join(f["stack_dir"], ".env.frame-test")
+    bak = f"{envp}.bak-pre-federate-licence-{genesis_name}"
+    if not os.path.exists(bak):
+        subprocess.run(["cp", "-a", envp, bak], check=True)
+    txt = open(envp).read()
+    for k, v in plan.items():
+        txt, _ = upsert_env_line(txt, k, v)
+    open(envp, "w").write(txt)
+    back = read_env(envp)
+    wrong = [k for k, v in plan.items() if back.get(k) != v]
+    if wrong:
+        raise SystemExit(f"federate: [{f['name']}] {wrong} do not read back as written in {envp} — refusing")
+    f.update({"genesis_td": back.get("FEDERATION_GENESIS_TRUST_DOMAIN", ""), "licence_mode": back.get("FEDERATION_LICENCE_MODE", ""),
+              "genesis_pin": back.get("FEDERATION_GENESIS_CERT_HASH", "")})
+    (log_fn or log)(f"federate: [{f['name']}] licence settings for {genesis_name}'s network written: {sorted(plan)} "
+                    f"(bak {bak}); its registry is recreated to read them")
+    return True
+
+
+def ensure_licence_key(f: Dict[str, Any], tok: str, lic: Dict[str, Any], log_fn=None) -> bool:
+    """A frame's licence-signing key, made when it has none: a genesis issues a licence to the key the invitation carries,
+    and without one its approve answers 409 (the invitation carries no licence key)."""
+    key = (lic or {}).get("key")
+    if isinstance(key, dict) and key.get("x"):
+        return False
+    st, r = http("POST", f"{base(f)}/api/v1/admin/federation/licence/key", {}, headers=hdr(tok), timeout=60)
+    if st != 200 or not isinstance(r, dict) or not isinstance(r.get("key"), dict):
+        raise SystemExit(f"federate: [{f['name']}] making its licence-signing key answered HTTP {st}: {str(r)[:200]}")
+    (log_fn or log)(f"federate: [{f['name']}] made its licence-signing key (POST /api/v1/admin/federation/licence/key): "
+                    f"the genesis issues its licence to it")
+    return True
+
+
+def reinstall_held_licence(f: Dict[str, Any], tok: str, lic: Dict[str, Any], genesis_lic: Dict[str, Any], log_fn=None) -> Optional[str]:
+    """A frame that holds an unverified licence from before the pin installs it again, so the root is stored through the
+    pin (an install is the one place a delivered root is stored). None when there is nothing to install."""
+    cert, root = (lic or {}).get("certificate"), (genesis_lic or {}).get("certificate")
+    if holds_licence(lic) or not cert or not root:
+        return None
+    st, r = http("POST", f"{base(f)}/api/v1/admin/federation/licence/install", {"certificate": cert, "chain": [root]},
+                 headers=hdr(tok), timeout=60)
+    if st >= 300 or not isinstance(r, dict):
+        raise SystemExit(f"federate: [{f['name']}] installing its held licence again after the pin answered HTTP {st}: {str(r)[:200]}")
+    v = r.get("verdict") if isinstance(r.get("verdict"), dict) else {}
+    out = f"{v.get('state')} ({str(v.get('reason') or '')[:120]})"
+    (log_fn or log)(f"federate: [{f['name']}] its held licence installed again through the pin: {out}")
+    return out
+
+
+def genesis_count_refusal(named: List[Tuple[str, Dict[str, Any]]]) -> Optional[str]:
+    """V0686 86-NW: None unless more than one frame of the step reads as a network's genesis (`named`: [(name, its licence
+    facts)]). The step pins the genesis it federates a frame with; it does not choose between two."""
+    g = [n for n, lic in named if (lic or {}).get("state") == "genesis"]
+    if len(g) < 2:
+        return None
+    return (f"{', '.join(g)} each read as a network's genesis: this step federates a frame with one network's genesis and "
+            f"pins that one, so it federates none of them here. Federate with one genesis per run")
+
+
+def genesis_order(me_lic: Dict[str, Any], peers: List[Tuple[str, Dict[str, Any]]]) -> List[str]:
+    """--federate-with in the order a frame without a licence needs: the genesis first (it issues the licence every
+    licensed frame then asks for). `peers`: [(stack dir, its licence facts)]; any other frame keeps the order given."""
+    dirs = [d for d, _ in peers]
+    if not is_joiner(me_lic):
+        return dirs
+    first = [d for d, lic in peers if (lic or {}).get("state") == "genesis"]
+    return first + [d for d in dirs if d not in first]
+
+
+def genesis_first_refusal(a: Dict[str, Any], a_lic: Dict[str, Any], b: Dict[str, Any], b_lic: Dict[str, Any],
+                          plan: str = "") -> Optional[str]:
+    """The sentence that refuses a pair this step cannot federate in an enforcing network, or None. A frame without a
+    licence is admitted only by the genesis, which issues it one under a plan; a licensed frame that is not the genesis
+    and enforces refuses it, and the frame could not verify that frame either before the genesis licensed it."""
+    for x, xl, y, yl in ((a, a_lic, b, b_lic), (b, b_lic, a, a_lic)):
+        if not is_joiner(xl) or _td(y.get("licence_mode")) != "enforce":
+            continue
+        if (yl or {}).get("state") == "licensed":
+            g = (yl or {}).get("network") or y.get("genesis_td") or "the network's genesis"
+            return (f"{x['name']} holds no network licence yet, and {y['name']} enforces licences and is not the network's "
+                    f"genesis: its approve would refuse {x['name']}. Federate {x['name']} with the genesis {g} first (it issues "
+                    f"{x['name']}'s licence), then with {y['name']}")
+        if (yl or {}).get("state") == "genesis" and not (plan or "").strip():
+            return (f"{x['name']} holds no network licence yet and {y['name']}, the genesis, enforces licences: the genesis "
+                    f"admits it only by issuing it a licence under a plan. Pass --federate-licence-plan "
+                    f"(or FRAME_FEDERATE_LICENCE_PLAN) and run the step again")
+    return None
+
+
+FRAME_PEM = "/etc/nginx/{name}-spire-bundle.pem"   # a frame's own SPIRE root file on this host (sidecars.register_bundle)
+
+
+def store_client_ca(f: Dict[str, Any], enabled_dir: Optional[str] = None) -> Optional[str]:
+    """The client-CA file the frame's store vhost on this host verifies a calling frame's SVID with: the
+    `ssl_client_certificate` of the vhost named by its public store host. None when no such vhost is here."""
+    host = urllib.parse.urlparse(f.get("es_public_url") or "").hostname
+    if not host:
+        return None
+    try:
+        text = open(os.path.join(enabled_dir or extras.NGINX_ENABLED, host)).read()
+    except OSError:
+        return None
+    m = re.search(r"^\s*ssl_client_certificate\s+([^\s;]+)\s*;", text, re.M)
+    return m.group(1) if m else None
+
+
+def bundle_list_of(ca: str, lists_file: str) -> Optional[str]:
+    """The bundle list the host builds the client-CA file `ca` from (its line `<list> <pem>` in the federated lists file)."""
+    try:
+        for line in open(lists_file):
+            parts = line.split()
+            if len(parts) == 2 and parts[1] == ca:
+                return parts[0]
+    except OSError:
+        return None
+    return None
+
+
+def _lines(path: str) -> List[str]:
+    try:
+        return [l.strip() for l in open(path) if l.strip()]
+    except OSError:
+        return []
+
+
+def bundle_lines_needed(me: Dict[str, Any], peer: Dict[str, Any], ca_me: str, ca_peer: str, lists_file: str, *,
+                        read=_lines, exists=None) -> Tuple[List[Tuple[str, str]], Optional[str]]:
+    """The lines the host's bundle lists need so each frame's store vhost verifies the OTHER frame's SVID: the frame's own
+    root file in the list the peer's client-CA file is built from, and the other way round. Returns ([(list, line)], a
+    refusal or None). Nothing is written into the production network's file or for a frame labelled production (that
+    stays a hand step, and the refusal names the lines); a client-CA file built from no list this host knows, or a frame
+    whose own root file is not under the host's refresh, leaves the decision to the preconditions."""
+    need: List[Tuple[str, str]] = []
+    exists = exists or os.path.exists
+    for f, ca in ((me, ca_peer), (peer, ca_me)):
+        lst = bundle_list_of(ca, lists_file)
+        line = FRAME_PEM.format(name=f["name"])
+        if not lst or not exists(line):
+            return [], None
+        if line not in read(lst):
+            need.append((lst, line))
+    if need and (extras.FEDERATED_BUNDLE_PEM in (ca_me, ca_peer)
+                 or "production" in (str(me.get("env_label")).lower(), str(peer.get("env_label")).lower())):
+        return [], ("the store vhosts verify with different bundle files and one of them is production's: add "
+                    + "; ".join(f"{line} to {lst}" for lst, line in need)
+                    + " by hand and run /usr/local/bin/frame-spire-bundle.sh (FORCE=1)")
+    return need, None
+
+
+def wire_bundle_lists(me: Dict[str, Any], peer: Dict[str, Any], sc, m: Dict[str, Any], log_fn=None,
+                      verifies=None, exists=None) -> List[Tuple[str, str]]:
+    """Each frame's root in the bundle list the OTHER frame's store vhost verifies with, when their vhosts verify with
+    different files (a frame on its own identity net joining a network's frames); the federated files rebuilt (the
+    refresh script, FORCE=1, which reloads the host nginx); then each frame's SVID read against the other's file.
+    Returns the lines added ([] when the two vhosts share a file, or a vhost is not on this host)."""
+    _log = log_fn or log
+    ca_me, ca_peer = store_client_ca(me), store_client_ca(peer)
+    if not ca_me or not ca_peer or ca_me == ca_peer:
+        return []
+    b = m.get("bundles") or {}
+    if not b.get("federated_lists") or not b.get("refresh"):   # a manifest naming no lists: the preconditions decide
+        return []
+    need, refusal = bundle_lines_needed(me, peer, ca_me, ca_peer, sc.resolve(m, b["federated_lists"]), exists=exists)
+    if refusal:
+        _log(f"federate: REFUSED — {refusal}")
+        raise SystemExit(2)
+    if need:
+        # V0686 86-NW: no lock, no line; the lines go all or none (a failed second line takes the first back)
+        with sc._bundle_writer_lock(_log) as held:
+            if not held:
+                what = f"the bundle lines of {me['name']} and {peer['name']}"
+                _log(f"federate: REFUSED — {sc.bundle_lock_refusal(what)}")
+                raise SystemExit(2)
+            sc.append_lines(need, log=_log)
+        r = subprocess.run([sc.resolve(m, b["refresh"])], env={**os.environ, "FORCE": "1"}, capture_output=True, text=True, timeout=300)
+        _log(f"federate: bundle lists: added {need}; {b['refresh']} FORCE=1 rc={r.returncode}")
+    check = verifies or svid_verifies
+    bad = [f"{f['name']}'s SVID against {ca}" for f, ca in ((me, ca_peer), (peer, ca_me)) if not check(f, ca)]
+    if bad:
+        _log(f"federate: REFUSED — after the bundle lists, {', '.join(bad)} does not verify: run "
+             f"/usr/local/bin/frame-spire-bundle.sh (FORCE=1) and read its output, then run the step again")
+        raise SystemExit(2)
+    return need
+
+
+def shares_network(a: str, b: str, nets=None) -> bool:
+    """Two containers on one docker network on which a container resolves another by name."""
+    nets = nets or container_networks
+    return bool((set(nets(a)) & set(nets(b))) - set(_NO_NAME_NETS))
+
+
+def invitation_bundle_url(approver: Dict[str, Any], peer: Dict[str, Any], shared=None) -> str:
+    """The bundle endpoint an invitation on `approver` names for `peer`. The peer's SPIRE server by its container name
+    when the approver's registry (which probes it) and SPIRE server (which fetches from it) share a network with it: a
+    container on this host does not reach the published port of a server it shares a network with (the hairpin falls to
+    the docker proxy and the firewall drops it, measured 2026-09-27). Else the address the peer advertises."""
+    srv, shared = f"{peer['name']}-spire-server", shared or shares_network
+    if production_pair(approver, peer):
+        return peer["bundle_url"]
+    if shared(f"{approver['name']}-registry", srv) and shared(f"{approver['name']}-spire-server", srv):
+        return f"https://{srv}:8443/"
+    return peer["bundle_url"]
+
+
+def production_pair(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Either frame labelled production: the step names and leaves its SPIRE addresses exactly as it always did."""
+    return "production" in (str(a.get("env_label")).lower(), str(b.get("env_label")).lower())
+
+
+def parse_federation_list(text: str) -> Dict[str, Dict[str, str]]:
+    """`spire-server federation list` text → {trust domain: {url, profile, endpoint_spiffe_id}} (the registry's parser)."""
+    out: Dict[str, Dict[str, str]] = {}
+    cur: Optional[str] = None
+    for raw in (text or "").splitlines():
+        key, sep, val = raw.partition(":")
+        if not sep:
+            continue
+        key, val = key.strip(), val.strip()
+        if key == "Trust domain":
+            cur = _td(val)
+            out[cur] = {"url": "", "profile": "", "endpoint_spiffe_id": ""}
+        elif cur and key == "Bundle endpoint URL":
+            out[cur]["url"] = val
+        elif cur and key == "Bundle endpoint profile":
+            out[cur]["profile"] = val
+        elif cur and key == "Endpoint SPIFFE ID":
+            out[cur]["endpoint_spiffe_id"] = val
+    return out
+
+
+def relationship_update_argv(existing: Dict[str, Dict[str, str]], td: str, want: str) -> Optional[List[str]]:
+    """`federation update` arguments pointing the relationship for `td` at `want`, or None (none exists: the approve's
+    kill switch may have left it a hand step; or it already points there)."""
+    cur = existing.get(_td(td))
+    if not cur or not want or cur.get("url", "").rstrip("/") == want.rstrip("/"):
+        return None
+    if (cur.get("profile") or "https_spiffe") != "https_spiffe":   # a web-PKI endpoint is not reached by container name
+        return None
+    return ["federation", "update", "-trustDomain", _td(td), "-bundleEndpointURL", want.rstrip("/"),
+            "-bundleEndpointProfile", cur.get("profile") or "https_spiffe",
+            "-endpointSpiffeID", cur.get("endpoint_spiffe_id") or f"spiffe://{_td(td)}/spire/server"]
+
+
+def align_relationships(me: Dict[str, Any], peer: Dict[str, Any], log_fn=None) -> Dict[str, str]:
+    """After the dance, for a pair whose SPIRE servers share a network: each server fetches the other's bundle at the
+    other's container name. An approve leaves a relationship that exists as it is, and the finalize callback that may
+    have made it first hands the approver's ADVERTISED (public) address, which a server on a shared network cannot
+    reach. Returns {frame: the url it was pointed at} for each relationship changed."""
+    done: Dict[str, str] = {}
+    for f, other in ((me, peer), (peer, me)):
+        want = f"https://{other['name']}-spire-server:8443"
+        argv = relationship_update_argv(parse_federation_list(spire(f, "federation", "list")), other["td"], want)
+        if not argv:
+            continue
+        rc, out = sh(["docker", "exec", f"{f['name']}-spire-server", "/opt/spire/bin/spire-server", *argv], timeout=60)
+        if rc != 0:
+            raise SystemExit(f"federate: [{f['name']}] could not point its SPIRE federation for {other['td']} at {want} "
+                             f"(rc={rc}: {out.strip()[-200:]})")
+        done[f["name"]] = want
+        (log_fn or log)(f"federate: [{f['name']}] its SPIRE federation for {other['td']} now fetches at {want} "
+                        f"(the two servers share a network)")
+    return done
+
+
+def pending_invitations_for(approver: Dict[str, Any], tok: str, td: str) -> List[Dict[str, Any]]:
+    """The invitations describing `td` still pending on `approver`, whoever sent them ([] when the list cannot be read)."""
+    st, r = http("GET", f"{base(approver)}/api/v1/admin/federation/frame-invitations?status=pending&limit=200",
+                 headers=hdr(tok), timeout=60)
+    rows = ((r.get("invitations") or r.get("items") or []) if isinstance(r, dict) else []) if st == 200 else []
+    return [inv for inv in rows if isinstance(inv, dict) and inv.get("id") and str(inv.get("status")).lower() == "pending"
+            and _td(inv.get("initiator_trust_domain")) == _td(td)]
+
+
+def invitation_line(approver: Dict[str, Any], inv: Dict[str, Any], what: str) -> str:
+    """V0686 86-NW: one output line naming an invitation the step or the approver's registry decided, and why."""
+    who = " ".join(str(inv.get("initiator_name") or "").split())[:80] or "no name"
+    return f"federate: [{approver['name']}] invitation {inv.get('id')} (sent as {who}) {what}"
+
+
+def reject_pending(approver: Dict[str, Any], tok: str, td: str, reason: str) -> List[Any]:
+    """Reject the invitations for `td` still pending on `approver` (an older registry answers a new invitation with 409
+    while a refused one is pending), each named in the output with the reason. Returns the ids rejected."""
+    done = []
+    for inv in pending_invitations_for(approver, tok, td):
+        s2, r2 = http("POST", f"{base(approver)}/api/v1/admin/federation/frame-invitations/{inv['id']}/reject",
+                      {"reason": reason}, headers=hdr(tok), timeout=60)
+        if s2 != 200:
+            raise SystemExit(f"federate: [{approver['name']}] rejecting the pending invitation {inv['id']} answered HTTP {s2}: {str(r2)[:200]}")
+        done.append(inv["id"])
+        log(invitation_line(approver, inv, f"rejected by this step: {reason}"))
+    return done
+
+
+def name_replaced(approver: Dict[str, Any], tok: str, earlier: List[Dict[str, Any]], new_id: Any) -> List[Tuple[Any, str]]:
+    """V0686 86-NW: the approver's registry replaces the invitations describing the same frame that were still pending when
+    its admin sent a new one (`earlier`, listed just before). Each is read back and named in the output with its record's
+    own reason, or as left as it is when it was no longer pending at the replacement. Returns [(id, status)]."""
+    out = []
+    for inv in earlier:
+        st, r = http("GET", f"{base(approver)}/api/v1/admin/federation/frame-invitations/{inv['id']}", headers=hdr(tok), timeout=60)
+        status = str((r or {}).get("status") or "unread").lower() if st == 200 and isinstance(r, dict) else "unread"
+        if status == "rejected":
+            log(invitation_line(approver, inv, f"rejected by the registry: {str(r.get('rejection_reason') or '(no reason recorded)')[:300]}"))
+        else:
+            log(invitation_line(approver, inv, f"was pending before invitation {new_id} and now reads {status}: left as it is"))
+        out.append((inv["id"], status))
+    return out
+
+
 # ── the dance ────────────────────────────────────────────────────────────────────────────────────
 
 APPROVE_UNVERIFIED_WAIT_S = 300   # a few licence cycles (one per federation-sync cycle, 30 s on the sandbox)
@@ -490,9 +905,12 @@ def completed_invitation_for(approver: Dict[str, Any], tok: str, peer_td: str) -
     return None
 
 
+PENDING_EXISTS = "A pending invitation already exists for trust domain"   # an older registry's create refusal
+
+
 def ensure_approved(approver: Dict[str, Any], tok: str, peer: Dict[str, Any], notes: str, *,
                     described_lic: Optional[Dict[str, Any]] = None, approver_lic: Optional[Dict[str, Any]] = None,
-                    plan: str = "") -> Tuple[Optional[int], Optional[str], bool, Optional[Dict[str, Any]]]:
+                    plan: str = "", bundle_url: Optional[str] = None) -> Tuple[Optional[int], Optional[str], bool, Optional[Dict[str, Any]]]:
     """On `approver`, an invitation DESCRIBING `peer`, approved as approver's admin.
     Returns (peer_registry_id, plain licence key the approve issued to the peer or None, reused, the approve's
     `network_licence` block or None). §FEDLICENCE: the invitation carries the peer's licence facts, and the genesis
@@ -504,16 +922,28 @@ def ensure_approved(approver: Dict[str, Any], tok: str, peer: Dict[str, Any], no
             pid = peer_row(approver, tok, peer["td"], want_active=False).get("id")
         log(f"federate: [{approver['name']}] invitation describing {peer['name']} already completed (id {ex.get('id')}, peer row {pid}) — reused")
         return pid, None, True, None
-    body = {"trust_domain": peer["td"], "bundle_endpoint_url": peer["bundle_url"], "federation_endpoint_url": peer["fed_url"],
+    body = {"trust_domain": peer["td"], "bundle_endpoint_url": bundle_url or peer["bundle_url"], "federation_endpoint_url": peer["fed_url"],
             "event_store_url": peer["es_public_url"], "name": peer["name"], "contact_email": peer["admin_email"],
             "initiator_nonce": secrets.token_hex(16), **licence_invitation_fields(described_lic or {})}
     # §FINDINGS-A4 3d (2026-09-27): the route lets only a FEDERATION ADMIN name an internal bundle host (it refuses an
     # anonymous caller any address that is not globally routable, on every redirect hop); a same-host pair's bundle URL
     # is compose-internal, so the invitation goes in as the approver's admin. An older registry ignores the header.
+    earlier = pending_invitations_for(approver, tok, peer["td"])   # V0686 86-NW: named below when the registry replaces them
     st, r = http("POST", f"{base(approver)}/api/v1/federation/frame-invitations", body, headers=hdr(tok))
+    if st == 409 and PENDING_EXISTS in str(r):
+        # V0686 86-NW: an approve that was refused leaves its invitation pending, and an older registry then refuses the
+        # next one (a current one replaces it when its admin sends the new one, as this step does)
+        gone = reject_pending(approver, tok, peer["td"],
+                              f"replaced by the federate step's new invitation for {peer['td']}: an earlier try left this one pending")
+        log(f"federate: [{approver['name']}] an earlier invitation describing {peer['name']} was still pending: rejected {gone}, "
+            f"sending the new one")
+        body["initiator_nonce"] = secrets.token_hex(16)
+        st, r = http("POST", f"{base(approver)}/api/v1/federation/frame-invitations", body, headers=hdr(tok))
+        earlier = []   # rejected by the step above, and named there
     if st >= 300 or not isinstance(r, dict) or not r.get("id"):
         raise SystemExit(f"federate: [{approver['name']}] invitation describing {peer['name']} refused HTTP {st}: {str(r)[:200]}")
     inv = r["id"]
+    name_replaced(approver, tok, earlier, inv)
     deadline = time.time() + APPROVE_UNVERIFIED_WAIT_S
     while True:
         st, r = http("POST", f"{base(approver)}/api/v1/admin/federation/frame-invitations/{inv}/approve",
@@ -575,13 +1005,47 @@ def sh(cmd: List[str], timeout: int = 120) -> Tuple[int, str]:
     return r.returncode, (r.stdout or "") + (r.stderr or "")
 
 
+_NO_NAME_NETS = ("bridge", "host", "none")   # docker's own networks: no container resolves another by name on them
+_SHORT_ID = re.compile(r"^[0-9a-f]{12}$")
+
+
+def container_networks(container: str) -> Dict[str, List[str]]:
+    """{network: the aliases the container carries on it}, from `docker inspect`; {} when it cannot be read (no such
+    container, no docker here)."""
+    try:
+        rc, out = sh(["docker", "inspect", container, "--format", "{{json .NetworkSettings.Networks}}"], timeout=30)
+        nets = json.loads(out) if rc == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    if not isinstance(nets, dict):
+        return {}
+    return {str(n): [str(a) for a in ((v or {}).get("Aliases") or []) if a] for n, v in nets.items()}
+
+
+def networks_to_rejoin(before: Dict[str, List[str]], after: Dict[str, List[str]], container: str) -> Dict[str, List[str]]:
+    """The networks a container was on before its recreate and is not on after it ({network: aliases to carry}): a compose
+    recreate puts a container back on its compose networks only, so a `docker network connect` made by hand (a frame
+    joined to another frame's identity net) is gone after it. The old container's own id and name are not carried."""
+    return {n: [a for a in al if a != container and not _SHORT_ID.match(a)]
+            for n, al in before.items() if n not in after and n not in _NO_NAME_NETS}
+
+
 def compose_recreate(f: Dict[str, Any], service_suffix: str) -> None:
     svc = f"{f['name']}-{service_suffix}"
+    before = container_networks(svc)
     rc, out = sh(["docker", "compose", "-f", os.path.join(f["stack_dir"], "docker-compose.frame-test.yml"),
                   "--env-file", os.path.join(f["stack_dir"], ".env.frame-test"),
                   "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--force-recreate", svc], timeout=900)
     if rc != 0:
         raise SystemExit(f"federate: recreate of {svc} failed rc={rc}: {out[-300:]}")
+    # V0686 86-NW: the recreate keeps the networks the container was joined to by hand (each one said in the log)
+    for net, aliases in networks_to_rejoin(before, container_networks(svc) if before else {}, svc).items():
+        argv = ["docker", "network", "connect", *[x for a in aliases for x in ("--alias", a)], net, svc]
+        rc, out = sh(argv, timeout=60)
+        if rc != 0 and "already exists" not in out:
+            raise SystemExit(f"federate: {svc} was on the network {net} before its recreate and could not join it again "
+                             f"(rc={rc}: {out.strip()[-200:]}): docker network connect {net} {svc}, then run the step again")
+        log(f"federate: {svc} joined {net} again after its recreate (it was on it before; aliases {aliases or 'none'})")
 
 
 def wait(desc: str, fn, tries: int, sleep: float) -> bool:
@@ -893,6 +1357,12 @@ def run(args, ctx, meta, ports: Dict[str, int], log_fn=None) -> Dict[str, Any]:
     """Called by the driver at the `federate` step, on the frame the driver is standing up (`me`)."""
     _log = log_fn or log
     me = frame_facts(ctx.stack_dir_host)
+    # V0686 86-NW: before anything is read from or written into a frame, each frame of this step states it is a sandbox
+    refused = [why for why in (sandbox_refusal(f) for f in [me] + [frame_facts(d) for d in args.federate_with]) if why]
+    if refused:
+        for why in refused:
+            _log(f"federate: REFUSED — {why}")
+        raise SystemExit(2)
     me["registry_port"] = ports.get("registry", me["registry_port"]); me["es_port"] = ports.get("es", me["es_port"])
     record: Dict[str, Any] = {"frame": me["name"], "peers": {}, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     anchor_ccy = (getattr(args, "fx_anchor", "") or "").upper()
@@ -900,18 +1370,39 @@ def run(args, ctx, meta, ports: Dict[str, int], log_fn=None) -> Dict[str, Any]:
         fx_cap, fx_cap_given = fx_peer_cap(getattr(args, "fx_peer_cap", ""))
     except ValueError as exc:
         raise SystemExit(f"federate: {exc}")
-    for peer_dir in args.federate_with:
+    order = list(args.federate_with)
+    # V0686 86-NW: each frame's licence facts once up front (licence_facts stops the step on a route that answers for
+    # another trust domain), and one network's genesis at most among them
+    peer_lics = [(d, licence_facts(frame_facts(d))) for d in order]
+    first_lic = licence_facts(me)
+    why = genesis_count_refusal([(me["name"], first_lic)] + [(frame_facts(d)["name"], lic) for d, lic in peer_lics])
+    if why:
+        _log(f"federate: REFUSED — {why}")
+        raise SystemExit(2)
+    if len(order) > 1:   # V0686 86-NW: a frame without a network licence federates with the genesis first
+        given = order
+        order = genesis_order(first_lic, peer_lics)
+        if order != given:
+            _log(f"federate: {me['name']} holds no network licence: the network's genesis {frame_facts(order[0])['name']} "
+                 f"first (it issues that licence), then the others in the order given")
+    for peer_dir in order:
         peer = frame_facts(peer_dir)
         _log(f"federate: {me['name']} ({me['td']}) with {peer['name']} ({peer['td']}) from {peer_dir}")
         # 0. preconditions — against the federated client-CA file OF THIS PAIR'S IDENTITY NET (one per net,
         # sidecars.federated_bundle_for_net), never the production pair's file
         pem = extras.FEDERATED_BUNDLE_PEM
+        bundle_lines: List[Tuple[str, str]] = []
         try:
             _sc_spec = _ilu.spec_from_file_location("sidecars", os.path.join(_HERE, "sidecars.py"))
             _sc = _ilu.module_from_spec(_sc_spec); _sc_spec.loader.exec_module(_sc)   # type: ignore[union-attr]
+            _m = _sc.load()
             if me.get("identity_net"):
-                pem = _sc.federated_bundle_for_net(_sc.load(), me["identity_net"])[1]
-        except SystemExit:
+                pem = _sc.federated_bundle_for_net(_m, me["identity_net"])[1]
+            # V0686 86-NW: two frames whose store vhosts verify with different files get each other's root first
+            bundle_lines = wire_bundle_lists(me, peer, _sc, _m, log_fn=_log)
+        except SystemExit as exc:
+            if exc.code == 2:
+                raise
             _log("federate: no sidecar manifest — the precondition reads the default federated bundle")
         _log(f"federate: client-CA file for net {me.get('identity_net') or '(none)'}: {pem} ({host_pem_roots(pem)} root(s))")
         problems = classify_preconditions(me, peer, peer_health=_code(f"{base(peer)}/health"),
@@ -927,13 +1418,33 @@ def run(args, ctx, meta, ports: Dict[str, int], log_fn=None) -> Dict[str, Any]:
         # approves the genesis; a licence the callback did not deliver is installed here.
         plan = (getattr(args, "federate_licence_plan", "") or "").strip().lower()
         my_lic, peer_lic = licence_facts(me), licence_facts(peer)
+        # V0686 86-NW: a frame joining the genesis gets the network's licence settings (the genesis pinned) and its
+        # licence-signing key here; a pair this step cannot federate in an enforcing network is refused with the order
+        toks = {me["name"]: my_tok, peer["name"]: peer_tok}
+        for j, g in ((me, peer), (peer, me)):
+            lic_j, lic_g = licence_facts(j), licence_facts(g)
+            if write_licence_env(j, licence_env_plan(j, lic_j, g, lic_g), g["name"], log_fn=_log):
+                compose_recreate(j, "registry"); health_after_recreate(j, "registry")
+                toks[j["name"]] = login(j)
+                reinstall_held_licence(j, toks[j["name"]], licence_facts(j), lic_g, log_fn=_log)
+        my_tok, peer_tok = toks[me["name"]], toks[peer["name"]]
+        my_lic, peer_lic = licence_facts(me), licence_facts(peer)
+        refusal = genesis_first_refusal(me, my_lic, peer, peer_lic, plan)
+        if refusal:
+            _log(f"federate: REFUSED — {refusal}")
+            raise SystemExit(2)
+        for x, xl, yl in ((me, my_lic, peer_lic), (peer, peer_lic, my_lic)):
+            if is_joiner(xl) and (yl or {}).get("state") == "genesis":
+                ensure_licence_key(x, toks[x["name"]], xl, log_fn=_log)
+        my_lic, peer_lic = licence_facts(me), licence_facts(peer)
         if my_lic or peer_lic:
             _log(f"federate: licences: {me['name']} {my_lic.get('state') or '-'}, {peer['name']} {peer_lic.get('state') or '-'}"
                  f"{', plan ' + plan if plan else ''}")
 
         def _me_approves():
             out = ensure_approved(me, my_tok, peer, f"§ONESHOT federate {me['name']}<->{peer['name']}",
-                                  described_lic=peer_lic, approver_lic=my_lic, plan=plan)
+                                  described_lic=peer_lic, approver_lic=my_lic, plan=plan,
+                                  bundle_url=invitation_bundle_url(me, peer))
             done = install_issued_licence(me, peer, peer_tok, out[3])
             if done:
                 _log(f"federate: [{peer['name']}] network licence {done}")
@@ -941,7 +1452,8 @@ def run(args, ctx, meta, ports: Dict[str, int], log_fn=None) -> Dict[str, Any]:
 
         def _peer_approves():
             out = ensure_approved(peer, peer_tok, me, f"§ONESHOT federate {peer['name']}<->{me['name']}",
-                                  described_lic=my_lic, approver_lic=peer_lic, plan=plan)
+                                  described_lic=my_lic, approver_lic=peer_lic, plan=plan,
+                                  bundle_url=invitation_bundle_url(peer, me))
             done = install_issued_licence(peer, me, my_tok, out[3])
             if done:
                 _log(f"federate: [{me['name']}] network licence {done}")
@@ -955,6 +1467,10 @@ def run(args, ctx, meta, ports: Dict[str, int], log_fn=None) -> Dict[str, Any]:
             pid_on_peer, key_for_me, reused_b, _ = _peer_approves()
         if pid_on_me: resync_es(me, my_tok, pid_on_me)
         if pid_on_peer: resync_es(peer, peer_tok, pid_on_peer)
+        # V0686 86-NW: two SPIRE servers on one network fetch each other's bundle by container name, whatever address
+        # an approve or its callback left in the relationship
+        aligned = (align_relationships(me, peer, log_fn=_log)
+                   if not production_pair(me, peer) and shares_network(f"{me['name']}-spire-server", f"{peer['name']}-spire-server") else {})
         # 2. the licences the callback never delivers
         if key_for_peer and not peer["has_license"]:
             seed_license(peer, key_for_peer, issuer=me["name"]); peer["has_license"] = True
@@ -1041,14 +1557,15 @@ def run(args, ctx, meta, ports: Dict[str, int], log_fn=None) -> Dict[str, Any]:
         record["peers"][peer["name"]] = {"td": peer["td"], "stack_dir": peer["stack_dir"], "peer_row_on_me": pid_on_me,
                                          "peer_row_on_peer": pid_on_peer, "reused": [reused_a, reused_b],
                                          "env_changed": changed, "parked_keys_cleared": cleared,
-                                         "fx_anchor": anchor or None, "verified": {me["name"]: vm, peer["name"]: vp}}
+                                         "fx_anchor": anchor or None, "verified": {me["name"]: vm, peer["name"]: vp},
+                                         "bundle_lines_added": bundle_lines, "relationships_aligned": aligned}
         # 8. the record, on both stacks
         for f in (me, peer):
             p = os.path.join(f["stack_dir"], "federation.json")
             cur = json.load(open(p)) if os.path.exists(p) else {"frame": f["name"], "peers": {}}
             other = peer if f is me else me
             cur["peers"][other["name"]] = {"td": other["td"], "stack_dir": other["stack_dir"], "at": record["at"],
-                                           "fx_anchor": anchor or None}
+                                           "fx_anchor": anchor or None, "bundle_lines_added": bundle_lines}
             open(p, "w").write(json.dumps(cur, indent=1))
         _log(f"federate: {me['name']} <-> {peer['name']} FEDERATED (three layers both sides, Δ=0 both ledgers)")
     return record

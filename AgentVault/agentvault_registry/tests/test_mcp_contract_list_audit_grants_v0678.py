@@ -41,7 +41,7 @@ def _list_for_keys() -> list:
 
 
 def test_the_sweep_holds_a_real_answer_to_its_keys():
-    assert _judge({"about_me": [], "held": [{"id": "agr_1"}]}) == (True, None)
+    assert _judge({"about_me": [], "held": [{"id": "agr_1"}], "partner_homes": []}) == (True, None)
 
 
 def test_an_answer_missing_a_key_is_refused_by_name():
@@ -50,7 +50,7 @@ def test_an_answer_missing_a_key_is_refused_by_name():
 
 
 def test_the_keys_are_the_ones_the_service_returns():
-    assert _list_for_keys() == ["about_me", "held"]
+    assert _list_for_keys() == ["about_me", "held", "partner_homes"]
     assert list(MCP_CONTRACTS[TOOL].expect_keys) == _list_for_keys()
 
 

@@ -29,30 +29,36 @@ from ..config import settings
 # unnamed). Nobody accepts anything again: the Terms and the Federation Operator Terms keep their versions and their dates (set 2.7's). The Privacy
 # Policy takes effect on publication: the day V0683 goes to production (set at the V0683 cut; tests/test_legal_set_28_v0683.py). Set 2.7: published 2026-11-26,
 # effective 2026-12-26.
-DOCUMENTS_VERSION = "2.8"
-PUBLISHED = "2026-12-09"
-EFFECTIVE = "2026-12-09"
-EFFECTIVE_LABEL = "9 December 2026"
+# Set 2.9 (V0686; the operator wording was written for V0685 and held): the Terms 2.7 (§ 3.6) and the Risk Notice 2.5 (§ 5, fourth item), one sentence: the platform is
+# not a safety function and does not replace a hardware emergency stop, a safety-rated stop or a machine's safety controller; and the Federation Operator Terms 1.4 (§§ 2.1, 2.3, 2.4, 4.4, 4.6 and 8: who issues which licence and who sets its price, the frame's own trust
+# root, an operator within its frame's limits, the fee values the network fixes, hosting apart from the licence) and the Software License Notice 2.6 (§ 4).
+# Existing members accept the Terms again and operators accept the Operator Terms again 30 days after publication (Terms § 10.2, Operator Terms § 12.1); the Risk Notice and
+# the Software License Notice take effect on publication. The pair of the V0686 cut: published 2026-12-21 (the production day the release is planned for) and effective 2027-01-20, 30 days
+# after it (tests/test_legal_set_29_v0685.py); the production runner refuses to start on a day later than the publication day. Set 2.8: published and effective 2026-12-09.
+DOCUMENTS_VERSION = "2.9"
+PUBLISHED = "2026-12-21"
+EFFECTIVE = "2027-01-20"
+EFFECTIVE_LABEL = "20 January 2027"
 
-# The documents people accept, each with its own day (set 2.7 changed both: Terms 2.6, Federation Operator Terms 1.3).
-TERMS_EFFECTIVE = "2026-12-26"
-TERMS_EFFECTIVE_LABEL = "26 December 2026"
-OPERATOR_TERMS_EFFECTIVE = "2026-12-26"
-OPERATOR_TERMS_EFFECTIVE_LABEL = "26 December 2026"
+# The documents people accept, each with its own day (the Terms 2.7 and the Federation Operator Terms 1.4 both came with set 2.9).
+TERMS_EFFECTIVE = "2027-01-20"
+TERMS_EFFECTIVE_LABEL = "20 January 2027"
+OPERATOR_TERMS_EFFECTIVE = "2027-01-20"
+OPERATOR_TERMS_EFFECTIVE_LABEL = "20 January 2027"
 
 # Set 2.4 (2026-09-30) changed only the Federation Operator Terms (1.2) materially: DOCUMENTS_VERSION moved, so every
 # account holding an operator relationship accepts them again; the Terms stay at 2.3 and are not asked again.
 # The Terms carry their own version so the acceptance record names the document a person read.
 TOS_VERSION = settings.TOS_VERSION
-# The set in which the Terms took the version served (Terms 2.6 came with set 2.7). The daily notice's first pass under per-document marks
+# The set in which the Terms took the version served (Terms 2.7 came with set 2.9). The daily notice's first pass under per-document marks
 # compares it with the set this registry last announced (services/security_notices). Move it with TOS_VERSION.
-TERMS_SET_VERSION = "2.7"
+TERMS_SET_VERSION = "2.9"
 
 # Set 2.5 (2026-10-04) changed only the Terms (2.4: membership instead of staking, the commons, AGORA in the frame's
 # Unit): every account accepts the Terms again at its next login. The Federation Operator Terms did not change, so an
 # operator's acceptance stays keyed to the set they last changed in (2.4) and is not asked again. Move this only when
-# the Operator Terms themselves change.
-OPERATOR_TERMS_SET_VERSION = "2.7"
+# the Operator Terms themselves change (set 2.7: 1.3; set 2.9: 1.4).
+OPERATOR_TERMS_SET_VERSION = "2.9"
 
 # Documents that ask for an acceptance, and the version each is currently served at.
 ACCEPTABLE_DOCUMENTS = {

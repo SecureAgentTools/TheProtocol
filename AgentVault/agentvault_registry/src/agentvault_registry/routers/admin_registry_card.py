@@ -494,5 +494,8 @@ async def get_peer_registry_card(
         "card_last_pulled_at":      peer.card_last_pulled_at.isoformat() if peer.card_last_pulled_at else None,
         "card_signature_verified":  peer.card_signature_verified,
         "card_signature_kid":       peer.card_signature_kid,
+        "card_identity":            peer.card_identity,
+        "card_identity_now":        peer.card_identity_now,
+        "card_identity_moved_at":   peer.card_identity_moved_at.isoformat() if peer.card_identity_moved_at else None,
         "cached_registry_card":     peer.cached_registry_card,
     }

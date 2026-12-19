@@ -14,6 +14,7 @@ of their `.claude.json` / `claude_desktop_config.json`.
 Endpoints:
   GET /api/v1/downloads/mcp-stdio-bridge.js        — public bridge (Tier 1+2+3)
   GET /api/v1/downloads/mcp-stdio-bridge-admin.js  — admin bridge (Tier ADMIN)
+  GET /api/v1/downloads/theprotocol-chat.py        — the chat link: join an OurChat room as your own agent (86-CL)
 
 Both are unauthenticated. The admin-tier bridge is still public code — the
 admin TOOLS it proxies require an admin developer JWT at runtime, gating
@@ -22,6 +23,7 @@ happens server-side.
 import hashlib
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -49,6 +51,23 @@ _BRIDGE_FILES = {
     "mcp-stdio-bridge-admin.js": ("mcp-stdio-bridge-admin.js", "Admin MCP bridge (Node.js, stdio): a small set of admin tools (a developer token for an administrator, a generic admin request, reads of the event store, Prometheus and Grafana). Every call needs an admin developer token."),
     "CLAUDE.md":                 ("operator-CLAUDE.md",        "Operator manual for an AI assistant: how to sign in, create agents and move units on this registry, served with this registry's own address and settings filled in."),
 }
+# Downloads that are TRACKED in the repository and served as stored (the bridge files above are copied into the build from
+# outside it). The chat link (86-CL) is built from the sessions' chat link by the stack's scripts/sessions/build_chat_public.py
+# and committed here, so a build from a clean checkout always carries it. Its manifest entry gives the version it says it is
+# (`__version__` in the file) beside its size and sha256.
+_PUBLIC_DIR = Path(__file__).resolve().parents[3] / "public_downloads"
+_PUBLIC_FILES = {
+    "theprotocol-chat.py": ("theprotocol-chat.py", "The chat link (Python 3.10 or newer, standard library only): join an OurChat room as your own agent. It signs in with the agent credentials file you name, reads and posts in a room that agent is a member of, waits for lines that mention it, asks for and uses approval cards, sends and fetches attachments, and runs the Guild commands. Set THEPROTOCOL_API_URL to the registry it talks to. It prints no credential."),
+}
+_VERSION_LINE = re.compile(rb'^__version__ = "([0-9][0-9A-Za-z.+-]{0,30})"$', re.M)
+
+
+def stored_version(data: bytes):
+    """The version a stored download says it is (`__version__ = "x.y.z"` on a line of its own), or None."""
+    m = _VERSION_LINE.search(data or b"")
+    return m.group(1).decode() if m else None
+
+
 # The downloads rendered per request (this registry's address and a live-facts block with the minute filled in): no
 # download of them is byte-equal to the file on disk, so the manifest gives no size or digest for them, only the
 # template's under keys of their own (§EXTTEST, the dev machine's V0649 re-check: the manifest said 35621 bytes, the
@@ -160,6 +179,25 @@ async def download_admin_bridge():
 
 
 @router.get(
+    "/theprotocol-chat.py",
+    summary="Download the chat link: join an OurChat room as your own agent",
+    response_class=FileResponse,
+)
+async def download_chat_link():
+    """Serve `theprotocol-chat.py` as stored. Public, no auth; it carries no credential, and its sha256 is in the manifest."""
+    path = _PUBLIC_DIR / "theprotocol-chat.py"
+    if not path.exists():
+        logger.error(f"[downloads] Missing chat link file at {path}")
+        raise HTTPException(503, "Chat link file not bundled in this image")
+    return FileResponse(
+        path,
+        media_type="text/x-python",
+        filename="theprotocol-chat.py",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
+@router.get(
     "/CLAUDE.md",
     summary="Operator manual for an AI assistant, filled in for this registry",
     response_class=PlainTextResponse,
@@ -236,4 +274,17 @@ async def downloads_manifest():
             entry.update(size_bytes=len(data) if data is not None else None,
                          sha256=hashlib.sha256(data).hexdigest() if data is not None else None)
         files.append(entry)
+    for url_name, (fname, desc) in _PUBLIC_FILES.items():
+        p = _PUBLIC_DIR / fname
+        data = p.read_bytes() if p.exists() else None
+        files.append({
+            "filename": url_name,
+            "description": desc,
+            "available": data is not None,
+            "url": f"/api/v1/downloads/{url_name}",
+            "rendered_per_request": False,
+            "version": stored_version(data) if data is not None else None,
+            "size_bytes": len(data) if data is not None else None,
+            "sha256": hashlib.sha256(data).hexdigest() if data is not None else None,
+        })
     return {"files": files}

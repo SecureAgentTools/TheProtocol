@@ -188,7 +188,7 @@ async def contract_command(
                             detail=f"Action '{body.action}' is not relayable")
 
     row = (await db.execute(text("""
-        SELECT id, status, client_did, provider_did, counterparty_home_registry
+        SELECT id, status, client_did, provider_did, counterparty_home_registry, origin_surface, origin_ref
         FROM contracts WHERE id = :c
     """), {"c": body.cid})).mappings().first()
     if not row:
@@ -220,6 +220,8 @@ async def contract_command(
                        caller, provider_home, body.cid)
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             detail="Only the provider's own registry may relay its actions on this contract")
+    from agentvault_registry.services import contract_settlement as cs
+    cs.refuse_mirrored(row)   # in every mode, before the trail is written
 
     key = body.idempotency_key or f"ctr-{body.cid}-{body.seq}-{body.action}"
     already = (await db.execute(text(
@@ -229,7 +231,6 @@ async def contract_command(
         return {"ok": True, "cid": body.cid, "action": body.action,
                 "applied": False, "reason": "already_applied", "idempotency_key": key}
 
-    from agentvault_registry.services import contract_settlement as cs
     seq = await cs.next_seq(db, body.cid)
     audit_payload = {
         "relay_key": key, "action": body.action, "actor_did": body.actor_did,
@@ -266,10 +267,12 @@ async def contract_command(
             result = await ctr.cancel_as(db, body.cid, body.actor_did)
     except HTTPException as e:
         if e.status_code == status.HTTP_409_CONFLICT and body.action == "offer.accept":
-            # A retry whose first attempt applied but whose answer was lost: the claim is already this provider's.
-            cur = (await db.execute(text("SELECT status, provider_did FROM contracts WHERE id = :c"),
-                                    {"c": body.cid})).mappings().first()
-            if cur and cur["provider_did"] == body.actor_did and cur["status"] in ("agreed", "in_progress", "completed"):
+            # A retry whose first attempt applied but whose answer was lost: the claim is already this provider's. It is agreed
+            # once the client's units are set aside, and until then the same is said as to a provider here (V0686 86-DS).
+            at = await cs.read_standing(db, body.cid)
+            cur = at.row
+            if cur["provider_did"] == body.actor_did and cur["status"] in ("agreed", "in_progress", "completed"):
+                cs.refuse(at.no_delivery())
                 return {"ok": True, "cid": body.cid, "action": body.action, "applied": False,
                         "reason": "already_applied", "status": cur["status"], "idempotency_key": key}
         raise

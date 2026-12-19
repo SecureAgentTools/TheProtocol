@@ -79,6 +79,8 @@ def wired(monkeypatch):
     async def _emitted(*a, **k):
         return None
 
+    from tests._doubles import no_partner_frames
+    no_partner_frames(monkeypatch)
     monkeypatch.setenv("AGENT_RBAC_MODE", "enforce")
     monkeypatch.setattr(a2a_payment._rb, "gate", _admit)
     monkeypatch.setattr(a2a_payment._ep, "gate", _admit)

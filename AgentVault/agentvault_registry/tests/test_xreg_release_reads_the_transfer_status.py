@@ -30,7 +30,7 @@ from agentvault_registry.services import escrow
 
 CLIENT = "did:theprotocol:eu.theprotocol.cloud:client-0000"
 PROVIDER = "did:theprotocol:asia.theprotocol.cloud:provider-0000"
-CONTRACT = {"id": "ctr_1", "counterparty_home_registry": "asia", "client_did": CLIENT, "provider_did": PROVIDER,
+CONTRACT = {"id": "ctr_1", "origin_surface": "direct", "counterparty_home_registry": "asia", "client_did": CLIENT, "provider_did": PROVIDER,
             "payee_did": None, "total_amount": Decimal("10"), "currency": "ECU"}
 MILESTONE = {"seq": 1, "amount": Decimal("10")}
 
@@ -102,7 +102,7 @@ def _setup(monkeypatch, status_code, body):
 
 
 def _drive(rec):
-    return _run(cs.drive_release(rec.db, CONTRACT, MILESTONE, actor_did=CLIENT, auth_header="Bearer client"))
+    return _run(cs.drive_release(rec.db, CONTRACT, MILESTONE, actor_did=CLIENT, auth_header="Bearer client", claim=7))
 
 
 def _released(rec):
@@ -141,10 +141,10 @@ def test_control_a_completed_transfer_releases_the_milestone(monkeypatch):
     assert "release_failed" not in rec.audits
 
 
-def test_control_the_async_rails_locked_answer_releases_with_the_stable_key(monkeypatch):
+def test_control_the_async_rails_locked_answer_releases_with_the_claims_own_key(monkeypatch):
     rec = _setup(monkeypatch, 200, {"transfer_id": "xf-1", "status": "locked"})
     _drive(rec)
-    assert ("transfer", PROVIDER, "10", "ctr-ctr_1-m1-xfsettle") in rec.moves and _released(rec)
+    assert ("transfer", PROVIDER, "10", "ctr-ctr_1-m1-xfsettle-7") in rec.moves and _released(rec)
 
 
 def test_control_an_error_status_is_a_failed_release(monkeypatch):

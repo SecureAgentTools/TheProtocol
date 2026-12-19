@@ -20,14 +20,19 @@ Design decisions
 import asyncio
 import logging
 import os
+import time
 import uuid
 from datetime import datetime, timezone
 
 from ..metrics_exporter import (
     EVENTS_INGESTED_TOTAL,
+    KAFKA_BATCH_TRANSACTION_SECONDS,
     KAFKA_CONSUMER_BATCH_SIZE_HIST,
     KAFKA_CONSUMER_BATCHES_TOTAL,
+    KAFKA_CONSUMER_LAG_RECORDS,
+    KAFKA_CONSUMER_LAG_SECONDS,
     KAFKA_RECORDS_UNVERIFIED_TOTAL,
+    WRITE_STEP_SECONDS,
 )
 from ..kafka_record_auth import key_source as record_key_source, mode as record_auth_mode, mode_word_known, screen
 from ..kafka_security import client_security_kwargs
@@ -51,6 +56,38 @@ KAFKA_BATCH_TIMEOUT_MS = int(os.getenv("KAFKA_CONSUMER_BATCH_TIMEOUT_MS", "100")
 
 _consumer_task = None
 _watchdog_task = None
+
+
+def _observe(histogram, seconds: float, **labels) -> None:
+    """86-E0 (ES-0): a timing is written best-effort. A metric that cannot be written (a full metrics directory) never fails,
+    or redelivers, a batch of the ledger."""
+    try:
+        (histogram.labels(**labels) if labels else histogram).observe(seconds)
+    except Exception:
+        pass
+
+
+def _observe_lag(batch, consumer) -> None:
+    """86-E0 (ES-0): after a batch is committed, per topic, how old each of its records was (the broker's own record time to
+    now: what the event waited between the writer's acknowledgement and the ledger) and how many records the broker holds
+    beyond the batch's last one, as the consumer last saw the partition's high-water mark. Never fails the consumer."""
+    try:
+        now_ms = time.time() * 1000.0
+        behind: dict = {}
+        for tp, msgs in batch.items():
+            if not msgs:
+                continue
+            for m in msgs:
+                ts = getattr(m, "timestamp", None)
+                if ts and ts > 0:
+                    _observe(KAFKA_CONSUMER_LAG_SECONDS, max(0.0, (now_ms - ts) / 1000.0), topic=tp.topic)
+            high = consumer.highwater(tp)
+            if high is not None:
+                behind[tp.topic] = behind.get(tp.topic, 0) + max(0, int(high) - (msgs[-1].offset + 1))
+        for topic, n in behind.items():
+            KAFKA_CONSUMER_LAG_RECORDS.labels(topic=topic).set(n)
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -187,6 +224,7 @@ async def _consume_loop():
                     stored_events = await _process_batch(kept) if kept else []
                     # Commit offsets only after the entire batch is persisted
                     await consumer.commit()
+                    _observe_lag(batch, consumer)
                     _hb_msgs += len(messages)
 
                     # Fan out via WebSocket (best-effort).
@@ -355,7 +393,9 @@ async def _process_batch(events: list[dict]) -> list:
                     "source_operator_id": event_data.get("source_operator_id"),
                 })
 
+            _t_txn = None
             if rows:
+                _t_txn = time.perf_counter()   # 86-E0: the batch transaction starts at its first statement
                 # Pre-acquire per-agent advisory locks in lex-sorted order
                 # BEFORE the bulk INSERT. The materialized_balances trigger
                 # calls the same pg_advisory_xact_lock(42002, hashtext(did))
@@ -421,7 +461,9 @@ async def _process_batch(events: list[dict]) -> list:
                     .on_conflict_do_nothing(index_elements=["idempotency_key"])
                     .returning(EventModel)
                 )
+                _t_ins = time.perf_counter()
                 result = await session.execute(stmt)
+                _observe(WRITE_STEP_SECONDS, time.perf_counter() - _t_ins, step="insert")
                 inserted = result.scalars().all()
                 skipped += len(rows) - len(inserted)
 
@@ -440,6 +482,8 @@ async def _process_batch(events: list[dict]) -> list:
                     ))
 
             await session.commit()
+            if _t_txn is not None:
+                _observe(KAFKA_BATCH_TRANSACTION_SECONDS, time.perf_counter() - _t_txn)
 
             # Emit batch-path metrics. Observe only on successful commits
             # (the IntegrityError fallback below uses _process_message, which

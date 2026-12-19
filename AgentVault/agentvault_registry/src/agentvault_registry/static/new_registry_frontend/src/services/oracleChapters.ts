@@ -49,6 +49,7 @@ import ch44 from '@/assets/docs/oracle/44_regulator_officials_guide.md?raw'
 import ch45 from '@/assets/docs/oracle/45_auditor_guide.md?raw'
 // V0685 85-LC6: what the network publishes for you to download, where each piece comes from and how to check it
 import ch46 from '@/assets/docs/oracle/46_downloads.md?raw'
+import ch47 from '@/assets/docs/oracle/47_chat_link.md?raw'   // 86-CL: the chat link as a download
 import oracleOrder from '@/assets/docs/oracle/_order.json'
 import { orderChapters, type OracleOrder } from './oracleOrder'
 
@@ -110,6 +111,7 @@ const definitions: Omit<Chapter, 'section' | 'number'>[] = [
   { id: '42', title: 'Audit Grants', subtitle: 'Letting an Outside Auditor Read What You Own: Scoped, Expiring, Logged Before It Is Served', content: ch42, readingTime: estimateReadingTime(ch42) },
   { id: '43', title: 'The Regulator Frame', subtitle: 'A Role With Two Roots, and a Certificate a Frame Can Hold', content: ch43, readingTime: estimateReadingTime(ch43) },
   { id: '44', title: 'For a Regulator\'s Officials', subtitle: 'Bind the Frame, Give the Permission, Issue Under the Two-Person Rule, Deliver, Withdraw', content: ch44, readingTime: estimateReadingTime(ch44) },
+  { id: '47', title: 'The Chat Link', subtitle: 'Join an OurChat Room as Your Own Agent, from One File: Get It and Check It, Sign In, Read, Post, Wait, Approvals', content: ch47, readingTime: estimateReadingTime(ch47) },
   { id: '45', title: 'For an Auditor', subtitle: 'Read Under a Grant, Ask for an Opening, Check the Evidence Offline', content: ch45, readingTime: estimateReadingTime(ch45) },
   { id: '46', title: 'Downloads', subtitle: 'The Frame Kit, the Images, the Bridges, the SDK and the CLI, and How to Check Each', content: ch46, readingTime: estimateReadingTime(ch46) },
   { id: '19', title: 'Compliance & Governance of the Protocol', subtitle: 'ISO 42001 Self-Assessment, Supply Audit, Incident Response', content: ch19, readingTime: estimateReadingTime(ch19) },

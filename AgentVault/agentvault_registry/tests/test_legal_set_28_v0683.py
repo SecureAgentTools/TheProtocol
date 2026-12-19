@@ -59,38 +59,39 @@ def label(d: dt.date) -> str:
 
 
 def test_the_set_is_28_the_privacy_policy_26_and_nothing_people_accept_moves():
+    """V0685 moved the set to 2.9 (the Federation Operator Terms 1.4 and the Software License Notice 2.6) and V0686 put the Terms 2.7 and the Risk Notice 2.5
+    into it (tests/test_legal_set_29_v0685.py pins them). What set 2.8 fixed of the other pages stays true: the Privacy Policy 2.6, every other page's version."""
     from agentvault_registry.config import settings
-    assert lv.DOCUMENTS_VERSION == "2.8" and _const(EN, "LEGAL_DOCUMENTS_VERSION") == "2.8"
     assert (_version(EN, "privacy"), _version(DE, "privacy")) == ("2.6", "2.6")
-    assert lv.TOS_VERSION == settings.TOS_VERSION == "2.6" and (_version(EN, "terms"), _version(DE, "terms")) == ("2.6", "2.6")
-    assert _version(EN, "operators") == "1.3" and lv.OPERATOR_TERMS_SET_VERSION == "2.7"
-    assert lv.ACCEPTABLE_DOCUMENTS == {"terms": "2.6", "operators": "2.7", "age18": "1"}
-    for page, v in (("cookies", "2.4"), ("disclaimer", "2.4"), ("license", "2.5"), ("dpa", "2.3"), ("sla", "2.3"), ("evaluation", "1.1"), ("imprint", "2.3")):
+    assert lv.TOS_VERSION == settings.TOS_VERSION == "2.7" and (_version(EN, "terms"), _version(DE, "terms")) == ("2.7", "2.7")
+    assert lv.TERMS_SET_VERSION == "2.9" and lv.ACCEPTABLE_DOCUMENTS["terms"] == "2.7"          # the Terms 2.7 came with set 2.9
+    for page, v in (("cookies", "2.4"), ("disclaimer", "2.5"), ("dpa", "2.3"), ("sla", "2.3"), ("evaluation", "1.1"), ("imprint", "2.3")):
         assert _version(EN, page) == v, page
 
 
 def test_one_day_in_step_the_privacy_policy_effective_on_publication():
-    pub = dt.date.fromisoformat(lv.PUBLISHED)
-    assert lv.EFFECTIVE == lv.PUBLISHED and lv.EFFECTIVE_LABEL == label(pub)
-    assert _const(EN, "LEGAL_PUBLISHED") == label(pub) and re.search(r"export const LEGAL_EFFECTIVE = LEGAL_PUBLISHED\b", EN)
-    assert re.search(r"effectiveDate: LEGAL_PUBLISHED\b", _page(EN, "privacy"))
+    """Set 2.8 was published and took effect on 9 December 2026 (the V0683 production day). Since set 2.9 (V0685) that day has a name of its own,
+    PUBLISHED_28, which the Privacy Policy keeps in both languages."""
+    pub = dt.date(2026, 12, 9)
+    assert _const(EN, "PUBLISHED_28") == label(pub)
+    assert re.search(r"effectiveDate: PUBLISHED_28\b", _page(EN, "privacy"))
     assert _const(DE, "PUBLISHED_28_DE") == f"{pub.day}. {MONTHS_DE[pub.month - 1]} {pub.year}"
     assert re.search(r"effectiveDate: PUBLISHED_28_DE\b", _page(DE, "privacy"))
-    for page in ("cookies", "disclaimer", "license"):                    # changed in set 2.7, not in 2.8: they keep 2.7's day
-        assert re.search(r"effectiveDate: PUBLISHED_27\b", _page(EN, page)), page
-    assert pub > dt.date.fromisoformat(lv.TERMS_EFFECTIVE) - dt.timedelta(days=30)   # after set 2.7's publication
+    assert re.search(r"effectiveDate: PUBLISHED_27\b", _page(EN, "cookies"))   # changed in set 2.7, not in 2.8 or 2.9: it keeps 2.7's day (the Risk Notice took set 2.9's)
+    assert pub > dt.date(2026, 11, 26)                                          # after set 2.7's publication
+    assert dt.date.fromisoformat(lv.PUBLISHED) > pub                                  # and before set 2.9's
 
 
 def test_the_documents_people_accept_keep_their_own_day_and_the_registry_serves_it():
     from agentvault_registry.routers import legal
     eff27 = dt.date(2026, 12, 26)
-    assert (lv.TERMS_EFFECTIVE, lv.OPERATOR_TERMS_EFFECTIVE) == (eff27.isoformat(), eff27.isoformat())
-    assert lv.TERMS_EFFECTIVE_LABEL == lv.OPERATOR_TERMS_EFFECTIVE_LABEL == label(eff27) == _const(EN, "EFFECTIVE_27")
-    assert re.search(r"effectiveDate: EFFECTIVE_27\b", _page(EN, "terms")) and re.search(r"effectiveDate: EFFECTIVE_27\b", _page(EN, "operators"))
+    assert label(eff27) == _const(EN, "EFFECTIVE_27")                       # set 2.7's day keeps its name (the change log of 2.7 uses it)
+    # the Terms 2.7 and the Operator Terms 1.4 took set 2.9's day (tests/test_legal_set_29_v0685.py): each document is still served with its own
+    assert re.search(r"effectiveDate: EFFECTIVE_29\b", _page(EN, "terms")) and lv.TERMS_EFFECTIVE == lv.OPERATOR_TERMS_EFFECTIVE
     cfg = asyncio.run(legal.legal_config())
-    assert cfg["documents_version"] == "2.8" and cfg["effective_label"] == lv.EFFECTIVE_LABEL
-    assert cfg["documents_effective_label"] == {"terms": label(eff27), "operators": label(eff27)}
-    assert cfg["documents_effective"] == {"terms": eff27.isoformat(), "operators": eff27.isoformat()}
+    assert cfg["documents_version"] == lv.DOCUMENTS_VERSION and cfg["effective_label"] == lv.EFFECTIVE_LABEL
+    assert cfg["documents_effective_label"] == {"terms": lv.TERMS_EFFECTIVE_LABEL, "operators": lv.OPERATOR_TERMS_EFFECTIVE_LABEL}
+    assert cfg["documents_effective"] == {"terms": lv.TERMS_EFFECTIVE, "operators": lv.OPERATOR_TERMS_EFFECTIVE}
 
 
 def test_privacy_411_names_the_ledger_reads_their_windows_and_the_unnamed_parties_in_both_languages():
@@ -151,7 +152,7 @@ def test_the_change_log_lists_2_8_first_through_the_one_day():
     changes = _page(EN, "changes")
     assert changes.index("number: '2.8'") < changes.index("number: '2.7'") < changes.index("number: '2.6'")
     m = re.search(r"number: '2\.8',\s*title: `([^`]+)`(.*?)\n      \},", changes, re.S)
-    assert m and "Privacy Policy 2.6" in m.group(1) and m.group(1).count("${LEGAL_PUBLISHED}") == 2
+    assert m and "Privacy Policy 2.6" in m.group(1) and m.group(1).count("${PUBLISHED_28}") == 2      # set 2.9 lists above it since V0685
     assert "Privacy Policy § 4.11" in m.group(2) and "outside party 1, 2" in m.group(2) and "Nothing is asked again" in m.group(2)
     m27 = re.search(r"number: '2\.7',\s*title: `([^`]+)`", changes)
     assert "${PUBLISHED_27}" in m27.group(1) and "${EFFECTIVE_27}" in m27.group(1)
@@ -214,13 +215,17 @@ def told(monkeypatch):
 
 def test_a_set_that_changes_neither_accepted_document_says_nothing(told):
     from agentvault_registry.services import security_notices as sn
-    # the registry ran the notice under set 2.7 (the old mark held the set's version) and under 2.8's code once: both documents' marks are current
-    told.box["r"] = _Redis({sn._LEGAL_MARK: "2.7"})
+    from agentvault_registry.services import legal_acceptance as la
+    # the registry had announced the newest set either document took its version in (set 2.7 when 2.8 came; set 2.9 since V0685) under the
+    # old mark: the first pass records each document's version and asks nothing, and so does every pass after it
+    newest = max(lv.TERMS_SET_VERSION, lv.OPERATOR_TERMS_SET_VERSION, key=la._version_key)
+    told.box["r"] = _Redis({sn._LEGAL_MARK: newest})
     db = _DB([(6, "2.5")])
     assert asyncio.run(sn.tell_terms_updated(db)) == 0 and db.sql == [], "the first pass records each document's version and asks nothing"
     assert told.box["r"].kv[sn._DOC_MARKS["terms"]] == lv.TOS_VERSION and told.box["r"].kv[sn._DOC_MARKS["operators"]] == lv.OPERATOR_TERMS_SET_VERSION
     assert asyncio.run(sn.tell_terms_updated(_DB([(6, "2.5")]))) == 0 and told == []
-    assert lv.DOCUMENTS_VERSION not in (lv.TOS_VERSION, lv.OPERATOR_TERMS_SET_VERSION)
+    title = re.search(r"number: '2\.8',\s*title: `([^`]+)`", _page(EN, "changes")).group(1)
+    assert "Terms of Service" not in title and "Federation Operator Terms" not in title, "set 2.8 changed neither accepted document"
 
 
 def test_the_terms_moving_tells_who_accepts_them_again_with_their_own_version_and_day(told):
@@ -229,7 +234,7 @@ def test_the_terms_moving_tells_who_accepts_them_again_with_their_own_version_an
     assert asyncio.run(sn.tell_terms_updated(_DB([(6, "2.5"), (7, lv.TOS_VERSION), (8, None)]))) == 2
     (key, type_key, devs, msg), = told
     assert (key, type_key, devs) == (f"legal.terms_updated:terms:{lv.TOS_VERSION}", "legal.terms_updated", (6, 8))
-    assert f"Version {lv.TOS_VERSION} of the Terms takes effect on {lv.TERMS_EFFECTIVE_LABEL}" in msg and lv.EFFECTIVE_LABEL not in msg
+    assert f"Version {lv.TOS_VERSION} of the Terms takes effect on {lv.TERMS_EFFECTIVE_LABEL}" in msg      # since set 2.9 the Terms and the set share one day
 
 
 def test_the_operator_terms_moving_tells_the_bound_accounts_that_have_not_accepted_them(told):
@@ -249,7 +254,7 @@ def test_each_document_names_the_set_it_took_its_version_in():
     version served: the newest change-log entry that names the document names that version, and its number is that set."""
     changes = _page(EN, "changes")
     for doc, version, set_version in (("Terms of Service", lv.TOS_VERSION, lv.TERMS_SET_VERSION),
-                                      ("Federation Operator Terms", "1.3", lv.OPERATOR_TERMS_SET_VERSION)):
+                                      ("Federation Operator Terms", _version(EN, "operators"), lv.OPERATOR_TERMS_SET_VERSION)):
         entries = re.findall(r"number: '([0-9.]+)',\s*title: `[^`]*\(([^`]*)\)`", changes)
         number, names = next((n, t) for n, t in entries if doc in t)
         assert number == set_version and f"{doc} {version}" in names, (doc, number, names)
@@ -268,9 +273,13 @@ def test_a_registry_that_never_announced_the_versions_served_announces_them_on_i
     assert (kv[sn._DOC_MARKS["terms"]], kv[sn._DOC_MARKS["operators"]]) == (lv.TOS_VERSION, lv.OPERATOR_TERMS_SET_VERSION)
 
 
-def test_a_registry_that_announced_set_2_7_seeds_both_marks_and_says_nothing(told):
+def test_a_registry_that_announced_the_newest_set_seeds_both_marks_and_says_nothing(told):
+    """Set 2.7 was the newest set either document took its version in until V0685; since set 2.9 (the Operator Terms 1.4) a registry that announced
+    2.7 tells the bound accounts (tests/test_legal_set_29_v0685.py), and one that announced 2.9 or later seeds both marks silently."""
+    from agentvault_registry.services import legal_acceptance as la
     from agentvault_registry.services import security_notices as sn
-    for old in (lv.TERMS_SET_VERSION, "2.7", "2.10"):
+    newest = max(lv.TERMS_SET_VERSION, lv.OPERATOR_TERMS_SET_VERSION, key=la._version_key)
+    for old in (newest, "2.10"):
         told.box["r"] = _Redis({sn._LEGAL_MARK: old})
         db = _DB([(6, "2.5")])
         assert asyncio.run(sn.tell_terms_updated(db)) == 0 and db.sql == [] and told == [], old

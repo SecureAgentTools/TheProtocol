@@ -23,7 +23,7 @@ from typing import Dict, List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status, Query, Security
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_serializer
 from sqlalchemy import select, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,6 +35,7 @@ from ..event_emitter import get_event_emitter, emit_or_report
 from ..config import settings
 from agentvault_registry.services import reputation_bond as _rb
 from agentvault_registry.services import enforcement_propagation as _ep  # §ENFPROP
+from agentvault_registry.services import a2a_cross_root as _xr  # V0686 86-TX: a payee on a frame of a partner root
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,15 @@ except ImportError:  # pragma: no cover
 
 def _a2a_registry_label() -> str:
     return _os_a2a.getenv("REGISTRY_NAME", "registry")
+
+
+def count_settlement(result: str) -> None:
+    """One settlement's outcome on the counter; a count never disturbs the token it counts."""
+    if _A2A_PROM_AVAILABLE:
+        try:
+            A2A_PAYMENT_SETTLED_TOTAL.labels(result=result, registry=_a2a_registry_label()).inc()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 # Shared httpx client for settlement calls (avoids TCP churn under concurrent load)
@@ -172,6 +182,17 @@ class VerifyResponse(BaseModel):
     expires_at: Optional[str] = None
     status: Optional[str] = None
     error: Optional[str] = None
+    treaty: Optional[Dict[str, Optional[str]]] = Field(None, description=(
+        "Only for a payment to a payee on another network: how the treaty between the two networks stands. `state` is `active` or `draining`; "
+        "`until` names the end of a treaty that is draining: settle before it"))
+
+    @model_serializer(mode="wrap")
+    def _treaty_only_where_there_is_one(self, handler):
+        """Every other token's answer is what it was."""
+        out = handler(self)
+        if isinstance(out, dict) and out.get("treaty") is None:
+            out.pop("treaty", None)
+        return out
 
 
 class SettleRequest(BaseModel):
@@ -415,7 +436,7 @@ def _settlement_message(token_id: str, task_id: Optional[str]) -> str:
     return f"A2A service payment (token={token_id[:8]}, task={task_id or 'n/a'})"
 
 
-def _settlement_record_bodies(receiver_did: str, amount, message: str, local: bool) -> list:
+def _settlement_record_bodies(receiver_did: str, amount, message: str, local: bool, commitment: Optional[dict] = None) -> list:
     """The bodies the transfer endpoint keeps a token's settlement record under (its idempotency body: the request
     model's dump, and on the cross-registry endpoint the backend it ran with). _settle_via_transfer sends the payee,
     the amount and the message to /teg/transfer for a payee on this registry, else to /teg/cross-registry-transfer
@@ -429,8 +450,8 @@ def _settlement_record_bodies(receiver_did: str, amount, message: str, local: bo
         if local:
             return [TEGTransferRequest(receiver_agent_id=receiver_did, amount=str(amount),
                                        message=message).model_dump(mode="json")]
-        base = CrossRegistryTransferRequest(receiver_did=receiver_did, amount=str(amount),
-                                            message=message).model_dump(mode="json")
+        base = CrossRegistryTransferRequest(receiver_did=receiver_did, amount=str(amount), message=message,
+                                            commitment=commitment).model_dump(mode="json")   # V0686 86-TX: and the promise it names
     except ValidationError:
         return []
     return [dict(base, backend=backend) for backend in (None, "2pc")]
@@ -446,6 +467,7 @@ async def _settle_via_transfer(
     db: AsyncSession, message: str = "",
     contract_id: Optional[int] = None,
     idempotency_key: Optional[str] = None,
+    commitment: Optional[dict] = None,
 ) -> Optional[str]:
     """
     Route settlement through existing transfer endpoints.
@@ -457,6 +479,7 @@ async def _settle_via_transfer(
       Full pipeline: 2PC coordination, fee (0.5% receiver TEG), balance sync, events
 
     `idempotency_key` (the token's _settlement_key) rides the inner transfer, which keeps its answer under it.
+    `commitment` (services/a2a_cross_root.commitment): the promise a payment to another network is paid from.
     """
     headers = {"Authorization": f"Bearer {caller_jwt}"}
     if idempotency_key:
@@ -474,6 +497,8 @@ async def _settle_via_transfer(
             body = {"receiver_did": receiver_did, "amount": str(amount)}
             if message:
                 body["message"] = message
+            if commitment:
+                body["commitment"] = commitment
             # V0680 79-RB: a settlement of the payment committed at authorize: this registry's own marker over this key and body, so the
             # regulated act is not checked again after the work was delivered (services/regulated_transfers; /teg/send carries it on)
             from agentvault_registry.services import regulated_transfers as _rt
@@ -534,7 +559,8 @@ async def _settle_via_transfer(
         else:
             # V0680 79-RB: the settlement of the payment committed at authorize carries this registry's own marker
             from agentvault_registry.services import regulated_transfers as _rt
-            _raw, _marked = _rt.settlement_request({"receiver_did": receiver_did, "amount": str(amount), "message": message}, idempotency_key)
+            _raw, _marked = _rt.settlement_request({"receiver_did": receiver_did, "amount": str(amount), "message": message,
+                                                    **({"commitment": commitment} if commitment else {})}, idempotency_key)
             resp = await client.post(
                 "http://localhost:8000/api/v1/teg/cross-registry-transfer",
                 content=_raw,
@@ -642,6 +668,7 @@ async def _process_settlement_async(
     auth_id: str, caller_jwt: str, receiver_did: str,
     amount: Decimal, message: str, contract_id: Optional[int],
     settlement_key: Optional[str] = None,
+    commitment: Optional[dict] = None,
 ):
     """Background task: execute TEG transfer and update token status.
 
@@ -654,7 +681,7 @@ async def _process_settlement_async(
             try:
                 tx_id = await _settle_via_transfer(
                     caller_jwt, receiver_did, amount, db, message, contract_id,
-                    idempotency_key=settlement_key,
+                    idempotency_key=settlement_key, **({"commitment": commitment} if commitment else {}),
                 )
             except SettlementHeld as held:
                 await _put_back_held(db, auth_id, str(held))
@@ -662,6 +689,9 @@ async def _process_settlement_async(
             auth = await db.get(A2APaymentAuthorization, auth_id)
             if not auth:
                 logger.error(f"[A2APay] Background: auth {auth_id} not found")
+                return
+            if _xr.crosses(auth):   # V0686 86-TX: its reservation says what became of it
+                await _xr.after_attempt(db, auth_id, paid=bool(tx_id), tx_id=tx_id)
                 return
             # §DOCSFIX CB-442: the stale-settlement sweep can end the wait while this transfer runs (its clock starts
             # at verification); a transfer that then completes is the payment, recorded, never dropped (a payer
@@ -694,7 +724,7 @@ async def _process_settlement_async(
         try:
             async with AsyncSessionLocal() as db:
                 auth = await db.get(A2APaymentAuthorization, auth_id)
-                if auth and auth.status == A2APaymentStatus.SETTLING.value:
+                if auth and auth.status == A2APaymentStatus.SETTLING.value and not _xr.crosses(auth):
                     auth.status = A2APaymentStatus.FAILED.value
                     await db.commit()
         except Exception:
@@ -738,7 +768,10 @@ async def payee_refusal(db: AsyncSession, did: str) -> Optional[str]:
     then §ENFPROP's enforcement), asked without counting or logging: a preview is not a gate decision. The buy door's
     quote and the public showcase ask this before they offer a paid call, so neither offers a call authorize then
     refuses (the door priced an unbonded agent and enabled Buy; the press met authorize's 403)."""
-    for decide in (_rb.decide, _ep.decide):
+    partner_td, why = await _xr.payee_refusal(db, did)   # V0686 86-TX: asked in place of the bond
+    if why:
+        return why
+    for decide in ((_ep.decide,) if partner_td else (_rb.decide, _ep.decide)):
         _decision, why = await decide(db, did, site="a2a_payee")
         if why:
             return why
@@ -781,7 +814,10 @@ async def authorize_payment(
     from agentvault_registry.services.idempotency import idempotency_lookup, idempotency_store
     # §REPBOND — the PAYEE is the provider: the bond gate applies at authorize time
     # (before the idempotent replay, so a payee that lost its bond is refused fresh).
-    await _rb.gate(db, req.target_agent_did, site="a2a_payee")
+    # V0686 86-TX: a payee homed on a frame of a partner root is asked by that act's switch and the treaty instead of by its bond
+    partner_td = await _xr.admit(db, req.target_agent_did)
+    if partner_td is None:
+        await _rb.gate(db, req.target_agent_did, site="a2a_payee")
     await _ep.gate(db, req.target_agent_did, site="a2a_payee")
     from agentvault_registry.services.idempotency.cache import agent_caller
     me = agent_caller(current_agent.did)   # D6-777: the key is this caller's; a replay carries the payment token
@@ -867,6 +903,9 @@ async def authorize_payment(
     )
     if pending_count and pending_count >= MAX_PENDING_PER_CALLER:
         raise HTTPException(429, f"Too many pending payment authorizations ({MAX_PENDING_PER_CALLER} max)")
+    # V0686 86-TX: the last question, and the only one asked outside: the payee's home ledger keeps room for the payment, or nothing is
+    # authorized (None for a payee on this network)
+    promised = await _xr.promise(db, partner_td, payee_did=req.target_agent_did, purse_did=purse_did, amount=amount, caller_did=caller_did)
 
     # Generate token
     plain_token = _generate_token()
@@ -884,8 +923,11 @@ async def authorize_payment(
         contract_id=req.contract_id,
         idempotency_key=f"a2a-pay-{token_hash[:16]}",
         expires_at=expires,
+        **(promised.columns if promised else {}),
     )
     db.add(auth)
+    if promised:   # the token and its room exist together or not at all
+        await _xr.open_reservation(db, promised)
     await db.commit()
     await db.refresh(auth)
 
@@ -918,6 +960,7 @@ async def authorize_payment(
             "contract_id": req.contract_id,
             "expires_at": expires.isoformat(),
             **({"purse_did": purse_did} if anchored else {}),  # §TWOAGENT G5: the wallet that will pay
+            **(promised.facts if promised else {}),
         },
         idempotency_key=f"a2a-authorized-{auth.id}",  # §BATCH7
     )
@@ -1007,7 +1050,14 @@ async def verify_payment(
         return VerifyResponse(valid=False, error="Token not issued for this agent")
 
     # Mark as consumed on first verify (idempotent — already consumed is fine)
-    if auth.status == A2APaymentStatus.AUTHORIZED.value:
+    treaty = None
+    if _xr.crosses(auth):   # V0686 86-TX: the payee works for the room its own ledger keeps, under the treaty
+        refused, treaty = await _xr.verify(db, auth, now)
+        if refused:
+            _a2a_inc("not_payable")
+            return VerifyResponse(valid=False, error=refused, status=auth.status)
+        expires = auth.expires_at
+    elif auth.status == A2APaymentStatus.AUTHORIZED.value:
         auth.status = A2APaymentStatus.CONSUMED.value
         auth.consumed_at = now
         await db.commit()
@@ -1022,6 +1072,7 @@ async def verify_payment(
         contract_id=auth.contract_id,
         expires_at=expires.isoformat(),
         status=auth.status,
+        treaty=treaty,
     )
 
 
@@ -1069,7 +1120,11 @@ async def settle_payment(
         raise HTTPException(403, "Only the caller (payer) agent can settle this token")
     # §REPBOND — settlement pays for DELIVERED work, so it never refuses (§BUYSERVICE's
     # lesson: a provider that delivered must be paid); it only counts the decision.
-    if _rb.bond_mode() != "off":
+    if _xr.crosses(auth):
+        _rb.cross_root_escrow("a2a_payee")
+        if auth.status != A2APaymentStatus.SETTLED.value and await _xr.settle_from_row(db, auth.id):
+            await db.refresh(auth)   # it was paid, and its token did not say so yet
+    elif _rb.bond_mode() != "off":
         await _rb.gate(db, auth.target_agent_did, site="a2a_payee", mode="shadow")
     if _ep.propagation_mode() != "off":
         await _ep.gate(db, auth.target_agent_did, site="a2a_payee", mode="shadow")
@@ -1101,6 +1156,8 @@ async def settle_payment(
                    A2APaymentAuthorization.status.in_([A2APaymentStatus.CONSUMED.value, A2APaymentStatus.AUTHORIZED.value]))
             .values(status=A2APaymentStatus.RELEASED.value, **_task)
         )
+        if rel.rowcount and _xr.crosses(auth):
+            await _xr.given_up(db, auth.id)
         await db.commit()
         if rel.rowcount == 0:
             await db.refresh(auth)
@@ -1129,6 +1186,8 @@ async def settle_payment(
     # and settles once the hold ends (the TEG refuses the debit itself; this says so before the settlement runs detached)
     from agentvault_registry.services import funds_hold as _fh
     await _fh.payout_gate(db, purse_did, auth.target_agent_did, "a2a_settle")
+    if _xr.crosses(auth):   # V0686 86-TX: and can it be paid from its reservation now? Before the claim, too
+        await _xr.before_settle(db, auth, purse_did)
 
     # ── ASYNC FIRE-AND-FORGET SETTLEMENT ─────────────────────────────────
     # Mark token as SETTLING and return immediately (~30ms).
@@ -1165,6 +1224,7 @@ async def settle_payment(
         message=_settlement_message(auth.id, req.task_id),
         contract_id=auth.contract_id,
         settlement_key=_settlement_key(auth.id, token_hash),   # the token's hash: the row was found by it
+        **({"commitment": _xr.commitment(auth.id)} if _xr.crosses(auth) else {}),
     ))
 
     logger.info(f"[A2APay] Settling (async): {auth.caller_did} → {auth.target_agent_did} {auth.amount} AVT")
@@ -1205,7 +1265,10 @@ async def release_payment(
     if auth.status not in (A2APaymentStatus.AUTHORIZED.value,):
         raise HTTPException(400, f"Cannot release token in status: {auth.status}")
 
-    auth.status = A2APaymentStatus.RELEASED.value
+    if _xr.crosses(auth):   # V0686 86-TX: with the room kept for it
+        await _xr.release(db, auth)
+    else:
+        auth.status = A2APaymentStatus.RELEASED.value
     await db.commit()
     if _A2A_PROM_AVAILABLE:
         A2A_PAYMENT_RELEASED_TOTAL.labels(registry=_a2a_registry_label()).inc()
@@ -1256,7 +1319,10 @@ async def release_payment_by_id(
     if auth.status not in (A2APaymentStatus.AUTHORIZED.value,):
         raise HTTPException(400, f"Cannot release token in status: {auth.status}")
 
-    auth.status = A2APaymentStatus.RELEASED.value
+    if _xr.crosses(auth):   # V0686 86-TX: with the room kept for it
+        await _xr.release(db, auth)
+    else:
+        auth.status = A2APaymentStatus.RELEASED.value
     await db.commit()
     if _A2A_PROM_AVAILABLE:
         A2A_PAYMENT_RELEASED_TOTAL.labels(registry=_a2a_registry_label()).inc()

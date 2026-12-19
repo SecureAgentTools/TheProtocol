@@ -1,6 +1,7 @@
 """V0685 85-LA2: GET /api/v1/agent-cards/discover?selection=landing answers the landing page's own selection: the
 admin's pins the public population holds, then the rule's picks (this registry's agents, answerable and alive in the
-last 24 hours, no session agent, one per developer), as the whole page in that order, the same for every viewer.
+last 24 hours, one per developer, the one with the most settled Guild orders first; V0686 86-LS: a session's agent is
+taken like any other), as the whole page in that order, the same for every viewer.
 /explore's request (no selection) runs the statements it ran before. The route is called with a database that records
 every statement and answers the selection's two reads. RED on 43a92ea8f: the route had no selection.
 """
@@ -134,8 +135,8 @@ def test_the_page_is_the_selection_in_its_order_pins_first(admin_viewer):
     sql, params = _page(db)
     assert "WHERE agent_did IN" in sql
     order = [params[k] for k in sorted((k for k in params if k.startswith("landing") and k[7:].isdigit()), key=lambda k: int(k[7:]))]
-    # C and A pinned in that order (A's developer then passes B over), D's session card passed over, E and F taken
-    assert order == [C, A, E, F]
+    # C and A pinned in that order (A's developer then passes B over), D's session card taken like any other, E and F after it
+    assert order == [C, A, D, E, F]
     assert params["landing_dids"] == order
     assert "ORDER BY CASE agent_did WHEN :landing0 THEN 0 WHEN :landing1 THEN 1" in sql
 
@@ -164,7 +165,7 @@ def test_the_selection_takes_no_filter_sort_or_offset():
 
 
 def test_an_empty_selection_is_an_empty_page():
-    db = _DB(pins=None, candidates=[cand(A, 1, card=SESSION)],
+    db = _DB(pins=None, candidates=[cand(A, None), cand(B, 5, local=False)],   # no developer, a mirror: neither is taken
              facets=[{"origin": None, "count": 500, "live_24h": 3, "paid": 0}])
     out = _discover(db, selection="landing")
     sql, params = _page(db)
@@ -192,3 +193,55 @@ def test_explore_runs_the_statements_it_ran_before():
     assert "agent_did IN" not in sql
     assert "selection" not in out["applied_filters"]
     assert params["page_limit"] == 30
+
+
+# ---- V0686 86-LS and 86-LS2: the candidates come most settled Guild orders first ----
+
+def test_the_candidates_statement_reads_the_workers_settled_orders_of_the_window_and_orders_by_them_first():
+    from agentvault_registry.services import landing_selection as ls
+    db = _DB()
+    _discover(db, selection="landing")
+    sql, params = _one(db, "the landing selection: the rule's candidates")
+    # the count: a grouped read of the Guild's table, the worker's, settled, inside the window (the module names each piece once)
+    assert ls.SETTLED_JOIN_SQL in sql and ls.SETTLED_SELECT_SQL in sql
+    assert params["landing_days"] == ls.SETTLED_DAYS == 30
+    # it is a LEFT JOIN: an agent with no settled work is still a candidate
+    assert "LEFT JOIN (SELECT worker_did" in sql
+    # the order: the count first, discover's own order between equals, and the cut at LIMIT keeps what the order kept
+    order = sql[sql.rindex("ORDER BY"):]   # the statement's own: the CTE above it has its own ORDER BY
+    assert order.startswith("ORDER BY settled_30d DESC, is_live DESC") or order.startswith("ORDER BY settled_30d DESC, is_bonded DESC"), order[:90]
+    assert sql.index("ORDER BY settled_30d DESC") < sql.index("LIMIT :landing_candidates")
+    # what the rule asked before it still asks: this registry's agents with a developer, answerable, alive in 24 hours
+    assert "WHERE is_local AND developer_id IS NOT NULL" in sql
+    assert params["answerable_only"] is True and params["active_24h"] is True
+
+
+def test_the_proven_order_between_equals_is_discovers_own_not_a_second_copy(monkeypatch):
+    # with proof scores present the candidates' order is the proven formula's, behind the count: one source for the order
+    from agentvault_registry.services import track_record as tr
+
+    async def scores(_db):
+        return {A: 3.0, B: 1.0}
+    monkeypatch.setattr(tr, "track_record_scores", scores)
+    db = _DB()
+    _discover(db, selection="landing")
+    sql, params = _one(db, "the landing selection: the rule's candidates")
+    assert "ORDER BY settled_30d DESC, ((CASE agent_did WHEN :prd0 THEN CAST(:prs0 AS float)" in sql
+    assert params["prd0"] == A and params["prs0"] == 3.0
+
+
+def test_the_selection_parameter_says_the_new_rule():
+    desc = " ".join(inspect.signature(ac.discover_agent_cards).parameters["selection"].default.description.split())
+    assert "settled the most Guild orders as the worker in the last 30 days" in desc
+    assert "a session's agent among them" in desc
+    assert "no session" not in desc
+    # what did not change is still said
+    assert "alive in the last 24 hours" in desc and "one per developer" in desc and "pinned" in desc
+
+
+def test_explore_runs_no_settled_count_of_its_own():
+    # (the proven sort reads the Guild's table for its scores, as it did: only the landing's count is new)
+    db = _DB()
+    _discover(db, sort="proven")
+    assert not [s for s, _p in db.statements if "landing_settled" in s or "settled_30d" in s or "landing_days" in s]
+    assert not [p for _s, p in db.statements if "landing_days" in p]

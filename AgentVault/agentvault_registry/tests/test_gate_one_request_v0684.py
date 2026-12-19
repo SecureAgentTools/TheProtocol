@@ -204,8 +204,10 @@ class _Redis:
 def pay(monkeypatch):
     """The authorize route up to the liability gate: the gate records what it is asked and refuses (403)."""
     from agentvault_registry.routers import a2a_payment as ap
+    from tests._doubles import no_partner_frames
     redis = _Redis()
     asked = []
+    no_partner_frames(monkeypatch)
 
     async def no_gate(*a, **k):
         return None

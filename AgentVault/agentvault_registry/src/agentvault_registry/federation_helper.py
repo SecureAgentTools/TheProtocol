@@ -259,6 +259,11 @@ async def query_all_peers(
     stmt = select(models.PeerRegistry).filter(models.PeerRegistry.status == "ACTIVE")
     result = await db.execute(stmt)
     peers = result.scalars().all()
+    # V0686 86-PJ: a frame of a partner root is not a member of this federation: the agent-card feed is outside its treaty
+    # (core/mtls_auth.PARTNER_FEDERATION_ROUTES), so it is not asked, and its answer would be a refusal that said nothing
+    # about the corridor. Its reachability is its registry card's (federation_sync._sync_registry_card).
+    from agentvault_registry.services.federation_reachability import is_partner_corridor
+    peers = [p for p in peers if not is_partner_corridor(p)]
     
     logger.info(f"[FEDERATION QUERY] Found {len(peers)} active peer registries")
     for peer in peers:

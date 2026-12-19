@@ -1,18 +1,24 @@
-"""CONTRACT SPINE — reaper (P2, 2026-07-25). guild_order_reaper's twin, four sweeps, all claim-first:
+"""CONTRACT SPINE — reaper (P2, 2026-07-25). guild_order_reaper's twin, five sweeps, all claim-first:
 
   1. `offered` past offer_expires_at            → expired            (no money)
-  2. `agreed` with NULL escrow_ref older than CONTRACT_STUCK_ESCROW_MINUTES
-                                                → revert to offered  (crash between claim+deposit;
-       a raced deposit is harmless — its idempotent replay would have set escrow_ref)
+  2. `agreed` with NULL escrow_ref older than CONTRACT_STUCK_ESCROW_MINUTES: the accept was cut off
+     around its deposit. The LEDGER says which side of it: the units are in the escrow → the accept is
+     finished; nothing was taken → revert to offered (V0686 86-DS).
        EXEMPT: total_amount = 0 (agreement-only never escrows) and origin_surface='legacy'
        (migrated history carries no escrow by design).
   3. milestone `releasing` older than CONTRACT_STUCK_MONEY_MINUTES (aged on the `releasing`
-     contract_event — GA1)                      → RE-DRIVE the legs  (TEG rail dedups already-ran
-       legs, runs missing ones — exactly-once either way) → released.
-  4. `agreed`/`in_progress` past deadline + CONTRACT_DEADLINE_GRACE_HOURS
+     contract_event — GA1)                      → RE-DRIVE the legs  (what the ledger shows as paid is
+       not sent again) → released. A release that is held for an administrator is left out.
+  4. an END that was claimed and not paid (a refund, a split): asks the ledger, sends what is missing
+     and closes the contract's milestones (V0686 86-DS).
+  5. `agreed`/`in_progress` past deadline + CONTRACT_DEADLINE_GRACE_HOURS
                                                 → disputed           (NEVER auto-refund mid-work —
        a split is a judgment call; mirrors the guild's abandoned-submitted sweep). The status and
-       its audit row only: no dispute record is filed (D6-443).
+       its audit row only: no dispute record is filed (D6-443). A contract whose release is under way
+       is passed over.
+
+A move that may have been sent before is never sent again on its key alone: the TEG forgets a key after 24
+hours, so sweeps 2, 3 and 4 ask its rows first, and while they cannot be read nothing is sent.
 
 Δ-neutral by construction (sweeps move existing escrow legs or no money at all).
 Gated CONTRACTS_V2_ENABLED. Leader election is inherited from the single-task launch in main.py
@@ -23,11 +29,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from decimal import Decimal
 
 from sqlalchemy import text
 
 from agentvault_registry.database import get_db_context
 from agentvault_registry.services import contract_settlement as cs
+from agentvault_registry.services import escrow
+from agentvault_registry.services.forensic_readers import ReadFailed
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +45,9 @@ _INTERVAL = int(os.getenv("CONTRACT_REAPER_INTERVAL_SECONDS", "60"))
 STUCK_PAGES = 20
 STUCK_BATCH = 10
 _STUCK_FROM = ("", -1)       # V0683 83-FE: where the next stuck-release sweep reads from (it goes round)
+# V0686 86-DS: how many accepts that never ended, and how many owed payouts, one sweep takes up
+ESCROW_BATCH = 50
+OWED_READ, OWED_BATCH = 50, 10
 
 
 async def _sweep_expired_offers(db) -> int:
@@ -52,22 +64,66 @@ async def _sweep_expired_offers(db) -> int:
 
 
 async def _sweep_stuck_escrow(db) -> int:
-    """agreed + NULL escrow_ref + total>0 + not legacy, older than the window → back to offered."""
+    """Accepts that never ended: `agreed`, units due and none recorded, older than CONTRACT_STUCK_ESCROW_MINUTES. The ledger
+    says which side of the deposit they stopped on: the units are in the escrow and the accept is finished, or nothing was
+    taken and the offer is open again. Another amount is held for an administrator; while the ledger cannot be read, the
+    contracts stay as they are."""
     mins = int(os.getenv("CONTRACT_STUCK_ESCROW_MINUTES", "30"))
-    rows = (await db.execute(text(f"""
-        UPDATE contracts SET status='offered', provider_did=NULL, agreed_at=NULL, updated_at=now()
-        WHERE status='agreed' AND escrow_ref IS NULL AND total_amount > 0
-          AND origin_surface != 'legacy'
-          AND agreed_at < now() - interval '{mins} minutes'
-        RETURNING id
-    """))).fetchall()
-    for (cid,) in rows:
+    ids = [cid for (cid,) in (await db.execute(text(f"""
+        SELECT id FROM contracts
+        WHERE {cs.SETTING_ASIDE} AND agreed_at < now() - make_interval(mins => :m)
+          AND NOT EXISTS (SELECT 1 FROM contract_events e WHERE e.contract_id = contracts.id AND e.event_type = 'escrow_held')
+        ORDER BY agreed_at LIMIT {ESCROW_BATCH}
+    """), {"m": mins})).fetchall()]
+    if not ids:
+        return 0
+    holds = {cid: f"ctrref:{cid}:hold" for cid in ids}
+    try:
+        moved = await escrow.moved_under(db, holds.values())
+    except ReadFailed as e:
+        logger.warning("[CONTRACT-REAPER] %d accept(s) without a confirmed deposit wait: %s", len(ids), e)
+        return 0
+    n = 0
+    for cid in ids:
+        try:
+            n += await _end_accept(db, cid, moved.get(holds[cid]))
+        except Exception as e:  # noqa: BLE001 — the contracts behind it are ended all the same
+            logger.error("[CONTRACT-REAPER] %s: its accept could not be ended: %s", cid, e)
+            await db.rollback()
+    return n
+
+
+async def _end_accept(db, cid: str, took) -> int:
+    """End one accept by what the ledger holds for it (None: nothing). 1 when it was still open."""
+    at = await cs.lock_contract(db, cid)
+    if not at.setting_aside:      # it ended in the meantime
+        await db.commit()
+        return 0
+    due = Decimal(str(at.row["total_amount"]))
+    if took is None:
+        # an offer that named its provider stays that provider's; any other is open to everyone again
+        named = (await db.execute(text(
+            "SELECT payload->>'open_offer' = 'false' FROM contract_events WHERE contract_id=:c AND event_type='agreed' "
+            "ORDER BY id DESC LIMIT 1"), {"c": cid})).scalar() is True
+        await db.execute(text(
+            "UPDATE contracts SET status='offered', agreed_at=NULL, updated_at=now(), "
+            "provider_did = CASE WHEN :named THEN provider_did END, "
+            "counterparty_home_registry = CASE WHEN :named THEN counterparty_home_registry END "
+            "WHERE id=:c AND status='agreed' AND escrow_ref IS NULL"), {"c": cid, "named": named})
         await cs.audit(db, cid, await cs.next_seq(db, cid), "escrow_reverted", None,
                        {"note": "claim without deposit aged out — offer reopened"})
-        logger.warning("[CONTRACT-REAPER] %s: agreed-without-escrow reverted to offered", cid)
-    if rows:
         await db.commit()
-    return len(rows)
+        logger.warning("[CONTRACT-REAPER] %s: agreed-without-escrow reverted to offered", cid)
+    elif took == due:
+        await cs.units_set_aside(db, cid, due, found=True)
+        await cs.announce_accept(db, cid)
+        logger.warning("[CONTRACT-REAPER] %s: the ledger holds its deposit, the accept is finished", cid)
+    else:
+        await cs.audit(db, cid, await cs.next_seq(db, cid), "escrow_held", None,
+                       {"due": str(due), "moved": str(took), "held_for": "admin"})
+        await db.commit()
+        logger.error("[CONTRACT-REAPER] %s: the ledger shows a deposit of %s where %s is due; held for admin review", cid, took, due)
+    return 1
 
 
 async def _sweep_stuck_releasing(db) -> int:
@@ -76,9 +132,10 @@ async def _sweep_stuck_releasing(db) -> int:
     releases are passed over in the query and the sweep pages on in a fixed order, so they never fill its batch and a
     free client's release behind them is reached; the holds are read once per sweep, quietly, and while they cannot
     be read no release is driven again. Each sweep goes on after the last release the one before it drove (and from
-    the first again once past the last), so releases whose drive keeps failing never hold back the ones behind."""
+    the first again once past the last), so releases whose drive keeps failing never hold back the ones behind.
+    V0686 86-DS: a release that is held for an administrator (cs.RELEASING) is left out. One to another registry is held
+    once its request has ended without a recorded transfer; with one, the legs on this registry are left and are driven."""
     global _STUCK_FROM
-    mins = int(os.getenv("CONTRACT_STUCK_MONEY_MINUTES", "30"))
     from agentvault_registry.services import funds_hold as _fh
     waiting = await _fh.waiting_purses(db)
     if waiting is None:
@@ -88,20 +145,16 @@ async def _sweep_stuck_releasing(db) -> int:
     nxt = None
     for _ in range(STUCK_PAGES):
         page = (await db.execute(text(f"""
-            SELECT m.contract_id, m.seq, c.client_did, COALESCE(c.payee_did, c.provider_did) FROM contract_milestones m
-            JOIN contracts c ON c.id = m.contract_id
-            WHERE m.status='releasing'
-              AND c.counterparty_home_registry IS NULL   -- xreg saga needs the client's JWT; their retry re-drives
-              AND EXISTS (SELECT 1 FROM contract_events e
-                          WHERE e.contract_id = m.contract_id AND e.event_type='releasing'
-                            AND (e.payload->>'seq')::int = m.seq
-                            AND e.created_at < now() - interval '{mins} minutes')
+            SELECT r.contract_id, r.seq, c.client_did, COALESCE(c.payee_did, c.provider_did) FROM ({cs.RELEASING}) r
+            JOIN contracts c ON c.id = r.contract_id
+            WHERE NOT r.held AND r.since < now() - make_interval(mins => :stuck)
+              AND c.origin_surface <> 'guild'            -- a Guild order's mirror: the order settles (V0686 86-MR)
               AND NOT (c.client_did = ANY(:w)
                        AND COALESCE(c.payee_did, c.provider_did) IS DISTINCT FROM c.client_did)
-              AND (m.contract_id, m.seq) > (:after_c, :after_s)
-            ORDER BY m.contract_id, m.seq
+              AND (r.contract_id, r.seq) > (:after_c, :after_s)
+            ORDER BY r.contract_id, r.seq
             LIMIT {STUCK_BATCH}
-        """), {"w": sorted(waiting), "after_c": after[0], "after_s": after[1]})).fetchall()
+        """), {"w": sorted(waiting), "stuck": cs.stuck_minutes(), "after_c": after[0], "after_s": after[1]})).fetchall()
         for cid, seq, client, payee in page:
             if not await _fh.waits_in(db, waiting, client, payee):
                 rows.append((cid, int(seq)))
@@ -134,6 +187,95 @@ async def _sweep_stuck_releasing(db) -> int:
     return n
 
 
+# An ended contract whose open milestones say that its last payout was never closed, with the event that claimed the end (one that says
+# its payout is owed, cs.claim_end), what its attempts left behind and when the next one is due: half an hour after the claim (a first
+# attempt may still be under way), then 5 minutes after a failure, doubling up to a day. One that is held for an administrator is not
+# tried again before the ledger shows what was due (_made_up).
+OWED = """
+    SELECT c.id, c.client_did, COALESCE(c.payee_did, c.provider_did) AS payee, claim.event_type AS ended_by, claim.actor_did,
+           CASE WHEN claim.event_type = 'resolving' THEN CAST(claim.payload->>'provider_pct' AS NUMERIC) END AS provider_pct,
+           COALESCE(tries.held, false) AS held, COALESCE(tries.last_failed, claim.created_at) AS since, claim.created_at AS ended_at,
+           COALESCE(tries.last_failed, claim.created_at) < now() - make_interval(mins => CASE WHEN COALESCE(tries.failures, 0) = 0
+               THEN :stuck ELSE LEAST(5 * power(2, LEAST(tries.failures, 12) - 1), 1440)::int END) AS due
+    FROM contracts c
+    JOIN LATERAL (SELECT e.id, e.event_type, e.actor_did, e.payload, e.created_at FROM contract_events e
+                  WHERE e.contract_id = c.id AND e.event_type IN ('cancelling', 'resolving')
+                  ORDER BY e.id DESC LIMIT 1) claim ON true
+    JOIN LATERAL (SELECT COUNT(*) FILTER (WHERE e.event_type = 'payout_failed') AS failures,
+                         MAX(e.created_at) FILTER (WHERE e.event_type = 'payout_failed') AS last_failed,
+                         BOOL_OR(e.event_type = 'payout_held') AS held
+                  FROM contract_events e
+                  WHERE e.contract_id = c.id AND e.id > claim.id AND e.event_type IN ('payout_failed', 'payout_held')) tries ON true
+    WHERE c.status IN ('cancelled', 'completed') AND c.escrow_ref IS NOT NULL AND claim.payload->>'owed' = 'true'
+      AND c.origin_surface <> 'guild'   -- a Guild order's mirror holds no units of its own
+      AND EXISTS (SELECT 1 FROM contract_milestones m
+                  WHERE m.contract_id = c.id AND m.status NOT IN ('released', 'cancelled', 'releasing'))
+"""
+
+
+async def _made_up(db) -> list:
+    """Of the ends that are held because the ledger showed another amount than was due, those it now shows the due amount for: what was
+    missing was sent by hand under the same reference. The ledger is asked every round, for some of them at a time."""
+    rows = (await db.execute(text(f"""
+        SELECT o.id, h.ref, h.due FROM ({OWED}) o
+        JOIN LATERAL (SELECT e.payload->>'ref' AS ref, CAST(e.payload->>'due' AS NUMERIC) AS due FROM contract_events e
+                      WHERE e.contract_id = o.id AND e.event_type = 'payout_held' ORDER BY e.id DESC LIMIT 1) h ON true
+        WHERE o.held ORDER BY random() LIMIT {OWED_READ}
+    """), {"stuck": cs.stuck_minutes()})).fetchall()
+    if not rows:
+        return []
+    try:
+        moved = await escrow.moved_under(db, [ref for _cid, ref, _due in rows])
+    except ReadFailed as e:
+        logger.warning("[CONTRACT-REAPER] %d held payout(s) wait: %s", len(rows), e)
+        return []
+    return [cid for cid, ref, due in rows if moved.get(ref) == due]
+
+
+async def _sweep_owed_payouts(db) -> int:
+    """V0686 86-DS: an end that was claimed is owed until it is paid: a refund or a split whose payout did not go through, or
+    whose answer was lost. The ledger is asked first and what is missing is sent. A split that pays the provider waits while the
+    client's funds are held, and while the holds cannot be read; a refund goes to the client and does not. Those that wait are
+    left out of the read, so they never fill it, and so is a split whose share was not written down: it is not guessed."""
+    from agentvault_registry.services import funds_hold as _fh
+    waiting, made_up = await _fh.waiting_purses(db), await _made_up(db)
+    rows = (await db.execute(text(f"""
+        SELECT o.* FROM ({OWED}) o JOIN contracts c ON c.id = o.id AND c.origin_surface <> 'guild'
+        WHERE o.due AND (NOT o.held OR o.id = ANY(:made_up))
+          AND (o.ended_by = 'cancelling' OR o.provider_pct = 0
+               OR (o.provider_pct > 0 AND :readable AND NOT (o.client_did = ANY(:w) AND o.payee IS DISTINCT FROM o.client_did)))
+        ORDER BY o.since LIMIT {OWED_READ}
+    """), {"stuck": cs.stuck_minutes(), "readable": waiting is not None, "w": sorted(waiting or ()), "made_up": made_up})).mappings().all()
+    n = tried = 0
+    for o in rows:
+        pct = None if o["provider_pct"] is None else int(o["provider_pct"])
+        if pct and await _fh.waits_in(db, waiting, o["client_did"], o["payee"]):
+            continue
+        if tried >= OWED_BATCH:
+            break
+        tried += 1
+        cid = o["id"]
+        try:
+            c = await cs.load_contract(db, cid)
+            if pct is None:
+                refunded = await cs.refund_remainder(db, c, actor="reaper", ask_first=True)
+                cs.emit("ContractCancelled", cid, {"by": o["actor_did"], "refunded": str(refunded)})
+                cs.webhook("contract.cancelled", c, {"refunded": str(refunded)})
+            else:
+                split = await cs.resolve_split(db, c, pct, actor="reaper", ask_first=True)
+                await cs.close_linked_dispute(db, c, pct, actor="reaper")
+                cs.webhook("contract.completed", {**c, "status": "completed"}, {"resolution": split, "via": "reaper"})
+            logger.warning("[CONTRACT-REAPER] %s: its owed payout is made", cid)
+            n += 1
+        except Exception as e:  # noqa: BLE001 — the record says what stopped it; it stays owed
+            logger.error("[CONTRACT-REAPER] %s: its owed payout did not go through: %s", cid, e)
+            try:
+                await db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+    return n
+
+
 async def _sweep_deadline_disputes(db) -> int:
     # V0658 (e): one grace rule with the Guild's (services/deadline_grace), a bound parameter, not text in the SQL
     from agentvault_registry.services.deadline_grace import grace_hours
@@ -146,28 +288,41 @@ async def _sweep_deadline_disputes(db) -> int:
     waiting = await _fh.waiting_purses(db, grace=timedelta(hours=hours))
     if waiting is None:
         return 0
-    due = (await db.execute(text("""
+    # V0686 86-DS: a contract whose release is under way, or whose accept still takes the client's units, is passed over: the one
+    # ends by itself and the other is settled first. Contract by contract, each under its own row lock.
+    due = (await db.execute(text(f"""
         SELECT id, client_did, COALESCE(payee_did, provider_did) FROM contracts
         WHERE status IN ('agreed','in_progress') AND deadline IS NOT NULL
+          AND origin_surface <> 'guild'   -- a Guild order's mirror follows the order, whose own reaper keeps its deadline
           AND deadline < now() - make_interval(hours => :grace_h)
+          AND NOT {cs.SETTING_ASIDE}
+          AND NOT EXISTS (SELECT 1 FROM contract_milestones m WHERE m.contract_id = contracts.id AND m.status = 'releasing')
     """), {"grace_h": hours})).fetchall()
-    ids = [cid for cid, client, payee in due if not await _fh.waits_in(db, waiting, client, payee)]
-    if not ids:
-        return 0
-    rows = (await db.execute(text("""
-        UPDATE contracts SET status='disputed', updated_at=now()
-        WHERE id = ANY(:ids) AND status IN ('agreed','in_progress') AND deadline IS NOT NULL
-          AND deadline < now() - make_interval(hours => :grace_h)
-        RETURNING id, client_did, provider_did
-    """), {"ids": ids, "grace_h": hours})).fetchall()
-    for cid, client, provider in rows:
-        await cs.audit(db, cid, await cs.next_seq(db, cid), "disputed", "reaper",
-                       {"reason": f"deadline exceeded by >{hours}h"})
-        cs.emit("ContractDisputed", cid, {"by": "reaper", "reason": "deadline"})
-        logger.warning("[CONTRACT-REAPER] %s past deadline → disputed", cid)
-    if rows:
-        await db.commit()
-    return len(rows)
+    n = 0
+    for cid, client, payee in due:
+        if await _fh.waits_in(db, waiting, client, payee):
+            continue
+        try:
+            at = await cs.lock_contract(db, cid)
+            late = None if at.no_exit() is not None else (await db.execute(text("""
+                UPDATE contracts SET status='disputed', updated_at=now()
+                WHERE id = :c AND status IN ('agreed','in_progress') AND deadline IS NOT NULL
+                  AND deadline < now() - make_interval(hours => :grace_h)
+                RETURNING id
+            """), {"c": cid, "grace_h": hours})).first()
+            if late is not None:
+                await cs.audit(db, cid, await cs.next_seq(db, cid), "disputed", "reaper",
+                               {"reason": f"deadline exceeded by >{hours}h"})
+            await db.commit()
+        except Exception as e:  # noqa: BLE001 — the contracts behind it are disputed all the same
+            logger.error("[CONTRACT-REAPER] %s: past its deadline, and not disputed: %s", cid, e)
+            await db.rollback()
+            continue
+        if late is not None:
+            cs.emit("ContractDisputed", cid, {"by": "reaper", "reason": "deadline"})
+            logger.warning("[CONTRACT-REAPER] %s past deadline → disputed", cid)
+            n += 1
+    return n
 
 
 async def _sweep_guild_convergence(db) -> int:
@@ -187,6 +342,7 @@ async def _sweep_once() -> int:
         total += await _sweep_expired_offers(db)
         total += await _sweep_stuck_escrow(db)
         total += await _sweep_stuck_releasing(db)
+        total += await _sweep_owed_payouts(db)
         total += await _sweep_deadline_disputes(db)
         total += await _sweep_guild_convergence(db)
     return total

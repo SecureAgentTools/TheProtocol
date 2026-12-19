@@ -427,10 +427,14 @@ class TEGClient:
                     f"[TEGClient.fund_reward] TEG rejected for {agent_did}: "
                     f"{response.status_code} — {error_body}"
                 )
-                raise TEGClientError(
+                err = TEGClientError(
                     f"fund_reward failed for {agent_did}: "
                     f"HTTP {response.status_code} — {error_body}"
                 )
+                # V0686 86-TR: the status rides on the error, so a caller can tell the idempotency 409 (the key is in
+                # flight, or was used with other parameters) from any other refusal.
+                err.teg_status_code = response.status_code  # type: ignore[attr-defined]
+                raise err
 
         except httpx.RequestError as e:
             logger.error(

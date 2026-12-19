@@ -34,6 +34,10 @@ import * as i18n from '@/composables/useI18n'
 import * as registryConfig from '@/composables/useRegistryConfig'
 import { STATS_POLL_MS, STATUS_POLL_MS, __resetStoryLive } from '@/composables/landing/useStoryLive'
 import StoryHero from './StoryHero.vue'
+import { requireNoMountsLeft } from '@/test/noMountsLeft'
+
+// each test leaves nothing mounted (V0686 86-VF)
+requireNoMountsLeft(afterEach)
 
 const config = (registryConfig as unknown as { __config: { value: Record<string, unknown> } }).__config
 const locale = (i18n as unknown as { __locale: { value: string } }).__locale

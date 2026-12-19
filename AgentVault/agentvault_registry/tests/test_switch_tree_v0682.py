@@ -329,7 +329,7 @@ VALUES = [None, "", "true", "false", "1", "0", "yes", "no", "on", "off", "shadow
 
 def _readers():
     from agentvault_registry import agent_authz, opa_client, opa_shadow
-    from agentvault_registry.background_tasks import gateway_float_keeper, swarm_scanner
+    from agentvault_registry.background_tasks import gateway_float_keeper, reactor_poller, swarm_scanner
     from agentvault_registry.core.registry_environment import registry_environment
     from agentvault_registry.middleware import readonly_mode
     from agentvault_registry.routers import liability, operator_applications, teg_integration
@@ -387,6 +387,7 @@ def _readers():
         "LANDING_PAGE": landing_page.landing_page,                         # V0685 85-LB1: which landing page the console shows
         "SLASH_ATTESTATION_MODE": slash_attestation_mode,                  # V0685 85-SR: a slash's attestation reduction
         "MCP_LEARNED_TOOLSETS": learned_toolsets.enabled,                   # V0685 85-MD: off for the word off alone
+        "REACTOR_SHARED_POLLER": reactor_poller.switch_on,                  # V0686 86-E1: one shared poll per process; off, false, 0 or no gives each reactor its own
     }
 
 

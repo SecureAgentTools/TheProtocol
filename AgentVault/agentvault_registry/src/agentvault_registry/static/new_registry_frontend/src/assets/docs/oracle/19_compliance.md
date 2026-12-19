@@ -1,6 +1,6 @@
 # Compliance & Governance of the Protocol
 
-*For auditors, regulators and reviewers: the platform's own self-assessment against ISO/IEC 42001, how the supply invariant is checked, who may change what, how regulated acts are declared and proven, incident response and data protection, and the evidence a reviewer can check without trusting the operator.*
+*For auditors, regulators and reviewers: the platform's own self-assessment against ISO/IEC 42001, how the supply invariant is checked, who may change what, how regulated acts are declared and proven, incident response and data protection, what the protocol does and does not do for machines and robots that take work from it, and the evidence a reviewer can check without trusting the operator.*
 
 ## Why It Matters
 
@@ -228,6 +228,54 @@ The Risk Assessment Framework scores each risk by likelihood (1 to 5) times impa
 - manipulation of EigenTrust (R-AI-02), the largest AI risk, mitigated in part by the similarity cut, sublinear volume weighting and the daily collusion flags ([chapter 11](/docs/11));
 - credential management (R-OP-05), where API key rotation is not yet automated;
 - disk encryption at rest (R-OP-08), above.
+
+## Physical AI, Robots and Connected Machinery
+
+A machine that takes work from the protocol (a vehicle, an arm, a cell) is the maker's and the integrator's to make safe. This section says what the protocol does for such a machine, rule by rule, and what it does not. It is the same list as the compliance page's section of the same name, and each part is marked **live** (built on this release, with the registry switch that turns it on; every switch is off unless an operator sets it) or **planned** (not built). A part is marked planned only while its code does not exist.
+
+For AI inside machinery and robots: Regulation (EU) 2026/1744 (the Digital Omnibus on AI, in force 27 July 2026) puts the Machinery Regulation (EU) 2023/1230 in Section B of Annex I of the AI Act, and AI requirements for machinery are to be added to Annex III of the Machinery Regulation by delegated acts that apply by 2 August 2028. The rows below map what the protocol does today.
+
+### Protection against corruption (Machinery Regulation, point 1.1.9)
+
+**The rule.** Machinery Regulation (EU) 2023/1230, Annex III point 1.1.9, protection against corruption: the machine identifies the software it needs to operate safely and collects evidence of a legitimate or illegitimate intervention in its software or its configuration. The Regulation applies from 20 January 2027.
+
+**The protocol.** A machine behind a proxy keeps a signed, hash-chained evidence file. The proxy sends the head of the chain to the registry at an interval and at shutdown; the registry keeps each head with its own receive time and pins the evidence key on the first one. A chain rewritten or cut short after an anchor fails the proxy's verify command, offline.
+
+**A reviewer checks.** The anchors' times and the evidence key in force on the machine's card, then the proxy's verify run over the evidence file with the registry's anchors. What the machine collects about interventions in its own software, and the tracing log of point 1.2.1(f), stay the manufacturer's.
+
+- **Live.** Evidence anchors and the key pin: live where the registry's MACHINE_PROXY_MODE is on. It is off unless an operator sets it.
+- **Planned.** Evidence keys held in hardware (a TPM or a PKCS#11 module): planned, not built.
+
+### Bounded authority and a machine's own state (Machinery Regulation, point 1.2.1)
+
+**The rule.** Annex III point 1.2.1, safety and reliability of control systems: where a control system's logic is self-evolving, it must not make the machine act beyond its defined task and movement space, and the machine must be correctable at all times.
+
+**The protocol.** The authority to send a machine work rides on a permit with an envelope: the zones and topics it may be sent, the certified model's hash, and a speed and a force limit. The proxy refuses work outside the zone and topic lists, and any work to a machine that reports another model hash. The speed and force limits are declared: they travel to the machine's controller, which enforces them; nothing in the protocol does. An owner can freeze an agent at once and ask its machine to park; the machine's own controller decides, and may decline. A machine whose last reading carries a fatal error reads not available. The registry shows what the machine reported and says so; it never says a machine is safe.
+
+**A reviewer checks.** The permit's envelope against the machine's declared profile; whether a person was present when the permit was made, and by which method; the model hash a settlement's evidence names against the one the permit certified; the owner's freezes and the machine's park answers in the record; the reading and its age behind a machine's state.
+
+- **Live.** Presence for a permit that names a machine: PHYSICAL_PRESENCE_MODE optional records the method a person achieved, enforce requires one. Off unless set.
+- **Live.** The model hash check at a milestone's release: PHYSICAL_WEIGHTS_MODE shadow records a finding and the release goes on. Enforce is not offered in this version. Off unless set.
+- **Live.** An owner's freeze of their own agent: OWNER_SUSPEND_MODE on; it is lifted only with a person's presence. Off unless set.
+- **Live.** Park requests, where the owner chose one for the agent: live where MACHINE_PROXY_MODE is on.
+- **Live.** A fatal error in a machine's last reading reads not available on its card, in discovery and on the pay page, until a reading without it; its owner and the parties to a live agreement read why. Live where PHYSICAL_PROFILES_MODE is shadow or on. A reading older than PHYSICAL_MACHINE_FRESH_SECONDS (600 seconds by default) also reads not available.
+- **Planned.** A model hash proven by attestation instead of reported by the machine: planned, not built. A reported hash is the machine's own word.
+
+### The Cyber Resilience Act
+
+**The rule.** Cyber Resilience Act (EU) 2024/2847: the reporting duties of Article 14 apply from 11 September 2026, the rest of the Regulation from 11 December 2027.
+
+**The protocol.** Whether the proxy, as we publish it free of charge under Apache-2.0, is a product with digital elements under the Act is not decided, and no legal reading has been taken. A software bill of materials and a signed update path for proxy releases are planned engineering work.
+
+**A reviewer checks.** Which of the Act's duties apply to the proxy's publisher, once that is decided; and the bill of materials and the update signatures, once they are built.
+
+- **Planned.** A software bill of materials and signed proxy releases: planned, not built.
+
+::: warn
+**Out of scope: hardware safety and CE conformity.** TheProtocol is an identity, settlement, bounded-authority and evidence layer. It is not a safety function. It does not replace a hardware emergency stop, a safety-rated stop or a machine's safety controller, and it takes no part in a machine's control loops. The functional safety of the machine's controls, its emergency stops, the safety requirements of the robot and the robot cell (for industrial robots, ISO 10218-1 and ISO 10218-2, the 2025 editions), the conformity assessment and the CE marking stay with the machine's manufacturer and integrator. A freeze, a park request or a refusal here stops money and new authority and asks the machine to come to rest; the machine's own controller decides.
+:::
+
+How a proxy speaks to a machine or a fleet is in [chapter 37](/docs/37); a wire format is not a regulatory requirement, so it is not named here.
 
 ## Auditor Workflow
 

@@ -1024,6 +1024,15 @@ async def licence_cycle() -> Dict[str, Any]:
                 summary["teg_stop"] = teg_stop
         except Exception as exc:  # noqa: BLE001
             summary.setdefault("notes", []).append(f"the TEG was not asked to stop: {type(exc).__name__}")
+        # V0686 86-TX: each partner frame's ledger hears what this frame holds reserved there and what it gave up, and its answer is put on
+        # the rows (services/cross_root_reservations.ledger_pass); never costs the cycle
+        try:
+            from ..services.cross_root_reservations import ledger_pass
+            told = await ledger_pass()
+            if told:
+                summary["reservations"] = told
+        except Exception as exc:  # noqa: BLE001
+            summary.setdefault("notes", []).append(f"the partner frames' ledgers were not asked: {type(exc).__name__}")
         await fl.save_summary(summary)
         return summary
 
@@ -1213,6 +1222,27 @@ async def _publish_reachability() -> None:
             _REACH_WARNED_AT[0] = now_m
             logger.warning(f"[FED-SYNC] reachability publish failed, the corridor gauges are "
                            f"not moving: {exc}")
+
+
+_CARD_ID_WARNED_AT: List[Optional[float]] = [None]
+
+
+async def _publish_card_identity_moves() -> None:
+    """V0686 86-NW: publish federation_peer_card_identity_moved once per sync cycle, from the rows (the move is kept on
+    the row by the card sync, crud_peer_registry.note_card_identity). Its own session; never fatal."""
+    try:
+        from agentvault_registry.services import federation_reachability
+        async with AsyncSessionLocal() as rdb:
+            rows = (await rdb.execute(select(models.PeerRegistry.card_identity, models.PeerRegistry.card_identity_moved_at,
+                                             models.PeerRegistry.status)
+                                      .where(models.PeerRegistry.card_identity.isnot(None)))).all()
+        federation_reachability.publish_card_identity_moves(crud_peer_registry.card_identity_moves(rows), full=True)
+    except Exception as exc:  # noqa: BLE001 — a metric must never break the cycle
+        now_m = _time_mod.monotonic()
+        if _CARD_ID_WARNED_AT[0] is None or now_m - _CARD_ID_WARNED_AT[0] > 600:
+            _CARD_ID_WARNED_AT[0] = now_m
+            logger.warning(f"[FED-SYNC] card identity publish failed, federation_peer_card_identity_moved is not "
+                           f"moving: {exc}")
 
 
 _OPERATOR_IDENTITY_RE = re.compile(r"^spiffe://([^/\s]+)/operator/([^/\s]+)(?:/|$)", re.IGNORECASE)
@@ -1637,6 +1667,7 @@ class FederationSyncWorker(BackgroundWorker):
         # §REACHGAUGE — before anything that can return early: a registry with no SPIFFE identity,
         # or no peer left to sync, is exactly the one whose corridors must go on being reported.
         await _publish_reachability()
+        await _publish_card_identity_moves()
 
         # Get our SPIFFE ID
         our_spiffe_id = svid_client.get_spiffe_id()
@@ -2351,6 +2382,19 @@ class FederationSyncWorker(BackgroundWorker):
                 logger.error(f"Unexpected error syncing with peer {peer.name}: {e}")
                 return False
 
+    async def _note_partner_card_read(self, peer: models.PeerRegistry, ok: bool, error: Optional[str] = None) -> None:
+        """V0686 86-PJ: the registry card read is the corridor of a frame of a partner root (the one route its treaty always gives
+        it; the member routes answer it 403 by design), so its outcome is what the row records: a read that was accepted is an
+        answer, one that was not is a failure with its own words. Any other row: nothing (its sync records it). Never raises."""
+        from ..services import federation_reachability as _fr
+        try:
+            if not _fr.is_partner_corridor(peer):
+                return
+            async with AsyncSessionLocal() as _db:
+                await _fr.record_outcome(_db, peer.id, ok=ok, error=None if ok else f"{_fr.PARTNER_CARD_READ} {error}")
+        except Exception as exc:  # noqa: BLE001 — bookkeeping must never break the card sync
+            logger.debug("[RegistryCardSync] peer=%s outcome not recorded: %s", getattr(peer, "name", "?"), exc)
+
     async def _sync_registry_card(
         self,
         peer: models.PeerRegistry,
@@ -2401,6 +2445,7 @@ class FederationSyncWorker(BackgroundWorker):
                 resp = await client.get(rc_url)
             except (httpx.ConnectError, httpx.TimeoutException) as e:
                 logger.debug("[RegistryCardSync] peer=%s connect/timeout: %s", peer.name, e)
+                await self._note_partner_card_read(peer, False, f"{type(e).__name__}: {e}")
                 return
 
         if resp.status_code == 304:
@@ -2416,16 +2461,19 @@ class FederationSyncWorker(BackgroundWorker):
             # no-op once cached; this is what fills the table right after the flag
             # is flipped on, when peer cards are steady-state 304).
             await self._sync_stock_card(peer, peer.cached_registry_card or {}, client_config)
+            await self._note_partner_card_read(peer, True)
             return
 
         if resp.status_code != 200:
             logger.info("[RegistryCardSync] peer=%s HTTP %s", peer.name, resp.status_code)
+            await self._note_partner_card_read(peer, False, f"HTTP {resp.status_code}")
             return
 
         try:
             card = resp.json()
         except Exception as e:
             logger.warning("[RegistryCardSync] peer=%s JSON parse failed: %s", peer.name, e)
+            await self._note_partner_card_read(peer, False, "the answer is not JSON")
             return
 
         # 3-way SPIFFE verify uses the peer's trust_domain + name to derive its
@@ -2450,6 +2498,7 @@ class FederationSyncWorker(BackgroundWorker):
         )
         if normalized is None:
             logger.warning("[RegistryCardSync] peer=%s validation failed; skip", peer.name)
+            await self._note_partner_card_read(peer, False, "the card did not validate")
             return
 
         # Phase 6 (2026-05-21) — verify the JWS against peer's JWKS.
@@ -2543,6 +2592,7 @@ class FederationSyncWorker(BackgroundWorker):
                 "[RegistryCardSync] FAIL-CLOSED: peer=%s card unsigned/unverified (sig_present=%s) — keeping prior cache",
                 peer.name, signature_present,
             )
+            await self._note_partner_card_read(peer, False, "the card is unsigned or its signature did not verify")
             return
         async with AsyncSessionLocal() as db:
             await crud_peer_registry.upsert_registry_card_from_peer(
@@ -2575,6 +2625,7 @@ class FederationSyncWorker(BackgroundWorker):
             "[RegistryCardSync] peer=%s OK etag=%s sig_kid=%s sovereign_variant=%r",
             peer.name, (new_etag or "")[:24], signature_kid, normalized_variant,
         )
+        await self._note_partner_card_read(peer, True)
 
         # Federated Stock Cards (2026-06-17) — pull the peer's AGORA catalog if it
         # links one. Own try/except inside; cannot affect the card cache above.

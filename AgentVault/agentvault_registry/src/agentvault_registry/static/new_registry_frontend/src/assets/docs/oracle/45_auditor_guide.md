@@ -12,7 +12,7 @@ You never open a grant yourself; the side being audited does:
 - an **organization's owner**, for the organization;
 - for a registry's own records (its money, or its compliance records), **one administrator** with the platform flag, who must also prove presence with a two-factor code.
 
-The grant names you, a **purpose** (required) and a **reference** if there is one (an engagement or a warrant number), and runs for **1 to 30 days**. You may hold it on this registry, or on another one: an auditor on another registry reads through their own home ([chapter 42](/docs/42), "An auditor on another registry").
+The grant names you, a **purpose** (required) and a **reference** if there is one (an engagement or a warrant number), and runs for **1 to 30 days**. You may hold it on this registry, or on another one: an auditor on another registry reads through their own home ([chapter 42](/docs/42), "An auditor on another registry"). If your home is a frame of **another network** that this registry's network has a treaty with, a new grant to you is given only where that registry's `TREATY_AUDIT_GRANTS_MODE` is `on` (set to `closing`, the grants already open read on until they end and no new one is given), covers a person's own account or an organization (never a frame-wide scope), and says so on its card: the grant and each read you make carry the stamp of the treaty it runs under ([chapter 42](/docs/42), "An auditor on another network"). The treaty can end the grant: if it is severed, the grant is revoked and your next read is refused (403, `revoked`); if the registry switches the access off, the grant is paused and reads are refused until it is back, with nothing revoked.
 
 ## 1. See what you hold
 

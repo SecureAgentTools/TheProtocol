@@ -107,7 +107,7 @@ def test_a_2xx_that_says_it_went_out_reads_paid():
 
 CLIENT = "did:theprotocol:eu.theprotocol.cloud:client-0000"
 PROVIDER = "did:theprotocol:asia.theprotocol.cloud:provider-0000"
-CONTRACT = {"id": "ctr_1", "counterparty_home_registry": "asia", "client_did": CLIENT, "provider_did": PROVIDER,
+CONTRACT = {"id": "ctr_1", "origin_surface": "direct", "counterparty_home_registry": "asia", "client_did": CLIENT, "provider_did": PROVIDER,
             "payee_did": None, "total_amount": Decimal("10"), "currency": "ECU"}
 MILESTONE = {"seq": 1, "amount": Decimal("10")}
 
@@ -181,7 +181,7 @@ def _setup(monkeypatch, response=None, error=None):
 
 
 def _drive(rec):
-    return _run(cs.drive_release(rec.db, CONTRACT, MILESTONE, actor_did=CLIENT, auth_header="Bearer client"))
+    return _run(cs.drive_release(rec.db, CONTRACT, MILESTONE, actor_did=CLIENT, auth_header="Bearer client", claim=7))
 
 
 def _reopened(rec):

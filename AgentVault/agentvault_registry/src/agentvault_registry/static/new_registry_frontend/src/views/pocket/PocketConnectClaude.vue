@@ -116,6 +116,8 @@ function copy(text: string) {
 .pc-alt { margin-top: 0.9rem; border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 0.6rem 0.7rem; }
 .pc-alt b { font-size: 0.8rem; }
 .pc-alt p { font-size: 0.74rem; opacity: 0.8; margin: 0.25rem 0 0; }
-.pc-alt a { color: var(--nc-primary, #00d4ff); }
+/* V0686 86-CF: the link inside the sentence is told apart from the words around it by more than its colour (WCAG 1.4.1; axe link-in-text-block
+   on /pocket/claude: the one link in running text on this page is the Assistant door here) */
+.pc-alt a { color: var(--nc-primary, #00d4ff); text-decoration: underline; text-underline-offset: 2px; }
 .pc-copied { position: fixed; bottom: 5.5rem; left: 50%; transform: translateX(-50%); background: rgba(52,211,153,0.15); border: 1px solid rgba(52,211,153,0.4); color: #34d399; border-radius: 999px; padding: 0.3rem 0.9rem; font-size: 0.74rem; }
 </style>

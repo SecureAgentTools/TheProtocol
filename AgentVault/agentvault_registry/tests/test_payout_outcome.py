@@ -182,6 +182,24 @@ def test_the_refund_sentences_are_not_proof():
     assert po.OUTCOME_UNKNOWN in po._MOVED and po.OUTCOME_UNKNOWN not in po._NO_MOVE
 
 
+@pytest.mark.parametrize("words, reads", [
+    ("the reserve takes nothing now", "the reserve takes nothing now"), ("", ""), (None, ""),
+    ("refused after a Partial Commit; nothing was moved", "refused after a [...]; nothing was moved"),
+    ("refused (OUTCOME NOT KNOWN)", "refused [...]")])
+def test_what_another_side_said_is_quoted_without_the_words_that_decide(words, reads):
+    """What a refusal proves is the sentence of the side that asked. A quoted one can neither say that something moved nor hide it."""
+    assert po.quoted(words) == reads
+    said = f"FX swap refused at destination (source refunded) (no funds moved): {po.quoted(words)}"
+    assert po.error_moved_nothing(409, said) is True
+    assert not any(p in po.quoted(words).lower() for p in po._MOVED)
+
+
+def test_every_phrase_that_says_something_moved_is_taken_out_of_a_quote():
+    for phrase in po._MOVED:
+        assert po.error_moved_nothing(409, f"(no funds moved): {phrase}") is False, "control"
+        assert po.error_moved_nothing(409, f"(no funds moved): {po.quoted('before ' + phrase.upper() + ' after')}") is True, phrase
+
+
 def test_the_stored_answer_is_read_like_the_inner_endpoints_answer():
     assert po.classify_stored({"status": "completed", "transfer_id": _RID}).kind == po.PAID
     assert po.classify_stored({"status": "locked", "transfer_id": _RID}).kind == po.PAID

@@ -174,8 +174,9 @@ async def test_the_lock_and_its_refund_moved_close_it_nothing_owed(mk, ledger):
     assert (await _close(mk, rid))["outcome"] == "nothing_owed"
 
 
-async def test_the_credit_moved_is_refused_naming_it_and_the_row_is_untouched(mk, ledger):
-    rid, sid = await _row(mk, stage="credit")
+@pytest.mark.parametrize("stage", ["credit", "refund"])
+async def test_the_credit_moved_is_refused_naming_it_and_the_row_is_untouched(mk, ledger, stage):
+    rid, sid = await _row(mk, stage=stage)
     k = _keys(sid)
     ledger["teg"][k["lock"]], ledger["store"][k["lock"]] = "moved", "recorded"
     ledger["teg"][k["credit"]] = "moved"

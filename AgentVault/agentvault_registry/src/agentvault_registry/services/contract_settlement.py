@@ -6,11 +6,26 @@ Everything that moves money for a contract lives HERE, on the shared escrow rail
 Doctrine (the §HARDENING invariants, restated where they bite):
   I-C2  claim-first — callers CLAIM the status transition (guarded UPDATE, committed) BEFORE any
         function here runs a leg. The reaper may re-drive `releasing` because of exactly that.
+        The claim is written under the contract's own row lock, after both states were read there:
+        the contract's and its milestones' (lock_contract; V0686 86-DS).
   I-C3  every leg's Idempotency-Key == its ref; amounts derive from SNAPSHOTS (fee_bps,
         template_royalty_bps, milestone.amount) so a re-drive replays byte-identical params.
   I-C6  Σ milestone.amount == total_amount (validated at create; asserted in E2E).
   I-C9  a missing optional payee (template author gone, org treasury absent) DROPS that leg and
         the payout re-sums to the full remainder — settlement never blocks on a royalty.
+  I-C11 a payout is sent once. The call that claimed it sends its legs; a later drive asks the
+        ledger first (escrow.sent_already: a key is forgotten after 24 hours, a row is not) and
+        sends only what is missing. A payout to another registry leaves once per claim: its keys
+        carry the claim's number, and nothing re-drives one by itself (V0686 86-DS).
+  I-C12 an end that was claimed is owed until it is paid. A refund or a split that stops keeps the
+        contract's end, says so in an event, and the reaper finishes it (V0686 86-DS).
+  I-C13 the escrow pays accounts of this registry. What a split gives a provider on another one goes to
+        the market's gateway account here, with a credit that names the provider, and the market's
+        worker sends it home: the way a Guild order's split takes. A split whose share cannot travel
+        now is refused before the claim, and the contract stays disputed (V0686 86-DS).
+  I-C10 one settlement authority per escrow: a contract that mirrors a Guild order (origin_surface='guild')
+        shows the order, and only the order moves its escrow. Every act on a contract asks refuse_mirrored()
+        before its claim, and the three functions that pay ask it before any leg (V0686 86-MR).
 
 Leg map for milestone `m` of contract `c` (gross = m.amount):
     fee      = gross · c.fee_bps/10000          → stays in treasury (NOT a leg — guild-identical)
@@ -26,9 +41,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+from dataclasses import dataclass
 from decimal import Decimal
-from typing import List, Optional, Tuple
+from typing import Collection, List, NamedTuple, Optional, Tuple
 
+from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -53,6 +70,206 @@ async def load_milestone(db: AsyncSession, cid: str, seq: int) -> Optional[dict]
     return dict(row) if row else None
 
 
+def mirror_refusal(c: dict) -> Optional[str]:
+    """Why an act on this contract is refused, when it mirrors a Guild order; None for a contract with its own escrow.
+    An awarded order mints a contract that shows it (services/guild_contract_mirror.py: origin_surface='guild',
+    origin_ref the order's id, the order's own escrow reference). The column is read as a key on purpose: a row read
+    without it cannot be judged, and nothing is claimed or paid on it."""
+    if c["origin_surface"] != "guild":
+        return None
+    order = f"Guild order {c['origin_ref']}" if c.get("origin_ref") else "a Guild order"
+    return f"Contract {c['id']} mirrors {order}, which holds the escrow and settles it: act on the order."
+
+
+def refuse_mirrored(c: dict) -> None:
+    """409, naming the Guild order to act on, for a contract that mirrors one. A route asks this before its claim, so a
+    refusal changes no row; drive_release, refund_remainder and resolve_split ask it before any leg."""
+    refuse(mirror_refusal(c))
+
+
+def refuse(why: Optional[str]) -> None:
+    """409 with this sentence, when there is one."""
+    if why is not None:
+        raise HTTPException(409, detail=why)
+
+
+# ── one act at a time on a contract's units (V0686 86-DS) ─────────────────────────────────────
+# Two states guard the same units: the contract's and its milestones'. An act that sets units aside, pays them out or gives them
+# back locks the contract's row, reads both states, writes its claim and commits; only then is the ledger asked. The contract's
+# row is always taken before a milestone's, so two acts never wait for each other.
+
+# An accept that still takes the client's units (or never ended: the reaper asks the ledger then, and ends it).
+SETTING_ASIDE = "(status='agreed' AND escrow_ref IS NULL AND total_amount > 0 AND origin_surface <> 'legacy')"
+
+
+def stuck_minutes() -> int:
+    """How long a payout may be under way before this registry takes it that its request has ended."""
+    return int(os.getenv("CONTRACT_STUCK_MONEY_MINUTES", "30"))
+
+
+# The releases under way, each with the number its claim wrote, and whether it is HELD: it stopped without a proof of what
+# moved, or it went to another registry in a request that has ended, with no transfer recorded for it. Nothing finishes a held
+# release by itself. The lock, the reaper and the administrators' queue read this one rule.
+RELEASING = """
+    SELECT m.contract_id, m.seq, last.created_at AS since,
+           COALESCE(last.event_type IN ('release_failed', 'release_held')
+                    OR (NULLIF(TRIM(c.counterparty_home_registry), '') IS NOT NULL AND m.payout_transfer_id IS NULL
+                        AND last.created_at < now() - make_interval(mins => :stuck)), false) AS held
+    FROM contract_milestones m
+    JOIN contracts c ON c.id = m.contract_id AND c.origin_surface <> 'guild'
+    LEFT JOIN LATERAL (SELECT e.event_type, e.created_at FROM contract_events e
+                       WHERE e.contract_id = m.contract_id AND e.payload->>'seq' = CAST(m.seq AS TEXT)
+                         AND e.event_type IN ('releasing', 'release_failed', 'release_held')
+                       ORDER BY e.id DESC LIMIT 1) last ON true
+    WHERE m.status = 'releasing'
+"""
+
+
+@dataclass(frozen=True)
+class Standing:
+    """How a contract stands: its row, its releases under way, and whether its accept has ended."""
+    row: dict
+    releasing: Tuple[int, ...] = ()     # milestones whose release is under way
+    held: Tuple[int, ...] = ()          # milestones whose release is held for an administrator
+    setting_aside: bool = False         # the accept is still taking the client's units
+
+    def no_delivery(self) -> Optional[str]:
+        """Why nothing may follow the accept yet; None once the units are set aside."""
+        if self.setting_aside:
+            return f"The client's units for contract {self.row['id']} are still being set aside. Try again in a minute."
+        return None
+
+    def no_release(self) -> Optional[str]:
+        """Why no release may start now; None when one may."""
+        if self.row["status"] not in ("agreed", "in_progress", "disputed"):
+            return f"Contract {self.row['id']} is {self.row['status']}: nothing is released from it any more."
+        return None
+
+    def no_exit(self) -> Optional[str]:
+        """Why an act that returns or splits all the contract still holds must wait; None when it may start."""
+        if self.held:
+            return (f"The release of milestone {self.held[0]} of contract {self.row['id']} is held for an administrator: its units may have "
+                    f"reached the provider. The contract can be ended once that release is settled.")
+        if self.releasing:
+            return f"The release of milestone {self.releasing[0]} of contract {self.row['id']} is under way. Try again when it has ended."
+        return self.no_delivery()
+
+
+async def lock_contract(db: AsyncSession, cid: str) -> Standing:
+    """Lock the contract's row until this transaction ends, then read how it stands. Each statement reads anew, so what another
+    act committed before this one was given the lock is seen here."""
+    return await read_standing(db, cid, lock=True)
+
+
+async def read_standing(db: AsyncSession, cid: str, *, lock: bool = False) -> Standing:
+    """How the contract stands now. Only an act that holds the lock (lock_contract) may decide on it."""
+    row = (await db.execute(text(f"SELECT *, {SETTING_ASIDE} AS setting_aside FROM contracts WHERE id=:c"
+                                 + (" FOR NO KEY UPDATE" if lock else "")), {"c": cid})).mappings().first()
+    if row is None:
+        raise HTTPException(404, detail="Contract not found")
+    row = dict(row)
+    setting_aside = bool(row.pop("setting_aside", False))
+    under_way = (await db.execute(text(f"SELECT r.seq, r.held FROM ({RELEASING}) r WHERE r.contract_id=:c ORDER BY r.seq"),
+                                  {"c": cid, "stuck": stuck_minutes()})).all()
+    return Standing(row=row, setting_aside=setting_aside, releasing=tuple(int(seq) for seq, held in under_way if not held),
+                    held=tuple(int(seq) for seq, held in under_way if held))
+
+
+async def _lock_row(db: AsyncSession, cid: str) -> None:
+    """The contract's row, before a milestone's is written."""
+    await db.execute(text("SELECT 1 FROM contracts WHERE id=:c FOR NO KEY UPDATE"), {"c": cid})
+
+
+def provider_home(c: dict) -> Optional[str]:
+    """The registry the provider is homed on when that is another one; None for a provider of this registry."""
+    return (c.get("counterparty_home_registry") or "").strip() or None
+
+
+class SentOn(NamedTuple):
+    """The names of a release that is sent on to another registry, under one claim: the reference its stage leaves the escrow
+    under, the one its units come back under, and the message and the key of the client's own transfer. The release and the
+    administrators' act on a held one (services/held_release) name them here."""
+    stage: str
+    back: str
+    message: str
+    key: str
+
+
+def sent_on(cid: str, seq: int, claim: Optional[int]) -> SentOn:
+    ref = f"ctrref:{cid}:m{seq}"
+    return SentOn(stage=f"{ref}:xf_stage:{claim}", back=f"{ref}:xf_stage_return:{claim}", message=f"{ref}:xf:{claim}",
+                  key=f"ctr-{cid}-m{seq}-xfsettle-{claim}")
+
+
+def redrive_refusal(c: dict, m: dict) -> Optional[str]:
+    """Why a release that is already under way may not be driven again; None when it may. One to another registry leaves once,
+    with the call that claimed it; what is left of it after its transfer was recorded are legs on this registry."""
+    if provider_home(c) is None or m.get("payout_transfer_id"):
+        return None
+    return (f"The release of milestone {m['seq']} of contract {c['id']} is already under way to the provider's registry and is not sent a "
+            f"second time. If it does not end, an administrator settles it.")
+
+
+async def still_held(db: AsyncSession, c: dict) -> Decimal:
+    """What the escrow holds for the contract's open milestones: nothing when no units were ever set aside. A milestone whose
+    release is under way is not counted: its units are on their way."""
+    if not c.get("escrow_ref"):
+        return Decimal("0")
+    return Decimal(str((await db.execute(text(
+        "SELECT COALESCE(SUM(amount),0) FROM contract_milestones WHERE contract_id=:c "
+        "AND status NOT IN ('released','cancelled','releasing')"), {"c": c["id"]})).scalar() or 0))
+
+
+class Leg(NamedTuple):
+    """One payment out of a contract's escrow. With `home` its payee is on that other registry: the units go to the market's gateway
+    here, and a credit under the same reference names the payee, so the market's worker sends them home (I-C13)."""
+    payee: str
+    amount: Decimal
+    name: str                       # the last part of its reference
+    reason: str
+    home: Optional[str] = None
+
+    def ref(self, cid: str) -> str:
+        return f"ctrref:{cid}:{self.name}" + ("_xfge" if self.home else "")
+
+
+async def _pay_legs(db: AsyncSession, cid: str, legs: List[Leg], *, ask_first: bool) -> List[Leg]:
+    """Send these legs, each under its own reference. `ask_first` when an earlier attempt may have sent some: what the ledger holds
+    under their references is not sent again, and while it cannot be read nothing is sent. Returns the legs as they were paid: one
+    for another registry that an earlier release of this software had paid into an account here comes back without its home."""
+    from agentvault_registry.services.forensic_readers import ReadFailed
+    sent = set()
+    if ask_first:
+        try:
+            sent = await escrow.sent_already(db, {at.ref(cid): at.amount for leg in legs for at in (leg, leg._replace(home=None))})
+        except ReadFailed as e:
+            raise escrow.EscrowError(503, "the ledger could not be asked what an earlier attempt sent, so nothing was sent now") from e
+    paid = []
+    for leg in legs:
+        if leg.home and leg._replace(home=None).ref(cid) in sent:
+            leg = leg._replace(home=None)
+        if leg.home:
+            from agentvault_registry.services import exchange_passport, exchange_service
+            if leg.ref(cid) not in sent:
+                await escrow.escrow_payout(db, await exchange_passport.ensure_gateway(db), leg.amount, leg.ref(cid), reason=leg.reason)
+            # written once the units are with the gateway, and once for its reference: an attempt that finds both adds nothing
+            await exchange_service._add_gateway_credit(db, leg.payee, leg.home[:128], leg.amount, exchange_service.CONTRACT_SHARE, leg.ref(cid))
+            await db.commit()
+        elif leg.ref(cid) not in sent:
+            await escrow.escrow_payout(db, leg.payee, leg.amount, leg.ref(cid), reason=leg.reason)
+        paid.append(leg)
+    return paid
+
+
+def why_stopped(error: BaseException) -> str:
+    """Why a move of units stopped, in a few words for the contract's record and for the answer. The whole error is logged."""
+    if isinstance(error, escrow.EscrowError):
+        return error.message[:300]
+    if isinstance(error, HTTPException):
+        return f"the ledger refused or did not answer (HTTP {error.status_code})"
+    return f"the ledger did not answer ({type(error).__name__})"
+
+
 async def next_seq(db: AsyncSession, cid: str) -> int:
     n = (await db.execute(text(
         "SELECT COALESCE(MAX(seq),0)+1 FROM contract_events WHERE contract_id=:c"), {"c": cid})).scalar()
@@ -65,6 +282,13 @@ async def audit(db: AsyncSession, cid: str, seq: int, etype: str,
         INSERT INTO contract_events (contract_id, seq, event_type, actor_did, payload)
         VALUES (:c, :q, :e, :a, CAST(:p AS JSONB))
     """), {"c": cid, "q": seq, "e": etype, "a": actor, "p": json.dumps(payload or {})})
+
+
+async def claim_release(db: AsyncSession, cid: str, seq: int, actor: Optional[str]) -> int:
+    """The event of a release its caller just claimed, in the same transaction. Its number names every move of this release."""
+    claim = await next_seq(db, cid)
+    await audit(db, cid, claim, "releasing", actor, {"seq": seq, "claim": claim})
+    return claim
 
 
 def emit(event_type: str, cid: str, data: dict) -> None:
@@ -245,46 +469,108 @@ async def compute_release_legs(db: AsyncSession, c: dict, m: dict
     return fee, legs
 
 
+# ── an accept's end (V0686 86-DS): the routes that accept and the reaper that ends a cut-off accept share it ──────────────────
+
+async def units_set_aside(db: AsyncSession, cid: str, amount: Decimal, *, found: bool = False) -> None:
+    """The client's units are in the escrow: written on the contract, with its event. `found` when the ledger's rows say so."""
+    await db.execute(text("UPDATE contracts SET escrow_ref=:r, updated_at=now() WHERE id=:c"), {"r": f"ctrref:{cid}", "c": cid})
+    await audit(db, cid, await next_seq(db, cid), "escrowed", None,
+                {"amount": str(amount), "ref": f"ctrref:{cid}:hold", **({"found": True} if found else {})})
+    await db.commit()
+
+
+async def accept_unconfirmed(db: AsyncSession, cid: str, actor: str, error: BaseException) -> HTTPException:
+    """The deposit of an accept ended without a proof that nothing was taken. The claim stays as it is, so nothing else starts on
+    the contract, and the reaper asks the ledger: it finishes the accept or opens the offer again. Returns the caller's answer."""
+    await db.rollback()
+    logger.error("[CONTRACT] the deposit for %s is not confirmed: %s: %s", cid, type(error).__name__, getattr(error, "message", error))
+    await audit(db, cid, await next_seq(db, cid), "escrow_unconfirmed", actor, {"error": why_stopped(error)})
+    await db.commit()
+    return HTTPException(502, detail=f"Whether the client's units for contract {cid} were set aside is not known yet: {why_stopped(error)}. "
+                                     f"The registry asks the ledger and finishes the accept, or opens the offer again, by itself.")
+
+
+async def announce_accept(db: AsyncSession, cid: str) -> dict:
+    """What follows an accept whose units are set aside, or that needs none. Returns the contract as it stands."""
+    c = await load_contract(db, cid)
+    # P4: a template's usage_count counts REAL agreements, not clicks
+    if c.get("template_version_id"):
+        await db.execute(text("""
+            UPDATE contract_templates SET usage_count = usage_count + 1, updated_at=now()
+            WHERE id = (SELECT template_id FROM contract_template_versions WHERE id=:v)
+        """), {"v": c["template_version_id"]})
+        await db.commit()
+    emit("ContractAgreed", cid, {"client": c["client_did"], "provider": c["provider_did"],
+                                 "total": str(Decimal(str(c["total_amount"]))), "currency": c["currency"],
+                                 "escrowed": bool(c.get("escrow_ref"))})
+    webhook("contract.agreed", c)
+    # §DEALTHREADS — accepted card into an EXISTING deal thread only (post-commit, best-effort)
+    from agentvault_registry.services import deal_thread_events as dte
+    await dte.post_accepted(db, c)
+    return c
+
+
 # ── execution (caller has ALREADY claimed the status — I-C2) ─────────────────────────────────
 
 async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Optional[str],
-                        stars: Optional[int] = None, auth_header: Optional[str] = None) -> dict:
+                        stars: Optional[int] = None, auth_header: Optional[str] = None,
+                        claim: Optional[int] = None, settled: Optional[Collection[str]] = None) -> dict:
     """Run the legs for a CLAIMED (`releasing`) milestone, flip it `released`, and complete the
-    contract when it was the last one. Idempotent under re-drive: legs dedup on the TEG rail,
-    the released-flip is guarded. Returns a summary dict.
+    contract when it was the last one. Returns a summary dict.
+
+    `claim` is the number of the `releasing` event, from the call that wrote it: nothing was sent for this claim yet, so its
+    legs go out. Without it (the reaper, a client's second call) an earlier drive may have sent some: the ledger is asked
+    first, and only what is missing is sent. The released-flip is guarded either way (I-C11, V0686 86-DS).
 
     CROSS-REGISTRY provider (`counterparty_home_registry` set): the guild verify saga, verbatim —
     the escrow can't credit a remote TEG directly, so STAGE payout through the CLIENT
-    (treasury→client, `m{seq}:xf_stage`) then the client's own /teg/cross-registry-transfer →
-    remote payee (their JWT is on THIS request; 2PC; stable Idempotency-Key ⇒ retries
-    exactly-once). Transfer failure → compensating re-deposit + revert `releasing`→`submitted`
-    so the client's retry works. Requires `auth_header`; the reaper skips xreg rows."""
+    (treasury→client, `m{seq}:xf_stage:{claim}`) then the client's own /teg/cross-registry-transfer →
+    remote payee (their JWT is on THIS request; 2PC). Transfer failure → compensating re-deposit +
+    revert `releasing`→`submitted` so the client's retry works, under its own claim and keys.
+    Requires `auth_header` and `claim`; the reaper finishes such a release only once its transfer is recorded.
+
+    `settled`: an administrator ends a held release as paid (services/held_release), and these of its legs are settled. They
+    are not sent; whatever is left is."""
+    refuse_mirrored(c)
+    if claim is None and settled is None:
+        refuse(redrive_refusal(c, m))
     cid, seq = c["id"], int(m["seq"])
     fee, legs = await compute_release_legs(db, c, m)
-    if c.get("counterparty_home_registry") and legs:
-        payee = c.get("payee_did") or c["provider_did"]
+    legs = [leg for leg in legs if leg[2] not in (settled or ())]
+    payee = c.get("payee_did") or c["provider_did"]
+    if provider_home(c) is not None and legs:
         remote = [(d, a, n) for d, a, n in legs if d == payee]
         local = [(d, a, n) for d, a, n in legs if d != payee]   # template-royalty leg stays local
         stage_amt = sum((a for _d, a, _n in remote), Decimal("0"))
-        if stage_amt > 0:
-            if not auth_header:
-                raise escrow.EscrowError(409, "cross-registry release requires the client's own "
-                                              "authenticated request (retry as the client)")
+        if stage_amt > 0 and not m.get("payout_transfer_id"):
             import httpx as _httpx
-            import secrets as _secrets
-            nonce = _secrets.token_hex(3)
-            await escrow.escrow_payout(db, c["client_did"], stage_amt,
-                                       f"ctrref:{cid}:m{seq}:xf_stage:{nonce}",
-                                       reason="contract_settle")
+            from .payout_outcome import RETRY, escrow_moved_nothing, stage_failure_outcome
+            names = sent_on(cid, seq, claim)
+            try:
+                if not auth_header:
+                    raise escrow.EscrowError(409, "cross-registry release requires the client's own "
+                                                  "authenticated request (retry as the client) (no funds moved)")
+                await escrow.escrow_payout(db, c["client_did"], stage_amt, names.stage, reason="contract_settle")
+            except Exception as e:  # noqa: BLE001 — nothing was sent on yet: only whether the stage left the escrow is open
+                await db.rollback()
+                nothing_moved = escrow_moved_nothing(e)
+                logger.error("[CONTRACT] XF stage for %s m%s not confirmed (%s): %s: %s", cid, seq,
+                             "nothing moved" if nothing_moved else "held for admin review", type(e).__name__, getattr(e, "detail", None) or e)
+                await _release_stopped(db, cid, seq, actor_did, claim=claim, amount=stage_amt, error=why_stopped(e), compensated=nothing_moved,
+                                       transfer="not_sent")
+                if nothing_moved:
+                    raise
+                raise escrow.EscrowError(502, f"the release did not start: {why_stopped(e)}; whether milestone {seq}'s units left the "
+                                              f"escrow is not known, so it is held for admin review") from e
             xf_ok, xf_err, xf_unknown, xf_why = False, "", False, ""
             xr, xf_exc = None, None
             try:
                 async with _httpx.AsyncClient(timeout=30.0) as xc:
                     xr = await xc.post(
                         "http://localhost:8000/api/v1/teg/cross-registry-transfer",
-                        json={"receiver_did": payee, "amount": str(stage_amt)},
+                        json={"receiver_did": payee, "amount": str(stage_amt), "message": names.message},
                         headers={"Authorization": auth_header, "Content-Type": "application/json",
-                                 "Idempotency-Key": f"ctr-{cid}-m{seq}-xfsettle"})
+                                 "Idempotency-Key": names.key})
                     xf_ok = xr.status_code in (200, 201)
                     if not xf_ok:
                         xf_err = f"HTTP {xr.status_code}: {xr.text[:200]}"
@@ -306,40 +592,27 @@ async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Option
                 # §DOCSFIX review (D6-456) and D6-776: the staged units go back to escrow, and the milestone reopens,
                 # only after an answer that PROVES nothing moved (a "failed" that says so, a refusal made before the
                 # transfer ran, a connection never made). Any other (a partial commit, a read timeout, a 5xx, an answer
-                # that says its outcome is not known) may have paid the provider; the endpoint keeps that answer under
-                # the stable key for 24 h and runs the transfer afresh after it, so a reopened milestone could be paid
+                # that says its outcome is not known) may have paid the provider, so a reopened milestone could be paid
                 # twice. "The client still holds the units" is no proof: a client may hold units of its own.
-                from .payout_outcome import RETRY, stage_failure_outcome
                 _xo = stage_failure_outcome(xr if xf_exc is None else None, xf_exc)
                 xf_unknown, xf_why = _xo.kind != RETRY, _xo.reason
-                # §MONEY-R28: reopen for a fresh stage ONLY when the previous stage was fully
-                # reversed. `xf_stage:{nonce}` is random per attempt, so reopening after a
-                # timed-out-but-committed transfer stages a SECOND payout under a new key while the
-                # transfer replays from its stable key and moves nothing. Held milestones stay
-                # 'releasing'; the contract reaper deliberately EXCLUDES xreg contracts
-                # (counterparty_home_registry IS NULL), so nothing auto-pays or auto-refunds them.
+                # §MONEY-R28: reopen for a fresh stage ONLY when the previous stage was fully reversed: the next claim
+                # has its own number and stages anew. Held milestones stay 'releasing', and the contract reaper
+                # leaves them out (RELEASING), so nothing auto-pays or auto-refunds them.
                 compensated = False
                 if xf_unknown:   # held as it stands: nothing is returned for a transfer that may have paid
                     logger.error("[CONTRACT] XF settle for %s m%s failed without proof that nothing moved (%s); "
                                  "held for admin review: %s", cid, seq, xf_why, xf_err)
                 else:
                     try:  # compensate: re-escrow the staged funds (the client just received them)
-                        await escrow.escrow_deposit(c["client_did"], stage_amt,
-                                                    f"ctrref:{cid}:m{seq}:xf_stage_return:{nonce}",
-                                                    reason="contract_escrow")
+                        await escrow.escrow_deposit(c["client_did"], stage_amt, names.back, reason="contract_escrow")
                         compensated = True
-                    except escrow.EscrowError as ce:
+                    except Exception as ce:  # noqa: BLE001 — refused, or no answer: either way the return is not confirmed
                         logger.error("[CONTRACT] XF compensation FAILED for %s m%s (funds staged with "
-                                     "client): %s", cid, seq, ce.message)
-                if compensated:
-                    await db.execute(text(
-                        "UPDATE contract_milestones SET status='submitted' WHERE contract_id=:c "
-                        "AND seq=:s AND status='releasing'"), {"c": cid, "s": seq})
-                await audit(db, cid, await next_seq(db, cid), "release_failed", actor_did,
-                            {"seq": seq, "error": xf_err[:300], "compensated": compensated,
-                             "held_for": None if compensated else "admin",
-                             **({"outcome_unknown": True, "outcome": xf_why[:120]} if xf_unknown else {})})
-                await db.commit()
+                                     "client): %s: %s", cid, seq, type(ce).__name__, getattr(ce, "message", ce))
+                await _release_stopped(db, cid, seq, actor_did, claim=claim, amount=stage_amt, error=xf_err, compensated=compensated,
+                                       transfer="unknown" if xf_unknown else "moved_nothing",
+                                       **({"outcome_unknown": True, "outcome": xf_why[:120]} if xf_unknown else {}))
                 if xf_unknown:
                     raise escrow.EscrowError(502, f"cross-registry settle failed: {xf_err}; the answer does not say "
                                                   f"that nothing moved, so the provider may have been paid: milestone "
@@ -348,12 +621,21 @@ async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Option
                 raise escrow.EscrowError(502, f"cross-registry settle failed: {xf_err}" if compensated
                                          else f"cross-registry settle failed: {xf_err}; the staged funds are "
                                               f"still with the client and milestone {seq} is held for admin review")
-            # V0677 77-S1: the transfer that paid the remote provider, written with the release below
+            # V0677 77-S1: the transfer that paid the remote provider. V0686 86-DS: kept at once, so whatever stops this call after
+            # the provider was paid, the reaper finishes what is left (the local legs and the flip)
             from .payout_ties import record_milestone_payout
             await record_milestone_payout(db, cid, seq, xr)
+            await db.commit()
         legs = local  # remote leg is done via the saga; only local legs remain below
-    for did, amt, leg in legs:
-        await escrow.escrow_payout(db, did, amt, f"ctrref:{cid}:{leg}", reason="contract_settle")
+    try:
+        await _pay_legs(db, cid, [Leg(did, amt, leg, "contract_settle") for did, amt, leg in legs], ask_first=claim is None)
+    except escrow.OtherAmount as e:
+        logger.error("[CONTRACT] release of %s m%s: %s; held for admin review", cid, seq, e)
+        await audit(db, cid, await next_seq(db, cid), "release_held", actor_did,
+                    {"seq": seq, "ref": e.ref, "due": str(e.due), "moved": str(e.moved), "held_for": "admin"})
+        await db.commit()
+        raise escrow.EscrowError(502, f"{e}; milestone {seq} is held for admin review") from e
+    await _lock_row(db, cid)
     res = await db.execute(text(
         "UPDATE contract_milestones SET status='released', released_at=now() "
         "WHERE contract_id=:c AND seq=:s AND status='releasing'"), {"c": cid, "s": seq})
@@ -383,7 +665,7 @@ async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Option
         q = await next_seq(db, cid)
         await audit(db, cid, q, "milestone_released", actor_did,
                     {"seq": seq, "fee": str(fee), "legs": [[d, str(a), n] for d, a, n in legs],
-                     "completed": completed, "driver": actor_did or "unknown"})
+                     "completed": completed, "driver": actor_did or "unknown", **({"settled": sorted(settled)} if settled else {})})
     await db.commit()
 
     # §NOTIFV2 forge.royalty_received — post-commit, so the legs above have actually been paid.
@@ -417,6 +699,23 @@ async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Option
             "legs": [[d, str(a), n] for d, a, n in legs]}
 
 
+async def _release_stopped(db: AsyncSession, cid: str, seq: int, actor: Optional[str], *, claim: Optional[int], amount: Decimal,
+                           error: str, compensated: bool, transfer: str, **more) -> None:
+    """A release to another registry that did not go through, in the contract's record. `compensated`: its units are in the escrow
+    (they never left it, or they are back), so the milestone is open for another release; else it stays `releasing`, held for an
+    administrator. `transfer`: what is known of the client's transfer: `not_sent`, `moved_nothing` (its answer proves it) or
+    `unknown`."""
+    await _lock_row(db, cid)
+    if compensated:
+        await db.execute(text(
+            "UPDATE contract_milestones SET status='submitted' WHERE contract_id=:c "
+            "AND seq=:s AND status='releasing'"), {"c": cid, "s": seq})
+    await audit(db, cid, await next_seq(db, cid), "release_failed", actor,
+                {"seq": seq, "claim": claim, "amount": str(amount), "error": error[:300], "compensated": compensated,
+                 "held_for": None if compensated else "admin", "transfer": transfer, **more})
+    await db.commit()
+
+
 def announce_release(c: dict, seq: int, completed: bool) -> None:
     """§TWOAGENT (2026-09-23): a milestone's release is its own fact, whether or not it completed the contract. It was
     either/or: the FINAL milestone sent only `contract.completed`, so for the common one-milestone contract the
@@ -442,21 +741,51 @@ async def _on_completed(db: AsyncSession, c: dict, *, actor_did: Optional[str],
         logger.warning("[CONTRACT] reputation fold failed for %s: %s", c["id"], e)
 
 
-async def refund_remainder(db: AsyncSession, c: dict, *, leg: str) -> Decimal:
-    """Refund every unreleased milestone's amount to the CLIENT in one leg. Caller claimed the
-    terminal status first. Zero-total/all-released → no-op."""
+async def claim_end(db: AsyncSession, cid: str, event: str, actor: str, payload: Optional[dict] = None) -> None:
+    """The event of an end that was just claimed: `cancelling` or `resolving`. From here on its payout is owed, and the event says so: the
+    reaper finishes these (contract_reaper.OWED). An end claimed before anything finished one carries no mark, since somebody may have
+    paid it by hand under a reference of their own, and it is left as it is (V0686 86-DS)."""
+    await audit(db, cid, await next_seq(db, cid), event, actor, {**(payload or {}), "owed": True})
+
+
+async def _pay_end(db: AsyncSession, c: dict, legs: List[Leg], done: str, payload: dict, *,
+                   actor: Optional[str], ask_first: bool) -> dict:
+    """Pay the legs of an end the caller claimed (a refund, a split), close the open milestones and write the event `done`.
+    When a leg is not confirmed the contract keeps its end and the payout stays owed: the event says so, the reaper asks the
+    ledger and sends what is missing (contract_reaper._sweep_owed_payouts), and the caller hears it (502). (I-C12)
+    Returns what the event says: `payload`, and for a leg that went to another registry which one and by which way."""
     cid = c["id"]
-    remainder = (await db.execute(text(
-        "SELECT COALESCE(SUM(amount),0) FROM contract_milestones WHERE contract_id=:c "
-        "AND status NOT IN ('released','cancelled')"), {"c": cid})).scalar() or 0
-    remainder = Decimal(str(remainder))
-    if remainder > 0 and c.get("escrow_ref"):
-        await escrow.escrow_payout(db, c["client_did"], remainder,
-                                   f"ctrref:{cid}:{leg}", reason="contract_refund")
-    await db.execute(text(
-        "UPDATE contract_milestones SET status='cancelled' WHERE contract_id=:c "
-        "AND status NOT IN ('released','cancelled')"), {"c": cid})
-    return remainder
+    try:
+        for leg in await _pay_legs(db, cid, [leg for leg in legs if leg.amount > 0], ask_first=ask_first):
+            if leg.home:
+                payload = {**payload, "rail": "gateway_repat", "provider_home": leg.home}
+        await _lock_row(db, cid)
+        await db.execute(text(
+            "UPDATE contract_milestones SET status='cancelled' WHERE contract_id=:c "
+            "AND status NOT IN ('released','cancelled','releasing')"), {"c": cid})
+        await audit(db, cid, await next_seq(db, cid), done, actor, payload)
+        await db.commit()
+    except Exception as e:  # noqa: BLE001 — whatever stopped it, the payout is owed
+        await db.rollback()
+        held = isinstance(e, escrow.OtherAmount)
+        logger.error("[CONTRACT] the payout that ends %s is not confirmed: %s: %s", cid, type(e).__name__, getattr(e, "detail", None) or e)
+        await audit(db, cid, await next_seq(db, cid), "payout_held" if held else "payout_failed", actor,
+                    {"ref": e.ref, "due": str(e.due), "moved": str(e.moved), "held_for": "admin"} if held else {"error": why_stopped(e)})
+        await db.commit()
+        raise escrow.EscrowError(502, f"Contract {cid} has ended, but its payout is not confirmed: " + (
+            f"{e}. It is held for an administrator." if held else
+            f"{why_stopped(e)}. The registry asks the ledger and sends what is missing by itself; nothing more is needed.")) from e
+    return payload
+
+
+async def refund_remainder(db: AsyncSession, c: dict, *, actor: Optional[str], ask_first: bool = False) -> Decimal:
+    """Refund every unreleased milestone's amount to the CLIENT in one leg, with the `cancelled` event. The caller claimed the
+    terminal status first. Returns what the refund moved: 0 for a contract that never held units."""
+    refuse_mirrored(c)
+    refund = await still_held(db, c)
+    await _pay_end(db, c, [Leg(c["client_did"], refund, "refund", "contract_refund")], "cancelled", {"refunded": str(refund)},
+                   actor=actor, ask_first=ask_first)
+    return refund
 
 
 # ── DDR ⇄ CONTRACT wiring (2026-07-25, Commander-directed) ───────────────────────────────────
@@ -493,16 +822,54 @@ async def find_linked_contract(db: AsyncSession, dispute) -> Optional[dict]:
     return None
 
 
+def _share(held: Decimal, provider_pct: int) -> Decimal:
+    """The provider's part of what the contract still holds."""
+    return (held * Decimal(max(0, min(100, provider_pct))) / Decimal(100)).quantize(_Q)
+
+
+async def share_waits(db: AsyncSession, c: dict, provider_pct: int) -> Optional[str]:
+    """Why a split that gives the provider this much must wait; None when it may be made. The share of a provider on another registry is
+    sent home by the market's worker (I-C13), so it waits while the market is switched off here, and while that worker's send would
+    be refused: its own route is asked. Every split asks this before its claim, and before it locks the contract's row, for the
+    route may ask other registries (V0686 86-DS)."""
+    home = provider_home(c)
+    share = _share(await still_held(db, c), provider_pct) if home and provider_pct > 0 else Decimal(0)
+    if share <= 0:
+        return None
+    from agentvault_registry.services import exchange_service, smart_transfer
+    where, stays = f"The provider of contract {c['id']} is on another registry, {home}", "Nothing is paid and the contract stays disputed"
+    if not exchange_service.EXCHANGE_ENABLED:
+        return (f"{where}, and a share is sent there by this registry's market, which is switched off (EXCHANGE_ENABLED). {stays}: "
+                f"switch the market on first, or settle it with nothing for the provider.")
+    route = await smart_transfer.derive_route(db, exchange_service.GATEWAY_DID, c.get("payee_did") or c["provider_did"], str(share))
+    if route.method == "refused":
+        return f"{where}, and units cannot be sent there now: {route.refusal_detail} {stays}."
+    return None
+
+
+async def ruling_waits(db: AsyncSession, dispute, ruling: str) -> Optional[str]:
+    """Why this ruling on this dispute must wait for its contract; None when it may be made. A ruling splits what the contract still
+    holds, so it waits while a release is under way or held, and while the provider's share could not travel. The route asks
+    before it writes the ruling, the preview shows it, and the split asks again (V0686 86-DS)."""
+    c = await find_linked_contract(db, dispute)
+    if not c or c["status"] != "disputed" or mirror_refusal(c) is not None:
+        return None
+    return (await read_standing(db, c["id"])).no_exit() or await share_waits(db, c, ruling_to_provider_pct(c, dispute, ruling))
+
+
 async def settle_linked_contract_for_ruling(db: AsyncSession, dispute, ruling: str
                                             ) -> Optional[dict]:
     """Called by the DDR ruling endpoint AFTER the ruling commits. If the dispute is linked to a
     spine contract: the contract's escrow rails own the money — return a summary (caller SKIPS
     wallet compensation). Splits only when the contract is still `disputed` (claim-first; a prior
     manual /admin/contracts resolve leaves nothing to move — compensation stays skipped either
-    way, that is the single-authority invariant). Returns None ⇔ no linked contract."""
+    way, that is the single-authority invariant). Returns None ⇔ no linked contract.
+    A contract that mirrors a Guild order is refused (409): the ruling route asks before it writes the ruling, and the
+    hold's worker leaves such contracts out of its read."""
     c = await find_linked_contract(db, dispute)
     if not c:
         return None
+    refuse_mirrored(c)
     out: dict = {"contract_id": c["id"], "escrow_is_settlement": True,
                  "contract_status": c["status"]}
     if c["status"] != "disputed":
@@ -519,19 +886,35 @@ async def settle_linked_contract_for_ruling(db: AsyncSession, dispute, ruling: s
             out["split"] = f"waits: {_wait.message}"
             out["funds_hold"] = _wait.detail()
             return out
+        away = await share_waits(db, c, pct)
+        if away is not None:
+            out["split"] = f"waits: {away}"
+            return out
+    at = await lock_contract(db, c["id"])
+    c = at.row
+    why = at.no_exit()
+    if why is not None:      # V0686 86-DS: the route asks this before it writes the ruling; a release may have started since
+        await db.commit()
+        out["split"] = f"waits: {why}"
+        return out
     claimed = await db.execute(text(
         "UPDATE contracts SET status='completed', completed_at=now(), updated_at=now() "
         "WHERE id=:c AND status='disputed'"), {"c": c["id"]})
     if getattr(claimed, "rowcount", 0) == 0:
+        await db.commit()
         out["split"] = "skipped (lost the claim race)"
         return out
-    await audit(db, c["id"], await next_seq(db, c["id"]), "resolving",
-                f"ddr:{getattr(dispute, 'id', '?')}", {"ruling": ruling, "provider_pct": pct})
+    await claim_end(db, c["id"], "resolving", f"ddr:{getattr(dispute, 'id', '?')}", {"ruling": ruling, "provider_pct": pct})
     await db.commit()
-    split = await resolve_split(db, c, pct, actor=f"ddr_ruling:{getattr(dispute, 'id', '?')}")
+    out["provider_pct"] = pct
+    try:
+        split = await resolve_split(db, c, pct, actor=f"ddr_ruling:{getattr(dispute, 'id', '?')}")
+    except escrow.EscrowError as e:      # V0686 86-DS: the split stands and stays owed; the ruling is answered as made
+        out["split"] = f"owed: {e.message}"
+        return out
     webhook("contract.completed", {**c, "status": "completed"},
             {"resolution": split, "via": "ddr_ruling", "ruling": ruling})
-    out.update({"split": split, "provider_pct": pct})
+    out["split"] = split
     logger.info("[CONTRACT] DDR ruling %s on dispute %s settled linked contract %s (pct=%s)",
                 ruling, getattr(dispute, "id", "?"), c["id"], pct)
     return out
@@ -568,30 +951,17 @@ async def close_linked_dispute(db: AsyncSession, c: dict, provider_pct: int, *, 
 
 
 async def resolve_split(db: AsyncSession, c: dict, provider_pct: int, *,
-                        actor: str) -> dict:
+                        actor: str, ask_first: bool = False) -> dict:
     """Admin dispute resolution: split the UNRELEASED remainder provider/client (guild resolve
-    twin). Caller claimed disputed→(resolving) first. Legs: resolve_provider / resolve_client."""
-    cid = c["id"]
-    remainder = (await db.execute(text(
-        "SELECT COALESCE(SUM(amount),0) FROM contract_milestones WHERE contract_id=:c "
-        "AND status NOT IN ('released','cancelled')"), {"c": cid})).scalar() or 0
-    remainder = Decimal(str(remainder))
-    prov_amt = (remainder * Decimal(max(0, min(100, provider_pct))) / Decimal(100)).quantize(_Q)
+    twin). Caller asked share_waits and claimed disputed→(resolving) first. Legs: resolve_provider / resolve_client; the
+    provider's goes home through the market when the provider is on another registry (I-C13), and the answer names the way."""
+    refuse_mirrored(c)
+    remainder = await still_held(db, c)
+    prov_amt = _share(remainder, provider_pct)
     cli_amt = remainder - prov_amt
-    payee = c.get("payee_did") or c.get("provider_did")
-    if c.get("escrow_ref") and remainder > 0:
-        if prov_amt > 0 and payee:
-            await escrow.escrow_payout(db, payee, prov_amt,
-                                       f"ctrref:{cid}:resolve_provider", reason="contract_settle")
-        if cli_amt > 0:
-            await escrow.escrow_payout(db, c["client_did"], cli_amt,
-                                       f"ctrref:{cid}:resolve_client", reason="contract_refund")
-    await db.execute(text(
-        "UPDATE contract_milestones SET status='cancelled' WHERE contract_id=:c "
-        "AND status NOT IN ('released','cancelled')"), {"c": cid})
-    q = await next_seq(db, cid)
-    await audit(db, cid, q, "resolved", actor,
-                {"provider_pct": provider_pct, "provider_amt": str(prov_amt), "client_amt": str(cli_amt)})
-    await db.commit()
-    emit("ContractResolved", cid, {"provider_pct": provider_pct, "by": actor})
-    return {"provider_amt": str(prov_amt), "client_amt": str(cli_amt)}
+    said = await _pay_end(db, c, [Leg(c.get("payee_did") or c["provider_did"], prov_amt, "resolve_provider", "contract_settle", provider_home(c)),
+                                  Leg(c["client_did"], cli_amt, "resolve_client", "contract_refund")], "resolved",
+                          {"provider_pct": provider_pct, "provider_amt": str(prov_amt), "client_amt": str(cli_amt)},
+                          actor=actor, ask_first=ask_first)
+    emit("ContractResolved", c["id"], {"provider_pct": provider_pct, "by": actor, **({"rail": said["rail"]} if "rail" in said else {})})
+    return {k: v for k, v in said.items() if k != "provider_pct"}

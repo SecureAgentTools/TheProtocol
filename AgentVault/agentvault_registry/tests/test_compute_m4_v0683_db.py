@@ -259,7 +259,7 @@ async def test_a_contract_milestone_settles_through_the_tolerance_check(w):
     doc, opening = _committed()
     await _agree(w, "ctr_c1", doc, rail="contract_milestone", seq=1, actor=CLIENT)
     async with w.mk() as s:
-        await s.execute(text("UPDATE contracts SET status='agreed', provider_did=:p WHERE id='ctr_c1'"), {"p": WORKER})
+        await s.execute(text("UPDATE contracts SET status='agreed', provider_did=:p, escrow_ref='ctrref:ctr_c1' WHERE id='ctr_c1'"), {"p": WORKER})
         await s.commit()
     async with w.mk() as s:
         assert (await V2.submit_as(s, "ctr_c1", 1, WORKER, {"outputs": CLOSE}))["status"] == "submitted"

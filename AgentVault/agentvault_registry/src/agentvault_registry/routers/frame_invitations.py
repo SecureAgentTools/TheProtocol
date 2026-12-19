@@ -41,7 +41,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status, Security
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models, schemas, security
@@ -529,25 +529,34 @@ async def create_frame_invitation(
     if initiator_td == _local_trust_domain():
         raise HTTPException(status_code=422, detail="Trust domain matches our own — cannot federate with self.")
 
-    # Collision guard: one pending invitation per trust domain at a time
-    existing = (await db.execute(
-        select(models.FrameInvitation).where(
-            models.FrameInvitation.initiator_trust_domain == initiator_td,
-            models.FrameInvitation.status == "pending",
-        )
-    )).scalar_one_or_none()
-    if existing is not None:
-        raise HTTPException(
-            status_code=409,
-            detail=f"A pending invitation already exists for trust domain '{initiator_td}' (id={existing.id})",
-        )
-
-    # Reachability probe — avoids accepting invitations for unreachable hosts.
-    mgr: FrameTrustManager = get_frame_trust_manager()
     # §FINDINGS-A4 3d (2026-09-27, his "fix 1-4 approved"): anonymous callers reach only PUBLIC https hosts (every hop)
     # and get a generic refusal, never the probe's own error (it was a status oracle from inside our network); a
     # federation admin may name an internal host and sees the detail (the standup's federate step, same-host frames).
     internal_ok = _may_name_internal_bundle(caller)
+
+    # Collision guard: one pending invitation per trust domain at a time. V0686 86-NW: an approve that was refused leaves
+    # its invitation pending, so a second try used to stop here. A federation admin of this registry inviting again
+    # replaces the earlier one (marked rejected, naming the new one, once the new one has passed its checks); anyone
+    # else is told which invitation waits and what clears it.
+    _pending_q = select(models.FrameInvitation).where(
+        models.FrameInvitation.initiator_trust_domain == initiator_td,
+        models.FrameInvitation.status == "pending",
+    )
+    _first = (await db.execute(_pending_q.limit(1))).scalar_one_or_none()
+    earlier = [_first] if _first is not None else []
+    if earlier and internal_ok:      # no unique index keeps them to one: every pending one is replaced
+        earlier = list((await db.execute(_pending_q)).scalars().all()) or earlier
+    if earlier and not internal_ok:
+        raise HTTPException(
+            status_code=409,
+            detail=(f"An earlier invitation for trust domain '{initiator_td}' is still pending here "
+                    f"(id={earlier[0].id}): an approve that was refused leaves it pending. This registry's admin "
+                    f"approves it, rejects it (POST /api/v1/admin/federation/frame-invitations/{earlier[0].id}/reject), "
+                    "or sends the new invitation as this registry's admin, which replaces the earlier one."),
+        )
+
+    # Reachability probe — avoids accepting invitations for unreachable hosts.
+    mgr: FrameTrustManager = get_frame_trust_manager()
     # V0650 (k): the same-host lane (opt-in, sandbox only, a caller on the private network): an RFC1918/ULA bundle host
     # passes, every other internal range stays refused, and the refusal stays the generic one.
     same_host = (not internal_ok) and _same_host_caller(request)
@@ -596,14 +605,41 @@ async def create_frame_invitation(
             invitation.initiator_licence_root_list = payload.licence_root_list.strip()
         else:
             logger.info("[fedlicence] the licence list carried by %s's invitation is not kept: %s", initiator_td, _why)
+    # Only a federation admin reaches here with an earlier one (refused above otherwise). An earlier invitation is replaced
+    # only while it is still pending at this write (an approve can finish between the read above and here): one
+    # conditional UPDATE, and only the rows it changed are named and announced below.
+    replaced: List[models.FrameInvitation] = []
+    left: List[models.FrameInvitation] = []
+    if earlier:
+        _changed = set((await db.execute(
+            update(models.FrameInvitation)
+            .where(models.FrameInvitation.id.in_([old.id for old in earlier]),
+                   models.FrameInvitation.status == "pending")
+            .values(status="rejected", reviewed_by=caller.id, reviewed_at=datetime.now(timezone.utc),
+                    rejection_reason=(f"replaced by invitation {invitation.id}: this registry's admin sent a new "
+                                      f"invitation for {initiator_td}"))
+            .returning(models.FrameInvitation.id)
+            .execution_options(synchronize_session=False))).scalars().all())
+        replaced = [old for old in earlier if old.id in _changed]
+        left = [old for old in earlier if old.id not in _changed]
     db.add(invitation)
     await db.commit()
     await db.refresh(invitation)
+    for old in replaced + left:
+        await db.refresh(old)
 
     logger.info(
         f"[frame_invitations] new pending invitation from {initiator_td} "
         f"(name={invitation.initiator_name}, id={invitation.id})"
     )
+    for old in left:
+        logger.info(f"[frame_invitations] the earlier invitation {old.id} for {initiator_td} was no longer pending at "
+                    f"the replacement ({old.status}): left as it is")
+    for old in replaced:
+        logger.info(f"[frame_invitations] the earlier pending invitation {old.id} for {initiator_td} is replaced by "
+                    f"{invitation.id} (an admin invited again)")
+        await _emit_event("FrameInvitationRejected", old, reviewer_developer_id=caller.id,
+                          reason=old.rejection_reason)
 
     await _emit_event("FrameInvitationRequested", invitation,
                       bundle_endpoint_url=payload.bundle_endpoint_url,
@@ -1657,10 +1693,14 @@ async def approve_frame_invitation(
     if not _partner_root and not _licensed_in and _lic_mode in ("observe", "enforce"):
         _why = (f"presented licence: {_presented.state} ({_presented.reason})" if _presented
                 else "no network licence presented")
+        # V0686 86-NW: a frame that holds no root yet cannot judge any licence; the genesis issuing one is then not the
+        # way out (the pin is, and the genesis first), so the sentence says that instead
+        _fix = (_fedlic.unknown_root_advice(_presented, inv.initiator_trust_domain)
+                or "The network's genesis issues one (approve there with network_licence_plan).")
         if _lic_mode == "enforce":
             raise HTTPException(status_code=403, detail=(
                 f"federation licence required: {inv.initiator_trust_domain} holds no network licence this frame can "
-                f"verify ({_why}). The network's genesis issues one (approve there with network_licence_plan)."))
+                f"verify ({_why}). {_fix}"))
         logger.warning("[fedlicence] WOULD REFUSE the approve of %s in enforce: %s", inv.initiator_trust_domain, _why)
 
     # V0685 85-FL: the fee settings the joining frame DECLARES (its verified public card: what it charges and what its policy
@@ -1691,8 +1731,11 @@ async def approve_frame_invitation(
     _net_hash: Optional[str] = None
     if _plan:
         if not inv.initiator_licence_key:
-            _net_err = ("the invitation carries no licence key (an initiator older than V0478); issue the licence later "
-                        "with POST /api/v1/admin/federation/licence/issue once the frame publishes its key")
+            # V0686 86-NW: a current frame sends no key until its admin made one, which is the usual cause
+            _net_err = (f"the invitation carries no licence key: {inv.initiator_trust_domain} has not made its "
+                        "licence-signing key (on that frame: POST /api/v1/admin/federation/licence/key, then invite "
+                        "again), or it runs a registry older than V0478, which sends none; the licence can also be "
+                        "issued later with POST /api/v1/admin/federation/licence/issue once the frame publishes its key")
         else:
             try:
                 _url = (inv.initiator_federation_endpoint_url or "").strip() or None

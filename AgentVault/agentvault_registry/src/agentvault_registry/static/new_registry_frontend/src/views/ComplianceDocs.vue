@@ -197,6 +197,36 @@
     </div>
   </section>
 
+  <!-- ═══ PHYSICAL AI ═══ (V0686 86-PC: robots and connected machinery; the rows are views/compliance/physicalAiRows.ts) -->
+  <section class="cp-sec" id="physical-ai" data-testid="cp-physical-ai">
+    <div class="cp-sec-head">
+      <h2 class="cp-h2">Physical AI, Robots and Connected Machinery</h2>
+      <p class="cp-sub">What the protocol does for the maker, the integrator and the operator of a machine that takes work from it, and what it does not: identity, bounded authority, settlement and a record, never a safety function. Each part says whether it is live on this release or planned. Self-assessed, not legal advice.</p>
+    </div>
+    <div class="cp-card">
+      <div class="cp-doc-list">
+        <div class="cp-doc cp-phys" v-for="row in physicalRows" :key="row.id" :data-testid="'cp-phys-' + row.id">
+          <div class="cp-doc-icon">&#9632;</div>
+          <div class="cp-doc-body">
+            <h3 class="cp-doc-title">{{ row.rule }}</h3>
+            <p class="cp-doc-desc"><span class="cp-phys-label">The protocol</span> {{ row.mechanism }}</p>
+            <p class="cp-doc-desc"><span class="cp-phys-label">A reviewer checks</span> {{ row.check }}</p>
+            <ul class="cp-phys-parts">
+              <li v-for="(part, i) in row.parts" :key="i" :data-state="part.state" data-testid="cp-phys-part">
+                <span class="cp-phys-badge" :class="'cp-phys-badge--' + part.state">{{ part.state === 'live' ? 'Live' : 'Planned' }}</span>
+                <span>{{ part.text }}</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="cp-card cp-phys-scope" data-testid="cp-physical-out-of-scope">
+      <h3 class="cp-doc-title">{{ physicalOutOfScope.title }}</h3>
+      <p class="cp-doc-desc">{{ physicalOutOfScope.text }}</p>
+    </div>
+  </section>
+
   <!-- ═══ FOR AN OUTSIDE AUDITOR ═══ (V0679 79-CP: what an auditor outside the network can use today, each with its documentation) -->
   <section class="cp-sec" id="auditor">
     <div class="cp-sec-head">
@@ -250,6 +280,7 @@ import { computed } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { useDocSwitches } from '@/composables/docs/useDocSwitches'
 import ProtocolMark from '@/components/ProtocolMark.vue'
+import { PHYSICAL_AI_ROWS, PHYSICAL_OUT_OF_SCOPE, AI_ACT_PHYSICAL_LINE } from './compliance/physicalAiRows'
 import { useLegalConfig } from '@/services/legal/config'
 
 const { t } = useI18n()
@@ -404,6 +435,9 @@ const docs = [
   { slug: 'jurisdiction-profiles', title: 'Jurisdiction Profiles', desc: 'Operator-declared feature scope: enforced in code, published on the signed registry card' }
 ]
 
+const physicalRows = PHYSICAL_AI_ROWS
+const physicalOutOfScope = PHYSICAL_OUT_OF_SCOPE
+
 const regs = [
   {
     title: 'Financial regulation',
@@ -411,7 +445,7 @@ const regs = [
   },
   {
     title: 'EU AI Act',
-    desc: 'TheProtocol is infrastructure (decentralized identity, an immutable ledger, and federation), not a deployed high-risk AI system under Annex III. The in-house AI components are internal tooling, each with a documented purpose, human oversight, and no opaque third-party models; all of them are auditable from input to output.'
+    desc: 'TheProtocol is infrastructure (decentralized identity, an immutable ledger, and federation), not a deployed high-risk AI system under Annex III. The in-house AI components are internal tooling, each with a documented purpose, human oversight, and no opaque third-party models; all of them are auditable from input to output. ' + AI_ACT_PHYSICAL_LINE
   },
   {
     title: 'GDPR / Data Protection',
@@ -539,6 +573,13 @@ const roadmap: Array<{ text: string; done: boolean }> = [
 .cp-doc--link:hover .cp-doc-arrow { opacity: 0.9; transform: translateX(0); }
 
 /* Rules */
+.cp-phys-label { font-family: var(--mono); font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--cyan); margin-right: 8px; }
+.cp-phys-parts { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 1.6; color: var(--text); }
+.cp-phys-parts li { display: flex; gap: 10px; align-items: baseline; }
+.cp-phys-badge { flex-shrink: 0; font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; padding: 2px 8px; border-radius: 3px; border: 1px solid var(--border-bright); }
+.cp-phys-badge--live { color: var(--green); border-color: rgba(0,230,118,0.35); }
+.cp-phys-badge--planned { color: var(--amber); border-color: rgba(245,158,11,0.4); }
+.cp-phys-scope { border-color: rgba(245,158,11,0.35); }
 .cp-rules { display: flex; flex-direction: column; gap: 10px; }
 .cp-rule { display: flex; align-items: flex-start; gap: 12px; font-size: 13.5px; line-height: 1.6; color: var(--text); }
 .cp-rule-check { color: var(--cyan); font-weight: 600; font-size: 14px; flex-shrink: 0; margin-top: 1px; }

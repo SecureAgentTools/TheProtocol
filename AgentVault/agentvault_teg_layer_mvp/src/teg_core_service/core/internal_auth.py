@@ -159,12 +159,15 @@ def local_leg_caller_ok(caller: Optional[str]) -> bool:
 # THIS TEG's own identity is the URI in its own SVID (SVID_CERT_DIR/svid.0.pem): spiffe://<td>/service/teg-layer for a frame,
 # spiffe://<td>/operator/<op>/svid-writer for an operator (TEG_OWN_SPIFFE_ID names it explicitly). Relations:
 #   own         : the same trust domain and the same owner (the frame's /service/ ids; an operator's /operator/<op>/ ids)
-#   peer        : another trusted domain                   -> TEG_PEER_ADMIN_ROUTES (default the two FX routes; since V0682
+#   peer        : another trusted domain                   -> TEG_PEER_ADMIN_ROUTES (default the FX routes; since V0682
 #                                                             82-S1 an FX route only for a frame TEG_FX_PEERS names, core/fx_peers)
 #   local-other : the same domain, another owner           -> TEG_LOCAL_OTHER_ADMIN_ROUTES (default none)
 # Route lists are comma-separated "METHOD /path" (exact path, no query). TEG_ADMIN_SCOPE_MODE: enforce (default; the
 # §SECFIX-11 precedent of this module: tighten by default, an env widens) | shadow (log WOULD-DENY, allow) | off.
-_PEER_ADMIN_ROUTES_DEFAULT = "GET /api/v1/admin/fx/reserve,POST /api/v1/admin/fx/move"
+# V0686 86-TX: and the two routes a partner root's frame keeps room for its payouts on (core/fx_reservations; the routes
+# themselves refuse every other caller)
+_PEER_ADMIN_ROUTES_DEFAULT = ("GET /api/v1/admin/fx/reserve,POST /api/v1/admin/fx/move,"
+                              "POST /api/v1/admin/fx/reservation,POST /api/v1/admin/fx/reservations")
 _OWN_ID = {"value": None, "read_at": 0.0, "error": ""}
 
 
@@ -341,7 +344,7 @@ def extract_spiffe_from_request(request: Request) -> Optional[str]:
 
     V0685 85-B2 (core/partner_fence): while a partner root's frame is named (TEG_FX_PARTNERS) or reported by the
     registry, a certificate counts only when a CA of its own trust domain in this TEG's trust bundle signed it directly;
-    and a partner root's frame is an identity on the two FX routes only. A request that carried a partner's certificate, or one refused for its root, is marked
+    and a partner root's frame is an identity on the FX routes only. A request that carried a partner's certificate, or one refused for its root, is marked
     (request.state.partner_cert, request.state.partner_refused), so it never authenticates by the shared key.
 
     A licence refusal returns None like any identity this TEG does not accept, never an exception: some callers wrap this

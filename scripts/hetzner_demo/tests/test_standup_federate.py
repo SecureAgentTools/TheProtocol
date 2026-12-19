@@ -314,8 +314,8 @@ def test_an_issued_licence_the_callback_did_not_deliver_is_installed(monkeypatch
         calls.append((method, url, body))
         if "/public/federation/licences/" in url:
             return 200, {"certificate": "frame.jws.sig"}
-        if url.endswith("/federation/licence/own"):
-            return 200, {"state": "genesis", "certificate": "root.jws.sig"}
+        if url.endswith("/federation/licence/own"):   # the route names its own trust domain (V0686 86-NW reads it)
+            return 200, {"trust_domain": "sbxa.invalid", "state": "genesis", "certificate": "root.jws.sig"}
         if url.endswith("/admin/federation/licence/install"):
             # the route's own answer (routers/federation_licence.py _install): {installed, verdict}
             return 200, {"installed": "cd" * 32, "verdict": {"state": "licensed", "reason": "chain verifies"}}
@@ -323,7 +323,7 @@ def test_an_issued_licence_the_callback_did_not_deliver_is_installed(monkeypatch
 
     monkeypatch.setattr(fed, "http", fake_http)
     monkeypatch.setattr(fed, "base", lambda f: f"http://{f['name']}:9")
-    genesis, kit = {"name": "sbxa"}, {"name": "kit"}
+    genesis, kit = {"name": "sbxa", "td": "sbxa.invalid"}, {"name": "kit"}
     # nothing issued, or delivered by the callback: nothing to do
     assert fed.install_issued_licence(genesis, kit, "TOK", None) is None
     assert fed.install_issued_licence(genesis, kit, "TOK", {"issued_hash": "cd" * 32,

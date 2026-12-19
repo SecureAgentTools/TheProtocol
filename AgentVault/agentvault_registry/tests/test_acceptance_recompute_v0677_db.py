@@ -271,7 +271,7 @@ async def test_a_new_delivery_gets_its_own_verdict_and_an_old_pass_does_not_coun
     await _agree(w, "ctr_v1", {"kind": "hash_match", "params": {"delivery_digest": qr.digest_of({"pr_url": good})}},
                  rail="contract_milestone", seq=1, actor=CLIENT)
     async with w.mk() as s:
-        await s.execute(text("UPDATE contracts SET status='agreed', provider_did=:p WHERE id='ctr_v1'"), {"p": WORKER})
+        await s.execute(text("UPDATE contracts SET status='agreed', provider_did=:p, escrow_ref='ctrref:ctr_v1' WHERE id='ctr_v1'"), {"p": WORKER})
         await s.commit()
     for pr_url in (good, "https://git.example.invalid/team/project/pulls/8"):
         async with w.mk() as s:
@@ -286,7 +286,7 @@ async def test_a_contract_milestone_gets_its_verdict_at_its_submit(w, rc):
     await _agree(w, "ctr_v2", {"kind": "schema", "params": {"schema": {"type": "object", "required": ["part"]}}},
                  rail="contract_milestone", seq=1, actor=CLIENT)
     async with w.mk() as s:
-        await s.execute(text("UPDATE contracts SET status='agreed', provider_did=:p WHERE id='ctr_v2'"), {"p": WORKER})
+        await s.execute(text("UPDATE contracts SET status='agreed', provider_did=:p, escrow_ref='ctrref:ctr_v2' WHERE id='ctr_v2'"), {"p": WORKER})
         await s.commit()
     async with w.mk() as s:
         assert (await V2.submit_as(s, "ctr_v2", 1, WORKER, {"part": 1}))["status"] == "submitted"

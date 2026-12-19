@@ -484,16 +484,17 @@ class TransactionCRUD:
         receiver_id: str,
         amount: Decimal,
         fee_amount: Decimal = Decimal("0"),
-        attached_message: Optional[str] = None
+        attached_message: Optional[str] = None,
+        transaction_type: Optional[str] = None
     ) -> TEGTransaction:
-        """Create a new transfer transaction"""
+        """Create a new transfer transaction (`transaction_type`: its type when it is no plain "transfer")"""
         transaction = TEGTransaction(
             transaction_id=str(uuid4()),
             sender_agent_id=sender_id,
             receiver_agent_id=receiver_id,
             amount=amount,
             fee_amount=fee_amount,
-            transaction_type="transfer",
+            transaction_type=transaction_type or "transfer",
             status=TransactionStatus.PENDING,
             attached_message=attached_message
         )
@@ -712,9 +713,14 @@ class TransferService:
         entry_type: Optional[str] = "transfer",
         entry_ref: Optional[str] = None,
         funds_hold_mark: Optional[str] = None,
+        transaction_type: Optional[str] = None,
     ) -> TEGTransaction:
         """
         Execute atomic token transfer with validation.
+
+        `transaction_type` (V0686 86-DS): the transaction row's type when it is no plain "transfer" (the treasury deposit's
+        "treasury_<reason>"). Like `attached_message` it is on the row from its creation, before any unit moves, so whoever
+        looks a movement up by its type and message finds it as soon as it is booked. Absent: unchanged.
 
         `funds_hold_mark` (V0682 82-FH): the pass mark the funds hold's database check reads in this transaction
         (core/funds_hold.PASS_GUC): the drain into the treasury passes the escalation core/funds_hold.check_drain read.
@@ -756,7 +762,7 @@ class TransferService:
         
         # Create transaction record first
         transaction = TransactionCRUD.create_transfer(
-            db, sender_id, receiver_id, amount, fee_amount, attached_message
+            db, sender_id, receiver_id, amount, fee_amount, attached_message, transaction_type
         )
         _committed = False   # §2026-07-21 (F1): set True after the atomic commit below; the except uses it
         
@@ -885,8 +891,14 @@ class TransferService:
             if fee_collector is not None:
                 fee_collector.audited_balance = fee_collector.token_balance
 
-            # Mark transaction as completed
-            transaction.status = TransactionStatus.COMPLETED
+            # Mark transaction as completed, and only while it is still pending (V0686 86-TX): a leg that has been pending for
+            # two minutes is written down as failed (core/move_replay.write_down_stale, api/v1/endpoints_exchange_admin), and
+            # whoever asked has been told that it moved nothing. One statement in the commit that moves the balances decides.
+            if db.query(TEGTransaction).filter(
+                TEGTransaction.transaction_id == transaction.transaction_id,
+                TEGTransaction.status == TransactionStatus.PENDING,
+            ).update({TEGTransaction.status: TransactionStatus.COMPLETED}) != 1:
+                raise ValueError("it was written down as failed while it waited; nothing was moved")
 
             db.commit()
             _committed = True   # §2026-07-21 (F1): money moved + COMPLETED committed atomically

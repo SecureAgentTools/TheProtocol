@@ -426,9 +426,13 @@ async def update_dispute_ruling(
     ruled_by: Optional[int] = None,
     note: Optional[str] = None,
     money: Optional[Dict[str, Any]] = None,
+    closes_alone: bool = False,
 ) -> Optional[Dispute]:
     """
     Update the ruling of a dispute and close it.
+
+    closes_alone (V0686 86-MR): the record is closed and nothing else follows, no reputation and no trust signal
+    (services/dispute_settlement.closes_alone: a dismissed record about a contract that mirrors a Guild order).
 
     D2 fix: SELECT FOR UPDATE row-level lock prevents the race where two
     admins submit a ruling concurrently and compensation is applied twice.
@@ -473,7 +477,7 @@ async def update_dispute_ruling(
 
     # Update reputation scores based on the dispute outcome (services/dispute_rules.py: a system-filed dispute has
     # rules of its own)
-    reputation = await reputation_manager.record_dispute_outcome(db, dispute)
+    reputation = [] if closes_alone else await reputation_manager.record_dispute_outcome(db, dispute)
 
     # §4.12: EnforcementEngine escalation when ruling goes against defendant. V0657 (a): when the shared rule says so
     # (a system-filed dispute that was nobody's fault opens none), and the amount is the complainant's explicit claim,

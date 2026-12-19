@@ -228,6 +228,29 @@ class FxPeerMove(Base):
     )
 
 
+class FxReservation(Base):
+    """V0686 86-TX: room in a partner root's frame's cap, kept for one payout it has promised (core/fx_reservations). The
+    payment's own state stays in teg_transactions: `taken_key` names the move that took the reservation."""
+    __tablename__ = "fx_reservations"
+
+    peer_trust_domain = Column(String(255), primary_key=True)
+    reservation_id = Column(String(64), primary_key=True)
+    act = Column(String(32), nullable=False)
+    payee_did = Column(String(255), nullable=False)
+    amount = Column(Numeric(precision=36, scale=18), nullable=False)
+    placed_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    taken_key = Column(String(128), nullable=True)
+    taken_at = Column(DateTime(timezone=True), nullable=True)
+    closed_at = Column(DateTime(timezone=True), nullable=True)
+    close_reason = Column(String(240), nullable=True)
+
+    __table_args__ = (
+        Index("ix_fx_reservations_open", "peer_trust_domain", postgresql_where=sa_text("closed_at IS NULL")),
+        Index("ix_fx_reservations_taken", "taken_key"),
+        CheckConstraint("amount > 0", name="ck_fx_reservations_amount"),
+    )
+
+
 class TEGFundsHold(Base):
     """V0682 82-FH: a funds hold on an account of this TEG (core/funds_hold). While it is active (released_at empty) no
     route and no balance update takes the account's held units elsewhere, beyond what core/funds_hold lets pass. The

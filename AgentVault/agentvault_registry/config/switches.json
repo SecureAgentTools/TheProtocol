@@ -2215,6 +2215,14 @@
    "default": "true"
   },
   {
+   "name": "REACTOR_SHARED_POLLER",
+   "component": "registry",
+   "type": "bool",
+   "parser": "not_off",
+   "default": "true",
+   "note": "One shared poll of the event store per process (background_tasks/reactor_poller): the reactors that lead read the one answer instead of each polling its own type; off (or 0, false, no) gives every reactor its own poll, as before V0686."
+  },
+  {
    "name": "READONLY_MODE",
    "component": "registry",
    "type": "bool",
@@ -2721,6 +2729,27 @@
     "sandbox-parity": "true",
     "sandbox-membership": "true"
    }
+  },
+  {
+   "name": "TREATY_A2A_CAP_SHARE",
+   "component": "registry",
+   "type": "number",
+   "default": "20",
+   "note": "The part, in percent, of the work share that agent payments to one partner frame may hold reserved at once, above 0 up to 100: an authorization locks no units, so it must not keep other work out."
+  },
+  {
+   "name": "TREATY_RESERVE_MARGIN_PCT",
+   "component": "registry",
+   "type": "number",
+   "default": "5",
+   "note": "How far the exchange price may move between a promised payout to a partner network and its payment and still fit the room kept for it, in percent from 0 to 100."
+  },
+  {
+   "name": "TREATY_WORK_CAP_SHARE",
+   "component": "registry",
+   "type": "number",
+   "default": "50",
+   "note": "The share, in percent, of this frame's daily cap on a partner frame that promised payouts may use, above 0 up to 100; the rest stays for plain transfers."
   },
   {
    "name": "TRUST_FOLD_MODE",
@@ -3699,6 +3728,7 @@
   "REACTOR_JWS_VERIFY_FAILED_WINDOW_SECONDS",
   "REACTOR_LOCAL_AGENTS_REFRESH_SEC",
   "REACTOR_NOTIFICATION_MAX_AGE_SEC",
+  "REACTOR_POLLER_LIMIT",
   "REACTOR_POLLING_BACKSTOP_BACKOFF_CAP_SEC",
   "REACTOR_POLLING_BACKSTOP_INTERVAL_SEC",
   "REACTOR_POLLING_BACKSTOP_LIMIT",
@@ -3856,6 +3886,7 @@
   "TEG_DB_POOL_SIZE",
   "TEG_FX_PARTNERS",
   "TEG_FX_PEERS",
+  "TEG_FX_RESERVATIONS_MAX",
   "TEG_ID",
   "TEG_LAYER_URL",
   "TEG_LICENCE_REFRESH_SECONDS",

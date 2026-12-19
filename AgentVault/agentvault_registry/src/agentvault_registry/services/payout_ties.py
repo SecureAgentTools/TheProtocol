@@ -71,7 +71,12 @@ async def record_order_payout(db: Any, order_id: str, response: Any) -> Optional
 
 async def record_milestone_payout(db: Any, contract_id: str, seq: int, response: Any) -> Optional[str]:
     """Tie a contract milestone to the transfer that paid its remote provider (the caller commits with the release)."""
-    tx = transfer_id_of(response)
+    return await tie_milestone(db, contract_id, seq, transfer_id_of(response))
+
+
+async def tie_milestone(db: Any, contract_id: str, seq: int, transfer_id: Optional[str]) -> Optional[str]:
+    """The same, for a transfer its records named (services/held_release; V0686 86-DS)."""
+    tx = transfer_id and str(transfer_id)[:WIDTH]
     if tx and await _write_tie(db, _MILESTONE_SQL, {"t": tx, "c": contract_id, "s": seq},
                                f"milestone {contract_id}/{seq}"):
         return tx

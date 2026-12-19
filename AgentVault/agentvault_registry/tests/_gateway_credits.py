@@ -189,7 +189,9 @@ class CreditsTable:
         # the ORM statement: its WHERE must carry the same sendable clause the double applies
         assert "exchange_gateway_credits.rearm_count" in sql and "LIKE" in sql and "FOR UPDATE" in sql, sql
         mark = next((v for v in p.values() if isinstance(v, str) and v.endswith("%")), "r|%")
+        # V0686 86-DS: what a contract's split gives a provider on another registry goes out whatever its size
+        whole = "contract_dispute" if "exchange_gateway_credits.origin = " in sql else None
         rows = [r for r in sorted(self.rows.values(), key=lambda x: x.created_at)
-                if r.status == "pending" and r.amount >= self.dust and r.attempts < self.max_attempts
+                if r.status == "pending" and (r.amount >= self.dust or r.origin == whole) and r.attempts < self.max_attempts
                 and sendable(r, mark)]
         return _Res(scalars=rows[:self.batch])

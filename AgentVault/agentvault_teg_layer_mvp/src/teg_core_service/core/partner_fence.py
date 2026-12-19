@@ -1,4 +1,4 @@
-"""V0685 85-B2: a frame of a partner root reaches this TEG on the two FX routes, and on nothing else.
+"""V0685 85-B2: a frame of a partner root reaches this TEG on the FX routes, and on nothing else.
 
 Two roots that keep a bilateral treaty exchange one thing between their frames: a currency swap of one hop, paid out of
 the receiving frame's FX reserve within the cap TEG_FX_PEERS gives the paying frame. A partner root's frames are not
@@ -8,11 +8,11 @@ and no admin route but the FX pair is theirs. Each TEG names their trust domains
     TEG_FX_PARTNERS = "<trust domain>,..."      (each one also in TEG_FX_PEERS, with its cap)
 
 and then:
-  - a forwarded certificate of a named domain is refused on every route but GET /api/v1/admin/fx/reserve and
-    POST /api/v1/admin/fx/move: before any route runs (PartnerFence) and again in the one certificate reader (no
-    identity off those two routes), whatever TEG_ADMIN_SCOPE_MODE, the licence mode, CROSS_TEG_PARTNER_RULE_MODE or
+  - a forwarded certificate of a named domain is refused on every route but the FX routes (core/fx_peers FX_ROUTES: the
+    reserve read, the move, and since V0686 86-TX the two routes of a reservation, core/fx_reservations): before any
+    route runs (PartnerFence) and again in the one certificate reader (no identity off those routes), whatever TEG_ADMIN_SCOPE_MODE, the licence mode, CROSS_TEG_PARTNER_RULE_MODE or
     PARTNER_TEGS hold;
-  - on the FX pair it is a peer whatever TEG_ADMIN_SCOPE_MODE holds: named in TEG_FX_PEERS, out of the reserve only,
+  - on the FX routes it is a peer whatever TEG_ADMIN_SCOPE_MODE holds: named in TEG_FX_PEERS, out of the reserve only,
     within its cap (core/internal_auth, core/fx_peers);
   - it moves and reads only while TEG_FX_PARTNERS names it and this TEG's live copy of its registry's partner list is
     fresh and names it (active_refusal);
@@ -67,7 +67,7 @@ try:
 
     TEG_PARTNER_FENCE_REFUSED_TOTAL = _Counter(
         "teg_partner_fence_refused_total",
-        "Requests this TEG refused because of its partner list: a partner root's frame off the two FX routes (route), "
+        "Requests this TEG refused because of its partner list: a partner root's frame off the FX routes (route), "
         "or a certificate no CA of its own trust domain signed directly while a partner is named (issuer)",
         labelnames=["kind"],
     )
@@ -196,12 +196,12 @@ def draining_refusal(caller: Optional[str]) -> Optional[str]:
 
 def route_refusal(spiffe_id: Optional[str], method: str, path: str) -> Optional[str]:
     """Why a partner root's frame may not call (method, path) here; None when the caller is no partner, or the route is
-    one of the two FX routes."""
+    one of the FX routes."""
     td = fx_peers.domain_of(spiffe_id)
     if not td or td not in domains() or fx_peers.is_fx_route(method, path):
         return None
-    return (f"{td} is a frame of a partner root: on this TEG it may call GET /api/v1/admin/fx/reserve and "
-            f"POST /api/v1/admin/fx/move only")
+    return (f"{td} is a frame of a partner root: on this TEG it may call GET /api/v1/admin/fx/reserve, "
+            f"POST /api/v1/admin/fx/move and the two reservation routes beside them only")
 
 
 def spiffe_uris(cert) -> Tuple[str, ...]:
@@ -364,7 +364,7 @@ class _ScopeHeaders:
 
 def fenced_route(scope) -> Optional[str]:
     """Why this request may not run: a certificate this frame's terminator vouched for names a partner root's frame and
-    the route is not one of the two FX routes. None otherwise (no partner named, no certificate, one the terminator did
+    the route is not one of the FX routes. None otherwise (no partner named, no certificate, one the terminator did
     not vouch for, or one that cannot be read: the certificate reader decides those)."""
     if not domains():
         return None
@@ -389,7 +389,7 @@ def fenced_route(scope) -> Optional[str]:
 
 
 class PartnerFence:
-    """Pure ASGI middleware: a partner root's frame reaches only the two FX routes (403 elsewhere, before any route and
+    """Pure ASGI middleware: a partner root's frame reaches only the FX routes (403 elsewhere, before any route and
     any other check). Without TEG_FX_PARTNERS it passes every request through untouched."""
 
     def __init__(self, app):

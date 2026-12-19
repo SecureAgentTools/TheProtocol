@@ -28,12 +28,14 @@ import httpx
 from fastapi import APIRouter, Header, HTTPException, Request, Response, Security, status
 from fastapi import Depends
 from pydantic import BaseModel, Field
+from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..database import get_db
 from ..models import Agent
 from .utils import get_current_agent
-from ..services.smart_transfer import derive_route
+from ..services.cross_root_reservations import TransferCommitment
+from ..services.smart_transfer import CROSS_REGISTRY_ENDPOINT, derive_route
 from ..services.idempotency.cache import REPLAYED_HEADER
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
 
@@ -65,6 +67,8 @@ class SmartSendRequest(BaseModel):
         None, description="Optional same-currency remote backend hint: 2pc (default, sync) | async (locked→settled). Ignored for local and cross-currency routes."
     )
     dry_run: bool = Field(False, description="Preview the route decision without moving anything")
+    # V0686 86-TX: this registry's own settlements only (TransferCommitment), so the published schema does not offer it
+    commitment: SkipJsonSchema[Optional[TransferCommitment]] = None
 
 
 class SmartSendResponse(BaseModel):
@@ -247,9 +251,16 @@ async def smart_send(
     # V0680 79-RB: a settlement of an earlier commitment keeps its marker through this hop. It is checked against THIS request's own key and
     # body, then made again over the inner request's exact body (services/regulated_transfers); a request without one is forwarded as before
     from ..services import regulated_transfers as _rt
-    _inner_body = None
-    if await _rt.request_settles(request, idempotency_key):
-        _inner_body, _marked = _rt.settlement_request(dec.body, idempotency_key)
+    _inner_body, _settles = None, await _rt.request_settles(request, idempotency_key)
+    _named = req.commitment is not None
+    if _named and not (_settles and dec.endpoint.partition("?")[0] == CROSS_REGISTRY_ENDPOINT):
+        # V0686 86-TX: a payment that names its promise is paid from it or not at all: by a settlement of this registry's own, over the
+        # endpoint that reads the promise
+        from ..services.payout_outcome import NO_FUNDS_MOVED
+        raise HTTPException(status_code=403, detail=f"Only a settlement of this registry's own to a payee on another network names the promise it pays {NO_FUNDS_MOVED}")
+    if _settles:
+        _inner_body, _marked = _rt.settlement_request(
+            {**dec.body, "commitment": req.commitment.model_dump()} if _named else dec.body, idempotency_key)
         headers.update(_marked)
 
     t0 = time.time()

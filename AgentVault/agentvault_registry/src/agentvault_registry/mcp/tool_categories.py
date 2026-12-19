@@ -194,6 +194,7 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     "listChatApprovals": "chat",
     "listWaitingChatApprovals": "chat",
     "getChatAttachment": "chat",
+    "getChatLinkPy": "chat",
     # V0652 (aa) (2026-11-01) — cards that live
     "postChatProgress": "chat",
     "updateChatProgress": "chat",
@@ -682,6 +683,8 @@ ADMIN_TOOL_CATEGORIES: Dict[str, str] = {
     "adminAgoraOverview": "fleet-ops",
     "adminAgoraParticipants": "fleet-ops",
     "adminGetDeveloperToken": "fleet-ops",
+    "listRegistryFiles": "fleet-ops",           # V0686 86-FX
+    "getRegistryFilesSummary": "fleet-ops",
     "adminGrafanaQuery": "core",
     "adminPromQuery": "core",
     "adminQueryEventStore": "core",

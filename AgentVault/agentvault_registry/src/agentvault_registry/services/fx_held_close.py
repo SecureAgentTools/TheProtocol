@@ -20,6 +20,9 @@ THE OUTCOME, one of three, by the evidence (`decide`):
 Anything not known now (a TEG or store that could not be read, a leg in flight, a row this act cannot place) refuses the close and
 says what could not be read. Never closed on missing evidence.
 
+V0686 86-TX, a swap into a frame of a partner root: a lock that has not moved yet may still be on its way to the TEG, so a row younger than
+YOUNG_SECONDS is not closed as nothing owed on that; and its credit is asked about only where one may have run (`read_legs`).
+
 THE WRITE. The evidence is read twice; the second read, right before the write, must answer what the first did (a leg that lands in
 between refuses). The close is one conditional write (still swap_unknown, pending, unclaimed); a second call is refused by name. The
 row keeps the evidence (who read, when, which keys, what each source answered), and an audit row is written (security_audit_logs).
@@ -46,6 +49,7 @@ NOTE_STAGES = (("the source lock's outcome is not known", "lock"),
                ("the credit was refused, the source refund", "refund"))
 _NOTE_DEST = re.compile(r"credit key=\S+ on (\S+) \(")
 REASON_MIN, REASON_MAX = 3, 300
+YOUNG_SECONDS = 300
 STORE_LIMIT = 50
 
 
@@ -139,7 +143,8 @@ async def read_store_leg(key: str, around: _dt.datetime) -> Dict[str, Any]:
 
 
 async def read_legs(row: Any, placed: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """Every leg of the swap, read now: {leg: {key, teg, store}}. The credit of a swap that stopped at its lock was never attempted."""
+    """Every leg of the swap, read now: {leg: {key, teg, store}}. The credit of a swap that stopped at its lock was never attempted, and one whose
+    refund is what stopped had its credit refused: a partner root's frame is not asked about either."""
     from agentvault_registry.routers.teg_integration import swap_leg_keys, _resolve_dest_teg_mtls_base
     keys = swap_leg_keys(str(row.route_id))
     local_base = os.environ.get("TEG_API_BASE_URL", "http://teg-layer:8080")
@@ -149,17 +154,24 @@ async def read_legs(row: Any, placed: Dict[str, Any]) -> Dict[str, Dict[str, Any
     legs: Dict[str, Dict[str, Any]] = {}
     for leg in LOCAL_LEGS:
         legs[leg] = {"key": keys[leg], "teg": await read_teg_leg(local_base, keys[leg]), "store": await read_store_leg(keys[leg], around)}
-    if placed["stage"] == "lock" and not placed.get("dest_teg_id"):
+    if placed["stage"] == "lock" and (placed.get("dest_partner") or not placed.get("dest_teg_id")):
         legs["credit"] = {"key": keys["credit"], "teg": {"answer": "not_attempted",
                                                          "why": "the swap stops at a lock whose outcome is not known: no credit follows"},
                           "store": {"answer": "not_read", "why": "the destination frame's store is not read from here"}}
         return legs
+    if placed["stage"] == "refund" and placed.get("dest_partner"):
+        legs["credit"] = {"key": keys["credit"], "teg": {"answer": "not_run", "why": "the destination refused it, and the swap asked no more"},
+                          "store": {"answer": "not_read", "why": "the destination frame's store is not read from here"}}
+        return legs
     if placed.get("dest_partner"):
         # V0685 85-B2: a frame of a partner root is never sent the shared TEG key, and its TEG takes this frame's swap legs
-        # only, never a read of them: the credit is read there, by hand
+        # only, never a read of them: the credit is read there, by hand. V0686 86-TX: but for a payout from a reservation, of
+        # which that TEG says what became of it
+        from agentvault_registry.services import cross_root_reservations
+        said = await cross_root_reservations.credit_of_swap(str(row.route_id))
         legs["credit"] = {"key": keys["credit"],
-                          "teg": {"answer": "unreadable",
-                                  "why": "the destination is a frame of a partner root, whose TEG is not read from here"},
+                          "teg": said or {"answer": "unreadable",
+                                          "why": "the destination is a frame of a partner root, whose TEG is not read from here"},
                           "store": {"answer": "not_read", "why": "the destination frame's store is not read from here"}}
         return legs
     base = None
@@ -260,6 +272,13 @@ async def close_held(db, row_id: str, *, actor: str, reason: str) -> Dict[str, A
                                 "reads": [{"at": first_at, "legs": first}], "outcome": outcome, "sentence": sentence}
     if outcome not in ("nothing_owed", "refundable"):
         raise CloseRefused(409 if outcome in ("moved", "disagree") else 503, outcome, sentence, evidence)
+    if placed["dest_partner"] and outcome == "nothing_owed" and first["lock"]["teg"]["answer"] != "moved":
+        asked_again = row.created_at + _dt.timedelta(seconds=YOUNG_SECONDS)
+        if _now() < asked_again:
+            evidence["outcome"], evidence["sentence"] = "too_early", (
+                f"no leg has moved so far, and the lock may still be on its way to the TEG: nothing is closed before "
+                f"{asked_again.isoformat(timespec='seconds')}")
+            raise CloseRefused(425, "too_early", evidence["sentence"], evidence)
     # the second read, right before the write: a leg that landed in between refuses the close
     second_at, second = _now().isoformat(), await read_legs(row, placed)
     evidence["reads"].append({"at": second_at, "legs": second})

@@ -889,6 +889,13 @@ class DeveloperApiKey(Base):
 # --- END ADDED ---
 
 # --- ADDED: PeerRegistry Model for Federated Registry ---
+def registry_card_identity(card: Any) -> Optional[str]:
+    """V0686 86-NW: the identity a registry card answers under (identity.spiffe_id, at most 500 characters), or None."""
+    ident = card.get("identity") if isinstance(card, dict) else None
+    sid = str(ident.get("spiffe_id") or "").strip() if isinstance(ident, dict) else ""
+    return sid[:500] or None
+
+
 class PeerRegistry(Base):
     """SQLAlchemy model for registered peer AgentVault Registry instances."""
     __tablename__ = "peer_registries"
@@ -1095,6 +1102,15 @@ class PeerRegistry(Base):
         String(255), nullable=True,
         comment="kid (key-id) of the signing key that verified the last fetched card."
     )
+    # V0686 86-NW (migration 0322): the identity (identity.spiffe_id) this frame accepted from the peer's card, and since
+    # when the cached card answers under another one (crud_peer_registry.note_card_identity keeps both)
+    card_identity: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    card_identity_moved_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    @property
+    def card_identity_now(self) -> Optional[str]:
+        """The identity the cached registry card answers under now, or None."""
+        return registry_card_identity(self.cached_registry_card)
     # --- END Registry Card v0.3 ---
 
     # Indexes
@@ -4676,6 +4692,13 @@ class A2APaymentAuthorization(Base):
     task_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     settlement_tx_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     idempotency_key: Mapped[Optional[str]] = mapped_column(String(255), unique=True, nullable=True)
+    # V0686 86-TX (mig 0324): a payment to a payee homed on a frame of a partner root: the unit it holds, that root, the treaty's stamp at
+    # authorize, and the swap that settled it (its id, as settlement_tx_id, and its source leg's ledger transaction). NULL on every other
+    currency: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    payee_home_root: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    cross_root: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
+    fx_route_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    fx_transaction_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
 
     # Timestamps
     created_at: Mapped[datetime.datetime] = mapped_column(
@@ -7461,6 +7484,10 @@ class AuditGrant(Base):
     opening_key: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     # V0683 83-GR (mig 0313): the list of reads the grant serves, the one its owner saw when opening it (services/audit_grants.READS_VERSION)
     reads_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    # V0686 86-AG (mig 0323): the cross-root stamp {home_root, host_root, treaty, governing_policy} of a grant to an auditor whose home is a
+    # frame of a partner root, written at issue; NULL for every other grant
+    # none_as_null: a grant or a read that crosses no root holds SQL NULL here, never a JSON null (an export that asks IS NULL must count right)
+    cross_root: Mapped[Optional[Dict[str, Any]]] = mapped_column(PG_JSONB(none_as_null=True), nullable=True)
 
 
 class AuditGrantRead(Base):
@@ -7483,6 +7510,9 @@ class AuditGrantRead(Base):
     # V0683 83-GR (mig 0313): the read's checked question (services/audit_ledger.validate), kept beside its fingerprint; NULL for a read that
     # takes none and for rows written before
     question: Mapped[Optional[Dict[str, Any]]] = mapped_column(PG_JSONB, nullable=True)
+    # V0686 86-AG (mig 0323): the grant's cross-root stamp, copied onto the read's row; NULL for a read under any other grant
+    # none_as_null: a grant or a read that crosses no root holds SQL NULL here, never a JSON null (an export that asks IS NULL must count right)
+    cross_root: Mapped[Optional[Dict[str, Any]]] = mapped_column(PG_JSONB(none_as_null=True), nullable=True)
     read_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False)
 
@@ -7942,6 +7972,66 @@ class FederationPartnerBindingHold(Base):
     held_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+class CrossRootReservation(Base):
+    """V0686 86-TX (mig 0324): a payout this frame promised to a payee homed on a frame of a partner root, and the room that frame's ledger
+    keeps for it (services/cross_root_reservations). `asked` before the ledger is asked, `open` in the act's own commit, `ended` with what
+    ended it; at most one asked or open row per act and reference."""
+    __tablename__ = "cross_root_reservations"
+    __table_args__ = (
+        Index("uq_cross_root_reservations_live", "act", "reference", unique=True, postgresql_where=text("state <> 'ended'")),
+        Index("ix_cross_root_reservations_frame", "partner_frame", "state"),
+        Index("ix_cross_root_reservations_wallet", "wallet_did", postgresql_where=text("state <> 'ended'")),
+        Index("ix_cross_root_reservations_reference", "act", "reference", "created_at"),
+        Index("ix_cross_root_reservations_swap", "swap_id", postgresql_where=text("swap_id IS NOT NULL")),
+        sa.CheckConstraint("state IN ('asked', 'open', 'ended')", name="ck_cross_root_reservations_state"),
+        sa.CheckConstraint("amount > 0 AND reserved_amount > 0", name="ck_cross_root_reservations_amounts"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    act: Mapped[str] = mapped_column(String(32), nullable=False)
+    reference: Mapped[str] = mapped_column(String(128), nullable=False)
+    partner_root: Mapped[str] = mapped_column(String(255), nullable=False)
+    partner_frame: Mapped[str] = mapped_column(String(255), nullable=False)
+    payee_did: Mapped[str] = mapped_column(String(300), nullable=False)
+    wallet_did: Mapped[str] = mapped_column(String(300), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(30, 6), nullable=False)
+    currency: Mapped[str] = mapped_column(String(16), nullable=False)
+    reserved_amount: Mapped[Decimal] = mapped_column(Numeric(36, 18), nullable=False)
+    reserved_currency: Mapped[str] = mapped_column(String(16), nullable=False)
+    cross_root: Mapped[dict] = mapped_column(PG_JSONB, nullable=False)
+    state: Mapped[str] = mapped_column(String(12), server_default="asked", nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(String(400), nullable=True)
+    last_refusal: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    # the swap that pays it and when it began, written right before its first leg (without a swap: when the settlement under way
+    # began), and that leg's ledger transaction once it paid
+    swap_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    swap_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    transaction_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    treaty_until: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    opened_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # when that frame's ledger answered that it holds no room for an ended row any more (NULL: it is told again)
+    told_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class CrossRootLedger(Base):
+    """V0686 86-TX (mig 0324): the last answer of the ledger of a partner root's frame about this frame: its numbers, the treaty as it
+    stands there and until when, and when it was last asked without an answer (services/cross_root_reservations.ledger_pass)."""
+    __tablename__ = "cross_root_ledgers"
+
+    trust_domain: Mapped[str] = mapped_column(String(255), primary_key=True)
+    said_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    numbers: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
+    treaty_state: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    treaty_until: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    treaty_why: Mapped[Optional[str]] = mapped_column(String(400), nullable=True)
+    tried_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(String(400), nullable=True)
 
 
 class FederationLicenceList(Base):

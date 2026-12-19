@@ -882,7 +882,7 @@ def test_the_queue_lists_open_records_and_disputed_orders_and_contracts_without_
             "dispute_id": None, "updated_at": None, "remainder": 4}])),
     ])
     q = asyncio.run(dq.queue(db))
-    assert q["counts"] == {"dispute": 2, "guild": 1, "contract": 1}
+    assert q["counts"] == {"dispute": 2, "guild": 1, "contract": 1, "held": 0}
     assert [i["title"] for i in q["items"]] == ["Fix the board", "Dispute #7", "Lost record", "Late work"], \
         "every row names its subject (a party's filing about no order is the record itself)"
     assert len({(i["kind"], str(i["id"])) for i in q["items"]}) == len(q["items"])

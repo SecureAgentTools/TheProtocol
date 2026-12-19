@@ -1,9 +1,13 @@
 <template>
   <!-- V0657 (a), item 3: one ruler's queue. Every open dispute record, and every Guild order and contract in dispute
-       with no open record (give it one, and it is ruled from the same screen by the same rules). -->
+       with no open record (give it one, and it is ruled from the same screen by the same rules). V0686 86-DS: and every
+       contract payout that is held or late; a held release is ended from here (HeldReleaseForm). -->
   <div class="dsp-q" data-testid="ruler-queue" :data-state="state">
     <div class="dsp-q__head">
-      <strong>{{ tp('disputesView.v2.queueHead', '{n} waiting for a ruling', { n: items.length }) }}</strong>
+      <div class="dsp-q__counts">
+        <strong>{{ tp('disputesView.v2.queueHead', '{n} waiting for a ruling', { n: items.length - held }) }}</strong>
+        <strong v-if="held" data-testid="ruler-queue-held">{{ tp('disputesView.v2.queueHeld', 'Contract payouts held or late: {n}', { n: held }) }}</strong>
+      </div>
       <button type="button" class="tp-btn tp-btn--ghost" @click="load">{{ t('disputesView.v2.refresh', 'Refresh') }}</button>
     </div>
     <p v-if="state === 'loading'" class="dsp-q__muted">{{ t('disputesView.v2.queueLoading', 'Reading the queue…') }}</p>
@@ -11,39 +15,46 @@
     <p v-else-if="!items.length" class="dsp-q__muted">{{ t('disputesView.v2.queueEmpty', 'Nothing waits for a ruling.') }}</p>
     <ul v-else class="dsp-q__list">
       <li v-for="it in items" :key="it.kind + ':' + it.id" class="dsp-q__row" :data-kind="it.kind" data-testid="ruler-queue-row">
-        <div class="dsp-q__main">
-          <span class="dsp-q__kind">{{ kindWord(it.kind) }}</span>
-          <span class="dsp-q__title">{{ it.title || (it.dispute_id ? `#${it.dispute_id}` : it.id) }}</span>
-          <span class="dsp-q__why">{{ it.reason_text }}</span>
-          <span class="dsp-q__who">
-            <span :title="it.complainant_did || ''">{{ it.complainant_name || short(it.complainant_did) }}</span>
-            →
-            <span :title="it.defendant_did || ''">{{ it.defendant_name || short(it.defendant_did) }}</span>
-          </span>
+        <div class="dsp-q__line">
+          <div class="dsp-q__main">
+            <span class="dsp-q__kind">{{ kindWord(it.kind) }}</span>
+            <span class="dsp-q__title">{{ it.title || (it.dispute_id ? `#${it.dispute_id}` : it.id) }}</span>
+            <span class="dsp-q__why">{{ it.reason_text }}</span>
+            <span class="dsp-q__who">
+              <span :title="it.complainant_did || ''">{{ it.complainant_name || short(it.complainant_did) }}</span>
+              →
+              <span :title="it.defendant_did || ''">{{ it.defendant_name || short(it.defendant_did) }}</span>
+            </span>
+          </div>
+          <div class="dsp-q__side">
+            <span v-if="it.at_stake" class="dsp-q__stake">{{ amount(it.at_stake.amount) }} {{ it.at_stake.currency || '' }}</span>
+            <span class="dsp-q__age">{{ age(it.opened_at) }}</span>
+            <button v-if="it.kind === 'dispute'" type="button" class="tp-btn tp-btn--success" data-testid="ruler-queue-open" @click="emit('open', Number(it.dispute_id))">
+              {{ t('disputesView.v2.open', 'Open') }}
+            </button>
+            <button v-else-if="it.kind !== 'held'" type="button" class="tp-btn tp-btn--ghost" :disabled="filing === it.kind + ':' + it.id" data-testid="ruler-queue-file" @click="file(it)">
+              {{ t('disputesView.v2.fileRecord', 'Give it a record') }}
+            </button>
+            <button v-else-if="it.endings?.length" type="button" class="tp-btn tp-btn--ghost" :aria-expanded="ending === it.id" data-testid="ruler-queue-end" @click="ending = ending === it.id ? '' : it.id">
+              {{ t('disputesView.v2.endRelease', 'End the release') }}
+            </button>
+          </div>
         </div>
-        <div class="dsp-q__side">
-          <span v-if="it.at_stake" class="dsp-q__stake">{{ amount(it.at_stake.amount) }} {{ it.at_stake.currency || '' }}</span>
-          <span class="dsp-q__age">{{ age(it.opened_at) }}</span>
-          <button v-if="it.kind === 'dispute'" type="button" class="tp-btn tp-btn--success" data-testid="ruler-queue-open" @click="emit('open', Number(it.dispute_id))">
-            {{ t('disputesView.v2.open', 'Open') }}
-          </button>
-          <button v-else type="button" class="tp-btn tp-btn--ghost" :disabled="filing === it.kind + ':' + it.id" data-testid="ruler-queue-file" @click="file(it)">
-            {{ t('disputesView.v2.fileRecord', 'Give it a record') }}
-          </button>
-        </div>
+        <HeldReleaseForm v-if="it.endings?.length && ending === it.id" :item="it" @done="ended" @cancel="ending = ''" />
       </li>
     </ul>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
 import { useI18n } from '@/composables/useI18n'
 import { useUIStore } from '@/stores/ui'
 import { appLocale } from '@/services/appLocale'
 import { disputesApi, type QueueItem } from '@/services/api/disputes'
+import HeldReleaseForm from './HeldReleaseForm.vue'
 
 dayjs.extend(relativeTime)
 const emit = defineEmits<{ (e: 'open', disputeId: number): void }>()
@@ -54,10 +65,13 @@ const items = ref<QueueItem[]>([])
 const state = ref<'loading' | 'ready' | 'failed'>('loading')
 const error = ref('')
 const filing = ref('')
+const ending = ref<string | number>('')
+const held = computed(() => items.value.filter((it) => it.kind === 'held').length)
 
 function kindWord(k: string): string {
   if (k === 'guild') return t('disputesView.v2.kindGuild', 'Guild order, no record')
   if (k === 'contract') return t('disputesView.v2.kindContract', 'Contract, no record')
+  if (k === 'held') return t('disputesView.v2.kindHeld', 'Contract payout')
   return t('disputesView.v2.kindDispute', 'Dispute')
 }
 function short(did?: string | null): string {
@@ -95,6 +109,11 @@ async function file(it: QueueItem) {
   }
 }
 
+async function ended() {
+  ending.value = ''
+  await load()
+}
+
 onMounted(load)
 defineExpose({ load })
 </script>
@@ -102,8 +121,10 @@ defineExpose({ load })
 <style scoped>
 .dsp-q { display: flex; flex-direction: column; gap: 10px; }
 .dsp-q__head { display: flex; justify-content: space-between; align-items: center; }
+.dsp-q__counts { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .dsp-q__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.dsp-q__row { display: flex; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--drc-line, rgba(255, 255, 255, .12)); border-radius: 8px; }
+.dsp-q__row { display: flex; flex-direction: column; gap: 12px; padding: 10px 12px; border: 1px solid var(--drc-line, rgba(255, 255, 255, .12)); border-radius: 8px; }
+.dsp-q__line { display: flex; justify-content: space-between; gap: 12px; }
 .dsp-q__main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .dsp-q__kind { font-size: 11px; opacity: .65; text-transform: uppercase; letter-spacing: .04em; }
 .dsp-q__title { font-weight: 600; overflow-wrap: anywhere; }

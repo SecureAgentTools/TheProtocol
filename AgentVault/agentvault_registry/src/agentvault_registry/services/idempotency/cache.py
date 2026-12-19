@@ -707,6 +707,51 @@ class IdempotentAttempt:
                          f"it answers that this one ended without an answer until the claim expires): {e}")
 
 
+_STOPPED_LUA = """
+if redis.call('GET', KEYS[1]) == ARGV[1] and redis.call('EXISTS', KEYS[2]) == 0 then
+  redis.call('DEL', KEYS[1])
+  return 1
+end
+return 0
+"""
+
+
+async def give_back_stopped(scope: str, idempotency_key: str, principals: Tuple[str, ...], bodies: Tuple[dict, ...]) -> bool:
+    """V0686 86-TX: give back a key whose kept attempt stopped without an answer, for a caller that knows by a record of its own that the
+    attempt moved nothing (an A2A payment to another network: its reservation names no swap). Without that knowledge the claim stays, and a
+    request under the key answers that the earlier one ended without an answer.
+
+    Only the claim of one of these callers over one of these requests, and only once its beat has stopped (a claim Redis lost: once the durable
+    copy reads it as ended, too). False: there is none, it still runs, or the store could not be read or written."""
+    from . import durable
+    given = False
+    try:
+        redis = await _redis()
+        if redis is None:
+            return False
+        for who in principals:
+            ck, dk = _cache_key(scope, idempotency_key, who), _durable_key(idempotency_key, who)
+            raw = await redis.get(ck)
+            rec = json.loads(raw) if raw is not None else (await durable.get(scope, dk) if durable.enabled() else None)
+            if not record_is_of(rec, who, bodies):
+                continue
+            if raw is not None:
+                stopped = bool(rec.get("pending") and rec.get("kept"))
+            else:
+                stopped = rec.get("state") == "claimed" and (rec.get("age_s") or 0) >= DURABLE_CLAIM_RUNNING_S
+            if not stopped or await redis.exists(_beat_key(ck)):
+                return False
+            if durable.enabled():   # first, as IdempotentAttempt.release does
+                await durable.release(scope, dk, rec.get("owner"))
+            if raw is not None and not await redis.eval(_STOPPED_LUA, 2, ck, _beat_key(ck), raw):
+                return False
+            given = True
+    except Exception as e:  # noqa: BLE001 - the claim stands, and the caller asks again
+        logger.warning(f"[idempotency] a stopped attempt's key on scope={scope!r} could not be given back: {type(e).__name__}: {e}")
+        return False
+    return given
+
+
 async def _attempt_from_durable(a: "IdempotentAttempt", redis, ck: str, rec: dict, bh: str,
                                 idempotency_key: str) -> "IdempotentAttempt":
     """begin_attempt's answer from a durable record Redis had lost (§REPATLANE-8): a kept answer is replayed and a kept

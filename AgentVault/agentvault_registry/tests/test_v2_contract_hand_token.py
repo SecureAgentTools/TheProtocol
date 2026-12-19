@@ -163,7 +163,7 @@ def _read(actor, req):
 
 
 def _contract(client=PRINCIPAL, provider=PROVIDER, status="offered"):
-    return {"id": CID, "client_did": client, "provider_did": provider, "status": status, "total_amount": "7",
+    return {"id": CID, "origin_surface": "direct", "client_did": client, "provider_did": provider, "status": status, "total_amount": "7",
             "currency": "SBXA", "counterparty_home_registry": None}
 
 

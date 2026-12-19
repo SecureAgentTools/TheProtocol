@@ -101,7 +101,8 @@ class AuditGrantsCheck(cc.Check):
         row = next((p for p in named if (p.status or "").upper() == "ACTIVE"), None)
         if row is None and recorded:
             frames = [p for p in (await db.execute(select(PeerRegistry).where(PeerRegistry.status == "ACTIVE"))).scalars().all()
-                      if (p.peer_type or "").lower() == "frame" and fl.normalize_trust_domain(p.trust_domain) == recorded]
+                      if (p.peer_type or "").lower() in (("frame", fl.PARTNER) if getattr(g, "cross_root", None) else ("frame",))
+                      and fl.normalize_trust_domain(p.trust_domain) == recorded]
             row = frames[0] if len(frames) == 1 else None
         if row is None:
             status = (named[0].status if named else None)
@@ -114,8 +115,12 @@ class AuditGrantsCheck(cc.Check):
             return cc.Reading(NAME, subject, "drift", {**saw, "change": f"the row named {home} now carries another trust domain ({td})"})
         # V0685 85-B1: an audit grant does not cross roots, so a home that is (now) a frame of a partner root no longer stands
         if (row.peer_type or "").lower() == fl.PARTNER or fl.is_partner_verdict(row.licence_state):
-            return cc.Reading(NAME, subject, "drift", {**saw, "change": "its home is a frame of a partner root: an audit grant "
-                                                                        "does not cross roots"})
+            from .treaty_acts import audit_lane_open
+            if not (getattr(g, "cross_root", None) and audit_lane_open(row.peer_type, row.licence_state)):
+                return cc.Reading(NAME, subject, "drift", {**saw, "change": (
+                    "its home is a frame of a partner root, and this registry serves no audit reads of another network now: the grant is "
+                    "paused and nothing was revoked" if getattr(g, "cross_root", None) else
+                    "its home is a frame of a partner root: an audit grant does not cross roots")})
         reads, why_not = _reads_peer_verdicts()
         if reads:
             state = str(row.licence_state or "")

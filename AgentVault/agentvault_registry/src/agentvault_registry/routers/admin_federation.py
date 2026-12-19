@@ -188,6 +188,58 @@ async def deactivate_peer_registry(
     return schemas.PeerRegistryRead.model_validate(updated_peer)
 
 
+@router.post("/{peer_id}/accept-card-identity", response_model=schemas.PeerRegistryRead)
+async def accept_peer_card_identity(
+    peer_id: int,
+    body: schemas.PeerCardIdentityAccept,
+    db: AsyncSession = Depends(get_db),
+    current_admin: models.Developer = Security(security.require_admin_flag("admin_federation"))
+) -> schemas.PeerRegistryRead:
+    """Accept the identity a peer's registry card answers under now (V0686 86-NW).
+
+    When a peer's card moves to a name this frame did not know, the card sync keeps the identity it had accepted
+    (card_identity), records since when the card answers under another one (card_identity_moved_at) and publishes
+    federation_peer_card_identity_moved. After checking that the peer renamed itself on purpose, an admin accepts the
+    new identity here, naming the identity they saw (card_identity_now): the row takes it and the move clears. When the
+    cached card answers under another identity by then, the click is refused (409) and nothing changes.
+
+    Requires: Admin Developer JWT authentication (admin_federation)
+    """
+    db_peer = await crud_peer_registry.get_peer_registry_by_id(db, peer_id)
+    if not db_peer:
+        raise HTTPException(status_code=404, detail="Peer registry not found")
+    now_identity = crud_peer_registry.card_identity_of(db_peer.cached_registry_card)
+    if now_identity is None:
+        raise HTTPException(status_code=409, detail=(
+            f"peer registry {peer_id} has no cached registry card that names an identity: there is nothing to accept "
+            "(the card sync accepts the identity of the first card it caches; a row marked moved because its card names "
+            "none clears when a card answers under the accepted identity again)"))
+    seen = body.identity.strip()
+    if seen.casefold() != now_identity.casefold():
+        raise HTTPException(status_code=409, detail=(
+            f"peer registry {peer_id}'s cached card answers under {now_identity}, not under {seen}: nothing was "
+            "accepted. Read the peer again (GET /api/v1/admin/federation/peers/all, card_identity_now) and accept "
+            "what it shows."))
+    before, moved_at = db_peer.card_identity, db_peer.card_identity_moved_at
+    db_peer.card_identity = now_identity
+    db_peer.card_identity_moved_at = None
+    from ..services.admin_audit import log_admin_action
+    await log_admin_action(db, action="peer_registry.card_identity.accept", actor_id=str(current_admin.id),
+                           target_type="peer_registry", target_id=str(peer_id), severity="warning",
+                           details={"peer": db_peer.name, "accepted_before": before, "accepted_now": now_identity,
+                                    "moved_since": moved_at.isoformat() if moved_at else None})
+    await db.commit()
+    await db.refresh(db_peer)
+    from ..services import federation_reachability
+    gauge = {now_identity: 0}
+    if before and before != now_identity:
+        gauge[before] = 0      # the identity no row accepts any more: its series is written 0 here
+    federation_reachability.publish_card_identity_moves(gauge)
+    logger.info("[Federation] peer %s: card identity %s accepted by developer %s (was %s)",
+                db_peer.name, now_identity, current_admin.id, before)
+    return schemas.PeerRegistryRead.model_validate(db_peer)
+
+
 @router.post("/{peer_id}/reactivate", response_model=schemas.PeerRegistryRead)
 async def reactivate_peer_registry(
     peer_id: int,
