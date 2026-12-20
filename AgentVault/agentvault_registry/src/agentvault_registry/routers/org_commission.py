@@ -18,6 +18,8 @@ how a worker on another registry is paid:
   transfer: its spend policy, IRONKEY, the liability gate, the org ceiling and the fee all apply. A refusal returns the
   payout to escrow and the order stays submitted; an outcome nobody knows is held for an administrator (the Guild's
   rule), the event naming the stage agent and the amount. The keyless treasury never touches an agent-token rail.
+- A worker on another network is paid straight from the escrow (V0687 87-TG, services/guild_cross_root), so the commissioning agent sends
+  nothing and needs no right to: it decides, and the checks on the payment ask about it.
 
 Switch: ORG_AGENT_COMMISSION_ENABLED (default off). Off, every route here answers 404 and nothing else changes.
 
@@ -44,7 +46,6 @@ with the door's sentence, and the step parks. A run a full commissioner started 
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 from dataclasses import dataclass
@@ -118,9 +119,10 @@ class OrgOrderRoomIn(BaseModel):
 
 class OrgHeldPayoutIn(BaseModel):
     ending: str = Field(..., pattern="^(replay|return)$", description=(
-        "replay: send the held payout again under its own key (a transfer that went through answers again and moves nothing "
-        "twice), then the order is settled; return: give the held units back to the organization's treasury, and the "
-        "order is closed unpaid (the escrow paid them out already, so nothing is refunded twice)"))
+        "replay: the units are sent on to the worker again and the order is settled (nothing is sent when a record shows that they "
+        "arrived); return: the worker has none of the units, they go back to the organization's treasury, and the order is closed unpaid"))
+    checked: bool = Field(False, description="You have looked at the worker's account on its own registry, and the units are not there. "
+                                             "Asked for when no record here settles whether the worker has them.")
 
 
 class OrgOrderCancelIn(BaseModel):
@@ -437,7 +439,7 @@ async def award_org_order(
     treasury = door.treasury
     await _order_or_404(db, oid, treasury.did)
     bid = (await db.execute(text(
-        "SELECT bidder_did, home_registry_url, payee_did_hint, on_behalf_of_org_id FROM guild_bids WHERE id = :b AND order_id = :o"
+        "SELECT bidder_did, home_registry_url, home_root, payee_did_hint, on_behalf_of_org_id FROM guild_bids WHERE id = :b AND order_id = :o"
     ), {"b": body.bid_id, "o": oid})).mappings().first()
     if door.permit is not None and bid and str(bid["bidder_did"] or "").lower() == str(agent.did).lower():
         raise HTTPException(status_code=403, detail=(
@@ -447,7 +449,7 @@ async def award_org_order(
                                             payee_org_id=bid.get("on_behalf_of_org_id"))
         if why:
             raise HTTPException(status_code=403, detail=why)
-    if bid and bid["home_registry_url"]:
+    if bid and bid["home_registry_url"] and not bid["home_root"]:
         from agentvault_registry.routers.a2a_payment import _settle_permission_refusal
         if door.permit is None:
             act = (agent_info or {}).get("act") if isinstance(agent_info, dict) else None
@@ -583,9 +585,6 @@ async def dispute_payout_org_order(
     return await _guild._dispute_payout(oid, request, treasury, db, stage_agent=agent, actor_did=agent.did)
 
 
-HELD_STATUSES = ("settling", "disputed", "resolving")
-
-
 @router.post("/{org_id}/{oid}/held-payout",
              summary="End a payout of your organization's order held with you: replay it, or return it (its agent)")
 @audited("OrganizationWorkOrderHeldPayoutEnded", extra=lambda kw, out: {"ending": getattr(kw.get("body"), "ending", None)})
@@ -598,105 +597,35 @@ async def end_held_payout(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    A payout to a worker on another registry whose outcome was not known is held with the agent it was staged through (you),
-    and the order waits for an administrator. End it, on the organization administrator's word, in one of two ways:
-    `replay` sends it again under its own key (if the first transfer went through, the answer is that transfer's and
-    nothing moves twice), and the order is settled; `return` gives the held units back to the organization's treasury,
-    and the order is closed unpaid: the treasury gets the whole bounty back (the held units from you, the rest from the
-    escrow, which never paid it out), nothing twice. The first ending chosen is the order's: a retry of it is safe, the
-    other one is refused. Open with the switch off, and to the agent the payout is held with whatever became of its grant:
-    it ends what already exists.
+    A payout to a worker on another registry that stopped without a clear answer is held with the agent it was staged through
+    (you), because its units may have reached the worker. End it, on the organization administrator's word, in one of two ways.
+    `replay`: the units are sent on to the worker again and the order is settled; when a record shows that they arrived, nothing
+    is sent. `return`: the worker has none of them, they go back to the organization's treasury with the rest of the bounty, and
+    the order is closed unpaid. An ending that the ledger's own records contradict is refused (409). When no record settles
+    whether the worker has the units, the answer (409, `held_release_unchecked`) names what may have carried them: look at the
+    worker's account on its own registry. If they are there, an administrator of this registry ends the payout as paid; if they
+    are not, send the ending again with `checked`. While the ledger cannot be read nothing is changed (503), and while the
+    organization's funds are held nothing is sent to the worker (423). An ending that got no answer may be sent again after 5
+    minutes: the ledger is asked first. Once units of a `return` have moved, only that return can be finished. An administrator
+    of this registry can end the same payout: the ending they choose is the only one from then on, and they can finish a
+    `return` of yours. Open with the switch off, and to the agent the payout is held with whatever became of its grant: it ends
+    what already exists.
     """
     treasury = await _commissioner_or_raise(db, org_id, agent, require_switch=False, require_grant=False)
     await _order_or_404(db, oid, treasury.did)
-    from agentvault_registry.routers import guild as _guild
-    # the order's row, locked while an ending is chosen: a second request waits, then reads the ending already chosen
-    o = (await db.execute(text("SELECT * FROM guild_work_orders WHERE id = :o FOR UPDATE"), {"o": oid})).mappings().first()
-    if o is None:
-        raise HTTPException(status_code=404, detail="No such work order for this organization")
-    o = dict(o)
-    if o["status"] not in HELD_STATUSES:
-        raise HTTPException(status_code=409, detail=f"Order is {o['status']}: no payout of it is held")
-    held = (await db.execute(text(
-        "SELECT seq, payload FROM guild_order_events WHERE order_id = :o AND event_type = 'xf_stage_retained' "
-        "ORDER BY seq DESC LIMIT 1"), {"o": oid})).first()
-    payload = (held[1] if isinstance(held[1], dict) else json.loads(held[1] or "{}")) if held else {}
-    if not held or str(payload.get("stage_agent") or "").lower() != agent.did.lower():
-        raise HTTPException(status_code=409, detail="no payout of this order is held with this agent")
-    later = (await db.execute(text(
-        "SELECT event_type, payload FROM guild_order_events WHERE order_id = :o AND seq > :s "
-        "AND event_type IN ('held_payout_ending', 'settled', 'stage_returned') ORDER BY seq"),
-        {"o": oid, "s": int(held[0])})).all()
-    if any(r[0] in ("settled", "stage_returned") for r in later):
-        raise HTTPException(status_code=409, detail="this held payout has already ended")
-    chosen = next(((r[1] if isinstance(r[1], dict) else json.loads(r[1] or "{}")).get("ending")
-                   for r in later if r[0] == "held_payout_ending"), None)
-    if chosen is not None and chosen != body.ending:
-        raise HTTPException(status_code=409, detail=f"this held payout is being ended by {chosen}: only that ending may follow")
-    amount = Decimal(str(payload.get("amount") or "0"))
-    if amount <= 0:
-        raise HTTPException(status_code=409, detail="the held payout names no amount")
-    leg = str(payload.get("leg") or "settle")
-    if chosen is None:
-        await _guild._audit(db, oid, await _guild._next_seq(db, oid), "held_payout_ending", agent.did,
-                            {"ending": body.ending, "amount": str(amount), "leg": leg})
-    await db.commit()                     # the ending is the order's from here: the other one is refused
+    from agentvault_registry.services import held_payout, regulated_transfers
 
-    payee = o.get("payee_did") or o["worker_did"]
-    if body.ending == "replay":
-        key = f"guild-{oid}-xfdispute" if leg == "dispute_payout" else f"guild-{oid}-xfsettle"
-        xf_ok, xf_err = False, ""
-        try:
-            async with httpx.AsyncClient(timeout=30.0) as xc:
-                from agentvault_registry.services import regulated_transfers as _rt   # V0680 79-RB: a settlement of the award's commitment
-                _raw, _marked = _rt.settlement_request({"receiver_did": payee, "amount": str(amount)}, key)
-                xr = await xc.post("http://localhost:8000/api/v1/teg/cross-registry-transfer", content=_raw,
-                                   headers={"Authorization": request.headers.get("Authorization", ""), **_marked})
-                xf_ok, xf_err = _guild._xf_answer(xr)
-        except Exception as e:  # noqa: BLE001
-            xf_err = str(e)
-        if not xf_ok:
-            raise HTTPException(status_code=502, detail=(
-                f"the held payout was not sent ({xf_err[:200]}): it stays held with you; replay it again, or ask the "
-                "administrator"))
-        from agentvault_registry.services.payout_ties import record_order_payout
-        await record_order_payout(db, oid, xr)   # V0677 77-S1: the transfer that paid the worker, committed with the settle
-    else:
-        from agentvault_registry.services.org_treasury import remit_agent_to_org
-        try:
-            await remit_agent_to_org(db, org_id=org_id, agent_did=agent.did, amount=amount,
-                                     idempotency_key=f"guild-{oid}-held-return")
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=f"the held units did not go back: {exc}")
-    if body.ending == "return":
-        # the rest of the bounty never left the escrow (a settle's fee; a ruling's share for the organization and any
-        # rest): the treasury gets it too, so a payout returned costs the organization nothing (no second refund: the
-        # held units came back from the agent, these from the escrow)
-        rest = Decimal(str(o["bounty"])) - amount
-        if rest > 0:
-            await _guild.guild_escrow.escrow_payout(db, o["poster_did"], rest, oid, "held_return_rest")
-    elif leg == "dispute_payout":
-        # the ruling's share for the organization is still in escrow (the dispute payout stops before it on a held leg)
-        poster_amt = Decimal(str(o.get("resolved_poster_amt") or 0))
-        if poster_amt > 0:
-            await _guild.guild_escrow.escrow_payout(db, o["poster_did"], poster_amt, oid, "split_poster")
-    final = "settled" if body.ending == "replay" else "cancelled"
-    # a settle's fee is what the payout left of the bounty (as the verify's success writes it)
-    fee = (Decimal(str(o["bounty"])) - amount) if (body.ending == "replay" and leg == "settle") else None
-    moved = await db.execute(text(
-        "UPDATE guild_work_orders SET status = :st, settled_at = now(), fee_charged = COALESCE(:fee, fee_charged) "
-        "WHERE id = :o AND status IN :held"
-    ).bindparams(bindparam("held", expanding=True)), {"st": final, "fee": fee, "o": oid, "held": list(HELD_STATUSES)})
-    if getattr(moved, "rowcount", 0):
-        await _guild._resolve_worker_stake(db, oid, o["worker_did"], o["worker_did"], "release")
-        await _guild._audit(db, oid, await _guild._next_seq(db, oid),
-                            "settled" if body.ending == "replay" else "stage_returned", agent.did,
-                            {"via": "held_payout", "ending": body.ending, "amount": str(amount),
-                             **({"payee": payee} if body.ending == "replay" else {"to": treasury.did})})
-    await db.commit()
+    async def send(payee: str, amount: str, key: str) -> Any:
+        """The agent's own transfer, with the token it came with."""
+        raw, marked = regulated_transfers.settlement_request({"receiver_did": payee, "amount": amount}, key)    # V0680 79-RB: the award's commitment
+        async with httpx.AsyncClient(timeout=30.0) as xc:
+            return await xc.post("http://localhost:8000/api/v1/teg/cross-registry-transfer", content=raw,
+                                 headers={"Authorization": request.headers.get("Authorization", ""), **marked})
+    out = await held_payout.end_by_agent(db, oid, body.ending, agent=agent.did, send=send, checked=body.checked)
     await _audit_row(db, "org.work_order_held_payout_ended", agent, org_id,
-                     {"order_id": oid, "ending": body.ending, "amount": str(amount)})
-    return {"ok": True, "order_id": oid, "status": final, "ending": body.ending, "amount": float(amount)}
+                     {"order_id": oid, "ending": body.ending, "amount": out["amount"], "checked": body.checked, "records": out["records"]})
+    return {"ok": True, "order_id": oid, "status": out["status"], "ending": body.ending, "amount": float(out["amount"]),
+            "records": out["records"]}
 
 
 # ── V0677 77-H1: the door's permit routes (served, and documented, only where permits_served) ───────────────────────────────

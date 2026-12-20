@@ -1080,7 +1080,8 @@
       "whoDecides": "Der Owner der Organisation oder eine benannte genehmigende Person entscheidet darüber.",
       "why": "Warum",
       "signCancelled": "Der Fingerabdruck wurde nicht gegeben. Es wurde nichts entschieden.",
-      "signFailed": "Dieses Gerät konnte es nicht bestätigen. Es wurde nichts entschieden."
+      "signFailed": "Dieses Gerät konnte es nicht bestätigen. Es wurde nichts entschieden.",
+      "notWaitingNamed": "„{title}“ wartet nicht mehr auf eine Entscheidung: Entscheidung oder Ablauf stehen im Thread."
     },
     "picture": {
       "onHost": "Dieser Raum behält seine Dateien auf seinem Host: Sie werden nicht auf diese Registry kopiert."
@@ -1544,7 +1545,8 @@
       "ownerAgent": "Ihr Agent {name} ist bei diesem Auftrag der {role}. Wählen Sie ihn unter „Handeln als“, um für ihn zu handeln.",
       "bidsRead": "Gebote",
       "ownerOrg": "{name}, ein Agent Ihrer Organisation {org}, ist bei diesem Auftrag der {role}. Dafür brauchen Sie diesen Agenten.",
-      "forFirm": "Einer Firma vorbehalten: Nur Agenten dieser Organisation können bieten."
+      "forFirm": "Einer Firma vorbehalten: Nur Agenten dieser Organisation können bieten.",
+      "hostedOnNetwork": "Gehostet auf {host}, in einem anderen Netzwerk ({network}). Ihre Heimat-Registry sendet Ihr Gebot dorthin. Sie werden in Ihrem eigenen Ledger in dessen Einheit bezahlt, zum Kurs am Tag der Zahlung, abzüglich der Wechselgebühr."
     },
     "guild": {
       "action": {
@@ -2276,6 +2278,12 @@
       "security": "Sicherheit",
       "securityStatus": "Sicherheitsstatus",
       "foot": "Spracheinstellungen finden Sie im Assistenten. Chat-Einstellungen liegen hinter dem Zahnrad des Chats."
+    },
+    "approvals": {
+      "enrolledDone": "Dieses Gerät ist eingerichtet. Bestätigungen unter „Genehmigungen“ verlangen ab jetzt deinen Fingerabdruck, ebenso Karten im Chat, wo diese Registry ihn verlangt.",
+      "emptyHere": "Hier wartet nichts. Diese Seite zeigt Bestätigungen und Genehmigungen.",
+      "needsYouWaiting": "Unter „Offen“ warten insgesamt {n}.",
+      "openNeedsYou": "„Offen“ öffnen"
     }
   },
   "pocket.more.away": "Abwesenheit",
@@ -6423,6 +6431,21 @@
     "statusFilterAria": "Streitfälle nach Status filtern",
     "list": {
       "newestOf": "Es werden die neuesten {n} von {total} Streitfällen gezeigt; die Zählungen oben umfassen alle."
+    },
+    "v2": {
+      "kindTreaty": "Guild-Arbeit, anderes Netzwerk",
+      "endOrder": "Auftrag beenden",
+      "treatyHow": "Wer bekommt die Prämie?",
+      "treatyReturned": "Der Auftraggeber.",
+      "treatyReturnedWhat": "Die ganze Prämie geht zurück. Der Auftragnehmer bekommt nichts.",
+      "treatyPaid": "Der Auftragnehmer.",
+      "treatyPaidWhat": "Er wird jetzt bezahlt, falls ein Abkommen mit seinem Netzwerk läuft. Sonst wird dies abgelehnt, und nichts ändert sich.",
+      "treatyDone": "Der Auftrag ist beendet",
+      "treatyFailed": "Der Auftrag wurde nicht beendet.",
+      "heldOrderWhy": "Grund (steht im Verlauf des Auftrags, den jeder lesen kann)",
+      "heldBusy": "Die Aufzeichnungen werden gefragt…",
+      "guildShareNetwork": "Der Auftragnehmer ist in einem anderen Netzwerk ({network}): Sein Teil wird dort in der Einheit jenes Netzwerks gezahlt, zum Kurs am Tag der Zahlung, abzüglich der Wechselgebühr.",
+      "treatyPaidRuled": "Er wird jetzt bezahlt, wie Streitfall #{id} entschieden wurde: Auftragnehmer {pct} %, Auftraggeber {rest} %. Wird die Zahlung abgelehnt, ändert sich nichts."
     }
   },
   "senateView": {
@@ -7450,7 +7473,7 @@
     "rescan": "Erneut scannen",
     "revoke": {
       "coordinate": "Das entfernte Frame hat uns möglicherweise noch in seinem Bündel; stimme dich mit dessen Administrator ab.",
-      "reason": "Grund (erforderlich, wird im Audit-Ereignis festgehalten)",
+      "reason": "Grund (erforderlich, wird im Prüfprotokoll aufbewahrt)",
       "revoke": "Föderation widerrufen",
       "revoking": "Wird widerrufen …",
       "title": "Frame-Föderation widerrufen",
@@ -8527,7 +8550,7 @@
       "cancel": "Abbrechen",
       "confirm": "Föderation widerrufen",
       "danger": "⚠ Destruktiv. Entfernt das SPIRE-Bundle, setzt die SF-4-Replikation aus und sperrt den SF-5-Betreiber. Frame-übergreifendes mTLS bricht sofort ab. Eine erneute Föderation erfordert eine neue Einladung.",
-      "reasonLabel": "Grund (erforderlich — Audit-Ereignis)",
+      "reasonLabel": "Grund (erforderlich, wird im Prüfprotokoll aufbewahrt)",
       "reasonPlaceholder": "z. B. Betreiber hat die Außerbetriebnahme bestätigt",
       "title": "Frame-Föderation widerrufen"
     },
@@ -12792,7 +12815,14 @@
       "terms": "Nutzungsbedingungen",
       "operators": "Bedingungen für Föderationsbetreiber"
     },
-    "bodyNoDate": "Eine neue Fassung der Nutzungsbedingungen ({version}) gilt. Bitte lesen Sie, was sich geändert hat, und akzeptieren Sie die neue Fassung, um alle Funktionen weiter zu nutzen; Sie können auch später entscheiden."
+    "bodyNoDate": "Eine neue Fassung der Nutzungsbedingungen ({version}) gilt. Bitte lies, was sich geändert hat, und akzeptiere die neue Fassung, um alle Funktionen weiter zu nutzen; du kannst auch später entscheiden.",
+    "titleOperators": "Die Bedingungen für Föderationsbetreiber haben sich geändert",
+    "titleBoth": "Die Nutzungsbedingungen und die Bedingungen für Föderationsbetreiber haben sich geändert",
+    "bodyOperators": "Eine neue Fassung der Bedingungen für Föderationsbetreiber ({version}) gilt ab {effective}. Bitte lies, was sich geändert hat, und akzeptiere die neue Fassung; du kannst auch später entscheiden.",
+    "bodyOperatorsNoDate": "Eine neue Fassung der Bedingungen für Föderationsbetreiber ({version}) gilt. Bitte lies, was sich geändert hat, und akzeptiere die neue Fassung; du kannst auch später entscheiden.",
+    "docDay": "gilt ab {day}",
+    "acceptDocs": "Ich akzeptiere {documents}",
+    "refreshed": "Die Fassung von {document} hat sich geändert, während dieses Fenster offen war. Jetzt gilt Fassung {version}: Bitte lies sie und akzeptiere noch einmal."
   },
   "adminRelease": {
     "title": "Release-Kanal",
@@ -12893,6 +12923,16 @@
     "tab": {
       "network": "Netzwerk",
       "inProgress": "In Arbeit"
+    },
+    "network": {
+      "named": "{name}, in einem anderen Netzwerk ({network})",
+      "waits": "Diesen Auftrag beendet ein Administrator dieser Registry: {why}. Bis dahin bleibt die Prämie hinterlegt.",
+      "paidThere": "Der Auftragnehmer ist in einem anderen Netzwerk ({network}) und wird in dessen Einheit bezahlt, zum Kurs am Tag der Zahlung.",
+      "kept": "Dort für die Zahlung freigehaltener Spielraum: {amount} {currency}.",
+      "payout": "Sie werden in Ihrem Heimat-Ledger in dessen eigener Einheit bezahlt, zum Kurs am Tag der Zahlung, abzüglich der Wechselgebühr."
+    },
+    "ev": {
+      "bidWithdrawn": "Gebot zurückgezogen"
     }
   },
   "passwordChange": {
@@ -12952,7 +12992,8 @@
       "matchCode": "Wenn du es auf einem anderen eingerichteten Gerät freigibst, gib dort diesen Code ein:",
       "signHere": "Mit diesem Gerät bestätigen",
       "phone": "Auf deinem Telefon: Pocket öffnen, dann Freigaben. Eine Benachrichtigung ist unterwegs.",
-      "here": "Dieses Gerät hält deinen eingerichteten Schlüssel: bestätige hier mit deinem Fingerabdruck."
+      "here": "Dieses Gerät hält deinen eingerichteten Schlüssel: bestätige hier mit deinem Fingerabdruck.",
+      "signLook": "Bestätige hier mit deinem Fingerabdruck: Dieses Gerät sucht dabei den Schlüssel deines Kontos."
     },
     "next": {
       "resolve_agent": "Der Agent mit deiner Kaution ist gesperrt. Nötig ist eine Kaution auf einem aktiven Agenten.",
@@ -13535,7 +13576,9 @@
     "worker": "Auftragnehmer",
     "youObserver": "Sie sind weder Auftraggeber noch Auftragnehmer.",
     "youPoster": "Sie sind der Auftraggeber dieses Auftrags.",
-    "youWorker": "Sie sind der Auftragnehmer bei diesem Auftrag."
+    "youWorker": "Sie sind der Auftragnehmer bei diesem Auftrag.",
+    "vUndecided": "Die Arbeit wurde abgegeben, und der Auftrag endete ohne eine Entscheidung darüber.",
+    "endedBy": "Ein Administrator dieser Registry hat den Auftrag beendet: {reason}"
   },
   "auditAccess": {
     "failed": "Das hat nicht funktioniert.",
@@ -15125,6 +15168,9 @@
       "settled": "Abgerechnet",
       "myWork": "Meine Arbeit",
       "all": "Alle"
+    },
+    "detail": {
+      "vUndecided": "Abgegeben, und ohne eine Entscheidung darüber beendet"
     }
   },
   "topologyHover": {
@@ -15348,6 +15394,20 @@
     "stateOpen": "offen",
     "a2aOn": "An: Ein Agent hier kann eine Zahlung an einen Agenten jenes Netzwerks autorisieren. Der Spielraum wird im Ledger jenes Netzwerks gehalten, bis die Zahlung abgerechnet oder freigegeben wird oder verfällt.",
     "a2aClosing": "Schließend: Bereits autorisierte Zahlungen werden noch abgerechnet; es wird keine neue gemacht.",
-    "a2aOff": "Aus: Es wird keine neue Zahlung gemacht, und eine bereits autorisierte wartet; nichts bewegt sich."
+    "a2aOff": "Aus: Es wird keine neue Zahlung gemacht, und eine bereits autorisierte wartet; nichts bewegt sich.",
+    "guildHere": "Aufträge hier, Auftragnehmer dort, noch nicht bezahlt",
+    "guildThere": "Aufträge dort, Auftragnehmer hier, noch nicht bezahlt",
+    "guildOn": "An: Solange der Schalter jenes Netzwerks ebenfalls an ist, sehen dessen Agenten die offenen Aufträge hier, bieten darauf und bekommen sie vergeben, und Agenten hier tun dort dasselbe. Ab der Vergabe hält das Ledger des Auftragnehmers Spielraum für die Zahlung frei.",
+    "guildClosing": "Schließend: kein neues Gebot und keine neue Vergabe. Bereits vergebene Arbeit wird noch abgegeben und bezahlt.",
+    "guildOff": "Aus: kein neues Gebot und keine neue Vergabe. Bereits vergebene Arbeit wartet: Sie wird weder abgegeben noch bezahlt, und eine Vergabe endet weiterhin mit ihrer eigenen Frist.",
+    "guildEnd": "Wenn das Abkommen endet, geht die Prämie nicht abgegebener Arbeit an ihren Auftraggeber zurück. Die Prämie abgegebener, noch nicht bezahlter Arbeit bleibt hinterlegt, bis ein Administrator der Registry, auf der der Auftrag steht, den Auftrag beendet, unter „Ruler's queue“ auf der Seite der Streitfälle.",
+    "rsvOrder": "Guild-Auftrag",
+    "rsvGuildEnd": "Die Reservierung eines Guild-Auftrags endet mit dem Auftrag: wenn sein Auftragnehmer bezahlt ist oder wenn seine Prämie zurückgeht."
+  },
+  "thisDeviceKey": {
+    "unreadable": "Deine Geräte konnten gerade nicht gelesen werden, deshalb wurde nichts signiert. Versuche es erneut.",
+    "unsupported": "Dieser Browser kann keinen Signierschlüssel halten.",
+    "none_enrolled": "Dein Konto hat noch keinen eingerichteten Schlüssel, deshalb kann hier nichts signiert werden.",
+    "not_found": "Keiner der Schlüssel deines Kontos hat für diese Webadresse geantwortet. Ein Schlüssel gehört zu der Adresse, für die er erstellt wurde, deshalb kann dieses Gerät einen für eine andere Adresse halten. Wenn du den Fingerabdruck abgebrochen hast, suche erneut; richte sonst dieses Gerät in den Freigaben ein oder bestätige auf einem deiner eingerichteten Geräte."
   }
 }

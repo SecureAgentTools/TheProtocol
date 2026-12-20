@@ -76,7 +76,7 @@
       :busy="busy"
       reason-required
       :reason-min-length="5"
-      :reason-placeholder="t('adminSettlementsView.slashOrder.reasonPh', 'Why the order changes (kept in the audit log and on the ledger)')"
+      :reason-placeholder="t('adminSettlementsView.slashOrder.reasonPh', 'Why the order changes (kept in the audit log)')"
       @close="asking = false"
       @confirm="save"
     />

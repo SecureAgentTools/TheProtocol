@@ -26,6 +26,7 @@ from ..models import (
     RegistryOperatingState,
     REGISTRY_STATE_SINGLETON_ID,
 )
+from . import act_words
 from ..event_emitter import get_event_emitter
 from ..core.base_network_params import DriftSeverity, GRACE_PERIOD_HOURS
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
@@ -122,11 +123,16 @@ class FederationComplianceMonitor:
         severity: DriftSeverity,
         grace_hours: int = 0,
         admin_email: Optional[str] = None,
+        admin_id: Optional[int] = None,
+        cause: Optional[str] = None,
     ) -> None:
         """
         Transition peer to QUARANTINED state.
         grace_hours=0 means immediate effect (no grace period).
         Emits RegistryQuarantined event to EventStore.
+
+        `reason` is the sentence for the record, the audit log and the operators' notice; the event says `cause`, one of
+        identifiers.ACT_CODES ("administrator" when `admin_id` is given, else "policy_drift"), and names the log's row.
         """
         result = await db.execute(
             select(FederatedRegistryCompliance).where(
@@ -160,6 +166,11 @@ class FederationComplianceMonitor:
         existing_events.append(event_record)
         compliance.quarantine_events = existing_events
 
+        cause = cause or ("administrator" if admin_id is not None else "policy_drift")
+        audit_id = act_words.keep(
+            db, action="peer.quarantined", target_type="peer_registry", target_id=peer_id, words={"reason": reason},
+            actor=("admin", str(admin_id)) if admin_id is not None else ("system", admin_email or cause), severity="warning",
+            drift_severity=severity.value, grace_hours=grace_hours)
         await db.commit()
 
         # Look up peer name + derive teg_id so the reactor doesn't have to do
@@ -201,11 +212,12 @@ class FederationComplianceMonitor:
                 "peer_registry_id": peer_id,
                 "peer_name": peer_name,
                 "teg_id": derived_teg_id,
-                "reason": reason,
+                "reason": cause,
+                "audit_id": audit_id,
                 "severity": severity.value,
                 "grace_hours": grace_hours,
                 "grace_expires": grace_expires.isoformat() if grace_expires else None,
-                "triggered_by": admin_email or "system",
+                "actor_developer_id": admin_id,
             },
         )
 
@@ -294,6 +306,7 @@ class FederationComplianceMonitor:
         reason: str,
         admin_email: str,
         automated: bool = False,
+        admin_id: Optional[int] = None,
     ) -> None:
         """
         Permanently blacklist a federated registry.
@@ -327,6 +340,10 @@ class FederationComplianceMonitor:
         compliance.quarantine_since = None
         compliance.quarantine_grace_expires = None
 
+        audit_id = act_words.keep(
+            db, action="peer.blacklisted", target_type="peer_registry", target_id=peer_id, words={"reason": reason},
+            actor=("admin", str(admin_id)) if admin_id is not None else ("system", admin_email), severity="warning",
+            automated=automated)
         await db.commit()
 
         emitter = get_event_emitter()
@@ -337,8 +354,8 @@ class FederationComplianceMonitor:
             data={
                 "peer_registry_id": peer_id,
                 "peer_name": peer_name,
-                "reason": reason,
-                "blacklisted_by": admin_email,
+                "audit_id": audit_id,
+                "actor_developer_id": admin_id,
                 "automated": automated,
             },
         )

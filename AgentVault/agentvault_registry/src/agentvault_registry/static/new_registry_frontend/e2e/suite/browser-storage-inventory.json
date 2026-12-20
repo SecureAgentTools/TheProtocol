@@ -9,7 +9,7 @@
     { "key": "tp_hub_sessions", "storage": ["session"], "section": "1.1", "what": "the other registries you opened from this console, for the current tab" },
     { "prefix": "gcc_refresh:", "storage": ["session"], "section": "1.1", "what": "the token that renews a session at another registry, for the current tab" },
 
-    { "key": "pk_biolock", "storage": ["local"], "section": "1.2", "what": "the identifier of the passkey of Pocket's biometric lock" },
+    { "key": "pk_biolock", "storage": ["local"], "section": "1.2", "what": "the identifiers of the passkey of Pocket's biometric lock and of the key this device confirms with" },
     { "key": "pk_unlocked", "storage": ["session"], "section": "1.2", "what": "that the lock is unlocked for the current tab" },
     { "key": "ckd_desk_signer", "storage": ["local"], "section": "1.2", "what": "this browser's enrollment to sign approvals in the cockpit" },
     { "key": "tp_pocket_vault", "storage": ["indexeddb"], "section": "1.2", "what": "the device key that seals saved agent credentials, in a form that cannot be read out" },

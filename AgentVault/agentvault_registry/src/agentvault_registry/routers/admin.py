@@ -201,7 +201,8 @@ async def dispute_queue(
 ) -> Dict[str, Any]:
     """One ruler's queue (V0657 (a), item 3): every open dispute record, and every Guild order and contract in
     `disputed` that has no open record (each can be given one: POST /admin/disputes/queue/{kind}/{ref}/record), so
-    every dispute is ruled from the same screen by the same rules."""
+    every dispute is ruled from the same screen by the same rules. With them every payout of a contract or a Guild order
+    that is held, with the endings an administrator can choose for it, or that has not ended by itself within the hour."""
     from agentvault_registry.services import dispute_queue as dq
     return await dq.queue(db)
 
@@ -284,7 +285,8 @@ async def correct_dispute_ruling(
 ) -> Dict[str, Any]:
     """Correct a ruling (V0657 (a), the Commander's approval at room seq 1473 and 1482): the old ruling's reputation
     changes are undone and the enforcement actions it opened reversed, the corrected ruling's reputation rule applies,
-    and why is kept (dispute_corrections), told to both parties and to the ledger. A correction moves no money."""
+    and why is kept (dispute_corrections) and told to both parties (the ledger hears of the correction, not why). A
+    correction moves no money."""
     from agentvault_registry.services import dispute_correction
     logger.info(f"Admin {email_for_log(current_admin.email)} correcting dispute {dispute_id} to {body.ruling}")
     try:
@@ -320,8 +322,8 @@ async def finish_dispute_correction(
 class DisputeRulingIn(BaseModel):
     """V0657 (a): a ruling as a ruler makes it. `ruling` may also come as the query parameter (the MCP tool's form)."""
     ruling: Optional[str] = Field(None, description="IN_FAVOR_OF_COMPLAINANT, IN_FAVOR_OF_DEFENDANT or DISMISSED")
-    note: Optional[str] = Field(None, max_length=4000, description="The ruler's reason: kept on the record, told to both "
-                                                                   "parties, carried in DisputeResolved")
+    note: Optional[str] = Field(None, max_length=4000, description="The ruler's reason: kept on the record and told to "
+                                                                   "both parties; the public event does not carry it")
     worker_share: Optional[Decimal] = Field(None, ge=0, le=1, description="For a dispute about a Guild order: the "
                                             "worker's share of its escrow (the rest goes back to the poster). Unset, "
                                             "the ruling decides it (services/dispute_rules.guild_worker_share)")
@@ -343,10 +345,11 @@ async def update_dispute_ruling_endpoint(
     of the order's escrow. GET /admin/disputes/{id}/preview shows what a ruling would do before it is made.
 
     One settlement authority (V0657 (a)): a dispute about a Guild order settles that order's escrow, and the money moves
-    BEFORE the ruling is written (a ruling lands only when its money did; an order settled elsewhere moves nothing); a
-    dispute about a contract settles the contract's escrow (the contract spine). Neither moves money from a wallet. A
-    dispute about neither may move the complainant's explicit claim from the defendant's wallet. The record keeps who
-    ruled, when, why and what the ruling did; both parties are told, the reason included.
+    BEFORE the ruling is written (a ruling lands only when its split is made: an order that cannot be split now is refused
+    with the reason, and a split whose payout is not confirmed is finished by the registry; an order settled elsewhere moves
+    nothing); a dispute about a contract settles the contract's escrow (the contract spine). Neither moves money from a
+    wallet. A dispute about neither may move the complainant's explicit claim from the defendant's wallet. The record keeps
+    who ruled, when, why and what the ruling did; both parties are told, the reason included.
     """
     if not isinstance(body, DisputeRulingIn):     # called directly (not through FastAPI) the default is Body's marker
         body = None
@@ -356,6 +359,7 @@ async def update_dispute_ruling_endpoint(
     note = body.note if body else None
     share = body.worker_share if body else None
     logger.info(f"Admin {email_for_log(current_admin.email)} ruling dispute {dispute_id}: {r}")
+    who = current_admin.id      # read now: a split that stops rolls the session back, and the row with it (V0687 87-SP)
 
     from agentvault_registry.services.dispute_rules import RULINGS
     if r not in RULINGS:
@@ -396,11 +400,11 @@ async def update_dispute_ruling_endpoint(
     defendant = defendant_result.scalar_one_or_none()
     defendant_initial_rep = defendant.reputation_score if defendant else None
 
-    # V0657 (a): a dispute about a Guild order — its escrow first. A failed split raises here (the order back to
-    # disputed), and no ruling is written: the ruler retries.
+    # V0657 (a): a dispute about a Guild order — its escrow first. An order that cannot be split now raises here (it stays
+    # disputed), and no ruling is written. V0687 87-SP: a split that was claimed is owed until it is paid, and the ruling stands.
     from agentvault_registry.services import dispute_settlement
     guild = await dispute_settlement.settle_guild_for_ruling(
-        db, dispute_before, r, worker_share=share, actor=f"admin:{current_admin.id}", note=note)
+        db, dispute_before, r, worker_share=share, actor=f"admin:{who}", note=note)
     if share is not None and guild is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="worker_share applies only to a dispute about a Guild order")
@@ -418,7 +422,7 @@ async def update_dispute_ruling_endpoint(
     # D6: DisputeAlreadyRuled raised if dispute already CLOSED with a ruling.
     try:
         updated_dispute = await crud_disputes.update_dispute_ruling(
-            db, dispute_id, r, ruled_by=current_admin.id, note=note, money=guild or closed_alone,
+            db, dispute_id, r, ruled_by=who, note=note, money=guild or closed_alone,
             closes_alone=closed_alone is not None)
     except crud_disputes.DisputeAlreadyRuled as e:
         raise HTTPException(

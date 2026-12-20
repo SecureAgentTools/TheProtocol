@@ -148,6 +148,9 @@ const loaded = ref(false)
 const readOk = ref(false)
 let inflight: Promise<RegistryConfig> | null = null
 let failedAt = 0
+/** V0687 87-FP: when the last answer was read (see services/legal/config.ts: a page that lives for weeks held its first answer) */
+let readAt = 0
+export const REGISTRY_CONFIG_MAX_AGE_MS = 10 * 60 * 1000
 let failures = 0
 let retryTimer: ReturnType<typeof setTimeout> | null = null
 const readListeners = new Set<(c: RegistryConfig) => void>()
@@ -159,6 +162,7 @@ export const BACKOFF_MS = [5_000, 10_000, 20_000, 40_000, 60_000]
 function wantsRead(): boolean {
   if (inflight) return false
   if (!loaded.value) return true
+  if (readOk.value && Date.now() - readAt > REGISTRY_CONFIG_MAX_AGE_MS) return true
   return !readOk.value && Date.now() - failedAt >= RETRY_GAP_MS
 }
 
@@ -182,6 +186,7 @@ export function loadRegistryConfig(force = false): Promise<RegistryConfig> {
     .then((d: RegistryConfig) => {
       cfg.value = d || {}
       readOk.value = true
+      readAt = Date.now()
       loaded.value = true
       failures = 0
       if (retryTimer) { clearTimeout(retryTimer); retryTimer = null }

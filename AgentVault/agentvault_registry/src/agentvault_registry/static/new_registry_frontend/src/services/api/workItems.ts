@@ -5,7 +5,7 @@ import { apiClient } from './client'
 
 const REFUSALS = [400, 403, 404, 422, 503]
 
-export interface WorkParty { did: string; name: string | null; firm: { id: string; name: string | null; source?: string | null } | null; home: { here: boolean; name: string | null } }
+export interface WorkParty { did: string; name: string | null; firm: { id: string; name: string | null; source?: string | null } | null; home: { here: boolean; name: string | null; /** its network, when that is another one (V0687 87-TG) */ network?: string } }
 export interface WorkItem {
   key: string; kind: 'order' | 'contract'; order_id: string | null; contract_id: string | null; replica: boolean; origin: string | null; title: string
   amount: string | null; currency: string | null; state: { status: string; phase: string }; deadline: string | null; created_at: string | null

@@ -3093,8 +3093,8 @@ async def emit_peer_registry_deactivated(
     application: models.OperatorApplication,
     td_result: "CloudTeardownResult",
     reason: str,
+    audit_id: Optional[str] = None,
     actor_developer_id: Optional[int] = None,
-    actor_email: Optional[str] = None,
 ) -> None:
     """Emit the PeerRegistryDeactivated audit event after a teardown commit.
 
@@ -3106,6 +3106,9 @@ async def emit_peer_registry_deactivated(
     Convention: teg_id matches `cloud_provisioner.py:_generate_env_file` line
     `TEG_ID=teg-{safe}` so the reactor can call /cross-teg/config/remove-partner
     without re-deriving the slug.
+
+    V0687 87-EV: the reason the administrator typed is the audit log's row `audit_id`, written with the teardown, and the
+    event names that row; the operators' notice below still says the reason.
     """
     if not td_result.peer_snapshot:
         return
@@ -3125,9 +3128,8 @@ async def emit_peer_registry_deactivated(
                 "application_id": application.id,
                 "operator_name": application.name,
                 "teg_id": torn_down_teg_id,
-                "reason": reason,
+                "audit_id": audit_id,
                 "actor_developer_id": actor_developer_id,
-                "actor_email": actor_email or "system",
             },
         )
     except Exception as exc:

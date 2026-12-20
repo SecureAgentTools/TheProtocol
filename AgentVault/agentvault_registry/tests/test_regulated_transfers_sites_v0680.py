@@ -187,7 +187,7 @@ def test_the_a2a_authorization_checks_its_commitment_before_it_reads_the_purse()
 
 def test_the_guild_award_checks_its_commitment_before_it_writes_the_award():
     from agentvault_registry.routers import guild
-    src = _src(guild._award)
+    src = _src(guild._award_bid)
     assert src.index("_rt.check_commitment(") < src.index("SET status='awarded'")
     assert src.index("_rt.check_commitment(") > src.index('if bid["home_registry_url"]:'), "a local bid is never checked"
 

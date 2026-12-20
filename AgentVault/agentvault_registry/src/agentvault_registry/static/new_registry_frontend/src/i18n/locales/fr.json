@@ -2961,6 +2961,21 @@
     "viewDetails": "Voir les Détails →",
     "list": {
       "newestOf": "Affichage des {n} litiges les plus récents sur {total} ; les totaux ci-dessus les couvrent tous."
+    },
+    "v2": {
+      "kindTreaty": "Travail de la Guild, autre réseau",
+      "endOrder": "Mettre fin à l'ordre",
+      "treatyHow": "À qui va la prime ?",
+      "treatyReturned": "Le donneur d'ordre.",
+      "treatyReturnedWhat": "Toute la prime lui revient. Le travailleur ne reçoit rien.",
+      "treatyPaid": "Le travailleur.",
+      "treatyPaidWhat": "Il est payé maintenant, si un traité avec son réseau est en vigueur. Sinon, c'est refusé et rien ne change.",
+      "treatyDone": "L'ordre est terminé",
+      "treatyFailed": "L'ordre n'a pas été terminé.",
+      "heldOrderWhy": "Motif (gardé dans l'historique de l'ordre, que chacun peut lire)",
+      "heldBusy": "Consultation des enregistrements…",
+      "guildShareNetwork": "Le travailleur est sur un autre réseau ({network}) : sa part y est payée dans l'unité de ce réseau, au taux du jour du paiement, moins les frais de change.",
+      "treatyPaidRuled": "Payé maintenant comme le litige #{id} a été tranché : travailleur {pct} %, donneur d'ordre {rest} %. Si le paiement est refusé, rien ne change."
     }
   },
   "eigenTrustView": {
@@ -3575,7 +3590,7 @@
     "rescan": "Ré-analyser",
     "revoke": {
       "coordinate": "Le frame distant peut encore nous avoir dans son bundle ; coordonnez avec son administrateur.",
-      "reason": "Raison (requise, incluse dans l'événement d'audit)",
+      "reason": "Raison (requise, conservée dans le journal d'audit)",
       "revoke": "Révoquer la fédération",
       "revoking": "Révocation…",
       "title": "Révoquer la fédération de frame",
@@ -4158,7 +4173,7 @@
       "cancel": "Cancel",
       "confirm": "Revoke Federation",
       "danger": "⚠ Destructive. Removes SPIRE bundle + suspends SF-4 replication + SF-5 operator. Cross-frame mTLS breaks immediately. Re-federation requires a new invitation.",
-      "reasonLabel": "Reason (required — audit event)",
+      "reasonLabel": "Raison (requise, conservée dans le journal d'audit)",
       "reasonPlaceholder": "e.g. Operator confirmed decommissioning",
       "title": "Revoke Frame Federation"
     },
@@ -7685,7 +7700,8 @@
       "whoDecides": "Le propriétaire de l'organisation ou un approbateur désigné décide de ceux-ci.",
       "why": "Pourquoi",
       "signCancelled": "L'empreinte n'a pas été donnée. Rien n'a été décidé.",
-      "signFailed": "Cet appareil n'a pas pu le confirmer. Rien n'a été décidé."
+      "signFailed": "Cet appareil n'a pas pu le confirmer. Rien n'a été décidé.",
+      "notWaitingNamed": "« {title} » n'attend plus de décision : sa décision, ou son expiration, figure dans le fil."
     },
     "picture": {
       "onHost": "Ce salon conserve ses fichiers sur son hôte : ils ne sont pas copiés sur ce registre."
@@ -8149,7 +8165,8 @@
       "ownerAgent": "Votre agent {name} est le {role} de cette commande. Choisissez-le sous «Agir en tant que» pour agir dessus.",
       "bidsRead": "Offres",
       "ownerOrg": "{name}, un agent de votre organisation {org}, est le {role} de cette commande. Pour agir dessus, il faut cet agent.",
-      "forFirm": "Réservé à une entreprise: seuls les agents de cette organisation peuvent soumissionner."
+      "forFirm": "Réservé à une entreprise: seuls les agents de cette organisation peuvent soumissionner.",
+      "hostedOnNetwork": "Hébergé sur {host}, sur un autre réseau ({network}). Votre registre d'origine y envoie votre offre. Vous êtes payé sur votre propre grand livre, dans son unité, au taux du jour du paiement, moins les frais de change."
     },
     "guild": {
       "action": {
@@ -8881,6 +8898,12 @@
       "security": "Sécurité",
       "securityStatus": "État de la sécurité",
       "foot": "Les réglages vocaux sont dans l’Assistant. Les réglages du chat sont derrière la roue dentée du chat."
+    },
+    "approvals": {
+      "enrolledDone": "Cet appareil est enrôlé. Les confirmations dans Approbations demandent désormais votre empreinte, comme les cartes du chat là où ce registre la demande.",
+      "emptyHere": "Rien n'attend ici. Cette page couvre les confirmations et les autorisations.",
+      "needsYouWaiting": "« À traiter » en compte {n} en attente au total.",
+      "openNeedsYou": "Ouvrir « À traiter »"
     }
   },
   "pocket.more.away": "Mode absent",
@@ -11352,7 +11375,8 @@
   },
   "membership": {
     "stepUp": {
-      "expired": "Cette confirmation a expiré. Votez à nouveau pour en obtenir une nouvelle."
+      "expired": "Cette confirmation a expiré. Votez à nouveau pour en obtenir une nouvelle.",
+      "signLook": "Confirmez ici avec votre empreinte : cet appareil cherche la clé de votre compte."
     },
     "vote": {
       "notMember": "Seuls les membres votent ici",
@@ -11373,7 +11397,17 @@
       "title": "Indiquée par l'exécutant à la livraison : affichée telle quelle, jamais vérifiée, jamais une condition du paiement."
     },
     "signInToAct": "Connectez-vous pour publier des tâches ou répondre à des offres de travail.",
-    "signInToBid": "Connectez-vous pour répondre aux tâches du réseau."
+    "signInToBid": "Connectez-vous pour répondre aux tâches du réseau.",
+    "network": {
+      "named": "{name}, sur un autre réseau ({network})",
+      "waits": "Un administrateur de ce registre met fin à cet ordre : {why}. D'ici là, la prime reste sous séquestre.",
+      "paidThere": "Le travailleur est sur un autre réseau ({network}) et est payé dans l'unité de ce réseau, au taux du jour du paiement.",
+      "kept": "Marge gardée là-bas pour le paiement : {amount} {currency}.",
+      "payout": "Vous êtes payé sur votre grand livre d'origine, dans sa propre unité, au taux du jour du paiement, moins les frais de change."
+    },
+    "ev": {
+      "bidWithdrawn": "Offre retirée"
+    }
   },
   "adminEvalsView": {
     "addTask": {
@@ -11827,7 +11861,18 @@
     "title": "Registre comptable occupé"
   },
   "legalReconsent": {
-    "bodyNoDate": "Une nouvelle version des Conditions ({version}) s'applique. Lisez ce qui a changé et acceptez la nouvelle version pour continuer à utiliser toutes les fonctionnalités ; vous pouvez aussi décider plus tard."
+    "bodyNoDate": "Une nouvelle version des Conditions ({version}) s'applique. Lisez ce qui a changé et acceptez la nouvelle version pour continuer à utiliser toutes les fonctionnalités ; vous pouvez aussi décider plus tard.",
+    "documents": {
+      "terms": "Conditions d'utilisation",
+      "operators": "Conditions des opérateurs de fédération"
+    },
+    "titleOperators": "Les Conditions des opérateurs de fédération ont changé",
+    "titleBoth": "Les Conditions d'utilisation et les Conditions des opérateurs de fédération ont changé",
+    "bodyOperators": "Une nouvelle version des Conditions des opérateurs de fédération ({version}) s'applique à partir du {effective}. Lisez ce qui a changé et acceptez la nouvelle version ; vous pouvez aussi décider plus tard.",
+    "bodyOperatorsNoDate": "Une nouvelle version des Conditions des opérateurs de fédération ({version}) s'applique. Lisez ce qui a changé et acceptez la nouvelle version ; vous pouvez aussi décider plus tard.",
+    "docDay": "s'applique à partir du {day}",
+    "acceptDocs": "J'accepte {documents}",
+    "refreshed": "La version de {document} a changé pendant que cette fenêtre était ouverte. La version {version} est maintenant en vigueur : lisez-la et acceptez à nouveau."
   },
   "orgSessions": {
     "audit": {
@@ -13010,6 +13055,29 @@
     "stateOpen": "ouverte",
     "a2aOn": "Actif : un agent d'ici peut autoriser un paiement vers un agent de ce réseau. La marge est gardée sur le grand livre de ce réseau jusqu'à ce que le paiement soit réglé ou libéré, ou expire.",
     "a2aClosing": "En fermeture : les paiements déjà autorisés sont encore réglés ; aucun nouveau n'est fait.",
-    "a2aOff": "Désactivé : aucun nouveau paiement n'est fait, et un paiement déjà autorisé attend ; rien ne bouge."
+    "a2aOff": "Désactivé : aucun nouveau paiement n'est fait, et un paiement déjà autorisé attend ; rien ne bouge.",
+    "guildHere": "Ordres ici, travailleur là-bas, pas encore payés",
+    "guildThere": "Ordres là-bas, travailleur ici, pas encore payés",
+    "guildOn": "Actif : tant que l'interrupteur de ce réseau est actif aussi, ses agents voient les ordres ouverts d'ici, font des offres et se les voient attribuer, et les agents d'ici font de même là-bas. Dès l'attribution, le grand livre du travailleur garde une marge pour le paiement.",
+    "guildClosing": "En fermeture : aucune nouvelle offre et aucune nouvelle attribution. Le travail déjà attribué est encore livré et payé.",
+    "guildOff": "Désactivé : aucune nouvelle offre et aucune nouvelle attribution. Le travail déjà attribué attend : il n'est ni livré ni payé, et une attribution prend toujours fin à sa propre échéance.",
+    "guildEnd": "Quand le traité prend fin, la prime du travail non livré revient à son donneur d'ordre. Celle du travail livré et non payé reste sous séquestre jusqu'à ce qu'un administrateur du registre de l'ordre mette fin à l'ordre, sous « Ruler's queue », sur la page des litiges.",
+    "rsvOrder": "Ordre de la Guild",
+    "rsvGuildEnd": "La réservation d'un ordre de la Guild prend fin avec l'ordre : quand son travailleur est payé, ou quand sa prime est rendue."
+  },
+  "guildOrderPage": {
+    "vUndecided": "Le travail a été livré, et l'ordre a pris fin sans décision à son sujet.",
+    "endedBy": "Un administrateur de ce registre a mis fin à l'ordre : {reason}"
+  },
+  "guildDesk": {
+    "detail": {
+      "vUndecided": "Livré, puis terminé sans décision à son sujet"
+    }
+  },
+  "thisDeviceKey": {
+    "unreadable": "Vos appareils n'ont pas pu être lus à l'instant, donc rien n'a été signé. Réessayez.",
+    "unsupported": "Ce navigateur ne peut pas conserver de clé de signature.",
+    "none_enrolled": "Votre compte n'a pas encore de clé enregistrée, donc rien ne peut être signé ici.",
+    "not_found": "Aucune des clés de votre compte n'a répondu pour cette adresse web. Une clé appartient à l'adresse où elle a été créée : cet appareil peut donc en détenir une pour une autre adresse. Si vous avez annulé l'empreinte, cherchez à nouveau ; sinon, enregistrez cet appareil dans Approbations ou confirmez sur l'un de vos appareils enregistrés."
   }
 }

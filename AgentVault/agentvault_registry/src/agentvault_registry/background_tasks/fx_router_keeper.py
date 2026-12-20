@@ -31,6 +31,7 @@ from typing import Any, Dict, Optional
 
 from sqlalchemy import select, text
 
+from ..core.peer_credentials import EITHER, PeerAddress, is_partner, peer_headers
 from ..database import get_db_context
 from ._worker_base import BackgroundWorker
 
@@ -566,12 +567,7 @@ class FxRouterKeeper(BackgroundWorker):
                 return None, "no mTLS client cert available"
             cfg.update(cert_config)
         else:
-            lic = os.environ.get("FEDERATION_LICENSE_KEY", "")
-            if lic:
-                headers = {"X-Federation-License": lic}
-            else:
-                headers = {"X-Federation-Secret": os.environ.get("FEDERATION_INTERNAL_SECRET", ""),
-                           "X-Federation-SPIFFE-ID": svid_client.get_spiffe_id() or ""}
+            headers = peer_headers(PeerAddress(base, peer), EITHER, blanks=True)
         if headers:
             cfg["headers"] = headers
         return httpx.AsyncClient(**cfg), base
@@ -579,7 +575,8 @@ class FxRouterKeeper(BackgroundWorker):
     async def _origin_peers(self, db):
         """The bounded set of frames that can park at MY router: the configured FX gateway
         peers (a cross-currency route can only originate at a reserve frame in the directory).
-        Iterating every ACTIVE peer would dial 14 cloud-ops that never originate FX routes."""
+        Iterating every ACTIVE peer would dial 14 cloud-ops that never originate FX routes.
+        Never a registry of a partner network: no route passes through one (V0687 87-TG)."""
         from ..routers.teg_integration import _fx_route_peer_gateways, _fx_route_find_active_peer
         seen, peers = set(), []
         for g in _fx_route_peer_gateways():
@@ -588,7 +585,7 @@ class FxRouterKeeper(BackgroundWorker):
                 continue
             seen.add(reg_id)
             p = await _fx_route_find_active_peer(db, reg_id)
-            if p is not None:
+            if p is not None and not is_partner(p):
                 peers.append(p)
         return peers
 

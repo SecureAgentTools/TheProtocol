@@ -27,7 +27,10 @@ from ..models import Agent, Developer
 from ..database import get_db
 from ..config import settings
 from ..background_tasks.agent_card_pullsync import trigger_pull_for_did
+from ..core.frame_currency import frame_currency
 from ..event_emitter import get_event_emitter
+from ..identifiers import no_sign_in
+from ..security import enforce_agent_spend
 from .webhook_service import WebhookUrlRefused, post_to_checked_address
 from fastapi import HTTPException, status
 
@@ -1055,6 +1058,12 @@ class AgentCICDService:
 
         # Verify buyer has permission (returns the agent row — the paying wallet)
         buyer_agent = await self._get_agent_with_permission(db, buyer_did, developer_id)
+        # V0687 87-IM: a role in an organization runs an agent's pipelines; what the agent holds is spent by the agent and by its owner
+        if buyer_agent.creator_developer_id != developer_id:
+            raise HTTPException(status_code=403, detail="The agent that pays must be one of your own agents")
+        why = no_sign_in(buyer_agent)
+        if why:
+            raise HTTPException(status_code=403, detail=f"{buyer_did} buys no template: {why}.")
 
         # Get template details (author_did = the seller wallet; NULL = official template)
         result = await db.execute(
@@ -1091,6 +1100,10 @@ class AgentCICDService:
         # Idempotency-Key — the retry replays from cache instead of charging twice.
         transaction_id = None
         if template.price_teg and template.price_teg > 0:
+            if template.author_did != buyer_did:      # an author's own template moves nothing
+                # a spend like any other, as the purchase of a contract template is: the agent's spend policy is asked first
+                await enforce_agent_spend(db, buyer_did, template.price_teg, currency=frame_currency(), counterparty_did=template.author_did,
+                                          same_registry=True)
             transaction_id = await self._pay_for_template(
                 buyer_agent, template_id, template.author_did, template.price_teg, template.name, db=db)
         

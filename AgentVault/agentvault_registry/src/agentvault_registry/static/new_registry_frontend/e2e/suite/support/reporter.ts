@@ -40,9 +40,23 @@ function readAttachment(result: TestResult, name: string): unknown {
   }
 }
 
+/** How much of a failed attempt's text the flaky row keeps: room for the names and the cause of a check or two. */
+const RETRY_SAID = 700
+
 function clip(s: string, n = 400): string {
   const one = s.replace(/\u001b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').trim()
   return one.length > n ? one.slice(0, n) + '…' : one
+}
+
+/**
+ * What a failed attempt said, as the record holds it (87-WD): the messages without colour and without the call log, the
+ * cleaning a step row's own error gets (steps.ts cleanError). A lifecycle that failed once and passed on its retry
+ * leaves no rows of the failed attempt, so this text is all its record keeps of the cause: a lifecycle that ends in
+ * assertChecks says there which checks failed and the first part of what each said.
+ */
+export function attemptSaid(messages: string[], fallback: string): string {
+  const said = messages.map((m) => m.replace(/\u001b\[[0-9;]*m/g, '').split(/\n\s*Call log:/)[0]).join(' | ')
+  return said.trim() ? said : fallback
 }
 
 class FesuiteReporter implements Reporter {
@@ -71,8 +85,9 @@ class FesuiteReporter implements Reporter {
       const cap = readAttachment(result, CAPTURE_ATTACHMENT) as Record<string, number> | null
       const error = result.errors.map((e) => e.message || '').join(' | ') || result.status
       const env = ENV_ERROR.test(error) || Number(cap?.env_drops || 0) > 0
-      this.earlier.set(test.id, { error: clip(error, 300), env })
-      this.note(`${lifecycle}: attempt ${result.retry + 1} ${result.status}${env ? ' (the host dropped calls)' : ''}: ${clip(error, 200)}; retrying`)
+      const said = attemptSaid(result.errors.map((e) => e.message || ''), result.status)
+      this.earlier.set(test.id, { error: clip(said, RETRY_SAID), env })
+      this.note(`${lifecycle}: attempt ${result.retry + 1} ${result.status}${env ? ' (the host dropped calls)' : ''}: ${clip(said, 400)}; retrying`)
       return
     }
     let rows = (readAttachment(result, STEPS_ATTACHMENT) as StepRow[] | null) || []

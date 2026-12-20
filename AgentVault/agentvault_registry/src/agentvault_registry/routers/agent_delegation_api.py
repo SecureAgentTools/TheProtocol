@@ -35,6 +35,7 @@ from agentvault_registry.agent_authz import (
 )
 from agentvault_registry import agent_delegation as capmod
 from agentvault_registry.core.federation_auth import get_federation_identity, require_peer_registry_identity
+from agentvault_registry.core.peer_credentials import PartnerRefusal
 # §auditfix (2026-07-19): every authority-changing operation on this surface writes a
 # security_audit_logs row (SIEM prefix `ironkey.`) AND an EventStore event. The writer
 # COMMITS the session — each call sits immediately before the endpoint's own commit so
@@ -1352,9 +1353,15 @@ async def delegate_cross_registry(
         "not_before": _dt.datetime.now(_dt.timezone.utc).isoformat(),
         "expires_at": exp.isoformat(),
     }
+    try:
+        # V0687 87-TG: found before anything is signed or recorded: a delegation is not carried to a registry of a partner network (403)
+        target = await _resolve_peer_url(db, body.delegate_registry_url)
+    except PartnerRefusal:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=internal_detail(e, "Ship to delegate's home failed", logger))
     signed = sign_bundle(claim)
     try:
-        target = await _resolve_peer_url(db, body.delegate_registry_url)
         cfg, fed_headers = _fed_client_config(target)
         payload = {"credential_id": cred_id, "issuer_registry": _self_public_url(),
                    "issuer_did": issuer_did, "delegate_did": body.delegate_did,

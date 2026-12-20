@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { orderSections, orderPagePath } from './guildOrderPage'
+import { DISPUTE_PAID, DISPUTE_RETURNED, PAID, RETURNED, SUBMITTED } from './guild/otherNetwork.fixture'
 
 const POSTER = 'did:theprotocol:eu.theprotocol.cloud:poster'
 const WORKER = 'did:theprotocol:eu.theprotocol.cloud:worker'
@@ -138,5 +139,45 @@ describe('session-code review, finding 1: a ruling and a firm are read, not assu
     const r = ruledRead(); r.events[1].payload = {}
     expect(orderSections({ ...r, order: { ...r.order, payee_org_id: 'org-1' } }, 'p').money.payee).toBe('firm')
     expect(orderSections(r, 'p').money.payee).toBe('worker')
+  })
+})
+
+// V0687 87-TG: an administrator can end a delivered order nobody can pay. The answers are the registry's own, recorded.
+describe('an order an administrator ended', () => {
+  it.each([
+    ['its bounty went back', RETURNED, 'refunded'], ['its worker was paid', PAID, 'paid'],
+    ['a disputed one, its bounty went back', DISPUTE_RETURNED, 'refunded'], ['a disputed one, its worker was paid', DISPUTE_PAID, 'paid'],
+  ])('%s: nobody judged the work, no ruling split it, and the reason is read', (_n, read, outcome) => {
+    const s = orderSections(read, null)
+    expect(s.endedBy).toEqual({ reason: 'the treaty is over' })
+    expect(s.verification.state).toBe('undecided')
+    expect(s.money).toMatchObject({ outcome, split: null })
+  })
+
+  it.each(['settling', 'resolving'])('while the units are still moving (%s) it says so too', (status) => {
+    const read = status === 'settling' ? PAID : DISPUTE_PAID
+    const s = orderSections({ ...read, order: { ...read.order, status }, events: read.events.slice(0, -1) }, null)
+    expect([s.endedBy, s.verification.state, s.money.outcome]).toEqual([{ reason: 'the treaty is over' }, 'undecided', 'held'])
+  })
+
+  it('reads the last claim only: an act that failed and was followed by a ruling is a ruling', () => {
+    const tried = DISPUTE_PAID.events.slice(0, 6)
+    const ruled = [...tried, ev(8, 'resolving', { payload: { via: 'dispute_ruling', note: 'half', worker_share: '0.5' } }),
+      ev(9, 'settled', { payload: { resolution: 'split', worker: '5', poster: '5', note: 'half' } })]
+    const s = orderSections({ ...DISPUTE_PAID, events: ruled }, null)
+    expect([s.endedBy, s.verification.state]).toEqual([null, 'ruled'])
+    expect(s.money).toMatchObject({ outcome: 'ruled', split: { worker: '5', poster: '5' } })
+  })
+
+  it('is not read into an order that waits again, nor into one another hand ended', () => {
+    expect(orderSections({ ...SUBMITTED, events: RETURNED.events }, null).endedBy).toBeNull()
+    expect(orderSections({ order: order({ status: 'cancelled' }), bids: [], events: [ev(2, 'cancelled', { payload: { refund: '10', via: 'poster' } })], names: {} }, null).endedBy).toBeNull()
+  })
+})
+
+describe('an order that ended after its hand-in, and before any', () => {
+  it.each(['cancelled', 'expired'])('%s: undecided with a hand-in (withheld or read), ended without one', (status) => {
+    const at = (over: any) => orderSections({ order: order({ status, ...over }), bids: [], events: [], names: {} }, null).verification.state
+    expect([at({ deliverable: { text: 'done' } }), at({ deliverable_withheld: true }), at({})]).toEqual(['undecided', 'undecided', 'ended'])
   })
 })

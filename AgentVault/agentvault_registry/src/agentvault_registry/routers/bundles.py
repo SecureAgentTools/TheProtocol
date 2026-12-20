@@ -70,7 +70,7 @@ class CreateBundleRequest(BaseModel):
 
 class RestoreRequest(BaseModel):
     conflict_resolution: str = Field("rename", pattern="^(skip|rename|overwrite)$")
-    mode: str = Field("copy", pattern="^(copy|mirror)$")
+    mode: str = Field("copy", pattern="^(copy|mirror)$", description="Always 'copy': a bundle brings no agent of another registry under its own DID")
     include_cicd: bool = True
 
 

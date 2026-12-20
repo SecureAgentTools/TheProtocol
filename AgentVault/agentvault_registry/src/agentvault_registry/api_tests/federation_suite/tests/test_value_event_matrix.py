@@ -228,7 +228,8 @@ async def test_cross_registry_transfer_is_evented(rig: FederationTestRig) -> Ass
         state["transfer_status"] = code
         if code not in (200, 201, 202):
             d = _detail(sent)
-            if "certificate verify failed" in d.lower() or "reserve read failed" in d.lower():
+            # V0687 87-PC: the other side's reserve read that fails now says "did not confirm yet" (the old words stay for a node not yet rolled)
+            if "certificate verify failed" in d.lower() or "reserve read failed" in d.lower() or "did not confirm yet" in d.lower():
                 # Not a transfer defect: the FX pool read dials the peer TEG over
                 # mTLS, and a fresh frame ships none of the three things that
                 # makes that work (a SHARED TEG admin key across the pair, the

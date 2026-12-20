@@ -58,6 +58,8 @@ export interface LocalEventsResponse {
     timestamp: string
     aggregate_id?: string
     data?: Record<string, unknown>
+    words?: Record<string, string>   // V0687 87-EV: services/api/eventWords.ts
+    by?: string | null
   }>
   count: number
 }

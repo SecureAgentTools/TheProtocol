@@ -39,7 +39,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agentvault_registry import models
+from agentvault_registry import identifiers, models
 from agentvault_registry.config import settings
 from agentvault_registry.database import get_db
 from agentvault_registry.models import OAuthTokenExchange
@@ -361,6 +361,8 @@ async def exchange_token(
     agent_did = token_data.get("sub")
     if not agent_did or not any(agent_did.startswith(p) for p in _DID_PREFIXES):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid agent DID in token")
+    if identifiers.is_no_agents_name(agent_did) or identifiers.is_registry_account(agent_did):   # V0687: an agent's token, for an agent's name
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The token names an account, not an agent")
 
     requested_scope = request.scope or "teg:transfer:execute"
     if not any(op in requested_scope for op in entry.allowed_operations):

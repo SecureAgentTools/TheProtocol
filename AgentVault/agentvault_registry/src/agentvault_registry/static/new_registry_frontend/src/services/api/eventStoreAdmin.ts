@@ -27,6 +27,8 @@ export interface EventStoreEvent {
   source_service?: string              // emitter: teg / registry / eventstore
   idempotency_key?: string | null
   seq?: number | null                  // monotonic sequence number
+  words?: Record<string, string>       // V0687 87-EV: what was typed in the act, from the audit log (services/api/eventWords.ts)
+  by?: string | null                   // and who acted
   [key: string]: any
 }
 

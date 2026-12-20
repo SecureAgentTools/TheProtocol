@@ -272,6 +272,23 @@ def test_a_starter_dry_run_in_place_does_not_ride_into_a_wheel_built_from_that_t
     assert len([n for n in names if f"{IN_WHEEL}/" in n]) == sum(len(tree(KITS / k)) for k in NAMES)
 
 
+@pytest.mark.parametrize("name", NAMES)
+def test_a_package_that_pip_installed_writes_the_same_kit(wheel, tmp_path, name):
+    """pip compiles every Python file it installs, the starters' too, so a __pycache__ lies beside them."""
+    site = tmp_path / "site"
+    r = subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--no-deps", "--no-index", "--disable-pip-version-check",
+                        "--target", str(site), str(wheel)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert list((site / IN_WHEEL).rglob("__pycache__")), "pip compiled nothing: this test would show nothing"
+    run = [sys.executable, "-c", "import sys; from theprotocol.proxy.cli import main; sys.exit(main(sys.argv[1:]))", "migrate", "new"]
+    env = {**os.environ, "PYTHONPATH": str(site)}
+    r = subprocess.run([*run, "--list-starters"], capture_output=True, text=True, cwd=tmp_path, env=env)
+    assert r.returncode == 0 and all(n in r.stdout for n in NAMES), r.stdout + r.stderr
+    r = subprocess.run([*run, "--from-starter", name, "out"], capture_output=True, text=True, cwd=tmp_path, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert tree(tmp_path / "out") == tree(KITS / name)
+
+
 def test_twine_check_passes_on_the_wheel(wheel):
     pytest.importorskip("twine", reason="twine is not installed here (pip install twine)")
     r = subprocess.run([sys.executable, "-m", "twine", "check", str(wheel)], capture_output=True, text=True)

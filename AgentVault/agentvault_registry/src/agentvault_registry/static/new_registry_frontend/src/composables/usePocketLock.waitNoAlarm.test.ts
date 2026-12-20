@@ -23,6 +23,7 @@ beforeAll(async () => {
   ;({ errorHandler } = await import('@/utils/errorHandler'))
   ;({ usePocketLock } = await import('./usePocketLock'))
   await import('@/services/api/liability')   // enroll() imports it on demand: loaded here, it resolves at once
+  await import('@/services/api/devicePush')   // V0687 87-FP: and the account's keys are read first
 }, 30_000)
 
 const REGISTER = '/liability/webauthn/register'
@@ -46,6 +47,10 @@ beforeEach(() => {
   handled = vi.spyOn(errorHandler, 'handleError').mockImplementation(() => {})
   adapter = apiClient.defaults.adapter
   apiClient.defaults.adapter = async (cfg: AxiosRequestConfig) => {
+    // V0687 87-FP: enrolling first reads the account's enrolled keys (to name them to the browser); an account with none
+    if (String(cfg.url).endsWith('/devices/mine')) {
+      return { data: { devices: [], total: 0 }, status: 200, statusText: 'OK', headers: {}, config: cfg }
+    }
     if (String(cfg.url).endsWith('/liability/webauthn/options')) {
       return { data: { challenge: 'AAAA' }, status: 200, statusText: 'OK', headers: {}, config: cfg }
     }

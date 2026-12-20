@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from agentvault_registry import models, schemas, security
 from agentvault_registry.database import get_db
 from agentvault_registry.event_emitter import get_event_emitter
-from agentvault_registry.services import operator_renamer
+from agentvault_registry.services import act_words, operator_renamer
 from agentvault_registry.services.cloud_provisioner import (
     provision_cloud_operator,
     teardown_cloud_operator,
@@ -491,6 +491,9 @@ async def teardown_cloud(
                     "peer row and licence are unchanged. The operator may still be running; read the job's reason "
                     "on the frame runner before retrying."))
     app_record.cloud_torn_down_at = datetime.now(timezone.utc)
+    audit_id = act_words.keep(db, action="operator.torn_down", actor=act_words.administrator(current_admin),
+                              target_type="operator_application", target_id=app_record.id, words={"reason": body.reason},
+                              severity="warning", operator_name=app_record.name, purge=bool(body.purge))
     await db.commit()
     await sync_teardown_licence_to_store(td_result, body.purge)
 
@@ -500,8 +503,8 @@ async def teardown_cloud(
         application=app_record,
         td_result=td_result,
         reason=body.reason,
+        audit_id=audit_id,
         actor_developer_id=current_admin.id,
-        actor_email=current_admin.email,
     )
 
     return {

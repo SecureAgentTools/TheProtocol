@@ -26,7 +26,7 @@ import logging
 import uuid
 from decimal import Decimal
 from datetime import datetime, timezone
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 
 from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -106,6 +106,7 @@ class ForceUnstakeService:
         treasury_reason: str = "enforcement_slash",
         reference_id: Optional[str] = None,
         hold_gate: Any = _UNASKED,
+        act: Optional[Tuple[str, str]] = None,
     ) -> Dict[str, Any]:
         """
         Force-unstake staking positions and move the slashed units to the treasury.
@@ -125,7 +126,10 @@ class ForceUnstakeService:
             required_amount: AVT amount to slash (what the victim receives)
             enforcement_action_id: ID linking to enforcement action (from EnforcementEngine)
             admin_did: DID of admin authorizing (for admin-initiated slashes)
-            reason: Reason string for event trail
+            reason: why, for the release's own record (its transactions' metadata) and the owner's notice. The event
+                says `treasury_reason`, a code
+            act: who ordered a direct release, (kind, id) as services/act_words names an actor: its reason is then kept in
+                the audit log too, in the release's own transaction, and the event names that row (V0687 87-EV)
             slash_ref: the slash this release serves when it is no enforcement action (a peer's accepted slash
                 request, an administrator's approval of one: services/slash_order)
             slash_key: the Idempotency-Key of the slashed units' move (the penalty's is the same with "-penalty");
@@ -394,6 +398,12 @@ class ForceUnstakeService:
                 penalty=total_penalty, penalty_moved=0, done=False,
                 detail={"reason": treasury_reason, "reference_id": ref_id, "enforcement_ref": str(action_ref),
                         "escalation_id": escalation_id})
+        named: Dict[str, str] = {}
+        if act is not None:
+            from . import act_words
+            named["audit_id"] = act_words.keep(
+                db, action="enforcement.locks_released", actor=act, target_type="agent", target_id=agent_did,
+                words={"reason": reason}, severity="warning", slash_key=key, required_amount=str(asked_amount))
         await db.commit()
         if not claimed:
             # another slash's step was recorded under this key while the locks were released (a reference that meets
@@ -479,7 +489,8 @@ class ForceUnstakeService:
                     "deficit": deficit,
                     "positions_affected": positions_affected,
                     "positions": affected_details,
-                    "reason": reason
+                    "reason": treasury_reason,
+                    **named,
                 },
                 idempotency_key=f"force_unstake:{action_ref}:{agent_did}"
             )

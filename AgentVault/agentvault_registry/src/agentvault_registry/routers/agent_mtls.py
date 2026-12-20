@@ -1163,6 +1163,7 @@ async def _proxy_remote_probe(db: AsyncSession, body: dict) -> dict:
     its SVID rides; we relay the result for the map. Δ-safe (low, one-way)."""
     import httpx as _httpx
     from .teg_integration import _to_internal_mtls_url
+    from agentvault_registry.core.peer_credentials import EITHER, PartnerRefusal, PeerAddress, partner_refusal, peer_headers
     from agentvault_registry.identity import svid_client
 
     source_did = body.get("source_did") or body.get("sender_did")
@@ -1181,6 +1182,9 @@ async def _proxy_remote_probe(db: AsyncSession, body: dict) -> dict:
     if peer is None or not peer.base_url:
         raise HTTPException(status_code=502,
                             detail=f"no reachable peer registry for source home '{origin}'")
+    refused = partner_refusal(peer, "a probe")       # V0687 87-TG: before anything is sent
+    if refused:
+        raise PartnerRefusal(refused)
 
     # MUST be under /api/v1/federation/* — the cross-registry mTLS gateway only forwards
     # that prefix (verified: /api/v1/admin/* → gateway 404). Served by federation_sync.router.
@@ -1198,15 +1202,7 @@ async def _proxy_remote_probe(db: AsyncSession, body: dict) -> dict:
             raise HTTPException(status_code=502, detail="no mTLS client cert available for remote probe")
         client_config.update(cc)
     else:
-        import os as _os
-        lic = _os.getenv("FEDERATION_LICENSE_KEY", "")
-        if lic:
-            client_config["headers"] = {"X-Federation-License": lic}
-        else:
-            client_config["headers"] = {
-                "X-Federation-Secret": _os.getenv("FEDERATION_INTERNAL_SECRET", ""),
-                "X-Federation-SPIFFE-ID": svid_client.get_spiffe_id() or "",
-            }
+        client_config["headers"] = peer_headers(PeerAddress(url, peer), EITHER, blanks=True)
     try:
         async with _httpx.AsyncClient(**client_config) as c:
             r = await c.post(url, json=fwd)

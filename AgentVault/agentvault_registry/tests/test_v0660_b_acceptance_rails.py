@@ -306,8 +306,10 @@ def test_the_verify_and_release_steps_ask_the_gate_before_they_claim_the_money()
     src = ast.unparse(verify)
     gate = "settlement_gate(db, 'guild_work_order', oid)"
     assert src.count(gate) == 1
-    assert src.index("if not body.accept:") < src.index(gate) < src.index("SET status='settling'"), \
+    assert src.index("if not body.accept:") < src.index(gate) < src.index("_claim_payment("), \
         "after the reject branch (a dispute is never gated), before the claim"
+    claim = next(n for n in ast.walk(guild) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_claim_payment")
+    assert "SET status='settling'" in ast.unparse(claim)
     c2 = ast.parse((_SRC / "routers" / "contracts_v2.py").read_text())
     release = next(n for n in ast.walk(c2) if isinstance(n, ast.AsyncFunctionDef) and n.name == "release_milestone")
     assert _calls_before(release, "settlement_gate(db, 'contract_milestone', cid, seq)", "SET status='releasing'")

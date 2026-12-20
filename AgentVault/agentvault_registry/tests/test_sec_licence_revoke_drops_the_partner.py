@@ -22,7 +22,7 @@ from agentvault_registry import security
 from agentvault_registry.core.mainframe_gate import require_mainframe_only
 from agentvault_registry.database import get_db
 from agentvault_registry.routers import federation_licenses as fl
-from tests._doubles import StrictEmitter  # noqa: E402
+from tests._doubles import Keeping, StrictEmitter  # noqa: E402
 
 
 class _Result:
@@ -33,7 +33,7 @@ class _Result:
         return self._v
 
 
-class _Db:
+class _Db(Keeping):
     """execute() answers the queued values in order: the licence lookup, then the operator-application lookup."""
 
     def __init__(self, *values):
@@ -97,7 +97,8 @@ def _client(db):
 
 def test_a_revoke_syncs_the_store_and_emits_the_event_a_suspend_emits(rec):
     lic = _licence()
-    r = _client(_Db(lic, "b1opd")).post("/api/v1/admin/federation/licenses/lic-1/revoke", json={"reason": "probe"})
+    db = _Db(lic, "b1opd")
+    r = _client(db).post("/api/v1/admin/federation/licenses/lic-1/revoke", json={"reason": "probe"})
     assert r.status_code == 200, (r.status_code, r.text)
     assert r.json()["status"] == "revoked" and lic.revoked_reason == "probe" and lic.revoked_at
     assert rec["sync"] == [{"license_id": "lic-1", "operator_name": "b1opd", "license_key_hash": "h" * 64,
@@ -106,8 +107,12 @@ def test_a_revoke_syncs_the_store_and_emits_the_event_a_suspend_emits(rec):
     assert ev["aggregate_id"] == "federation_license:lic-1" and len(rec["em"].received) == 1
     data = ev["data"]
     # the reactor removes the TEG partner by teg_id; the payload says what happened to the licence
-    assert data["teg_id"] == "teg-b1opd" and data["licence_status"] == "revoked" and data["reason"] == "probe"
+    assert data["teg_id"] == "teg-b1opd" and data["licence_status"] == "revoked"
     assert data["actor_developer_id"] == 7 and data["revoked_at"]
+    # V0687 87-EV: the typed reason is on the licence and in the audit log, in the revoke's own transaction; the event names the row
+    assert [(k["action"], k["target"], k["words"], k["commits"]) for k in db.kept] == [
+        ("admin.licence.revoked", ("federation_license", "lic-1"), {"reason": "probe"}, 0)]
+    assert data["audit_id"] == db.kept[0]["id"] and "reason" not in data
 
 
 def test_control_a_frame_licence_revoke_carries_no_teg_id(rec):

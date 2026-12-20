@@ -329,12 +329,14 @@ async def test_off_nothing_is_read(rc, monkeypatch):
 
 def test_the_four_delivery_paths_ask_for_the_registrys_verdict_before_they_commit():
     from agentvault_registry.routers import contracts, contracts_v2, guild
-    for fn, call in ((guild.submit, 'on_delivery(db, "guild_work_order", oid)'),
-                     (guild.submit_federated, 'on_delivery(db, "guild_work_order", oid)'),
-                     (contracts_v2.submit_as, 'on_delivery(db, "contract_milestone", cid, seq)'),
-                     (contracts._do_submit, 'on_delivery(db, "contract_milestone", cid, 1)')):
+    stores = "deliverable=CAST(:d AS JSONB)"
+    assert stores in inspect.getsource(guild._deliver) and "commit()" not in inspect.getsource(guild._deliver), "both Guild routes store through it (V0687 87-TG)"
+    for fn, stores, call in ((guild.submit, "await _deliver(", 'on_delivery(db, "guild_work_order", oid)'),
+                             (guild.submit_federated, "await _deliver(", 'on_delivery(db, "guild_work_order", oid)'),
+                             (contracts_v2.submit_as, stores, 'on_delivery(db, "contract_milestone", cid, seq)'),
+                             (contracts._do_submit, stores, 'on_delivery(db, "contract_milestone", cid, 1)')):
         src = inspect.getsource(fn)
-        stored = src.index("deliverable=CAST(:d AS JSONB)")
+        stored = src.index(stores)
         assert src.count("on_delivery(") == 1 and call in src, fn.__name__
         assert stored < src.index(call) < src.index("await db.commit()", stored), (fn.__name__, "with the delivery, in its transaction")
 

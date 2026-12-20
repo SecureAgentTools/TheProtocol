@@ -23,6 +23,7 @@ from fastapi import FastAPI
 from agentvault_registry import models, security
 from agentvault_registry.database import get_db
 from agentvault_registry.routers import admin_broadcast as ab
+from agentvault_registry.security_oauth.audit_logger import SecurityAuditLog
 from tests._sqlite_db import sqlite_db
 
 NOW = dt.datetime.now(dt.timezone.utc)
@@ -31,7 +32,7 @@ ADMIN, MEMBER, OUTSIDER, LAPSED = 1, 2, 3, 4          # LAPSED: a membership of 
 
 def _seed():
     db = sqlite_db(models.Developer, models.Organization, models.OrganizationMember, models.AdminBroadcast,
-                   models.DeveloperNotificationRead)
+                   models.DeveloperNotificationRead, SecurityAuditLog)   # a notice to one organization keeps its title there
     s = db.sync
     db.devs = {}   # held here: the session's identity map keeps only weak references
     for i, name in ((ADMIN, "admin"), (MEMBER, "member"), (OUTSIDER, "outsider"), (LAPSED, "lapsed")):

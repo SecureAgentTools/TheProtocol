@@ -44,6 +44,21 @@ logger = logging.getLogger(__name__)
 # `peer_registries` row of type `frame` is now trusted too (an approve inserts or revives such a row, a revoke sets
 # it INACTIVE, so a revoke also stops trusting within one refresh), read at most once per PEER_TRUST_TTL_SECONDS.
 PEER_TRUST_TTL_SECONDS = float(os.getenv("PEER_TRUST_TTL_SECONDS", "60"))
+# V0687 87-PC: the oldest copy of the peer rows the licence verdicts route answers from. The route is what this registry's TEG
+# copies, and it judges the age of every partner check against the clock now: from a copy up to PEER_TRUST_TTL_SECONDS old, a
+# partner whose last check is a minute older than the copy's read was left out, though the table said it was checked seconds
+# ago (after a restart both coincide: one answer without the partner). The route reads the rows when its copy is older than
+# this, so a caller cannot make it read more often than that (never under 2 s).
+def route_peer_copy_max_age_seconds(raw=None) -> float:
+    """V0687 87-PC: PEER_TRUST_ROUTE_MAX_AGE_SECONDS as a number: 5 when unset, empty or no number, never under 2."""
+    try:
+        v = float(raw) if raw not in (None, "") else 5.0
+    except ValueError:
+        v = 5.0
+    return max(2.0, v)
+
+
+ROUTE_PEER_COPY_MAX_AGE_SECONDS = route_peer_copy_max_age_seconds(os.getenv("PEER_TRUST_ROUTE_MAX_AGE_SECONDS"))
 _PEER_TRUST_DOMAINS: frozenset = frozenset()
 _PEER_TRUST_READ_AT: float = 0.0
 _PEER_TRUST_LAST_ERROR: str = ""
@@ -397,12 +412,16 @@ async def _fetch_peer_rows():
         return [tuple(r) for r in res.all()]
 
 
-async def refresh_peer_trust_domains(*, fetch=_fetch_peer_rows, now=time.monotonic, force: bool = False) -> frozenset:
-    """Refresh the peer-row trust domains at most once per TTL. A failed read keeps the last set (and says so once per TTL)."""
+async def refresh_peer_trust_domains(*, fetch=_fetch_peer_rows, now=time.monotonic, force: bool = False,
+                                      max_age: Optional[float] = None) -> frozenset:
+    """Refresh the peer-row trust domains at most once per TTL. A failed read keeps the last set (and says so once per TTL).
+    V0687 87-PC: `max_age` is the oldest copy this caller accepts (never above the TTL): the licence verdicts route asks
+    ROUTE_PEER_COPY_MAX_AGE_SECONDS, and the copy it reads stays what every other caller reads until its own TTL."""
     global _PEER_TRUST_DOMAINS, _PEER_TRUST_READ_AT, _PEER_TRUST_LAST_ERROR, _PARTNER_TRUST_DOMAINS, _PARTNER_BINDING_DOMAINS
     global _PEER_TRUST_EVER_READ
     t = now()
-    if not force and _PEER_TRUST_READ_AT and (t - _PEER_TRUST_READ_AT) < PEER_TRUST_TTL_SECONDS:
+    _accept = PEER_TRUST_TTL_SECONDS if max_age is None else min(PEER_TRUST_TTL_SECONDS, max_age)
+    if not force and _PEER_TRUST_READ_AT and (t - _PEER_TRUST_READ_AT) < _accept:
         return _PEER_TRUST_DOMAINS
     _PEER_TRUST_READ_AT = t
     try:
@@ -457,19 +476,26 @@ def partner_trust_domains() -> frozenset:
     return _PARTNER_TRUST_DOMAINS
 
 
+def _route_line(method: str, path: str) -> tuple:
+    return str(method or "").upper(), "/" + str(path or "").split("?", 1)[0].strip("/")
+
+
+def on_partner_list(method: str, path: str) -> bool:
+    """Is (method, path) a route a partner reaches: the fixed list, and the routes of an act whose switch is on or closing (V0686 86-AG). Asked of
+    a partner's call to this registry, and (V0687 87-TG) of this registry's own call to a partner's: the same list on both sides."""
+    m, pth = _route_line(method, path)
+    if (m, pth) in PARTNER_FEDERATION_ROUTES or (m == "HEAD" and ("GET", pth) in PARTNER_FEDERATION_ROUTES):
+        return True
+    from ..services.treaty_acts import route_act
+    return route_act(m, pth) is not None
+
+
 def treaty_scope_refusal_for_td(td: str, method: str, path: str) -> Optional[TreatyScopeRefusal]:
     """The refusal when trust domain `td` is a frame of a partner root and (method, path) is not on the route list."""
     td = (td or "").strip().lower().removeprefix("spiffe://").strip("/")
-    if not td or td not in _PARTNER_TRUST_DOMAINS:
+    if not td or td not in _PARTNER_TRUST_DOMAINS or on_partner_list(method, path):
         return None
-    m = str(method or "").upper()
-    pth = "/" + str(path or "").split("?", 1)[0].strip("/")
-    if (m, pth) in PARTNER_FEDERATION_ROUTES or (m == "HEAD" and ("GET", pth) in PARTNER_FEDERATION_ROUTES):
-        return None
-    from ..services.treaty_acts import route_act
-    if route_act(m, pth) is not None:   # V0686 86-AG: a route of an act whose switch is on or closing
-        return None
-    return TreatyScopeRefusal(td, m, pth)
+    return TreatyScopeRefusal(td, *_route_line(method, path))
 
 
 def request_line(request) -> tuple:

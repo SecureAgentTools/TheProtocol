@@ -18,6 +18,7 @@ vi.mock('@/services/api/trackRecord', async (importOriginal) => ({
 }))
 
 import TrackRecordPanel from './TrackRecordPanel.vue'
+import { RECORD_ROW } from '@/services/guild/otherNetwork.fixture'
 
 const part = (jobs: number, volume: any[] = []) => ({ jobs, local_jobs: jobs, traveled_jobs: 0, volume })
 const summary = (jobs: number, split?: any) => ({ avg_stars: null, cross_registry_jobs: 0, disputes: { total: 0 }, jobs_verified: jobs,
@@ -58,5 +59,19 @@ describe('the proven-work panel\'s two lists', () => {
     try { expect(w.find('[data-testid="work-split-lists"]').exists()).toBe(false) } finally { w.unmount() }
     const none = await panel(summary(0))
     try { expect(none.find('.trp-empty').exists()).toBe(true) } finally { none.unmount() }
+  })
+})
+
+describe('work done on another registry (V0687 87-TG)', () => {
+  it('names the network of a host on another one, and a host of this network as before', async () => {
+    h.fetchTrackRecord.mockResolvedValue({ summary: summary(2), attested_by: { registry: 'eu' }, liveness: null,
+      recent: [RECORD_ROW, { ...RECORD_ROW, order_id: 'gwo_sister', host_registry: 'https://asia.example.org', host_root: null }] })
+    const w = mount(TrackRecordPanel, { props: { did: 'did:theprotocol:a1' } })
+    await flushPromises()
+    try {
+      const hosts = w.findAll('.trp-row-host').map((x) => x.text())
+      expect(hosts[0]).toMatch(/, on another network \(partner\.example\.net\)$/)
+      expect(hosts[1]).not.toContain('network')
+    } finally { w.unmount() }
   })
 })

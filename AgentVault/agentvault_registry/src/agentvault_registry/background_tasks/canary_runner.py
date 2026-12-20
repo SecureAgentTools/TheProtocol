@@ -928,6 +928,7 @@ async def _dispatch_remote(rp) -> None:
     import httpx as _httpx
     import time as _time
     from ..routers.teg_integration import _to_internal_mtls_url
+    from ..core.peer_credentials import EITHER, PeerAddress, is_partner, peer_headers
     from ..identity import svid_client
     from sqlalchemy import update as _update, func as _func
 
@@ -950,6 +951,7 @@ async def _dispatch_remote(rp) -> None:
                     _func.lower(models.PeerRegistry.name) == rp.home_registry.lower()
                 )
             )).scalars().all()
+        peers = [p for p in peers if not is_partner(p)]
         peer = next((p for p in peers if (p.status or "").upper() == "ACTIVE"),
                     (peers[0] if peers else None))
         if peer is None or not peer.base_url:
@@ -964,14 +966,7 @@ async def _dispatch_remote(rp) -> None:
                 else:
                     err = "no mTLS client cert available for dispatch"
             else:
-                lic = os.getenv("FEDERATION_LICENSE_KEY", "")
-                if lic:
-                    client_config["headers"] = {"X-Federation-License": lic}
-                else:
-                    client_config["headers"] = {
-                        "X-Federation-Secret": os.getenv("FEDERATION_INTERNAL_SECRET", ""),
-                        "X-Federation-SPIFFE-ID": svid_client.get_spiffe_id() or "",
-                    }
+                client_config["headers"] = peer_headers(PeerAddress(url, peer), EITHER, blanks=True)
             if err is None:
                 attempt = 0
                 while True:

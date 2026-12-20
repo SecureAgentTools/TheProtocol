@@ -647,12 +647,13 @@ async def _refill_home_via_federation(home: str, *, dry_run: bool = False) -> Op
     cert, transport error) — the caller may fall back to the password leg and MUST say so."""
     from sqlalchemy import func as _func
     from ..routers.teg_integration import _to_internal_mtls_url
+    from ..core.peer_credentials import LICENCE, PeerAddress, is_partner, peer_headers
     from ..identity import svid_client
     async with get_db_context() as db:
         peers = (await db.execute(
             select(models.PeerRegistry).where(_func.lower(models.PeerRegistry.name) == home.lower())
         )).scalars().all()
-    peer = next((p for p in peers if (p.status or "").upper() == "ACTIVE"), None)
+    peer = next((p for p in peers if (p.status or "").upper() == "ACTIVE" and not is_partner(p)), None)
     if peer is None or not peer.base_url:
         logger.info(f"[CanaryRefill] no ACTIVE peer row for home '{home}'"); return None
     url = _to_internal_mtls_url(peer.base_url.rstrip("/")) + "/api/v1/federation/canary-refill"
@@ -663,9 +664,9 @@ async def _refill_home_via_federation(home: str, *, dry_run: bool = False) -> Op
             logger.info(f"[CanaryRefill] no mTLS client cert for {url}"); return None
         cfg.update(cc)
     else:
-        lic = os.getenv("FEDERATION_LICENSE_KEY", "")
-        if lic:
-            cfg["headers"] = {"X-Federation-License": lic}
+        headers = peer_headers(PeerAddress(url, peer), LICENCE)
+        if headers:
+            cfg["headers"] = headers
     try:
         async with _remote_client(**cfg) as c:
             r = await c.post(url, json={"dry_run": bool(dry_run), "max_fund": CANARY_REFILL_MAX_FUND})

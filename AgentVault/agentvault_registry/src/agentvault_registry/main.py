@@ -540,6 +540,8 @@ def create_app() -> FastAPI:
     async def _openapi_root_redirect():
         return _RedirectResponse(url=f"{settings.API_V1_STR}/openapi.json", status_code=308)
 
+    _NO_STORE_READS = frozenset({"/api/v1/legal/config", "/api/v1/public/registry-config", "/api/v1/developers/me"})   # V0687 87-FP
+
     # --- SPA Cache Control Middleware ---
     # Prevent stale chunk errors: index.html must never be cached (it references
     # content-hashed asset filenames that change on every build). Hashed assets
@@ -554,6 +556,11 @@ def create_app() -> FastAPI:
             response.headers["Pragma"] = "no-cache"
         elif path.startswith("/assets/") and response.status_code == 200:
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif path in _NO_STORE_READS and request.method == "GET" and "cache-control" not in response.headers:
+            # V0687 87-FP: what the console reads when it starts (the legal config, the registry's config and the account's own profile,
+            # which names the documents asked of it) states what this registry runs and asks NOW. A copy a browser keeps (a page restored
+            # from its history takes stored answers without asking) is an answer that was true once: none of the three is stored.
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     # --- Admin Path Protection for Non-Admin Users ---

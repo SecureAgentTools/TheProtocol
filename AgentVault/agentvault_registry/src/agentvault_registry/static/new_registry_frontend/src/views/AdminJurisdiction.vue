@@ -159,7 +159,7 @@
               <td colspan="7" class="jur-revoke-row">
                 <input v-model.trim="revokeReason" class="jur-input" maxlength="500"
                        :aria-label="t('juriRegauth.revokeReasonAria', 'Reason for revoking this authorization')"
-                       :placeholder="t('juriRegauth.revokeReasonPh', 'reason (required, lands in the audit trail and the ledger)')" data-testid="juri-revoke-reason" />
+                       :placeholder="t('juriRegauth.revokeReasonPh', 'reason (required, kept in the audit log)')" data-testid="juri-revoke-reason" />
                 <button class="jur-btn jur-btn--danger" :disabled="!revokeReason || busy" @click="doRevoke(a.id)" data-testid="juri-revoke-confirm">
                   {{ t('juriRegauth.revokeConfirm', 'Confirm revoke') }}
                 </button>

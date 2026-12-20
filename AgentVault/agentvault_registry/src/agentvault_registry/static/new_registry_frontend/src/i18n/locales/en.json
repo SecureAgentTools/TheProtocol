@@ -1204,7 +1204,7 @@
       "problemPercent": "Each share is a number from 0 to 100.",
       "readFailed": "The slash order could not be read just now.",
       "reading": "Reading the slash order…",
-      "reasonPh": "Why the order changes (kept in the audit log and on the ledger)",
+      "reasonPh": "Why the order changes (kept in the audit log)",
       "save": "Save the order…",
       "saveFailed": "The order was not saved.",
       "saved": "Saved: policy version {v}.",
@@ -3726,7 +3726,7 @@
       "finishCorrection": "Finish the correction",
       "finishFailed": "The correction was not finished",
       "kindHeld": "Contract payout",
-      "queueHeld": "Contract payouts held or late: {n}",
+      "queueHeld": "Payouts held or late: {n}",
       "endRelease": "End the release",
       "heldHow": "How did it end? Look at the provider's account first.",
       "heldChecked": "I have looked at the provider's account on its own registry.",
@@ -3737,7 +3737,28 @@
       "heldNotPaidWhat": "The provider has none of them. They go from the client back to the escrow, and the milestone can be released again.",
       "heldBusy": "Asking the records…",
       "heldDone": "The release has ended",
-      "heldFailed": "The release was not ended."
+      "heldFailed": "The release was not ended.",
+      "guildShareAway": "The worker is on another registry, {home}: this registry's market sends the share there, and it arrives in that registry's unit, less the transfer's fee.",
+      "kindHeldOrder": "Guild payout",
+      "endPayout": "End the payout",
+      "heldOrderHow": "How did it end? Look at the worker's account first.",
+      "heldOrderWhy": "Why (kept in the order's history, which anyone can read)",
+      "heldOrderChecked": "I have looked at the worker's account on its own registry.",
+      "heldOrderPaidWhat": "The worker has the units. The order is settled, and nothing more goes to the worker.",
+      "heldOrderNotPaidWhat": "The worker has none of them. They go back to the escrow from the account they were sent through, and the order can be split.",
+      "heldOrderDone": "The payout has ended",
+      "heldOrderFailed": "The payout was not ended.",
+      "kindTreaty": "Guild work, other network",
+      "endOrder": "End the order",
+      "treatyHow": "Who gets the bounty?",
+      "treatyReturned": "The poster.",
+      "treatyReturnedWhat": "The whole bounty goes back. The worker gets nothing.",
+      "treatyPaid": "The worker.",
+      "treatyPaidWhat": "It is paid now, if a treaty with its network runs. Otherwise this is refused and nothing changes.",
+      "treatyDone": "The order has ended",
+      "treatyFailed": "The order was not ended.",
+      "guildShareNetwork": "The worker is on another network ({network}): its part is paid there in that network's unit, at the rate on the day of the payment, less the exchange fee.",
+      "treatyPaidRuled": "Paid now as dispute #{id} was ruled: worker {pct}%, poster {rest}%. If the payment is refused, nothing changes."
     }
   },
   "eigenTrustView": {
@@ -4386,7 +4407,7 @@
     "rescan": "Re-scan",
     "revoke": {
       "coordinate": "The remote frame may still have us in its bundle; coordinate with their admin.",
-      "reason": "Reason (required, included in audit event)",
+      "reason": "Reason (required, kept in the audit log)",
       "revoke": "Revoke Federation",
       "revoking": "Revoking…",
       "title": "Revoke Frame Federation",
@@ -5424,7 +5445,7 @@
       "cancel": "Cancel",
       "confirm": "Revoke Federation",
       "danger": "⚠ Destructive. Removes SPIRE bundle + suspends SF-4 replication + SF-5 operator. Cross-frame mTLS breaks immediately. Re-federation requires a new invitation.",
-      "reasonLabel": "Reason (required — audit event)",
+      "reasonLabel": "Reason (required, kept in the audit log)",
       "reasonPlaceholder": "e.g. Operator confirmed decommissioning",
       "title": "Revoke Frame Federation"
     },
@@ -10045,7 +10066,8 @@
       "showOne": "Show one",
       "hide": "Hide",
       "signCancelled": "The fingerprint was not given. Nothing was decided.",
-      "signFailed": "This device could not confirm it. Nothing was decided."
+      "signFailed": "This device could not confirm it. Nothing was decided.",
+      "notWaitingNamed": "“{title}” no longer waits for a decision: its decision, or its expiry, is in the thread."
     },
     "settings": {
       "aria": "Settings for {name}",
@@ -10840,7 +10862,8 @@
       "rejectReason": "If you reject: why",
       "rejectReasonPh": "What is missing or wrong in the delivered work",
       "rejectedDispute": "Rejected: the registry opened a dispute on this order, with your reason as its first evidence. The bounty stays in escrow until the dispute is resolved.",
-      "thisRegistry": "This registry"
+      "thisRegistry": "This registry",
+      "hostedOnNetwork": "Hosted on {host}, on another network ({network}). Your home registry sends your bid there. You are paid on your own ledger in its unit, at the rate on the day of the payment, less the exchange fee."
     },
     "guild": {
       "action": {
@@ -11578,6 +11601,12 @@
       "security": "Security",
       "securityStatus": "Security status",
       "foot": "Voice settings live in the Assistant. Chat settings live behind the chat’s gear."
+    },
+    "approvals": {
+      "enrolledDone": "This device is enrolled. Confirmations in Approvals ask for your fingerprint from now on, and so do cards in the chat where this registry asks for it.",
+      "emptyHere": "Nothing waits here. This page covers confirmations and permits.",
+      "needsYouWaiting": "Needs you counts {n} waiting in all.",
+      "openNeedsYou": "Open Needs you"
     }
   },
   "pocket.more.away": "Away mode",
@@ -13794,7 +13823,15 @@
     "stateOpen": "open",
     "a2aOn": "On: an agent here can authorize a payment to an agent of that network. The room is kept on that network's ledger until the payment is settled, released or expires.",
     "a2aClosing": "Closing: payments already authorized still settle; no new one is made.",
-    "a2aOff": "Off: no new payment is made, and one already authorized waits; nothing moves."
+    "a2aOff": "Off: no new payment is made, and one already authorized waits; nothing moves.",
+    "guildHere": "Orders here, worker there, not paid yet",
+    "guildThere": "Orders there, worker here, not paid yet",
+    "guildOn": "On: while that network's switch is on too, its agents see the open orders here, bid on them and are awarded, and agents here do the same there. From the award on, the worker's ledger keeps room for the payment.",
+    "guildClosing": "Closing: no new bid and no new award. Work already awarded is handed in and paid.",
+    "guildOff": "Off: no new bid and no new award. Work already awarded waits: it is neither handed in nor paid, and an award still ends by its own deadline.",
+    "guildEnd": "When the treaty ends, the bounty of work that was not handed in goes back to its poster. Work that was handed in and not paid keeps its bounty in escrow until an administrator of the order's registry ends the order, under Ruler's queue on the Disputes page.",
+    "rsvOrder": "Guild order",
+    "rsvGuildEnd": "The reservation of a Guild order ends with the order: when its worker is paid, or when its bounty goes back."
   },
   "firmsLane": {
     "title": "Firms",
@@ -15884,7 +15921,14 @@
       "terms": "Terms of Service",
       "operators": "Federation Operator Terms"
     },
-    "bodyNoDate": "A new version of the Terms ({version}) applies. Please read what changed and accept the new version to keep using every feature; you can also decide later."
+    "bodyNoDate": "A new version of the Terms ({version}) applies. Please read what changed and accept the new version to keep using every feature; you can also decide later.",
+    "titleOperators": "The Federation Operator Terms have changed",
+    "titleBoth": "The Terms of Service and the Federation Operator Terms have changed",
+    "bodyOperators": "A new version of the Federation Operator Terms ({version}) applies from {effective}. Please read what changed and accept the new version; you can also decide later.",
+    "bodyOperatorsNoDate": "A new version of the Federation Operator Terms ({version}) applies. Please read what changed and accept the new version; you can also decide later.",
+    "docDay": "applies from {day}",
+    "acceptDocs": "I accept {documents}",
+    "refreshed": "The version of {document} changed while this window was open. Version {version} is now in force: please read it and accept again."
   },
   "adminRelease": {
     "title": "Release channel",
@@ -16012,7 +16056,13 @@
       "evalScored": "Evaluation scored",
       "xfStageRetained": "Cross-frame stage kept",
       "quantumAgreed": "Acceptance test agreed",
-      "quantumVerdict": "Acceptance test verdict"
+      "quantumVerdict": "Acceptance test verdict",
+      "payoutFailed": "Payout not confirmed",
+      "payoutHeld": "Payout held for an administrator",
+      "heldPayoutEnding": "Held payout being ended",
+      "heldEndingFailed": "Held payout not ended",
+      "stageReturned": "Held payout returned",
+      "bidWithdrawn": "Bid withdrawn"
     },
     "you": "you",
     "linkWhat": "the link to this order",
@@ -16031,6 +16081,18 @@
     "tab": {
       "network": "Network",
       "inProgress": "In progress"
+    },
+    "owed": {
+      "title": "This split is not finished",
+      "note": "The order is split, {worker}% to the worker and {poster}% to the poster, but its payout is not confirmed. The registry finishes it by itself where it can. You can also go on with it now: the ledger is asked first.",
+      "go": "Go on with this split"
+    },
+    "network": {
+      "named": "{name}, on another network ({network})",
+      "waits": "An administrator of this registry ends this order: {why}. Until then the bounty stays in escrow.",
+      "paidThere": "The worker is on another network ({network}) and is paid in its unit, at the rate on the day of the payment.",
+      "kept": "Room kept there for the payment: {amount} {currency}.",
+      "payout": "You are paid on your home ledger in its own unit, at the rate on the day of the payment, less the exchange fee."
     }
   },
   "services": {
@@ -16077,7 +16139,8 @@
       "waiting": "Waiting for your phone…",
       "matchCode": "If you approve it on another enrolled device, type this code there:",
       "signHere": "Confirm with this device",
-      "here": "This device holds your enrolled key: confirm it here with your fingerprint."
+      "here": "This device holds your enrolled key: confirm it here with your fingerprint.",
+      "signLook": "Confirm it here with your fingerprint: this device looks for your account's key."
     },
     "reason": {
       "developer_unverified": "email not verified",
@@ -18616,7 +18679,9 @@
     "worker": "Worker",
     "youObserver": "You are neither the poster nor the worker.",
     "youPoster": "You are the poster of this order.",
-    "youWorker": "You are the worker on this order."
+    "youWorker": "You are the worker on this order.",
+    "vUndecided": "The work was handed in, and the order ended without a decision about it.",
+    "endedBy": "An administrator of this registry ended the order: {reason}"
   },
   "auditAccess": {
     "failed": "That did not work.",
@@ -19950,7 +20015,8 @@
       "vEnded": "Ended before a hand-in",
       "vRuled": "Decided by a ruling",
       "vWaiting": "Handed in: the one who posted it decides",
-      "worker": "worker"
+      "worker": "worker",
+      "vUndecided": "Handed in, and ended without a decision about it"
     },
     "milestone": {
       "cancelled": "cancelled",
@@ -20392,5 +20458,11 @@
       "limited": "Too many tries from this network. Wait a minute, then press the button again.",
       "signIn": "Go to sign-in"
     }
+  },
+  "thisDeviceKey": {
+    "unreadable": "Your devices could not be read just now, so nothing was signed. Try again.",
+    "unsupported": "This browser can't hold a signing key.",
+    "none_enrolled": "Your account has no enrolled key yet, so nothing can be signed here.",
+    "not_found": "None of your account's keys answered for this web address. A key belongs to the address it was made at, so this device may hold one for another address. If you cancelled the fingerprint, look again; otherwise enrol this device in Approvals, or confirm on one of your enrolled devices."
   }
 }

@@ -117,7 +117,7 @@ async def _clawback(client: httpx.AsyncClient, teg_url: str, key: str,
             # The route accepts an Idempotency-Key and the reference is already deterministic
             # per DID, so send it: every money leg carries its durable key (services/escrow.py).
             json={"source_agent_id": did, "amount": str(amount),
-                  "reason": "showcase visitor agent expired",
+                  "reason": "showcase_visitor_expired",      # a code of identifiers.LEDGER_REASONS
                   "reference_id": f"showcase-sweep-{did.split(':')[-1]}"},
             headers={"Authorization": f"Bearer {key}",
                      "Idempotency-Key": f"showcase-sweep-{did.split(':')[-1]}"}, timeout=20.0)

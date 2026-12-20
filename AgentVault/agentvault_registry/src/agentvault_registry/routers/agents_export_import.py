@@ -53,7 +53,7 @@ class ImportOptions(BaseModel):
     conflict_resolution: str = Field(
         "skip",
         pattern="^(skip|rename|overwrite)$",
-        description="How to handle DID conflicts: skip, rename, or overwrite"
+        description="When the file's agent stands here already: skip, rename (import it as a new agent), or overwrite (replace your own)"
     )
     dry_run: bool = Field(False, description="Validate import without actually importing")
 
@@ -264,10 +264,15 @@ async def import_agent(
     This endpoint allows importing agents that were previously exported.
     It includes validation, conflict resolution, and optional dry-run mode.
     
-    Conflict resolution options:
-    - skip: Don't import if agent DID already exists
-    - rename: Generate new DID if conflict exists
-    - overwrite: Replace existing agent (only if owned by same developer)
+    An imported agent is a new agent of yours with a DID of this registry, whatever DID the file carries; the
+    warnings name both. Only an agent of yours that already stands here and that you overwrite keeps its DID.
+    
+    Conflict resolution options, for a DID that already stands here:
+    - skip: Don't import
+    - rename: Import as a new agent beside it
+    - overwrite: Replace it (only if it is yours and active). What the export carries of its card, capabilities,
+      endpoints, tags and versions takes the place of what stands here, and it gets a new client secret.
+      Everything else this registry holds about the agent stays as it is
     
     Args:
         request: Import configuration and options

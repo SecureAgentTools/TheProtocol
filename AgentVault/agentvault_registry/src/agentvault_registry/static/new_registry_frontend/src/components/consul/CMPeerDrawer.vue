@@ -118,7 +118,7 @@
             </p>
             <label class="cm-accept-label" for="cm-accept-reason">Why this policy is accepted</label>
             <textarea id="cm-accept-reason" v-model="acceptReason" class="cm-accept-reason" rows="2" maxlength="500"
-                      placeholder="At least 5 characters, kept on the ledger" data-testid="cm-accept-reason"></textarea>
+                      placeholder="At least 5 characters, kept in the audit log" data-testid="cm-accept-reason"></textarea>
             <div class="cm-action-row">
               <button class="cm-btn-good" :disabled="accepting || acceptReason.trim().length < 5 || canEnforce === false"
                       :title="canEnforce === false ? 'Needs the enforcement admin flag' : undefined"

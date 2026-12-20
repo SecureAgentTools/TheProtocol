@@ -42,9 +42,16 @@
                  device cannot sign and what is left (finish enrolling it, or another enrolled device). -->
             <div v-if="hasDevice && canSignHere" class="suc-phone" data-testid="stepup-here">
               <Icon name="mdi:fingerprint" />
-              <div>{{ t('membership.stepUp.here', 'This device holds your enrolled key: confirm it here with your fingerprint.') }}</div>
+              <div v-if="lookFirst" data-testid="stepup-look">{{ t('membership.stepUp.signLook', "Confirm it here with your fingerprint: this device looks for your account's key.") }}</div>
+              <div v-else>{{ t('membership.stepUp.here', 'This device holds your enrolled key: confirm it here with your fingerprint.') }}</div>
             </div>
-            <div v-else-if="hasDevice" class="suc-phone" data-testid="stepup-phone">
+            <button v-if="canSignHere && hasDevice" type="button" class="tp-btn tp-btn--primary suc-sign" :disabled="busy"
+                    data-testid="stepup-sign-here" @click="$emit('sign')">
+              <Icon name="mdi:shield-check" /> {{ t('membership.stepUp.signHere', 'Confirm with this device') }}
+            </button>
+            <!-- V0687 87-FP: while this device only MAY hold a key (lookFirst), the other way stays: the phone, and the door to its own
+                 Approvals (where it enrols); the look may find nothing. Once the key is found or noted, only this device. -->
+            <div v-if="hasDevice && otherWay" class="suc-phone" data-testid="stepup-phone">
               <Icon name="mdi:cellphone" />
               <div>
                 <div>{{ t('membership.stepUp.phone', 'On your phone: open Pocket, then Approvals. A notification is on its way.') }}</div>
@@ -58,14 +65,10 @@
               <strong class="suc-match__code">{{ matchCode }}</strong>
             </div>
             <!-- 84-AB: where this device cannot sign it, the way to finish it is the dialog's main button -->
-            <a v-if="approvalsDoor && hasDevice && !canSignHere" href="#/pocket/approvals"
-               class="tp-btn tp-btn--primary suc-sign suc-door" data-testid="stepup-approvals-door">
+            <a v-if="approvalsDoor && hasDevice && otherWay" href="#/pocket/approvals"
+               class="tp-btn suc-sign suc-door" :class="canSignHere ? 'tp-btn--ghost' : 'tp-btn--primary'" data-testid="stepup-approvals-door">
               <Icon name="mdi:shield-check" /> {{ t('membership.stepUp.openApprovals', 'Open Approvals') }}
             </a>
-            <button v-if="canSignHere && hasDevice" type="button" class="tp-btn tp-btn--primary suc-sign" :disabled="busy"
-                    data-testid="stepup-sign-here" @click="$emit('sign')">
-              <Icon name="mdi:shield-check" /> {{ t('membership.stepUp.signHere', 'Confirm with this device') }}
-            </button>
 
             <form v-if="hasTotp" class="tp-field suc-code" @submit.prevent="submitCode">
               <label class="tp-label" for="suc-code">{{ hasDevice ? t('membership.stepUp.codeLabel', 'Or enter the code from your authenticator app') : t('membership.stepUp.codeOnly', 'Enter the code from your authenticator app') }}</label>
@@ -119,7 +122,11 @@ const props = withDefaults(defineProps<{
   expiredText?: string
   /** V0683 83-PC: offer Pocket's Approvals screen on this device while it cannot sign the challenge (a fixed route) */
   approvalsDoor?: boolean
-}>(), { busy: false, error: '', canSignHere: false, title: '', lead: '', deniedText: '', expiredText: '', approvalsDoor: false })
+  /** V0687 87-FP: this device may hold one of the account's keys (the app's note of it is missing or names another): the
+   *  press looks for it with the same fingerprint, so the dialog does not claim a key it has not found yet */
+  lookFirst?: boolean
+}>(), { busy: false, error: '', canSignHere: false, title: '', lead: '', deniedText: '', expiredText: '', approvalsDoor: false,
+        lookFirst: false })
 
 const emit = defineEmits<{
   (e: 'update:show', v: boolean): void
@@ -141,6 +148,8 @@ useFocusTrap(panel, {
 
 const lines = computed(() => buildPresentation(props.challenge?.facts || {}, (k, fb) => t(k, fb)))
 const hasDevice = computed(() => !props.challenge || props.challenge.methods.length === 0 || props.challenge.methods.includes('device'))
+/** V0687 87-FP: the phone's way is shown where this device cannot sign, and where it only may hold a key and has not found it */
+const otherWay = computed(() => !props.canSignHere || props.lookFirst)
 const hasTotp = computed(() => !!props.challenge && props.challenge.methods.includes('totp'))
 /** V0683 83-DW: the code a matched prompt shows on the screen that asked it (never sent to the approving device) */
 const matchCode = computed(() => {

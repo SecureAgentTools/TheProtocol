@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentvault_registry import models
 from agentvault_registry.database import get_db
 from agentvault_registry import security
+from agentvault_registry.services import act_words
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
 
 logger = logging.getLogger(__name__)
@@ -642,6 +643,7 @@ async def revoke_federation_license(
     db_license.status = "revoked"
     db_license.revoked_at = datetime.now(timezone.utc)
     db_license.revoked_reason = request.reason
+    audit_id = _keep_licence_reason(db, "licence.revoked", db_license, admin, request.reason)
 
     await db.commit()
     await db.refresh(db_license)
@@ -664,10 +666,18 @@ async def revoke_federation_license(
     # nothing, so the TEG kept a revoked operator as its partner. The payload says the licence is revoked; a reinstate
     # emits FederationLicenseReinstated, which adds the partner back.
     await _emit_license_status_event(db, "FederationLicenseSuspended", db_license, admin,
-                                     reason=request.reason, licence_status="revoked",
+                                     audit_id=audit_id, licence_status="revoked",
                                      revoked_at=db_license.revoked_at.isoformat())
 
     return db_license
+
+
+def _keep_licence_reason(db: AsyncSession, action: str, lic: "models.FederationLicense", admin: "models.Developer",
+                         reason: Optional[str]) -> str:
+    """The audit log's row of a licence that is revoked or suspended, in the act's own transaction (V0687 87-EV). The
+    licence keeps the reason until it is reinstated; this row keeps it after that, and the event names it."""
+    return act_words.keep(db, action=action, actor=act_words.administrator(admin), target_type="federation_license",
+                          target_id=lic.id, words={"reason": reason}, severity="warning", operator_did=lic.operator_did)
 
 
 async def _emit_license_status_event(db: AsyncSession, event_type: str, lic: "models.FederationLicense",
@@ -680,7 +690,7 @@ async def _emit_license_status_event(db: AsyncSession, event_type: str, lic: "mo
     try:
         from agentvault_registry.event_emitter import get_event_emitter
         data = {"license_id": lic.id, "operator_did": lic.operator_did, "operator_name": lic.operator_name,
-                "actor_developer_id": admin.id, "actor_email": admin.email, **extra}
+                "actor_developer_id": admin.id, **extra}
         app_name = (await db.execute(
             select(models.OperatorApplication.name).where(models.OperatorApplication.name == lic.operator_name).limit(1)
         )).scalar_one_or_none()
@@ -743,6 +753,7 @@ async def suspend_federation_license(
     db_license.suspended_at = now
     db_license.suspended_by = admin.id
     db_license.suspended_reason = reason
+    audit_id = _keep_licence_reason(db, "licence.suspended", db_license, admin, reason)
     await db.commit()
     await db.refresh(db_license)
 
@@ -760,7 +771,7 @@ async def suspend_federation_license(
         op_status="suspended",
     )
     await _emit_license_status_event(db, "FederationLicenseSuspended", db_license, admin,
-                                     reason=reason, suspended_at=now.isoformat())
+                                     audit_id=audit_id, suspended_at=now.isoformat())
 
     # §NOTIFV2 federation.license_suspended (audience=operator, severity=critical). Verified the
     # single writer: `status = "suspended"` on a license exists ONLY here (the enforcement engine's
@@ -892,7 +903,7 @@ async def delete_federation_license(
     )
     # D6-800: and with the event revoke emits, so the TEG drops the operator as a partner.
     await _emit_license_status_event(db, "FederationLicenseSuspended", gone_licence, admin,
-                                     reason="licence deleted", licence_status="revoked",
+                                     reason="licence_deleted", licence_status="revoked",
                                      revoked_at=datetime.now(timezone.utc).isoformat())
 
     return None

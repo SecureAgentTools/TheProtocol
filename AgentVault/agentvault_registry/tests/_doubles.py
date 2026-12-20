@@ -50,6 +50,21 @@ class StrictEmitter:
         assert not self.received, [r.get("event_type") for r in self.received]
 
 
+class Keeping:
+    """The `add` a session's double needs for an act that keeps what was typed (services/act_words, V0687 87-EV), and what it
+    then kept: `kept` is one dict per row, its `words` as they were typed, `commits` how often the double had committed when
+    the row was added (0: the row belongs to the act's own transaction)."""
+
+    def add(self, row) -> None:
+        import json
+
+        details = json.loads(row.details)
+        self.__dict__.setdefault("kept", []).append({
+            "id": row.id, "action": row.action, "actor": (row.actor_type, row.actor_id), "words": details["words"],
+            "target": (row.target_type, row.target_id), "facts": {k: v for k, v in details.items() if k != "words"},
+            "commits": getattr(self, "commits", 0)})
+
+
 def resolve_names_publicly(monkeypatch, address: str = "93.184.216.34") -> None:
     """SEC-14 (2026-10-17): a webhook delivery resolves its host itself and connects only to an address that lookup
     checked, so a test whose receiver is a name nothing resolves (`receiver.invalid`) answers every name with one public

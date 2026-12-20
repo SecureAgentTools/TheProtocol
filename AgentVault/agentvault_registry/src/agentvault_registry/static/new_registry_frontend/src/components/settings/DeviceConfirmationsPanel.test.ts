@@ -20,7 +20,7 @@ const iso = (ms: number) => new Date(NOW + ms).toISOString()
 const h = vi.hoisted(() => ({ pending: vi.fn(), listMine: vi.fn(), localCred: null as string | null }))
 vi.mock('@/services/api/liability', () => ({ liabilityApi: { pendingChallenges: h.pending } }))
 vi.mock('@/services/api/devicePush', () => ({ devicePushApi: { listMine: h.listMine } }))
-vi.mock('@/composables/usePocketLock', () => ({ pocketCredentialId: () => h.localCred }))
+vi.mock('@/composables/usePocketLock', () => ({ pocketCredentialId: () => h.localCred, noteConfirmKey: vi.fn(), forgetConfirmKey: vi.fn() }))
 
 import DeviceConfirmationsPanel from './DeviceConfirmationsPanel.vue'
 

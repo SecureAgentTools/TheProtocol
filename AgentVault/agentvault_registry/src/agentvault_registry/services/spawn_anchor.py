@@ -25,7 +25,7 @@ SAFETY — Δ-neutral by construction:
     issuer-CURRENT authority → ∅), so the child cannot resolve a purse and is denied.
 
 FAIL-CLOSED: if anchoring cannot be resolved to a real wallet-holding ancestor (unknown
-issuer, chain too deep, purse agent row missing, any error), the purse falls back to the
+issuer, chain too deep, purse agent row missing, an account that has no sign-in, any error), the purse falls back to the
 acting child (walletless) → the spend hits an empty account and fails as insufficient
 funds. The resolver NEVER silently picks a wrong purse, and NEVER 500s a money path.
 
@@ -125,9 +125,15 @@ async def resolve_spend_purse_agent(db: AsyncSession, acting_agent, request) -> 
                            "(issuer=%s) — fail-closed to self", acting_agent.did, cap.get("issuer_did"))
             return acting_agent, acting_agent.did
         from agentvault_registry.crud.agent import get_agent_by_did
+        from agentvault_registry.identifiers import no_sign_in
         purse = await get_agent_by_did(db, purse_did)
         if purse is None:
             logger.warning("[SPAWN-ANCHOR] purse agent row missing for %s — fail-closed to self", purse_did)
+            return acting_agent, acting_agent.did
+        # V0687 87-IM: an account that does not speak for itself is nobody's purse either
+        why = no_sign_in(purse)
+        if why:
+            logger.warning("[SPAWN-ANCHOR] %s pays nothing for acting=%s (%s) — fail-closed to self", purse_did, acting_agent.did, why)
             return acting_agent, acting_agent.did
         logger.info("[SPAWN-ANCHOR] money-leg purse redirect: acting=%s → purse=%s", acting_agent.did, purse_did)
         # §SUBAGENT-LIABILITY P0 — a walletless HAND is spending on the PRINCIPAL's account; record

@@ -8,7 +8,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from sqlalchemy import and_, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -72,9 +72,11 @@ async def revoke_attestation(
     revoked_by: str,
     reason: Optional[str],
     when: Optional[datetime] = None,
+    keep: Optional[Callable[[Attestation], None]] = None,
 ) -> Optional[Attestation]:
     """Mark an attestation revoked. Idempotent: re-revoking a revoked row
-    leaves revoked_at/revoked_by untouched."""
+    leaves revoked_at/revoked_by untouched. `keep` (optional) is called with the row
+    when it is revoked here, before the commit: what it adds is written with it."""
     row = await get_attestation(db, attestation_id)
     if row is None:
         return None
@@ -82,6 +84,8 @@ async def revoke_attestation(
         row.revoked_at = when or datetime.now(timezone.utc)
         row.revoked_by = revoked_by
         row.revoked_reason = (reason or "")[:500] or None
+        if keep is not None:
+            keep(row)
         await db.commit()
         await db.refresh(row)
     return row

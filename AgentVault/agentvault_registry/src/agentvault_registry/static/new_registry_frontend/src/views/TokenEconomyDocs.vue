@@ -35,7 +35,7 @@
         <div class="te-step-num">2</div>
         <div class="te-step-body">
           <h3 class="te-step-title">Every transfer costs a fee</h3>
-          <p class="te-step-text">0.5% default base, velocity-scaled up to 5% for high-frequency senders. On this network the transfer fees are held by the network so registries stay compatible; a standalone frame or your own network sets its own rates, directly or by a governance proposal. Fees flow to the registry operator's treasury. Cross-registry transfers add 0.5% to the receiver's TEG. Fees are zero-sum: deducted from the sender, credited to fee_collector. Net circulation unchanged.</p>
+          <p class="te-step-text">0.5% default base. Whoever moves far more than others within an hour pays more, at most 5%. On this network the transfer fees are held by the network so registries stay compatible; a standalone frame or your own network sets its own rates, directly or by a governance proposal. Fees flow to the registry operator's treasury. Cross-registry transfers add 0.5% to the receiver's TEG. Fees are zero-sum: deducted from the sender, credited to fee_collector. Net circulation unchanged.</p>
         </div>
       </div>
       <div class="te-step">
@@ -85,7 +85,7 @@
         </div>
         <div class="te-detail">
           <span class="te-detail-label">Max fee</span>
-          <span class="te-detail-value">5%, velocity-scaled for high-frequency senders</span>
+          <span class="te-detail-value">5%, paid by whoever moves far more than others within an hour</span>
         </div>
         <div class="te-detail">
           <span class="te-detail-label">Cross-registry</span>

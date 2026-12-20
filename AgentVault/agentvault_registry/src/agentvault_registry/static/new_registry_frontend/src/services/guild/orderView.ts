@@ -4,6 +4,8 @@
 // characters of a DID. These are the page's words: a delivery as fields a person can copy, an event as a word (the
 // stored name stays for the hover), a party by the name the order's answer gives (`names`, the DID on hover).
 
+import { payloadOf, type OrderEvent } from './disputeOf'
+
 type T = (key: string, fallback: string) => string
 
 export interface DeliveryField {
@@ -77,6 +79,7 @@ export function deliveryFields(deliverable: unknown, t: T): DeliveryField[] {
 const EVENT_WORDS: Record<string, [string, string]> = {
   posted: ['guild.ev.posted', 'Posted'],
   bid: ['guild.ev.bid', 'Bid placed'],
+  bid_withdrawn: ['guild.ev.bidWithdrawn', 'Bid withdrawn'],
   awarded: ['guild.ev.awarded', 'Awarded'],
   submitted: ['guild.ev.submitted', 'Work submitted'],
   settling: ['guild.ev.settling', 'Paying out'],
@@ -90,6 +93,11 @@ const EVENT_WORDS: Record<string, [string, string]> = {
   stuck_reverted: ['guild.ev.stuckReverted', 'Stuck payout put back'],
   eval_bounty_scored: ['guild.ev.evalScored', 'Evaluation scored'],
   xf_stage_retained: ['guild.ev.xfStageRetained', 'Cross-frame stage kept'],
+  payout_failed: ['guild.ev.payoutFailed', 'Payout not confirmed'],
+  payout_held: ['guild.ev.payoutHeld', 'Payout held for an administrator'],
+  held_payout_ending: ['guild.ev.heldPayoutEnding', 'Held payout being ended'],
+  held_ending_failed: ['guild.ev.heldEndingFailed', 'Held payout not ended'],
+  stage_returned: ['guild.ev.stageReturned', 'Held payout returned'],
   quantum_test_agreed: ['guild.ev.quantumAgreed', 'Acceptance test agreed'],
   quantum_verdict: ['guild.ev.quantumVerdict', 'Acceptance test verdict'],
 }
@@ -99,6 +107,15 @@ export function eventWord(type: string | null | undefined, t: T): string {
   const w = EVENT_WORDS[k]
   if (w) return t(w[0], w[1])
   return humanize(k) || t('guild.ev.unknown', 'Event')
+}
+
+/** V0687 87-SP: the worker's share of a split that was made and is not paid to its end, else null. The event that claimed it says so; any
+ *  administrator can go on with this split, and with no other. */
+export function owedShare(order: { status?: string } | null | undefined, events: OrderEvent[] | null | undefined): number | null {
+  if (order?.status !== 'resolving') return null
+  const claim = (events || []).filter((e) => e?.event_type === 'resolving').sort((a, b) => (b.seq ?? 0) - (a.seq ?? 0))[0]
+  const said = claim ? payloadOf(claim) : {}
+  return said.owed === true ? Number(said.worker_share) : null
 }
 
 export function shortDid(d?: string | null): string {

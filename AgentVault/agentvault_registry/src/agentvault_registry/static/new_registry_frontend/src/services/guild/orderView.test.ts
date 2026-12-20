@@ -7,7 +7,7 @@
  * Red on f569f6a6e: the module does not exist.
  */
 import { describe, it, expect } from 'vitest'
-import { deliveryFields, eventWord, partyLabel } from './orderView'
+import { deliveryFields, eventWord, owedShare, partyLabel } from './orderView'
 
 const t = (_k: string, fallback: string) => fallback
 
@@ -40,13 +40,35 @@ describe('an event as a word', () => {
   it('each stored name the Guild writes reads as a word', () => {
     for (const [stored, word] of [['posted', 'Posted'], ['bid', 'Bid placed'], ['awarded', 'Awarded'],
       ['submitted', 'Work submitted'], ['verified', 'Accepted'], ['settled', 'Paid out'], ['disputed', 'Disputed'],
-      ['xf_stage_retained', 'Cross-frame stage kept'], ['quantum_test_agreed', 'Acceptance test agreed']]) {
+      ['xf_stage_retained', 'Cross-frame stage kept'], ['quantum_test_agreed', 'Acceptance test agreed'],
+      // V0687 87-SP: a split whose payout stopped, and the ending of a payout that is held
+      ['payout_failed', 'Payout not confirmed'], ['payout_held', 'Payout held for an administrator'],
+      ['held_payout_ending', 'Held payout being ended'], ['held_ending_failed', 'Held payout not ended'],
+      ['stage_returned', 'Held payout returned']]) {
       expect(eventWord(stored, t)).toBe(word)
     }
   })
   it('a name it does not know reads as its words, never as a blank', () => {
     expect(eventWord('xf_new_thing', t)).toBe('Xf new thing')
     expect(eventWord('', t)).toBe('Event')
+  })
+})
+
+describe('a split that is owed (V0687 87-SP)', () => {
+  const claim = (seq: number, payload: unknown) => ({ seq, event_type: 'resolving', payload })
+  const owed = { via: 'admin_resolve', worker_share: '0.35', worker: '35.0000000000', poster: '65.0000000000', owed: true }
+  it('is the one its newest claim made, whatever order the events come in', () => {
+    const events = [claim(7, owed), { seq: 8, event_type: 'payout_failed', payload: { error: 'x' } }, claim(3, { ...owed, worker_share: '1' })]
+    expect(owedShare({ status: 'resolving' }, events)).toBe(0.35)
+    expect(owedShare({ status: 'resolving' }, [...events].reverse())).toBe(0.35)
+    expect(owedShare({ status: 'resolving' }, [claim(7, { ...owed, worker_share: '0' })])).toBe(0)
+  })
+  it('is none once the order is settled, or where the newest claim says nothing of it', () => {
+    expect(owedShare({ status: 'settled' }, [claim(7, owed)])).toBeNull()
+    expect(owedShare({ status: 'disputed' }, [claim(7, owed)])).toBeNull()
+    expect(owedShare({ status: 'resolving' }, [claim(3, owed), claim(7, { via: 'dispute_payout' })])).toBeNull()
+    expect(owedShare({ status: 'resolving' }, [])).toBeNull()
+    expect(owedShare(null, null)).toBeNull()
   })
 })
 

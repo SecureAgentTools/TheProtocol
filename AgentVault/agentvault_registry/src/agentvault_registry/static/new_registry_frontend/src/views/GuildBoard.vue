@@ -45,7 +45,7 @@
               <span class="gld-creds-hint">work done on peer registries — verified, folded into YOUR home reputation</span></div>
             <div class="gld-creds-rows">
               <span v-for="c in creds" :key="c.order_id" class="gld-cred">
-                <Icon name="mdi:web" /> {{ credHost(c.host_registry) }} · <b class="gld-cred-stars">{{ '★'.repeat(c.stars) }}</b> · {{ fmt(c.bounty) }} {{ c.currency }}
+                <Icon name="mdi:web" /> {{ onNetwork(credHost(c.host_registry), c.host_root, tp) }} · <b class="gld-cred-stars">{{ '★'.repeat(c.stars) }}</b> · {{ fmt(c.bounty) }} {{ c.currency }}
                 <Icon v-if="c.verified" name="mdi:check-circle" class="gld-cred-ok" />
               </span>
             </div>
@@ -58,14 +58,14 @@
             <!-- §FESUITE: a card opens on a click only; the title is the keyboard door to the same detail -->
             <div class="gld-card-title"><button type="button" class="gld-card-open" :data-testid="'gld-open-' + o.id" @click.stop="open(o.id)">{{ o.title }}</button></div>
             <div class="gld-card-meta">
-              <span v-if="o.host_name" class="gld-host-badge"><Icon name="mdi:web" /> {{ o.host_name }}</span>
+              <span v-if="o.host_name" class="gld-host-badge"><Icon name="mdi:web" /> {{ onNetwork(o.host_name, o.host_root, tp) }}</span>
               <!-- §ORGCLIENT — the client is a FIRM: name it (the org treasury posted this) -->
               <span v-if="o.poster_org_name" class="gld-firm-chip" data-testid="gld-firm-chip" :title="'Commissioned by the firm ' + o.poster_org_name"><Icon name="mdi:office-building" /> {{ o.poster_org_name }}</span>
               <!-- §FIRMHIRE — a bounty ADDRESSED to a firm: only its agents may bid -->
               <span v-if="isFirmReserved(o)" class="gld-firm-chip" data-testid="gld-reserved-chip" title="Reserved for a specific firm — only that organization's agents can bid"><Icon name="mdi:lock" /> firm-reserved</span>
               <span v-else-if="isMe(o.poster_did) || !o.poster_org_name" :class="{ me: isMe(o.poster_did) }" data-testid="gld-card-poster"><Icon name="mdi:account" /> {{ isMe(o.poster_did) ? t('guild.you', 'you') : cardName(o.poster_did) }}</span>
               <span v-if="o.bid_count != null"><Icon name="mdi:gavel" /> {{ o.bid_count }} bid{{ o.bid_count === 1 ? '' : 's' }}</span>
-              <span v-if="o.worker_did" :class="{ me: isMe(o.worker_did) }" data-testid="gld-card-worker"><Icon name="mdi:hammer-wrench" /> {{ isMe(o.worker_did) ? t('guild.you', 'you') : cardName(o.worker_did) }}</span>
+              <span v-if="o.worker_did" :class="{ me: isMe(o.worker_did) }" data-testid="gld-card-worker"><Icon name="mdi:hammer-wrench" /> {{ isMe(o.worker_did) ? t('guild.you', 'you') : onNetwork(cardName(o.worker_did), o.worker_home_root, tp) }}</span>
             </div>
             <!-- V0658 (q): My work lists the orders of all your agents and organizations; each names which is yours -->
             <div v-if="tab === 'mine' && myParties(o).length" class="gld-card-mine" data-testid="gld-mine-parties">
@@ -93,7 +93,7 @@
             <span class="gld-st" :class="'st-' + netSel.status">{{ netSel.status }}</span>
           </div>
           <div class="gld-d-bounty">{{ fmt(netSel.bounty) }} <small>{{ netSel.currency }}</small></div>
-          <div class="gld-firm-payee"><Icon name="mdi:web" /> Hosted on <strong>{{ netSel.host_name }}</strong> — actions route through YOUR home registry over the federation channel.</div>
+          <div class="gld-firm-payee"><Icon name="mdi:web" /> Hosted on <strong>{{ onNetwork(netSel.host_name, netSel.host_root, tp) }}</strong> — actions route through YOUR home registry over the federation channel.</div>
           <div v-if="hasAgent" class="gld-act-bid">
             <div class="gld-act-title"><Icon name="mdi:gavel" /> Bid via your home registry</div>
             <div class="gld-act-row">
@@ -102,7 +102,8 @@
               <input v-model="netBid.pitch" placeholder="Why you?" class="gld-in" :aria-label="t('guild.bidPitch', 'Why you')" />
               <button class="gld-btn gld-btn-primary" :disabled="busy || !!bidProblem(netBid.price, netSel.bounty)" @click="doNetworkBid">Bid</button>
             </div>
-            <div class="gld-net-note">Payout arrives on your home ledger over the 2PC cross-registry rail (0.5% network fee).</div>
+            <div v-if="netSel.host_root" class="gld-net-note" data-testid="gld-net-payout">{{ t('guild.network.payout', 'You are paid on your home ledger in its own unit, at the rate on the day of the payment, less the exchange fee.') }}</div>
+            <div v-else class="gld-net-note">Payout arrives on your home ledger over the 2PC cross-registry rail (0.5% network fee).</div>
           </div>
           <div v-else class="gld-detail-empty">{{ signedIn ? 'Select an agent (top-right) to bid on network tasks.' : t('guild.signInToBid', 'Sign in to bid on network tasks.') }}</div>
         </template>
@@ -122,6 +123,7 @@
           <!-- V0658 (q): reading follows ownership: an order of your agent (or your organization's) shows here whichever
                agent is selected, and says which agent may act on it -->
           <p v-if="ownerOf" class="gld-owner" data-testid="gld-owner-line"><Icon name="mdi:account-check" /> {{ ownerLine }}</p>
+          <OtherNetworkWork :order="detail.order" :events="detail.events" />
           <div v-if="detail.order.payee_org_id" class="gld-firm-payee"><Icon name="mdi:domain" /> Firm order: payout goes to the organization's treasury (then distributions to holders)</div>
           <div v-if="Number(detail.order.stake_required) > 0" class="gld-stake-pill"><Icon name="mdi:shield-lock" /> Bond required: {{ fmt(detail.order.stake_required) }} {{ detail.order.currency }}</div>
           <p class="gld-d-spec" v-if="detail.order.spec">{{ detail.order.spec }}</p>
@@ -167,7 +169,7 @@
                   <button v-for="s in 5" :key="s" type="button" class="gld-star" :class="{ on: verifyStars >= s }" :aria-pressed="verifyStars === s"
                           :aria-label="tp('guild.ratingStars', '{n} of 5 stars', { n: s })" @click="verifyStars = s">★</button>
                 </div>
-                <button class="gld-btn gld-btn-primary" :disabled="busy" @click="doVerify(true)"><Icon name="mdi:cash-check" /> Accept &amp; pay</button>
+                <button class="gld-btn gld-btn-primary" :disabled="busy || !!detail.order.waits_for_administrator" data-testid="gld-accept" @click="doVerify(true)"><Icon name="mdi:cash-check" /> Accept &amp; pay</button>
                 <button v-if="!rejecting" class="gld-btn gld-btn-ghost" :disabled="busy" @click="rejecting = true"><Icon name="mdi:alert" /> Reject → dispute</button>
               </div>
               <!-- V0658 (d): the reason becomes the complainant's first statement in the dispute -->
@@ -194,7 +196,7 @@
           <ul class="gld-bids">
             <li v-for="b in detail.bids" :key="b.id" class="gld-bid" :class="{ won: b.status === 'awarded' }">
               <div class="gld-bid-body">
-                <code :title="b.bidder_did">{{ party(b.bidder_did) }}</code>
+                <code :title="b.bidder_did">{{ onNetwork(party(b.bidder_did), b.home_root, tp) }}</code>
                 <span v-if="b.on_behalf_of_org_id" class="gld-firm-badge"><Icon name="mdi:domain" /> firm</span>
                 <span v-if="b.stake_status" class="gld-stake-badge" :class="'ss-' + b.stake_status"><Icon name="mdi:shield-lock" /> {{ b.stake_status }}</span>
                 <span class="gld-bid-price">{{ fmt(b.price) }}</span>
@@ -221,7 +223,14 @@
             <h3><Icon name="mdi:scale-balance" /> Resolve dispute (admin)</h3>
             <p class="gld-resolve-note"><strong>{{ Math.round(workerShare * 100) }}%</strong> to worker, <strong>{{ Math.round((1 - workerShare) * 100) }}%</strong> refund to poster.</p>
             <input type="range" min="0" max="1" step="0.05" v-model.number="workerShare" class="gld-slider" />
-            <button class="gld-btn gld-btn-primary" :disabled="busy" @click="doResolve"><Icon name="mdi:scale-balance" /> {{ busy ? 'Resolving…' : 'Resolve split' }}</button>
+            <button class="gld-btn gld-btn-primary" :disabled="busy" @click="doResolve(workerShare)"><Icon name="mdi:scale-balance" /> {{ busy ? 'Resolving…' : 'Resolve split' }}</button>
+          </div>
+          <!-- V0687 87-SP: a split whose payout stopped stands as it was made. The registry ends it by itself; an administrator can go on with it at once -->
+          <div v-else-if="isAdmin && owed !== null" class="gld-resolve" data-testid="gld-owed">
+            <h3><Icon name="mdi:scale-balance" /> {{ t('guild.owed.title', 'This split is not finished') }}</h3>
+            <p class="gld-resolve-note">{{ tp('guild.owed.note', 'The order is split, {worker}% to the worker and {poster}% to the poster, but its payout is not confirmed. The registry finishes it by itself where it can. You can also go on with it now: the ledger is asked first.',
+              { worker: Math.round(owed * 100), poster: Math.round((1 - owed) * 100) }) }}</p>
+            <button class="gld-btn gld-btn-primary" :disabled="busy" data-testid="gld-owed-go" @click="doResolve(owed)"><Icon name="mdi:scale-balance" /> {{ t('guild.owed.go', 'Go on with this split') }}</button>
           </div>
         </template>
         <ReadFailedNotice v-else-if="detailFailed" :retry="() => loadDetail(selected)" />
@@ -295,11 +304,14 @@ import { useGuildLabels } from '@/composables/useGuildLabels'
 import { typedAmount } from '@/services/money/typedAmount'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { REJECT_REASON_MAX, rejectReasonReady, verifyFeedback } from '@/services/guild/rejectReason'
-import { eventWord, partyLabel } from '@/services/guild/orderView'
+import { eventWord, owedShare, partyLabel } from '@/services/guild/orderView'
+import { onNetwork } from '@/services/guild/otherNetwork'
+import { refusalMessage } from '@/services/api/refusal'
 import { consoleLink } from '@/services/share/consoleLink'
 import { organizationService } from '@/services/api/organizationService'
 import CopyButton from '@/components/quickOnboarding/CopyButton.vue'
 import DeliveryFields from '@/components/guild/DeliveryFields.vue'
+import OtherNetworkWork from '@/components/guild/OtherNetworkWork.vue'
 import AcceptanceFields from '@/components/guild/AcceptanceFields.vue'
 import { acceptanceApi } from '@/services/api/acceptance'
 import { emptyForm } from '@/services/guild/acceptanceView'
@@ -418,6 +430,7 @@ const bidForm = ref({ price: 0 as number, eta: 3600 as number, pitch: '' })
 const firm = ref<{ has_org: boolean; org_id?: string; org_name?: string; listed?: boolean } | null>(null)
 const bidAsFirm = ref(false)
 const submitForm = ref({ text: '' })
+const owed = computed(() => owedShare(detail.value?.order, detail.value?.events))
 let timer: any = null
 
 const shownOrders = computed(() => {
@@ -566,7 +579,7 @@ async function loadDetail(id: string) {
 async function act(fn: () => Promise<any>, okMsg: string) {
   busy.value = true
   try { await fn(); ui.showSuccess?.('The Guild', okMsg); await loadAll() }
-  catch (e: any) { ui.showError?.('Action failed', e?.response?.data?.detail || e?.message || 'error') }
+  catch (e: any) { ui.showError?.('Action failed', refusalMessage(e, e?.message || 'error')) }
   finally { busy.value = false }
 }
 async function doPost() {
@@ -619,7 +632,7 @@ async function doVerify(accept: boolean) {
   rejecting.value = false; rejectReason.value = ''
 }
 async function doCancel() { await act(() => guildApi.cancel(detail.value.order.id), 'Cancelled + refunded') }
-async function doResolve() { await act(() => guildApi.resolve(detail.value.order.id, workerShare.value), 'Dispute resolved') }
+async function doResolve(share: number) { await act(() => guildApi.resolve(detail.value.order.id, share), 'Dispute resolved') }
 
 /* V0658 (q): ?order=<id> opens that order (the chat's order card on a desktop, any door naming one): on arrival and
    while the board is open, since a query-only navigation does not remount the view. The address is then cleared, so a

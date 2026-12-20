@@ -36,12 +36,14 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # no
 @pytest.fixture
 async def world(monkeypatch):
     from agentvault_registry.models import Base
+    from tests import _audit_log_table
     from tests._doubles import StrictEmitter
     engine = create_async_engine(DB, pool_size=4)
     async with engine.begin() as conn:
         await conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
         await conn.execute(text("CREATE SCHEMA public"))
         await conn.run_sync(Base.metadata.create_all)
+        await _audit_log_table.make(conn)
     emitter = StrictEmitter()
     monkeypatch.setattr("agentvault_registry.event_emitter.get_event_emitter", lambda: emitter)
     calls = []

@@ -7,9 +7,11 @@ What this layer guarantees, whatever a plugin does:
 * every write (anything but GET, HEAD and OPTIONS) carries the record's Idempotency-Key, and a write without one is
   refused here, before it leaves the proxy;
 * a dry run sends no write at all;
-* a registry that cannot be reached, or does not answer in time, raises `Retry`; credentials the registry refuses raise
-  `Refused` with its answer (a token route that is down, `Retry`). Every answer the registry gives (a 429 and a 5xx
-  included) is returned to the plugin, which reads it, Retry-After included.
+* the proxy's certificate (IRONHAND), when it has one, is presented on every call, and the renewed one from its renewal on;
+* a registry that cannot be reached, or does not answer in time, raises `Retry`, and so does a gateway in front of it that
+  does not take the proxy's certificate; credentials the registry refuses raise `Refused` with its answer (a token route
+  that is down, `Retry`). Every answer the registry gives (a 429 and a 5xx included) is returned to the plugin, which
+  reads it, Retry-After included.
 """
 from __future__ import annotations
 
@@ -23,6 +25,10 @@ from .identity import Identity, IdentityError
 from .plugins import PluginError, Refused, Retry
 
 READS = frozenset({"GET", "HEAD", "OPTIONS"})
+#: with less than this left, the certificate in use is replaced at once; before that, when no call is under way
+SVID_ENDS_S = 60.0
+#: nginx's own words, on a page with status 400, for a client certificate it does not take and for one it misses
+CERTIFICATE_REFUSED = ("The SSL certificate error", "No required SSL certificate was sent")
 
 
 def retry_after(r: Any) -> Optional[float]:
@@ -44,23 +50,44 @@ class RegistryClient:
         self._timeout = timeout
         self._http: Optional[httpx.AsyncClient] = None
         self._cert = None
+        self._svid: Optional[Any] = None        # the enrollment self._http presents
+        self._under_way = 0
+        self._switch = asyncio.Lock()
         self.calls = 0           # the metrics read these
         self.writes = 0
 
-    def _client(self) -> httpx.AsyncClient:
+    async def _request(self, method: str, url: str, **kw: Any) -> httpx.Response:
+        async with self._switch:
+            http = await self._client()
+            self._under_way += 1
+        try:
+            r = await http.request(method, url, **kw)
+        finally:
+            self._under_way -= 1
+        if r.status_code == 400 and "html" in r.headers.get("content-type", ""):
+            said = next((words for words in CERTIFICATE_REFUSED if words in r.text), None)
+            if said:                    # no answer of the registry's, and none about the record: the next certificate may do
+                raise Retry(f"{method} {url}: the gateway in front of the registry does not take the proxy's certificate ({said})")
+        return r
+
+    async def _client(self) -> httpx.AsyncClient:
+        """The connections of the certificate that is valid now. A renewed one gets new connections, at a moment when no call
+        is under way, or at once when the one in use is about to end (such a call is asked again, under its own key)."""
+        svid, old = self.identity.svid(), self._http
+        if old is not None:
+            left = self._svid.seconds_remaining() if self._svid is not None else None
+            if svid is self._svid or (self._under_way and (left is None or left > SVID_ENDS_S)):
+                return old
+        kw: Dict[str, Any] = {"timeout": self._timeout, "transport": self._transport}
         cert = self.identity.client_cert()
-        if self._http is None or cert != self._cert:
-            old, self._cert = self._http, cert
-            kw: Dict[str, Any] = {"timeout": self._timeout, "transport": self._transport}
-            if cert:
-                # the SVID is presented on every call; the registry's own certificate is checked as always
-                ctx = ssl.create_default_context()
-                ctx.load_cert_chain(certfile=cert[0], keyfile=cert[1])
-                kw["verify"] = ctx
-            self._http = httpx.AsyncClient(**kw)
-            if old is not None:
-                # the old pool (the SVID before its renewal) closes once its calls finish; nothing waits on it here
-                asyncio.ensure_future(old.aclose())
+        if cert:
+            # the SVID is presented on every call; the registry's own certificate is checked as always
+            ctx = ssl.create_default_context()
+            ctx.load_cert_chain(certfile=cert[0], keyfile=cert[1])
+            kw["verify"] = ctx
+        self._http, self._cert, self._svid = httpx.AsyncClient(**kw), cert, svid
+        if old is not None:
+            await old.aclose()
         return self._http
 
     async def aclose(self) -> None:
@@ -100,7 +127,7 @@ class RegistryClient:
                 self.calls += 1
                 if m not in READS:
                     self.writes += 1
-                r = await self._client().request(m, url, json=json, params=params, headers=h)
+                r = await self._request(m, url, json=json, params=params, headers=h)
             except httpx.TimeoutException as e:
                 raise Retry(f"{m} {path}: no answer in time ({type(e).__name__})") from None
             except httpx.HTTPError as e:
@@ -122,7 +149,7 @@ class RegistryClient:
             self.calls += 1
             if m not in READS:
                 self.writes += 1
-            return await self._client().request(m, f"{self.identity.registry}{path}", json=json)
+            return await self._request(m, f"{self.identity.registry}{path}", json=json)
         except httpx.TimeoutException as e:
             raise Retry(f"{m} {path}: no answer in time ({type(e).__name__})") from None
         except httpx.HTTPError as e:

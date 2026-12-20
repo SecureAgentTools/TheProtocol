@@ -26,7 +26,7 @@ class _Db:
 
 
 def _settlement(msg, age_hours=1):
-    return SimpleNamespace(id="63761626", dispute_id=236, status="PENDING_SLASH", error_message=msg,
+    return SimpleNamespace(id="63761626", dispute_id=236, status="PENDING_SLASH", error_message=msg, defendant_did="did:d",
                            requested_at=datetime.now(timezone.utc) - timedelta(hours=age_hours))
 
 
@@ -55,7 +55,7 @@ def test_spent_retries_warn_once_and_mark_the_row(monkeypatch, caplog):
     with caplog.at_level(logging.DEBUG, logger=R.logger.name):
         for _ in range(3):
             asyncio.run(R._reconcile_single_settlement(db, s))
-    warns = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    warns = [r for r in caplog.records if r.levelno >= logging.WARNING and r.name == R.logger.name]
     assert len(warns) == 1 and "exhausted 3 retry attempts" in warns[0].getMessage()
     assert s.error_message.startswith("retry_count=3, last_retry=") and "exhausted_at=" in s.error_message
     assert db.commits == 1 and seen["evidence"] == 3 and seen["retries"] == []   # still checked, never retried again

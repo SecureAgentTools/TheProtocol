@@ -134,14 +134,17 @@ class EnhancedTransferService(OriginalTransferService):
     def execute_issuance(
         db: Session,
         receiver_id: str,
-        amount: Decimal
+        amount: Decimal,
+        attached_message: Optional[str] = None
     ) -> TEGTransaction:
-        """Execute token issuance (minting) with event emission"""
+        """Execute token issuance (minting) with event emission. `attached_message` stays on the ledger's row: no event
+        carries it (V0687 87-EV)"""
         # Execute the original issuance
         transaction = OriginalTransferService.execute_issuance(
             db=db,
             receiver_id=receiver_id,
-            amount=amount
+            amount=amount,
+            attached_message=attached_message
         )
         
         # Emit event if issuance was successful

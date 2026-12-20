@@ -136,6 +136,17 @@ def test_a_restore_that_captured_an_endpoint_is_accepted():
     assert _export_refusal(cd) is None
 
 
+def test_a_restored_card_is_at_home_here():
+    """A card in a file says neither where the agent is at home nor what this registry states about it; what its owner wrote stays."""
+    from agentvault_registry.services.home_extensions import HOME_EXTENSION_URIS, is_native
+    own = {"uri": "https://example.test/mine", "params": {"a": 1}}
+    captured = {**_good(), "extensions": [own, *({"uri": uri} for uri in sorted(HOME_EXTENSION_URIS))], "federation_metadata": {
+        "source_registry": "spiffe://peer.example/service/registry", "first_synced_from": "peer", "origin_registry_name": "Peer"}}
+    cd = svc._restored_card_data(captured, DID, "n")
+    assert is_native(cd) and "federation_metadata" not in cd and cd["extensions"] == [own] and cd["url"] == captured["url"]
+    assert "federation_metadata" in captured and len(captured["extensions"]) == 1 + len(HOME_EXTENSION_URIS)    # the file's card is left as it was
+
+
 def test_the_old_three_key_restore_is_refused_too():
     """The control: the shape before any of this. It must still be refused."""
     assert _export_refusal({"did": DID, "humanReadableId": DID, "name": "x"}) == "protocolVersion"

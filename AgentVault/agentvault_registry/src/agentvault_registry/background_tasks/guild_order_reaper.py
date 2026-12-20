@@ -141,9 +141,22 @@ async def _sweep_once() -> int:
             except Exception as e:  # noqa: BLE001
                 await db.rollback()
                 logger.warning("[GUILD-REAPER] lapse %s failed (the claim is made before the money, so it never re-runs): %s", o["id"], e)
+        n += await _sweep_other_networks(db)
         n += await _sweep_stuck_money_states(db)
+        n += await _sweep_owed_splits(db)
         n += await _sweep_abandoned_submitted(db)
     return n
+
+
+async def _sweep_other_networks(db) -> int:
+    """V0687 87-TG: the orders whose worker is on a partner network (services/guild_cross_root.reconcile)."""
+    from agentvault_registry.services import guild_cross_root
+    try:
+        return sum((await guild_cross_root.reconcile(db)).values())
+    except Exception as e:  # noqa: BLE001 — the next round tries again; the other sweeps run
+        await db.rollback()
+        logger.warning("[GUILD-REAPER] the orders of workers on other networks: %s: %s", type(e).__name__, e)
+        return 0
 
 
 async def _flag_disputed(db, oid: str, poster_did: str, worker_did: str, note: dict, from_status: str) -> bool:
@@ -201,6 +214,17 @@ def _reason_of(note: dict) -> str:
     return "stuck_payout"
 
 
+async def _remember(db, oid: str) -> None:
+    """V0687 87-SP: what is known by now of the payout that stopped goes on the order's record (services/held_payout.remember). Whoever ends
+    the payout asks the records again, so one that cannot be read now is let go."""
+    from agentvault_registry.services import held_payout
+    try:
+        await held_payout.remember(db, oid)
+    except Exception as e:  # noqa: BLE001
+        await db.rollback()
+        logger.warning("[GUILD-REAPER] %s: what is known of its payout could not be read now: %s: %s", oid, type(e).__name__, e)
+
+
 async def _sweep_stuck_money_states(db) -> int:
     """GA1 (2026-07-24): recover orders stranded in 'settling'/'resolving' by a crash between the
     status CLAIM and the terminal flip. Age-gated on the order's NEWEST audit event (the claim now
@@ -213,8 +237,10 @@ async def _sweep_stuck_money_states(db) -> int:
     flipped to 'disputed' for admin_resolve — surfaced, never silently frozen, never auto-paid.
     'resolving' is REVERTED to its retryable pre-state (resolved_worker_amt set ⇒ came from
     dispute-payout ⇒ 'resolved'; else admin_resolve ⇒ 'disputed'); the rail keys make the human
-    retry exactly-once too. Δ-neutral by construction."""
-    stuck_min = int(os.getenv("GUILD_STUCK_MONEY_MINUTES", "30"))
+    retry exactly-once too. Δ-neutral by construction. A split whose claim says what each side gets is
+    left out (V0687 87-SP): _sweep_owed_splits finishes it."""
+    from agentvault_registry.services import guild_settlement as _gs
+    stuck_min = _gs.stuck_minutes()
     recovered = 0
     # V0683 83-FE: a local settle whose poster's funds are held waits (it is driven again once the hold ends). Those
     # orders are passed over in the query and the sweep pages on, so they never fill its batch; the holds are read once
@@ -234,13 +260,14 @@ async def _sweep_stuck_money_states(db) -> int:
             "SELECT o.id, o.status, o.poster_did, o.worker_did, o.payee_did, o.bounty, o.fee_bps, "
             "       o.worker_home_registry, o.resolved_worker_amt "
             "FROM guild_work_orders o "
-            "WHERE o.status IN ('settling','resolving') "
+            "WHERE o.status IN ('settling','resolving') AND o.cross_root IS NULL "   # V0687 87-TG: no clock decides about another network's payment
             "AND COALESCE((SELECT MAX(e.created_at) FROM guild_order_events e WHERE e.order_id=o.id), o.created_at) "
             "    <= now() - (:m * interval '1 minute') "
             "AND NOT (o.status = 'settling' AND COALESCE(o.worker_home_registry, '') = '' AND o.poster_did = ANY(:w) "
             "         AND COALESCE(o.payee_did, o.worker_did) IS DISTINCT FROM o.poster_did) "
+            f"AND NOT EXISTS (SELECT 1 FROM ({_gs.OWED}) owed WHERE owed.id = o.id) "
             "AND o.id > :after ORDER BY o.id LIMIT 10"
-        ), {"m": stuck_min, "w": sorted(waiting or ()), "after": after})).mappings().all()
+        ), {"m": stuck_min, "stuck": stuck_min, "w": sorted(waiting or ()), "after": after})).mappings().all()
         for o in page:
             if not await _waits(o):
                 rows.append(o)
@@ -263,6 +290,7 @@ async def _sweep_stuck_money_states(db) -> int:
                                             from_status="resolving"):
                         recovered += 1
                         logger.warning("[GUILD-REAPER] stuck xreg 'resolving' %s flagged disputed for admin", oid)
+                        await _remember(db, oid)
                     continue
                 back = "resolved" if o["resolved_worker_amt"] is not None else "disputed"
                 await db.execute(text("UPDATE guild_work_orders SET status=:s WHERE id=:o AND status='resolving'"),
@@ -286,14 +314,15 @@ async def _sweep_stuck_money_states(db) -> int:
                                         from_status="settling"):
                     recovered += 1
                     logger.warning("[GUILD-REAPER] stuck xreg 'settling' %s flagged disputed for admin", oid)
+                    await _remember(db, oid)
                 continue
             # LOCAL re-drive, mirroring verify()'s settle exactly (stored fee snapshot → same
             # amounts → same rail param-hash → dedup). Import inside to avoid module cycles.
             from decimal import Decimal as D
-            from agentvault_registry.routers.guild import _payout_with_royalty, _resolve_worker_stake, _order_fee_bps
+            from agentvault_registry.routers.guild import _fee_of, _payout_with_royalty, _resolve_worker_stake
             from agentvault_registry.services.escrow import OtherAmount
             bounty = D(str(o["bounty"]))
-            fee = (bounty * D(_order_fee_bps(dict(o))) / D(10000)).quantize(D("0.0000000001"))
+            fee = _fee_of(dict(o))
             payout = bounty - fee
             payee = o["payee_did"] or o["worker_did"]
             # V0682 82-FH: a stuck payout of the poster's bounty waits while the poster's funds are held (re-driven after)
@@ -339,6 +368,49 @@ async def _sweep_stuck_money_states(db) -> int:
     return recovered
 
 
+# V0687 87-SP: how many owed splits one sweep reads, and how many it takes up
+OWED_READ, OWED_BATCH = 50, 10
+
+
+async def _sweep_owed_splits(db) -> int:
+    """V0687 87-SP: a split that was claimed is owed until it is paid (services/guild_settlement.OWED): its payout did not go through, or
+    the answer was lost. The ledger is asked first and what is missing is sent, as for a contract's end. What the poster's escrow
+    gives the worker waits while the poster's funds are held, and a stake that goes to the poster while the worker's are; both wait
+    while the holds cannot be read. The splits that wait are left out of the read, so they never fill it."""
+    from agentvault_registry.routers.guild import _load, _pay_split
+    from agentvault_registry.services import dispute_settlement, escrow_end, funds_hold as _fh, guild_cross_root as _gcr, guild_settlement as _gs
+    from agentvault_registry.services.held_payout import doc
+    stuck = _gs.stuck_minutes()
+    waiting, made_up = await _fh.waiting_purses(db), await escrow_end.made_up(db, _gs.OWED, _gs.TRAIL, stuck=stuck, read=OWED_READ)
+    rows = (await db.execute(text(f"""
+        SELECT o.* FROM ({_gs.OWED}) o
+        WHERE o.due AND (NOT o.held OR o.id = ANY(:made_up)) AND NOT {_gcr.NOT_KNOWN}
+          AND (NOT o.pays_worker OR (:readable AND NOT (o.poster_did = ANY(:w) AND o.payee IS DISTINCT FROM o.poster_did)))
+          AND (NOT o.slashes OR (:readable AND NOT (o.worker_did = ANY(:w) AND o.poster_did IS DISTINCT FROM o.worker_did)))
+        ORDER BY o.since LIMIT {OWED_READ}
+    """), {"stuck": stuck, "readable": waiting is not None, "w": sorted(waiting or ()), "made_up": made_up})).mappings().all()
+    n = tried = 0
+    for r in rows:
+        if (r["pays_worker"] and await _fh.waits_in(db, waiting, r["poster_did"], r["payee"])) or (
+                r["slashes"] and await _fh.waits_in(db, waiting, r["worker_did"], r["poster_did"])):
+            continue
+        if tried >= OWED_BATCH:
+            break
+        tried += 1
+        oid, claim = r["id"], doc(r["claim"])
+        try:
+            o = await _load(db, oid)
+            out = await _pay_split(db, o, claim, actor="reaper")
+            await dispute_settlement.close_record_for_guild_resolve(
+                db, o, Decimal(claim["worker_share"]), ruled_by=_gs.ruler(r["actor_did"]), note=claim.get("note"), money={**out, "via": claim.get("via")})
+            logger.warning("[GUILD-REAPER] %s: its owed split is paid", oid)
+            n += 1
+        except Exception as e:  # noqa: BLE001 — its event says what stopped it; it stays owed
+            logger.error("[GUILD-REAPER] %s: its owed split did not go through: %s", oid, e)
+            await db.rollback()
+    return n
+
+
 async def _sweep_abandoned_submitted(db) -> int:
     """GA2 (2026-07-24): a poster who ghosts after the worker submits must not freeze the bounty in
     escrow forever. 'submitted' with no verify for GUILD_SUBMITTED_TIMEOUT_DAYS → 'disputed' + DDR
@@ -358,7 +430,7 @@ async def _sweep_abandoned_submitted(db) -> int:
     # within the deadline grace after it ends (an eval bounty's settle is made again then, services/funds_hold
     # .redrive_waiting). Their orders are passed over in the query and the sweep pages on (oldest first), so they never
     # fill its batch; the holds are read once per sweep, and an unreadable read disputes nothing.
-    from agentvault_registry.services import funds_hold as _fh
+    from agentvault_registry.services import funds_hold as _fh, guild_cross_root as _gcr
     from agentvault_registry.services.deadline_grace import grace_hours
     waiting = await _fh.waiting_purses(db, grace=timedelta(hours=grace_hours()))
     if waiting is None:
@@ -366,7 +438,7 @@ async def _sweep_abandoned_submitted(db) -> int:
     after = None
     for _ in range(ABANDONED_PAGES):
         rows = (await db.execute(text(
-            "SELECT id, poster_did, worker_did, submitted_at FROM guild_work_orders "
+            "SELECT id, poster_did, worker_did, cross_root, submitted_at FROM guild_work_orders "
             "WHERE status='submitted' AND submitted_at IS NOT NULL "
             "AND submitted_at <= now() - (:d * interval '1 day') "
             "AND NOT EXISTS (SELECT 1 FROM code_changes c WHERE c.order_id = guild_work_orders.id "
@@ -380,6 +452,8 @@ async def _sweep_abandoned_submitted(db) -> int:
             try:
                 if await _fh.waits_in(db, waiting, o["poster_did"], o["worker_did"]):
                     continue
+                if o["cross_root"] and await _gcr.waits_for_its_payment(db, o, days):
+                    continue        # V0687 87-TG: its poster is not silent: nobody can pay the worker now, or the payment was refused
                 if await _flag_disputed(db, o["id"], o["poster_did"], o["worker_did"],
                                         {"reason": "submitted_timeout", "days": days},
                                         from_status="submitted"):

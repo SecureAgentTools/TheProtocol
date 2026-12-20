@@ -87,10 +87,13 @@ def test_a_scheme_in_capitals_is_the_same_address():
 async def test_a_peer_row_spelled_in_capitals_is_a_peer():
     from agentvault_registry.services import chat_federation as fed
 
+    def _row(name, base_url):
+        return types.SimpleNamespace(name=name, base_url=base_url, peer_type="frame", licence_state="licensed")
+
     class _Db:
         async def execute(self, stmt, params=None):
-            return types.SimpleNamespace(all=lambda: [("peer-one", "HTTPS://Peer.Example:8443"),
-                                                      ("peer-two", "https://two.example")])
+            return types.SimpleNamespace(all=lambda: [_row("peer-one", "HTTPS://Peer.Example:8443"),
+                                                      _row("peer-two", "https://two.example")])
 
     peers = await fed.peer_base_urls(_Db())
     assert peers == {"https://peer.example": "peer-one", "https://two.example": "peer-two"}

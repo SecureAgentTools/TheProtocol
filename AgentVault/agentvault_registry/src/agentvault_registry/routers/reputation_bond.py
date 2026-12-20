@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentvault_registry import security
 from agentvault_registry.database import get_db
 from agentvault_registry.core.frame_currency import frame_currency
+from agentvault_registry.identifiers import no_sign_in
 from agentvault_registry.models import Agent, AgentCard, Developer
 from agentvault_registry.security import get_current_developer
 from agentvault_registry.services import reputation_bond as _rb
@@ -113,6 +114,10 @@ async def bond_from_wallet(did: str, body: WalletBondIn, db: AsyncSession = Depe
     the row. Both agents must be the caller's; funding an agent from itself is `self`."""
     agent = await _owned_agent(db, developer, did)
     funder = await _owned_agent(db, developer, body.funder_did)
+    for one in (funder, agent):
+        why = no_sign_in(one)
+        if why:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail=f"{one.did} takes part in no bond: {why}.")
     funded_by = "self" if funder.did == agent.did else "wallet"
     amt = Decimal(str(body.amount)) if body.amount else None
     policy = await _rb.policy_json(db)

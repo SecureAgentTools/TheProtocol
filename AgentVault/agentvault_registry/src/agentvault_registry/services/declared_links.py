@@ -383,6 +383,11 @@ async def declare(db: Any, *, kind: str, local: Any, home: str, ref: str) -> Tup
         return 404, {"code": "unknown_registry", "detail": f"{home!r} is not an active peer of this registry"}
     if home_key(name) == home_key(_home_name()):
         return 409, {"code": "own_registry", "detail": "a link names an account on another registry"}
+    from . import exchange_passport as xp
+    try:
+        await xp.assert_carried(db, name, "POST", FEDERATION_PATH)      # V0687 87-TG: a registry of a partner network: nothing is recorded or signed
+    except xp.PassportError as e:
+        return e.status_code, {"code": "partner_network", "detail": str(e.detail)}
     now = utcnow()
     row = await _open_row(db, kind, local, name, ref)
     was_live = row is not None and is_live(row)

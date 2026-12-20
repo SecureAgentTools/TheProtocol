@@ -182,8 +182,8 @@ def door(monkeypatch):
     return d
 
 
-def _bid_db(home=None, payee_hint=None, bidder=REMOTE_WORKER):
-    row = {"bidder_did": bidder, "home_registry_url": home, "payee_did_hint": payee_hint}
+def _bid_db(home=None, payee_hint=None, bidder=REMOTE_WORKER, home_root=None):
+    row = {"bidder_did": bidder, "home_registry_url": home, "home_root": home_root, "payee_did_hint": payee_hint}
     return _Db([("FROM guild_bids", _Result([row]))])
 
 
@@ -297,6 +297,14 @@ async def test_a_local_bid_asks_no_cross_registry_permission(door):
                                   db=_bid_db(home=None, bidder="did:theprotocol:eu.test:local-worker"))
     assert door.asked == []
     assert door.awarded == [(OID, 3, TREASURY, {"actor_did": AGENT})]
+
+
+async def test_a_bid_of_another_networks_agent_asks_no_transfer_permission_either(door):
+    """V0687 87-TG: the escrow pays such a worker, so the awarding agent sends nothing and needs no right to."""
+    door.refusal = "it does not hold teg.transfer_xreg, which the settlement to this agent needs"
+    await door.oc.award_org_order(door.oc.OrgWorkAwardIn(bid_id=7), org_id=ORG, oid=OID, agent=_agent(), agent_info={},
+                                  db=_bid_db(home="https://pframe.example.net:8443", payee_hint=REMOTE_FIRM, home_root="partner.example.net"))
+    assert door.asked == [] and door.awarded == [(OID, 7, TREASURY, {"actor_did": AGENT})]
 
 
 async def test_the_verify_stages_a_payout_through_the_calling_agent_and_posts_the_receipt(door):

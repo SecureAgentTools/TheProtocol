@@ -2,8 +2,8 @@
 root's frame, which keeps reservations by the rules of its own routes (agentvault_teg_layer_mvp: core/fx_reservations, core/fx_peers,
 api/v1/endpoints_treasury). Every registry function between the two stays real.
 
-REFUSED holds that ledger's sentences for a move under a reservation, word for word: its own tests pin the same ones
-(agentvault_teg_layer_mvp/tests/test_fx_reservations_v0686.py::test_the_sentences_a_paying_registry_reads).
+REFUSED holds that ledger's sentences for a move under a reservation, word for word, and REASONS why it closes one: its own tests pin the
+same ones (agentvault_teg_layer_mvp/tests/test_fx_reservations_v0686.py::test_the_sentences_a_paying_registry_reads).
 """
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ REFUSED = {
     "larger": "fx/move: reservation {rid} keeps {kept} and the move asks {asked}: while the treaty winds down only the amount it keeps moves; "
               "nothing was moved",
 }
+REASONS = {"released": "released by its frame", "ended": "the treaty with its frame has ended here", "goes_on": "its room goes on as"}
 IN_FLIGHT = "fx/move: the move under this key has taken reservation {rid} and is in flight; ask again under the same key"
 TREATY_OVER = ("partner's treaty with this frame has ended: its registry stopped every new move here; a move it already made is still answered")
 
@@ -131,6 +132,7 @@ class TheirLedger(Ledger):
         self.treaty, self.until, self.why = "active", None, None
         self.acts_on = {"a2a"}
         self.has_route = True
+        self.lets_room_go_on = True            # False: a ledger of the version before, which reads nothing of `renew`
 
     # -- the treaty on that side
     def wind_down(self, until: Optional[dt.datetime]):
@@ -140,7 +142,7 @@ class TheirLedger(Ledger):
         self.treaty, self.until, self.why = "ended", None, TREATY_OVER
         for r in self.rows.values():
             if r.state == "open":
-                r.state, r.reason = "closed", "the treaty has ended"
+                r.state, r.reason = "closed", REASONS["ended"]
 
     def said_treaty(self):
         return {"state": self.treaty, "until": self.until.isoformat() if self.until else None, "why": self.why}
@@ -202,15 +204,19 @@ class TheirLedger(Ledger):
         raise httpx.ReadTimeout("the process stopped")
 
     def settle_list(self, b):
-        close, holds = list(b.get("close") or []), b.get("holds")
-        for rid in {*close, *(holds or [])} & set(self.rows):
+        close, holds, renew = list(b.get("close") or []), b.get("holds"), dict(b.get("renew") or {}) if self.lets_room_go_on else {}
+        for rid in {*close, *(holds or []), *renew} & set(self.rows):
             r = self.rows[rid]
             if r.state == "taken" and r.since is not None and dt.datetime.now(dt.timezone.utc) - r.since > dt.timedelta(seconds=120):
                 r.state = "closed" if self.treaty == "ended" else "open"
-        for rid in close:
+        for rid, new in renew.items():
+            if rid in self.rows and self.rows[rid].state == "open" and new not in self.rows:
+                self.rows[new] = SimpleNamespace(**{**vars(self.rows[rid]), "key": None, "since": None})
+                self.rows[rid].state, self.rows[rid].reason = "closed", f"{REASONS['goes_on']} {new}"
+        for rid in {*close, *renew}:
             if rid in self.rows and self.rows[rid].state == "open":
-                self.rows[rid].state, self.rows[rid].reason = "closed", "released by the frame that asked for it"
-        named = sorted(set(close) | set(holds or []))
+                self.rows[rid].state, self.rows[rid].reason = "closed", REASONS["released"]
+        named = sorted(set(close) | set(holds or []) | set(renew) | set(renew.values()))
         return self.say(200, {"room": self.room(), "closed": len(close), "forgotten": 0, "treaty": self.said_treaty(), "reservations": {
             rid: ({"state": r.state, "reason": r.reason if r.state == "closed" else None, "move": r.key} if (r := self.rows.get(rid)) else
                   {"state": "unknown", "reason": None, "move": None}) for rid in named}})

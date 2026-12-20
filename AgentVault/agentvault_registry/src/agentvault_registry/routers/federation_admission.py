@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..database import get_db
 from ..models import FederatedRegistryCompliance, PeerRegistry
 from .. import security
+from ..services import act_words
 from ..services.federation_policy_validator import FederationPolicyValidator, ValidationResult
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
 
@@ -449,6 +450,9 @@ async def policy_update_request(
     compliance.policy_hash = result.submitted_hash
     compliance.policy_version += 1
     compliance.updated_at = datetime.now(timezone.utc)
+    audit_id = act_words.keep(db, action="peer.policy_updated", actor=act_words.administrator(admin), target_type="peer_registry",
+                              target_id=peer.id, words={"change_summary": request.change_summary},
+                              policy_version=compliance.policy_version, new_policy_hash=result.submitted_hash)
     await db.commit()
 
     # Emit PolicyUpdated event (best-effort)
@@ -463,8 +467,8 @@ async def policy_update_request(
                 "peer_did": request.peer_did,
                 "new_policy_hash": result.submitted_hash,
                 "policy_version": compliance.policy_version,
-                "change_summary": request.change_summary,
-                "approved_by": admin.email,
+                "audit_id": audit_id,
+                "actor_developer_id": admin.id,
             },
         )
     except Exception as e:

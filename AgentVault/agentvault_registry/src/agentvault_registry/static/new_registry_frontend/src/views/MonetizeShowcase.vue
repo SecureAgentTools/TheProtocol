@@ -103,7 +103,7 @@
       <div class="svc-card svc-card-pad fx-fee">
         <div class="fx-fee-name">Transfer fee</div>
         <div class="fx-fee-val">{{ pct(feeBand.base) }} to {{ pct(feeBand.max) }}</div>
-        <p class="fx-fee-desc">Ordinary use pays the floor; it rises only for high-frequency senders.</p>
+        <p class="fx-fee-desc">Ordinary use pays the floor. Whoever moves far more than others within an hour pays more.</p>
       </div>
       <div class="svc-card svc-card-pad fx-fee">
         <div class="fx-fee-name">Between registries</div>

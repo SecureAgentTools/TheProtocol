@@ -26,7 +26,7 @@ vi.mock('@/composables/useThisDeviceApproval', async () => {
     useThisDeviceApproval: () => {
       const canSign = ref(false)
       const known = ref(false)
-      return { canSign, known, check: vi.fn(async () => { known.value = true; return false }), approve: vi.fn() }
+      return { canSign, known, mayHoldKey: ref(false), check: vi.fn(async () => { known.value = true; return false }), approve: vi.fn() }
     },
   }
 })

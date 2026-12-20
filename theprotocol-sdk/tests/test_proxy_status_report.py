@@ -66,6 +66,33 @@ async def _drain(p):
     await asyncio.wait_for(p.run(until_idle=True), timeout=10)
 
 
+async def _run_until_reported(p, reg, says, limit_s=10.0):
+    """Run the proxy until a report says what the test needs (`says(report)` is true), then stop it, and answer that report.
+
+    The proxy posts every report_every_s WHILE IT RUNS and none at its stop, so the last report after `run(until_idle=True)` is
+    the one before the final state was reached: a test that sleeps a moment after the run and reads `posted[-1]` reads whatever
+    that report said (on a slow machine, breaker None where the mapping had already stopped). The wait here has a time limit,
+    and a miss names the last report it saw."""
+    stop = asyncio.Event()
+    task = asyncio.ensure_future(p.run(stop=stop))
+    loop = asyncio.get_running_loop()
+    end = loop.time() + limit_s
+    try:
+        while True:
+            hit = next((r for r in reversed(reg.posted) if says(r)), None)
+            if hit is not None:
+                return hit
+            if task.done():
+                task.result()                                         # the proxy ended on its own: show why
+                raise AssertionError(f"the proxy ended before a report said it; last report: {reg.posted[-1:] }")
+            if loop.time() > end:
+                raise AssertionError(f"no report said it within {limit_s} s; last report: {reg.posted[-1:]}")
+            await asyncio.sleep(0.01)
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, timeout=10)
+
+
 # ── the spec ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def test_report_every_s_is_a_number_of_at_least_ten(tmp_path):
@@ -123,10 +150,7 @@ async def test_it_posts_as_its_own_agent_with_the_documented_shape(tmp_path):
     reg = StatusRegistry()
     doc = F.spec_doc(tmp_path, items=[{"id": "r1", "v": 1}, {"id": "r2", "v": 2}], service={"enabled": False, "report_every_s": 10})
     p = _proxy(tmp_path, reg, doc, report_every_s=0.02)
-    await _drain(p)
-    await asyncio.sleep(0.15)
-    assert reg.posted, "nothing was posted"
-    last = reg.posted[-1]
+    last = await _run_until_reported(p, reg, lambda r: r["mappings"]["reading"]["done"] == 2 and r["sources"]["feed"]["finished"])
     assert set(last) == {"name", "sdk_version", "uptime_s", "mappings", "sources"}
     assert last["name"] == "proxy-test" and last["sdk_version"] == __version__ and last["uptime_s"] >= 0
     assert last["mappings"] == {"reading": {"pending": 0, "done": 2, "dead": 0, "paused": False, "breaker": None}}
@@ -154,9 +178,8 @@ async def test_a_stopped_mapping_reports_its_breaker_state_name_only(tmp_path):
     items = [{"id": f"r{i}", "v": i} for i in range(6)]
     doc = F.spec_doc(tmp_path, items=items, service={"enabled": False, "report_every_s": 10})
     p = _proxy(tmp_path, reg, doc, report_every_s=0.02)
-    await asyncio.wait_for(p.run(until_idle=True), timeout=10)
-    await asyncio.sleep(0.1)
-    m = reg.posted[-1]["mappings"]["reading"]
+    last = await _run_until_reported(p, reg, lambda r: r["mappings"]["reading"]["breaker"] == "stopped")
+    m = last["mappings"]["reading"]
     assert m["breaker"] == "stopped" and m["dead"] >= 1
     assert "Agent lacks permission" not in json.dumps(reg.posted)                # the refusal's text is not in a report
     p.close()

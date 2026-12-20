@@ -40,6 +40,7 @@ from agentvault_registry.services.force_unstake import (
     TegUnlockError,
 )
 from agentvault_registry.crud import crud_enforcement
+from agentvault_registry.services import act_words
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
 
 logger = logging.getLogger(__name__)
@@ -122,6 +123,7 @@ async def slash_stake_execute(
             required_amount=request.amount,
             admin_did=f"did:developer:{admin.id}",
             reason=request.reason,
+            act=act_words.administrator(admin),
         )
     except ForceUnstakeError as e:
         from agentvault_registry.services.force_unstake import FundsHeldError
@@ -524,9 +526,20 @@ async def _apply_policy_update(db: AsyncSession, admin: Developer, policy_json: 
     before_row = await crud_enforcement.get_active_policy(db)
     before_wf = (before_row.policy_json if before_row and before_row.policy_json
                  else crud_enforcement.DEFAULT_POLICY_JSON).get("slash_waterfall")
+    kept: Dict[str, str] = {}
+
+    def _keep(new_row: Any) -> None:
+        """The audit row of a changed waterfall, in the new version's own transaction (V0687 87-EV)."""
+        after = (new_row.policy_json or {}).get("slash_waterfall")
+        if after != before_wf:
+            kept["audit_id"] = act_words.keep(
+                db, action="enforcement.slash_waterfall.changed", actor=act_words.administrator(admin),
+                target_type="enforcement_policy", target_id=new_row.id, words={"reason": reason}, severity="warning",
+                before=before_wf, after=after)
+
     try:
         new_policy = await crud_enforcement.update_policy(
-            db=db, new_policy_json=policy_json, modified_by=modified_by,
+            db=db, new_policy_json=policy_json, modified_by=modified_by, keep=_keep,
         )
     except ValueError as ve:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"policy refused: {ve}")
@@ -535,15 +548,6 @@ async def _apply_policy_update(db: AsyncSession, admin: Developer, policy_json: 
     waterfall_changed = before_wf != after_wf
     if waterfall_changed:
         try:
-            from agentvault_registry.services.admin_audit import log_admin_action
-            kw = dict(action="enforcement.slash_waterfall.changed", actor_id=str(admin.id),
-                      target_type="enforcement_policy", target_id=str(new_policy.id),
-                      outcome="success", severity="warning")
-            kw["details"] = {"before": before_wf, "after": after_wf, "reason": reason}
-            await log_admin_action(db, **kw)
-        except Exception as e:  # noqa: BLE001 — the audit row is best-effort, the event below is not silent either
-            logger.error(f"[EnforcementAdmin] slash-waterfall audit row failed: {e}")
-        try:
             from agentvault_registry.event_emitter import get_event_emitter
             emitter = get_event_emitter()
             if emitter is not None:
@@ -551,7 +555,7 @@ async def _apply_policy_update(db: AsyncSession, admin: Developer, policy_json: 
                     aggregate_id=f"enforcement_policy:{new_policy.id}",
                     event_type="SlashWaterfallChanged",
                     data={"policy_id": new_policy.id, "version": new_policy.version,
-                                "before": before_wf, "after": after_wf, "reason": reason,
+                                "before": before_wf, "after": after_wf, "audit_id": kept.get("audit_id"),
                                 "modified_by": modified_by},
                     idempotency_key=f"slashwf-policy-{new_policy.id}",
                 )
@@ -854,6 +858,7 @@ async def quarantine_registry(
             severity=DriftSeverity.HIGH,
             grace_hours=request.grace_hours,
             admin_email=admin.email,
+            admin_id=admin.id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
@@ -919,6 +924,7 @@ async def blacklist_registry(
             reason=request.reason,
             admin_email=admin.email,
             automated=False,
+            admin_id=admin.id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))

@@ -860,15 +860,19 @@ async def test_the_keeper_reads_soonest_end_first_past_a_whole_page(w83):
 
 
 # ----------------------------------------------------------------- sweeps leave waits alone, re-drives finish them
-async def _order(w, poster, worker, *, submitted_days=10, deliverable=None, oid=None):
+async def _order(w, poster, worker, *, submitted_days=10, deliverable=None, oid=None, passed=None, status="submitted"):
+    """`passed`: the score its automatic test was passed with, kept as the registry keeps it."""
     from agentvault_registry.models import GuildWorkOrder
+    from agentvault_registry.routers import guild
     oid = oid or f"gwo_{uuid.uuid4().hex[:12]}"
     async with w.maker() as s:
         s.add(GuildWorkOrder(id=oid, poster_did=poster, title="an order", bounty=D(10), currency="ECU", fee_bps=0,
-                             status="submitted", worker_did=worker,
+                             status=status, worker_did=worker,
                              submitted_at=datetime.now(timezone.utc) - timedelta(days=submitted_days),
                              deliverable=deliverable or {}))
         await s.commit()
+        if passed is not None:
+            await guild._keep_passing_score(s, oid, worker, passed)
     return oid
 
 
@@ -941,6 +945,90 @@ async def test_an_eval_bounty_keeps_its_passing_score_and_settles_once_the_hold_
     async with w.maker() as s:
         assert (await w.fh.redrive_waiting(s))["eval_bounties"] == 1
     assert settled == [(oid, worker, 0.92)]
+
+
+async def test_only_the_registrys_own_record_of_a_test_is_paid_on(w83, monkeypatch):
+    """V0687: the settlement after a hold runs from the order's event, and with the score it names. What a deliverable says of a test pays nobody,
+    and does not keep the registry from writing its record."""
+    from agentvault_registry.routers import guild
+    w = w83
+    ids = await _seed(w)
+    worker = "did:theprotocol:test:worker"
+    hold = await _place(w, ids)
+    said = {"text": "done", "eval_bounty_passed": True, "eval_bounty_score": 1}
+    await _order(w, ids.did, worker, submitted_days=0, deliverable=said)
+    scored = await _order(w, ids.did, worker, submitted_days=0)
+    async with w.maker() as s:      # a test that was not passed
+        await guild._audit(s, scored, 1, "eval_bounty_scored", worker, {"score": 0.4, "min_score": 0.9, "xreg": True})
+        await guild._audit(s, scored, 2, "noted", worker, {"score": 0.95, "passed": True})       # nor is another event's word one
+        await s.commit()
+    tested = await _order(w, ids.did, worker, submitted_days=0, deliverable=said, passed=0.92)
+    kept = json.loads(await _scalar(w, "SELECT deliverable::text FROM guild_work_orders WHERE id = :o", o=tested))
+    assert (kept["text"], kept["eval_bounty_passed"], kept["eval_bounty_score"]) == ("done", True, 0.92), "its readers see what the registry measured"
+    async with w.maker() as s:
+        await s.execute(text("UPDATE guild_work_orders SET deliverable = deliverable || '{\"eval_bounty_score\": 1}' WHERE id = :o"), {"o": tested})
+        await s.commit()
+    settled = []
+
+    async def settle(db, o, oid, *, actor_did, score):
+        settled.append((oid, score))
+        return {"status": "settled"}
+
+    monkeypatch.setattr("agentvault_registry.forge_flags.forge_enabled", lambda: True)
+    for name in ("_auto_settle_eval_bounty", "_auto_settle_eval_bounty_xreg"):
+        monkeypatch.setattr(guild, name, settle)
+    await _end(w, ids, hold)
+    async with w.maker() as s:
+        assert (await w.fh.redrive_waiting(s))["eval_bounties"] == 1
+    assert settled == [(tested, 0.92)]
+
+
+async def test_a_passed_test_is_kept_once_also_by_two_at_the_same_moment(w83, monkeypatch):
+    from agentvault_registry.routers import guild
+    w, asked = w83, guild.passed_score
+
+    async def passed_score(db, oid):        # whoever has read that there is none gives the others time to read it too
+        kept = await asked(db, oid)
+        await asyncio.sleep(0.3)
+        return kept
+    monkeypatch.setattr(guild, "passed_score", passed_score)
+    ids = await _seed(w)
+    worker = "did:theprotocol:test:worker"
+    oid = await _order(w, ids.did, worker, submitted_days=0)
+
+    async def keep(score):
+        async with w.maker() as s:
+            await guild._keep_passing_score(s, oid, worker, score)
+    await asyncio.gather(*(keep(0.9) for _ in range(6)))
+    assert await _rows(w, "SELECT seq, event_type, actor_did, payload FROM guild_order_events") == [
+        (1, "eval_bounty_scored", worker, {"score": 0.9, "passed": True})]
+    over = await _order(w, ids.did, worker, status="disputed", passed=0.9)
+    assert await _scalar(w, "SELECT count(*) FROM guild_order_events WHERE order_id = :o", o=over) == 0, "only an order that waits for its payment"
+
+
+@pytest.mark.parametrize("brought", [{"eval_bounty_passed": True}, {"eval_bounty_score": 1.0}, {"eval_bounty_passed": True, "eval_bounty_score": 1}])
+async def test_a_hand_in_that_brings_a_test_result_is_refused(w83, monkeypatch, brought):
+    """By both doors, before anything changes: this registry writes those members itself."""
+    from agentvault_registry.routers import guild
+    w = w83
+    ids = await _seed(w)
+    worker = "did:theprotocol:test:worker"
+    oid = await _order(w, ids.did, worker, status="awarded")
+
+    async def home(*_a, **_k):
+        return True
+    monkeypatch.setenv("GUILD_ENABLED", "true")
+    monkeypatch.setattr(guild, "_caller_is", home)
+    async with w.maker() as s:
+        with pytest.raises(HTTPException) as here:
+            await guild.submit(oid, guild.SubmitIn(deliverable={"text": "done", **brought}), SimpleNamespace(did=worker), s)
+    async with w.maker() as s:
+        with pytest.raises(HTTPException) as there:
+            await guild.submit_federated(oid, guild.FederatedSubmitIn(worker_did=worker, deliverable={"text": "done", **brought}), s,
+                                         "spiffe://home.test/service/registry")
+    for refused in (here.value, there.value):
+        assert refused.status_code == 422 and " and ".join(sorted(brought, reverse=True)) in refused.detail, refused.detail
+    assert await _rows(w, "SELECT status, deliverable FROM guild_work_orders") == [("awarded", {})]
 
 
 async def test_a_ruling_split_is_made_again_once_the_clients_hold_ends(w83, monkeypatch):
@@ -1351,14 +1439,15 @@ async def test_the_redrive_reaches_a_held_posters_bounty_behind_two_hundred_othe
     hold = await _place(w, ids)
     monkeypatch.setattr(w.fh, "REDRIVE_PAGES", 1, raising=False)
     earlier = datetime.now(timezone.utc) - timedelta(days=2)
-    passed = {"eval_bounty_passed": True, "eval_bounty_score": 0.9}
     async with w.maker() as s:      # passed eval bounties of posters never held, submitted before
         s.add_all([GuildWorkOrder(id=f"gwo_o{i:011d}", poster_did=f"did:theprotocol:test:other-{i}", title="an order",
                                   bounty=D(1), currency="ECU", fee_bps=0, status="submitted", worker_did=worker,
-                                  submitted_at=earlier, deliverable=passed) for i in range(200)])
+                                  submitted_at=earlier, deliverable={}) for i in range(200)])
+        await s.flush()
+        await s.execute(text("INSERT INTO guild_order_events (order_id, seq, event_type, payload) SELECT id, 1, 'eval_bounty_scored', "
+                             "'{\"score\": 0.9, \"passed\": true}' FROM guild_work_orders"))
         await s.commit()
-    oid = await _order(w, ids.did, worker, submitted_days=0, oid="gwo_zheld0000001",
-                       deliverable={"eval_bounty_passed": True, "eval_bounty_score": 0.92})
+    oid = await _order(w, ids.did, worker, submitted_days=0, oid="gwo_zheld0000001", passed=0.92)
     settled = []
 
     async def settle(db, o, oid, *, actor_did, score):

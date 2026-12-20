@@ -304,6 +304,10 @@
               <div class="ae-detail-section">
                 <JsonViewer :data="ev.data || {}" label="Data (event payload)" bordered />
               </div>
+              <div v-if="eventWordsLine(ev)" class="ae-detail-section ae-detail-meta-pair" data-testid="ae-words">
+                <span class="ae-detail-key">Kept in the audit log</span>
+                <span class="ae-detail-val">{{ eventWordsLine(ev) }}</span>
+              </div>
               <div v-if="ev.metadata && Object.keys(ev.metadata).length" class="ae-detail-section">
                 <JsonViewer :data="ev.metadata" label="Metadata" bordered />
               </div>
@@ -354,6 +358,7 @@ import JsonViewer from '@/components/common/JsonViewer.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useAdminFrames, FrameNotConnectedError } from '@/composables/useAdminFrames'
 import { fetchAggregateChain, type ChainWindow } from '@/services/api/eventChain'
+import { eventWordsLine } from '@/services/api/eventWords'
 
 const { t } = useI18n()
 const uiStore = useUIStore()

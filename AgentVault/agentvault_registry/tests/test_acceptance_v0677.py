@@ -110,7 +110,8 @@ def test_the_three_steps_that_pay_ask_the_one_gate():
     from agentvault_registry.routers import contracts, contracts_v2, guild
     v = inspect.getsource(guild._verify)
     assert v.count("settlement_gate(") == 1 and '_acceptance.settlement_gate(db, "guild_work_order", oid)' in v
-    assert v.index("_acceptance.settlement_gate(") < v.index("SET status='settling'"), "before the claim"
+    assert v.index("_acceptance.settlement_gate(") < v.index("_claim_payment("), "before the claim"
+    assert "SET status='settling'" in inspect.getsource(guild._claim_payment)
     assert "dispute_note(" in v[:v.index("_acceptance.settlement_gate(")], "the reject's dispute names the test"
     for src in (inspect.getsource(contracts_v2), inspect.getsource(contracts)):
         assert "_acceptance.settlement_gate(db, \"contract_milestone\"" in src and "_qacc.settlement_gate(" not in src

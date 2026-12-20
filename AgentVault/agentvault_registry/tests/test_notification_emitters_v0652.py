@@ -122,7 +122,7 @@ def test_guild_owners_are_told_once_each(monkeypatch):
 
 def test_the_losing_bids_hear_it_after_the_award_claim():
     from agentvault_registry.routers import guild
-    src = inspect.getsource(guild._award)        # the award's body (Batch B P1: the route calls it)
+    src = inspect.getsource(guild._award_bid)    # the award's body (Batch B P1: the route calls it)
     assert "RETURNING bidder_did, home_registry_url" in src
     claim, commit, told = (src.index("WHERE id=:o AND status='open'"), src.index("await db.commit()"),
                            src.index('_notify_owners("guild.bid_declined"'))

@@ -575,6 +575,8 @@ No one of these is the "real" defense. They are layered so that bypassing any si
 
 `log_admin_action` writes a row to `security_audit_logs` for every admin action that calls it (action `admin.<name>`, the admin's developer id, the target and details); the write is best-effort and never blocks the action. Some admin mutations also emit an event store event that carries the admin's developer id, for example `DeveloperSuspended` and `EventEmissionPolicyUpdated`.
 
+The event does not carry what the admin typed (a reason, a note). It names the audit log's row that does, in `audit_id`, and that row is written in the act's own transaction: an act whose words cannot be kept does not happen. Only an act the TEG has carried out first, such as an issuance, writes its row afterwards. An admin with `admin_platform` reads the row with `GET /api/v1/admin/audit-logs?audit_id=<id>`, and the console's admin pages show its words beside the event. The audit log deletes a row after 12 months (`AUDIT_LOG_RETENTION_DAYS`, 365 by default). What the act's own record holds stays there: the reason of a suspension on the account, the reason of an issuance on the TEG's transaction.
+
 Admin history can be read through:
 
 - **Developer activity**: `GET /api/v1/admin/developers/{developer_id}/activity` (`admin_support`) returns up to `limit` (1 to 200, default 20) event store events whose aggregate is `developer:<id>`. They come newest first, so a long history shows its latest events.

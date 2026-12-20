@@ -165,7 +165,7 @@ def test_each_settles_verified_event_carries_the_gates_note():
         payload = verified[0].args[-1]
         assert isinstance(payload, ast.Dict) and any(
             k is None and isinstance(v, ast.Call) and getattr(v.func, "attr", None) == "note" for k, v in zip(payload.keys, payload.values)), fn.name
-    assert sorted(settles) == ["_auto_settle_eval_bounty", "_auto_settle_eval_bounty_xreg", "_verify", "settle_submitted_order"], settles
+    assert sorted(settles) == ["_auto_settle_eval_bounty", "_auto_settle_eval_bounty_xreg", "_settle_paid", "settle_submitted_order"], settles
 
 
 # ── the settle folds or holds by the rule, and refuses nothing ───────────────────────────────────────────────────────────
@@ -176,6 +176,9 @@ ORDER = {"id": "gwo_1", "status": "submitted", "bounty": "50", "poster_did": "di
 
 class _Res:
     rowcount = 1
+
+    def scalar(self):
+        return None      # the order has no record of a passed test
 
 
 class _Db:
@@ -199,7 +202,7 @@ def settle(monkeypatch):
     async def audit(db, oid, seq, etype, actor, payload):
         log.append(("event", etype, dict(payload or {})))
 
-    async def payout(db, payee, amount, oid):
+    async def payout(db, payee, amount, oid, *, ask_first=False):
         log.append(("payout", payee))
 
     async def nothing(*a, **k):
@@ -352,7 +355,7 @@ def test_every_gate_call_is_handed_the_recorded_or_signed_relation_never_a_word_
         return out
     assert relation_args(SRC / "routers" / "guild.py") == {
         "_auto_settle_eval_bounty": ["o.get('party_relation')"], "_auto_settle_eval_bounty_xreg": ["o.get('party_relation')"],
-        "settle_submitted_order": ["o.get('party_relation')"], "_verify": ["o.get('party_relation')"],
+        "settle_submitted_order": ["o.get('party_relation')"], "_settle_paid": ["o.get('party_relation')"],
         "receive_work_credential": ["guild_reputation.credential_relation(body.credential, body.relation_opening)"]}
     assert relation_args(SRC / "services" / "contract_settlement.py") == {"_on_completed": ["c.get('party_relation')"]}
 
@@ -409,7 +412,7 @@ def home(monkeypatch):
     monkeypatch.setenv("GUILD_ENABLED", "true")
     from agentvault_registry.services import attestation_signer
 
-    async def pubkey(db, host, expect_pubkey_id=None):
+    async def pubkey(db, host, expect_pubkey_id=None, route=None):
         return {"pubkey_id": "k1", "pubkey_b64": "x"}
     monkeypatch.setattr(G, "_fetch_peer_pubkey", pubkey)
     monkeypatch.setattr(attestation_signer, "verify_bundle_signature", lambda bundle, issuer_pubkey_b64=None: (True, ""))

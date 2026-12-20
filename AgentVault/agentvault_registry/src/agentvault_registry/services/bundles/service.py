@@ -17,7 +17,7 @@ from typing import Any, Optional
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agentvault_registry.identifiers import generate_local_agent_did
+from agentvault_registry.services import agent_replacement
 from agentvault_registry.services.bundles import format as fmt
 from agentvault_registry.services.bundles import signing as signing_svc
 from agentvault_registry.services.bundles.storage import get_bundle_storage
@@ -222,8 +222,13 @@ def _restored_card_data(captured, new_did: str, name) -> dict:
     never asked for one — an invented address is a fact nobody can retract (§LOCTRUTH) — and no capability beyond
     the registry's own stub default. A captured card overrides every default; the new identity overrides the
     captured one, because the copy is not the original.
+
+    V0687: and a copy is at home where it is restored. Where a card is at home (`federation_metadata`) and what its
+    registry states about the agent (services/home_extensions) are this registry's to say, so neither is taken from a
+    file; the export to the peers stamps this registry's name, as it does for every card that names none.
     """
     from agentvault_registry.core.card_stub import STUB_CARD_DESCRIPTION
+    from agentvault_registry.services.home_extensions import strip_home_extensions
     base = {
         "protocolVersion": "1.0",
         "agentVersion": "1.0.0",
@@ -231,7 +236,8 @@ def _restored_card_data(captured, new_did: str, name) -> dict:
         "provider": {"name": "Pending"},
         "capabilities": {"streaming": False},
     }
-    card = captured if isinstance(captured, dict) else {}
+    card = strip_home_extensions(captured) if isinstance(captured, dict) else {}
+    card = {k: v for k, v in card.items() if k != "federation_metadata"}
     return {
         **base,
         **card,
@@ -591,6 +597,12 @@ async def restore_bundle(*,
                          include_cicd: bool = True) -> dict:
     """Restore a bundle by its DB row id OR from uploaded bytes.
 
+    V0687: a DID in a bundle says which agent it is about; it is never taken over. An agent keeps its DID when it stands
+    here, belongs to the installer and is to be replaced ("overwrite"); its row stays then, and what the registry keeps about
+    it (services/agent_replacement). Every other agent is new here and gets a fresh DID
+    from this registry, as one that is created does, and the warnings name both. So a bundle brings no agent of another
+    registry under its own DID: mode "mirror" is refused.
+
     Returns {success, produced_agents:[{did, name, client_id, client_secret}],
              warnings:[], errors:[], install_id}.
     """
@@ -598,12 +610,10 @@ async def restore_bundle(*,
         raise ValueError(f"Invalid conflict_resolution: {conflict_resolution}")
     if mode not in ("copy", "mirror"):
         raise ValueError(f"Invalid mode: {mode}")
-    # §pass51 P49 — MIRROR mode (per PLAN §15.3):
-    # - Same DID as source (NOT renamed)
-    # - Agent row gets is_federated_mirror=true
-    # - Source registry origin captured for pull-sync trigger
-    # - Locally read-only — write endpoints check is_federated_mirror and 409
-    # NOTE: implementation below in the per-agent loop
+    if mode == "mirror":
+        return {"success": False, "produced_agents": [], "warnings": [], "install_id": None, "errors": [
+            "A bundle restores copies: each is an agent of yours with a DID of this registry. An agent of another registry is "
+            "known here through the federation, not through a bundle, so the mode 'mirror' is not available. Use 'copy'."]}
 
     # Load bundle bytes
     if uploaded_bytes is not None:
@@ -638,107 +648,84 @@ async def restore_bundle(*,
     errors_collected: list[str] = []
     from agentvault_registry.security import hash_password  # local import to dodge circular
 
-    # §pass51 P49 — pull source registry origin from manifest for MIRROR mode
     source_registry_origin = manifest.get("exporter", {}).get("registry_origin") if 'manifest' in dir() else None
+    from agentvault_registry.routers.onboarding import did_is_taken, mint_unique_agent_did  # at call time: a service imports no router at load
     for ap in agent_payloads:
         source_did = ap.get("did")
-        new_did = source_did
-        is_mirror_install = (mode == "mirror")
-        # §pass51 — templates (did:template:*) cannot be mirrored (no upstream)
-        # ALWAYS get a fresh runtime DID in COPY mode for templates
-        if source_did and source_did.startswith("did:template:"):
-            if is_mirror_install:
-                warnings.append(f"Cannot mirror template {source_did} — falling back to COPY")
-                is_mirror_install = False
-            new_did = generate_local_agent_did("theprotocol")  # §DIDWIDEN: the one generator
-        # MIRROR mode keeps the source DID (federation will pull authoritative data)
-        # COPY mode on a non-template can collide with existing agents — fall through to conflict handling
-        # Check collision against the target new_did (might be the source if not template)
-        existing = (await db.execute(text("""
-            SELECT did FROM agents WHERE did = :did
-        """), {"did": new_did})).first()
-        if not existing:
-            # §MCPTEST30 (2026-10-01): a mirror of a FOREIGN agent holds its DID in agent_cards.agent_did with no agents
-            # row, which this check never saw: a bundle naming that DID made a LOCAL agent under it, owned by the
-            # installer, with fresh working credentials. The mint's own net (did_is_taken) is asked too; such a DID is
-            # renamed in a copy (when the caller asked for rename) and skipped otherwise, never installed as is.
-            from agentvault_registry.routers.onboarding import did_is_taken  # call time: a service never imports a router at load
-            if await did_is_taken(db, new_did):
-                if is_mirror_install or conflict_resolution != "rename":
-                    warnings.append(f"Skipped {source_did} (this registry already holds that DID for another agent)")
-                    continue
-                new_did = generate_local_agent_did("theprotocol")
-        if existing:
-            if conflict_resolution == "skip":
-                warnings.append(f"Skipped {source_did} (already exists)")
+        new_did = None
+        # a template (did:template:*) names no agent, so there is nothing it could meet here
+        named = source_did if isinstance(source_did, str) and not source_did.startswith("did:template:") else None
+        replaced = (await agent_replacement.standing(db, named, installer_dev_id)
+                    if named and conflict_resolution == "overwrite" else None)
+        if replaced is not None:
+            refused = "not owned by you" if replaced.creator_developer_id != installer_dev_id else agent_replacement.refusal(replaced)
+            if refused:
+                warnings.append(f"Skipped overwrite of {source_did} ({refused})")
                 continue
-            elif conflict_resolution == "rename":
-                # Fresh canonical did:theprotocol:<uuid> — templates use the
-                # did:template: scheme which isn't a valid runtime DID method;
-                # any restored agent gets a real did:theprotocol: identity.
-                # Same shape as create_agent — the ONE generator (§DIDWIDEN)
-                new_did = generate_local_agent_did("theprotocol")
-            elif conflict_resolution == "overwrite":
-                # Check ownership; only delete if owned by installer
-                owner = (await db.execute(text("""
-                    SELECT creator_developer_id FROM agents WHERE did = :did
-                """), {"did": source_did})).first()
-                if owner and owner[0] == installer_dev_id:
-                    # Cascade-delete dependent rows then the agent
-                    for t_ in ("agent_capabilities", "agent_endpoints", "agent_tags"):
-                        await db.execute(text(f"DELETE FROM {t_} WHERE agent_did = :did"), {"did": source_did})
-                    await db.execute(text("DELETE FROM agents WHERE did = :did"), {"did": source_did})
-                else:
-                    warnings.append(f"Skipped overwrite of {source_did} (not owned by you)")
-                    continue
+            new_did = source_did
+        elif named and conflict_resolution != "rename" and await did_is_taken(db, named):
+            # an agent that stands here, or (§MCPTEST30, 2026-10-01) the mirror of a FOREIGN agent: it holds its DID in
+            # agent_cards.agent_did with no agents row
+            stands = (await db.execute(text("SELECT 1 FROM agents WHERE did = :did"), {"did": named})).first()
+            warnings.append(f"Skipped {source_did} (already exists)" if stands else
+                            f"Skipped {source_did} (this registry already holds that DID for another agent)")
+            continue
+        if new_did is None:
+            new_did = await mint_unique_agent_did(db, site="bundle_restore")
+            if named:
+                warnings.append(f"{source_did} is restored as a new agent with the DID {new_did}")
 
-        # Always generate fresh credentials
-        new_client_id = f"agent_{uuid.uuid4().hex[:8]}"
+        # Always generate a fresh secret, and a client id for a new agent; an agent that is replaced keeps its own
+        new_client_id = replaced.client_id if replaced is not None else f"agent_{uuid.uuid4().hex[:8]}"
         new_client_secret = secrets.token_urlsafe(32)
         hashed = hash_password(new_client_secret)
 
-        # Insert agent — §pass51 contract: NEVER honor balance/reputation
-        # from the imported payload (federation-mint protection)
-        # status is forced to 'active' regardless of payload (templates
-        # use status='template' which isn't an installable runtime state).
-        # public_key_jwk column is JSON (not JSONB) — cast accordingly.
-        # §pass51 P49 — is_federated_mirror=true when mode='mirror' so the
-        # agent is locally resolvable but flagged read-only; federation
-        # pull-sync overlays authoritative card data from origin.
-        await db.execute(text("""
-            INSERT INTO agents (
-                did, client_id, hashed_client_secret, creator_developer_id,
-                public_key_jwk, status,
-                reputation_score, liquid_balance, staked_balance,
-                created_at, last_active_at, is_federated_mirror
-            ) VALUES (
-                :did, :cid, :csec, :dev_id,
-                CAST(:pk AS JSON), 'active',
-                100, 0, 0,
-                now(), NULL, :mirror
-            )
-        """), {
-            "did": new_did,
-            "cid": new_client_id,
-            "csec": hashed,
-            "dev_id": installer_dev_id,
-            "pk": json.dumps(ap.get("public_key_jwk")) if ap.get("public_key_jwk") else None,
-            "mirror": is_mirror_install,
-        })
+        if replaced is not None:
+            # V0687 87-IM: the agent's row stays; what the bundle carries of the owner's parts takes their place
+            await agent_replacement.replace(
+                db, replaced, hashed_client_secret=hashed, public_key_jwk=ap.get("public_key_jwk"),
+                carried={"capabilities": ap.get("capabilities"), "endpoints": ap.get("endpoints"), "tags": ap.get("tags"),
+                         "pipelines": ap.get("pipelines") if include_cicd else None})
+        else:
+            # Insert agent — §pass51 contract: NEVER honor balance/reputation
+            # from the imported payload (federation-mint protection)
+            # status is forced to 'active' regardless of payload (templates
+            # use status='template' which isn't an installable runtime state).
+            # public_key_jwk column is JSON (not JSONB) — cast accordingly.
+            await db.execute(text("""
+                INSERT INTO agents (
+                    did, client_id, hashed_client_secret, creator_developer_id,
+                    public_key_jwk, status,
+                    reputation_score, liquid_balance, staked_balance,
+                    created_at, last_active_at
+                ) VALUES (
+                    :did, :cid, :csec, :dev_id,
+                    CAST(:pk AS JSON), 'active',
+                    100, 0, 0,
+                    now(), NULL
+                )
+            """), {
+                "did": new_did,
+                "cid": new_client_id,
+                "csec": hashed,
+                "dev_id": installer_dev_id,
+                "pk": json.dumps(ap.get("public_key_jwk")) if ap.get("public_key_jwk") else None,
+            })
 
         # Create agent_card row. §MCPTEST30 (V0638): LINKED to its agent (agent_cards.agent_did), as the import's card
         # has been since 2026-10-01 (export_import_service._import_agent_card): with the DID only inside its JSON, every
         # reader that joins on agent_did sees an agent with no card and a card with no agent, and the agent's deletion
-        # leaves the card active. agent_did is unique (uix_agent_cards_agent_did): an overwrite (the agent row deleted
-        # above, its card kept) takes over the agent's own card in place, so its mirrors follow the update.
+        # leaves the card active. agent_did is unique (uix_agent_cards_agent_did): an overwrite updates the agent's own
+        # card in place, so its mirrors follow the update, and leaves it as it is when the bundle carries none.
         card_data = _restored_card_data(ap.get("agent_card"), new_did, ap.get("name"))
-        await db.execute(text("""
+        its_card = """DO UPDATE
+               SET developer_id = EXCLUDED.developer_id, name = EXCLUDED.name, description = EXCLUDED.description,
+                   card_data = EXCLUDED.card_data, is_active = TRUE, updated_at = now()""" if ap.get("agent_card") else "DO NOTHING"
+        await db.execute(text(f"""
             INSERT INTO agent_cards (id, developer_id, agent_did, name, description, card_data, is_active, created_at,
                                      updated_at)
             VALUES (gen_random_uuid(), :dev_id, :did, :name, :desc, CAST(:cd AS JSONB), TRUE, now(), now())
-            ON CONFLICT (agent_did) WHERE agent_did IS NOT NULL DO UPDATE
-               SET developer_id = EXCLUDED.developer_id, name = EXCLUDED.name, description = EXCLUDED.description,
-                   card_data = EXCLUDED.card_data, is_active = TRUE, updated_at = now()
+            ON CONFLICT (agent_did) WHERE agent_did IS NOT NULL {its_card}
         """), {
             "dev_id": installer_dev_id,
             "did": new_did,
@@ -867,8 +854,8 @@ async def restore_bundle(*,
             "client_secret": new_client_secret,  # ONE-TIME exposure
             # §FEFRAME W1: the credential's home (this registry minted it)
             "registry_url": _credential_home_url(),
-            "is_federated_mirror": is_mirror_install,
-            "source_registry_origin": source_registry_origin if is_mirror_install else None,
+            "is_federated_mirror": False,   # kept for who reads it: a restored agent is the installer's own, at home here
+            "source_registry_origin": None,
         })
 
     # Record installation

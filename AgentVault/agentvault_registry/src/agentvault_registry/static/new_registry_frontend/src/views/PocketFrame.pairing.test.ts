@@ -8,8 +8,8 @@ import { createPinia, setActivePinia } from 'pinia'
  * non-expiring key per press); the phone app (mobile/src/pairing.ts) refuses a payload without an avreg_ key. It pairs
  * through the canonical /auth/api-keys now: the key named after the device, in the QR.
  */
-const h = vi.hoisted(() => ({ createApiKey: vi.fn(), toCanvas: vi.fn(), listMine: vi.fn() }))
-vi.mock('@/services/api/developer', () => ({ developerApi: { createApiKey: h.createApiKey } }))
+const h = vi.hoisted(() => ({ createApiKey: vi.fn(), toCanvas: vi.fn(), listMine: vi.fn(), listApiKeys: vi.fn(), deleteApiKey: vi.fn() }))
+vi.mock('@/services/api/developer', () => ({ developerApi: { createApiKey: h.createApiKey, listApiKeys: h.listApiKeys, deleteApiKey: h.deleteApiKey } }))
 vi.mock('@/services/api/devicePush', () => ({
   devicePushApi: { getConfig: vi.fn().mockResolvedValue({}), listMine: h.listMine },
   randomNtfyTopic: () => 'pf-topic',
@@ -35,7 +35,7 @@ async function pair(label: string) {
 describe('pairing a phone', () => {
   beforeEach(() => {
     setActivePinia(createPinia()); h.createApiKey.mockReset(); h.toCanvas.mockReset().mockResolvedValue(undefined)
-    h.listMine.mockReset().mockResolvedValue({ devices: [] })
+    h.listMine.mockReset().mockResolvedValue({ devices: [] }); h.listApiKeys.mockReset().mockResolvedValue([]); h.deleteApiKey.mockReset()
   })
 
   it('the QR carries the minted avreg_ key, the registry and the label; the key is named after the device', async () => {
@@ -71,7 +71,7 @@ describe('pairing a phone', () => {
 })
 
 describe('removing a paired phone', () => {
-  beforeEach(() => { setActivePinia(createPinia()); h.listMine.mockReset() })
+  beforeEach(() => { setActivePinia(createPinia()); h.listMine.mockReset(); h.listApiKeys.mockReset().mockResolvedValue([]) })
 
   async function askToRemove(device: Record<string, unknown>) {
     h.listMine.mockResolvedValue({ devices: [device] })

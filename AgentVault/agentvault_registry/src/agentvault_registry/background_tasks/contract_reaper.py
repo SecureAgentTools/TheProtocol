@@ -35,7 +35,7 @@ from sqlalchemy import text
 
 from agentvault_registry.database import get_db_context
 from agentvault_registry.services import contract_settlement as cs
-from agentvault_registry.services import escrow
+from agentvault_registry.services import escrow, escrow_end
 from agentvault_registry.services.forensic_readers import ReadFailed
 
 logger = logging.getLogger(__name__)
@@ -188,24 +188,15 @@ async def _sweep_stuck_releasing(db) -> int:
 
 
 # An ended contract whose open milestones say that its last payout was never closed, with the event that claimed the end (one that says
-# its payout is owed, cs.claim_end), what its attempts left behind and when the next one is due: half an hour after the claim (a first
-# attempt may still be under way), then 5 minutes after a failure, doubling up to a day. One that is held for an administrator is not
-# tried again before the ledger shows what was due (_made_up).
-OWED = """
+# its payout is owed, cs.claim_end), what its attempts left behind and when the next one is due (services/escrow_end).
+TRAIL = escrow_end.Trail("contract_events", "contract_id")
+OWED = f"""
     SELECT c.id, c.client_did, COALESCE(c.payee_did, c.provider_did) AS payee, claim.event_type AS ended_by, claim.actor_did,
            CASE WHEN claim.event_type = 'resolving' THEN CAST(claim.payload->>'provider_pct' AS NUMERIC) END AS provider_pct,
-           COALESCE(tries.held, false) AS held, COALESCE(tries.last_failed, claim.created_at) AS since, claim.created_at AS ended_at,
-           COALESCE(tries.last_failed, claim.created_at) < now() - make_interval(mins => CASE WHEN COALESCE(tries.failures, 0) = 0
-               THEN :stuck ELSE LEAST(5 * power(2, LEAST(tries.failures, 12) - 1), 1440)::int END) AS due
+           {escrow_end.HELD} AS held, {escrow_end.SINCE} AS since, claim.created_at AS ended_at,
+           {escrow_end.DUE} AS due
     FROM contracts c
-    JOIN LATERAL (SELECT e.id, e.event_type, e.actor_did, e.payload, e.created_at FROM contract_events e
-                  WHERE e.contract_id = c.id AND e.event_type IN ('cancelling', 'resolving')
-                  ORDER BY e.id DESC LIMIT 1) claim ON true
-    JOIN LATERAL (SELECT COUNT(*) FILTER (WHERE e.event_type = 'payout_failed') AS failures,
-                         MAX(e.created_at) FILTER (WHERE e.event_type = 'payout_failed') AS last_failed,
-                         BOOL_OR(e.event_type = 'payout_held') AS held
-                  FROM contract_events e
-                  WHERE e.contract_id = c.id AND e.id > claim.id AND e.event_type IN ('payout_failed', 'payout_held')) tries ON true
+    {escrow_end.attempts(TRAIL, "c.id", "cancelling", "resolving")}
     WHERE c.status IN ('cancelled', 'completed') AND c.escrow_ref IS NOT NULL AND claim.payload->>'owed' = 'true'
       AND c.origin_surface <> 'guild'   -- a Guild order's mirror holds no units of its own
       AND EXISTS (SELECT 1 FROM contract_milestones m
@@ -214,22 +205,8 @@ OWED = """
 
 
 async def _made_up(db) -> list:
-    """Of the ends that are held because the ledger showed another amount than was due, those it now shows the due amount for: what was
-    missing was sent by hand under the same reference. The ledger is asked every round, for some of them at a time."""
-    rows = (await db.execute(text(f"""
-        SELECT o.id, h.ref, h.due FROM ({OWED}) o
-        JOIN LATERAL (SELECT e.payload->>'ref' AS ref, CAST(e.payload->>'due' AS NUMERIC) AS due FROM contract_events e
-                      WHERE e.contract_id = o.id AND e.event_type = 'payout_held' ORDER BY e.id DESC LIMIT 1) h ON true
-        WHERE o.held ORDER BY random() LIMIT {OWED_READ}
-    """), {"stuck": cs.stuck_minutes()})).fetchall()
-    if not rows:
-        return []
-    try:
-        moved = await escrow.moved_under(db, [ref for _cid, ref, _due in rows])
-    except ReadFailed as e:
-        logger.warning("[CONTRACT-REAPER] %d held payout(s) wait: %s", len(rows), e)
-        return []
-    return [cid for cid, ref, due in rows if moved.get(ref) == due]
+    """The held ends the ledger now shows the due amount for (services/escrow_end.made_up)."""
+    return await escrow_end.made_up(db, OWED, TRAIL, stuck=cs.stuck_minutes(), read=OWED_READ)
 
 
 async def _sweep_owed_payouts(db) -> int:

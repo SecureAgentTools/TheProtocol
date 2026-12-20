@@ -19,6 +19,7 @@ from pydantic import ValidationError
 
 from agentvault_registry import models
 from agentvault_registry.routers import consul_admin as ca
+from tests._doubles import Keeping
 
 
 class _Result:
@@ -35,7 +36,7 @@ class _Result:
         return self._one
 
 
-class _QueueDB:
+class _QueueDB(Keeping):
     """Answers each execute() with the next queued result; counts commits."""
     def __init__(self, *answers):
         self._answers = list(answers)
@@ -196,6 +197,7 @@ def test_accept_baseline_request_refuses_a_malformed_hash_or_a_reason_that_says_
 
 
 class _Admin:
+    id = 10
     email = "admin@test.sandbox"
 
 
@@ -242,6 +244,10 @@ async def test_accept_baseline_stores_the_reviewed_hash_and_records_it_on_the_le
     assert c.policy_hash == "b" * 64
     assert [e["event_type"] for e in em.received] == ["ComplianceBaselineAccepted"]
     assert em.received[0]["data"]["previous_hash"] == "a" * 64 and em.received[0]["data"]["peer_name"] == "Sandbox Beta"
+    # V0687 87-EV: what was typed is a row of the audit log, in the same transaction, and the event names it
+    assert [(k["action"], list(k["words"]), k["commits"]) for k in db.kept] == [("admin.peer.baseline_accepted", ["reason"], 0)]
+    assert em.received[0]["data"]["audit_id"] == db.kept[0]["id"]
+    assert db.kept[0]["words"]["reason"] not in repr(em.received)
 
 
 @pytest.mark.asyncio

@@ -197,6 +197,9 @@ export interface ComplianceEvent {
   aggregate_type: string
   timestamp: string
   data: Record<string, unknown>
+  // V0687 87-EV: what was typed in the act, from the audit log, and who acted (services/api/eventWords.ts)
+  words?: Record<string, string>
+  by?: string | null
 }
 
 export interface EventsResponse {
@@ -501,7 +504,7 @@ export const consulApi = {
   },
 
   /** §MCPTEST30 (V0561): make a federated peer's CURRENT policy its baseline. Refused (409) unless expectedHash is the
-   *  hash the peer publishes now; the reason is kept on the ledger. */
+   *  hash the peer publishes now; the reason is kept in the audit log. */
   async acceptBaseline(
     peerId: number,
     payload: { expected_hash: string; reason: string },

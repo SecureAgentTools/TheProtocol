@@ -12,7 +12,7 @@ This module provides an OPTIONAL FastAPI dependency that:
   - Verifies timestamp freshness (5-minute replay window)
   - Looks up agent by DID (did:wba: and mapped did:cos: / did:theprotocol:)
   - If agent exists: verifies signature against stored public key
-  - If agent doesn't exist: returns parsed info with is_new=True
+  - If agent doesn't exist: returns parsed info with is_new=True and key_checked=False (no key of that name is known here)
   - Returns None if no DIDWba header present (fallback to existing auth)
 
 Usage in endpoints:
@@ -55,6 +55,7 @@ class DIDWbaIdentity:
     timestamp: str
     signature: str
     is_new: bool = False  # True when agent not found in local registry
+    key_checked: bool = False  # True when the signature was checked with a key of this DID
     agent: Optional[Any] = field(default=None, repr=False)  # Agent ORM object if found
     public_key_jwk: Optional[Dict[str, Any]] = None  # From DID resolution or header
 
@@ -309,6 +310,7 @@ async def get_didwba_identity(request: Request) -> Optional[DIDWbaIdentity]:
                 timestamp=timestamp,
                 signature=signature,
                 is_new=False,
+                key_checked=sig_valid,
                 agent=agent,
                 public_key_jwk=agent.public_key_jwk,
             )

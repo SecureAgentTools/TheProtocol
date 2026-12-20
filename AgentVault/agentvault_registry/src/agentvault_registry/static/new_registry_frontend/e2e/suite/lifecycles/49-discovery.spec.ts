@@ -59,10 +59,14 @@ test('discovery_finds_what_was_published', async ({ page, steps, api, a11y, capt
 
   const box = page.locator('input.disc-search-input')
   const card = (name: string) => page.getByTestId('disc-card-open').filter({ hasText: name })
-  // a step that failed with the detail open leaves it over the list; the next one starts from the list
+  // a step that failed with the detail open leaves it over the list; the next one starts from the list. Closing waits until
+  // the window is gone: a step that began while it was still closing typed into the box under it (87-WD, 19 December)
   const closeDetail = async () => {
     const close = page.locator('.adm-btn--close')
-    if (await close.isVisible().catch(() => false)) await close.click()
+    if (await close.isVisible().catch(() => false)) {
+      await close.click()
+      await expect(page.locator('.adm-hero-name'), 'the detail window is gone').toHaveCount(0, { timeout: 10_000 })
+    }
   }
   // type the words as a person does and wait for the registry's answer to exactly them (keystrokes are debounced; a
   // newer answer supersedes an older one, so the wait names the query)
@@ -115,7 +119,7 @@ test('discovery_finds_what_was_published', async ({ page, steps, api, a11y, capt
     await did.fill(B.did)
     await did.press('Enter')
     await expect(page.locator('.adm-hero-name')).toHaveText(bondedName, { timeout: 20_000 })
-    await page.locator('.adm-btn--close').click()
+    await closeDetail()
     return 'the DID box opened the same card'
   })
 

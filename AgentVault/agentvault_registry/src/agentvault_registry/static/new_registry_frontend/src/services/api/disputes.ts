@@ -130,11 +130,12 @@ export interface CorrectionPreview {
   money: string
 }
 
-/** V0686 86-DS: how a held release of a contract's milestone can be ended */
-export type HeldEnding = 'paid' | 'not_paid'
+/** V0686 86-DS: how a held release of a contract's milestone can be ended, and (V0687 87-SP) a held payout of a Guild order; `returned` is the other
+ *  ending of delivered work of another network's agent (V0687 87-TG) */
+export type HeldEnding = 'paid' | 'not_paid' | 'returned'
 
 export interface QueueItem {
-  /** `held`: a contract's payout that is held, or has not ended by itself within the hour (V0686 86-DS) */
+  /** `held`: a contract's payout, or (V0687 87-SP) a Guild order's, that is held, or has not ended by itself within the hour (V0686 86-DS) */
   kind: 'dispute' | 'guild' | 'contract' | 'held'
   id: string | number
   dispute_id: number | null
@@ -148,9 +149,13 @@ export interface QueueItem {
   defendant_name?: string | null
   guild_order_id?: string | null
   contract_ref?: string | null
-  /** of a `held` item: the milestone, and how an administrator can end it (none: the registry does, or it is settled by hand) */
+  /** of a `held` item: a contract's milestone, and how an administrator can end it (none: the registry does, or it is settled by hand) */
   seq?: number | null
   endings?: HeldEnding[]
+  /** V0687 87-TG: delivered work of another network's agent that an administrator ends: the treaty's act it belongs to */
+  treaty_act?: string | null
+  /** V0687 87-TG: the ruling such work already has, whose payment never arrived: `paid` pays it again as it was ruled */
+  ruled?: { dispute_id: number; worker_share: string } | null
   at_stake?: { amount: string; currency?: string; what: string } | null
   opened_at?: string | null
 }
@@ -390,6 +395,20 @@ class DisputesAPI {
   async endHeldRelease(contractId: string, seq: number, ending: HeldEnding, reason: string, checked = false): Promise<{ status: string; records: string }> {
     const response = await apiClient.post(`/admin/contracts/${encodeURIComponent(contractId)}/milestones/${seq}/held-release`,
       { ending, reason, ...(checked ? { checked } : {}) })
+    return response.data
+  }
+
+  /** POST /admin/guild/orders/{oid}/held-payout: the same for a held payout of a Guild order (V0687 87-SP) */
+  async endHeldPayout(orderId: string, ending: HeldEnding, reason: string, checked = false): Promise<{ status: string; records: string }> {
+    const response = await apiClient.post(`/admin/guild/orders/${encodeURIComponent(orderId)}/held-payout`,
+      { ending, reason, ...(checked ? { checked } : {}) })
+    return response.data
+  }
+
+  /** POST /admin/treaty/held/{act}/{reference}: end delivered work of another network's agent that its parties can not decide any more (V0687
+   *  87-TG): the bounty goes back (`returned`), or to the worker once a treaty with that network runs (`paid`) */
+  async endTreatyWork(act: string, reference: string, ending: HeldEnding, reason: string): Promise<{ status: string; ending: HeldEnding }> {
+    const response = await apiClient.post(`/admin/treaty/held/${encodeURIComponent(act)}/${encodeURIComponent(reference)}`, { ending, reason })
     return response.data
   }
 

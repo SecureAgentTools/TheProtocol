@@ -411,7 +411,7 @@
               <li v-for="e in events" :key="(e.id || e.event_id || (e.event_type + e.timestamp))" class="pdd-event">
                 <span class="pdd-event-type">{{ e.event_type }}</span>
                 <span class="pdd-event-when">{{ timeAgo(e.timestamp) }}</span>
-                <span v-if="(e.data as any)?.reason" class="pdd-event-detail">{{ (e.data as any).reason }}</span>
+                <span v-if="eventWord(e, 'reason')" class="pdd-event-detail">{{ eventWord(e, 'reason') }}</span>
                 <span v-else-if="e.aggregate_id" class="pdd-event-detail">{{ e.aggregate_id }}</span>
               </li>
             </ul>
@@ -465,6 +465,7 @@ import { deriveDisplayHop, deriveChainPath } from '@/composables/useFederationTo
 import { useI18n } from '@/composables/useI18n'
 import { formatPeerFee, peerFee, type PeerFeeKind } from '@/services/registryCard/peerFees'
 import { registryCardView, type RegistrySourceEnvelope } from '@/services/api/registryCardView'
+import { eventWord } from '@/services/api/eventWords'
 import RegistryCardView from '@/components/registry/RegistryCardView.vue'
 const { t } = useI18n()
 function effectiveHop(): number | string {

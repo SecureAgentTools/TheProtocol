@@ -18,6 +18,7 @@ from ..schemas_enhanced import ReputationSignalRequest
 from .utils import get_current_agent
 from ..teg_client import get_teg_client
 from ..event_emitter import EventEmitter, said as _emit_said
+from ..services import act_words
 from ..config import settings
 
 logger = logging.getLogger(__name__)
@@ -36,7 +37,8 @@ async def _emit_reputation_changed_event(
     agent_did: str,
     old_score: int,
     new_score: int,
-    reason: str
+    reason: str,
+    audit_id: Optional[str] = None
 ):
     """Helper function to emit reputation changed event asynchronously"""
     try:
@@ -44,7 +46,8 @@ async def _emit_reputation_changed_event(
             agent_did=agent_did,
             old_score=old_score,
             new_score=new_score,
-            reason=reason
+            reason=reason,
+            audit_id=audit_id
         )
         if success:
             logger.info(f"{_emit_said(success, 'ReputationChanged event')} for {agent_did}")
@@ -164,6 +167,14 @@ async def submit_reputation_signal(
                 if affected_agent:
                     old_reputation = affected_agent.reputation_score
                     affected_agent.reputation_score = new_reputation
+                    # V0687 87-EV: what the sender wrote is kept for the rated agent's administrators, and the event, which is
+                    # public, says that a signal was given. The ledger keeps only that too.
+                    audit_id = None
+                    if signal_request.reason:
+                        audit_id = act_words.keep(
+                            db, action="reputation_signal.given", actor=("agent", current_agent.did), target_type="agent",
+                            target_id=affected_did, words={"reason": signal_request.reason},
+                            signal_value=signal_request.signal_value, transaction_id=transaction_id)
                     await db.commit()
                     logger.info(
                         f"Updated reputation for {affected_did}: "
@@ -172,15 +183,12 @@ async def submit_reputation_signal(
                     
                     # Emit ReputationChanged event
                     try:
-                        reason_text = f"reputation_signal:{signal_request.signal_value}"
-                        if signal_request.reason:
-                            reason_text += f":{signal_request.reason}"
-                            
                         asyncio.create_task(_emit_reputation_changed_event(
                             agent_did=affected_did,
                             old_score=old_reputation,
                             new_score=new_reputation,
-                            reason=reason_text
+                            reason=f"reputation_signal:{signal_request.signal_value}",
+                            audit_id=audit_id
                         ))
                         logger.info(f"Scheduled ReputationChanged event emission for {affected_did}")
                     except Exception as e:

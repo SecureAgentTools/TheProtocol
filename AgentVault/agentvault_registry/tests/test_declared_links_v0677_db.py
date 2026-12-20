@@ -43,6 +43,7 @@ from sqlalchemy import select, text  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
 from agentvault_registry import models  # noqa: E402
+from agentvault_registry.core.peer_credentials import PeerAddress  # noqa: E402
 from agentvault_registry.services import declared_links as dl  # noqa: E402
 from agentvault_registry.services import related_party as rp  # noqa: E402
 
@@ -173,8 +174,8 @@ async def homes(monkeypatch):
     async def nothing(*a, **k):
         return None
 
-    async def peer_url(db, url):
-        return url
+    async def peer_url(db, url, route=None):
+        return PeerAddress(url, {"name": "eu", "peer_type": "frame"})      # an address carries its peer row (V0687 87-TG)
     monkeypatch.setattr(xp, "peer_request", peer_request)
     monkeypatch.setattr(xp, "fetch_home_jwks", fetch_home_jwks)
     monkeypatch.setattr(xp, "_JWKS_CACHE", {})

@@ -35,11 +35,19 @@ export interface GuildOrder {
   /** V0677 77-A1: the order's copy of its agreed test (its kind; agreed, passed, failed, no_control or not_measured), null for none */
   acceptance_kind?: string | null
   acceptance_state?: string | null
+  /** V0687 87-TG: the worker's network when it is another one than this registry's (the lists), or the treaty the order was awarded under (the detail) */
+  worker_home_root?: string | null
+  cross_root?: { home_root: string; host_root: string; treaty: string; governing_policy: string } | null
+  /** the detail of a delivered order whose worker is on another network: why only an administrator can end it now; null while it can be paid */
+  waits_for_administrator?: string | null
 }
 
 export interface GuildBid {
   id: number
   bidder_did: string
+  /** the bidder's home when that is another registry, and its network when that is another one too */
+  home_registry_url?: string | null
+  home_root?: string | null
   price: number | string
   eta_seconds?: number | null
   pitch?: string | null
@@ -99,11 +107,12 @@ export const guildApi = {
     return data
   },
   /** Travel work credentials — signed proofs of work done on OTHER registries that landed here, home. */
-  async myCredentials(): Promise<{ credentials: Array<{ order_id: string; host_registry: string; poster_did: string; stars: number; bounty: number; currency: string; verified: boolean; received_at: string }>; count: number }> {
+  async myCredentials(): Promise<{ credentials: Array<{ order_id: string; host_registry: string; host_root?: string | null; poster_did: string; stars: number; bounty: number; currency: string; verified: boolean; received_at: string }>; count: number }> {
     const { data } = await apiClient.get('/guild/my-credentials')
     return data
   },
 
+  /** the open orders on other registries; `host_root` names the network of one that is in another network */
   async networkBoard(): Promise<{ orders: any[]; total: number; peers_polled: number }> {
     const { data } = await apiClient.get('/guild/network-board')
     return data

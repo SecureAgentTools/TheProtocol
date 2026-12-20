@@ -80,6 +80,10 @@ export interface User {
   tos_reconsent_required?: boolean
   // V0414: the documents to accept now ('terms', 'operators'); the operator document only for an account that holds operators
   reconsent_documents?: string[]
+  // V0687 87-FP: the version and the day of each open document, in the same answer that names it (absent from an older registry)
+  reconsent_versions?: Record<string, string>
+  reconsent_effective?: Record<string, string>
+  reconsent_effective_label?: Record<string, string>
 }
 
 // Agent types

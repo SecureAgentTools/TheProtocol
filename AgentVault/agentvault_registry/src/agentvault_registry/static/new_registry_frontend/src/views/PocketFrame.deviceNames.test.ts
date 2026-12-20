@@ -16,7 +16,7 @@ import { createPinia, setActivePinia } from 'pinia'
  */
 const h = vi.hoisted(() => ({ listMine: vi.fn(), localCred: null as string | null }))
 vi.mock('@/composables/useCockpitBus', () => ({ useCockpitBus: () => {} }))
-vi.mock('@/services/api/developer', () => ({ developerApi: { createApiKey: vi.fn() } }))
+vi.mock('@/services/api/developer', () => ({ developerApi: { createApiKey: vi.fn(), listApiKeys: vi.fn().mockResolvedValue([]), deleteApiKey: vi.fn() } }))   // 87-PP: the page lists the account's pairings too
 vi.mock('@/services/api/devicePush', () => ({
   devicePushApi: { getConfig: vi.fn().mockResolvedValue({}), listMine: h.listMine, remove: vi.fn() },
   randomNtfyTopic: () => 'pf-topic',
@@ -28,7 +28,7 @@ vi.mock('@/composables/useFrames', async () => {
 })
 vi.mock('@/composables/usePocketLock', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/composables/usePocketLock')>()),
-  pocketCredentialId: () => h.localCred,
+  pocketCredentialId: () => h.localCred, noteConfirmKey: vi.fn(), forgetConfirmKey: vi.fn(),
 }))
 
 import PocketFrame from './PocketFrame.vue'

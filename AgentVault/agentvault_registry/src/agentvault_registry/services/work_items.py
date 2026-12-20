@@ -26,7 +26,8 @@ PARTY BLOCKS WITH NAMES: {did, name, firm, home}. `name` is the agent's card nam
 organization that pays as the poster (its treasury posted the order) or that is paid (the firm award's payee), named by its row here or, for
 a firm homed elsewhere, by its home's own statement on the worker's card (services/org_mark: the home states it only while the organization
 is listed and the agent shows it); `home` names the party's registry by its display name: this registry as its card names itself
-(registry_card_builder.federation_name), another by its verified card's registry_name, else its peer row's name. A party, firm or registry
+(registry_card_builder.federation_name), another by its verified card's registry_name, else its peer row's name; `home.network` is there only
+when the party belongs to another network, and names it by its trust domain (V0687 87-TG). A party, firm or registry
 nobody names reads null. An address is never a name (the design's never-do 1): a candidate that carries a scheme, a path or the host itself
 is no name, and no row carries a registry address at all.
 
@@ -242,7 +243,9 @@ ORDERS_BRANCH = (
     "o.party_relation AS relation, o.party_relation_basis ->> 'because' AS relation_because, "
     "o.dispute_id AS dispute_id, CAST(NULL AS VARCHAR) AS legacy_ref, "
     # V0679 79-GP (B5): an order's open bids, counted as the Guild board counts them (routers/guild.py list_orders)
-    "(SELECT count(*) FROM guild_bids b WHERE b.order_id = o.id AND b.status = 'open') AS bid_count "
+    "(SELECT count(*) FROM guild_bids b WHERE b.order_id = o.id AND b.status = 'open') AS bid_count, "
+    # V0687 87-TG: the worker's network when it is another one than this registry's
+    "o.cross_root ->> 'home_root' AS provider_network "
     "FROM guild_work_orders o "
     "LEFT JOIN LATERAL (SELECT g.id, g.name FROM organizations g WHERE g.treasury_agent_did = o.poster_did ORDER BY g.id LIMIT 1) po ON TRUE "
     "LEFT JOIN organizations pyo ON pyo.id = o.payee_org_id"
@@ -264,7 +267,8 @@ CONTRACTS_BRANCH = (
     "c.total_amount, c.currency, c.status, c.deadline, c.created_at, "
     "c.client_did, po.id, po.name, c.provider_did, c.payee_did, c.payee_org_id, pyo.name, "
     "CAST(NULL AS VARCHAR), c.counterparty_home_registry, t.kind, t.state, "
-    "c.party_relation, c.party_relation_basis ->> 'because', c.dispute_id, CAST(c.legacy_ruc_id AS VARCHAR), CAST(NULL AS BIGINT) "
+    "c.party_relation, c.party_relation_basis ->> 'because', c.dispute_id, CAST(c.legacy_ruc_id AS VARCHAR), CAST(NULL AS BIGINT), "
+    "CAST(NULL AS VARCHAR) "
     "FROM contracts c "
     "LEFT JOIN LATERAL (SELECT g.id, g.name FROM organizations g WHERE g.treasury_agent_did = c.client_did ORDER BY g.id LIMIT 1) po ON TRUE "
     "LEFT JOIN organizations pyo ON pyo.id = c.payee_org_id "
@@ -279,7 +283,7 @@ REPLICAS_BRANCH = (
     "r.total_amount, r.currency, r.status, CAST(NULL AS TIMESTAMPTZ), r.created_at, "
     "r.client_did, CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR), r.provider_did, CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR), "
     "CAST(NULL AS VARCHAR), r.home_registry, r.home_registry, CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR), "
-    "CAST(NULL AS VARCHAR), CAST(NULL AS TEXT), CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR), CAST(NULL AS BIGINT) "
+    "CAST(NULL AS VARCHAR), CAST(NULL AS TEXT), CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR), CAST(NULL AS BIGINT), CAST(NULL AS VARCHAR) "
     "FROM contract_replicas r"
 )
 
@@ -552,11 +556,11 @@ async def _rows_out(db, rows: Sequence[Mapping[str, Any]], *, scope: str, develo
         treasuries = await _treasuries(db, developer_id)
     my_orgs = {str(t["id"]) for t in treasuries.values() if t.get("id") is not None}
 
-    def home(did: str, far: Optional[str]) -> Dict[str, Any]:
+    def home(did: str, far: Optional[str], network: Optional[str] = None) -> Dict[str, Any]:
         if did in local:
             return {"here": True, "name": here}
         o = _origin(far)
-        return {"here": False, "name": reg_names.get(o) if o else None}
+        return {"here": False, "name": reg_names.get(o) if o else None, **({"network": network} if network else {})}
 
     out: List[Dict[str, Any]] = []
     for r, my in zip(rows, mine):
@@ -575,7 +579,7 @@ async def _rows_out(db, rows: Sequence[Mapping[str, Any]], *, scope: str, develo
             "payer": ({"did": r["payer_did"], "name": names.get(r["payer_did"]), "firm": payer_firm, "home": home(r["payer_did"], r["payer_far"])}
                       if r["payer_did"] else None),
             "provider": ({"did": r["provider_did"], "name": names.get(r["provider_did"]), "firm": provider_firm,
-                          "home": home(r["provider_did"], r["provider_far"])} if r["provider_did"] else None),
+                          "home": home(r["provider_did"], r["provider_far"], r["provider_network"])} if r["provider_did"] else None),
         }
         my = list(my)
         for did, role, via in ((r["payer_did"], "poster" if order else "client", "treasury"), (r["payee_did"], "payee", "firm")):

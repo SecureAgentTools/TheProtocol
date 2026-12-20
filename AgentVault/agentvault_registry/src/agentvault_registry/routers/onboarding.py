@@ -19,7 +19,7 @@ from ..es_ssl_helper import get_httpx_verify
 import logging
 
 from ..database import get_db
-from .. import models, security
+from .. import identifiers, models, security
 from ..models import Developer, OrganizationMember, Organization
 from ..crud import bootstrap_token as bootstrap_crud
 from ..crud import agent as agent_crud
@@ -1257,6 +1257,11 @@ async def reset_agent_credentials(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not own this agent. Only the creator can reset credentials.",
         )
+
+    # V0687: a row without a sign-in gets no credentials (an organization's treasury belongs to the developer who made it)
+    no_sign_in = identifiers.no_sign_in(agent)
+    if no_sign_in:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Cannot reset credentials: {no_sign_in}.")
 
     # 3b. SECOND FACTOR (§DISCREFINE 2026-08-23). A password is one secret, and the
     # thing being handed out here is another agent's whole identity. Any developer

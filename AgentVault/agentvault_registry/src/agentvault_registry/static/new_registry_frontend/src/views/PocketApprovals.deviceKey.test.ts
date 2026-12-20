@@ -33,7 +33,7 @@ vi.mock('@/composables/usePocketLock', async () => {
       h.serverEnrol ??= ref({ state: 'idle', note: '' })
       return { enabled: ref(true), enroll: vi.fn(), disable: vi.fn(() => ({ ok: true })), verify: vi.fn(), serverEnrol: h.serverEnrol }
     },
-    pocketCredentialId: () => h.localCred,
+    pocketCredentialId: () => h.localCred, noteConfirmKey: vi.fn(), forgetConfirmKey: vi.fn(),
   }
 })
 vi.mock('@/services/api/liability', () => ({
@@ -98,11 +98,14 @@ describe("Pocket's Approvals reads this device's key from the registry's row", (
   it('a key recorded meanwhile (another device approved it) is read again when the screen comes back', async () => {
     h.devices = [{ id: 5, webauthn_credential_id: 'DESK', webauthn_enrolled: true }]
     const w = await open()
-    expect(queueProps(w).signReady).toBe(false)
+    // V0687 87-FP: the note names a key the registry does not honour while the account holds an enrolled one: this device
+    // looks for its own (it is not claimed as a signing key either)
+    expect(w.find('[data-testid="pa-key-enrolled"]').exists()).toBe(false)
+    expect(w.find('[data-testid="pa-key-findable"]').exists()).toBe(true)
     h.devices = [{ id: 5, webauthn_credential_id: 'DESK', webauthn_enrolled: true }, { id: 7, webauthn_credential_id: 'C1', webauthn_enrolled: true }]
     window.dispatchEvent(new Event('focus'))
-    await vi.waitFor(() => expect(queueProps(w).signReady, 'this device signs now').toBe(true))
-    expect(w.find('[data-testid="pa-key-enrolled"]').exists()).toBe(true)
+    await vi.waitFor(() => expect(w.find('[data-testid="pa-key-enrolled"]').exists(), 'this device signs now').toBe(true))
+    expect(queueProps(w).signReady).toBe(true)
     w.unmount()
   })
 
@@ -116,16 +119,16 @@ describe("Pocket's Approvals reads this device's key from the registry's row", (
   })
 
   it('a key the browser holds and the registry has not recorded is not claimed, and finishing the enrolment is offered', async () => {
-    h.devices = [{ id: 5, webauthn_credential_id: 'OTHER', webauthn_enrolled: true }]
+    // an account with no enrolled key at all (its first device): there is nothing to look for, so enrolling is offered
+    h.devices = [{ id: 5, webauthn_credential_id: 'OTHER', webauthn_enrolled: false }]
     const w = await open()
     expect(w.text()).not.toContain('This device holds a signing key')
     expect(w.find('[data-testid="pa-key-unregistered"]').exists()).toBe(true)
+    expect(w.find('[data-testid="pa-look"]').exists(), 'no key of the account to look for').toBe(false)
     expect(w.find('[data-testid="pa-enrol"]').text()).toContain('Finish enrolling this device')
     expect(w.text(), "no revoke beside a key the registry does not hold (it would reach another device's row)").not.toContain('Revoke key')
     expect(queueProps(w).signReady, 'the queue is told this device cannot sign').toBe(false)
     expect(String(queueProps(w).signBlocked)).toContain('has not recorded')
-    expect(queueProps(w).approvers, 'the queue is told which enrolled devices can approve this one')
-      .toEqual([expect.objectContaining({ id: 5 })])
     w.unmount()
   })
 

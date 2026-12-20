@@ -633,8 +633,12 @@ def _first_session_lost(monkeypatch, *, landed):
     monkeypatch.setattr(crr, "_session", _session)
 
 
+NOT_CONFIRMED = "The other network did not confirm yet. Nothing was moved. Try again in a minute or two"
+
+
 @pytest.mark.parametrize("trouble, why", [
-    ("NaN", "reserve read failed"), ("Infinity", "reserve read failed"), ("-1", "reserve read failed"), ("1e18", "reserve read failed"),
+    # V0687 87-PC: the other network's reserve that cannot be read reads "did not confirm yet" (it was "FX pool: reserve read failed")
+    ("NaN", NOT_CONFIRMED), ("Infinity", NOT_CONFIRMED), ("-1", NOT_CONFIRMED), ("1e18", NOT_CONFIRMED),
     ("a read of our own database", "The payment could not be started (OperationalError)"),
     ("a refusal that says nobody knows", "The price could not be read"),
     ("the row is not written", "could not be written (OperationalError)"), ("the row is written and the answer lost", "could not be written (OperationalError)")])
@@ -1593,13 +1597,14 @@ async def test_a_payment_whose_outcome_is_not_known_waits_and_that_ledgers_word_
     assert (letter.status, letter.resolved_at is not None) == ("delivered", True), "what it was held for is known"
 
 
+@pytest.mark.parametrize("stage", ["lock", "credit", "refund"])
 @pytest.mark.parametrize("closed_as, says", [("refunded", "was refunded to the payer"), ("closed", "was closed with nothing owed")])
-async def test_a_payment_whose_units_came_back_is_over_and_its_room_goes_back(world, closed_as, says):
-    """Also when its reservation stood open until then: the payment has ended, and that ledger hears it."""
+async def test_a_payment_whose_units_came_back_is_over_and_its_room_goes_back(world, closed_as, says, stage):
+    """Also when its reservation stood open until then: the payment has ended, whichever step its swap stopped at, and that ledger hears it."""
     w = world
     token, tid = await _unknown(w, carried_out=False)
     row, D, ended_at = await _row(w, tid), models.FxRouteDeadLetter, _now() - dt.timedelta(minutes=2)
-    await _write(w, D, D.route_id == row.swap_id, status=closed_as, closed_reason="read on both ledgers", resolved_at=ended_at)
+    await _write(w, D, D.route_id == row.swap_id, status=closed_as, closed_reason="read on both ledgers", resolved_at=ended_at, swap_stage=stage)
     w.own.move({"idempotency_key": "keeper", "from_did": RESERVE, "to_did": PAYER, "amount": "10", "reason": "refund"})
     assert w.theirs.open_rows() == [row.id]
     await _sweep(w)
@@ -1841,6 +1846,28 @@ async def test_a_settle_after_this_sides_own_end_is_refused_as_its_verify_is(wor
     assert (await _row(w, tid)).last_refusal == said["error"], "the partners page shows it"
 
 
+async def test_this_sides_withdrawal_counts_for_a_payment_from_the_moment_it_is_made(world):
+    """The frame's verdict follows with the next licence cycle; the withdrawal's own record is read at once, and names its end."""
+    w = world
+    (token, tid), (other, other_tid) = await _given(w), await _given(w, "4")
+    async with w.mk() as db:
+        row = await fl.withdraw_partner(db, trust_domain=BTD, by=1)
+        await db.commit()
+    ends = row.drain_started_at + dt.timedelta(seconds=row.drain_sunset_seconds)
+    said = await _verify(w, token)
+    assert (said["valid"], said["treaty"]["state"], dt.datetime.fromisoformat(said["treaty"]["until"])) == (True, "draining", ends), said
+    await _settle(w, token)
+    assert (await _token(w, tid)).status == "settled"
+    paid = _units(w)
+    await _verify(w, other)
+    async with w.mk() as db:
+        await fl.withdraw_partner(db, trust_domain=BTD, by=1, emergency=True)
+        await db.commit()
+    out = await _settle(w, other)
+    assert out.status_code == 409 and f"the treaty with {BTD} ended at" in out.json()["detail"], out.text
+    assert (await _token(w, other_tid)).status == "consumed" and _units(w) == paid, "an emergency: nothing more is paid, before the cycle severs the treaty"
+
+
 @pytest.mark.parametrize("verified", [False, True])
 async def test_after_the_treaty_ended_verify_says_so_and_nothing_moves(world, verified):
     w = world
@@ -1850,10 +1877,10 @@ async def test_after_the_treaty_ended_verify_says_so_and_nothing_moves(world, ve
     w.theirs.end_treaty()
     await crr.ledger_pass()
     row = await _row(w, tid)
-    assert (row.state, row.reason) == ("ended", f"closed by the ledger of {BFTD}: the treaty has ended") and row.told_at is not None
+    assert (row.state, row.reason) == ("ended", f"closed by the ledger of {BFTD}: the treaty with its frame has ended here") and row.told_at is not None
     state = "consumed" if verified else "authorized"
     said = await _verify(w, token)
-    assert (said["valid"], said["status"]) == (False, state) and "the treaty has ended" in said["error"], said
+    assert (said["valid"], said["status"]) == (False, state) and "the treaty with its frame has ended here" in said["error"], said
     out = await _settle(w, token)
     assert out.status_code == 409 and "has ended" in out.json()["detail"] and "(no funds moved)" in out.json()["detail"], out.text
     assert (await _token(w, tid)).status == state and _units(w) == NOTHING_MOVED
@@ -2009,12 +2036,12 @@ async def test_a_release_while_a_payout_is_on_its_way_leaves_the_reservation_to_
 async def test_a_verify_that_loses_to_a_release_says_so(world, monkeypatch):
     w = world
     token, tid = await _given(w)
-    real = xr._treaty
+    real = crr.treaty_of
 
     async def _released_meanwhile(*a, **k):
         await _write(w, T, T.id == tid, status="released")
         return await real(*a, **k)
-    monkeypatch.setattr(xr, "_treaty", _released_meanwhile)
+    monkeypatch.setattr(crr, "treaty_of", _released_meanwhile)
     said = await _verify(w, token)
     assert (said["valid"], said["error"]) == (False, "Token status: released"), said
 

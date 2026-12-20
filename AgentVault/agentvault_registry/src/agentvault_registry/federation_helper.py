@@ -14,7 +14,6 @@ LAYERS FIXED:
   4. Missing Bearer token → mTLS auth, no token needed
 """
 import logging
-import os
 import uuid
 from typing import List, Dict, Any, Optional
 from sqlalchemy import select
@@ -22,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import httpx
 
 from agentvault_registry import models
+from agentvault_registry.core.peer_credentials import SECRET, PeerAddress, peer_headers
 from agentvault_registry.identity import svid_client
 
 logger = logging.getLogger(__name__)
@@ -132,15 +132,7 @@ async def query_peer_registry(
                 return []
         else:
             # Mode 2: Internal secret (HTTP on trusted Docker network)
-            our_spiffe_id = svid_client.get_spiffe_id() or ""
-            fed_secret = os.environ.get(
-                "FEDERATION_INTERNAL_SECRET",
-                ""
-            )
-            extra_headers = {
-                "X-Federation-Secret": fed_secret,
-                "X-Federation-SPIFFE-ID": our_spiffe_id
-            }
+            extra_headers = peer_headers(PeerAddress(base_url, peer), SECRET, blanks=True)
             logger.info(f"[FEDERATION QUERY] Using internal auth for query to {peer.name} (HTTP)")
 
         if extra_headers:

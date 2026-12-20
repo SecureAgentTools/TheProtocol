@@ -27,7 +27,7 @@ vi.mock('@/services/api/phoneFabric', () => ({ phoneFabricApi: { sessions: h.ses
 vi.mock('@/composables/usePocketAgent', () => ({ usePocketAgent: () => ({ ensureAgentFor: h.ensureAgentFor }) }))
 vi.mock('@/composables/usePocketLock', async () => {
   const { ref } = await import('vue')
-  return { usePocketLock: () => ({ enabled: ref(false), enroll: vi.fn(), disable: vi.fn(), verify: vi.fn() }), pocketCredentialId: () => null }
+  return { usePocketLock: () => ({ enabled: ref(false), enroll: vi.fn(), disable: vi.fn(), verify: vi.fn() }), pocketCredentialId: () => null, noteConfirmKey: vi.fn(), forgetConfirmKey: vi.fn() }
 })
 vi.mock('@/services/api/liability', () => ({ liabilityApi: h.dark() }))
 vi.mock('@/services/api/devicePush', () => ({ devicePushApi: h.dark() }))

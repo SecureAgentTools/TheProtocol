@@ -42,6 +42,7 @@ from typing import Dict, List, Optional
 from sqlalchemy import bindparam, text
 
 from . import ledger_health as _lh
+from .event_kinds import event_kind
 
 logger = logging.getLogger(__name__)
 
@@ -376,7 +377,8 @@ class BalanceOutboxEmitter:
                     aggregate_id=idem,
                     aggregate_type="Ledger",
                     data=ledger_event_data(txid=g["txid"], frame=self.teg_id, entries=g["entries"],
-                                           net=str(g["net"]), kind=kind, ref=group_ref(g["refs"]), unit=unit),
+                                           net=str(g["net"]), kind=event_kind(kind),   # V0687 87-EV: a code, never a typed reason
+                                           ref=group_ref(g["refs"]), unit=unit),
                     idempotency_key=idem,
                 )
             except Exception as e:

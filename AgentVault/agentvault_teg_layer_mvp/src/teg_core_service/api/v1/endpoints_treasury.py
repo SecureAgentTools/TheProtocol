@@ -11,6 +11,7 @@ Endpoints:
   POST /treasury/receive   — Agent → Treasury (slashes, penalties, fees)
   GET  /treasury/info      — Real treasury balance + supply metrics
 """
+import re
 from decimal import Decimal
 from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Optional
@@ -2551,9 +2552,12 @@ async def fx_reserve_balance(
     )
 
 
+_RESERVATION_ID = r"^[A-Za-z0-9_-]{8,64}$"
+
+
 class FxReservationRequest(BaseModel):
     """V0686 86-TX: one payout a partner root's frame promises, and the shares of its cap it gives such work."""
-    reservation_id: str = Field(..., pattern=r"^[A-Za-z0-9_-]{8,64}$", description="Made by the paying frame, used once")
+    reservation_id: str = Field(..., pattern=_RESERVATION_ID, description="Made by the paying frame, used once")
     act: str = Field(..., pattern=r"^[a-z][a-z0-9_]{1,31}$")
     payee_did: str = Field(..., min_length=8, max_length=255)
     amount: Decimal = Field(..., gt=0, max_digits=36, decimal_places=18,
@@ -2567,13 +2571,23 @@ class FxReservationsRequest(BaseModel):
     """V0686 86-TX: what a partner root's frame releases, and the whole list of what it still holds (or none)."""
     close: List[str] = Field(default_factory=list, max_length=fx_reservations.MAX_IDS)
     holds: Optional[List[str]] = Field(default=None, max_length=fx_reservations.MAX_IDS)
+    renew: Dict[str, str] = Field(default_factory=dict, max_length=fx_reservations.MAX_RENEWED,
+                                  description="V0687 87-TG: reservations whose payout never arrived, each with the new id its room goes on under")
 
-    @field_validator("close", "holds")
+    @field_validator("close", "holds", "renew")
     @classmethod
     def _ids(cls, value):
         for item in value or ():
             if not 8 <= len(item) <= 64:
                 raise ValueError("a reservation id has 8 to 64 characters")
+        return value
+
+    @field_validator("renew")
+    @classmethod
+    def _new_ids(cls, value):
+        new = set(value.values())
+        if not all(re.fullmatch(_RESERVATION_ID, item) for item in new) or len(new) != len(value) or new & set(value):
+            raise ValueError("each reservation goes on under a new id of its own, 8 to 64 letters, digits, - or _")
         return value
 
 
@@ -2639,9 +2653,10 @@ async def fx_reservations_list(
     """V0686 86-TX: a partner root's frame releases reservations (`close`) and names the whole list of those it still holds
     (`holds`; left out: it names none, and nothing is closed for it). The answer: its numbers here, what became of each
     one it named, and how the treaty stands on this side. It moves nothing, and it answers while the treaty winds down
-    and right after it ended."""
+    and right after it ended. V0687 87-TG: a reservation in `renew` is closed too, so that its payout can not run any more, and its
+    room goes on under the new id beside it, unless its payout was made or is in flight."""
     td = _reservation_partner(http_request, "fx/reservations")
     treaty = _treaty_said(db, http_request, td)
     out = fx_reservations.settle_list(db, td, fx_peers.named().get(td), close=request.close, holds=request.holds,
-                                      reserve=_FX_RESERVE_DID)
+                                      reserve=_FX_RESERVE_DID, renew=request.renew)
     return {**out, "treaty": treaty}

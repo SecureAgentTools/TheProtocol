@@ -12,6 +12,7 @@ from .. import schemas, models
 from ..database import get_db
 from .. import security
 from ..crud import crud_peer_registry
+from ..services import act_words
 
 logger = logging.getLogger(__name__)
 
@@ -180,9 +181,14 @@ async def deactivate_peer_registry(
             detail=f"Cannot deactivate peer registry with status '{db_peer.status}'"
         )
     
+    # V0687 87-EV: what was typed is kept in the audit log, in the status change's own transaction
+    audit_id = None
+    if reason:
+        audit_id = act_words.keep(db, action="peer.deactivated", actor=act_words.administrator(current_admin),
+                                  target_type="peer_registry", target_id=peer_id, words={"reason": reason}, severity="warning")
     # Update status to INACTIVE — P2-004: include admin_id for audit trail
     updated_peer = await crud_peer_registry.update_peer_registry_status(
-        db, db_peer, "INACTIVE", admin_id=current_admin.id, reason=reason
+        db, db_peer, "INACTIVE", admin_id=current_admin.id, reason=reason, audit_id=audit_id
     )
     
     return schemas.PeerRegistryRead.model_validate(updated_peer)

@@ -2,8 +2,10 @@
  * V0685 85-LC8: what the Downloads page reads, and the lines it shows to check each download. Pure, so the page only
  * binds:
  *  - the signed release document (the frame kit and the six release images): this page's own origin first (the apex
- *    serves it beside the console), then the apex's address; a document that does not parse as one is not used, and
- *    the page then says where the numbers are instead of showing any;
+ *    serves it beside the console), then the apex's address; a registry whose public configuration says it offers no
+ *    frame kit (frame_kit_enabled false) serves no document of its own, so the apex's address is asked at once; a
+ *    document that does not parse as one is not used, and the page then says where the numbers are instead of
+ *    showing any;
  *  - this registry's downloads manifest (the files it serves, the MCP bridges among them), read as it is, so a file the
  *    registry adds later shows without a change here. An entry the manifest marks unavailable is not a link, and an
  *    entry rendered for each request has no size or SHA-256 of its own.
@@ -33,8 +35,12 @@ export interface KitRelease {
 
 export type ReleaseSource = 'own' | 'apex'
 
-/** Where the page reads the signed release document: its own origin first, then the apex's address (once). */
-export function releaseDocCandidates(origin: string): Array<{ url: string; source: ReleaseSource }> {
+/** Where the page reads the signed release document: its own origin first, then the apex's address (once). `kitOffered`
+ *  is the registry's own word on the frame kit (its public configuration's frame_kit_enabled): false means no document
+ *  of its own exists there, and asking for one only earns a 404, so the apex's address is the one candidate; true, or null
+ *  (not known: unread, slow or silent), asks as it always did. */
+export function releaseDocCandidates(origin: string, kitOffered: boolean | null = null): Array<{ url: string; source: ReleaseSource }> {
+  if (kitOffered === false) return [{ url: RELEASE_DOC_URL, source: 'apex' }]
   const own = String(origin || '').replace(/\/+$/, '')
   const out: Array<{ url: string; source: ReleaseSource }> = []
   if (/^https?:\/\/[^/]+$/.test(own)) out.push({ url: own + RELEASE_DOC_PATH, source: 'own' })
@@ -82,8 +88,8 @@ function parseImages(raw: unknown): KitRelease['images'] {
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>
 
 /** The newest release and where it was read, or null when no address gave a document that parses. */
-export async function readReleaseDoc(origin: string, fetchFn: Fetch = fetch): Promise<{ release: KitRelease; source: ReleaseSource } | null> {
-  for (const c of releaseDocCandidates(origin)) {
+export async function readReleaseDoc(origin: string, fetchFn: Fetch = fetch, kitOffered: boolean | null = null): Promise<{ release: KitRelease; source: ReleaseSource } | null> {
+  for (const c of releaseDocCandidates(origin, kitOffered)) {
     try {
       // a public document: no cookies go with it, on either address (and only safelisted headers, so no preflight)
       const res = await fetchFn(c.url, { credentials: 'omit', headers: { Accept: 'application/json' } })

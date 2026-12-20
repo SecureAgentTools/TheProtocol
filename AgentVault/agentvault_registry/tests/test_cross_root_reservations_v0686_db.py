@@ -811,13 +811,13 @@ async def test_a_winding_treaty_does_not_sever_early_while_a_promise_is_open_in_
     assert out[BTD]["open_items"] == {"a2a": 1}, "ended, and what became of the payout under it is not known"
     await _write(w, R, R.reference == tid, reason="paid")
     one = {"reservation_id": "crr_theirs", "act": "a2a", "payee_did": PAYER, "amount": "3", "placed_at": _now().isoformat()}
-    w.own.peers = [{"trust_domain": BFTD.upper(), "cap": "100", "used": "0", "open": [one, {**one, "act": "guild"}]},
+    w.own.peers = [{"trust_domain": BFTD.upper(), "cap": "100", "used": "0", "open": [one, *[{**one, "act": "guild"}] * 2, {**one, "act": "contracts"}]},
                    {"trust_domain": "another.example.com", "cap": "100", "used": "0", "open": [one]}]
     out = await _step(w, now=_settled_in(60))
-    assert out[BTD]["open_items"] == {"a2a": 1}, "what that frame holds here counts, of this act and this root only"
+    assert out[BTD]["open_items"] == {"a2a": 1, "guild": 2}, "what that frame holds here counts, by act and of this root only"
     w.own.peers = [{"trust_domain": BFTD, "cap": "100", "used": "0", "open": None, "error": "the table could not be read"}]
     out = await _step(w, now=_settled_in(60))
-    assert out[BTD]["open_items"] == {"a2a": None} and out[BTD]["state"] == fl.TREATY_DRAINING, "an unread count never ends it early"
+    assert out[BTD]["open_items"] == {"a2a": None, "guild": None} and out[BTD]["state"] == fl.TREATY_DRAINING, "an unread count never ends it early"
     w.own.peers = [{"trust_domain": BFTD, "cap": "100", "used": "0"}]   # a ledger that keeps no reservations yet
     out = await _step(w, now=_settled_in(60))
     assert out[BTD]["to"] == fl.TREATY_SEVERED and "no open act item" in out[BTD]["why"], out
@@ -828,7 +828,7 @@ async def test_an_own_ledger_that_cannot_be_read_holds_the_early_sever_off_and_t
     _t, tid = await _given(w)
     await _withdraw(w)
     w.own.script_path, w.own.script = "/api/v1/admin/fx/peers", [w.own.say(503, {"message": "busy"}) for _ in range(12)]
-    assert (await _step(w, now=_settled_in(60)))[BTD]["open_items"] == {"a2a": None}
+    assert (await _step(w, now=_settled_in(60)))[BTD]["open_items"] == {"a2a": None, "guild": None}
     out = await _step(w, now=_now() + dt.timedelta(days=30))
     assert out[BTD]["to"] == fl.TREATY_SEVERED and (await _row(w, tid)).state == "ended", "the sunset ends everything"
 
@@ -992,7 +992,8 @@ async def test_the_ledger_reads_the_switches_and_the_end_with_the_partner_list(w
 
 
 async def test_migration_0324_makes_what_the_models_name_and_its_downgrade_keeps_the_payments_columns(mk):
-    name, tables = "0324_cross_root_reservations", "('cross_root_reservations', 'cross_root_ledgers')"
+    """With the one after it, which adds a column to the reservations and widens another (0325_guild_cross_root)."""
+    names, tables = ("0324_cross_root_reservations", "0325_guild_cross_root"), "('cross_root_reservations', 'cross_root_ledgers')"
     added = "('currency', 'payee_home_root', 'cross_root', 'fx_route_id', 'fx_transaction_id')"
     queries = {
         "columns": ("SELECT table_name, column_name, data_type, character_maximum_length, numeric_precision, numeric_scale, is_nullable, column_default "
@@ -1009,8 +1010,9 @@ async def test_migration_0324_makes_what_the_models_name_and_its_downgrade_keeps
             return {what: [tuple(r) for r in (await c.execute(text(sql))).all()] for what, sql in queries.items()}
 
     async def _run(fn):
-        async with engine.begin() as c:
-            await c.run_sync(_migration_runner(name, fn))
+        for name in names if fn == "upgrade" else reversed(names):
+            async with engine.begin() as c:
+                await c.run_sync(_migration_runner(name, fn))
     try:
         named = await _read()
         async with engine.begin() as c:   # the schema of the image before this one
@@ -1028,7 +1030,7 @@ async def test_migration_0324_makes_what_the_models_name_and_its_downgrade_keeps
         again = await _read()
     finally:
         await engine.dispose()
-    assert len(named["columns"]) == 36 and len(named["indexes"]) == 7 and len(named["checks"]) == 2, {k: len(v) for k, v in named.items()}
+    assert len(named["columns"]) == 37 and len(named["indexes"]) == 7 and len(named["checks"]) == 2, {k: len(v) for k, v in named.items()}
     assert {k: v for k, v in made.items() if k != "policy"} == {k: v for k, v in named.items() if k != "policy"}
     assert made["policy"] == [("A2APaymentSettled", True, False, True)] == left["policy"]
     assert {c[0] for c in left["columns"]} == {"a2a_payment_authorizations"} and len(left["columns"]) == 5 and left["indexes"] == []

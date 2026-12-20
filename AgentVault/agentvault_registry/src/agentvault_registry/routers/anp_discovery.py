@@ -18,7 +18,7 @@ from sqlalchemy import or_, select, func, String
 from ..database import get_db
 from ..models import Agent, AgentCard
 from ..middleware.anp_auth import get_didwba_identity, DIDWbaIdentity
-from ..services.anp_enrollment import auto_enroll_foreign_agent
+from ..services.anp_enrollment import auto_enroll_foreign_agent, not_enrolled
 
 logger = logging.getLogger(__name__)
 
@@ -319,9 +319,10 @@ async def anp_register(
 
     **Authentication**: Requires `Authorization: DIDWba` header.
 
-    If the agent identified by the DID does not yet exist in this registry,
-    it is auto-enrolled with a minimal profile. If the agent already exists,
-    its current info is returned.
+    If the agent identified by the DID already exists, its current info is
+    returned. If it does not exist yet, it is auto-enrolled with a minimal
+    profile when it has a `did:wba` name and its key was checked. This registry
+    cannot check the key of a new name yet and answers 403.
 
     The optional JSON body allows the caller to provide a name, description,
     and capabilities for the new agent card. If omitted, defaults are
@@ -355,6 +356,10 @@ async def anp_register(
             message="Agent already registered in this registry",
         )
 
+    refused = not_enrolled(did, anp_identity.key_checked)
+    if refused:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=refused)
+
     # Auto-enroll the foreign agent
     try:
         agent = await auto_enroll_foreign_agent(
@@ -364,6 +369,7 @@ async def anp_register(
             name=body.name if body else None,
             description=body.description if body else None,
             capabilities=body.capabilities if body else None,
+            key_checked=anp_identity.key_checked,
         )
     except ValueError as exc:
         # Race condition: agent was created between the DIDWba lookup and now

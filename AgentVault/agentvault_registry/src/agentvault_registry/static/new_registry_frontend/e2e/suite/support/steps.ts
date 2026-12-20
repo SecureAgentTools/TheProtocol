@@ -37,6 +37,24 @@ export function cleanError(e: unknown): string {
   return clip(head)
 }
 
+/** A check that failed: its name and what it said (the row's own text: cleanError, no colour and no call log). */
+export interface FailedCheck { name: string; said: string }
+
+/** How much of what a check said the thrown message carries: the first part, which holds the cause. */
+const SAID_IN_MESSAGE = 240
+
+/**
+ * What assertChecks throws: the names on the first line, as before, then one line for each of the first 12 failed
+ * checks with the first part of what it said, so the cause is readable wherever the thrown message is recorded (the
+ * reporter's note and the flaky row of a lifecycle that failed once and passed on its retry keep this text and nothing
+ * of the failed attempt's rows). Only what cleanError left of the message is used, clipped the same way.
+ */
+export function failedChecksMessage(failed: FailedCheck[]): string {
+  const shown = failed.slice(0, 12)
+  return [`${failed.length} check(s) failed: ${shown.map((f) => f.name).join(', ')}`,
+    ...shown.map((f) => `${f.name}: ${clip(f.said, SAID_IN_MESSAGE)}`)].join('\n')
+}
+
 /** What a step returns when it ran and found that it measured nothing (the reason becomes the row's skip reason):
  *  the row is NOT MEASURED, never a pass. */
 export class NotMeasuredHere {
@@ -81,7 +99,7 @@ export class Steps {
     }
   }
 
-  private failedChecks: string[] = []
+  private failedChecks: FailedCheck[] = []
 
   /**
    * A check that records its row and lets the lifecycle go on: a sweep visits every page even when one fails. Call
@@ -91,16 +109,14 @@ export class Steps {
     try {
       await this.run(name, tier, fn)
       return true
-    } catch {
-      this.failedChecks.push(name)
+    } catch (e) {
+      this.failedChecks.push({ name, said: cleanError(e) })
       return false
     }
   }
 
   assertChecks(): void {
-    if (this.failedChecks.length) {
-      throw new Error(`${this.failedChecks.length} check(s) failed: ${this.failedChecks.slice(0, 12).join(', ')}`)
-    }
+    if (this.failedChecks.length) throw new Error(failedChecksMessage(this.failedChecks))
   }
 
   /** A step the run did not measure, with the reason. Never a pass. */

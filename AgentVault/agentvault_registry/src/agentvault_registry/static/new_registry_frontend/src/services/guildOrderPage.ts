@@ -6,6 +6,7 @@
  * the order and its spec, the bids, the hand-in, the verification, escrow and settlement, the room, the history.
  */
 import { roleOn, type GuildRole } from './guildActions'
+import { payloadOf } from './guild/disputeOf'
 import { typedAmount } from './money/typedAmount'
 
 export interface OrderRead {
@@ -28,10 +29,13 @@ export interface OrderSections {
   deadline: string | null
   bids: { open: any[]; awarded: any | null; others: any[] }
   handIn: { state: 'none' | 'withheld' | 'present'; deliverable: any | null }
-  verification: { state: 'not-yet' | 'waiting' | 'accepted' | 'disputed' | 'ruled' | 'ended' }
+  /** `undecided`: the work was handed in and nobody judged it, as when an administrator ends an order nobody can pay (V0687 87-TG) */
+  verification: { state: 'not-yet' | 'waiting' | 'accepted' | 'disputed' | 'ruled' | 'ended' | 'undecided' }
   money: { outcome: 'held' | 'paid' | 'refunded' | 'ruled'; escrowed: string; fee: string; settledAt: string | null; note: string;
            /** who a paid order paid: the worker, or the organization's treasury on a firm order */ payee: 'worker' | 'firm';
            /** a ruling's split, as the settled event states it; null for any other end */ split: { worker: string; poster: string } | null }
+  /** an administrator's act ended the order, with the reason they gave for its history; null for any other end */
+  endedBy: { reason: string } | null
   room: string | null
   history: Array<{ seq: number; type: string; actor: string; at: string; payload: any }>
 }
@@ -48,6 +52,14 @@ function rulingOf(events: any[]): { worker: string; poster: string } | null {
   return null
 }
 
+/** V0687 87-TG: an administrator's act ended a delivered order nobody could pay (services/treaty_held). The order's last claim says so: the payment's
+ *  (settling), the split's that closes a dispute without a ruling (resolving, its reason in `note`), or the return (cancelled). */
+function endedByAct(events: any[]): { reason: string } | null {
+  const claim = payloadOf(events.filter((e) => ['settling', 'resolving', 'cancelled'].includes(String(e?.event_type)))
+    .sort((a, b) => Number(b.seq) - Number(a.seq))[0])
+  return claim.via === 'treaty_held' ? { reason: String(claim.reason || claim.note || '') } : null
+}
+
 /** The order's problem with a bid price, or '': an amount above zero, and not over the bounty (the board's rule, services/money/typedAmount). */
 export function bidPriceProblem(price: unknown, bounty: unknown): 'amount' | 'over' | '' {
   if (!typedAmount(price as any)) return 'amount'
@@ -61,14 +73,18 @@ export function orderSections(read: OrderRead, myDid: string | null | undefined)
   const names = read.names || {}
   const handIn: OrderSections['handIn'] = o.deliverable_withheld ? { state: 'withheld', deliverable: null }
     : o.deliverable ? { state: 'present', deliverable: o.deliverable } : { state: 'none', deliverable: null }
-  const split = status === 'settled' || status === 'settling' ? rulingOf(read.events || []) : null
+  const ended = status === 'cancelled' || status === 'expired'
+  const endedBy = ended || ['settled', 'settling', 'resolving'].includes(status) ? endedByAct(read.events || []) : null
+  const paidAs = status === 'settled' || status === 'settling' ? rulingOf(read.events || []) : null
+  const split = endedBy ? null : paidAs
   let verification: OrderSections['verification']['state'] = 'not-yet'
   if (status === 'submitted') verification = 'waiting'
   else if (split) verification = 'ruled'
+  else if (endedBy || (ended && handIn.state !== 'none')) verification = 'undecided'
   else if (status === 'settled' || status === 'settling') verification = 'accepted'
   else if (status === 'disputed' || status === 'resolving') verification = 'disputed'
   else if (status === 'resolved') verification = 'ruled'
-  else if (status === 'cancelled' || status === 'expired') verification = 'ended'
+  else if (ended) verification = 'ended'
   const money: OrderSections['money'] = { outcome: 'held', escrowed: '', fee: '', settledAt: null, note: '', payee: o.payee_org_id ? 'firm' : 'worker', split }
   if (HELD.has(status)) {
     money.escrowed = String(o.bounty ?? '')
@@ -77,10 +93,10 @@ export function orderSections(read: OrderRead, myDid: string | null | undefined)
     money.outcome = 'ruled'
     money.settledAt = o.settled_at ?? null
   } else if (status === 'settled') {
-    money.outcome = 'paid'
+    money.outcome = paidAs && Number(paidAs.worker) === 0 ? 'refunded' : 'paid'
     money.fee = String(o.fee_charged ?? '')
     money.settledAt = o.settled_at ?? null
-  } else if (status === 'cancelled' || status === 'expired') {
+  } else if (ended) {
     money.outcome = 'refunded'
   } else if (status === 'resolved') {
     money.outcome = 'ruled'
@@ -102,6 +118,7 @@ export function orderSections(read: OrderRead, myDid: string | null | undefined)
     handIn,
     verification: { state: verification },
     money,
+    endedBy,
     room: o.announce_conversation_id ? String(o.announce_conversation_id) : null,
     history: events.map((e) => ({
       seq: Number(e.seq), type: String(e.event_type), at: String(e.created_at || ''), payload: e.payload ?? null,

@@ -32,6 +32,7 @@ vi.mock('@/composables/useThisDeviceApproval', async () => {
       return {
         canSign,
         known,
+        mayHoldKey: ref(false),
         check: h.check.mockImplementation(async () => { canSign.value = h.canSign; known.value = h.known; return h.canSign }),
         approve: h.devApprove,
       }

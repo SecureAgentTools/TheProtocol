@@ -24,6 +24,7 @@ const h = vi.hoisted(() => ({
   pending: vi.fn(),
   enroll: vi.fn(),
   serverEnrol: null as any,
+  sign: vi.fn(),
 }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAdmin: false, user: { developer_id: 1 }, token: 'tok' }) }))
 vi.mock('@/services/api/agents', () => ({ agentApi: { getMyAgents: vi.fn().mockResolvedValue([]) } }))
@@ -38,7 +39,7 @@ vi.mock('@/composables/usePocketLock', async () => {
   h.serverEnrol = serverEnrol
   return {
     usePocketLock: () => ({ enabled: ref(true), enroll: h.enroll, disable: vi.fn(() => ({ ok: true })), verify: vi.fn(), serverEnrol }),
-    pocketCredentialId: () => h.localCred,
+    pocketCredentialId: () => h.localCred, noteConfirmKey: vi.fn(), forgetConfirmKey: vi.fn(),
   }
 })
 vi.mock('@/services/api/liability', () => ({
@@ -51,7 +52,7 @@ vi.mock('@/composables/useDeviceSigner', () => ({
   useDeviceSigner: () => ({
     supported: true,
     platformAvailable: vi.fn(async () => { if (h.platform === 'throws') throw new Error('no'); return h.platform }),
-    sign: vi.fn(),
+    sign: h.sign,
   }),
 }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: {}, path: '/pocket/approvals' }), useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }))
@@ -74,8 +75,18 @@ const DESK = { id: 5, label: 'Office desk', form: 'desk', webauthn_credential_id
   removal: { id: 'rm_1', kind: 'by_code', via: 'totp', requested_at: '2026-12-11T10:00:00Z', due_at: '2026-12-12T10:00:00Z' } }
 const PHONE = { id: 6, label: 'Pixel 9', platform: 'android', webauthn_credential_id: 'P9', webauthn_enrolled: true }
 
+/** V0687 87-FP: a device whose app has no note of a key, on an account that has enrolled keys, looks for its own before
+ *  enrolling is offered: here the browser answers that none of the account's keys is on this device. */
+async function noneAnswers(w: ReturnType<typeof mount>) {
+  await w.find('[data-testid="pa-look"]').trigger('click')
+  await flushPromises()
+  await new Promise((r) => setTimeout(r, 0))
+  await flushPromises()
+}
+
 describe("Pocket's Approvals, beside Enable signing", () => {
   beforeEach(() => {
+    h.sign.mockReset().mockRejectedValue(Object.assign(new Error('not allowed'), { name: 'NotAllowedError' }))
     h.localCred = null
     h.devices = [DESK, PHONE]
     h.platform = true
@@ -84,6 +95,10 @@ describe("Pocket's Approvals, beside Enable signing", () => {
 
   it('names the enrolled devices that approve this one, with what, and that each ask counts', async () => {
     const w = await open()
+    // the look comes first, and the text about the other devices is not said until nothing was found
+    expect(w.find('[data-testid="pa-enrol"]').exists()).toBe(false)
+    expect(w.find('[data-testid="pa-enrol-approvers"]').exists()).toBe(false)
+    await noneAnswers(w)
     expect(w.find('[data-testid="pa-enrol"]').exists()).toBe(true)
     const note = w.find('[data-testid="pa-enrol-approvers"]')
     expect(note.exists()).toBe(true)
@@ -113,6 +128,7 @@ describe("Pocket's Approvals, beside Enable signing", () => {
   it('a browser that will not say keeps the button (it asks at the press, as before)', async () => {
     h.platform = 'throws'
     const w = await open()
+    await noneAnswers(w)
     expect(w.find('[data-testid="pa-enrol"]').exists()).toBe(true)
     expect(w.find('[data-testid="pa-no-platform"]').exists()).toBe(false)
     w.unmount()
@@ -129,6 +145,7 @@ describe("Pocket's Approvals, beside Enable signing", () => {
 
 describe('after a press of Enable signing: what the registry answered', () => {
   beforeEach(() => {
+    h.sign.mockReset().mockRejectedValue(Object.assign(new Error('not allowed'), { name: 'NotAllowedError' }))
     h.localCred = null
     h.devices = [DESK, PHONE]
     h.platform = true
@@ -139,6 +156,7 @@ describe('after a press of Enable signing: what the registry answered', () => {
     h.enroll.mockReset().mockImplementation(async () => { h.serverEnrol.value = { state, note }; return true })
   async function press() {
     const w = await open()
+    await noneAnswers(w)
     await w.find('[data-testid="pa-enrol"]').trigger('click')
     await flushPromises()
     return w

@@ -34,6 +34,7 @@ from agentvault_registry import models, schemas, security
 from agentvault_registry.database import get_db
 from agentvault_registry.event_emitter import get_event_emitter
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
+from agentvault_registry.services import act_words
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +98,9 @@ async def _emit_admin_action(
 
     Never raises — audit emission failure should not block the admin action.
     Event policies are seeded by migration 0009; skip_in_projection=true.
+
+    V0687 87-EV: an act that came with typed words names the audit log's row of them (`audit_id`, act_words.keep) and the
+    people by their accounts' ids alone.
     """
     try:
         emitter = get_event_emitter()
@@ -107,6 +111,8 @@ async def _emit_admin_action(
         }
         if data:
             payload.update(data)
+            if data.get(act_words.AUDIT_ID):
+                payload.pop("actor_email", None)
         await emitter.emit(
             event_type=event_type,
             aggregate_id=f"developer:{target_developer_id}",
@@ -437,6 +443,9 @@ async def suspend_developer(
     # no linked account queues nothing, and a failure to queue is logged and never blocks the act
     from agentvault_registry.services.repo_accounts import enqueue_in
     await enqueue_in(db, developer_id, "pause", f"developer_suspended by admin {admin.id}")
+    audit_id = act_words.keep(db, action="developer.suspended", actor=act_words.administrator(admin), target_type="developer",
+                              target_id=developer_id, words={"reason": body.reason}, severity="warning",
+                              cascade_count=len(cascade_summary))
     await db.commit()
     logger.warning(
         f"[AdminDevelopers] Developer {developer_id} SUSPENDED by admin {admin.id} ({email_for_log(admin.email)}): {body.reason}"
@@ -446,8 +455,7 @@ async def suspend_developer(
         target_developer_id=developer_id,
         actor=admin,
         data={
-            "reason": body.reason,
-            "target_email": dev.email,
+            "audit_id": audit_id,
             "cascade_count": len(cascade_summary),
             "cascade_results": cascade_summary[:50],  # cap so EventStore payload doesn't bloat
         },
@@ -548,6 +556,9 @@ async def reinstate_developer(
     # no linked account queues nothing, and a failure to queue is logged and never blocks the act
     from agentvault_registry.services.repo_accounts import enqueue_in
     await enqueue_in(db, developer_id, "restore", f"developer_reinstated by admin {admin.id}")
+    audit_id = act_words.keep(db, action="developer.reinstated", actor=act_words.administrator(admin), target_type="developer",
+                              target_id=developer_id, words={"prior_reason": prior_reason}, cascade_count=len(cascade_summary),
+                              kept_suspended=kept_suspended)
     await db.commit()
     logger.info(
         f"[AdminDevelopers] Developer {developer_id} REINSTATED by admin {admin.id} ({email_for_log(admin.email)})"
@@ -557,8 +568,7 @@ async def reinstate_developer(
         target_developer_id=developer_id,
         actor=admin,
         data={
-            "target_email": dev.email,
-            "prior_reason": prior_reason,
+            "audit_id": audit_id,
             "cascade_count": len(cascade_summary),
             "cascade_results": cascade_summary[:50],
             "kept_suspended": kept_suspended,
@@ -683,6 +693,8 @@ async def disable_2fa(
     dev.two_fa_last_failure = None
     # trusted_devices intentionally kept — user may still trust this device after re-enrolling
 
+    audit_id = act_words.keep(db, action="developer.2fa_disabled", actor=act_words.administrator(admin), target_type="developer",
+                              target_id=developer_id, words={"reason": body.reason}, severity="warning")
     await db.commit()
     logger.warning(
         f"[AdminDevelopers] 2FA DISABLED for developer {developer_id} ({email_for_log(dev.email)}) by admin {admin.id}: {body.reason}"
@@ -691,7 +703,7 @@ async def disable_2fa(
         event_type="DeveloperDisable2FA",
         target_developer_id=developer_id,
         actor=admin,
-        data={"target_email": dev.email, "reason": body.reason},
+        data={"audit_id": audit_id},
     )
 
     # §NOTIFV2 security.2fa_changed — call site 3 of 3 (admin force-disable). The OWNER is told,
@@ -866,6 +878,8 @@ async def gift_provisioning(
 
     dev.provisioning_unlocked_until = new_unlocked_until
     dev.provisioning_months_total = (dev.provisioning_months_total or 0) + body.months
+    audit_id = act_words.keep(db, action="developer.provisioning_gifted", actor=act_words.administrator(admin),
+                              target_type="developer", target_id=dev.id, words={"reason": body.reason}, months=body.months)
     await db.commit()
 
     # Audit-emit so the gift is traceable. Non-fatal on emit failure.
@@ -875,10 +889,9 @@ async def gift_provisioning(
         actor=admin,
         data={
             "months_gifted": body.months,
-            "reason": body.reason,
+            "audit_id": audit_id,
             "new_unlocked_until": new_unlocked_until.isoformat(),
             "new_months_total": dev.provisioning_months_total,
-            "target_email": dev.email,
         },
     )
 
@@ -975,6 +988,9 @@ async def delete_developer(
     # no linked account queues nothing, and a failure to queue is logged and never blocks the act
     from agentvault_registry.services.repo_accounts import enqueue_in
     await enqueue_in(db, developer_id, "close", f"developer_deleted by admin {admin.id}")
+    audit_id = act_words.keep(db, action="developer.deleted", actor=act_words.administrator(admin), target_type="developer",
+                              target_id=developer_id, words={"reason": body.reason}, severity="warning",
+                              unlisted_cards=unlisted_cards)
     await db.commit()
     logger.warning(
         f"[AdminDevelopers] Developer {developer_id} ({email_for_log(original_email)}) SOFT-DELETED by admin {admin.id}: {body.reason}"
@@ -983,8 +999,7 @@ async def delete_developer(
         event_type="DeveloperDeleted",
         target_developer_id=developer_id,
         actor=admin,
-        data={"target_email": original_email, "reason": body.reason,
-              "unlisted_cards": unlisted_cards},
+        data={"audit_id": audit_id, "unlisted_cards": unlisted_cards},
     )
 
     # §NOTIFV2 (2026-07-27): the third account-lifecycle path. This function also sets
@@ -1146,11 +1161,12 @@ async def get_developer_activity(
                     logger.warning(f"[AdminDevelopers] EventStore activity fetch returned {resp.status}")
                     return []
                 body = await resp.json()
-                if isinstance(body, list):
-                    return body[:limit]
-                if isinstance(body, dict) and "events" in body:
-                    return body["events"][:limit]
-                return []
+                if isinstance(body, dict):
+                    body = body.get("events")
+                if not isinstance(body, list):
+                    return []
+                # V0687 87-EV: what was typed in an act is in the audit log, shown beside the event that names its row
+                return await act_words.beside(body[:limit], db=db)
     except Exception as e:
         logger.warning(f"[AdminDevelopers] EventStore activity fetch failed: {e}")
         return []

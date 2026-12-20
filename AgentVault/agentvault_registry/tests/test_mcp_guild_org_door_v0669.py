@@ -130,6 +130,13 @@ def test_the_other_tools_send_their_routes_request(sent):
     assert orgs.OrgWorkAwardIn(**got[0][1]) and orgs.OrgWorkVerifyIn(**got[2][1]) and oc.OrgHeldPayoutIn(**got[5][1]) and oc.OrgOrderCancelIn(**got[3][1])
 
 
+def test_an_agent_that_has_looked_at_the_workers_account_says_so(sent):
+    """V0687 87-SP2: `checked` is sent only when it is said."""
+    run(G.guild_org_end_held_payout(auth(), org_id=ORG, order_id=OID, ending="return", checked=True))
+    assert sent[-1][1] == {"ending": "return", "checked": True} and oc.OrgHeldPayoutIn(**sent[-1][1]).checked is True
+    assert oc.OrgHeldPayoutIn(ending="return").checked is False
+
+
 def test_a_missing_id_or_key_is_refused_before_any_request_and_an_agent_token_is_required(sent):
     assert "error" in run(G.guild_org_post(auth(), org_id=ORG, idempotency_key="", title="t", bounty="6"))
     assert "error" in run(G.guild_org_post(auth(), org_id="", idempotency_key="k", title="t", bounty="6"))

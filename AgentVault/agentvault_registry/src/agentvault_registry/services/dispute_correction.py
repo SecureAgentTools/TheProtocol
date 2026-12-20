@@ -2,8 +2,9 @@
 
 An administrator corrects a ruling: the record's ruling becomes the corrected one; the reputation changes the old
 ruling made are reversed, and the enforcement actions it opened are marked reversed (the offense leaves the count, the
-escalation level follows the offenses that remain); the corrected ruling's reputation rule is applied; why is required
-and kept (dispute_corrections), told to both parties and to the ledger (DisputeRulingCorrected).
+escalation level follows the offenses that remain); the corrected ruling's reputation rule is applied; why is required,
+kept (dispute_corrections) and told to both parties. The ledger hears of the correction (DisputeRulingCorrected) and
+not why.
 
 A correction moves no money: the escrow of a Guild order or a contract settled when it settled, and a correction does
 not re-split it. Two effects it reports instead of undoing, because undoing them is its own decision:
@@ -352,14 +353,15 @@ async def _run(db: AsyncSession, corr, d) -> Dict[str, Any]:
 
 async def _tell(dispute_id: int, complainant: str, defendant: str, old: str, new_ruling: str, note: str, cid: int,
                 by: Optional[int], at: str, n_rep: int, n_enf: int) -> None:
-    """The ledger line and both parties' notice, after the close's commit; best effort, never raises."""
+    """The ledger line and both parties' notice, after the close's commit; best effort, never raises. Why it was
+    corrected is in the notice and on the record, not in the ledger line: anyone reads the event store's feed."""
     import asyncio as _aio
     try:
         from ..event_emitter import get_event_emitter
         await get_event_emitter().emit(
             event_type="DisputeRulingCorrected", aggregate_id=f"dispute:{dispute_id}", aggregate_type="Dispute",
             data={"dispute_id": dispute_id, "correction_id": cid, "from_ruling": old, "to_ruling": new_ruling,
-                  "note": note, "corrected_by": by, "corrected_at": at,
+                  "corrected_by": by, "corrected_at": at,
                   "reputation_reversed": n_rep, "enforcement_reversed": n_enf})
     except Exception as e:  # noqa: BLE001 — the correction stands; the ledger line is logged as missing
         logger.error("DisputeRulingCorrected for dispute %s not emitted: %s", dispute_id, e)

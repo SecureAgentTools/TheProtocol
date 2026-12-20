@@ -52,6 +52,7 @@ from ..models import (
 )
 from ..config import settings
 from ..core.base_network_params import DriftSeverity, GRACE_PERIOD_HOURS
+from ..core.peer_credentials import SECRET, PeerAddress, is_partner, partner_refusal, peer_headers
 from ..services.federation_compliance_monitor import get_federation_compliance_monitor
 from ..event_emitter import get_event_emitter
 
@@ -191,7 +192,8 @@ class CompliancePoller:
             peers_result = await db.execute(
                 select(PeerRegistry).where(PeerRegistry.status == "ACTIVE")
             )
-            peers = peers_result.scalars().all()
+            # V0687 87-TG: a registry of a partner network follows its own root's policy; it is not compared with this one
+            peers = [p for p in peers_result.scalars().all() if not is_partner(p)]
 
             if not peers:
                 logger.info("[CompliancePoller] No active peers to poll.")
@@ -384,13 +386,16 @@ class CompliancePoller:
         strings are the ones _poll_peer has always passed to _handle_poll_failure, so the
         failure accounting is byte-identical; the fetch is separate only so the baseline path
         (§TRUSTCHAIN) reads a peer the same way the drift path does — one dial, two readers.
-        Raises httpx transport errors to the caller, which classifies them.
+        Raises httpx transport errors to the caller, which classifies them. A registry of a
+        partner network is not asked: the reason says so.
         """
+        refused = partner_refusal(peer, "a policy check")
+        if refused:
+            return None, refused
         base_url = peer.base_url.rstrip("/")
         url = f"{base_url}/api/v1/federation/policy-compliance"
 
         client_config: Dict[str, Any] = {"timeout": 10.0}
-        extra_headers: Dict[str, str] = {}
 
         if base_url.startswith("https://"):
             cert_config = svid_client.get_client_cert_config(target_url=url)
@@ -402,14 +407,7 @@ class CompliancePoller:
                     f"{peer.name} — poll will likely 401/403"
                 )
         else:
-            our_spiffe_id = svid_client.get_spiffe_id() or ""
-            fed_secret = os.environ.get("FEDERATION_INTERNAL_SECRET", "")
-            extra_headers = {
-                "X-Federation-Secret": fed_secret,
-                "X-Federation-SPIFFE-ID": our_spiffe_id,
-            }
-        if extra_headers:
-            client_config["headers"] = extra_headers
+            client_config["headers"] = peer_headers(PeerAddress(base_url, peer), SECRET, blanks=True)
 
         async with httpx.AsyncClient(**client_config) as client:
             response = await client.get(url)
@@ -680,6 +678,9 @@ class CompliancePoller:
 
             if peer.status != "ACTIVE":
                 return {"status": "skipped", "detail": f"peer status={peer.status}"}
+            refused = partner_refusal(peer, "a policy check")
+            if refused:
+                return {"status": "skipped", "detail": refused}
 
             compliance_result = await db.execute(
                 select(FederatedRegistryCompliance).where(
@@ -729,6 +730,9 @@ class CompliancePoller:
             peer = (await db.execute(select(PeerRegistry).where(PeerRegistry.id == peer_id))).scalar_one_or_none()
             if peer is None or peer.status != "ACTIVE":
                 return {"status": "skipped", "detail": "peer missing or not ACTIVE"}
+            refused = partner_refusal(peer, "a policy check")
+            if refused:
+                return {"status": "skipped", "detail": refused}
             existing = (await db.execute(
                 select(FederatedRegistryCompliance).where(
                     FederatedRegistryCompliance.peer_registry_id == peer_id

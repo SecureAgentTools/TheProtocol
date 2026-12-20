@@ -21,6 +21,7 @@ from .. import models
 from ..config import settings
 from ..crud import crud_peer_registry
 from ..database import get_db, AsyncSessionLocal
+from ..core.peer_credentials import EITHER, LICENCE, PeerAddress, peer_headers
 from ..identity import svid_client
 from ..services.bayesian_trust import derived_trust_for, refresh_derived_trust
 from ._worker_base import BackgroundWorker
@@ -291,6 +292,7 @@ _LAST_CYCLE_STATS: Dict[str, Any] = {
     "backoff_skipped": 0,       # §2026-07-26 peers deliberately not called this cycle
     "watermark_skipped": 0,     # §FEDSYNC-V2 peers with nothing newer than our cursor
     "cycle_error": None,        # cycle-level fatal error message
+    "agent_card_copy": None,    # V0687 87-PC: "ran" | "no_peers" | "all_held_back"
 }
 
 
@@ -936,13 +938,13 @@ async def peer_fetch_json(peer, path: str) -> Tuple[int, Any]:
     # registry (measured on V0478: both sandbox operators got 401 asking their parent for their licence). The card
     # pull's address stays as the fallback for a peer the mTLS lane cannot reach at all.
     from agentvault_registry.routers.teg_integration import _to_internal_mtls_url, _to_registry_dialable_url
-    first = await _peer_get_json(_to_internal_mtls_url(base) + path)
+    first = await _peer_get_json(PeerAddress(_to_internal_mtls_url(base) + path, peer))
     if first[0] != 0:
         return first
     alt = _to_registry_dialable_url(base) + path
     if alt == _to_internal_mtls_url(base) + path:
         return first
-    return await _peer_get_json(alt)
+    return await _peer_get_json(PeerAddress(alt, peer))
 
 
 async def _peer_get_json(url: str) -> Tuple[int, Any]:
@@ -955,12 +957,7 @@ async def _peer_get_json(url: str) -> Tuple[int, Any]:
                 return 0, {"error": "no mTLS client certificate available"}
             cfg.update(cert_cfg)
         else:
-            fed_license = os.environ.get("FEDERATION_LICENSE_KEY", "")
-            if fed_license:
-                headers["X-Federation-License"] = fed_license
-            else:
-                headers["X-Federation-Secret"] = os.environ.get("FEDERATION_INTERNAL_SECRET", "")
-                headers["X-Federation-SPIFFE-ID"] = svid_client.get_spiffe_id() or ""
+            headers = peer_headers(url, EITHER, blanks=True)
         async with httpx.AsyncClient(**cfg) as client:
             r = await client.get(url, headers=headers)
         try:
@@ -1656,6 +1653,7 @@ class FederationSyncWorker(BackgroundWorker):
             "error_count": 0,
             "watermark_skipped": 0,
             "cycle_error": None,
+            "agent_card_copy": None,       # V0687 87-PC: "ran" | "no_peers" | "all_held_back": nothing to copy from is neither an error nor a success
         })
         registry_label = _fed_registry_label()
         if FEDERATION_SYNC_CYCLE_TOTAL is not None:
@@ -1708,8 +1706,11 @@ class FederationSyncWorker(BackgroundWorker):
                 active_peers = await crud_peer_registry.list_active_peer_registries_all(db, skip=0, limit=1000)
 
                 if not active_peers:
-                    logger.info("No active peer registries to sync with")
-                    return
+                    # V0687 87-PC: nothing to COPY agent cards from (a frame of a partner root is never copied from, on purpose). The cycle goes on:
+                    # the registry cards, the own-row pass and the licence cycle below are not about copying, and a registry whose only peer is
+                    # a treaty partner needs them (its row stayed PENDING and read NEVER_SYNCED without them).
+                    _LAST_CYCLE_STATS["agent_card_copy"] = "no_peers"
+                    logger.info("No active peer registries to copy agent cards from: the registry cards, the own-row pass and the licence cycle still run")
 
                 # Option D-light Phase D6 (2026-04-21): skip peers whose federation
                 # license is not active. Existing cached agent cards remain locally
@@ -1779,11 +1780,14 @@ class FederationSyncWorker(BackgroundWorker):
                         len(_unfed), ", ".join(f"{getattr(p, 'name', '?')} ({getattr(p, 'trust_domain', '?')})" for p in _unfed),
                     )
                     active_peers = [p for p in active_peers if p not in _unfed]
-                if not active_peers:
-                    logger.info("No license-active peer registries to sync with")
-                    return
+                if not active_peers and _all_active_rows:
+                    # V0687 87-PC: every peer is held back by its licence: the cards and the licence cycle still run, or such a state could never end
+                    _LAST_CYCLE_STATS["agent_card_copy"] = "all_held_back"
+                    logger.info("No license-active peer registries to copy agent cards from: the registry cards, the own-row pass and the licence cycle still run")
 
-                logger.info(f"Syncing with {len(active_peers)} peer registries")
+                if active_peers:
+                    _LAST_CYCLE_STATS["agent_card_copy"] = "ran"
+                    logger.info(f"Syncing with {len(active_peers)} peer registries")
                 
                 # Sync with each peer concurrently
                 # §2026-06-15 BOUNDED fan-out — cap concurrent peer syncs to
@@ -1857,29 +1861,31 @@ class FederationSyncWorker(BackgroundWorker):
                 _LAST_CYCLE_STATS["backoff_skipped"] = backoff_skipped
                 _LAST_CYCLE_STATS["watermark_skipped"] = watermark_skipped
 
-                logger.info(
-                    f"Federation sync cycle completed: {success_count}/{len(active_peers)} successful"
-                    + (f" ({watermark_skipped} watermark-quiet)" if watermark_skipped else "")
-                    + (f" ({backoff_skipped} skipped by card-pull backoff)" if backoff_skipped else "")
-                )
+                if active_peers:          # V0687 87-PC: nothing copied is not "0 of 0 successful"
+                    logger.info(
+                        f"Federation sync cycle completed: {success_count}/{len(active_peers)} successful"
+                        + (f" ({watermark_skipped} watermark-quiet)" if watermark_skipped else "")
+                        + (f" ({backoff_skipped} skipped by card-pull backoff)" if backoff_skipped else "")
+                    )
 
                 # A1 (2026-07-24): federation.sync_completed was subscribable but
                 # never fired. Broadcast one event per sweep with the cycle stats.
                 try:
                     import asyncio as _aio
                     from agentvault_registry.background_tasks.reactor_helpers import dispatch_webhook_event
-                    _aio.create_task(dispatch_webhook_event(
-                        "federation.sync_completed",
-                        {"active_peers": len(active_peers),
-                         "success_count": success_count,
-                         "error_count": error_count,
-                         "license_gated_skipped": skipped,
-                         "backoff_skipped": backoff_skipped},
-                        source_label="federation.sync_cycle"))
+                    if active_peers:      # V0687 87-PC: a sweep that copied nothing is not a completed sweep
+                        _aio.create_task(dispatch_webhook_event(
+                            "federation.sync_completed",
+                            {"active_peers": len(active_peers),
+                             "success_count": success_count,
+                             "error_count": error_count,
+                             "license_gated_skipped": skipped,
+                             "backoff_skipped": backoff_skipped},
+                            source_label="federation.sync_cycle"))
                 except Exception:
                     pass
 
-                if _FED_PROM_AVAILABLE:
+                if _FED_PROM_AVAILABLE and active_peers:      # V0687 87-PC: no peers to copy from is not a success
                     import time as _time
                     FEDERATION_SYNC_LAST_SUCCESS_TIMESTAMP.labels(
                         registry=_fed_registry_label()
@@ -1887,13 +1893,15 @@ class FederationSyncWorker(BackgroundWorker):
 
                 # SF-5A (SEC-20): recompute each peer's trust value from its record (the one derivation,
                 # services/bayesian_trust.derived_trust), inactivity pull included
-                await self._refresh_derived_trust(db, active_peers)
+                if active_peers:
+                    await self._refresh_derived_trust(db, active_peers)
                 # §2026-06-21 idle-in-txn fix: flush any recompute writes + release the
                 # connection before the next (network) pass.
                 await db.commit()
 
                 # SF-5B: Sync the derived bayesian_discount to EventStore for trust-weighted voting
-                await self._sync_trust_to_eventstore(db, active_peers)
+                if active_peers:
+                    await self._sync_trust_to_eventstore(db, active_peers)
 
                 # Registry Card v0.3.1 sync (§pass60.4, 2026-05-21) — DECOUPLED pass.
                 # RC iterates ALL active peers regardless of parent_registry_id (chain
@@ -2164,20 +2172,8 @@ class FederationSyncWorker(BackgroundWorker):
                 return False
         else:
             # HTTP mode: try federation license first, fall back to internal secret
-            fed_license = os.environ.get("FEDERATION_LICENSE_KEY", "")
-            if fed_license:
-                extra_headers = {"X-Federation-License": fed_license}
-                logger.info(f"Using federation license for sync with {peer.name} (HTTP)")
-            else:
-                fed_secret = os.environ.get(
-                    "FEDERATION_INTERNAL_SECRET",
-                    ""
-                )
-                extra_headers = {
-                    "X-Federation-Secret": fed_secret,
-                    "X-Federation-SPIFFE-ID": our_spiffe_id
-                }
-                logger.info(f"Using internal auth for sync with {peer.name} (HTTP)")
+            extra_headers = peer_headers(PeerAddress(sync_url, peer), EITHER, spiffe_id=our_spiffe_id, blanks=True)
+            logger.info(f"Using {', '.join(extra_headers) or 'no header'} for sync with {peer.name} (HTTP)")
         
         if extra_headers:
             client_config['headers'] = extra_headers
@@ -2871,9 +2867,7 @@ class FederationSyncWorker(BackgroundWorker):
                     )
                     continue
             else:
-                fed_license = os.environ.get("FEDERATION_LICENSE_KEY", "")
-                if fed_license:
-                    extra_headers = {"X-Federation-License": fed_license}
+                extra_headers = peer_headers(PeerAddress(fanout_url, parent), LICENCE)
             if extra_headers:
                 client_config['headers'] = extra_headers
 
@@ -3273,15 +3267,7 @@ class FederationSyncWorker(BackgroundWorker):
                 logger.warning("[RegistryCardSync] peer=%s no mTLS cert available; skip", peer.name)
                 return False
         else:
-            fed_license = os.environ.get("FEDERATION_LICENSE_KEY", "")
-            if fed_license:
-                extra_headers = {"X-Federation-License": fed_license}
-            else:
-                fed_secret = os.environ.get("FEDERATION_INTERNAL_SECRET", "")
-                extra_headers = {
-                    "X-Federation-Secret": fed_secret,
-                    "X-Federation-SPIFFE-ID": our_spiffe_id,
-                }
+            extra_headers = peer_headers(PeerAddress(sync_url, peer), EITHER, spiffe_id=our_spiffe_id, blanks=True)
 
         try:
             await self._sync_registry_card(peer, client_config, extra_headers)

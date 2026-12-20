@@ -90,7 +90,7 @@ test('a_sign_in_approved_with_the_phones_fingerprint', async ({ page, steps, api
         .catch(async () => ((await cdp!.send('WebAuthn.addVirtualAuthenticator', { options: base } as any)) as any).authenticatorId as string)
       await openRoute(phone, '/pocket/approvals')
       await phone.getByRole('button', { name: /enable fingerprint signing/i }).click()
-      await expect(phone.getByText(/biometric signing enrolled/i), 'the phone says it enrolled').toBeVisible({ timeout: 20_000 })
+      await expect(phone.getByText(/this device is enrolled\./i), 'the phone says it enrolled (PocketApprovals: enrolledDone)').toBeVisible({ timeout: 20_000 })
       const s = await api.json('GET', '/api/v1/auth/push-login/settings', { token: dev.token })
       expect(s.body?.device_ready, 'the registry holds the phone\'s key').toBe(true)
       const held = ((await cdp.send('WebAuthn.getCredentials', { authenticatorId })) as any)?.credentials?.length ?? 0

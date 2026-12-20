@@ -524,6 +524,8 @@ async def update_dispute_ruling(
     # Phase 1: Emit DisputeResolved event to EventStore for audit trail
     # D7: synchronous emit (was fire-and-forget; tasks could be GC'd).
     # D15: aggregate_id="dispute:N", aggregate_type="Dispute" (normalized).
+    # V0687 87-DR: the event store's feed is public, so an event about a dispute carries ids, the parties, the ruling,
+    # codes and times, never a text a person typed: the ruler's reason stays on the record, for those who read that.
     event_emitter = get_event_emitter()
     try:
         await event_emitter.emit(
@@ -535,10 +537,11 @@ async def update_dispute_ruling(
                 "ruling": ruling,
                 "complainant_did": dispute.complainant_did,
                 "defendant_did": dispute.defendant_did,
-                "resolved_at": dispute.updated_at.isoformat(),
-                # V0657 (a): who ruled and why, and what the dispute was about
+                # when it was ruled (ruled_at): the save above lets the database write updated_at again, so that is not
+                # readable here
+                "resolved_at": now.isoformat(),
+                # V0657 (a): who ruled, and what the dispute was about (`reason` is its code, services/dispute_rules)
                 "ruled_by": ruled_by,
-                "ruling_note": dispute.ruling_note,
                 "reason": getattr(dispute, "reason", None),
                 "filed_by": getattr(dispute, "filed_by", None),
                 "guild_order_id": getattr(dispute, "guild_order_id", None),
@@ -949,6 +952,9 @@ async def _process_cross_registry_compensation(
     REFUSED with each answer. The compensation's settlement_status and reason say which, and that nothing moved. A
     transport error, a 5xx or a 408, 425 or 429 from any peer leaves it to the periodic reconciliation, as before, and
     so does a missing mTLS client certificate (nothing is sent to an https peer without it).
+
+    V0687 87-TG: a defendant who lives on a partner network ends it as NOT_DELIVERED too (why_not_sent), and the request
+    goes to this network's registries alone, the defendant's own frame first (peers_to_ask).
     """
     from ..models import CrossRegistrySettlement, PeerRegistry
 
@@ -961,7 +967,7 @@ async def _process_cross_registry_compensation(
     # CROSS_REGISTRY_SETTLEMENT_DELIVERY is on, the internal one otherwise.
     from ..core import settlement_origin
     origin_registry_url = settlement_origin.origin_url()
-    not_delivered = settlement_origin.why_not_delivered()
+    not_delivered = await why_not_sent(db, dispute.defendant_did)
 
     # Step 1: Emit DisputeCompensationRequest (no balance effect — public record only)
     try:
@@ -1025,7 +1031,7 @@ async def _process_cross_registry_compensation(
     peer_result = await db.execute(
         select(PeerRegistry).where(PeerRegistry.status == "ACTIVE")
     )
-    peers = list(peer_result.scalars().all())
+    peers = peers_to_ask(peer_result.scalars().all(), dispute.defendant_did)
     peer_targets = [(peer.name, peer.base_url.rstrip('/'), peer.federation_access_token) for peer in peers]
 
     logger.info(f"Peer targets for slash request (mTLS): {[(n, u) for n, u, _ in peer_targets]}")
@@ -1170,6 +1176,30 @@ async def _process_cross_registry_compensation(
         f"Settlement {settlement_id} will await periodic reconciliation."
     )
     return compensation_result
+
+
+async def why_not_sent(db: AsyncSession, defendant_did: str) -> Optional[str]:
+    """Why no slash request goes out about this defendant now (a clause: "<why>, so no slash request was sent"), or None.
+    V0687 87-TG: a defendant whose DID names a partner network lives where this registry has no say, and the treaty with that
+    network does not cover disputes; otherwise the reason is this registry's own (core/settlement_origin.why_not_delivered).
+    Asked before the first send and before the reconciliation sends again (tasks/settlement_reconciliation)."""
+    from ..core import settlement_origin
+    from ..routers import teg_integration as _ti
+    if await _ti._partner_rows_held() is not False:
+        network = await _ti._partner_target(db, defendant_did)
+        if network:
+            return f"the defendant lives on another network ({network}) and the treaty with it does not cover disputes"
+    return settlement_origin.why_not_delivered()
+
+
+def peers_to_ask(peers, defendant_did: str) -> List[Any]:
+    """The peers a slash request goes to, in order: the registries of this network alone, those of the trust domain the
+    defendant's DID names first. The first one that takes it ends the round, so no other registry reads the ruling then."""
+    from ..core.peer_credentials import is_partner
+    from ..routers.teg_integration import _did_issuer_td, _norm_td
+    home = _did_issuer_td(defendant_did)
+    ours = [p for p in peers if not is_partner(p)]
+    return sorted(ours, key=lambda p: _norm_td(getattr(p, "trust_domain", None)) != home) if home else ours
 
 
 # A settlement still waiting for a peer to take its slash request (V0660 (k): the only states it is sent in)

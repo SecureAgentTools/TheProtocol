@@ -61,6 +61,20 @@ describe('disputes v2 in the console', () => {
     expect(h.post).toHaveBeenLastCalledWith('/admin/contracts/ctr_1/milestones/2/held-release', { ending: 'paid', reason: 'It has them.', checked: true })
   })
 
+  it('a held payout of a Guild order is ended on its own route (V0687 87-SP)', async () => {
+    h.post.mockResolvedValue({ data: { ok: true, status: 'disputed', records: 'No record says it.' } })
+    expect(await disputesApi.endHeldPayout('gwo_1', 'not_paid', 'It has nothing.')).toMatchObject({ status: 'disputed' })
+    expect(h.post).toHaveBeenLastCalledWith('/admin/guild/orders/gwo_1/held-payout', { ending: 'not_paid', reason: 'It has nothing.' })
+    await disputesApi.endHeldPayout('gwo_1', 'paid', 'It has them.', true)
+    expect(h.post).toHaveBeenLastCalledWith('/admin/guild/orders/gwo_1/held-payout', { ending: 'paid', reason: 'It has them.', checked: true })
+  })
+
+  it('delivered work whose treaty ended is ended on the treaty act\'s route (V0687 87-TG)', async () => {
+    h.post.mockResolvedValue({ data: { ok: true, act: 'guild', reference: 'gwo_1', ending: 'returned', status: 'cancelled', dispute: null } })
+    expect(await disputesApi.endTreatyWork('guild', 'gwo_1', 'returned', 'The treaty is over.')).toMatchObject({ ending: 'returned', status: 'cancelled' })
+    expect(h.post.mock.calls).toEqual([['/admin/treaty/held/guild/gwo_1', { ending: 'returned', reason: 'The treaty is over.' }]])
+  })
+
   it('a correction a failure left applying is finished on its own route (session-lead, room seq 1597)', async () => {
     h.post.mockResolvedValue({ data: { status: 'applied', correction_id: 3 } })
     expect(await disputesApi.finishCorrection('1', 3)).toEqual({ status: 'applied', correction_id: 3 })

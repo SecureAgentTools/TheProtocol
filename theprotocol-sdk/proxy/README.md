@@ -231,7 +231,8 @@ tp-proxy verify /data/evidence --anchors-from proxy.yaml     # the same, read fr
 
 With anchors, `verify` requires every anchored head at its seq in the chain (a line changed or removed before an
 anchor fails it, even with the chain and the manifest written anew with the export's own key), and the manifest signed
-by a key an anchor pinned and not retired since.
+by a key an anchor pinned and not retired since. `--key` names the key you expect, and is the stronger check, also beside
+`--anchors`.
 
 **The clock.** Every token answer's `Date` header measures the proxy's clock against the registry's (to about half a
 second). Above `service.clock_max_offset_ms` (default 2000) `/health` says `degraded`, and an MQTT sink's control lane

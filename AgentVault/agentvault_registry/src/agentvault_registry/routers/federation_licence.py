@@ -29,6 +29,8 @@ V0685 85-B1 (partner roots):
                                                      V0685 85-B3: the treaty drains, or with `emergency` is severed
   POST /api/v1/admin/federation/partners/binding     V0685 85-B3X: the host script asks it before it imports a peer's
                                                      bundle: the issuer binding is put on here and on the TEG first
+  POST /api/v1/admin/treaty/held/{act}/{reference}   V0687 87-TG (admin_enforcement): end delivered work that nobody can pay
+                                                     since the treaty it ran under ended: its units go back, or it is paid
 V0673 73-R2 (a regulator frame serves the authority's binding of it; REGULATOR_ROLE_ENABLED for the writes):
   GET    /.well-known/theprotocol-regulator.json      the stored binding, byte for byte (404 when none is stored)
   PUT    /api/v1/admin/federation/regulator-binding   store it: refused unless it binds THIS frame's trust domain and licence key
@@ -39,10 +41,10 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Security
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -150,7 +152,9 @@ async def licence_verdicts() -> Dict[str, Any]:
     cut-off on a revoke), so a revoked or suspended frame is cut off at the TEGs as well as the registries. Not
     secret: every frame publishes its own licence and the genesis publishes the list of every licence it issued."""
     from agentvault_registry.core import mtls_auth
-    await mtls_auth.refresh_peer_trust_domains()
+    # V0687 87-PC: from rows read within a few seconds, not the minute the other callers accept: the age of a partner's last
+    # check is judged against the clock now, and a copy a minute old dropped a partner the table said was checked seconds ago
+    await mtls_auth.refresh_peer_trust_domains(max_age=mtls_auth.ROUTE_PEER_COPY_MAX_AGE_SECONDS)
     await mtls_auth.refresh_binding_holds()
     await mtls_auth.refresh_draining_until()
     return mtls_auth.licence_verdicts_snapshot()
@@ -246,6 +250,15 @@ class WithdrawBody(BaseModel):
     reason: str = Field("", max_length=240)
     # V0685 85-B3: an emergency withdrawal drains with a sunset of 0, so the cycle run at once severs the treaty
     emergency: bool = False
+
+
+class TreatyHeldBody(BaseModel):
+    """V0687 87-TG: how an administrator ends delivered work that nobody can pay since the treaty it ran under ended."""
+    model_config = ConfigDict(extra="forbid")
+    ending: Literal["returned", "paid"] = Field(..., description="`returned`: the units go back to who set them aside. `paid`: a treaty with the "
+                                                                 "worker's network runs again, and the worker is paid.")
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=300)] = Field(
+        ..., description="Why, for the order's events. Anyone can read them.")
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -422,7 +435,11 @@ async def partners_status(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
 
     V0686 86-TX: per frame the room between the two ledgers, each side in its own unit: `inbound`, what that frame may take out of this
     frame's reserve and holds reserved here; `outbound`, what this frame may take there by its ledger's last answer, how the treaty stands on
-    that side, and the payouts promised to its payees. Each is null when there is nothing to say or it could not be read."""
+    that side, and the payouts promised to its payees. Each is null when there is nothing to say or it could not be read.
+
+    V0687 87-TG: per root `guild_work`, the Guild orders awarded between the two networks that are not over yet: `here`, orders of this registry
+    with a worker over there (also after the treaty's end), `there`, orders of that network's registries with a worker here, as far as room is
+    kept for them on this frame's ledger. Null where it could not be read."""
     import time as _time
     from agentvault_registry.core.frame_currency import frame_currency
     from agentvault_registry.services import cross_root_reservations as crr
@@ -475,6 +492,7 @@ async def partners_status(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
         # V0686 86-AG: the switch of each act a treaty can carry, and the audit grants still live to auditors homed on this root's frames (what a
         # sever would revoke: null when the count could not be read)
         from agentvault_registry.services import audit_grants as _ag
+        from agentvault_registry.services import guild_cross_root as _gcr
         from agentvault_registry.services import treaty_acts as _ta
         entry["acts"] = [{"act": a, "label": _ta.ACT_LABELS[a], "mode": _ta.mode(a)} for a in _ta.ACTS]
         try:
@@ -483,6 +501,16 @@ async def partners_status(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
         except Exception as exc:  # noqa: BLE001 - a page never fails on one read
             logger.warning("[partners] the live audit grants toward %s could not be counted: %s", td, type(exc).__name__)
             entry["live_audit_grants"] = None
+        # V0687 87-TG: the Guild work under way, by whose board it stands on: this registry's own orders, and theirs by the room they hold on
+        # this frame's ledger (null when a side could not be read)
+        entry["guild_work"] = work = {"here": None, "there": None}
+        try:
+            async with db.begin_nested():
+                work["here"] = await _gcr.count_here(db, td)
+            if isinstance(fx, dict) and not fx.get("error"):
+                work["there"] = crr.count_theirs(usage, frames, _ta.GUILD)
+        except Exception as exc:  # noqa: BLE001 - a page never fails on one read
+            logger.warning("[partners] the Guild work with %s could not be counted: %s", td, type(exc).__name__)
         opt_ins.append(entry)
     return {"roots": roots, "root_unreadable": (why if root_cert is None else None),
             "opt_ins": opt_ins, "fx_window_hours": fx.get("window_hours") if isinstance(fx, dict) else None,
@@ -624,6 +652,34 @@ async def partner_withdraw(body: WithdrawBody, db: AsyncSession = Depends(get_db
     cycle = await _cycle_now()
     await db.refresh(row)
     return {"trust_domain": ptd, **_treaty_brief(row), "teg_stop": teg_stop, "cycle": cycle}
+
+
+@router.post("/api/v1/admin/treaty/held/{act}/{reference}",
+             summary="End delivered work of another network's agent that its parties can not decide any more: the units go back, or the worker is paid (admin)")
+async def end_treaty_held(body: TreatyHeldBody, act: str = Path(..., max_length=32, description="The kind of work: `guild`."),
+                          reference: str = Path(..., max_length=64, description="Which one: the id of the Guild order."),
+                          current: models.Developer = Security(security.require_admin_flag("admin_enforcement")),  # as the queue that offers it
+                          db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    """
+    Work for an agent of another network is paid from the room that was kept for it on that agent's ledger. When the treaty between the two
+    networks ends, on whichever side, nothing crosses any more. Work that was delivered by then stays with its units in escrow here, until you
+    end it in one of two ways. `returned`: the units go back to who set them aside. `paid`: a treaty with that network runs, new room is
+    kept there, and the worker is paid.
+
+    It is refused (409) while the room that was kept stands, because the parties decide the work then, and while the outcome of an earlier
+    payment is not known. While the ledger cannot be asked nothing is changed. Nobody is rated, and an open dispute record about the work is
+    closed in nobody's favour.
+
+    A dispute that was ruled on while nobody knew what became of its payment, and whose payment never arrived, is ended here too. The ruling
+    stands and counts once: `paid` pays it again as it was ruled, out of the room that was kept or, once that is gone, out of new room.
+    """
+    from agentvault_registry.services import treaty_held
+    from agentvault_registry.services.admin_audit import log_admin_action
+    who = str(current.id)
+    out = await treaty_held.end(db, act, reference, body.ending, body.reason, actor=f"admin:{who}")
+    await log_admin_action(db, action="treaty.held.end", actor_id=who, target_type=f"treaty_{act}", target_id=reference,
+                           details={**out, "reason": body.reason})
+    return {"ok": True, **out}
 
 
 @router.post("/api/v1/admin/federation/licence/install", dependencies=[Depends(require_mainframe_only), *_admin])

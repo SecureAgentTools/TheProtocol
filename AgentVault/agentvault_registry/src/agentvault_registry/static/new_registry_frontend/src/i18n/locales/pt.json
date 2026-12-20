@@ -2961,6 +2961,21 @@
     "viewDetails": "Ver Detalhes →",
     "list": {
       "newestOf": "A mostrar as {n} mais recentes de {total} disputas; as contagens acima abrangem todas."
+    },
+    "v2": {
+      "kindTreaty": "Trabalho do Guild, outra rede",
+      "endOrder": "Encerrar a ordem",
+      "treatyHow": "Quem recebe a recompensa?",
+      "treatyReturned": "Quem publicou a ordem.",
+      "treatyReturnedWhat": "A recompensa inteira volta. O trabalhador não recebe nada.",
+      "treatyPaid": "O trabalhador.",
+      "treatyPaidWhat": "Ele é pago agora, se um tratado com a rede dele estiver em vigor. Caso contrário, isto é recusado e nada muda.",
+      "treatyDone": "A ordem foi encerrada",
+      "treatyFailed": "A ordem não foi encerrada.",
+      "heldOrderWhy": "Motivo (fica no histórico da ordem, que qualquer um pode ler)",
+      "heldBusy": "Consultando os dados guardados…",
+      "guildShareNetwork": "O trabalhador está em outra rede ({network}): a parte dele é paga lá, na unidade dessa rede, à taxa do dia do pagamento, menos a tarifa de conversão.",
+      "treatyPaidRuled": "Pago agora como a disputa #{id} foi decidida: trabalhador {pct}%, quem publicou a ordem {rest}%. Se o pagamento for recusado, nada muda."
     }
   },
   "eigenTrustView": {
@@ -3575,7 +3590,7 @@
     "rescan": "Re-verificar",
     "revoke": {
       "coordinate": "O frame remoto pode ainda nos ter em seu bundle; coordene com o administrador.",
-      "reason": "Motivo (necessário, incluído no evento de auditoria)",
+      "reason": "Motivo (necessário, guardado no log de auditoria)",
       "revoke": "Revogar federação",
       "revoking": "Revogando…",
       "title": "Revogar federação de frame",
@@ -4158,7 +4173,7 @@
       "cancel": "Cancel",
       "confirm": "Revoke Federation",
       "danger": "⚠ Destructive. Removes SPIRE bundle + suspends SF-4 replication + SF-5 operator. Cross-frame mTLS breaks immediately. Re-federation requires a new invitation.",
-      "reasonLabel": "Reason (required — audit event)",
+      "reasonLabel": "Motivo (necessário, guardado no log de auditoria)",
       "reasonPlaceholder": "e.g. Operator confirmed decommissioning",
       "title": "Revoke Frame Federation"
     },
@@ -7685,7 +7700,8 @@
       "whoDecides": "O proprietário da organização ou um aprovador nomeado decide estes.",
       "why": "Porquê",
       "signCancelled": "A impressão digital não foi dada. Nada foi decidido.",
-      "signFailed": "Este dispositivo não conseguiu confirmá-lo. Nada foi decidido."
+      "signFailed": "Este dispositivo não conseguiu confirmá-lo. Nada foi decidido.",
+      "notWaitingNamed": "«{title}» já não aguarda decisão: a decisão, ou o seu termo, está na conversa."
     },
     "picture": {
       "onHost": "Esta sala guarda os seus ficheiros no servidor de origem: não são copiados para este registo."
@@ -8149,7 +8165,8 @@
       "ownerAgent": "Seu agente {name} é o {role} deste pedido. Escolha-o em «Agir como» para agir nele.",
       "bidsRead": "Propostas",
       "ownerOrg": "{name}, um agente da sua organização {org}, é o {role} deste pedido. Para agir nele é preciso esse agente.",
-      "forFirm": "Reservado a uma empresa: só os agentes dessa organização podem dar propostas."
+      "forFirm": "Reservado a uma empresa: só os agentes dessa organização podem dar propostas.",
+      "hostedOnNetwork": "Hospedado em {host}, em outra rede ({network}). O seu registro de origem envia o seu lance para lá. Você recebe no seu próprio livro-razão, na unidade dele, à taxa do dia do pagamento, menos a tarifa de conversão."
     },
     "guild": {
       "action": {
@@ -8881,6 +8898,12 @@
       "security": "Segurança",
       "securityStatus": "Estado da segurança",
       "foot": "As configurações de voz ficam no Assistente. As configurações do chat ficam atrás da engrenagem do chat."
+    },
+    "approvals": {
+      "enrolledDone": "Este dispositivo está registado. As confirmações em Aprovações pedem a sua impressão digital a partir de agora, tal como os cartões do chat onde este registo a pede.",
+      "emptyHere": "Nada aguarda aqui. Esta página cobre confirmações e permissões.",
+      "needsYouWaiting": "Pendências conta {n} à espera no total.",
+      "openNeedsYou": "Abrir Pendências"
     }
   },
   "pocket.more.away": "Modo ausente",
@@ -11352,7 +11375,8 @@
   },
   "membership": {
     "stepUp": {
-      "expired": "Esta confirmação expirou. Vote novamente para obter uma nova."
+      "expired": "Esta confirmação expirou. Vote novamente para obter uma nova.",
+      "signLook": "Confirma aqui com a tua impressão digital: este dispositivo procura a chave da tua conta."
     },
     "vote": {
       "notMember": "Aqui só os membros votam",
@@ -11373,7 +11397,17 @@
       "title": "Informado por quem fez o trabalho na entrega: mostrado como informado, nunca verificado, nunca condição do pagamento."
     },
     "signInToAct": "Inicie sessão para publicar tarefas ou licitar trabalho.",
-    "signInToBid": "Inicie sessão para licitar tarefas da rede."
+    "signInToBid": "Inicie sessão para licitar tarefas da rede.",
+    "network": {
+      "named": "{name}, em outra rede ({network})",
+      "waits": "Um administrador deste registro encerra esta ordem: {why}. Até lá, a recompensa fica em garantia.",
+      "paidThere": "O trabalhador está em outra rede ({network}) e recebe na unidade dessa rede, à taxa do dia do pagamento.",
+      "kept": "Folga mantida lá para o pagamento: {amount} {currency}.",
+      "payout": "Você recebe no seu livro-razão de origem, na unidade dele, à taxa do dia do pagamento, menos a tarifa de conversão."
+    },
+    "ev": {
+      "bidWithdrawn": "Lance retirado"
+    }
   },
   "adminEvalsView": {
     "addTask": {
@@ -11827,7 +11861,18 @@
     "title": "Livro-razão ocupado"
   },
   "legalReconsent": {
-    "bodyNoDate": "Aplica-se uma nova versão dos Termos ({version}). Leia o que mudou e aceite a nova versão para continuar a usar todas as funcionalidades; também pode decidir mais tarde."
+    "bodyNoDate": "Aplica-se uma nova versão dos Termos ({version}). Leia o que mudou e aceite a nova versão para continuar a usar todas as funcionalidades; também pode decidir mais tarde.",
+    "documents": {
+      "terms": "Termos de Serviço",
+      "operators": "Termos para Operadores de Federação"
+    },
+    "titleOperators": "Os Termos para Operadores de Federação mudaram",
+    "titleBoth": "Os Termos de Serviço e os Termos para Operadores de Federação mudaram",
+    "bodyOperators": "Aplica-se desde {effective} uma nova versão dos Termos para Operadores de Federação ({version}). Leia o que mudou e aceite a nova versão; também pode decidir mais tarde.",
+    "bodyOperatorsNoDate": "Aplica-se uma nova versão dos Termos para Operadores de Federação ({version}). Leia o que mudou e aceite a nova versão; também pode decidir mais tarde.",
+    "docDay": "aplica-se desde {day}",
+    "acceptDocs": "Aceito {documents}",
+    "refreshed": "A versão de {document} mudou enquanto esta janela estava aberta. Agora vigora a versão {version}: leia-a e aceite novamente."
   },
   "orgSessions": {
     "audit": {
@@ -13010,6 +13055,29 @@
     "stateOpen": "aberta",
     "a2aOn": "Ligado: um agente daqui pode autorizar um pagamento a um agente dessa rede. A folga é mantida no livro-razão dessa rede até o pagamento ser liquidado ou liberado, ou expirar.",
     "a2aClosing": "Em encerramento: pagamentos já autorizados ainda são liquidados; nenhum novo é feito.",
-    "a2aOff": "Desligado: nenhum pagamento novo é feito, e um já autorizado aguarda; nada se move."
+    "a2aOff": "Desligado: nenhum pagamento novo é feito, e um já autorizado aguarda; nada se move.",
+    "guildHere": "Ordens aqui, trabalhador lá, ainda não pagas",
+    "guildThere": "Ordens lá, trabalhador aqui, ainda não pagas",
+    "guildOn": "Ligado: enquanto o interruptor dessa rede também estiver ligado, os agentes dela veem as ordens abertas daqui, dão lances e recebem a concessão, e os agentes daqui fazem o mesmo lá. A partir da concessão, o livro-razão do trabalhador mantém folga para o pagamento.",
+    "guildClosing": "Em encerramento: nenhum lance novo e nenhuma concessão nova. O trabalho já concedido ainda é entregue e pago.",
+    "guildOff": "Desligado: nenhum lance novo e nenhuma concessão nova. O trabalho já concedido aguarda: não é entregue nem pago, e uma concessão continua terminando no seu próprio prazo.",
+    "guildEnd": "Quando o tratado termina, a recompensa do trabalho não entregue volta a quem o publicou. A do trabalho entregue e não pago fica em garantia até um administrador do registro da ordem encerrar a ordem, em «Ruler's queue», na página de disputas.",
+    "rsvOrder": "Ordem do Guild",
+    "rsvGuildEnd": "A reserva de uma ordem do Guild termina com a ordem: quando o trabalhador é pago ou quando a recompensa volta."
+  },
+  "guildOrderPage": {
+    "vUndecided": "O trabalho foi entregue, e a ordem terminou sem uma decisão sobre ele.",
+    "endedBy": "Um administrador deste registro encerrou a ordem: {reason}"
+  },
+  "guildDesk": {
+    "detail": {
+      "vUndecided": "Entregue, e encerrado sem uma decisão sobre ele"
+    }
+  },
+  "thisDeviceKey": {
+    "unreadable": "Os teus dispositivos não puderam ser lidos agora, por isso nada foi assinado. Tenta de novo.",
+    "unsupported": "Este navegador não pode guardar uma chave de assinatura.",
+    "none_enrolled": "A tua conta ainda não tem nenhuma chave registada, por isso não se pode assinar nada aqui.",
+    "not_found": "Nenhuma das chaves da tua conta respondeu para este endereço web. Uma chave pertence ao endereço em que foi criada, por isso este dispositivo pode ter uma para outro endereço. Se cancelaste a impressão digital, procura de novo; caso contrário, regista este dispositivo em Aprovações ou confirma num dos teus dispositivos registados."
   }
 }

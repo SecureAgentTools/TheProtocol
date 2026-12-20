@@ -257,13 +257,50 @@ async def test_an_agent_of_the_organization_without_the_grant_cannot_post(maker,
 REMOTE = "did:theprotocol:asia.test:remote-worker"
 
 
+class _LedgerAndStore:
+    """What an ending asks first (V0687 87-SP2): the ledger shows the units of every held payout leaving the escrow for the agent it is held
+    with, and nothing else, and this registry keeps nothing under the transfer's key."""
+    base_url, api_prefix = "http://teg", "/api/v1"
+
+    def __init__(self, maker):
+        self.maker, self._client = maker, self
+
+    async def get(self, name):
+        return None
+
+    async def post(self, url, json=None, **kw):
+        import httpx
+        from agentvault_registry.config import settings
+        async with self.maker() as s:
+            held = (await s.execute(text("SELECT order_id, payload, created_at FROM guild_order_events WHERE event_type = 'xf_stage_retained'"))).all()
+        rows = [{"transaction_id": f"t-{oid}", "sender": settings.TEG_SYSTEM_TREASURY_DID, "receiver": said["stage_agent"], "amount": said["amount"],
+                 "fee": "0", "status": "completed", "type": "reward_fund_guild_settle", "at": at.isoformat(), "attached_message":
+                 f"ref:guildref:{oid}:{'xfd_stage' if said.get('leg') else 'xf_stage'}:n1|via:treasury"} for oid, said, at in held]
+        if url.endswith("/admin/forensics/rows"):
+            said = {"rows": [r for r in rows if r["attached_message"] in json["attached_messages"]], "missing_ids": [], "fee_collector": "fees",
+                    "messages_truncated": False}
+        else:
+            assert url.endswith("/admin/forensics/outflows"), url
+            said = {"limit": 200, "accounts": [{**a, "truncated": False, "rows": [r for r in rows if r["sender"] == a["agent_id"]]}
+                                               for a in json["accounts"]]}
+        return httpx.Response(200, json=said, request=httpx.Request("POST", url))
+
+
 @pytest.fixture
-def held(monkeypatch, door):
+def held(monkeypatch, maker, door):
     """A remote worker's payout held with the commissioning agent: the transfer and the treasury's remit recorded."""
+    from agentvault_registry import teg_client
+    from agentvault_registry.background_tasks import leader
     from agentvault_registry.routers import guild
     from agentvault_registry.services import org_treasury
     import httpx
     h = types.SimpleNamespace(posts=[], remits=[], answer=None, delay=0.0)
+    asked = _LedgerAndStore(maker)
+
+    async def _redis():
+        return asked
+    monkeypatch.setattr(teg_client, "get_teg_client", lambda: asked)
+    monkeypatch.setattr(leader, "get_redis", _redis)
 
     class _Resp:
         def __init__(self, status_code, body):
@@ -402,7 +439,7 @@ async def test_the_first_ending_is_the_orders_a_retry_of_it_passes_the_other_is_
     assert held.remits == []
     held.answer = None
     assert (await _end(door, maker, seed, oid, "replay"))["status"] == "settled"
-    assert [e for e, _a in await _events(maker, oid)] == ["xf_stage_retained", "held_payout_ending", "settled"]
+    assert [e for e, _a in await _events(maker, oid)] == ["xf_stage_retained", "held_payout_ending", "held_payout_ending", "settled"]      # each attempt says so
 
 
 async def test_two_endings_at_once_one_is_refused(maker, door, held, monkeypatch):

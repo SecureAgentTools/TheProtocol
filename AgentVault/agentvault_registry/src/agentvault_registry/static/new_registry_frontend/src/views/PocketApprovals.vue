@@ -62,6 +62,14 @@
           <span v-else-if="keyState === 'unregistered'" data-testid="pa-key-unregistered">This device holds a key the registry
             has not recorded (or has revoked), so it cannot sign yet. Finish enrolling it: one of your enrolled devices
             approves it, or, for your account's first device, a code from your authenticator app.</span>
+          <!-- V0687 87-FP: the app's note names no key the registry honours, and the account has enrolled keys: this
+               device may hold one of them. It looks for its own first (one fingerprint); enrolling comes after -->
+          <span v-else-if="keyState === 'findable'" data-testid="pa-key-findable">Your account has enrolled keys, and this
+            device may hold one of them. Look for it with one fingerprint; if this device holds none, enrolling it is offered
+            next.</span>
+          <span v-else-if="keyState === 'notfound'" data-testid="pa-key-notfound">None of your account's keys answered for this
+            web address. A key belongs to the address it was made at, so this device may hold one for another address. If you
+            cancelled the fingerprint, look again; otherwise enrol this device here.</span>
           <span v-else-if="keyState === 'unknown'" data-testid="pa-key-unknown">Your devices could not be read, so whether
             this device can sign is not known yet. Reload to read them again.</span>
           <span v-else-if="!keySupported">This browser can't hold a signing key. Confirmations fall back to a code.</span>
@@ -70,18 +78,22 @@
             so it cannot hold a signing key. Confirm decisions on one of your enrolled devices.</span>
           <span v-else>No signing key on this device yet. Without one, a confirmation is only a tap.</span>
         </div>
-        <button v-if="keySupported && platformOk !== false && (keyState === 'none' || keyState === 'unregistered')"
+        <button v-if="keyState === 'findable' || keyState === 'notfound'" class="pa-btn" :disabled="looking"
+                data-testid="pa-look" @click="lookForKey">
+          <Icon name="mdi:fingerprint" /> {{ looking ? 'Looking…' : keyState === 'notfound' ? 'Look again' : "Look for this device's key" }}
+        </button>
+        <button v-if="keySupported && platformOk !== false && (keyState === 'none' || keyState === 'unregistered' || keyState === 'notfound')"
                 class="pa-btn pa-btn-primary" :disabled="enrolling" data-testid="pa-enrol" @click="enrolKey">
           <Icon name="mdi:fingerprint" /> {{ enrolling ? 'Enrolling…'
             : keyState === 'unregistered' ? 'Finish enrolling this device' : 'Enable fingerprint signing' }}
         </button>
-        <button v-else-if="deviceKeyEnrolled" class="pa-btn" :disabled="enrolling" data-testid="pa-revoke" @click="revokeKey">
+        <button v-if="deviceKeyEnrolled" class="pa-btn" :disabled="enrolling" data-testid="pa-revoke" @click="revokeKey">
           <Icon name="mdi:key-remove" /> Revoke key
         </button>
       </div>
       <!-- V0684 84-DA: enrolling this device asks the account's enrolled devices: which ones, and with what (the names
            are the session's own read of its devices, as Settings shows them) -->
-      <p v-if="keySupported && platformOk !== false && (keyState === 'none' || keyState === 'unregistered') && approvers.length"
+      <p v-if="keySupported && platformOk !== false && (keyState === 'none' || keyState === 'unregistered' || keyState === 'notfound') && approvers.length"
          class="pa-enrol-approvers" data-testid="pa-enrol-approvers">
         Enrolling this device asks one of your enrolled devices to approve it, with that device's fingerprint or screen
         lock: {{ approverNames }}. Each ask counts toward an hourly limit.
@@ -98,7 +110,13 @@
       <WaitingRemovals :removals="removals" @changed="refreshKeyState" />
       <DecisionQueue variant="phone" :sign-with="pocketSign" :sign-ready="signReady" :sign-blocked="signBlocked"
                      :own-device-ref="ownDeviceRef" :own-device-code="ownDeviceCode" :approvers="approvers" :removals="removals"
+                     :empty-text="t('pocket.approvals.emptyHere', 'Nothing waits here. This page covers confirmations and permits.')"
                      @count="n => challengeCount = n" />
+      <!-- V0687 87-FP2: the tab bar counts what waits on a decision anywhere; this page holds confirmations and permits -->
+      <p v-if="needsYouWaiting" class="pa-needs-door" data-testid="pa-needs-door">
+        {{ tp('pocket.approvals.needsYouWaiting', 'Needs you counts {n} waiting in all.', { n: needsYouWaiting }) }}
+        <a href="#/pocket/needs-you" data-testid="pa-needs-door-link">{{ t('pocket.approvals.openNeedsYou', 'Open Needs you') }}</a>
+      </p>
 
       <p v-if="confirmMsg" class="pa-confirm-msg">{{ confirmMsg }}</p>
     </section>
@@ -247,7 +265,7 @@
 
 <script setup lang="ts">
 import { appLocale } from '@/services/appLocale'
-import { ref, computed, onMounted, onUnmounted, watch, unref } from 'vue'
+import { ref, computed, inject, onMounted, onUnmounted, watch, unref, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PocketChatApprovals from '@/views/pocket/PocketChatApprovals.vue'
@@ -260,31 +278,46 @@ import { agentDelegationApi, type DelegationGrant, type CapabilityToken } from '
 import { phoneFabricApi, type PhoneSession } from '@/services/api/phoneFabric'
 import { usePocketAgent } from '@/composables/usePocketAgent'
 import { loadRegistryConfig } from '@/composables/useRegistryConfig'
-import { usePocketLock, pocketCredentialId } from '@/composables/usePocketLock'
+import { usePocketLock, pocketCredentialId, forgetConfirmKey } from '@/composables/usePocketLock'
 import { liabilityApi } from '@/services/api/liability'
 import { devicePushApi } from '@/services/api/devicePush'
 import { useDeviceSigner } from '@/composables/useDeviceSigner'
 import { useThisDeviceApproval } from '@/composables/useThisDeviceApproval'
+import { signWithThisDevice, lookForThisDeviceKey, ThisDeviceKeyError } from '@/services/cockpit/thisDeviceKey'   // V0687 87-FP
 import { parseStepUp } from '@/services/membership/membership'
 import DecisionQueue from '@/components/cockpit/DecisionQueue.vue'
 import { approversFor, deviceAddTail, deviceKeyState, enrolledRowFor, matchCode, waitingRemovals, type Approver, type DeviceKeyState, type RemovalGroup } from '@/services/cockpit/deviceKey'   // V0683 83-PC, 83-DW
 import WaitingRemovals from '@/components/cockpit/WaitingRemovals.vue'   // V0683 83-DW
 import type { RemovalAnswer } from '@/services/api/liability'
 import { refusalMessage } from '@/services/api/refusal'   // V0683 83-DW
+import { useI18n } from '@/composables/useI18n'   // V0687 87-FP2
 
 const lock = usePocketLock()
 const thisDevice = useThisDeviceApproval()
+const { t, tp } = useI18n()
 
 // ── COCKPIT CARD confirmations ────────────────────────────────────────────────────────────
 const signer = useDeviceSigner()
 const keySupported = signer.supported
 const liabilityLive = ref(false)        // false when the registry runs LIABILITY_MODE=off (404)
 const challengeCount = ref(0)   // reported by the shared queue, for the header count
+/** V0687 87-FP2: what the tab bar's badge on Needs you counts (the shell provides it). This page covers the confirmations and
+ *  permits only; when the badge counts more than the queue here holds, the page says so and leads to Needs you. */
+const attnCount = inject<Ref<number | null> | null>('pocketAttnCount', null)
+const needsYouWaiting = computed(() => {
+  const n = Number(attnCount?.value ?? 0)
+  return Number.isFinite(n) && n > challengeCount.value ? n : 0
+})
 /* V0683 83-PC: where this device's key stands, from the registry's row for it (services/cockpit/deviceKey). The banner,
  * the buttons and the queue follow it: a key the browser holds and the registry has not recorded (or has revoked) signs
  * nothing until its enrolment is finished, and revoking reaches only this device's own row. */
 const keyState = ref<DeviceKeyState>('none')
 const deviceKeyEnrolled = computed(() => keyState.value === 'enrolled')
+/** V0687 87-FP: this device looked for its own key among the account's enrolled keys and none answered (said as
+ *  observed: the browser gives the same answer for "none here" and for a fingerprint not given). Cleared when a key is
+ *  found, and by a reload. */
+const lookedForKey = ref(false)
+const looking = ref(false)
 /** The tail a new device's approval carries for this device's own key: the queue says that one is waited on elsewhere. */
 const ownDeviceRef = ref<string | null>(null)
 /** The account's other enrolled devices: the ones that can approve this device's key, named for the queue's notice. */
@@ -333,12 +366,24 @@ async function loadConfirmations() {
 /** V0683 83-PC: the banner, the queue's `signReady` and the own-approval notice, from one read of the account's devices. */
 function readKeyState(devices: any[] | null) {
   const local = pocketCredentialId()
-  keyState.value = deviceKeyState(local, devices, !!unref(keySupported))
+  const found = deviceKeyState(local, devices, !!unref(keySupported))
+  // V0687 87-FP: a device whose note names no key the registry honours looks for its own (`findable`) before enrolling is
+  // offered; once it looked and none answered it is `notfound`
+  // (a key just made whose registration waits for an enrolled device's approval is an enrolment in progress, not a key to look for)
+  const enrolInProgress = enrolling.value || lock.serverEnrol?.value?.state === 'waiting_device'
+  // (and a browser that says it has no fingerprint or screen lock holds no key to look for)
+  keyState.value = found !== 'findable' ? found
+    : platformOk.value === false ? (local ? 'unregistered' : 'none')
+    : enrolInProgress ? 'unregistered' : lookedForKey.value ? 'notfound' : 'findable'
   approvers.value = approversFor(local, devices)
   if (devices) removals.value = waitingRemovals(devices)
-  if (!local) { ownDeviceRef.value = null; ownDeviceCode.value = null; return }
-  void deviceAddTail(local).then((tail) => { if (pocketCredentialId() === local) ownDeviceRef.value = tail })
-  void matchCode(local).then((code) => { if (pocketCredentialId() === local) ownDeviceCode.value = code })
+  // V0687 87-FP: while a new key waits for an enrolled device's approval the note still names the key the registry honours;
+  // the code the approving device types, and the pending approval that is this device's own, are the new key's
+  const own = () => lock.pendingCredentialId?.value || pocketCredentialId()
+  const ownNow = own()
+  if (!ownNow) { ownDeviceRef.value = null; ownDeviceCode.value = null; return }
+  void deviceAddTail(ownNow).then((tail) => { if (own() === ownNow) ownDeviceRef.value = tail })
+  void matchCode(ownNow).then((code) => { if (own() === ownNow) ownDeviceCode.value = code })
 }
 /** V0683 83-PC: the same, from a fresh read of the account's devices (an enrolment that started or ended meanwhile,
  *  here or on another screen of this app, or another device that approved this one). */
@@ -347,10 +392,12 @@ async function refreshKeyState() {
   readKeyState(devs ? (devs.devices || []) : null)
 }
 /** What the queue is told: true signs here, false cannot (with why), null not known (the signer is asked at the press). */
-const signReady = computed<boolean | null>(() => (keyState.value === 'enrolled' ? true
+const signReady = computed<boolean | null>(() => (keyState.value === 'enrolled' || keyState.value === 'findable' ? true
   : keyState.value === 'unknown' ? null : false))
 const signBlocked = computed(() => {
   switch (keyState.value) {
+    case 'notfound':
+      return "None of your account's keys answered for this web address."
     case 'unregistered':
       return 'This device holds a key the registry has not recorded (or has revoked), so it cannot sign yet.'
     case 'none':
@@ -361,6 +408,32 @@ const signBlocked = computed(() => {
       return ''
   }
 })
+
+/** V0687 87-FP (A3, A5): this device's note names no key the registry honours, yet the account has enrolled keys: look for
+ *  this device's own among them (one fingerprint) and note it again. Enrolling is offered only if none answers. */
+async function lookForKey() {
+  if (looking.value) return
+  looking.value = true
+  confirmMsg.value = ''
+  try {
+    const devs = await devicePushApi.listMine()
+    const found = await lookForThisDeviceKey(devs.devices || [])
+    lookedForKey.value = false
+    // said only as far as it is true: a browser that refused the note keeps nothing, and the next confirmation looks again
+    confirmMsg.value = pocketCredentialId() === String(found.webauthn_credential_id)
+      ? "Found this device's key. It is noted again, and this device signs here."
+      : "Found this device's key, but this browser would not keep a note of it, so each confirmation looks for it again."
+    await refreshKeyState()
+  } catch (e: any) {
+    if (e instanceof ThisDeviceKeyError && e.fault === 'not_found') {
+      lookedForKey.value = true
+      await refreshKeyState()
+      confirmMsg.value = ''
+    } else {
+      confirmMsg.value = e instanceof ThisDeviceKeyError ? e.message : refusalMessage(e, 'Could not look for this device\'s key.')
+    }
+  } finally { looking.value = false }
+}
 
 async function enrolKey() {
   // Deliberately NOT gated on a push-device row. The unified endpoint creates its own row when
@@ -381,8 +454,12 @@ async function enrolKey() {
     await loadConfirmations()
     // D6-850: the registry records a new device only once an enrolled one approved it (when the account has one)
     const server = lock.serverEnrol?.value ?? { state: 'idle', note: '' }
-    confirmMsg.value = server.state === 'registered'
-      ? 'Biometric signing enrolled. Confirmations now require your fingerprint.'
+    confirmMsg.value = server.state === 'found'
+      ? "This device already held one of your account's keys: it is used again, and no second key was made."
+      : server.state === 'registered'
+      // V0687 87-FP2: true on a registry that asks for the fingerprint at no card in the chat as well: Approvals always do, the
+      // cards in the chat only where the registry asks
+      ? t('pocket.approvals.enrolledDone', 'This device is enrolled. Confirmations in Approvals ask for your fingerprint from now on, and so do cards in the chat where this registry asks for it.')
       // V0684 84-DA: a lapsed ask and the hourly limit say what happened and what comes next in their own words
       : (server.state === 'timed_out' || server.state === 'limited') && server.note
         ? server.note
@@ -457,6 +534,8 @@ async function revokeKey() {
       return
     }
     if (!(await revokeWithSecondFactor(target))) return
+    // V0687 87-FP: the revoked key is no longer the one this device confirms with (the lock's own note is the lock's)
+    forgetConfirmKey()
     // #PK32 — disable() refuses while the credential vault is sealed under this
     // fingerprint key (dropping the lock then would strand the vault's only key).
     const off = lock.disable()
@@ -478,16 +557,24 @@ async function pocketSign(challengeHashHex: string) {
   // a device list that could not be read throws to the queue, which reports it: null would read as "this device
   // holds no key" and ask for a code instead of the signature it can give (§FESUITE, V0575)
   const devs = await devicePushApi.listMine()
-  // Match on THIS device's credential. Picking the account's first enrolled device asks
-  // the browser to sign with a key another phone holds — which fails, or opens the
-  // passkey picker.
-  const local = pocketCredentialId()
   // V0683 83-PC: what this read found is the banner's and the queue's state too (a key revoked or never recorded)
   readKeyState(devs.devices || [])
-  const signerDev = enrolledRowFor(local, devs.devices || [])
-  if (!signerDev) return null
-  const a = await signer.sign(challengeHashHex, (signerDev as any).webauthn_credential_id)
-  return { device_id: signerDev.id, ...a }
+  try {
+    // V0687 87-FP (A3, A4): the one function every screen uses. The key the app's note names signs where the registry
+    // honours it; otherwise the browser is asked for any of the account's enrolled keys, with this very challenge: one
+    // fingerprint, and the key that answers is noted again.
+    const s = await signWithThisDevice(challengeHashHex, devs.devices || [])
+    if (s.found) { lookedForKey.value = false; void refreshKeyState() }
+    return { device_id: s.row!.id, ...s.assertion }
+  } catch (e: any) {
+    // none of the account's keys answered (or none is enrolled): a state the queue renders, not an error at a human
+    if (e instanceof ThisDeviceKeyError && (e.fault === 'not_found' || e.fault === 'none_enrolled')) {
+      if (e.fault === 'not_found') lookedForKey.value = true
+      readKeyState(devs.devices || [])
+      return null
+    }
+    throw e
+  }
 }
 
 const agents = ref<{ did: string; name?: string; balance?: string | null }[]>([])
@@ -980,4 +1067,6 @@ onUnmounted(() => {
    Rules that outlive their template are the §ROOMVIEW class inverted: not a class
    with no rule, but a rule reachable by nothing, quietly claiming to be doing work. */
 .pa-confirm-msg { font-size:.8rem; opacity:.8; margin-top:.5rem; }
+.pa-needs-door { font-size:.85rem; margin:.5rem 0 0; display:flex; flex-wrap:wrap; gap:.25rem .6rem; align-items:center; }
+.pa-needs-door a { color: var(--nc-primary, #00d4ff); min-height:44px; display:inline-flex; align-items:center; }
 </style>

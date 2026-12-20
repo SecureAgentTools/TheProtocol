@@ -1119,6 +1119,12 @@ services:
       # V0686 86-PN (85-B4 finding 3): a partner root's TEG address by trust domain, `<trust domain>=https://<name>-nginx-teg:8443,...`
       # (the swap's reserve read). Empty: no partner (contract R51).
       FX_PARTNER_TEGS: ${FT_REG_FX_PARTNER_TEGS}
+      # V0687 87-EV: audit grants and the acts under a treaty with a partner root, off in the env template. Under their own names, not
+      # FT_REG_: the line the manual tells an operator to write is the line that counts, in this frame and in an older one (contract R53).
+      AUDIT_GRANTS_MODE: ${AUDIT_GRANTS_MODE}
+      TREATY_A2A_MODE: ${TREATY_A2A_MODE}
+      TREATY_AUDIT_GRANTS_MODE: ${TREATY_AUDIT_GRANTS_MODE}
+      TREATY_GUILD_MODE: ${TREATY_GUILD_MODE}
       TEG_SIDECAR_MAP: ${FT_REG_TEG_SIDECAR_MAP}
       FX_RESERVE_KEEPER_ENABLED: ${FT_REG_FX_RESERVE_KEEPER_ENABLED}
       EVENT_STORE_B_URL: ${FT_REG_EVENT_STORE_B_URL}

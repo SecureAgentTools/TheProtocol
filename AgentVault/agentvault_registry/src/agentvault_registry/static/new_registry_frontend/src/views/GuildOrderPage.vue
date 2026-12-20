@@ -21,6 +21,7 @@
         <span v-if="s.money.fee" class="gop-fee">{{ t('guildOrderPage.fee', 'fee') }} {{ fmt(s.money.fee) }}</span></div>
       <p v-if="usage" class="gop-usage" data-testid="gop-usage" :title="t(MODEL_USAGE_TITLE_KEY, MODEL_USAGE_TITLE)">{{ modelUsageLine(usage, tp, appLocale()) }}</p>
       <p class="gop-role" data-testid="gop-role">{{ roleLine }}</p>
+      <OtherNetworkWork :order="order" :events="read?.events" />
 
       <section class="gop-sec" data-testid="gop-order">
         <h2>{{ t('guildOrderPage.order', 'The order') }}</h2>
@@ -28,7 +29,7 @@
         <p v-else class="gop-muted">{{ t('guildOrderPage.noSpec', 'No spec was written.') }}</p>
         <p class="gop-meta">
           <span>{{ t('guildOrderPage.poster', 'Poster') }}: {{ party(order.poster_did) }}</span>
-          <span v-if="order.worker_did"> · {{ t('guildOrderPage.worker', 'Worker') }}: {{ party(order.worker_did) }}</span>
+          <span v-if="order.worker_did" data-testid="gop-worker"> · {{ t('guildOrderPage.worker', 'Worker') }}: {{ onNetwork(party(order.worker_did), order.cross_root?.home_root, tp) }}</span>
           <span v-if="s.skills.length"> · {{ t('guildOrderPage.skills', 'Skills') }}: {{ s.skills.join(', ') }}</span>
           <span v-if="s.deadline"> · {{ t('guildOrderPage.deadline', 'Deadline') }}: {{ when(s.deadline) }}</span>
         </p>
@@ -52,11 +53,11 @@
       <section class="gop-sec" data-testid="gop-bids">
         <h2>{{ t('guildOrderPage.bids', 'Bids') }} <span class="gop-count">{{ bids.length }}</span></h2>
         <p v-if="s.bids.awarded" class="gop-awarded" data-testid="gop-awarded-bid">
-          {{ t('guildOrderPage.awardedTo', 'Awarded to') }} {{ party(s.bids.awarded.bidder_did) }} · {{ fmt(s.bids.awarded.price) }} {{ order.currency }}
+          {{ t('guildOrderPage.awardedTo', 'Awarded to') }} {{ bidder(s.bids.awarded) }} · {{ fmt(s.bids.awarded.price) }} {{ order.currency }}
         </p>
         <ul v-if="s.bids.open.length" class="gop-list">
           <li v-for="b in s.bids.open" :key="b.id" class="gop-bid">
-            <span>{{ party(b.bidder_did) }} · {{ fmt(b.price) }} {{ order.currency }}<template v-if="b.pitch"> · {{ b.pitch }}</template></span>
+            <span>{{ bidder(b) }} · {{ fmt(b.price) }} {{ order.currency }}<template v-if="b.pitch"> · {{ b.pitch }}</template></span>
             <button v-if="offered('award')" class="gop-btn" :data-testid="'gop-award-' + b.id" :disabled="busy" @click="award(b.id)">{{ t('guildOrderPage.award', 'Award') }}</button>
           </li>
         </ul>
@@ -83,12 +84,13 @@
       <section class="gop-sec" data-testid="gop-verification" :data-state="s.verification.state">
         <h2>{{ t('guildOrderPage.verification', 'Verification') }}</h2>
         <p class="gop-muted">{{ verificationLine }}</p>
+        <p v-if="s.endedBy" class="gop-muted" data-testid="gop-ended-by">{{ tp('guildOrderPage.endedBy', 'An administrator of this registry ended the order: {reason}', { reason: s.endedBy.reason }) }}</p>
         <div v-if="offered('verify')" class="gop-form">
           <div class="gop-stars" role="group" :aria-label="t('guildOrderPage.rating', 'Rating')">{{ t('guildOrderPage.ratingLabel', 'Rating') }}:
             <button v-for="n in 5" :key="n" type="button" class="gop-star" :class="{ on: stars >= n }" :data-testid="'gop-star-' + n" :aria-pressed="stars === n"
                     :aria-label="tp('guildOrderPage.ratingStars', '{n} of 5 stars', { n })" @click="stars = n">★</button>
           </div>
-          <button class="gop-btn gop-btn--money" data-testid="gop-accept" :disabled="busy" @click="verify(true)">{{ t('guildOrderPage.accept', 'Accept and pay') }}</button>
+          <button class="gop-btn gop-btn--money" data-testid="gop-accept" :disabled="busy || !!order.waits_for_administrator" @click="verify(true)">{{ t('guildOrderPage.accept', 'Accept and pay') }}</button>
           <button v-if="!rejecting" class="gop-btn gop-btn--danger" data-testid="gop-reject" :disabled="busy" @click="rejecting = true">{{ t('guildOrderPage.reject', 'Reject into a dispute') }}</button>
         </div>
         <!-- the reason becomes the complainant's first statement in the dispute (routers/guild.py verify: feedback); a dispute cannot be undone, so it is asked first -->
@@ -149,6 +151,7 @@ import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import CopyButton from '@/components/quickOnboarding/CopyButton.vue'
 import DeliveryFields from '@/components/guild/DeliveryFields.vue'
 import AgreedTest from '@/components/guild/AgreedTest.vue'
+import OtherNetworkWork from '@/components/guild/OtherNetworkWork.vue'
 import AcceptanceFields from '@/components/guild/AcceptanceFields.vue'
 import { acceptanceApi } from '@/services/api/acceptance'
 import { emptyForm, type AcceptanceRead } from '@/services/guild/acceptanceView'
@@ -160,6 +163,8 @@ import { actionsFor, type GuildActionOffer } from '@/services/guildActions'
 import { useGuildLabels } from '@/composables/useGuildLabels'
 import { orderSections, orderPagePath, bidPriceProblem } from '@/services/guildOrderPage'
 import { eventWord, partyLabel, shortDid } from '@/services/guild/orderView'
+import { onNetwork } from '@/services/guild/otherNetwork'
+import { refusalMessage } from '@/services/api/refusal'
 import { verifyFeedback, rejectReasonReady, REJECT_REASON_MAX } from '@/services/guild/rejectReason'
 import { ownerParty, partyName } from '@/services/ownerParties'
 import { consoleLink } from '@/services/share/consoleLink'
@@ -209,6 +214,7 @@ const offered = (k: GuildActionOffer['key']) => gate.value.actions.some((a) => a
 const fmt = (n: any): string => { const v = Number(n); return Number.isNaN(v) ? String(n ?? '') : v.toLocaleString(appLocale(), { maximumFractionDigits: 6 }) }
 const when = (iso?: string | null): string => (iso ? new Date(iso).toLocaleString(appLocale()) : '—')
 const party = (did?: string | null): string => partyLabel(did, names.value, !!did && did === myDid.value, t)
+const bidder = (b: any): string => onNetwork(party(b.bidder_did), b.home_root, tp)
 
 const roleLine = computed(() => {
   const r = s.value?.role
@@ -231,6 +237,7 @@ const verificationLine = computed(() => {
     case 'disputed': return t('guildOrderPage.vDisputed', 'The work was rejected into a dispute; a ruling decides it.')
     case 'ruled': return t('guildOrderPage.vRuled', 'A ruling decided this order.')
     case 'ended': return t('guildOrderPage.vEnded', 'The order ended without a hand-in.')
+    case 'undecided': return t('guildOrderPage.vUndecided', 'The work was handed in, and the order ended without a decision about it.')
     default: return t('guildOrderPage.vNot', 'Nothing to verify yet.')
   }
 })
@@ -273,7 +280,7 @@ async function run(fn: () => Promise<any>, ok: string) {
     ;(ui as any).showSuccess?.(t('guildOrderPage.title', 'The Guild'), ok)
     await reload()
   } catch (e: any) {
-    actErr.value = e?.response?.data?.detail || e?.message || t('guildOrderPage.actFailed', 'The act failed')
+    actErr.value = refusalMessage(e, t('guildOrderPage.actFailed', 'The act failed'))
   } finally { busy.value = false }
 }
 const award = (bidId: number) => run(() => guildApi.award(id.value, bidId), t('guildOrderPage.awarded', 'Bid awarded'))
@@ -294,7 +301,6 @@ async function submitWork() {
 
 onMounted(load)
 watch(id, () => { void load() })
-void tp
 </script>
 
 <style scoped>

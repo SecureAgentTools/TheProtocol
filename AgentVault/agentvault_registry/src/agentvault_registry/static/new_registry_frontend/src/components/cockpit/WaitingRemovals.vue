@@ -24,7 +24,7 @@
     <p v-if="msg" class="wr-msg" role="status" data-testid="wr-msg">{{ msg }}</p>
 
     <StepUpConfirm v-if="step" :show="true" :challenge="step.challenge" :busy="busyId !== null || signing"
-                   :error="stepError" :can-sign-here="device.canSign.value" :approvals-door="!device.canSign.value"
+                   :error="stepError" :can-sign-here="device.canSign.value" :look-first="device.mayHoldKey.value" :approvals-door="!device.canSign.value || device.mayHoldKey.value"
                    :title="t('deviceRemoval.stepTitle', 'Cancel a device removal')"
                    :lead="t('deviceRemoval.stepLead', 'Only the fingerprint of one of your enrolled devices cancels a removal here: confirm it on this device, or in Approvals on another enrolled device. The link in the removal\'s notice mail cancels it too.')"
                    :expired-text="t('deviceRemoval.stepExpired', 'This confirmation expired. Press Cancel this removal again.')"

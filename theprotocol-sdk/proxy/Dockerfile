@@ -10,6 +10,8 @@ FROM python:3.12-slim AS build
 ARG EXTRAS
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
+# the starter kits ship inside the package: pyproject.toml names their files one by one
+COPY proxy/migrations ./proxy/migrations
 COPY src ./src
 RUN pip wheel --no-cache-dir --wheel-dir /wheels ".[${EXTRAS}]"
 

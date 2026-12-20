@@ -980,6 +980,13 @@
    "note": "How old the licence cycle's check of a partner frame may be while it still counts as active, in seconds. Unset or empty: three sync intervals (FEDERATION_SYNC_INTERVAL_SECONDS, 600 when unset); never under two intervals."
   },
   {
+   "name": "PEER_TRUST_ROUTE_MAX_AGE_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "default": "5",
+   "note": "How old, in seconds, the registry's copy of its peer rows may be when GET /api/v1/federation/licence/verdicts reads it; older, and the route reads the rows again. Never under 2; unset, empty or not a number reads 5. The other readers of the copy keep PEER_TRUST_TTL_SECONDS (60)."
+  },
+  {
    "name": "FEDERATION_SYNC_INTERVAL_SECONDS",
    "component": "registry",
    "backfilled": true,
@@ -2738,6 +2745,57 @@
    "note": "The part, in percent, of the work share that agent payments to one partner frame may hold reserved at once, above 0 up to 100: an authorization locks no units, so it must not keep other work out."
   },
   {
+   "name": "TREATY_A2A_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "closing",
+    "on"
+   ],
+   "other": "off",
+   "default": "off",
+   "env_only": true,
+   "env_only_reason": "a payment to an agent of another network",
+   "note": "Agent payments to a partner network under its treaty (services/a2a_cross_root): closing starts none and settles what was authorized; off, an authorized one waits. The payee's frame needs it on too."
+  },
+  {
+   "name": "TREATY_AUDIT_GRANTS_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "closing",
+    "on"
+   ],
+   "other": "off",
+   "default": "off",
+   "depends_on": [
+    "AUDIT_GRANTS_MODE=on"
+   ],
+   "env_only": true,
+   "env_only_reason": "who may read this frame's audit records",
+   "note": "An audit grant to an auditor whose home is a frame of a partner network: closing starts none and the open ones read on; off, they are paused."
+  },
+  {
+   "name": "TREATY_GUILD_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "closing",
+    "on"
+   ],
+   "other": "off",
+   "default": "off",
+   "depends_on": [
+    "GUILD_ENABLED=on"
+   ],
+   "env_only": true,
+   "env_only_reason": "paid work with another network",
+   "note": "Guild work with a partner network under its treaty, on either side's board (services/guild_cross_root): closing takes no bid and no award, and awarded work is handed in and paid; off, it waits. The partner's frame needs it on too."
+  },
+  {
    "name": "TREATY_RESERVE_MARGIN_PCT",
    "component": "registry",
    "type": "number",
@@ -3774,6 +3832,12 @@
   "RELEASE_CHANNEL_STATE_PATH",
   "RELEASE_CHANNEL_URL",
   "REPO_ACCOUNT_WORKER_INTERVAL",
+  "REPUTATION_BOND_AMOUNT",
+  "REPUTATION_BOND_MATURITY_RELEASES_PERCENT",
+  "REPUTATION_BOND_MIN_AGE_DAYS",
+  "REPUTATION_BOND_MIN_RATED_PEERS",
+  "REPUTATION_BOND_MIN_TRANSACTIONS",
+  "REPUTATION_BOND_MIN_TRUST_PERCENTILE",
   "REPUTATION_BOND_RELEASE_COOLDOWN_DAYS",
   "REP_TIER_GOLD_MIN_SCORE",
   "REP_TIER_SILVER_MIN_SCORE",
@@ -3923,6 +3987,7 @@
   "TREASURY_MM_REF_SCAN",
   "TREASURY_MM_REF_TRADES",
   "TREASURY_MM_REF_WINDOW_S",
+  "TREATY_CONTRACTS_MODE",
   "TRUSTED_REGISTRIES",
   "TRUSTED_SPIFFE_DOMAINS",
   "TRUST_DOMAIN",

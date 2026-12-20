@@ -22,6 +22,7 @@ import AgentLineageTree from '@/components/agent/AgentLineageTree.vue'
 import AgentAccessPanel from '@/components/agent/AgentAccessPanel.vue'
 import { refusalText } from '@/components/agent/accessRefusal'
 import { isWalletAgent, walletHowItWorks } from '@/services/walletAgent'
+import { refusalMessage } from '@/services/api/refusal'
 import { reputationBondApi, type ReputationBlock, hiddenUntilBonded } from '@/services/api/reputationBond'
 import BondMaturityBar from '@/components/discovery/BondMaturityBar.vue'
 // §FLARESHOP (2026-08-16): the owner surface reuses the SAME panels the public
@@ -139,7 +140,7 @@ async function unlockBond() {
   if (!did) return
   bondBusy.value = true; bondError.value = ''
   try { await reputationBondApi.unlock(did); await loadBond() }
-  catch (e: any) { bondError.value = e?.response?.data?.detail?.message || e?.response?.data?.detail || e?.message || 'Unlock failed' }
+  catch (e: any) { bondError.value = refusalMessage(e, 'Unlock failed') }
   finally { bondBusy.value = false }
 }
 // §FESUITE (V0575): a bond read that failed said "Reading the bond…" for good; it now says the read failed
@@ -156,7 +157,7 @@ async function bondFromWallet() {
   if (!did || !w) return
   bondBusy.value = true; bondError.value = ''
   try { await reputationBondApi.bondFromWallet(did, w.did); await loadBond() }
-  catch (e: any) { bondError.value = e?.response?.data?.detail?.message || e?.response?.data?.detail || e?.message || 'Bond failed' }
+  catch (e: any) { bondError.value = refusalMessage(e, 'Bond failed') }
   finally { bondBusy.value = false }
 }
 async function bondBackstop() {
@@ -164,7 +165,7 @@ async function bondBackstop() {
   if (!did) return
   bondBusy.value = true; bondError.value = ''
   try { await reputationBondApi.bondBackstop(did); await loadBond() }
-  catch (e: any) { bondError.value = e?.response?.data?.detail?.message || e?.response?.data?.detail || e?.message || 'Bond failed' }
+  catch (e: any) { bondError.value = refusalMessage(e, 'Bond failed') }
   finally { bondBusy.value = false }
 }
 const walletLines = computed(() => walletHowItWorks(t))
@@ -1025,6 +1026,8 @@ onMounted(async () => {
                   </button>
                   <p v-if="bondUnlock.available" class="ov-listing-note">{{ t('agentDetails.bond.unlock.note', 'Unlocking puts the fire out: the bond glows as embers instead, and buyers can see you took capital back. Keep it all in the bond and it keeps burning.') }}</p>
                   <p v-else class="ov-listing-note" data-testid="agd-bond-unlock-reason">{{ unlockReasonText }}</p>
+                  <!-- the unlock's refusal, in its own sentence (the bond error below sits in the no-bond block, which a matured bond does not draw) -->
+                  <p v-if="bondError" class="ov-listing-note ov-bond-error" data-testid="agd-bond-unlock-error">{{ bondError }}</p>
                 </div>
               </div>
               <p v-if="bondState.bond.status === 'none'" class="ov-listing-note" data-testid="agd-bond-none">{{ tp('agentDetails.bond.none', 'No reputation bond. Providing services here asks for {amt} {ccy} held in escrow by the registry.', { amt: bondState.bond.required_amount || '', ccy: bondState.bond.currency || '' }) }}</p>

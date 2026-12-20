@@ -229,6 +229,21 @@ def test_a_callback_under_a_longer_host_name_is_not_under_the_origin(wires):
     assert db.added == [] and wires["teg"] == []
 
 
+@pytest.mark.parametrize("name", ["x/operator/lisbon/registry", "x/operator/y", "registry"])
+def test_an_agents_identity_names_no_origin_and_confirms_nothing(wires, name):
+    """The routes' own binding, without the lane's answer before it: the path of an agent's identity begins with /agent/, whatever follows."""
+    agent = f"spiffe://{OWN}/agent/{name}"
+    db = _Db()
+    for origin in (ASIA_URL, LISBON_URL):
+        r = _request(db, agent, origin=origin)
+        assert r.status_code == 403 and "origin_registry_url" in r.text, (r.status_code, r.text[:300])
+    assert db.added == [] and wires["teg"] == [] and wires["callback"] == []
+    for defendant in (ASIA_URL, LISBON_URL):
+        db = _Db(_settlement(defendant))
+        assert _confirm(db, agent).status_code == 403
+        assert db.updates == [] and wires["paid"] == []
+
+
 def test_a_licence_identity_names_no_origin(wires):
     db = _Db()
     r = _request(db, LICENCE_ID, origin=ASIA_URL)

@@ -30,6 +30,7 @@ import logging
 import os
 from typing import Optional
 
+from ..identifiers import without_act_words
 from .reactor_base import EventStoreReactor
 from .reactor_helpers import dispatch_webhook_event
 
@@ -111,11 +112,11 @@ class EventEmissionPolicyUpdatedReactor(EventStoreReactor):
         # Side effect 2: TEG cache (one TEG worker; others self-heal at TTL)
         await _refresh_teg_policy_cache(self.name)
 
-        # Side effect 3: webhook fanout. An older event still carries the admin's address (actor_email); it is
-        # not passed on to webhook subscribers.
+        # Side effect 3: webhook fanout. An older event still carries the admin's address (actor_email) and what they
+        # typed (V0687 87-EV); neither is passed on to webhook subscribers.
         await dispatch_webhook_event(
             event_type="federation.emission_policy_updated",
-            event_data={k: v for k, v in event_data.items() if k != "actor_email"},
+            event_data=without_act_words(self.event_type, {k: v for k, v in event_data.items() if k != "actor_email"}),
             source_label=self.name,
         )
 

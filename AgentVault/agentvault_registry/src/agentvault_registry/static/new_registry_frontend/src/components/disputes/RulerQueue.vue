@@ -1,12 +1,13 @@
 <template>
   <!-- V0657 (a), item 3: one ruler's queue. Every open dispute record, and every Guild order and contract in dispute
        with no open record (give it one, and it is ruled from the same screen by the same rules). V0686 86-DS: and every
-       contract payout that is held or late; a held release is ended from here (HeldReleaseForm). -->
+       contract payout that is held or late, and (V0687 87-SP) every Guild order's; a held one is ended from here (HeldReleaseForm), and so is
+       (V0687 87-TG) delivered work of another network's agent that its parties can not decide any more. -->
   <div class="dsp-q" data-testid="ruler-queue" :data-state="state">
     <div class="dsp-q__head">
       <div class="dsp-q__counts">
         <strong>{{ tp('disputesView.v2.queueHead', '{n} waiting for a ruling', { n: items.length - held }) }}</strong>
-        <strong v-if="held" data-testid="ruler-queue-held">{{ tp('disputesView.v2.queueHeld', 'Contract payouts held or late: {n}', { n: held }) }}</strong>
+        <strong v-if="held" data-testid="ruler-queue-held">{{ tp('disputesView.v2.queueHeld', 'Payouts held or late: {n}', { n: held }) }}</strong>
       </div>
       <button type="button" class="tp-btn tp-btn--ghost" @click="load">{{ t('disputesView.v2.refresh', 'Refresh') }}</button>
     </div>
@@ -17,7 +18,7 @@
       <li v-for="it in items" :key="it.kind + ':' + it.id" class="dsp-q__row" :data-kind="it.kind" data-testid="ruler-queue-row">
         <div class="dsp-q__line">
           <div class="dsp-q__main">
-            <span class="dsp-q__kind">{{ kindWord(it.kind) }}</span>
+            <span class="dsp-q__kind">{{ kindWord(it) }}</span>
             <span class="dsp-q__title">{{ it.title || (it.dispute_id ? `#${it.dispute_id}` : it.id) }}</span>
             <span class="dsp-q__why">{{ it.reason_text }}</span>
             <span class="dsp-q__who">
@@ -36,7 +37,7 @@
               {{ t('disputesView.v2.fileRecord', 'Give it a record') }}
             </button>
             <button v-else-if="it.endings?.length" type="button" class="tp-btn tp-btn--ghost" :aria-expanded="ending === it.id" data-testid="ruler-queue-end" @click="ending = ending === it.id ? '' : it.id">
-              {{ t('disputesView.v2.endRelease', 'End the release') }}
+              {{ it.treaty_act ? t('disputesView.v2.endOrder', 'End the order') : it.guild_order_id ? t('disputesView.v2.endPayout', 'End the payout') : t('disputesView.v2.endRelease', 'End the release') }}
             </button>
           </div>
         </div>
@@ -68,10 +69,11 @@ const filing = ref('')
 const ending = ref<string | number>('')
 const held = computed(() => items.value.filter((it) => it.kind === 'held').length)
 
-function kindWord(k: string): string {
-  if (k === 'guild') return t('disputesView.v2.kindGuild', 'Guild order, no record')
-  if (k === 'contract') return t('disputesView.v2.kindContract', 'Contract, no record')
-  if (k === 'held') return t('disputesView.v2.kindHeld', 'Contract payout')
+function kindWord(it: QueueItem): string {
+  if (it.kind === 'guild') return t('disputesView.v2.kindGuild', 'Guild order, no record')
+  if (it.kind === 'contract') return t('disputesView.v2.kindContract', 'Contract, no record')
+  if (it.treaty_act) return t('disputesView.v2.kindTreaty', 'Guild work, other network')
+  if (it.kind === 'held') return it.guild_order_id ? t('disputesView.v2.kindHeldOrder', 'Guild payout') : t('disputesView.v2.kindHeld', 'Contract payout')
   return t('disputesView.v2.kindDispute', 'Dispute')
 }
 function short(did?: string | null): string {

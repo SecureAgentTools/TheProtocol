@@ -107,11 +107,18 @@ async def reconsent_state(developer: models.Developer, db) -> dict:
     account that holds operators. `tos_reconsent_required` is true when the list is non-empty, so a console built
     before the list still asks (for the Terms) and a newer one asks for every document."""
     docs = await reconsent_documents(db, developer, tos_version=TOS_VERSION, documents_version=OPERATOR_TERMS_SET_VERSION)
+    # V0687 87-FP: the version each open document is asked at and the day it takes effect, in the SAME answer that names the
+    # open documents, so a console never has to match the list with a legal config it read at another time. Additive: a console
+    # that does not know these fields reads the list as before.
+    days = {"terms": (TERMS_EFFECTIVE, TERMS_EFFECTIVE_LABEL), "operators": (OPERATOR_TERMS_EFFECTIVE, OPERATOR_TERMS_EFFECTIVE_LABEL)}
     return {
         "tos_accepted_version": developer.tos_accepted_version,
         "tos_current_version": TOS_VERSION,
         "tos_reconsent_required": bool(docs),
         "reconsent_documents": docs,
+        "reconsent_versions": {d: current_version(d) for d in docs if current_version(d)},
+        "reconsent_effective": {d: days[d][0] for d in docs if d in days},
+        "reconsent_effective_label": {d: days[d][1] for d in docs if d in days},
     }
 
 

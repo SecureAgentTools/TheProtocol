@@ -37,6 +37,7 @@ from sqlalchemy import select, update
 
 from ..database import AsyncSessionLocal
 from ..event_emitter import get_event_emitter
+from ..identifiers import without_act_words
 from ..models import PeerRegistry
 from .reactor_base import EventStoreReactor
 from .reactor_helpers import dispatch_webhook_event
@@ -136,7 +137,7 @@ class OperatorApplicationRevokedReactor(EventStoreReactor):
         # application-only revokes too).
         await dispatch_webhook_event(
             event_type="operator.application_revoked",
-            event_data=event_data,
+            event_data=without_act_words(self.event_type, event_data),   # V0687 87-EV: to every subscriber
             source_label=self.name,
         )
 

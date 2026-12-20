@@ -409,7 +409,7 @@ def test_finding_2_a_row_with_a_loopback_base_url_is_not_dialled_and_nothing_res
     from agentvault_registry.routers import guild
     asked = []
 
-    async def resolve(db, url):
+    async def resolve(db, url, **_):
         asked.append(url)
         return url
     monkeypatch.setattr(guild, "_resolve_peer_url", resolve)
@@ -424,7 +424,7 @@ def test_finding_2_the_dial_carries_no_federation_secret_and_no_spiffe_header(mo
     monkeypatch.setenv("FEDERATION_INTERNAL_SECRET", "s3cret-value")
     monkeypatch.setattr(svid_client, "get_spiffe_id", lambda: "spiffe://me/service/registry")
 
-    async def resolve(db, url):
+    async def resolve(db, url, **_):
         return url.replace("amsterdam.op.example.org:8443", "amsterdam.op.example.org:8443")
     monkeypatch.setattr(guild, "_resolve_peer_url", resolve)
     target, cfg, headers = asyncio.run(rl.dial_plan(_Db(), "https://amsterdam.op.example.org:8443/api/v1/x?y=1"))
@@ -437,7 +437,7 @@ def test_finding_2_the_dial_carries_no_federation_secret_and_no_spiffe_header(mo
 def test_finding_2_a_remap_that_comes_back_unsafe_is_not_dialled(monkeypatch):
     from agentvault_registry.routers import guild
 
-    async def resolve(db, url):
+    async def resolve(db, url, **_):
         return "http://10.0.0.5:8000"
     monkeypatch.setattr(guild, "_resolve_peer_url", resolve)
     with pytest.raises(ci.IconUnavailable) as e:

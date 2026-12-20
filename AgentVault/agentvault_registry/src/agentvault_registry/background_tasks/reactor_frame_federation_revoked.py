@@ -27,6 +27,7 @@ Both reactors run; their concerns are separate.
 import logging
 from typing import Optional
 
+from ..identifiers import without_act_words
 from .reactor_base import EventStoreReactor
 from .reactor_helpers import dispatch_webhook_event
 
@@ -39,6 +40,7 @@ class FrameFederationRevokedReactor(EventStoreReactor):
     name = "FrameFederationRevoked"
 
     async def handle_event(self, event_data: dict) -> None:
+        event_data = without_act_words(self.event_type, event_data)   # V0687 87-EV: to every subscriber
         peer_id = event_data.get("peer_id")
         peer_name = event_data.get("peer_name") or "?"
         trust_domain = event_data.get("trust_domain") or "?"

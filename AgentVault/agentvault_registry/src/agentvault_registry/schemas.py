@@ -241,6 +241,10 @@ class DeveloperRead(BaseModel):
     tos_current_version: Optional[str] = None
     tos_reconsent_required: bool = False
     reconsent_documents: list[str] = []
+    # V0687 87-FP: the version and the day of each open document (additive; empty from an older registry)
+    reconsent_versions: dict[str, str] = {}
+    reconsent_effective: dict[str, str] = {}
+    reconsent_effective_label: dict[str, str] = {}
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -287,6 +291,10 @@ class DeveloperProfile(BaseModel):
     tos_current_version: Optional[str] = None
     tos_reconsent_required: bool = False
     reconsent_documents: list[str] = []
+    # V0687 87-FP: the version and the day of each open document (additive; empty from an older registry)
+    reconsent_versions: dict[str, str] = {}
+    reconsent_effective: dict[str, str] = {}
+    reconsent_effective_label: dict[str, str] = {}
 
     model_config = ConfigDict(from_attributes=True)
 

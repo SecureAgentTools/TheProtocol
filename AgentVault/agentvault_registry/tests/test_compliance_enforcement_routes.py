@@ -14,9 +14,11 @@ from pydantic import ValidationError
 
 from agentvault_registry.routers import consul_admin as ca
 from agentvault_registry.routers import enforcement_admin as ea
+from tests._doubles import Keeping
 
 
 class _Admin:
+    id = 10
     email = "admin@test.sandbox"
 
 
@@ -83,8 +85,8 @@ async def test_the_routes_pass_the_admin_and_the_reason_to_the_monitor(monkeypat
     assert out == {"peer_registry_id": 2, "federation_status": "quarantined", "grace_hours": 48,
                    "quarantined_by": "admin@test.sandbox"}
     kind, kw = mon.calls[0]
-    assert (kind, kw["peer_id"], kw["reason"], kw["grace_hours"], kw["admin_email"]) == \
-        ("quarantine", 2, "drift reviewed", 48, "admin@test.sandbox")
+    assert (kind, kw["peer_id"], kw["reason"], kw["grace_hours"], kw["admin_email"], kw["admin_id"]) == \
+        ("quarantine", 2, "drift reviewed", 48, "admin@test.sandbox", 10)
 
 
 # ── the enforcement mode ─────────────────────────────────────────────────────
@@ -96,7 +98,7 @@ class _State:
         self.compliance_mode_updated_by = None
 
 
-class _DB:
+class _DB(Keeping):
     def __init__(self):
         self.commits = 0
 
@@ -134,7 +136,12 @@ async def test_a_mode_change_is_stored_with_its_author_and_lands_on_the_ledger(m
                             admin=_Admin())
     assert out.mode == "off" and state.compliance_mode_updated_by == "admin@test.sandbox" and db.commits == 1
     assert [e["event_type"] for e in em.received] == ["ComplianceEnforcementModeChanged"]
-    assert em.received[0]["data"]["previous_mode"] == "dry_run" and em.received[0]["data"]["new_mode"] == "off"
+    data = em.received[0]["data"]
+    assert data["previous_mode"] == "dry_run" and data["new_mode"] == "off"
+    # V0687 87-EV: what was typed is a row of the audit log, in the change's own transaction, and the event names it
+    assert [(k["words"], k["actor"], k["commits"]) for k in db.kept] == [
+        ({"reason": "tester lifecycle, restored after"}, ("admin", "10"), 0)]
+    assert data["audit_id"] == db.kept[0]["id"] and "reason" not in data and "admin@test.sandbox" not in repr(data)
 
 
 @pytest.mark.asyncio

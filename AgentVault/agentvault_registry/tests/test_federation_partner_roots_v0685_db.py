@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # no
 
 from agentvault_registry import models  # noqa: E402
 from agentvault_registry.services import federation_licence as fl  # noqa: E402
+from tests import _audit_log_table  # noqa: E402
 
 GTD = "genesis.example.org"      # this network's genesis
 FTD = "frame-o.example.org"      # a frame of this network
@@ -120,6 +121,7 @@ async def mk(monkeypatch):
         await conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
         await conn.execute(text("CREATE SCHEMA public"))
         await conn.run_sync(models.Base.metadata.create_all)
+        await _audit_log_table.make(conn)
     maker = async_sessionmaker(engine, expire_on_commit=False)
     async with maker() as db:
         db.add(models.Developer(id=1, name="admin", email="admin@example.org", hashed_password="x", handle="admin",

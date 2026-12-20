@@ -392,7 +392,8 @@ async def _end_reservations(db, ptd: str, tds: List[str]) -> Optional[int]:
 
 async def _emit_severed(rows: List[Any], ptd: str, sentence: str, spire: Dict[str, Dict[str, Any]],
                         now: _dt.datetime) -> None:
-    """One FrameFederationRevoked per row, the same event the revoke route emits (its reactor propagates a webhook)."""
+    """One FrameFederationRevoked per row, the same event the revoke route emits (its reactor propagates a webhook). Its
+    reason is a code (V0687 87-EV); the sentence with the cause is on the row and on the treaty."""
     try:
         from ..event_emitter import get_event_emitter
         emitter = get_event_emitter()
@@ -401,12 +402,12 @@ async def _emit_severed(rows: List[Any], ptd: str, sentence: str, spire: Dict[st
             await emitter.emit(event_type="FrameFederationRevoked", aggregate_id=f"peer_registry:{r.id}",
                                aggregate_type="PeerRegistry",
                                data={"peer_id": r.id, "peer_name": getattr(r, "name", None), "trust_domain": td,
-                                     "reason": sentence, "partner_root": ptd,
+                                     "reason": "treaty_severed", "partner_root": ptd,
                                      "spire_relationship_remove_ok": bool((spire.get(td) or {}).get("relationship")),
                                      "spire_bundle_remove_ok": bool((spire.get(td) or {}).get("bundle")),
                                      "revoked_at": now.isoformat()})
     except Exception as exc:  # noqa: BLE001 - the sever stands; the event is its audit trail only
-        logger.warning("[partner-treaty] the sever of %s emitted no event: %s", ptd, type(exc).__name__)
+        logger.warning("[partner-treaty] the sever of %s emitted no event (%s): %s", ptd, sentence, type(exc).__name__)
 
 
 async def retry_spire(db, row: Any, *, manager=None) -> Optional[Dict[str, Any]]:

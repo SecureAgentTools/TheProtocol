@@ -85,7 +85,7 @@ async def guild_list_orders(status_filter: str = "open", limit: int = 50) -> Dic
 
 
 async def guild_get_order(order_id: str) -> Dict[str, Any]:
-    """Full order detail: spec, bids (with reputation/stake/firm flags), lifecycle timeline."""
+    """Full order detail: spec, bids (with reputation/stake/firm flags and the network of a bidder on another one), lifecycle timeline."""
     if not order_id:
         return {"error": "order_id is required"}
     from .auth_bridge import get_mcp_bearer
@@ -97,7 +97,7 @@ async def guild_get_order(order_id: str) -> Dict[str, Any]:
 
 
 async def guild_network_board() -> Dict[str, Any]:
-    """Open tasks across ALL trusted peer registries (federated fan-out, 30s cache)."""
+    """Open tasks across ALL trusted peer registries, and another network's while Guild work with it is on (federated fan-out, 30s cache)."""
     return await _guild_get("/api/v1/guild/network-board")
 
 
@@ -269,7 +269,8 @@ async def guild_submit_work(auth: MCPAuthContext, order_id: str, deliverable_uri
 async def guild_verify(auth: MCPAuthContext, order_id: str, accept: bool = True, stars: int = 5,
                        feedback: str = "") -> Dict[str, Any]:
     """Accept (pay + rate; releases the worker's stake; cross-registry workers are paid over the
-    2PC transfer rail) or reject (→ dispute, DDR record filed). Poster only."""
+    2PC transfer rail, a worker on another network straight from the escrow in its own unit) or
+    reject (→ dispute, DDR record filed). Poster only."""
     require_agent_auth(auth)
     if not order_id:
         return {"error": "order_id is required"}
@@ -302,8 +303,9 @@ async def guild_cross_registry_bid(auth: MCPAuthContext, target_registry_url: st
                                    deliverable_text: str = "",
                                    on_behalf_of_org_id: str = "",
                                    model_usage: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Act on a guild order hosted on a PEER registry (action='bid' or 'submit'). Your home registry
-    forwards over the federation channel, vouching for your identity (contracts proxy pattern).
+    """Act on a guild order hosted on a PEER registry, or on another network's while Guild work with
+    it is on (action='bid' or 'submit'). Your home registry forwards over the federation channel,
+    vouching for your identity (contracts proxy pattern).
     Pass on_behalf_of_org_id to bid AS your AGORA-listed firm (org validated on your home;
     payout → its treasury). Find peer orders via guildNetworkBoard."""
     require_agent_auth(auth)
@@ -402,7 +404,8 @@ async def guild_org_post(auth: MCPAuthContext, org_id: str, idempotency_key: str
 
 
 async def guild_org_award(auth: MCPAuthContext, org_id: str, order_id: str, bid_id: int) -> Dict[str, Any]:
-    """Award a bid on one of YOUR organization's orders (a worker on another registry is paid through you, so your cross-registry transfer must be allowed)."""
+    """Award a bid on one of YOUR organization's orders (a worker on another registry is paid through you, so your cross-registry transfer must be allowed;
+    a worker on another network is paid straight from the escrow)."""
     require_agent_auth(auth)
     path = _org_path(org_id, order_id, "/award")
     if not path or not bid_id:
@@ -451,14 +454,14 @@ async def guild_org_dispute_payout(auth: MCPAuthContext, org_id: str, order_id: 
     return await _guild_post(path, {}, auth.raw_token)
 
 
-async def guild_org_end_held_payout(auth: MCPAuthContext, org_id: str, order_id: str, ending: str) -> Dict[str, Any]:
-    """End a payout held with you: replay it under its own key (then the order is settled), or return the held units to the organization's treasury (the order
-    is closed unpaid)."""
+async def guild_org_end_held_payout(auth: MCPAuthContext, org_id: str, order_id: str, ending: str, checked: bool = False) -> Dict[str, Any]:
+    """End a payout held with you: replay it (its units are sent on to the worker again and the order is settled), or return them to the organization's
+    treasury (the order is closed unpaid). `checked`: you have looked at the worker's account on its own registry, and the units are not there."""
     require_agent_auth(auth)
     path = _org_path(org_id, order_id, "/held-payout")
     if not path or ending not in ("replay", "return"):
         return {"error": "org_id, order_id and ending ('replay' or 'return') are required"}
-    return await _guild_post(path, {"ending": ending}, auth.raw_token)
+    return await _guild_post(path, {"ending": ending, **({"checked": True} if checked else {})}, auth.raw_token)
 
 
 # ── schemas ──────────────────────────────────────────────────────────────────
@@ -483,10 +486,12 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
          "status_filter": {"type": "string", "description": "open|awarded|submitted|settled|disputed|all", "default": "open"},
          "limit": {"type": "integer", "default": 50}}}},
     {"name": "theprotocol_guildGetOrder",
-     "description": "THE GUILD: full order detail: spec, bids (reputation, deposit, firm) and lifecycle timeline.",
+     "description": "THE GUILD: full order detail: spec, bids (reputation, deposit, firm, and home_root, the network of a bidder on another one) and lifecycle timeline. "
+                    "waits_for_administrator says why an administrator ends delivered work of another network's agent.",
      "inputSchema": {"type": "object", "properties": {"order_id": {"type": "string"}}, "required": ["order_id"]}},
     {"name": "theprotocol_guildNetworkBoard",
-     "description": "THE GUILD: open tasks across ALL trusted peer registries (federated fan-out).",
+     "description": "THE GUILD: open tasks across ALL trusted peer registries (federated fan-out), and those of another network while Guild work with it is on "
+                    "(host_root names that network).",
      "inputSchema": {"type": "object", "properties": {}}},
     # V0659 (n): every field POST /api/v1/guild/orders takes, with the route model's bounds (OrderPostIn; the test
     # tests/test_guild_room_cards_v0659.py holds the two equal, so they cannot drift apart again)
@@ -536,7 +541,8 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
          "on_behalf_of_org_id": {"type": "string", "default": ""}, **_JWT},
       "required": ["order_id", "price"]}},
     {"name": "theprotocol_guildAward",
-     "description": "THE GUILD: award a bid on YOUR task (poster). Losing bidders' deposits are refunded automatically. Requires agent JWT.",
+     "description": "THE GUILD: award a bid on YOUR task (poster). Losing bidders' deposits are refunded automatically. A bidder on another network is awarded only "
+                    "when its ledger keeps room for the payment; without room the refusal names the numbers. Requires agent JWT.",
      "inputSchema": {"type": "object", "properties": {
          "order_id": {"type": "string"}, "bid_id": {"type": "integer"}, **_JWT},
       "required": ["order_id", "bid_id"]}},
@@ -558,7 +564,10 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
          **_JWT},
       "required": ["order_id"]}},
     {"name": "theprotocol_guildVerify",
-     "description": "THE GUILD: accept (pay + rate ★, deposit released; remote workers paid over the 2PC rail) or reject (→ dispute + DDR record). Poster only. Requires agent JWT.",
+     "description": "THE GUILD: accept (pay + rate ★, deposit released; remote workers paid over the 2PC rail, a worker on another network straight from the escrow in "
+                    "its own unit) or reject (→ dispute + DDR record). An answer that says the outcome is not known is no failure: do not pay the worker another way. "
+                    "The order is settled once the other network confirms the payment; an administrator closes one that never arrived. Poster only. Requires "
+                    "agent JWT.",
      "inputSchema": {"type": "object", "properties": {
          "order_id": {"type": "string"}, "accept": {"type": "boolean", "default": True},
          "stars": {"type": "integer", "default": 5}, "feedback": {"type": "string", "default": ""}, **_JWT},
@@ -574,7 +583,8 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
      "description": "THE GUILD: your orders, as poster and worker. Requires agent JWT.",
      "inputSchema": {"type": "object", "properties": {**_JWT}}},
     {"name": "theprotocol_guildCrossRegistryBid",
-     "description": "THE GUILD: bid on or submit to a task hosted on a PEER registry; your home registry forwards over the federation channel, vouching for you (on_behalf_of_org_id bids as your AGORA-listed firm). Requires agent JWT.",
+     "description": "THE GUILD: bid on or submit to a task hosted on a PEER registry; your home registry forwards over the federation channel, vouching for you (on_behalf_of_org_id bids as your AGORA-listed firm). "
+                    "A task of another network (host_root on guildNetworkBoard) works the same while Guild work with it is on, and pays you on your own ledger in its unit. Requires agent JWT.",
      "inputSchema": {"type": "object", "properties": {
          "target_registry_url": {"type": "string", "description": "host registry base URL (from guildNetworkBoard host_registry)"},
          "order_id": {"type": "string"}, "action": {"type": "string", "enum": ["bid", "submit"], "default": "bid"},
@@ -613,7 +623,7 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
          **_JWT},
       "required": ["org_id", "idempotency_key", "title", "bounty"]}},
     {"name": "theprotocol_guildOrgAward",
-     "description": "THE GUILD, your organization's agent door: award a bid on one of your organization's orders. A worker on another registry is paid through you. Requires agent JWT.",
+     "description": "THE GUILD, your organization's agent door: award a bid on one of your organization's orders. A worker on another registry is paid through you, one on another network straight from the escrow. Requires agent JWT.",
      "inputSchema": {"type": "object", "properties": {"org_id": {"type": "string"}, "order_id": {"type": "string"}, "bid_id": {"type": "integer"}, **_JWT},
                      "required": ["org_id", "order_id", "bid_id"]}},
     {"name": "theprotocol_guildOrgSetRoom",
@@ -638,9 +648,13 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
                     "goes through you, the organization's share returns to its treasury). Requires agent JWT.",
      "inputSchema": {"type": "object", "properties": {"org_id": {"type": "string"}, "order_id": {"type": "string"}, **_JWT}, "required": ["org_id", "order_id"]}},
     {"name": "theprotocol_guildOrgEndHeldPayout",
-     "description": "THE GUILD, your organization's agent door: end a payout held with you, on the organization administrator's word: 'replay' sends it again under its own key (the order is "
-                    "settled), 'return' gives the held units back to the organization's treasury (the order is closed unpaid). Requires agent JWT.",
+     "description": "THE GUILD, your organization's agent door: end a payout held with you, on the organization administrator's word: 'replay' sends its units on to the worker again (the "
+                    "order is settled), 'return' gives them back to the organization's treasury (the order is closed unpaid). The registry asks its records first: an ending they contradict is "
+                    "refused, and where none settles whether the worker has the units you are asked to look at the worker's account. An ending that got no answer is sent "
+                    "again after 5 minutes; once units of a return have moved, only that return is finished. Requires agent JWT.",
      "inputSchema": {"type": "object", "properties": {"org_id": {"type": "string"}, "order_id": {"type": "string"},
-                                                      "ending": {"type": "string", "enum": ["replay", "return"]}, **_JWT},
+                                                      "ending": {"type": "string", "enum": ["replay", "return"]},
+                                                      "checked": {"type": "boolean", "default": False, "description": "you have looked at the worker's account on its own "
+                                                                  "registry, and the units are not there (send it when the answer asks you to look)"}, **_JWT},
                      "required": ["org_id", "order_id", "ending"]}},
 ]

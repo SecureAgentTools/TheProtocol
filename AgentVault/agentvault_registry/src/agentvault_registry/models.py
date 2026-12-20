@@ -418,6 +418,8 @@ class Agent(Base):
     # V0657 (b) (mig 0211): "show my org", set by the agent or its owner. The agent's organization is stated on its card
     # (services/org_mark.py) only while the organization is listed AND this is on.
     show_org: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
+    # True for an agent whose home is another registry (migration 0075 made the column). It signs in there (identifiers.no_sign_in).
+    is_federated_mirror: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default=sa.false())
     # --- END Organization linking ---
 
     # --- IRONHAND: Agent mTLS identity (f052) ---
@@ -6367,6 +6369,9 @@ class GuildWorkOrder(Base):
     announce_message_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     # V0677 77-S1 (mig 0268): the cross-registry transfer that paid a worker on another registry (services/payout_ties)
     payout_transfer_id: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    # V0687 87-TG (mig 0325): the treaty the order was awarded under, when its worker's home is a frame of a partner root
+    # ({home_root, host_root, treaty, governing_policy}, services/guild_cross_root); NULL on every other order
+    cross_root: Mapped[Optional[dict]] = mapped_column(PG_JSONB(none_as_null=True), nullable=True)
 
 
 class GuildBid(Base):
@@ -6389,6 +6394,8 @@ class GuildBid(Base):
     stake_status: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     # CROSS-REGISTRY (mig 0117): the bidder's home peer registry when bid via federation. NULL ⇒ local.
     home_registry_url: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    # V0687 87-TG (mig 0325): the partner root the bidder's home belongs to; NULL on a bid from this network
+    home_root: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     # V0677 77-R5 (mig 0285): the owner a bid from another registry carried, as its home signed it and this registry verified it
     # (services/declared_links): the home (the peer row the presenter was bound to), the bidder's developer number there and, for a firm bid,
     # the payee agent's. Never a name or an address.
@@ -7996,7 +8003,7 @@ class CrossRootReservation(Base):
     partner_frame: Mapped[str] = mapped_column(String(255), nullable=False)
     payee_did: Mapped[str] = mapped_column(String(300), nullable=False)
     wallet_did: Mapped[str] = mapped_column(String(300), nullable=False)
-    amount: Mapped[Decimal] = mapped_column(Numeric(30, 6), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(30, 10), nullable=False)
     currency: Mapped[str] = mapped_column(String(16), nullable=False)
     reserved_amount: Mapped[Decimal] = mapped_column(Numeric(36, 18), nullable=False)
     reserved_currency: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -8008,6 +8015,8 @@ class CrossRootReservation(Base):
     # began), and that leg's ledger transaction once it paid
     swap_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     swap_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # V0687 87-TG (mig 0325): what that swap sends, written with its id; NULL: the whole amount
+    swap_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(30, 10), nullable=True)
     transaction_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     treaty_until: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(

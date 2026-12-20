@@ -160,13 +160,19 @@ async def _two_leg_move(
     is a lookup, not a constraint (a prior incident cost 1,850 duplicate legs / 3.6k AVT). With
     a stable base, a retry replays the cached ``:out`` and completes the missing ``:in``, which
     is exactly what makes a half-finished transfer self-heal rather than strand funds in escrow.
+
+    A MoverError says that the pair was ``refused`` only when its first leg was: nothing has left ``src_did`` then.
     """
-    from agentvault_registry.services.exchange_service import mover, EXCHANGE_ESCROW_SENTINEL
+    from agentvault_registry.services.exchange_service import mover, MoverError, EXCHANGE_ESCROW_SENTINEL
 
     await mover.move(src_did, EXCHANGE_ESCROW_SENTINEL, amount,
                      f"{reason}_out", f"{idem_base}:out")
-    return await mover.move(EXCHANGE_ESCROW_SENTINEL, dst_did, amount,
-                            reason, f"{idem_base}:in")
+    try:
+        return await mover.move(EXCHANGE_ESCROW_SENTINEL, dst_did, amount,
+                                reason, f"{idem_base}:in")
+    except MoverError as exc:
+        exc.refused = None      # the units are in the hub (V0687 87-SP2)
+        raise
 
 
 def move_ref(kind: str, org_id: str, principal: str, idempotency_key: str) -> str:
@@ -426,18 +432,48 @@ async def remit_agent_to_org(
     treasury = await _own_treasury_or_raise(db, org_id)
     await _org_agent_or_raise(db, org_id, agent_did)
 
-    from agentvault_registry.services.idempotency.cache import agent_caller
-    ref = move_ref("remit", org_id, agent_caller(agent_did), idempotency_key)   # the remitting agent is the caller
     bal = await mover.agent_balance(agent_did)
     try:
-        res = await _two_leg_move(
-            db, src_did=agent_did, dst_did=treasury, amount=amt,
-            reason="org_treasury_remit", idem_base=ref,
-        )
+        return await _remit(db, org_id, agent_did, treasury, amt, idempotency_key)
     except MoverError as exc:
         if _debit_refused(exc):
             raise ValueError(f"insufficient agent balance: has {bal}, needs {amt}") from exc
         raise
+
+
+def _remit_ref(org_id: str, agent_did: str, idempotency_key: str) -> str:
+    from agentvault_registry.services.idempotency.cache import agent_caller
+    return move_ref("remit", org_id, agent_caller(agent_did), idempotency_key)   # the remitting agent is the caller
+
+
+async def remit_has_begun(db: AsyncSession, *, org_id: str, agent_did: str, amount, idempotency_key: str) -> bool:
+    """V0687 87-SP2: whether the units of this remit have left the agent's account, as the ledger's own rows show it. They may not
+    have reached the treasury yet (finish_remit). Raises forensic_readers.ReadFailed while the ledger gives no whole answer."""
+    from agentvault_registry.services.forensic_outflow import EXCHANGE_ESCROW
+    from agentvault_registry.services.forensic_readers import FrameReaders, ReadFailed
+    amt, first = _amount_or_raise(amount), f"exref:{_remit_ref(org_id, agent_did, idempotency_key)}:out"
+    rows, said = await FrameReaders(db).rows_read(attached_messages=[first])
+    if any(r.get("sender") == agent_did and r.get("receiver") == EXCHANGE_ESCROW and str(r.get("status") or "").lower() == "completed"
+           and Decimal(str(r.get("amount") or 0)) == amt for r in rows):
+        return True
+    if said["messages_truncated"]:
+        raise ReadFailed("TEG rows: more rows carry this remit's reference than one answer holds")
+    return False
+
+
+async def finish_remit(db: AsyncSession, *, org_id: str, agent_did: str, amount, idempotency_key: str) -> dict:
+    """V0687 87-SP2: bring a remit that has begun (remit_has_begun) to its end. The ledger answers the first leg from its row, so nothing
+    is taken from the agent again, and what the agent may do by now is not asked: the units have left its account."""
+    return await _remit(db, org_id, agent_did, await _own_treasury_or_raise(db, org_id), _amount_or_raise(amount), idempotency_key)
+
+
+async def _remit(db: AsyncSession, org_id: str, agent_did: str, treasury: str, amt: Decimal, idempotency_key: str) -> dict:
+    """The two legs of a remit and its word in the organization's history, each once for this key."""
+    ref = _remit_ref(org_id, agent_did, idempotency_key)
+    res = await _two_leg_move(
+        db, src_did=agent_did, dst_did=treasury, amount=amt,
+        reason="org_treasury_remit", idem_base=ref,
+    )
     _emit_org_money_event(
         "OrganizationTreasuryRemitted", org_id,
         {"treasury_did": treasury, "agent_did": agent_did, "amount": str(amt)},
@@ -564,6 +600,10 @@ def _emit_org_money_event(event_type: str, org_id: str, data: dict, key: str) ->
         logger.warning("[ORGTREASURY] emit %s failed (non-fatal): %r", event_type, exc)
 
 
+class TreasuryNameHeld(RuntimeError):
+    """The name of an organization's treasury is held by a row this module did not write."""
+
+
 async def ensure_org_treasury(
     db: AsyncSession, org_id: str, *, created_by_developer_id: int
 ) -> tuple[str, bool]:
@@ -576,7 +616,8 @@ async def ensure_org_treasury(
 
     Idempotent on both sides: if the column is already set it is returned untouched, and the
     DID is deterministic from the slug, so a re-run after a partial failure adopts the existing
-    agent row rather than orphaning it.
+    agent row rather than orphaning it. Only a row written here is adopted: its client id says so
+    (V0687), and any other raises TreasuryNameHeld.
     """
     from agentvault_registry import models  # local: avoid an import cycle at module load
     from agentvault_registry.security import hash_password
@@ -593,8 +634,10 @@ async def ensure_org_treasury(
     did = DID_TEMPLATE.format(slug=slug)[:120]
 
     existing = (await db.execute(text(
-        "SELECT did FROM agents WHERE did = :d"
+        "SELECT client_id FROM agents WHERE did = :d"
     ), {"d": did})).first()
+    if existing and not str(existing[0] or "").startswith("orgtreasury-"):
+        raise TreasuryNameHeld(f"the name of this organization's treasury ({did}) is held by an agent that is not its treasury")
 
     created = False
     if not existing:

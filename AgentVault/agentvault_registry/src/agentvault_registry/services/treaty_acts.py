@@ -57,6 +57,9 @@ ACT_LABELS: Dict[str, str] = {
     A2A: "A2A payments",
     AUDIT_GRANTS: "audit grants",
 }
+# V0687 87-TG: whose units a payout of the act sends. True: this registry's escrow took them in when the work was posted or accepted and pays it
+# from there, so no wallet is asked whether it holds them. False: the payer's own (an A2A authorization locks no units).
+UNITS_IN_ESCROW: Dict[str, bool] = {GUILD: True, CONTRACTS: True, A2A: False}
 
 OFF, CLOSING, ON = "off", "closing", "on"
 MODES: Tuple[str, ...] = (OFF, CLOSING, ON)
@@ -72,6 +75,16 @@ def mode(act: str) -> str:
         return OFF
     value = (os.getenv(name) or "").strip().lower()
     return value if value in MODES else OFF
+
+
+def is_or_are(act: str) -> str:
+    """The verb that follows the act's label in a sentence: "Guild work is", "A2A payments are"."""
+    return "is" if act == GUILD else "are"
+
+
+def units_in_escrow(act: str) -> bool:
+    """Are the units of this act's payouts in this registry's escrow? (UNITS_IN_ESCROW: the acts that pay.)"""
+    return UNITS_IN_ESCROW[act]
 
 
 def may_start(act: str, treaty_state: Optional[str]) -> bool:
@@ -104,8 +117,19 @@ def open_acts() -> Tuple[str, ...]:
 # -- the partner's route list -------------------------------------------------------------------------------------------------------------
 
 # act -> ((METHOD, path pattern), ...). A pattern matches the whole path. Paths are written without a trailing slash.
+_ORDER = r"/api/v1/federation/guild/orders/gwo_[0-9a-f]{24}"     # an order's id, as routers/guild.new_order_id makes it
 ACT_ROUTES: Dict[str, Tuple[Tuple[str, str], ...]] = {
-    GUILD: (),
+    # V0687 87-TG: what a worker's home asks of the registry an order is posted on, and what that registry sends to the worker's home.
+    # Collateral stays inside one network: its route (/api/v1/federation/guild/stake) is on no list.
+    GUILD: (
+        ("GET", r"/api/v1/federation/guild/board"),
+        ("GET", _ORDER),
+        ("POST", _ORDER + "/bid"),
+        ("POST", _ORDER + "/submit"),
+        ("GET", r"/api/v1/federation/guild/credential-pubkey"),
+        ("POST", r"/api/v1/federation/guild/work-credential"),
+        ("POST", r"/api/v1/federation/guild/notice"),
+    ),
     CONTRACTS: (),
     A2A: (),
     AUDIT_GRANTS: (
@@ -137,6 +161,7 @@ def route_act(method: str, path: str) -> Optional[str]:
 # act -> "module:function". The function is `async def f(db, frame_domains) -> int`: how many items of the act still hold toward the frames
 # (trust domains) of one partner root. Resolved at the call, so an act's module is imported when its items are counted.
 OPEN_ITEM_COUNTERS: Dict[str, str] = {
+    GUILD: "agentvault_registry.services.cross_root_reservations:count_open_guild",
     A2A: "agentvault_registry.services.cross_root_reservations:count_open_a2a",
     AUDIT_GRANTS: "agentvault_registry.services.audit_grants:count_live_for_frames",
 }
@@ -175,5 +200,6 @@ def scope_sentence() -> str:
     return base + ", and the routes of " + ", ".join(ACT_LABELS[a] for a in acts)
 
 
-__all__ = ["GUILD", "CONTRACTS", "A2A", "AUDIT_GRANTS", "ACTS", "SWITCH_ENV", "ACT_LABELS", "OFF", "CLOSING", "ON", "MODES", "mode", "may_start",
-           "is_served", "state_of_verdict", "open_acts", "ACT_ROUTES", "route_act", "OPEN_ITEM_COUNTERS", "open_item_counts", "scope_sentence"]
+__all__ = ["GUILD", "CONTRACTS", "A2A", "AUDIT_GRANTS", "ACTS", "SWITCH_ENV", "ACT_LABELS", "UNITS_IN_ESCROW", "OFF", "CLOSING", "ON", "MODES",
+           "mode", "is_or_are", "units_in_escrow", "may_start", "is_served", "state_of_verdict", "open_acts", "ACT_ROUTES", "route_act",
+           "OPEN_ITEM_COUNTERS", "open_item_counts", "scope_sentence"]

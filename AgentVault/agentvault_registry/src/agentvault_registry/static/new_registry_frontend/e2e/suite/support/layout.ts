@@ -11,7 +11,10 @@
  *   text-spills      text drawn past its own box by more than 4 px (overflow visible: it lands on whatever is beside it)
  *   off-screen       text or a control past the screen's edge that no box lets a person scroll to (a closed drawer
  *                    parked wholly off the screen and a decorative glow are not findings)
- *   covered-control  a control whose centre a finger or a pointer cannot reach (something else is the element there)
+ *   covered-control  a control whose centre a finger or a pointer cannot reach (something else is the element there), also after the
+ *                    control was scrolled into view once and read again (it is itself fixed, or under something that moves with it)
+ *   covered-until-scrolled  the same reading at the top of the page, but the control is free once scrolled into view: a bar that covers
+ *                    what sits at its height until a person scrolls. Said, never judged (a finger scrolls); the page's scroll position is given back
  *   small-target     a control under 24 x 24 CSS px on a phone (WCAG 2.5.8), inline links in running text excepted
  *   broken-image     an image that finished loading with nothing to show
  *   blank            the page's main region holds almost no text and no picture
@@ -169,6 +172,36 @@ export async function layoutReading(page: Page, phone: boolean): Promise<Look[]>
     }
 
     // ---- controls: covered, small
+    // A covered control is scrolled into view ONCE and read again, then the page's scroll position (the document's and every
+    // scrolling box above the control) is given back, so the reading of the next control and the camera see the page where it was.
+    // The scroll is instant (a smooth one would not have moved yet when the second reading is made) and the clip boxes read at the
+    // old position are forgotten before each reading.
+    const coveredAt = (el: Element, own: (h: Element | null) => unknown, cx: number, cy: number): boolean => {
+      const h = document.elementFromPoint(cx, cy)
+      return !!h && !own(h) && !h.contains(el)
+    }
+    const freeAfterAScroll = (el: Element, own: (h: Element | null) => unknown): boolean => {
+      const held: Array<[Element, number, number]> = []
+      for (let n: Element | null = el.parentElement; n; n = n.parentElement) held.push([n, n.scrollTop, n.scrollLeft])
+      const x0 = window.scrollX
+      const y0 = window.scrollY
+      try {
+        el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' as ScrollBehavior })
+        clips.clear()
+        const v2 = visible(el.parentElement || el, el.getBoundingClientRect())
+        if (!v2) return false
+        const cx2 = (v2.l + v2.r) / 2
+        const cy2 = (v2.t + v2.b) / 2
+        if (cx2 < 0 || cy2 < 0 || cx2 > vw || cy2 > vh) return false
+        return !coveredAt(el, own, cx2, cy2)
+      } catch { return false } finally {
+        for (const [n, top, left] of held) {
+          if (n.scrollTop !== top || n.scrollLeft !== left) n.scrollTo({ top, left, behavior: 'instant' as ScrollBehavior })
+        }
+        if (window.scrollX !== x0 || window.scrollY !== y0) window.scrollTo({ left: x0, top: y0, behavior: 'instant' as ScrollBehavior })
+        clips.clear()
+      }
+    }
     const CONTROL = 'a[href], button, input:not([type="hidden"]), select, textarea, [role="button"], [role="tab"], [role="link"], [role="checkbox"], [role="switch"]'
     let small = 0
     const smallSeen: string[] = []
@@ -185,7 +218,11 @@ export async function layoutReading(page: Page, phone: boolean): Promise<Look[]>
       const own = (h: Element | null) => !!h && (h === el || el.contains(h)
         || (el as HTMLInputElement).labels?.length && Array.from((el as HTMLInputElement).labels!).some((l) => l.contains(h)))
       if (hit && !own(hit) && !hit.contains(el)) {
-        out.push({ kind: 'covered-control', where: name(el), detail: `under ${name(hit)}` })
+        if (freeAfterAScroll(el, own)) {
+          out.push({ kind: 'covered-until-scrolled', where: name(el), detail: `under ${name(hit)} at the top of the page, free once scrolled into view` })
+        } else {
+          out.push({ kind: 'covered-control', where: name(el), detail: `under ${name(hit)}` })
+        }
       }
       if (phone && (r.width < 24 || r.height < 24)) {
         // an inline link inside running text is the standard's own exception

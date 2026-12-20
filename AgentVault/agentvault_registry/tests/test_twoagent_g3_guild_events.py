@@ -25,6 +25,8 @@ import types
 import pytest
 from fastapi import HTTPException
 
+from tests._doubles import no_partner_frames
+
 POSTER = "did:theprotocol:asia.test:poster"
 WORKER = "did:theprotocol:eu.test:worker"
 LOCAL_WORKER = "did:theprotocol:asia.test:local-worker"
@@ -71,6 +73,9 @@ class _Db:
     async def commit(self):
         return None
 
+    async def rollback(self):
+        return None
+
     def wrote(self, needle):
         return any(needle in q for q in self.sql)
 
@@ -106,6 +111,7 @@ def g(monkeypatch):
     monkeypatch.setattr(rh, "dispatch_webhook_for_agents", _owner)
     monkeypatch.setattr(push_notify, "notify_agent_owners", _nothing)
     monkeypatch.setattr(contract_xframe, "resolve_peer_name", _resolve)
+    no_partner_frames(monkeypatch)
     monkeypatch.setattr(guild, "_emit", lambda *a, **k: None)
     monkeypatch.setattr(guild._rb, "gate", _nothing)
     monkeypatch.setattr(guild._ep, "gate", _nothing)
@@ -245,7 +251,7 @@ async def test_a_federated_submit_must_come_from_the_workers_home(g, monkeypatch
     async def _load(db, oid):
         return _order(status="awarded", worker_did=WORKER, worker_home_registry="https://eu.theprotocol.cloud")
     monkeypatch.setattr(g, "_load", _load)
-    db = _Db([])
+    db = _Db([("SET status='submitted'", _Result([], rowcount=1))])
     with pytest.raises(HTTPException) as e:
         await g.submit_federated(OID, g.FederatedSubmitIn(worker_did=WORKER, deliverable={"uri": "x"}), db=db,
                                  peer_spiffe_id=STRANGER_SVID)

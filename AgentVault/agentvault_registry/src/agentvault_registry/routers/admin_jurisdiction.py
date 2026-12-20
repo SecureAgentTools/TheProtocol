@@ -260,25 +260,21 @@ async def revoke_regulatory_authorization(
     reason = (body or {}).get("reason")
     if not isinstance(reason, str) or not (1 <= len(reason.strip()) <= 500):
         raise HTTPException(status_code=422, detail="reason: required string (1-500 chars)")
-    from agentvault_registry.services import regulatory_auth
+    from agentvault_registry.services import act_words, regulatory_auth
     row = await regulatory_auth.revoke_authorization(db, auth_id, reason=reason.strip())
+    # V0687 87-EV: written with the withdrawal itself, and the event names this row instead of carrying the reason
+    audit_id = act_words.keep(
+        db, action="jurisdiction.authorization_revoked", actor=act_words.administrator(admin),
+        actor_ip=(request.client.host if request.client else None), target_type="regulatory_authorization", target_id=row.id,
+        words={"reason": reason.strip()}, severity="warning", reg_action=row.action, subject_ref=row.subject_ref)
     await db.commit()
-    await log_admin_action(
-        db,
-        action="jurisdiction.authorization_revoked",
-        actor_id=str(getattr(admin, "id", "")),
-        actor_ip=(request.client.host if request.client else None),
-        target_type="regulatory_authorization",
-        target_id=row.id,
-        severity="warning",
-        details={"reg_action": row.action, "subject_ref": row.subject_ref, "reason": reason.strip()},
-    )
     await _emit_regauth_event("RegulatoryAuthorizationRevoked", row.subject_ref or "registry", {
         "authorization_id": row.id,
         "action": row.action,
         "subject_ref": row.subject_ref,
         "reference_id": row.reference_id,
-        "reason": reason.strip(),
+        "actor_developer_id": getattr(admin, "id", None),
+        "audit_id": audit_id,
     })
     logger.warning(
         "[REGAUTH] authorization revoked id=%s action=%s subject=%s reason=%s by dev=%s",

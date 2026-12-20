@@ -158,6 +158,13 @@ def test_a_failed_lookup_still_emits_and_keeps_the_partner(emitter):
     assert event["data"]["teg_id"] is None
 
 
+@pytest.mark.parametrize("given, said", [(None, "admin_reactivated"), ("auto_revival", "auto_revival"), ("asked by Iris on the phone", "admin_reactivated")])
+def test_a_reactivation_says_why_by_one_of_the_registrys_codes(given, said, emitter):
+    """V0687 87-EV: as a deactivation does; the prober that revives a peer by itself names its own."""
+    asyncio.run(crud_peer_registry.update_peer_registry_status(_DB(), _peer("lisbon", status="INACTIVE"), "ACTIVE", reason=given))
+    assert emitter.received[0]["data"]["reason"] == said
+
+
 def test_a_reactivation_names_no_partner_to_remove(emitter):
     db = _DB()
     asyncio.run(crud_peer_registry.update_peer_registry_status(db, _peer("lisbon", status="INACTIVE"), "ACTIVE",

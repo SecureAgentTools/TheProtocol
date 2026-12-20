@@ -8,7 +8,7 @@ export interface OrderEvent {
   payload?: unknown
 }
 
-function payloadOf(e: OrderEvent): Record<string, any> {
+export function payloadOf(e: OrderEvent | undefined | null): Record<string, any> {
   const p = e?.payload
   if (typeof p === 'string') {
     try { return JSON.parse(p) || {} } catch { return {} }

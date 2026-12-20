@@ -287,6 +287,7 @@ async def update_peer_registry_status(
     admin_id: Optional[int] = None,
     reason: Optional[str] = None,
     emit: bool = True,
+    audit_id: Optional[str] = None,
 ) -> models.PeerRegistry:
     """Update the status of a peer registry.
 
@@ -301,8 +302,12 @@ async def update_peer_registry_status(
         new_status: New status value
         admin_id: ID of the admin approving/rejecting (if applicable)
         reason: why (deactivations default to admin/owner_deactivated;
-                the revival prober passes 'auto_revival' on reactivation)
+                the revival prober passes 'auto_revival' on reactivation).
+                The row keeps it; the event says it only when it is one of the
+                registry's own codes (V0687 87-EV)
         emit: set False to suppress the audit event (bulk/startup paths)
+        audit_id: the audit log's row that keeps what an administrator typed
+                (services/act_words.keep, in this transaction); the event names it
 
     Returns:
         Updated PeerRegistry instance
@@ -352,6 +357,7 @@ async def update_peer_registry_status(
                     )
             try:
                 from ..event_emitter import get_event_emitter
+                from ..services import act_words
                 await get_event_emitter().emit(
                     event_type=event_type,
                     aggregate_id=f"peer_registry:{db_peer.id}",
@@ -361,9 +367,11 @@ async def update_peer_registry_status(
                         "peer_name": db_peer.name,
                         "trust_domain": db_peer.trust_domain,
                         "prior_status": prior_status,
-                        "reason": (db_peer.deactivated_reason
+                        "reason": (act_words.code(db_peer.deactivated_reason, "admin_deactivated" if admin_id is not None
+                                                  else "owner_deactivated")
                                    if new_status == "INACTIVE"
-                                   else (reason or "admin_reactivated")),
+                                   else act_words.code(reason, "admin_reactivated")),
+                        **({"audit_id": audit_id} if audit_id else {}),
                         "actor_developer_id": admin_id,
                         # the TEG partner this deactivation releases (_released_partner_teg_id); None (a
                         # reactivation, or no partner to release) and the PeerRegistryDeactivated reactor skips

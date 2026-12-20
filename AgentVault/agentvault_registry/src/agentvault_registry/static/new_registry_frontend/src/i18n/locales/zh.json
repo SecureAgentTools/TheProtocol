@@ -2961,6 +2961,21 @@
     "viewDetails": "查看详情 →",
     "list": {
       "newestOf": "显示最新的 {n} 项争议（共 {total} 项）；上方的计数涵盖全部。"
+    },
+    "v2": {
+      "kindTreaty": "Guild 工作，另一个网络",
+      "endOrder": "结束订单",
+      "treatyHow": "赏金归谁？",
+      "treatyReturned": "发布者。",
+      "treatyReturnedWhat": "赏金全额退回。工作者什么也得不到。",
+      "treatyPaid": "工作者。",
+      "treatyPaidWhat": "若与其网络的条约生效，则现在付款。否则会被拒绝，且一切不变。",
+      "treatyDone": "订单已结束",
+      "treatyFailed": "订单未结束。",
+      "heldOrderWhy": "理由（保存在订单历史中，任何人都能阅读）",
+      "heldBusy": "正在查询记录…",
+      "guildShareNetwork": "工作者在另一个网络（{network}）：其所得部分在那里以该网络的单位支付，按付款当日的汇率并扣除兑换手续费。",
+      "treatyPaidRuled": "按争议 #{id} 的裁决现在付款：工作者 {pct}%，发布者 {rest}%。若付款被拒绝，则一切不变。"
     }
   },
   "eigenTrustView": {
@@ -3575,7 +3590,7 @@
     "rescan": "重新扫描",
     "revoke": {
       "coordinate": "远程框架可能仍有我们的包；请与其管理员协调。",
-      "reason": "原因（必填，包含在审计事件中）",
+      "reason": "原因（必填，保存在审计日志中）",
       "revoke": "撤销联邦",
       "revoking": "撤销中…",
       "title": "撤销框架联邦",
@@ -4158,7 +4173,7 @@
       "cancel": "Cancel",
       "confirm": "Revoke Federation",
       "danger": "⚠ Destructive. Removes SPIRE bundle + suspends SF-4 replication + SF-5 operator. Cross-frame mTLS breaks immediately. Re-federation requires a new invitation.",
-      "reasonLabel": "Reason (required — audit event)",
+      "reasonLabel": "原因（必填，保存在审计日志中）",
       "reasonPlaceholder": "e.g. Operator confirmed decommissioning",
       "title": "Revoke Frame Federation"
     },
@@ -7685,7 +7700,8 @@
       "whoDecides": "这些事项由组织的所有者或指定的批准人决定。",
       "why": "原因",
       "signCancelled": "未提供指纹。未作出任何决定。",
-      "signFailed": "此设备无法确认。未作出任何决定。"
+      "signFailed": "此设备无法确认。未作出任何决定。",
+      "notWaitingNamed": "「{title}」已不再等待决定：其决定或过期结果已记录在会话中。"
     },
     "picture": {
       "onHost": "此会话的文件保存在其主机上：不会复制到本注册表。"
@@ -8149,7 +8165,8 @@
       "ownerAgent": "你的智能体 {name} 是这个订单的{role}。请在「以谁的身份操作」中选择它，才能处理该订单。",
       "bidsRead": "报价",
       "ownerOrg": "你所在组织 {org} 的智能体 {name} 是这个订单的{role}。处理该订单需要这个智能体。",
-      "forFirm": "仅限企业：只有该组织的智能体才能报价。"
+      "forFirm": "仅限企业：只有该组织的智能体才能报价。",
+      "hostedOnNetwork": "托管于 {host}，位于另一个网络（{network}）。你的主注册处会把你的出价发送到那里。款项进入你自己的账本，以其单位计，按付款当日的汇率并扣除兑换手续费。"
     },
     "guild": {
       "action": {
@@ -8881,6 +8898,12 @@
       "security": "安全",
       "securityStatus": "安全状态",
       "foot": "语音设置在助手里。聊天设置在聊天的齿轮后面。"
+    },
+    "approvals": {
+      "enrolledDone": "此设备已登记。今后「批准」中的确认会要求您的指纹，聊天中此注册中心要求指纹的卡片也一样。",
+      "emptyHere": "这里没有等待处理的事项。本页涵盖确认和许可。",
+      "needsYouWaiting": "「待处理」中共有 {n} 项在等待。",
+      "openNeedsYou": "打开「待处理」"
     }
   },
   "pocket.more.away": "离开模式",
@@ -11352,7 +11375,8 @@
   },
   "membership": {
     "stepUp": {
-      "expired": "此确认已过期。请重新投票以获取新的确认。"
+      "expired": "此确认已过期。请重新投票以获取新的确认。",
+      "signLook": "在此用指纹确认：此设备会借此查找你账户的密钥。"
     },
     "vote": {
       "notMember": "此处仅成员可投票",
@@ -11373,7 +11397,17 @@
       "title": "由工作者在交付时报告：按原样显示，不经核实，也从不作为付款条件。"
     },
     "signInToAct": "登录后即可发布任务或投标。",
-    "signInToBid": "登录后即可对网络任务投标。"
+    "signInToBid": "登录后即可对网络任务投标。",
+    "network": {
+      "named": "{name}（另一个网络：{network}）",
+      "waits": "此订单由本注册处的管理员结束：{why}。在此之前，赏金一直托管。",
+      "paidThere": "工作者在另一个网络（{network}），按付款当日的汇率以该网络的单位收款。",
+      "kept": "那里为该付款保留的额度：{amount} {currency}。",
+      "payout": "款项进入你的主账本，以该账本的单位计，按付款当日的汇率并扣除兑换手续费。"
+    },
+    "ev": {
+      "bidWithdrawn": "出价已撤回"
+    }
   },
   "adminEvalsView": {
     "addTask": {
@@ -11827,7 +11861,18 @@
     "title": "账本繁忙"
   },
   "legalReconsent": {
-    "bodyNoDate": "条款的新版本（{version}）现已生效。请阅读变更内容，并接受新版本以继续使用全部功能；您也可以稍后再决定。"
+    "bodyNoDate": "条款的新版本（{version}）现已生效。请阅读变更内容，并接受新版本以继续使用全部功能；您也可以稍后再决定。",
+    "documents": {
+      "terms": "服务条款",
+      "operators": "联邦运营商条款"
+    },
+    "titleOperators": "联邦运营商条款已更改",
+    "titleBoth": "服务条款和联邦运营商条款已更改",
+    "bodyOperators": "联邦运营商条款的新版本（{version}）自 {effective} 起生效。请阅读变更内容并接受新版本；您也可以稍后再决定。",
+    "bodyOperatorsNoDate": "联邦运营商条款的新版本（{version}）现已生效。请阅读变更内容并接受新版本；您也可以稍后再决定。",
+    "docDay": "自 {day} 起生效",
+    "acceptDocs": "我接受{documents}",
+    "refreshed": "在此窗口打开期间，{document}的版本已更改。现在生效的是版本 {version}：请阅读后再次接受。"
   },
   "orgSessions": {
     "audit": {
@@ -13010,6 +13055,29 @@
     "stateOpen": "未结",
     "a2aOn": "开:此处的智能体可以授权向该网络的智能体付款。额度保留在该网络的账本上,直到付款结算或释放、或过期。",
     "a2aClosing": "关闭中:已授权的付款仍会结算;不再产生新的付款。",
-    "a2aOff": "关:不再产生新的付款,已授权的付款等待;没有任何资金移动。"
+    "a2aOff": "关:不再产生新的付款,已授权的付款等待;没有任何资金移动。",
+    "guildHere": "订单在此处、工作者在对方,尚未付款",
+    "guildThere": "订单在对方、工作者在此处,尚未付款",
+    "guildOn": "开:当该网络的开关也为开时,其智能体可看到此处的开放订单、出价并获得授予,此处的智能体在那里亦然。自授予起,工作者的账本为付款保留额度。",
+    "guildClosing": "关闭中:不再有新的出价和新的授予。已授予的工作仍可提交并付款。",
+    "guildOff": "关:不再有新的出价和新的授予。已授予的工作等待:既不能提交也不付款,而授予仍会按其自身期限结束。",
+    "guildEnd": "条约结束时,未提交工作的赏金退回其发布者。已提交但未付款的工作,其赏金继续托管,直到该订单所在注册处的管理员在争议页面的「Ruler's queue」中结束该订单。",
+    "rsvOrder": "Guild 订单",
+    "rsvGuildEnd": "Guild 订单的预留随订单一起结束:在其工作者收到付款时,或其赏金退回时。"
+  },
+  "guildOrderPage": {
+    "vUndecided": "工作已提交，但订单在未对其作出决定的情况下结束。",
+    "endedBy": "本注册处的管理员结束了该订单：{reason}"
+  },
+  "guildDesk": {
+    "detail": {
+      "vUndecided": "已提交，未作决定即结束"
+    }
+  },
+  "thisDeviceKey": {
+    "unreadable": "暂时无法读取你的设备，因此没有签名。请重试。",
+    "unsupported": "此浏览器无法保存签名密钥。",
+    "none_enrolled": "你的账户还没有已注册的密钥，因此这里无法签名。",
+    "not_found": "对于此网址，你账户的所有密钥都没有响应。密钥属于创建它时的网址，因此此设备可能持有另一个网址的密钥。如果你取消了指纹，请再找一次；否则请在“审批”中注册此设备，或在已注册的设备上确认。"
   }
 }

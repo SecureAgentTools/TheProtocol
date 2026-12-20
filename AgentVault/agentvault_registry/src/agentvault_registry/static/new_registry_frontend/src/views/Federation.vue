@@ -34,6 +34,7 @@ import { useAlive } from '@/composables/useAlive'
 import Icon from '@/components/Icon.vue'
 import ConfirmActionModal from '@/components/common/ConfirmActionModal.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import { eventWord } from '@/services/api/eventWords'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
 
@@ -2609,7 +2610,7 @@ function drawerTabLabel(key: string): string {
                 <li v-for="e in drawerEvents" :key="(e.id || e.event_id || (e.event_type + e.timestamp))" class="fed-event">
                   <span class="fed-event-type">{{ e.event_type }}</span>
                   <span class="fed-event-when">{{ timeAgo(e.timestamp) }}</span>
-                  <span v-if="e.data?.reason" class="fed-event-detail">{{ e.data.reason }}</span>
+                  <span v-if="eventWord(e, 'reason')" class="fed-event-detail">{{ eventWord(e, 'reason') }}</span>
                 </li>
               </ul>
             </section>

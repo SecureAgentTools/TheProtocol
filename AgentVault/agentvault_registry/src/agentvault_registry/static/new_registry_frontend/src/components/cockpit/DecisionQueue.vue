@@ -87,8 +87,11 @@ const props = withDefaults(defineProps<{
    *  matchCode over its credential id). The registry no longer sends it with the row: the approving device's person
    *  types it there. */
   ownDeviceCode?: string | null
+  /** V0687 87-FP2: the sentence a hosting page gives for an empty queue (Pocket's Approvals says what it covers and where
+   *  the rest waits). Not given: "Nothing is waiting on you." */
+  emptyText?: string
 }>(), { variant: 'desk', signWith: null, maxQueued: 6, pollSeconds: 20, signReady: null, signBlocked: '',
-        ownDeviceRef: null, approvers: undefined, removals: undefined, ownDeviceCode: null })
+        ownDeviceRef: null, approvers: undefined, removals: undefined, ownDeviceCode: null, emptyText: '' })
 
 const emit = defineEmits<{ (e: 'count', n: number): void; (e: 'resolved', id: string): void }>()
 
@@ -995,7 +998,7 @@ defineExpose({ reload: load })
     <p v-if="loading" class="dq-note">{{ t('cockpit.decide.loading', 'Reading the queue…') }}</p>
     <p v-else-if="err" class="dq-note dq-err" data-testid="dq-error">{{ err }}</p>
     <p v-else-if="empty" class="dq-note" data-testid="dq-empty">
-      {{ t('cockpit.decisions.empty', 'Nothing is waiting on you.') }}
+      {{ emptyText || t('cockpit.decisions.empty', 'Nothing is waiting on you.') }}
     </p>
 
     <template v-else-if="head">

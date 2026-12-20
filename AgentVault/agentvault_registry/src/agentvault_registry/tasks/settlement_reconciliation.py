@@ -150,11 +150,13 @@ async def _reconcile_single_settlement(db: AsyncSession, settlement: CrossRegist
     # V0660 (k) review: where no request can go out now (CROSS_REGISTRY_SETTLEMENT_DELIVERY off, or no address a peer
     # can dial), a settlement no peer holds ends NOT_DELIVERED here, before the retry gate, so one whose retries are
     # spent ends too (it waited for its expiry before). One a home holds waits for that home's confirmation.
-    from agentvault_registry.core import settlement_origin
-    why = settlement_origin.why_not_delivered()
-    if why and not (getattr(settlement, "defendant_registry_url", "") or "").strip():
-        await _end_not_delivered(db, settlement, why)
-        return
+    # V0687 87-TG: and so does one whose defendant lives on a partner network (crud_disputes.why_not_sent).
+    from agentvault_registry.crud.crud_disputes import why_not_sent
+    if not (getattr(settlement, "defendant_registry_url", "") or "").strip():
+        why = await why_not_sent(db, settlement.defendant_did)
+        if why:
+            await _end_not_delivered(db, settlement, why)
+            return
 
     # Check 3: Count retries via error_message field (no retry_count column)
     # Parse retry count from error_message or default to 0
@@ -375,11 +377,12 @@ async def _retry_slash_request(
     NOT_DELIVERED, one a home holds waits for its confirmation (or its expiry). The registry asked is recorded before
     each request goes out, as the first send does (the home confirms while it is still answering). When every peer
     refuses (a 4xx) the settlement ends as REFUSED with each answer; a transport error or a 5xx keeps it for the next
-    cycle."""
+    cycle. V0687 87-TG: a defendant on a partner network is a reason too, and the peers are asked in the first send's
+    order (crud_disputes.why_not_sent, peers_to_ask)."""
     from agentvault_registry.core import settlement_origin
-    from agentvault_registry.crud.crud_disputes import record_registry_asked
+    from agentvault_registry.crud.crud_disputes import peers_to_ask, record_registry_asked, why_not_sent
 
-    why = settlement_origin.why_not_delivered()
+    why = await why_not_sent(db, settlement.defendant_did)
     if why:
         if (settlement.defendant_registry_url or "").strip():
             # a home holds the request: it may still slash and confirm, so the settlement waits; nothing is sent
@@ -393,7 +396,7 @@ async def _retry_slash_request(
     peer_result = await db.execute(
         select(PeerRegistry).where(PeerRegistry.status == "ACTIVE")
     )
-    peers = list(peer_result.scalars().all())
+    peers = peers_to_ask(peer_result.scalars().all(), settlement.defendant_did)
 
     # V0660 (k) review: no request goes to an https peer without this registry's mTLS client certificate (it went out
     # without one); nothing is sent this cycle and no attempt is spent, since the peers were not asked
@@ -518,7 +521,7 @@ async def _end_not_delivered(db: AsyncSession, settlement: CrossRegistrySettleme
     """A settlement no peer holds, where no request can go out now: it ends NOT_DELIVERED (V0660 (k))."""
     from agentvault_registry.core import settlement_origin
     settlement.status = settlement_origin.NOT_DELIVERED
-    settlement.error_message = (f"Not delivered: {why} now, so the slash request was not sent again and no peer "
+    settlement.error_message = (f"Not delivered: {why}, so the slash request was not sent again and no peer "
                                 f"holds it. Nothing moved.")
     settlement.saga_state = "SLASH_FAILED"
     settlement.saga_last_step_at = datetime.now(timezone.utc)

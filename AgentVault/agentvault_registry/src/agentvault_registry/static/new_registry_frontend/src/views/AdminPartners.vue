@@ -56,12 +56,19 @@
               <span class="ptn-mode" :class="`ptn-mode--${a.mode}`" data-testid="ptn-act-mode">{{ modeLabel(a.mode) }}</span>
             </div>
             <p v-if="a.act === 'a2a'" class="ptn-hint" :data-mode="a.mode" data-testid="ptn-a2a-sentence">{{ a2aSentence(a.mode) }}</p>
+            <!-- V0687 87-TG: what the switch of Guild work means, and the work under way in both directions -->
+            <template v-if="a.act === 'guild' && tr.guild_work">
+              <p class="ptn-hint" :data-mode="a.mode" data-testid="ptn-guild-sentence">{{ guildSentence(a.mode) }}</p>
+              <div class="ptn-row"><label>{{ t('adminPartners.guildHere', 'Orders here, worker there, not paid yet') }}</label><span data-testid="ptn-guild-here">{{ tr.guild_work.here ?? t('adminPartners.unread', 'could not be read') }}</span></div>
+              <div class="ptn-row"><label>{{ t('adminPartners.guildThere', 'Orders there, worker here, not paid yet') }}</label><span data-testid="ptn-guild-there">{{ tr.guild_work.there ?? t('adminPartners.unread', 'could not be read') }}</span></div>
+            </template>
           </template>
           <div class="ptn-row" data-testid="ptn-live-grants-row">
             <label>{{ t('adminPartners.liveGrants', 'Live audit grants to this network\'s frames') }}</label>
             <span data-testid="ptn-live-grants">{{ tr.live_audit_grants === null || tr.live_audit_grants === undefined ? t('adminPartners.unread', 'could not be read') : tr.live_audit_grants }}</span>
           </div>
           <p v-if="tr.treaty !== 'severed'" class="ptn-hint" data-testid="ptn-drain-effect">{{ drainEffect(tr) }}</p>
+          <p v-if="tr.guild_work && (tr.guild_work.here !== 0 || (tr.treaty !== 'severed' && tr.guild_work.there !== 0))" class="ptn-hint" data-testid="ptn-guild-end">{{ t('adminPartners.guildEnd', 'When the treaty ends, the bounty of work that was not handed in goes back to its poster. Work that was handed in and not paid keeps its bounty in escrow until an administrator of the order\'s registry ends the order, under Ruler\'s queue on the Disputes page.') }}</p>
         </div>
         <table v-if="plainFrames(tr).length" class="ptn-table">
           <thead>
@@ -131,7 +138,8 @@
             <article v-for="r in f.outbound?.reservations ?? []" :key="r.id" class="ptn-rsv" :data-state="r.state" data-testid="ptn-rsv">
               <div class="ptn-row"><label>{{ t('adminPartners.rsvAct', 'Act') }}</label><span data-testid="ptn-rsv-act">{{ actName(r.act) }}</span></div>
               <div class="ptn-row"><label>{{ t('adminPartners.rsvPayee', 'Payee') }}</label><span data-testid="ptn-rsv-payee">{{ r.payee_did || '—' }}</span></div>
-              <div class="ptn-row"><label>{{ t('adminPartners.rsvPayment', 'Payment') }}</label><span data-testid="ptn-rsv-ref">{{ r.reference || '—' }}</span></div>
+              <div v-if="r.act === 'guild' && r.reference" class="ptn-row"><label>{{ t('adminPartners.rsvOrder', 'Guild order') }}</label><a class="ptn-link" :href="'#' + orderPagePath(r.reference)" data-testid="ptn-rsv-ref">{{ r.reference }}</a></div>
+              <div v-else class="ptn-row"><label>{{ t('adminPartners.rsvPayment', 'Payment') }}</label><span data-testid="ptn-rsv-ref">{{ r.reference || '—' }}</span></div>
               <div class="ptn-row"><label>{{ t('adminPartners.rsvAmount', 'Amount') }}</label><span data-testid="ptn-rsv-amount">{{ amountText(parseDec(r.amount), r.currency) }}</span></div>
               <div class="ptn-row"><label>{{ t('adminPartners.rsvReserved', 'Reserved there') }}</label><span data-testid="ptn-rsv-reserved">{{ amountText(parseDec(r.reserved_amount), r.reserved_currency) }}</span></div>
               <div class="ptn-row"><label>{{ t('adminPartners.rsvState', 'State') }}</label><span data-testid="ptn-rsv-state">{{ rsvState(r.state) }}</span></div>
@@ -150,6 +158,7 @@
               <div class="ptn-row"><label>{{ t('adminPartners.rsvSince', 'Since') }}</label><span data-testid="ptn-rsvin-since">{{ when(o.since) }}</span></div>
             </article>
             <p class="ptn-hint" data-testid="ptn-rsv-no-end">{{ t('adminPartners.rsvNoEnd', 'A reservation cannot be ended by hand yet: it ends when its payment settles, is released or expires.') }}</p>
+            <p v-if="holdsGuildWork(f)" class="ptn-hint" data-testid="ptn-rsv-guild-end">{{ t('adminPartners.rsvGuildEnd', 'The reservation of a Guild order ends with the order: when its worker is paid, or when its bounty goes back.') }}</p>
           </div>
         </section>
         <div v-if="canChange && tr.treaty !== 'severed'" class="ptn-actions">
@@ -191,6 +200,7 @@ import { appLocale } from '@/services/appLocale'
 import { refusalWords } from '@/services/api/regulatoryAdmin'
 import { partnerTreatyApi, type ActMode, type PartnersStatus, type Treaty, type TreatyAct, type TreatyFrame, type TreatyState } from '@/services/api/partnerTreaty'
 import { formatDec, parseDec, percentOf, subDec, type Dec } from '@/services/partnerAmounts'
+import { orderPagePath } from '@/services/guildOrderPage'
 import { useAuthStore } from '@/stores/auth'
 
 /**
@@ -368,6 +378,16 @@ function a2aSentence(m: ActMode | string): string {
   return t('adminPartners.a2aOff', 'Off: no new payment is made, and one already authorized waits; nothing moves.')
 }
 
+/** V0687 87-TG: the same for the switch of Guild work, which is on both sides' boards */
+function guildSentence(m: ActMode | string): string {
+  if (m === 'on') return t('adminPartners.guildOn', 'On: while that network\'s switch is on too, its agents see the open orders here, bid on them and are awarded, and agents here do the same there. From the award on, the worker\'s ledger keeps room for the payment.')
+  if (m === 'closing') return t('adminPartners.guildClosing', 'Closing: no new bid and no new award. Work already awarded is handed in and paid.')
+  return t('adminPartners.guildOff', 'Off: no new bid and no new award. Work already awarded waits: it is neither handed in nor paid, and an award still ends by its own deadline.')
+}
+
+const holdsGuildWork = (f: TreatyFrame): boolean =>
+  [...(f.outbound?.reservations ?? []), ...(f.inbound?.open ?? [])].some((r) => r.act === 'guild')
+
 async function load() {
   read.value = 'loading'
   try {
@@ -416,6 +436,7 @@ onMounted(() => { void load() })
 .ptn-card { border: 1px solid var(--border-color, rgba(120, 160, 200, .18)); border-radius: 12px; background: var(--bg-elevated, rgba(10, 18, 30, .55)); padding: 16px 18px; margin-bottom: 18px; }
 .ptn-card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
 .ptn-root { font-size: 15px; word-break: break-all; }
+.ptn-link { color: var(--nc-primary, #00d2d2); overflow-wrap: anywhere; }
 .ptn-empty, .ptn-hint { font-size: 13px; color: var(--text-secondary, #9ab); margin: 4px 0; }
 .ptn-warn { font-size: 13px; color: #f0c95c; margin: 4px 0 12px; }
 .ptn-rows { display: grid; gap: 6px; }

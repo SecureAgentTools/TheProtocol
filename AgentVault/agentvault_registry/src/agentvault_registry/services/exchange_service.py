@@ -68,6 +68,7 @@ from agentvault_registry.core.exchange_metrics import (
 )
 from agentvault_registry.es_ssl_helper import get_httpx_verify
 from agentvault_registry.event_emitter import get_event_emitter
+from agentvault_registry.identifiers import no_sign_in
 from agentvault_registry.models import (
     Agent,
     AgentCard,
@@ -141,7 +142,12 @@ class ExchangeError(Exception):
 
 # ── TEG mover client ──────────────────────────────────────────────────────
 class MoverError(ExchangeError):
-    pass
+    """A move the ledger did not make, or of which nobody knows. `refused` (V0687 87-SP2): the ledger's own words when it refused the move,
+    which it does before anything moves; None otherwise."""
+
+    def __init__(self, status_code: int, detail: str, headers: Optional[Dict[str, str]] = None, *, refused: Optional[str] = None):
+        super().__init__(status_code, detail, headers)
+        self.refused = refused
 
 
 class ExchangeMover:
@@ -200,9 +206,10 @@ class ExchangeMover:
         # §LEDGERGATE (V0598): the TEG's ledger gate refused the move (nothing moved): passed on as it came (503, the
         # sentence, Retry-After), never as a 502 "exchange mover 503: ..."
         from .ledger_unavailable import ledger_refusal
+        from .payout_outcome import refused_first
         _refusal = ledger_refusal(resp)
         if _refusal is not None:
-            raise MoverError(503, _refusal.detail, headers=_refusal.headers)
+            raise MoverError(503, _refusal.detail, headers=_refusal.headers, refused=_refusal.detail)
         try:
             detail = resp.json().get("detail", resp.text[:200])
         except Exception:
@@ -210,6 +217,7 @@ class ExchangeMover:
         raise MoverError(
             400 if resp.status_code == 400 else 502,
             f"exchange mover {resp.status_code}: {detail}",
+            refused=str(detail) if refused_first(resp.status_code) else None,
         )
 
     async def escrow_balance(self) -> Decimal:
@@ -299,9 +307,10 @@ def gateway_did() -> str:
 
 GATEWAY_DID = gateway_did()
 REPAT_DUST = Decimal(os.getenv("EXCHANGE_REPAT_DUST", "0.5"))
-# V0686 86-DS: what a contract's split gives a provider on another registry (services/contract_settlement). One payment for one piece
-# of work, so it goes home whatever its size; the floor above is for fragments that add up.
-CONTRACT_SHARE = "contract_dispute"
+# V0686 86-DS: what a split gives a payee on another registry: a contract's provider (services/contract_settlement), a Guild order's
+# worker (V0687 87-SP: routers/guild). One payment for one piece of work, so it goes home whatever its size; the floor above is for
+# fragments that add up.
+CONTRACT_SHARE, GUILD_SHARE = "contract_dispute", "guild_dispute"
 REPAT_MAX_ATTEMPTS = int(os.getenv("EXCHANGE_REPAT_MAX_ATTEMPTS", "6"))
 # §REPATLANE (V0603): the payout lane's states besides pending / paid / failed / abandoned. 'sending' (per credit) and
 # 'batched' (a bundle of fragments) are claimed for a send whose answer has not been applied yet; 'unresolved' is a payout
@@ -865,6 +874,9 @@ async def create_listing(
     ).scalar_one_or_none()
     if not fund_agent or fund_agent.creator_developer_id != developer.id:
         raise ExchangeError(403, "funding_agent_did must be one of your own agents")
+    why = no_sign_in(fund_agent)
+    if why:
+        raise ExchangeError(403, f"{funding_agent_did} pays no listing fee: {why}")
 
     # Org treasury agent: un-loginable (secret discarded), owned by the org owner.
     from agentvault_registry.security import hash_password
@@ -3401,7 +3413,7 @@ async def repatriate_gateway_credits(db: AsyncSession, batch: int = 20) -> int:
             select(ExchangeGatewayCredit)
             .where(
                 ExchangeGatewayCredit.status == "pending",
-                or_(ExchangeGatewayCredit.amount >= REPAT_DUST, ExchangeGatewayCredit.origin == CONTRACT_SHARE),
+                or_(ExchangeGatewayCredit.amount >= REPAT_DUST, ExchangeGatewayCredit.origin.in_((CONTRACT_SHARE, GUILD_SHARE))),
                 ExchangeGatewayCredit.attempts < REPAT_MAX_ATTEMPTS,
                 or_(and_(ExchangeGatewayCredit.attempts == 0, ExchangeGatewayCredit.rearm_count == 0),
                     ExchangeGatewayCredit.tx_ref.like(_RETRY_MARK)),

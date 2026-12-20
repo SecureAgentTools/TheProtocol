@@ -22,15 +22,22 @@ remote worker's home over the federation channel (routers/guild._ship_work_crede
 (`opening_problem`), keeps it beside the credential (guild_travel_openings, never in a public read) and counts the job by it
 (`opened_relation`). The basis's other facts stay on the order.
 
+VERSION 3 (V0687 87-TG) is version 2 for an order whose worker is of another network, and names the two networks in one member more:
+  cross_root               {home_root, host_root, treaty, governing_policy}: the worker's network, the network of the registry that hosted the
+                           order, the treaty between them as the host names it, and whose policy governed the order. It is the stamp the award
+                           wrote on the order (guild_work_orders.cross_root, services/guild_cross_root).
+The relation's opening stays at the host then: a registry of another network reads no relation between parties here.
+
 WHICH VERSION, decided once, by the order's own facts at its award, in `version_of` (every reader asks it, so a listed digest, its receipt and
-its credential never differ in version): version 2 for an order whose related-party answer was recorded at its award, or that named an
-agreed test; version 1 for every other order. Each order awarded before version 2 existed has an answer migration 0262 computed afterwards
+its credential never differ in version): version 3 for an order awarded to a worker of another network; version 2 for one whose
+related-party answer was recorded at its award, or that named an agreed test; version 1 for every other order. Each order awarded before version 2 existed has an answer migration 0262 computed afterwards
 (its basis says `computed`), so it keeps version 1 byte for byte: no receipt or credential served before version 2 changes its digest, and
 the receipt endpoint's re-issued credential stays the one the host shipped.
 
-VERIFYING: a receipt verifies when its kind is one of the two, it has exactly its version's members, and its digest recomputes
-(`receipt_problem`); a credential when its kind is one of the two, a version 2 one states its three members, and its signature verifies
-against the signer's published key; beside a receipt, it names that receipt's engagement in that receipt's version (`credential_problem`).
+VERIFYING: a receipt verifies when its kind is a known one, it has exactly its version's members, and its digest recomputes
+(`receipt_problem`); a credential when its kind is a known one, it states what its version adds (and names two networks only in version 3),
+and its signature verifies against the signer's published key; beside a receipt, it names that receipt's engagement in that receipt's
+version (`credential_problem`).
 
 WHAT IT MUST NEVER DO, from the two designs' lists as they reach a receipt: change a version 1 receipt's digest (above); guess an owner or
 publish one (the relation is the answer recorded at the award and its reason code, never computed here and never the basis's facts); take a
@@ -55,10 +62,16 @@ from . import track_record as tr
 
 RECEIPT_KIND_V1 = tr.RECEIPT_KIND
 RECEIPT_KIND_V2 = "guild.receipt.v2"
+RECEIPT_KIND_V3 = "guild.receipt.v3"
 CREDENTIAL_KIND_V1 = "guild.work_credential.v1"
 CREDENTIAL_KIND_V2 = "guild.work_credential.v2"
-RECEIPT_KINDS = (RECEIPT_KIND_V1, RECEIPT_KIND_V2)     # what a receipt served here may be (the track record's route says so)
+CREDENTIAL_KIND_V3 = "guild.work_credential.v3"
+RECEIPT_KINDS = (RECEIPT_KIND_V1, RECEIPT_KIND_V2, RECEIPT_KIND_V3)     # what a receipt served here may be (the track record's route says so)
+CREDENTIAL_KINDS = (CREDENTIAL_KIND_V1, CREDENTIAL_KIND_V2, CREDENTIAL_KIND_V3)
 V2_MEMBERS = ("acceptance", "party_relation_commitment")
+ADDED = {1: (), 2: V2_MEMBERS, 3: V2_MEMBERS + ("cross_root",)}         # what each version states beside version 1's members
+_VERSION_OF_KIND = {kind: n for kinds in (RECEIPT_KINDS, CREDENTIAL_KINDS) for n, kind in enumerate(kinds, 1)}
+CROSS_ROOT_MEMBERS = ("home_root", "host_root", "treaty", "governing_policy")
 OPENING_MEMBERS = ("party_relation", "party_relation_because", "salt")
 _SALT_RE = re.compile(r"^[0-9a-f]{64}$")
 _COMMITMENT_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -79,11 +92,11 @@ def rung_of(agreement: Mapping[str, Any], kind: Any) -> Optional[int]:
 # a verdict's outcomes as services/acceptance.py knows them, and the fallback the record says; a new outcome there reaches the receipt
 OUTCOMES = tuple(acc.OUTCOMES) + ("not_measured",)
 SETTLED_EVENT = "settled"
-# the order's columns version 2 reads (routers/guild._load holds them all; a caller building an order by hand passes these)
-ORDER_COLUMNS = ("acceptance_kind", "party_relation", "party_relation_basis", "deliverable")
+# the order's columns versions 2 and 3 read (routers/guild._load holds them all; a caller building an order by hand passes these)
+ORDER_COLUMNS = ("acceptance_kind", "party_relation", "party_relation_basis", "deliverable", "cross_root")
 _EVENT_TYPES = (acc.AGREED_EVENT, acc.VERDICT_EVENT, acc.NOT_MEASURED_EVENT, SETTLED_EVENT)
 _ORDERS_SQL = text(
-    "SELECT id, acceptance_kind, party_relation, party_relation_basis, "
+    "SELECT id, acceptance_kind, party_relation, party_relation_basis, cross_root, "
     "CASE WHEN acceptance_kind IS NOT NULL THEN deliverable END AS deliverable "
     "FROM guild_work_orders WHERE id IN :ids").bindparams(bindparam("ids", expanding=True))
 _EVENTS_SQL = text(
@@ -103,8 +116,11 @@ def _obj(raw: Any) -> Dict[str, Any]:
 # ── which version ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def version_of(order: Mapping[str, Any]) -> int:
-    """2 for an order that named an agreed test, or whose related-party answer was recorded at its award (a basis of the rule without
-    migration 0262's `computed` mark); 1 for every other order, and for a hand-built order that carries none of these columns."""
+    """3 for an order awarded to a worker of another network; 2 for one that named an agreed test, or whose related-party answer was
+    recorded at its award (a basis of the rule without migration 0262's `computed` mark); 1 for every other order, and for a hand-built
+    order that carries none of these columns."""
+    if order.get("cross_root"):
+        return 3
     if order.get("acceptance_kind"):
         return 2
     basis = _obj(order.get("party_relation_basis"))
@@ -146,9 +162,9 @@ def acceptance_at_settlement(order: Mapping[str, Any], events: Sequence[Tuple[in
 
 
 def opening_of(order: Mapping[str, Any], salt: Optional[str]) -> Optional[Dict[str, Any]]:
-    """The relation's opening for an order of version 2 whose answer was recorded, with its salt; None where none is recorded."""
+    """The relation's opening for an order of version 2 or 3 whose answer was recorded, with its salt; None where none is recorded."""
     answer = order.get("party_relation") or None
-    if version_of(order) != 2 or not answer or not salt:
+    if version_of(order) < 2 or not answer or not salt:
         return None
     return {"party_relation": answer, "party_relation_because": _obj(order.get("party_relation_basis")).get("because") or None,
             "salt": salt}
@@ -160,18 +176,21 @@ def commitment_of(opening: Optional[Mapping[str, Any]]) -> Optional[str]:
 
 
 def facts_from(order: Mapping[str, Any], events: Sequence[Tuple[int, str, Any]] = (), *, salt: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """The two members version 2 adds, for an order of version 2; None for an order of version 1. `salt`: the order's
+    """What the order's version states beside version 1's members (ADDED); None for an order of version 1. `salt`: the order's
     (salts_for); an order whose answer is recorded and has no salt yet is never committed to without one."""
-    if version_of(order) != 2:
+    version = version_of(order)
+    if version < 2:
         return None
-    return {"acceptance": acceptance_at_settlement(order, events), "party_relation_commitment": commitment_of(opening_of(order, salt))}
+    facts = {"acceptance": acceptance_at_settlement(order, events), "party_relation_commitment": commitment_of(opening_of(order, salt)),
+             "cross_root": {k: _obj(order.get("cross_root")).get(k) for k in CROSS_ROOT_MEMBERS}}
+    return {k: facts[k] for k in ADDED[version]}
 
 
 _SALTS_SQL = text("SELECT order_id, salt FROM guild_receipt_salts WHERE order_id IN :ids").bindparams(bindparam("ids", expanding=True))
 
 
 def _needs_salt(order: Mapping[str, Any]) -> bool:
-    return version_of(order) == 2 and bool(order.get("party_relation"))
+    return version_of(order) >= 2 and bool(order.get("party_relation"))
 
 
 async def salts_for(db, orders: Sequence[Mapping[str, Any]]) -> Dict[str, str]:
@@ -215,10 +234,10 @@ async def _events_of(db, order_ids: Sequence[str]) -> Dict[str, List[Tuple[int, 
 
 
 async def facts_for_order(order: Mapping[str, Any], *, db=None) -> Optional[Dict[str, Any]]:
-    """For an order row the caller holds (the settle paths' `_load`, the receipt endpoint's row): version 1 reads nothing; version 2 reads the
-    order's test events only when it named a test, on `db`, or on a session of its own when the caller passes none (a settle path, which has
-    committed the settlement by then)."""
-    if version_of(order) != 2:
+    """For an order row the caller holds (the settle paths' `_load`, the receipt endpoint's row): version 1 reads nothing; versions 2 and 3
+    read the order's test events only when it named a test, on `db`, or on a session of its own when the caller passes none (a settle path,
+    which has committed the settlement by then)."""
+    if version_of(order) < 2:
         return None
     events: Sequence[Tuple[int, str, Any]] = ()
     salt = None
@@ -251,7 +270,7 @@ async def opening_for(order: Mapping[str, Any], *, db=None) -> Optional[Dict[str
 
 
 async def facts_for_orders(db, order_ids: Iterable[str]) -> Dict[str, Optional[Dict[str, Any]]]:
-    """{order id: what version 2 adds, or None for version 1} for a page of orders (the listing): one read of their columns, and one of the
+    """{order id: what its version adds, or None for version 1} for a page of orders (the listing): one read of their columns, and one of the
     test events of those that named a test. An id with no order here maps to None."""
     ids = list(dict.fromkeys(i for i in order_ids if i))
     if not ids:
@@ -265,22 +284,27 @@ async def facts_for_orders(db, order_ids: Iterable[str]) -> Dict[str, Optional[D
 
 # ── the two documents ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+def _version_of_facts(facts: Mapping[str, Any]) -> int:
+    """The version that states exactly these members (facts_from's)."""
+    return next(n for n, members in ADDED.items() if set(members) == set(facts))
+
+
 def receipt_subset(row: Mapping[str, Any], stars: Optional[int], facts: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """The receipt's canonical subset: version 1 exactly as services/track_record.build_receipt_subset builds it when `facts` is None, else
-    version 2 (version 1's members and values, its kind, and the two members)."""
+    the version whose members `facts` holds (version 1's members and values, its own kind, and what it adds)."""
     subset = tr.build_receipt_subset(dict(row), stars)
     if facts is None:
         return subset
-    return {**subset, "kind": RECEIPT_KIND_V2, **{k: facts[k] for k in V2_MEMBERS}}
+    return {**subset, "kind": RECEIPT_KINDS[_version_of_facts(facts) - 1], **facts}
 
 
 async def credential_claim(claim: Dict[str, Any], order: Mapping[str, Any], *, db=None) -> Dict[str, Any]:
-    """The work credential's claim: `claim` (version 1's) unchanged for an order of version 1, else version 2 (its members and values, its
-    kind, and the two members)."""
+    """The work credential's claim: `claim` (version 1's) unchanged for an order of version 1, else the order's version of it (its members
+    and values, its own kind, and what that version adds)."""
     facts = await facts_for_order(order, db=db)
     if facts is None:
         return claim
-    return {**claim, "kind": CREDENTIAL_KIND_V2, **{k: facts[k] for k in V2_MEMBERS}}
+    return {**claim, "kind": CREDENTIAL_KINDS[_version_of_facts(facts) - 1], **facts}
 
 
 # ── verifying them ────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -289,9 +313,37 @@ def _v1_members() -> frozenset:
     return frozenset(tr.build_receipt_subset({"id": None, "poster_did": None, "worker_did": None}, None))
 
 
-RECEIPT_MEMBERS = {RECEIPT_KIND_V1: _v1_members(), RECEIPT_KIND_V2: _v1_members() | frozenset(V2_MEMBERS)}
-# what a credential beside its receipt must name alike: the engagement, and in version 2 the test and the relation
+RECEIPT_MEMBERS = {kind: _v1_members() | frozenset(ADDED[_VERSION_OF_KIND[kind]]) for kind in RECEIPT_KINDS}
+# what a credential beside its receipt must name alike: the engagement, and what their version adds
 _SAME_ENGAGEMENT = ("order_id", "worker_did", "poster_did", "payee_did", "payee_org_id", "stars")
+_STATES = {2: "a version 2 credential states the agreed test and the relation's commitment",
+           3: "a version 3 credential states the agreed test, the relation's commitment and the two networks"}
+
+
+def _cross_root_problem(named: Any) -> Optional[str]:
+    if isinstance(named, Mapping) and set(named) == set(CROSS_ROOT_MEMBERS) and all(isinstance(v, str) and v for v in named.values()) \
+            and named["home_root"] != named["host_root"]:
+        return None
+    return "cross_root: {home_root, host_root, treaty, governing_policy} of two networks"
+
+
+def _shape_problem(doc: Mapping[str, Any], version: int) -> Optional[str]:
+    """What is wrong with the members this version adds."""
+    return (_v2_shape_problem(doc) if version >= 2 else None) or (_cross_root_problem(doc.get("cross_root")) if version >= 3 else None)
+
+
+def _credential_shape(bundle: Any) -> Tuple[int, Optional[str]]:
+    """(a work credential's version, what is wrong with its form). 0 for what is no work credential of a known version."""
+    if not isinstance(bundle, Mapping):
+        return 0, "a credential is an object"
+    version = _VERSION_OF_KIND.get(bundle.get("kind"), 0) if bundle.get("kind") in CREDENTIAL_KINDS else 0
+    if not version:
+        return 0, f"kind: one of {', '.join(CREDENTIAL_KINDS)}"
+    if any(m not in bundle for m in ADDED[version]):
+        return version, _STATES[version]
+    if version < 3 and "cross_root" in bundle:
+        return version, "cross_root: only a version 3 credential names two networks"
+    return version, _shape_problem(bundle, version)
 
 
 def _v2_shape_problem(doc: Mapping[str, Any]) -> Optional[str]:
@@ -313,32 +365,23 @@ def receipt_problem(subset: Any, digest: Any) -> Optional[str]:
         return "a receipt is an object"
     want = RECEIPT_MEMBERS.get(subset.get("kind"))
     if want is None:
-        return f"kind: {RECEIPT_KIND_V1} or {RECEIPT_KIND_V2}"
+        return f"kind: one of {', '.join(RECEIPT_KINDS)}"
     if set(subset) != want:
         return f"members: a {subset.get('kind')} receipt has exactly its own"
-    if subset.get("kind") == RECEIPT_KIND_V2:
-        why = _v2_shape_problem(subset)
-        if why:
-            return why
+    why = _shape_problem(subset, _VERSION_OF_KIND[subset["kind"]])
+    if why:
+        return why
     if tr.receipt_digest(dict(subset)) != digest:
         return "the digest does not match the receipt"
     return None
 
 
 def credential_problem(bundle: Any, pubkey_b64: Optional[str], *, receipt: Optional[Mapping[str, Any]] = None) -> Optional[str]:
-    """None when `bundle` is a work credential of a known version (a version 2 one stating its two members) signed by the key published as
+    """None when `bundle` is a work credential of a known version (stating what that version adds) signed by the key published as
     `pubkey_b64` and, given the receipt it came with, naming that receipt's engagement in that receipt's version; else what is wrong."""
-    if not isinstance(bundle, Mapping):
-        return "a credential is an object"
-    kind = bundle.get("kind")
-    if kind not in (CREDENTIAL_KIND_V1, CREDENTIAL_KIND_V2):
-        return f"kind: {CREDENTIAL_KIND_V1} or {CREDENTIAL_KIND_V2}"
-    if kind == CREDENTIAL_KIND_V2:
-        if any(m not in bundle for m in V2_MEMBERS):
-            return "a version 2 credential states the agreed test and the relation's commitment"
-        why = _v2_shape_problem(bundle)
-        if why:
-            return why
+    version, why = _credential_shape(bundle)
+    if why:
+        return why
     if not pubkey_b64:
         return "no published key to verify the credential against"
     from .attestation_signer import verify_bundle_signature
@@ -346,10 +389,9 @@ def credential_problem(bundle: Any, pubkey_b64: Optional[str], *, receipt: Optio
     if not ok:
         return f"the signature: {why}"
     if receipt is not None:
-        if (receipt.get("kind") == RECEIPT_KIND_V2) != (kind == CREDENTIAL_KIND_V2):
+        if _VERSION_OF_KIND.get(receipt.get("kind")) != version:
             return "the credential is of another version than its receipt"
-        names = _SAME_ENGAGEMENT + (V2_MEMBERS if kind == CREDENTIAL_KIND_V2 else ())
-        if any(bundle.get(k) != receipt.get(k) for k in names):
+        if any(bundle.get(k) != receipt.get(k) for k in _SAME_ENGAGEMENT + ADDED[version]):
             return "the credential names another engagement than its receipt"
     return None
 
@@ -375,13 +417,9 @@ def travel_problem(bundle: Any, payload: Mapping[str, Any]) -> Optional[str]:
     credential of a known version for the delivery the request names (its order, worker and poster, and the stars, bounty, currency and payee
     the claim states), else what is wrong. The home stores and folds the request's fields and the signature binds only the claim, so the two
     must agree. A host older than the payee members states none, and its request's payee is read as before."""
-    if not isinstance(bundle, Mapping):
-        return "a credential is an object"
-    kind = bundle.get("kind")
-    if kind not in (CREDENTIAL_KIND_V1, CREDENTIAL_KIND_V2):
-        return f"kind: {CREDENTIAL_KIND_V1} or {CREDENTIAL_KIND_V2}"
-    if kind == CREDENTIAL_KIND_V2 and (any(m not in bundle for m in V2_MEMBERS) or _v2_shape_problem(bundle)):
-        return "a version 2 credential states the agreed test and the relation's commitment"
+    _version, why = _credential_shape(bundle)
+    if why:
+        return why
     for k in _TRAVEL_NAMED:
         if bundle.get(k) is None or bundle.get(k) != payload.get(k):
             return f"{k}: the signed claim names another delivery"

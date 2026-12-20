@@ -348,10 +348,25 @@ export class Capture {
       if (!this.interceptionDrop(t)) out.push(`${t.method} ${t.path} failed in transport (${t.failure})`)
     }
     for (const e of this.pageErrors.slice(cp.pageErrors)) out.push(`uncaught ${e.text}`)
+    // The console's echo of a read the interception dropped: verdict() absorbs one echo per drop of its own path, and so does this
+    // (2026-12-20, V0687's console proof: 25 ballot reads on /senate?tab=federation were dropped at the connection's request limit and
+    // their 25 echoes were judged here). An echo beyond the drops since the checkpoint stays judged.
+    const echoes = new Map<string, number>()
+    for (const t of this.transport.slice(cp.transport)) if (this.interceptionDrop(t)) echoes.set(t.path, (echoes.get(t.path) || 0) + 1)
     for (const c of this.consoleErrors.slice(cp.consoleErrors)) {
-      if (!this.consoleAllowances.some((a) => a.re.test(c.text))) out.push(`console error: ${c.text}${c.route ? ` on ${c.route}` : ''}`)
+      if (this.consoleAllowances.some((a) => a.re.test(c.text))) continue
+      if (this.absorbsEcho(c, echoes)) continue
+      out.push(`console error: ${c.text}${c.route ? ` on ${c.route}` : ''}`)
     }
     return out
+  }
+
+  /** Chromium's own line for a read the interception dropped ("Failed to load resource: net::ERR_FAILED", located at that read): one per
+   *  drop of the same path. Spends one of the path's echoes and says whether this line was covered by one. */
+  private absorbsEcho(c: MsgRow, echoes: Map<string, number>): boolean {
+    if (!/^Failed to load resource: net::ERR_FAILED$/.test(c.text) || (echoes.get(c.where) || 0) <= 0) return false
+    echoes.set(c.where, (echoes.get(c.where) || 0) - 1)
+    return true
   }
 
   /**
@@ -417,10 +432,7 @@ export class Capture {
     for (const c of this.consoleErrors) {
       const a = this.consoleAllowances.find((x) => x.re.test(c.text))
       if (a) { a.hits += 1; continue }
-      if (/^Failed to load resource: net::ERR_FAILED$/.test(c.text) && (echoes.get(c.where) || 0) > 0) {
-        echoes.set(c.where, (echoes.get(c.where) || 0) - 1)
-        continue
-      }
+      if (this.absorbsEcho(c, echoes)) continue
       if (!/^Failed to load resource:/.test(c.text) && NET_FAILURE.test(c.text) && besideADrop(c)) {
         appLogs.push(`${c.text.slice(0, 160)}${c.route ? ` on ${c.route}` : ''}`)
         continue

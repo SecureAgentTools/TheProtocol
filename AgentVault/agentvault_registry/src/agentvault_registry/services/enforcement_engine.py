@@ -35,6 +35,7 @@ from ..crud.crud_enforcement import (
     DEFAULT_POLICY_JSON,
 )
 from ..event_emitter import get_event_emitter
+from ..identifiers import act_id
 
 logger = logging.getLogger(__name__)
 
@@ -282,7 +283,8 @@ class EnforcementEngine:
                     "agent_did": defendant_did,
                     "action_type": primary_action,
                     "trigger": "dispute_ruling",
-                    "dispute_id": str(dispute_id),
+                    # V0687 87-EV: an administrator types the reference of an offense; the action's record keeps it as it is
+                    "dispute_id": act_id(str(dispute_id)),
                     "escalation_level": escalation_level,
                     "amount": slash_amount,
                     "status": action.status,

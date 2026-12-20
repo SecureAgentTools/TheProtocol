@@ -31,8 +31,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import re
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from contextvars import ContextVar
 
@@ -40,6 +42,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry.config import settings
+from agentvault_registry.core.peer_credentials import is_partner
 
 logger = logging.getLogger(__name__)
 
@@ -179,6 +182,39 @@ def service_svid_trust_domain(value: Optional[str]) -> Optional[str]:
     if not sep or not td or not path.lower().startswith("service/"):
         return None
     return td.lower()
+
+
+class NamedRegistry(NamedTuple):
+    trust_domain: str           # the trust domain the registry belongs to, lower case; "" when this registry does not know its own
+    names: Tuple[str, ...]      # the spellings of its name, in the order they are tried
+    operator: bool              # an operator of that trust domain's frame, never the frame itself
+
+
+def registry_in_identity(value: str) -> Optional[NamedRegistry]:
+    """V0687: the registry that a registry's identity names, with the trust domain it belongs to; None for any other value.
+
+      spiffe://<td>/operator/<name>/...                          an operator of the frame of <td>
+      spiffe://<td>/service/registry-<name>                      a registry of <td>
+      spiffe://theprotocol.cloud/service/registry-<DID>:<name>   the holder of an operator's licence (core/licence_identity.py). Its host is nobody's
+                                                                 trust domain. A licence is verified against the licence rows of the registry
+                                                                 that issued it, so its holder is an operator of this registry's own frame.
+
+    A name belongs to a trust domain: two frames may each have an operator of one name."""
+    if value[:len("spiffe://")].lower() != "spiffe://":
+        return None
+    from agentvault_registry.core.licence_identity import in_licence_namespace
+    td, _, path = value[len("spiffe://"):].partition("/")
+    m = re.match(r"operator/([A-Za-z0-9._-]+)/", path)
+    if m:
+        return NamedRegistry(td.lower(), (m.group(1),), True)
+    m = re.match(r"service/registry-(.+)$", path)
+    if m is None:
+        return None
+    tail = m.group(1)
+    licence = in_licence_namespace(value)
+    own = (os.environ.get("SPIRE_TRUST_DOMAIN") or "").strip().lower()
+    return NamedRegistry(own if licence else td.lower(), (tail.rsplit(":", 1)[-1], tail), licence)
+
 
 # Terminal states never need reconciling — nothing can change them at home.
 # §DOCSFIX D6-461: a contract (v2) ends completed, cancelled or expired; without the first and last of those every
@@ -328,7 +364,6 @@ async def _resolve_peer_name(db: AsyncSession, value: Optional[str], *, licence_
     # from another trust domain that happens to carry the slug resolves to nothing. The segment is the SLUG of the
     # frame's display name (`/registry/sandbox-beta` for the row `Sandbox Beta`, measured on the sandbox pair), so a
     # name matches as written or with its spaces as hyphens.
-    import re   # local, like the branch below: `re` is a function-local name here, so it must be bound first
     m = re.match(r"^spiffe://([^/]+)/registry/([A-Za-z0-9._-]+)/?$", v, re.IGNORECASE)
     if m:
         row = (await db.execute(text(
@@ -357,52 +392,52 @@ async def _resolve_peer_name(db: AsyncSession, value: Optional[str], *, licence_
             return None
         return await _resolve_frame_licence(db, value, licence.trust_domain)
 
-    # Last resort: dig the operator slug out of whichever shape this is. Production carries FOUR
-    # spellings of the same peer, and this branch is why the set is discovered rather than
-    # assumed — each was found by a real call failing to resolve:
-    #   https://op-doha.op.theprotocol.cloud                              (base url)
-    #   spiffe://frame-c.theprotocol.cloud/operator/op-doha/registry      (operator SVID)
-    #   spiffe://theprotocol.cloud/service/registry-did:theprotocol:cloud:op-doha  (license SVID)
-    #   op-doha                                                           (the name itself)
-    # Every candidate is checked against peer_registries before it is returned — this widens
-    # what we can RECOGNISE, never what we will trust.
-    import re
-    cands2 = []
-    m = re.search(r"/operator/([A-Za-z0-9._-]+)/", v)
-    if m:
-        cands2.append(m.group(1))
-    m = re.search(r"/service/registry-(.+)$", v)
-    if m:
-        tail = m.group(1)
-        cands2.append(tail.rsplit(":", 1)[-1])   # did:theprotocol:cloud:op-doha → op-doha
-        cands2.append(tail)
-    m = re.search(r"https?://([A-Za-z0-9-]+)\.", v)
-    if m:
-        cands2.append(m.group(1))
-    for cand in cands2:
-        row = (await db.execute(text(
-            "SELECT name, spiffe_id FROM peer_registries WHERE LOWER(name) = LOWER(:c) "
-            + _ACTIVE_FIRST + " LIMIT 1"), {"c": cand})).first()
-        if row:
-            # §29 LIVE CALL SITE for I2 `trust_domain_bound`. THIS branch matched on a slug dug
-            # out of the string, so it resolves a peer from ANY SVID carrying that slug —
-            # including one minted in a FOREIGN trust domain. Python cannot compare trust
-            # domains here: the exact-match branches above already failed, which is precisely
-            # why we are guessing. So ask the policy whether the SVID we were handed actually
-            # sits under the trust domain we have ON FILE for the peer we just resolved to.
-            # Case-insensitive by construction (§PEERFIX class). Read-only — never changes
-            # what this function returns.
-            if v.lower().startswith("spiffe://") and row[1]:
-                try:
-                    from agentvault_registry import opa_shadow as _opa
-                    _expected = str(row[1]).split("//", 1)[-1].split("/", 1)[0]
-                    await _opa.shadow_check(
-                        "agentvault/invariants/trust_domain_bound",
-                        {"peer_spiffe_id": v, "expected_trust_domain": _expected},
-                        True, f"xframe.resolve_peer_name:{row[0]}")
-                except Exception:
-                    pass   # observability must never break peer resolution
-            return row[0]
+    # Last resort: the registry's name inside whichever shape this is. Production carries several spellings of one peer, and this
+    # branch is why the set is discovered rather than assumed; each was found by a real call failing to resolve:
+    #   spiffe://frame-c.theprotocol.cloud/operator/op-doha/registry               (an operator's identity)
+    #   spiffe://frame-b.theprotocol.cloud/service/registry-frame-b                (a service named after its registry)
+    #   spiffe://theprotocol.cloud/service/registry-did:theprotocol:cloud:op-doha  (an operator's licence)
+    #   https://op-doha.op.theprotocol.cloud                                       (an address: the first label of its host)
+    # Every candidate is checked against peer_registries before it is returned: this widens what we can RECOGNISE, never what we
+    # will trust. V0687: an identity names a registry of its own trust domain, so its name is looked for among the peers of that
+    # trust domain and nowhere else (registry_in_identity); a row without one on record answers to no identity here.
+    elsewhere = ""
+    named = registry_in_identity(v)
+    if named is not None:
+        for cand in named.names if named.trust_domain else ():
+            row = (await db.execute(text(
+                "SELECT name, spiffe_id FROM peer_registries WHERE LOWER(name) = LOWER(:c) AND LOWER(COALESCE(trust_domain, '')) = :td "
+                + ("AND LOWER(COALESCE(peer_type, '')) NOT IN ('frame', 'partner') " if named.operator else "")
+                + _ACTIVE_FIRST + " LIMIT 1"), {"c": cand, "td": named.trust_domain})).first()
+            if row:
+                # §29 LIVE CALL SITE for I2 `trust_domain_bound`: does the identity sit under the trust domain of the one ON FILE for
+                # this peer (its stamped spiffe_id)? Read-only: it never changes what this function returns.
+                if row[1]:
+                    try:
+                        from agentvault_registry import opa_shadow as _opa
+                        _expected = str(row[1]).split("//", 1)[-1].split("/", 1)[0]
+                        await _opa.shadow_check(
+                            "agentvault/invariants/trust_domain_bound",
+                            {"peer_spiffe_id": v, "expected_trust_domain": _expected},
+                            True, f"xframe.resolve_peer_name:{row[0]}")
+                    except Exception:
+                        pass   # observability must never break peer resolution
+                return row[0]
+        for cand in named.names:
+            row = (await db.execute(text(
+                "SELECT name, trust_domain FROM peer_registries WHERE LOWER(name) = LOWER(:c) " + _ACTIVE_FIRST + " LIMIT 1"),
+                {"c": cand})).first()
+            if row:
+                elsewhere = (f" (it names a registry of trust domain {named.trust_domain or 'unknown'}; the peer row {row[0]!r} is of "
+                             f"{row[1] or 'none on record'})")
+                break
+    else:
+        m = re.search(r"https?://([A-Za-z0-9-]+)\.", v)
+        if m:
+            row = (await db.execute(text(
+                "SELECT name FROM peer_registries WHERE LOWER(name) = LOWER(:c) " + _ACTIVE_FIRST + " LIMIT 1"), {"c": m.group(1)})).first()
+            if row:
+                return row[0]
     # §XFRAMETD 2026-09-10 — THE FRAME'S OWN SERVICE SVID, which every branch above is blind to.
     # A frame dials its peer carrying `spiffe://<td>/service/registry` (or `…/registry-a`), and
     # there is nothing in it for them to match: no name, no base_url, `peer_registries.spiffe_id`
@@ -437,7 +472,7 @@ async def _resolve_peer_name(db: AsyncSession, value: Optional[str], *, licence_
             return None
 
     _count_unresolved("unmatched")
-    logger.warning("[XFRAME] cannot resolve peer name from %r — mirror will not be addressed", v)
+    logger.warning("[XFRAME] cannot resolve peer name from %r — mirror will not be addressed%s", v, elsewhere)
     return None
 
 
@@ -865,10 +900,13 @@ async def active_peer_names(db: AsyncSession) -> List[str]:
     identically on a node where the column is a plain string. (A first cut guessed an
     `is_active` boolean that does not exist; every bootstrap cycle died on it, silently, in a
     caught exception. The query belongs somewhere a test can reach.)
+
+    V0687 87-TG: a registry of a partner network is not asked: no contract of this frame is held there.
     """
-    return list((await db.execute(text(
-        "SELECT name FROM peer_registries WHERE UPPER(status::text) = 'ACTIVE' ORDER BY name"
-    ))).scalars().all())
+    rows = (await db.execute(text(
+        "SELECT name, peer_type, licence_state FROM peer_registries WHERE UPPER(status::text) = 'ACTIVE' ORDER BY name"
+    ))).all()
+    return [r.name for r in rows if not is_partner(r)]
 
 
 async def open_replicas(db: AsyncSession, limit: int = 200) -> List[dict]:

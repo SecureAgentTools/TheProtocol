@@ -444,6 +444,26 @@ async def test_with_anchors_the_manifest_must_be_signed_by_a_key_an_anchor_pinne
     assert len(problems) == 1 and "which no anchor pinned" in problems[0]
 
 
+@pytest.mark.parametrize("tail", ["changed", "added", "removed"])
+async def test_a_manifest_that_names_the_pinned_key_must_be_signed_by_it(tmp_path, tail):
+    """The lines after the last anchor are under the manifest's signature alone: it is the signer's key that counts, not its
+    claim."""
+    from theprotocol.proxy.evidence import MANIFEST, key_id_of, keygen, public_key_of, sign_manifest, verify
+    await _exported(tmp_path, anchors=False)
+    export, pem = tmp_path / "export", (tmp_path / "evidence.pem").read_text()
+    listing = _listing([_anchor_at(export, pem, 2)], pem)
+    keygen(str(tmp_path / "other.pem"))
+    other, lines = (tmp_path / "other.pem").read_text(), _lines(export)
+    if tail == "changed":
+        lines[3]["event"]["data"]["value"] = 99
+    lines = {"changed": lines, "added": [*lines, {**lines[3], "key": "one-more"}], "removed": lines[:3]}[tail]
+    _rewrite(export, other, lines)
+    manifest, pinned = json.loads((export / MANIFEST).read_text()), listing["keys"][0]["key_id"]
+    (export / MANIFEST).write_text(json.dumps(sign_manifest({**manifest, "key_id": pinned}, other)))
+    said = [f"{MANIFEST}: it names key {pinned} and is signed by {key_id_of(public_key_of(other))}"]
+    assert verify(str(export), anchors=listing)[0] == said and verify(str(export))[0] == said
+
+
 async def test_a_manifest_signed_after_its_key_was_retired_fails(tmp_path):
     from theprotocol.proxy.evidence import verify
     await _exported(tmp_path, anchors=False)

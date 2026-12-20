@@ -27,6 +27,7 @@ from agentvault_registry import models
 from agentvault_registry.background_tasks import broadcast_scheduler as bs
 from agentvault_registry.database import get_db
 from agentvault_registry.routers import admin_broadcast as ab
+from agentvault_registry.security_oauth.audit_logger import SecurityAuditLog
 from tests._sqlite_db import AsyncSessionShim, sqlite_db
 
 NOW = dt.datetime.now(dt.timezone.utc)
@@ -42,7 +43,7 @@ def _sql_now():
 
 def _seed():
     db = sqlite_db(models.Developer, models.Organization, models.OrganizationMember, models.AdminBroadcast,
-                   models.DeveloperNotificationRead, models.BroadcastEmailFailed)
+                   models.DeveloperNotificationRead, models.BroadcastEmailFailed, SecurityAuditLog)
     raw = db.sync.get_bind().raw_connection()            # one connection (StaticPool): the function serves every session
     raw.driver_connection.create_function("NOW", 0, _sql_now)
     raw.close()

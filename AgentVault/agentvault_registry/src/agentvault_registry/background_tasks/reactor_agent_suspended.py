@@ -30,6 +30,7 @@ import os
 import time
 from typing import Optional
 
+from ..services import act_words
 from .reactor_base import EventStoreReactor
 from .reactor_helpers import (
     block_agent_on_remote_frames,
@@ -58,7 +59,10 @@ class AgentSuspendedReactor(EventStoreReactor):
             or event_data.get("agent_did")
             or "?"
         )
-        reason = event_data.get("reason", "")
+        # V0687 87-EV: the event names the audit log's row of what was typed. The agent's owner is sent what they were sent
+        # before; this registry's administrators read the reason too; another frame is told the act, never the words.
+        data, _own = await act_words.told(event_data, act="agent.suspended", about=target_did, actor_as="actor_email")
+        reason = data.get("reason") or ""
         logger.info(
             f"[Reactor:{self.name}] Propagating suspension for agent={target_did} "
             f"(reason={reason[:60]})"
@@ -71,7 +75,7 @@ class AgentSuspendedReactor(EventStoreReactor):
         # bridged event reaches nobody's webhook; the blocklist side effects below still run for it.
         if target_did and target_did != "?":
             await dispatch_webhook_for_agents(
-                "agent.suspended", event_data, [target_did], source_label=self.name,
+                "agent.suspended", data, [target_did], source_label=self.name,
             )
 
         # Side effect 2: cross-TEG blocklist on LOCAL TEG (Phase 7)
@@ -101,7 +105,7 @@ class AgentSuspendedReactor(EventStoreReactor):
         ):
             summary = await block_agent_on_remote_frames(
                 target_did,
-                reason=reason or "AgentSuspended reactor cross-frame",
+                reason="AgentSuspended reactor cross-frame",
                 source_label=self.name,
             )
             if summary["attempted"]:

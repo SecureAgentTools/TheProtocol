@@ -48,6 +48,7 @@ from agentvault_registry.models import (
     ExchangeOrder,
     ExchangeParticipant,
 )
+from agentvault_registry.core.peer_credentials import BOTH, LICENCE, PeerAddress, address_for, partner_refusal, peer_headers
 from agentvault_registry.services import exchange_service as svc
 
 logger = logging.getLogger(__name__)
@@ -95,11 +96,10 @@ async def _peer_base(db: AsyncSession, registry_name: str) -> Optional[str]:
     # e.g. EXCHANGE_PASSPORT_URL_MAP={"frame-c": "https://203.0.113.10:31443"}.
     import json as _json
 
+    mapped = None
     try:
         umap = _json.loads(os.getenv("EXCHANGE_PASSPORT_URL_MAP", "{}"))
         mapped = umap.get(registry_name) or umap.get(registry_name.lower())
-        if mapped:
-            return str(mapped).rstrip("/")
     except Exception:
         pass
     # V0681 80-PP: the name a home publishes (an envelope's home_registry, a card's origin) is found by the peer it stands for: an
@@ -108,28 +108,37 @@ async def _peer_base(db: AsyncSession, registry_name: str) -> Optional[str]:
     from agentvault_registry.services.peer_identity import peer_for_name
 
     peer = await peer_for_name(db, registry_name)
-    return peer.base_url.rstrip("/") if peer is not None and peer.base_url else None
+    # V0687 87-TG: the address carries its peer row (core/peer_credentials): what a call to it carries, and whether it is made, is decided by the row
+    if mapped:
+        return await address_for(db, str(mapped).rstrip("/"), peer)
+    return PeerAddress(peer.base_url.rstrip("/"), peer) if peer is not None and peer.base_url else None
+
+
+def _refuse_partner(base: Any, method: str, path: str) -> None:
+    refused = partner_refusal(base, route=(method, path))
+    if refused:
+        raise PassportError(403, refused)
+
+
+async def assert_carried(db: AsyncSession, registry_name: str, method: str, path: str) -> None:
+    """V0687 87-TG: the refusal peer_request gives a call the treaty with a partner network does not name, for a caller that signs or records something
+    before it sends. A registry that holds no partner row asks nothing."""
+    from agentvault_registry.routers.teg_integration import _partner_rows_held
+    if await _partner_rows_held() is not False:
+        _refuse_partner(await _peer_base(db, registry_name), method, path)
 
 
 def _client_config_for(url: str, *, internal_secret: bool = True) -> Tuple[Optional[dict], Optional[str]]:
-    """ALWAYS attach the license/secret headers (they authenticate at the app
-    layer regardless of transport — public 443 does not terminate client
-    certs); add the SVID client cert too when talking to an mTLS gateway.
+    """Attach the license/secret headers for a registry of this network (they
+    authenticate at the app layer regardless of transport — public 443 does not
+    terminate client certs; `url` carries the peer row, core/peer_credentials);
+    add the SVID client cert too when talking to an mTLS gateway.
     V0679 79-SY: `internal_secret=False` leaves out this registry's FEDERATION_INTERNAL_SECRET and the SPIFFE id that pairs with it, for a
     call that authenticates by its SVID alone: the secret is this host's internal lane, and each frame holds its own."""
     from agentvault_registry.identity import svid_client
 
     cfg: dict = {"timeout": PEER_TIMEOUT}
-    headers: dict = {}
-    lic = os.getenv("FEDERATION_LICENSE_KEY", "")
-    if lic:
-        headers["X-Federation-License"] = lic
-    sec = os.getenv("FEDERATION_INTERNAL_SECRET", "") if internal_secret else ""
-    if sec:
-        headers["X-Federation-Secret"] = sec
-    spiffe = (svid_client.get_spiffe_id() or "") if internal_secret else ""
-    if spiffe:
-        headers["X-Federation-SPIFFE-ID"] = spiffe
+    headers = peer_headers(url, BOTH if internal_secret else LICENCE)
     if headers:
         cfg["headers"] = headers
     if url.startswith("https://"):
@@ -189,7 +198,8 @@ async def peer_request(
     base = await _peer_base(db, registry_name)
     if not base:
         raise PassportError(502, f"no ACTIVE peer registry '{registry_name}'")
-    url = _to_internal_mtls_url(base) + path
+    _refuse_partner(base, method, path)                # V0687 87-TG: before any call leaves
+    url = PeerAddress(_to_internal_mtls_url(base) + path, base)
     cfg, err = _client_config_for(url, internal_secret=internal_secret)
     if err:
         raise PassportError(502, err)
@@ -259,7 +269,7 @@ async def fetch_home_jwks(db: AsyncSession, home: str, *, force: bool = False) -
         if cached and cached[1]:
             return cached[1]                              # stale-fallback over hard-fail
         raise PassportError(502, f"no ACTIVE peer registry '{home}'")
-    url = _to_internal_mtls_url(base) + "/.well-known/registry-jwks.json"
+    url = PeerAddress(_to_internal_mtls_url(base) + "/.well-known/registry-jwks.json", base)
     cfg, _ = _client_config_for(url)
 
     keys: list = []
@@ -493,6 +503,9 @@ async def ensure_gateway_role(db: AsyncSession, did: str = GATEWAY_DID) -> bool:
 
 async def ensure_gateway(db: AsyncSession) -> str:
     agent = (await db.execute(select(Agent).where(Agent.did == GATEWAY_DID))).scalar_one_or_none()
+    # V0687: only a gateway the registry made itself. The client ids the registry gives to agents begin with "agent".
+    if agent and str(agent.client_id or "").startswith("agent"):
+        raise PassportError(503, "the exchange's gateway is not set up on this registry: its name is held by an agent")
     if agent:
         # The agent exists, but its CARD may still be the pre-§VENUEGW stub — and a stub
         # is quarantined by every fail-closed peer, which leaves this venue unreachable

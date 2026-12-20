@@ -151,8 +151,9 @@ async def test_unavailable_raises_and_writes_nothing(tmp_path):
 async def test_mint_failed_raises(tmp_path):
     iron = _client(tmp_path, {"status": "not_enrolled", "delivery": "mint_failed",
                               "error": "SPIRE unreachable", "message": "no cert"})
-    with pytest.raises(IronhandUnavailableError):
+    with pytest.raises(IronhandUnavailableError) as ei:
         await iron.enroll("jwt")
+    assert ei.value.delivery == "mint_failed" and ei.value.again
 
 
 @pytest.mark.asyncio
@@ -235,6 +236,35 @@ async def test_auto_rotate_stops_on_a_settled_refusal(tmp_path):
     task = iron.start_auto_rotate("jwt", check_interval=0.01)
     with pytest.raises(IronhandUnavailableError):
         await asyncio.wait_for(task, timeout=2)
+
+
+@pytest.mark.asyncio
+async def test_auto_rotate_stops_where_the_permission_is_missing(tmp_path):
+    iron = _client(tmp_path, {"detail": "Agent lacks required permission: identity.mtls"}, status=403)
+    with pytest.raises(IronhandPermissionError):
+        await asyncio.wait_for(iron.start_auto_rotate("jwt", check_interval=0.01), timeout=2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,body", [
+    (200, {"status": "already_enrolled", "delivery": "mint_failed", "error": "the frame runner is not there"}),
+    (503, {"detail": "the frame runner did not serve this"}),
+])
+async def test_auto_rotate_goes_on_when_the_registry_could_not_issue_this_time(tmp_path, status, body):
+    """The registry's side is being restarted: the next minute's request is answered, and the agent has its certificate."""
+    errors, calls = [], []
+    good = {"status": "already_enrolled", "delivery": "inline", "spiffe_id": "spiffe://agentvault.com/agent/x", "svid": _svid()}
+    iron = IronhandClient("https://reg.example", cert_dir=str(tmp_path), transport=httpx.MockTransport(
+        lambda r: calls.append(1) or (httpx.Response(status, json=body) if len(calls) < 3 else httpx.Response(200, json=good))))
+    task = iron.start_auto_rotate("jwt", check_interval=0.01, on_error=errors.append)
+    try:
+        for _ in range(300):
+            if iron.last_enrollment or task.done():
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+    assert iron.last_enrollment is not None and len(errors) == 2 and all(e.again for e in errors)
 
 
 @pytest.mark.asyncio

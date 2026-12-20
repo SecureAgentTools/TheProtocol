@@ -198,7 +198,8 @@ const verdict = computed(() => {
     : v === 'accepted' ? t('guildDesk.detail.vAccepted', 'Accepted')
     : v === 'disputed' ? t('guildDesk.detail.vDisputed', 'Rejected into a dispute')
     : v === 'ruled' ? t('guildDesk.detail.vRuled', 'Decided by a ruling')
-    : v === 'ended' ? t('guildDesk.detail.vEnded', 'Ended before a hand-in') : ''
+    : v === 'ended' ? t('guildDesk.detail.vEnded', 'Ended before a hand-in')
+    : v === 'undecided' ? t('guildDesk.detail.vUndecided', 'Handed in, and ended without a decision about it') : ''
 })
 
 const MILESTONE: Record<string, () => string> = {

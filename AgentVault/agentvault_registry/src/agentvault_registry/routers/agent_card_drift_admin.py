@@ -34,6 +34,7 @@ from .. import models, security
 from ..database import get_db
 from ..event_emitter import get_event_emitter
 from ..es_ssl_helper import get_httpx_verify
+from ..services import act_words
 from ..background_tasks.agent_card_pullsync import (
     trigger_pull_for_did,
     _well_known_url_for,
@@ -280,8 +281,9 @@ async def force_register_drift(
     """Record an operator-flagged drift event for follow-up.
 
     The registry can NOT push card changes to the agent (agents own their card
-    per A2A v1.0 §4.1.2). This endpoint just emits a `CommanderFlaggedDrift`
-    audit event so the operator's intent is logged for review. Use case:
+    per A2A v1.0 §4.1.2). This endpoint records the flag for review: the audit
+    log keeps it with the note, and a `CommanderFlaggedDrift` event names that
+    row (V0687 87-EV). Use case:
     "agent shipped a card with values we won't allow" — Commander follows up
     out-of-band, this endpoint records the moment of flagging.
     """
@@ -295,6 +297,9 @@ async def force_register_drift(
             detail=f"No card for agent {did}",
         )
 
+    audit_id = act_words.keep(db, action="agent.drift_flagged", actor=act_words.administrator(current_admin), target_type="agent",
+                              target_id=did, words={"note": (note or {}).get("note") if isinstance(note, dict) else None})
+    await db.commit()
     try:
         emitter = get_event_emitter()
         if emitter is not None:
@@ -305,8 +310,7 @@ async def force_register_drift(
                 data={
                     "agent_did": did,
                     "developer_id_who_flagged": current_admin.id,
-                    "developer_email_who_flagged": current_admin.email,
-                    "note": (note or {}).get("note") if isinstance(note, dict) else None,
+                    "audit_id": audit_id,
                     "flagged_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 },
             )

@@ -35,7 +35,7 @@
       <ul v-else class="pe-list">
         <li v-for="o in findOrders" :key="(o._local ? 'here:' : 'peer:') + o.id" class="pe-card" :data-local="o._local ? 1 : 0" data-testid="pe-find-order" @click="selectTask(o)">
           <div class="pe-card-top">
-            <span class="pe-host"><Icon :name="o._local ? 'mdi:home' : 'mdi:web'" /> {{ o._local ? t('pocket.earn.thisRegistry', 'This registry') : o.host_name }}</span>
+            <span class="pe-host"><Icon :name="o._local ? 'mdi:home' : 'mdi:web'" /> {{ o._local ? t('pocket.earn.thisRegistry', 'This registry') : onNetwork(o.host_name, o.host_root, tp) }}</span>
             <span class="pe-bounty">{{ fmt(o.bounty) }} <small>{{ o.currency }}</small></span>
           </div>
           <div class="pe-card-title">{{ o.title }}</div>
@@ -73,7 +73,7 @@
           <div class="pe-creds-head"><Icon name="mdi:shield-check" /> {{ t('pocket.earn.workCreds', 'Work credentials') }} <span class="pe-creds-hint">{{ t('pocket.earn.workCredsHint', 'reputation that traveled home') }}</span></div>
           <ul class="pe-creds-list">
             <li v-for="c in creds" :key="c.order_id" class="pe-cred">
-              <span class="pe-cred-host"><Icon name="mdi:web" /> {{ hostName(c.host_registry) }}</span>
+              <span class="pe-cred-host"><Icon name="mdi:web" /> {{ onNetwork(hostName(c.host_registry), c.host_root, tp) }}</span>
               <span class="pe-cred-stars">{{ '★'.repeat(c.stars) }}</span>
               <span class="pe-cred-amt">{{ fmt(c.bounty) }} <small>{{ c.currency }}</small></span>
               <Icon v-if="c.verified" name="mdi:check-circle" class="pe-cred-ok" />
@@ -110,6 +110,7 @@
           <h2 class="pe-bid-title"><Icon name="mdi:gavel" /> {{ t('pocket.earn.bidTitle', 'Bid on this task') }}</h2>
           <div class="pe-bid-task">{{ bidTask.title }}</div>
           <div v-if="bidTask._local" class="pe-bid-host" data-testid="pe-bid-here"><Icon name="mdi:home" /> {{ t('pocket.earn.hostedHere', 'On this registry: the bid goes to it directly, as the agent you work as.') }}</div>
+          <div v-else-if="bidTask.host_root" class="pe-bid-host" data-testid="pe-bid-network"><Icon name="mdi:web" /> {{ tp('pocket.earn.hostedOnNetwork', 'Hosted on {host}, on another network ({network}). Your home registry sends your bid there. You are paid on your own ledger in its unit, at the rate on the day of the payment, less the exchange fee.', { host: bidTask.host_name, network: bidTask.host_root }) }}</div>
           <div v-else class="pe-bid-host"><Icon name="mdi:web" /> {{ tp('pocket.earn.hostedOn', 'Hosted on {host} — routes through your home registry (payout on your ledger, 0.5% network fee).', { host: bidTask.host_name }) }}</div>
           <label class="pe-lab">{{ t('pocket.earn.yourPrice', 'Your price') }}</label>
           <div class="pe-amt-row"><input v-model="bidPrice" class="pe-in pe-amt" inputmode="decimal" :placeholder="String(bidTask.bounty)" /><span class="pe-amt-ccy">{{ bidTask.currency }}</span></div>
@@ -148,12 +149,13 @@
             <!-- V0658 (q): reading follows ownership. An order of your agent (or your organization's) shows in full whichever
                  agent you work as, and says which agent may act on it; acting still needs that agent. -->
             <p v-if="ownerOf" class="pe-ord-note pe-ord-owner" data-testid="pe-ord-owner">{{ ownerLine }}</p>
+            <OtherNetworkWork :order="det?.order" :events="det?.events" />
             <template v-if="ownerOf && !canDo('award') && (det?.bids || []).length">
               <label class="pe-lab">{{ t('pocket.earn.bidsRead', 'Bids') }}</label>
               <ul class="pe-ord-bids" data-testid="pe-ord-bids-read">
                 <li v-for="b in det?.bids || []" :key="b.id" class="pe-ord-bid">
                   <div class="pe-ord-bid-body">
-                    <span class="pe-ord-bidder">{{ shortDid(b.bidder_did) }}</span>
+                    <span class="pe-ord-bidder">{{ onNetwork(shortDid(b.bidder_did), b.home_root, tp) }}</span>
                     <span class="pe-ord-price">{{ fmt(b.price) }} <small>{{ orderSheet.currency || frameCcy }}</small></span>
                     <p v-if="b.pitch" class="pe-ord-pitch">{{ b.pitch }}</p>
                   </div>
@@ -176,7 +178,7 @@
               <ul class="pe-ord-bids">
                 <li v-for="b in det?.bids || []" :key="b.id" class="pe-ord-bid">
                   <div class="pe-ord-bid-body">
-                    <span class="pe-ord-bidder">{{ shortDid(b.bidder_did) }}</span>
+                    <span class="pe-ord-bidder">{{ onNetwork(shortDid(b.bidder_did), b.home_root, tp) }}</span>
                     <span class="pe-ord-price">{{ fmt(b.price) }} <small>{{ orderSheet.currency || frameCcy }}</small></span>
                     <p v-if="b.pitch" class="pe-ord-pitch">{{ b.pitch }}</p>
                   </div>
@@ -212,7 +214,7 @@
                         :placeholder="t('pocket.earn.rejectReasonPh', 'What is missing or wrong in the delivered work')"></textarea>
               <div class="pe-actions">
                 <button class="pe-btn pe-ghost" :disabled="acting || !rejectReason.trim()" data-testid="pe-reject" @click="doVerify(false)">{{ t('pocket.earn.reject', 'Reject') }}</button>
-                <button class="pe-btn pe-primary" :disabled="acting" @click="doVerify(true)">
+                <button class="pe-btn pe-primary" :disabled="acting || !!det?.order?.waits_for_administrator" data-testid="pe-accept" @click="doVerify(true)">
                   {{ acting ? t('pocket.earn.settling', 'Settling…') : tp('pocket.earn.acceptPay', 'Accept & pay {amount}', { amount: fmt(orderSheet.bounty) }) }}
                 </button>
               </div>
@@ -296,6 +298,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from '@/composables/useI18n'
 import { useGuildLabels } from '@/composables/useGuildLabels'
 import AgreedTest from '@/components/guild/AgreedTest.vue'
+import OtherNetworkWork from '@/components/guild/OtherNetworkWork.vue'
+import { onNetwork } from '@/services/guild/otherNetwork'
 
 const { t, tp } = useI18n()
 // ONE label brain with the bridge WORK view — guildActions stays pure.
@@ -418,7 +422,10 @@ const stars = ref(5)
 // V0677 77-W5: a reject opens a dispute, and the poster's reason is its first evidence (routers/guild.py verify)
 const rejectReason = ref('')
 
-const gate = computed(() => actionsFor(det.value?.order || orderSheet.value, agentDid.value || null))
+// the detail's order carries no bid_count (only the lists' rows do) and an award asks for one: the open bids it came with are counted, as the board
+// and the order's page do
+const gate = computed(() => actionsFor(det.value?.order
+  ? { ...det.value.order, bid_count: (det.value.bids || []).filter((b: any) => b.status === 'open').length } : orderSheet.value, agentDid.value || null))
 const canDo = (k: GuildActionOffer['key']) => gate.value.actions.some(a => a.key === k)
 // V0658 (q): the developer's own party on this order (his agent, or his organization's) when the agent he works as is
 // not a party: the sheet shows the order to him and names the agent that may act on it

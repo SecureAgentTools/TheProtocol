@@ -50,6 +50,12 @@ interface TwoFactorSetup {
   secret: string
 }
 
+/** V0687 87-FP: a map of strings from an answer's field; anything else is an empty map (an older registry sends none) */
+function stringMap(v: unknown): Record<string, string> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
+  return Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([, x]) => typeof x === 'string' && x)) as Record<string, string>
+}
+
 export const authApi = {
   async login(credentials: LoginRequest): Promise<LoginResponse> {
     const formData = new FormData()
@@ -144,6 +150,10 @@ export const authApi = {
           tos_current_version: data.tos_current_version ?? null,
           tos_reconsent_required: Boolean(data.tos_reconsent_required),
           reconsent_documents: Array.isArray(data.reconsent_documents) ? data.reconsent_documents.filter((d: unknown) => typeof d === 'string') : [],
+          // V0687 87-FP: this mapper is a whitelist: the version and the day of each open document ride the same answer
+          reconsent_versions: stringMap(data.reconsent_versions),
+          reconsent_effective: stringMap(data.reconsent_effective),
+          reconsent_effective_label: stringMap(data.reconsent_effective_label),
           is_active: data.is_verified || true,
           // Quick onboarding (2026-10-09): whether the email is confirmed, as the registry said it (it refuses a
           // bootstrap token, so an agent, to a developer who has not). Absent on an older registry: unknown, not false.

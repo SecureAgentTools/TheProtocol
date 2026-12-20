@@ -246,13 +246,19 @@ bundle list [--kind snapshot|template|migration] [--no-official]
 bundle create --agent-did <did> [--agent-did <did> ...] [--kind snapshot|template|migration]
               [--name ...] [--description ...] [--visibility private|org|public] [--no-cicd] [--no-sign] [--out file.tpb]
 bundle download <bundle-id> [--out file.tpb]
-bundle restore <file.tpb> [--conflict skip|rename|overwrite] [--mode copy|mirror] [--no-cicd] [--idempotency-key KEY]
+bundle restore <file.tpb> [--conflict skip|rename|overwrite] [--no-cicd] [--idempotency-key KEY]
 bundle verify <file.tpb>
 bundle quota <developer-id>        # an admin's key
 ```
 
 The defaults: `create` makes a private, signed snapshot with CI/CD pipelines included; `download` writes
 `./bundle.tpb`; `restore` renames on conflict and copies, and prints each restored agent's `client_secret` once.
+A restored agent is a new agent of yours with a DID of your registry, and the answer's warnings name the old and the new
+one. An agent of yours that stands there already keeps its DID when you restore it with `--conflict overwrite`: what the
+bundle carries of its card, capabilities, endpoints, tags and pipelines takes the place of what stands there, it gets a new
+`client_secret`, and everything else your registry holds about it stays as it is. An agent that is suspended or deleted is
+not replaced. The mode
+is always `copy`.
 `bundle verify` runs offline: it checks the file's structure (a `manifest.json`, a `README.md`, at least one agent
 file), prints the signature's header and, for a signed bundle, checks that the manifest and the agent files are the
 ones the signature covers, so a file changed after signing fails. It does not check the signature itself, which

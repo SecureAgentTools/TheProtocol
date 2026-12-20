@@ -56,6 +56,7 @@
           :busy="flow.busy.value || signing"
           :error="flow.stepUpError.value"
           :can-sign-here="device.canSign.value"
+          :look-first="device.mayHoldKey.value"
           @update:show="(v: boolean) => { if (!v) flow.cancel() }"
           @approved="(id: string) => flow.approved(id)"
           @code="(c: string) => flow.code(c)"

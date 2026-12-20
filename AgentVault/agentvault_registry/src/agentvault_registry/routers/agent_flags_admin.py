@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import models, security
 from ..database import get_db
 from ..event_emitter import get_event_emitter
+from ..services import act_words
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +118,10 @@ async def acknowledge_flag(
     row.acknowledged_by_dev_id = current_admin.id
     row.ack_notes = (notes or "")[:500]
     db.add(row)
+    # V0687 87-EV: the flag keeps the notes and so does the audit log, in the same transaction; the event names its row
+    audit_id = act_words.keep(db, action="acknowledge_agent_flag", actor=act_words.administrator(current_admin),
+                              target_type="agent", target_id=did, words={"ack_notes": row.ack_notes}, flag_id=flag_id,
+                              flag_type=row.flag_type)
     await db.commit()
     await db.refresh(row)
 
@@ -133,28 +138,12 @@ async def acknowledge_flag(
                     "flag_id": flag_id,
                     "flag_type": row.flag_type,
                     "acknowledged_by_dev_id": current_admin.id,
-                    "acknowledged_by_email": current_admin.email,
-                    "ack_notes": row.ack_notes,
+                    "audit_id": audit_id,
                     "raised_at": row.raised_at.isoformat() if row.raised_at else None,
                 },
             )
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[AgentFlagAck] emit failed (non-fatal): {e}")
-
-    # Generic admin audit log (security_audit_logs).
-    try:
-        from ..services.admin_audit import log_admin_action
-        await log_admin_action(
-            db,
-            action="acknowledge_agent_flag",
-            actor_id=str(current_admin.id),
-            target_type="agent",
-            target_id=did,
-            details={"flag_id": flag_id, "flag_type": row.flag_type, "notes": row.ack_notes},
-            severity="info",
-        )
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"[AgentFlagAck] audit log failed: {e}")
 
     return {"status": "acknowledged", "flag": _serialize(row)}
 

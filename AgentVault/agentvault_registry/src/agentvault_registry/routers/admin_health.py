@@ -10,6 +10,7 @@ import os
 import re
 import json
 from agentvault_registry.core.observability_urls import prometheus_url
+from agentvault_registry.services import act_words
 from agentvault_registry.services.active_alerts import read_active_alerts  # §ALERTS: vmalert's state, via VictoriaMetrics
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -1282,7 +1283,8 @@ async def get_events_search(
                 headers={"X-Internal-Key": internal_key},
             )
             if response.status_code == 200:
-                events = response.json()
+                # V0687 87-EV: what was typed in an act is in the audit log; it is shown beside the event that names its row
+                events = await act_words.beside(response.json())
                 return {"events": events, "count": len(events), "frame": _reported_frame(frame)}
             logger.warning(f"EventStore search (frame={frame}) returned {response.status_code}")
             return {"events": [], "count": 0, "frame": _reported_frame(frame)}
@@ -1310,7 +1312,7 @@ async def get_events_by_aggregate(
                 headers={"X-Internal-Key": internal_key},
             )
             if response.status_code == 200:
-                events = response.json()
+                events = await act_words.beside(response.json())
                 return {"events": events, "count": len(events), "frame": _reported_frame(frame)}
             return {"events": [], "count": 0, "frame": _reported_frame(frame)}
     except Exception as e:
@@ -1381,6 +1383,7 @@ async def forensics_search(
             )
             if r.status_code == 200:
                 d = r.json()
+                d["events"] = await act_words.beside(d.get("events"))
                 d["frame"] = frame.upper()
                 return d
             return {"events": [], "count": 0, "frame": _reported_frame(frame), **_forensics_failure(r, with_text=True)}
@@ -1410,6 +1413,7 @@ async def forensics_trace(
             )
             if r.status_code == 200:
                 d = r.json()
+                d["events"] = await act_words.beside(d.get("events"))
                 d["frame"] = frame.upper()
                 return d
             return {"events": [], "count": 0, "frame": _reported_frame(frame), **_forensics_failure(r, with_text=False)}
@@ -2284,8 +2288,9 @@ async def get_treasury_aggregate(
     total_fees = sum((_to_decimal(f.get("data", {}).get("fee_amount")) for f in fees_in), Decimal("0"))
 
     mints_by_reason: Dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+    mints_in = await act_words.beside(mints_in)   # V0687 87-EV: the reason an administrator typed is in the audit log
     for m in mints_in:
-        reason = (m.get("data") or {}).get("reason") or "unknown"
+        reason = act_words.said(m, "reason") or "unknown"
         mints_by_reason[reason] += _to_decimal(m.get("data", {}).get("amount"))
 
     # TransactionFeeCollected events come in TWO shapes — fee payer key fallback chain:
@@ -2325,7 +2330,7 @@ async def get_treasury_aggregate(
             "id": m.get("id"),
             "timestamp": m.get("timestamp"),
             "amount": (m.get("data") or {}).get("amount", "0"),
-            "reason": (m.get("data") or {}).get("reason"),
+            "reason": act_words.said(m, "reason"),
             "agent_did": (m.get("data") or {}).get("agent_did"),
             "transaction_id": (m.get("data") or {}).get("transaction_id"),
         }
@@ -4093,6 +4098,12 @@ async def update_event_emission_policy(
         policy.skip_in_projection = bool(policy_data['skip_in_projection'])
     if 'description' in policy_data:
         policy.description = policy_data['description']
+    # V0687 87-EV: the policy's row keeps the latest description; the audit log keeps each, and the event names its row
+    audit_id = act_words.keep(
+        db, action="emission_policy.updated", actor=act_words.administrator(current_developer), target_type="emission_policy",
+        target_id=policy.event_type, words={"description": policy_data.get("description")}, severity="warning",
+        emit_from_teg=policy.emit_from_teg, emit_from_registry=policy.emit_from_registry,
+        skip_in_projection=policy.skip_in_projection)
 
     await db.commit()
 
@@ -4127,7 +4138,7 @@ async def update_event_emission_policy(
                 "emit_from_teg": policy.emit_from_teg,
                 "emit_from_registry": policy.emit_from_registry,
                 "skip_in_projection": policy.skip_in_projection,
-                "description": policy.description,
+                "audit_id": audit_id,
                 # §DOCSFIX D6-612 (2026-10-16): the admin by developer id only. The event store is immutable (an
                 # address written there can never be erased) and the reactor hands this event to webhooks.
                 "actor_developer_id": current_developer.id,

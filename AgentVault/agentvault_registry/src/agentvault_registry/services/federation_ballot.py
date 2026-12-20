@@ -33,6 +33,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core import network_profile as _np
+from ..core.peer_credentials import PeerAddress
 
 logger = logging.getLogger(__name__)
 
@@ -205,7 +206,7 @@ def _mtls_kwargs(url: str) -> Dict[str, Any]:
 
 async def fetch_peer_jwks(row) -> Dict[str, Any]:
     from ..routers.teg_integration import _to_internal_mtls_url
-    url = _to_internal_mtls_url(row.base_url.rstrip("/")) + "/.well-known/registry-jwks.json"
+    url = PeerAddress(_to_internal_mtls_url(row.base_url.rstrip("/")) + "/.well-known/registry-jwks.json", row)
     try:
         async with httpx.AsyncClient(**_mtls_kwargs(url)) as c:
             r = await c.get(url)

@@ -106,12 +106,14 @@ async def test_without_cascade_nothing_is_dialled(lane):
 def test_other_callers_of_the_federation_lane_keep_what_they_send():
     """peer_request's default is unchanged: only the cascade opts out (internal_secret=False)."""
     import os
+    from agentvault_registry.core.peer_credentials import PeerAddress
     from agentvault_registry.services import exchange_passport as xp
     os.environ["FEDERATION_INTERNAL_SECRET"] = SECRET
+    to = PeerAddress("http://peer.test/x", {"name": "peer", "peer_type": "frame"})   # an address carries its peer row (V0687 87-TG)
     try:
-        cfg, _ = xp._client_config_for("http://peer.test/x")
+        cfg, _ = xp._client_config_for(to)
         assert cfg["headers"].get("X-Federation-Secret") == SECRET
-        cfg, _ = xp._client_config_for("http://peer.test/x", internal_secret=False)
+        cfg, _ = xp._client_config_for(to, internal_secret=False)
         assert "X-Federation-Secret" not in (cfg.get("headers") or {})
     finally:
         os.environ.pop("FEDERATION_INTERNAL_SECRET", None)

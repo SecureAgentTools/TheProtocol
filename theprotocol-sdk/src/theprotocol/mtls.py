@@ -78,11 +78,15 @@ class IronhandUnavailableError(RuntimeError):
     NOTHING was enrolled — no identity is claimed anywhere. Agent-JWT and
     payment-token authentication continue to work; this only means mTLS is not
     available to this agent on this registry.
+
+    ``again`` is True when the registry tried and could not (``mint_failed``, or
+    an HTTP 503): the same request can succeed a minute later.
     """
 
-    def __init__(self, delivery: str, message: str, instructions: str = ""):
+    def __init__(self, delivery: str, message: str, instructions: str = "", *, again: bool = False):
         self.delivery = delivery
         self.instructions = instructions
+        self.again = again
         super().__init__(f"{message} {instructions}".strip())
 
 
@@ -204,7 +208,7 @@ class IronhandClient:
             # IronhandUnavailableError should not have to learn a second shape for it. The
             # detail is passed through WHOLE: it names the cause, the fix and the doc link.
             if resp.status_code == 503:
-                raise IronhandUnavailableError("unavailable", str(detail))
+                raise IronhandUnavailableError("unavailable", str(detail), again=True)
             raise IronhandError(resp.status_code, detail)
 
         body = resp.json()
@@ -215,6 +219,7 @@ class IronhandClient:
                 delivery,
                 body.get("message") or body.get("error") or "No certificate was issued.",
                 body.get("instructions", ""),
+                again=delivery == "mint_failed",
             )
 
         enrollment = Enrollment(
@@ -318,8 +323,11 @@ class IronhandClient:
         Transient failures are reported to ``on_error`` (or logged) and retried
         on the next tick rather than killing the loop — a registry hiccup should
         not permanently strand an agent whose certificate is still valid.
-        ``IronhandUnavailableError`` and permission errors DO stop it: those are
-        settled answers, not hiccups, and retrying cannot change them.
+        That includes a registry that could not issue a certificate this time
+        (``IronhandUnavailableError.again``: its SPIRE server or frame runner is
+        being restarted). Any other ``IronhandUnavailableError`` and permission
+        errors DO stop it: those are settled answers, not hiccups, and retrying
+        cannot change them.
 
         ``agent_jwt`` may be a callable (sync or async) that returns the agent's
         current token: it is asked only when a renewal is due. Pass one for any
@@ -337,12 +345,13 @@ class IronhandClient:
                 try:
                     if self.needs_refresh():
                         await self.enroll(await _token())
-                except (IronhandUnavailableError, IronhandPermissionError) as exc:
-                    logger.error("IRONHAND auto-rotate stopping: %s", exc)
-                    raise
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 — keep the loop alive
+                    if isinstance(exc, IronhandPermissionError) or (
+                            isinstance(exc, IronhandUnavailableError) and not exc.again):
+                        logger.error("IRONHAND auto-rotate stopping: %s", exc)
+                        raise
                     if on_error is not None:
                         on_error(exc)
                     else:

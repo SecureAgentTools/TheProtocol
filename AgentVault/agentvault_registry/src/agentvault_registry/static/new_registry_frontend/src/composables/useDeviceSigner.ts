@@ -101,13 +101,15 @@ export function useDeviceSigner() {
    * Sign a confirmation. `challengeHashHex` is the server's sha256 over the exact facts shown.
    * The OS raises the biometric prompt — there is no code path that skips it.
    */
-  async function sign(challengeHashHex: string, credentialIdB64u?: string): Promise<AssertionResult> {
+  async function sign(challengeHashHex: string, credentialIdB64u?: string | string[], opts: { internalOnly?: boolean } = {}): Promise<AssertionResult> {
     if (!supported) throw new Error('This device cannot produce a signed confirmation.')
-    // Always target THIS device's enrolled credential. With no allowCredentials the browser opens
+    // Always target an enrolled credential by id. With no allowCredentials the browser opens
     // the account passkey picker instead of the app's own biometric — which is exactly the
     // confusing "Google approval" sheet that made an approval look done when nothing was sent.
-    const credId = credentialIdB64u || pocketCredentialId()
-    if (!credId) {
+    // V0687 87-FP: a list names every key the account's registry honours (the device looks for its own among them: the
+    // browser answers with the one it holds); a single id is this device's own, as before.
+    const ids = (Array.isArray(credentialIdB64u) ? credentialIdB64u : [credentialIdB64u || pocketCredentialId() || '']).filter(Boolean)
+    if (!ids.length) {
       throw new Error('No biometric enrolled on this device. Enable it in Pocket → Menu → Settings → biometric lock.')
     }
     const assertion = (await navigator.credentials.get({
@@ -115,7 +117,9 @@ export function useDeviceSigner() {
         challenge: hexToBytes(challengeHashHex),
         timeout: 120000,
         userVerification: 'required',   // the OS enforces this; the server re-checks the UV bit
-        allowCredentials: [{ type: 'public-key', id: b64uToBytes(credId) }],
+        // V0687 87-FP: a device looking for its OWN key asks its own authenticator only (a phone offered by the browser
+        // for a desktop would be noted here as this device's key)
+        allowCredentials: ids.map((id) => ({ type: 'public-key' as const, id: b64uToBytes(id), ...(opts.internalOnly ? { transports: ['internal' as const] } : {}) })),
       },
     })) as PublicKeyCredential | null
     if (!assertion) throw new Error('Confirmation was cancelled.')

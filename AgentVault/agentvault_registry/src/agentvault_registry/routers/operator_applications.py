@@ -43,6 +43,7 @@ from agentvault_registry.database import get_db
 from agentvault_registry import security
 from agentvault_registry.security import get_current_developer
 from agentvault_registry.event_emitter import get_event_emitter
+from agentvault_registry.services import act_words
 from agentvault_registry.services.cloud_provisioner import _safe_name
 from agentvault_registry.core.mainframe_gate import require_mainframe_only
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
@@ -849,6 +850,10 @@ async def revoke_operator_access(
     app_record.docker_pull_token_hash = None
     app_record.docker_pull_token_prefix = None
     app_record.docker_pull_token_issued_at = None
+    # V0687 87-EV: the audit log keeps the reason too, and the event names that row
+    audit_id = act_words.keep(db, action="operator.revoked", actor=act_words.administrator(admin),
+                              target_type="operator_application", target_id=app_record.id,
+                              words={"reason": request_body.reason}, severity="warning", operator_did=operator_did)
 
     await db.commit()
     await db.refresh(app_record)
@@ -879,7 +884,7 @@ async def revoke_operator_access(
                 # §OPPROV: False = this application does not hold its name (never activated, or another live application
                 # holds it), so the peer row named like it is not its own: the cascade reactor leaves it alone
                 "name_holder": name_holder,
-                "reason": request_body.reason,
+                "audit_id": audit_id,
                 "revoked_by": admin.id,
                 "revoked_at": now.isoformat(),
             },
@@ -996,6 +1001,11 @@ async def suspend_operator(
 
     # Update application
     app_record.status = "suspended"
+    # V0687 87-EV: the licence keeps the reason until it is reinstated, and an application without a licence nowhere: the
+    # audit log keeps it, and the event names that row
+    audit_id = act_words.keep(db, action="operator.suspended", actor=act_words.administrator(admin),
+                              target_type="operator_application", target_id=app_record.id,
+                              words={"reason": request_body.reason}, severity="warning", operator_did=operator_did)
 
     await db.commit()
     await db.refresh(app_record)
@@ -1019,9 +1029,8 @@ async def suspend_operator(
                     "operator_name": app_record.name,
                     "teg_id": suspended_teg_id,
                     "application_id": application_id,
-                    "reason": request_body.reason,
+                    "audit_id": audit_id,
                     "actor_developer_id": admin.id,
-                    "actor_email": admin.email,
                     "suspended_at": now.isoformat(),
                 },
             )
@@ -1149,7 +1158,6 @@ async def reinstate_operator(
                     "teg_id": reinstated_teg_id,
                     "application_id": application_id,
                     "actor_developer_id": admin.id,
-                    "actor_email": admin.email,
                     "reinstated_at": datetime.now(timezone.utc).isoformat(),
                 },
             )

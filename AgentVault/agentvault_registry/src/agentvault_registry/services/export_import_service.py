@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List, Tuple
 import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_, text
+from sqlalchemy import select, and_
+from sqlalchemy.exc import SQLAlchemyError
 
 from agentvault_registry.models import (
     Agent, AgentCard, Developer,
@@ -20,7 +21,7 @@ from agentvault_registry.models import (
 )
 from agentvault_registry.event_emitter import EventEmitter
 from agentvault_registry.config import settings
-from agentvault_registry.identifiers import generate_local_agent_did
+from agentvault_registry.services import agent_replacement
 
 logger = logging.getLogger(__name__)
 
@@ -167,11 +168,17 @@ class ExportImportService:
         """
         Import agent from exported configuration
         
+        V0687: a DID in a file says which agent the file is about; it is never taken over. An agent keeps its DID when it
+        stands here, belongs to the importer and is to be replaced ("overwrite"); its row stays then, and what the registry
+        keeps about it (services/agent_replacement). Every other agent is new here and gets a
+        fresh DID from this registry, as one that is created does, and the report's warnings name both.
+        
         Args:
             import_data: Exported agent data
             developer_id: Developer importing the agent
             db: Database session
-            conflict_resolution: How to handle DID conflicts
+            conflict_resolution: What to do when the file's agent stands here already ("skip": nothing is imported,
+                "rename": a new agent beside it, "overwrite": the importer's own agent is replaced)
             dry_run: If True, validate but don't actually import
             
         Returns:
@@ -210,37 +217,31 @@ class ExportImportService:
             agent_data = import_data["agent"]
             original_did = import_data["metadata"]["original_did"]
             
-            # The actual DID we're trying to import (might be different from original if renamed)
-            import_did = agent_data.get("did", original_did)
-            logger.info(f"Import: Attempting to import agent with DID {import_did} (original: {original_did})")
-            
-            # Handle DID conflicts - check the actual DID being imported, not the original
-            existing = await self._check_agent_exists(import_did, db)
-            if existing:
-                logger.warning(f"Import: Agent {import_did} already exists in database")
-                if conflict_resolution == "skip":
-                    report["errors"].append(f"Agent {import_did} already exists")
+            named = agent_data["did"]
+            logger.info(f"Import: agent {named} (original: {original_did}), conflict resolution {conflict_resolution}")
+            from agentvault_registry.routers.onboarding import did_is_taken, mint_unique_agent_did  # at call time: a service imports no router at load
+            replaced = await agent_replacement.standing(db, named, developer_id) if conflict_resolution == "overwrite" else None
+            if replaced is not None:
+                refused = ("it is owned by another developer" if replaced.creator_developer_id != developer_id
+                           else agent_replacement.refusal(replaced))
+                if refused:
+                    report["errors"].append(f"Cannot overwrite agent {named}: {refused}")
                     return None, report
-                elif conflict_resolution == "rename":
-                    # Generate new DID
-                    agent_data["did"] = self._generate_new_did(import_did)
-                    report["warnings"].append(f"Agent renamed from {import_did} to {agent_data['did']}")
-                elif conflict_resolution == "overwrite":
-                    # Delete existing agent (if owned by same developer)
-                    if existing.creator_developer_id != developer_id:
-                        report["errors"].append(f"Cannot overwrite agent owned by another developer")
-                        return None, report
-                    if not dry_run:
-                        await self._delete_agent_cascade(existing.did, db)
-                    report["warnings"].append(f"Overwriting existing agent {original_did}")
+                report["warnings"].append(f"Overwriting existing agent {named}")
+            elif conflict_resolution != "rename" and await did_is_taken(db, named):
+                # it stands here, as an agent or as the mirror of another registry's agent
+                report["errors"].append(f"Agent {named} already exists")
+                return None, report
             
-            # ALWAYS generate new client_id and secret for imported/cloned agents
-            new_client_id = f"agent_{str(uuid.uuid4())[:8]}"
+            # ALWAYS generate a new secret, and a new client_id for a new agent; an agent that is replaced keeps its own
+            new_client_id = replaced.client_id if replaced is not None else f"agent_{str(uuid.uuid4())[:8]}"
             new_client_secret = secrets.token_urlsafe(32)
             
             if dry_run:
                 report["success"] = True
-                report["agent_did"] = agent_data["did"]
+                report["agent_did"] = named if replaced is not None else None   # a new agent's DID is given when it is imported
+                if replaced is None:
+                    report["warnings"].append(f"{named} would be imported as a new agent, with a DID given by this registry")
                 report["warnings"].append("Dry run - no data was actually imported")
                 report["new_credentials"] = {
                     "client_id": new_client_id,
@@ -248,36 +249,43 @@ class ExportImportService:
                 }
                 return None, report
             
-            # Create agent
-            
             # Hash the client secret
             from agentvault_registry.security import hash_password
             hashed_secret = hash_password(new_client_secret)
             
-            # §pass51 Phase 1 triage (2026-05-20):
-            # Economic state (reputation_score, liquid_balance, staked_balance)
-            # is EXPLICITLY IGNORED even if present in legacy .json exports.
-            # Importing balance from an export would let a federated registry
-            # mint AVT out of thin air (supply-invariant violation). New agents
-            # ALWAYS start fresh: reputation=100, balances=0. The export's
-            # audit block (metadata.audit.economic_state_snapshot_at_export)
-            # is read-only and never read by the import path.
-            agent = Agent(
-                did=agent_data["did"],
-                client_id=new_client_id,  # ALWAYS use new client_id to avoid duplicates
-                hashed_client_secret=hashed_secret,  # New secret for security
-                creator_developer_id=developer_id,
-                public_key_jwk=agent_data.get("public_key_jwk"),
-                status=agent_data.get("status", "active"),
-                reputation_score=100,   # never honor legacy export's value
-                liquid_balance=0,        # never honor legacy export's value
-                staked_balance=0,        # never honor legacy export's value
-                created_at=datetime.now(timezone.utc),
-                last_active_at=None
-            )
-            
-            db.add(agent)
-            await db.flush()  # Get the agent ID
+            if replaced is not None:
+                # V0687 87-IM: the agent's row stays; what the export carries of the owner's parts takes their place
+                agent = replaced
+                await agent_replacement.replace(
+                    db, agent, hashed_client_secret=hashed_secret, public_key_jwk=agent_data.get("public_key_jwk"),
+                    carried={part: import_data.get(part) for part in ("capabilities", "endpoints", "tags", "versions")})
+            else:
+                did = await mint_unique_agent_did(db, "cos" if named.startswith("did:cos:") else "theprotocol", site="import")
+                report["warnings"].append(f"{named} is imported as a new agent with the DID {did}")
+                # §pass51 Phase 1 triage (2026-05-20):
+                # Economic state (reputation_score, liquid_balance, staked_balance)
+                # is EXPLICITLY IGNORED even if present in legacy .json exports.
+                # Importing balance from an export would let a federated registry
+                # mint AVT out of thin air (supply-invariant violation). New agents
+                # ALWAYS start fresh: reputation=100, balances=0. The export's
+                # audit block (metadata.audit.economic_state_snapshot_at_export)
+                # is read-only and never read by the import path.
+                agent = Agent(
+                    did=did,
+                    client_id=new_client_id,  # ALWAYS use new client_id to avoid duplicates
+                    hashed_client_secret=hashed_secret,  # New secret for security
+                    creator_developer_id=developer_id,
+                    public_key_jwk=agent_data.get("public_key_jwk"),
+                    status="active",   # what the file says of it is not read: a status is this registry's to give
+                    reputation_score=100,   # never honor legacy export's value
+                    liquid_balance=0,        # never honor legacy export's value
+                    staked_balance=0,        # never honor legacy export's value
+                    created_at=datetime.now(timezone.utc),
+                    last_active_at=None
+                )
+                
+                db.add(agent)
+                await db.flush()  # Get the agent ID
             
             # Import agent card if present, or create one from agent data.
             # NOTE: the ExportResponse model materializes every optional component as JSON
@@ -291,7 +299,7 @@ class ExportImportService:
                     developer_id,
                     db
                 )
-            else:
+            elif replaced is None or await self._linked_card(agent.did, db) is None:   # a card that stands here stays
                 # Create a basic agent card with the name from agent data
                 agent_card_data = {
                     "name": agent_data.get("name", "Imported Agent"),
@@ -347,6 +355,11 @@ class ExportImportService:
             
             return agent, report
             
+        except SQLAlchemyError as e:
+            await db.rollback()
+            logger.error(f"Import failed in the database: {type(e).__name__}: {str(getattr(e, 'orig', None) or e).splitlines()[0][:300]}")
+            report["errors"].append("Import failed: this registry's database did not take the data. Nothing was imported.")
+            return None, report
         except Exception as e:
             await db.rollback()
             report["errors"].append(f"Import failed: {str(e)}")
@@ -484,8 +497,7 @@ class ExportImportService:
         # §MCPTEST30 (2026-10-01): the card is LINKED to its agent. It carried the DID only inside its JSON, so every
         # reader that joins on agent_cards.agent_did (discovery, the card rails, an agent's deletion) saw an agent
         # with no card, and deleting the agent left its card active (sandbox: 296 such cards, 85 for revoked agents).
-        # An overwrite hard-deletes the old agent but not its card (no foreign key), and agent_did is unique, so the
-        # card that survived is updated rather than joined by a second.
+        # agent_did is unique, so an overwrite updates the agent's own card in place rather than joining it by a second.
         now = datetime.now(timezone.utc)
         existing = await self._linked_card(agent_did, db)
         if existing is not None:
@@ -509,8 +521,11 @@ class ExportImportService:
         )
         db.add(agent_card)
     
+    # The times of these rows are given here: a registry's own tables, as the migrations build them, have no default for them.
+    
     async def _import_capability(self, agent_did: str, cap_data: Dict[str, Any], db: AsyncSession):
         """Import agent capability"""
+        now = datetime.now(timezone.utc)
         capability = AgentCapability(
             agent_did=agent_did,
             name=cap_data["name"],
@@ -518,12 +533,15 @@ class ExportImportService:
             category=cap_data.get("category"),
             version=cap_data.get("version"),
             parameters=cap_data.get("parameters", {}),
-            is_active=cap_data.get("is_active", True)
+            is_active=cap_data.get("is_active", True),
+            created_at=now,
+            updated_at=now
         )
         db.add(capability)
     
     async def _import_endpoint(self, agent_did: str, endpoint_data: Dict[str, Any], db: AsyncSession):
         """Import agent endpoint"""
+        now = datetime.now(timezone.utc)
         endpoint = AgentEndpoint(
             agent_did=agent_did,
             path=endpoint_data["path"],
@@ -531,7 +549,9 @@ class ExportImportService:
             description=endpoint_data.get("description"),
             parameters=endpoint_data.get("parameters", {}),
             response_schema=endpoint_data.get("response_schema", {}),
-            is_active=endpoint_data.get("is_active", True)
+            is_active=endpoint_data.get("is_active", True),
+            created_at=now,
+            updated_at=now
         )
         db.add(endpoint)
     
@@ -539,7 +559,8 @@ class ExportImportService:
         """Import agent tag"""
         agent_tag = AgentTag(
             agent_did=agent_did,
-            tag=tag
+            tag=tag,
+            created_at=datetime.now(timezone.utc)
         )
         db.add(agent_tag)
     
@@ -643,6 +664,9 @@ class ExportImportService:
             for field in agent_required:
                 if field not in data["agent"]:
                     errors.append(f"Missing required agent field: {field}")
+            if "did" in data["agent"] and not (isinstance(data["agent"], dict) and isinstance(data["agent"]["did"], str)
+                                               and data["agent"]["did"].strip()):
+                errors.append("The agent's did has to be a text that names an agent")
         
         return errors
     
@@ -655,34 +679,6 @@ class ExportImportService:
         export_major = version.split(".")[0]
         current_major = self.EXPORT_VERSION.split(".")[0]
         return export_major == current_major
-    
-    async def _check_agent_exists(self, did: str, db: AsyncSession) -> Optional[Agent]:
-        """Check if agent already exists"""
-        stmt = select(Agent).where(Agent.did == did)
-        result = await db.execute(stmt)
-        return result.scalar_one_or_none()
-    
-    def _generate_new_did(self, original_did: str) -> str:
-        """Generate new DID for renamed agent"""
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-        return f"{original_did}_imported_{timestamp}"
-    
-    async def _delete_agent_cascade(self, did: str, db: AsyncSession):
-        """Delete agent and all related data"""
-        # Delete in order of dependencies
-        tables = [
-            AgentTag, AgentEndpoint, AgentCapability,
-            AgentVersion, AgentMetrics, Agent  # Changed AgentMetric to AgentMetrics
-        ]
-        
-        for table in tables:
-            if table == Agent:
-                # Direct delete for Agent table
-                stmt = text("DELETE FROM agents WHERE did = :did")
-            else:
-                # For related tables, use agent_did foreign key
-                stmt = text(f"DELETE FROM {table.__tablename__} WHERE agent_did = :did")
-            await db.execute(stmt, {"did": did})
     
     async def _linked_card(self, agent_did: str, db: AsyncSession) -> Optional[AgentCard]:
         """The card whose agent_did column names this agent: the link every reader of a card joins on."""
@@ -817,17 +813,8 @@ class ExportImportService:
             include_versions=False  # Don't copy version history
         )
         
-        # Modify the export for cloning
-        # Generate a new DID for the clone to ensure uniqueness
-        # A fresh DID from the ONE generator (§DIDWIDEN). The old fallback appended a
-        # per-second timestamp to the SOURCE did, which collided by construction for two
-        # clones in the same second; lineage lives in the metadata, not the identifier.
-        new_did = generate_local_agent_did("cos" if agent_did.startswith("did:cos:") else "theprotocol")
-        
-        # Update both the agent data and metadata to reflect the new DID
-        export_data["agent"]["did"] = new_did
-        logger.info(f"Clone: Changed DID from {agent_did} to {new_did}")
-        
+        # Modify the export for cloning. The clone's DID is the import's to give (V0687: every new agent gets a fresh one
+        # there, from the one mint); lineage lives in the metadata, not the identifier.
         if new_name:
             export_data["agent"]["name"] = new_name
         else:
@@ -841,16 +828,11 @@ class ExportImportService:
         # Recalculate checksum after modifications
         export_data["metadata"]["export_checksum"] = self._calculate_checksum(export_data)
         
-        # Debug: Verify the DID was actually changed
-        logger.info(f"Clone: Export data now has DID: {export_data['agent'].get('did', 'NOT FOUND')}")
-        logger.info(f"Clone: Metadata still has original_did: {export_data['metadata'].get('original_did', 'NOT FOUND')}")
-        
-        # Import with skip to create clone (we already ensured unique DID)
         agent, report = await self.import_agent(
             import_data=export_data,
             developer_id=developer_id,
             db=db,
-            conflict_resolution="skip",  # Skip if exists (shouldn't happen with our unique DID)
+            conflict_resolution="rename",  # a new agent beside its source
             dry_run=False
         )
         

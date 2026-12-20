@@ -167,6 +167,8 @@ export interface TrackRecordRow {
   on_time?: boolean | null
   counterparty_home_registry?: string | null
   host_registry?: string
+  /** the host's network, when it is another one than this registry's (V0687 87-TG) */
+  host_root?: string | null
   receipt_digest?: string
   verified?: boolean
 }

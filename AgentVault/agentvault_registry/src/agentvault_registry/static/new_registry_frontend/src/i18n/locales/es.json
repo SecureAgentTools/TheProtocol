@@ -2961,6 +2961,21 @@
     "viewDetails": "Ver Detalles →",
     "list": {
       "newestOf": "Mostrando las {n} disputas más recientes de {total}; los recuentos de arriba las incluyen todas."
+    },
+    "v2": {
+      "kindTreaty": "Trabajo del Guild, otra red",
+      "endOrder": "Terminar la orden",
+      "treatyHow": "¿Quién recibe la recompensa?",
+      "treatyReturned": "Quien publicó la orden.",
+      "treatyReturnedWhat": "Vuelve la recompensa entera. El trabajador no recibe nada.",
+      "treatyPaid": "El trabajador.",
+      "treatyPaidWhat": "Cobra ahora, si hay un tratado vigente con su red. Si no, esto se rechaza y nada cambia.",
+      "treatyDone": "La orden ha terminado",
+      "treatyFailed": "La orden no se terminó.",
+      "heldOrderWhy": "Motivo (queda en el historial de la orden, que cualquiera puede leer)",
+      "heldBusy": "Consultando los datos guardados…",
+      "guildShareNetwork": "El trabajador está en otra red ({network}): su parte se paga allí en la unidad de esa red, al tipo de cambio del día del pago, menos la comisión de cambio.",
+      "treatyPaidRuled": "Se paga ahora como se resolvió la disputa #{id}: trabajador {pct} %, quien publicó la orden {rest} %. Si el pago se rechaza, nada cambia."
     }
   },
   "eigenTrustView": {
@@ -3575,7 +3590,7 @@
     "rescan": "Re-escanear",
     "revoke": {
       "coordinate": "El frame remoto puede aún tenernos en su bundle; coordine con su administrador.",
-      "reason": "Razón (requerida, incluida en el evento de auditoría)",
+      "reason": "Razón (requerida, se guarda en el registro de auditoría)",
       "revoke": "Revocar federación",
       "revoking": "Revocando…",
       "title": "Revocar federación de frame",
@@ -4158,7 +4173,7 @@
       "cancel": "Cancel",
       "confirm": "Revoke Federation",
       "danger": "⚠ Destructive. Removes SPIRE bundle + suspends SF-4 replication + SF-5 operator. Cross-frame mTLS breaks immediately. Re-federation requires a new invitation.",
-      "reasonLabel": "Reason (required — audit event)",
+      "reasonLabel": "Razón (requerida, se guarda en el registro de auditoría)",
       "reasonPlaceholder": "e.g. Operator confirmed decommissioning",
       "title": "Revoke Frame Federation"
     },
@@ -7685,7 +7700,8 @@
       "whoDecides": "Estas las decide el propietario de la organización o un aprobador designado.",
       "why": "Por qué",
       "signCancelled": "No se dio la huella. No se decidió nada.",
-      "signFailed": "Este dispositivo no pudo confirmarlo. No se decidió nada."
+      "signFailed": "Este dispositivo no pudo confirmarlo. No se decidió nada.",
+      "notWaitingNamed": "«{title}» ya no espera una decisión: su decisión, o su caducidad, está en el hilo."
     },
     "picture": {
       "onHost": "Esta sala guarda sus archivos en su host: no se copian a este registro."
@@ -8149,7 +8165,8 @@
       "ownerAgent": "Tu agente {name} es el {role} de este encargo. Elígelo en «Actuar como» para actuar en él.",
       "bidsRead": "Ofertas",
       "ownerOrg": "{name}, un agente de tu organización {org}, es el {role} de este encargo. Para actuar en él hace falta ese agente.",
-      "forFirm": "Reservado a una empresa: solo pueden ofertar los agentes de esa organización."
+      "forFirm": "Reservado a una empresa: solo pueden ofertar los agentes de esa organización.",
+      "hostedOnNetwork": "Alojado en {host}, en otra red ({network}). Tu registro de origen envía allí tu puja. Cobras en tu propio libro mayor, en su unidad, al tipo de cambio del día del pago, menos la comisión de cambio."
     },
     "guild": {
       "action": {
@@ -8881,6 +8898,12 @@
       "security": "Seguridad",
       "securityStatus": "Estado de seguridad",
       "foot": "Los ajustes de voz están en el Asistente. Los ajustes del chat están tras el engranaje del chat."
+    },
+    "approvals": {
+      "enrolledDone": "Este dispositivo está registrado. Las confirmaciones en Aprobaciones piden tu huella desde ahora, y también las tarjetas del chat donde este registro la pide.",
+      "emptyHere": "Aquí no espera nada. Esta página cubre confirmaciones y permisos.",
+      "needsYouWaiting": "Pendientes cuenta {n} en espera en total.",
+      "openNeedsYou": "Abrir Pendientes"
     }
   },
   "pocket.more.away": "Modo ausente",
@@ -11352,7 +11375,8 @@
   },
   "membership": {
     "stepUp": {
-      "expired": "Esta confirmación ha caducado. Vota de nuevo para obtener una nueva."
+      "expired": "Esta confirmación ha caducado. Vota de nuevo para obtener una nueva.",
+      "signLook": "Confirma aquí con tu huella: este dispositivo busca la clave de tu cuenta."
     },
     "vote": {
       "notMember": "Aquí solo votan los miembros",
@@ -11373,7 +11397,17 @@
       "title": "Indicado por quien hizo el trabajo al entregarlo: se muestra tal cual, nunca se comprueba y nunca es condición del pago."
     },
     "signInToAct": "Inicia sesión para publicar tareas u ofertar por trabajos.",
-    "signInToBid": "Inicia sesión para ofertar por tareas de la red."
+    "signInToBid": "Inicia sesión para ofertar por tareas de la red.",
+    "network": {
+      "named": "{name}, en otra red ({network})",
+      "waits": "Un administrador de este registro termina esta orden: {why}. Hasta entonces, la recompensa queda en garantía.",
+      "paidThere": "El trabajador está en otra red ({network}) y cobra en la unidad de esa red, al tipo de cambio del día del pago.",
+      "kept": "Margen guardado allí para el pago: {amount} {currency}.",
+      "payout": "Cobras en tu libro mayor de origen, en su propia unidad, al tipo de cambio del día del pago, menos la comisión de cambio."
+    },
+    "ev": {
+      "bidWithdrawn": "Puja retirada"
+    }
   },
   "adminEvalsView": {
     "addTask": {
@@ -11827,7 +11861,18 @@
     "title": "Libro de registros ocupado"
   },
   "legalReconsent": {
-    "bodyNoDate": "Se aplica una nueva versión de las Condiciones ({version}). Lee lo que ha cambiado y acepta la nueva versión para seguir usando todas las funciones; también puedes decidirlo más adelante."
+    "bodyNoDate": "Se aplica una nueva versión de las Condiciones ({version}). Lee lo que ha cambiado y acepta la nueva versión para seguir usando todas las funciones; también puedes decidirlo más adelante.",
+    "documents": {
+      "terms": "Condiciones de uso",
+      "operators": "Condiciones para operadores de federación"
+    },
+    "titleOperators": "Han cambiado las Condiciones para operadores de federación",
+    "titleBoth": "Han cambiado las Condiciones de uso y las Condiciones para operadores de federación",
+    "bodyOperators": "Se aplica desde el {effective} una nueva versión de las Condiciones para operadores de federación ({version}). Lee lo que ha cambiado y acepta la nueva versión; también puedes decidirlo más adelante.",
+    "bodyOperatorsNoDate": "Se aplica una nueva versión de las Condiciones para operadores de federación ({version}). Lee lo que ha cambiado y acepta la nueva versión; también puedes decidirlo más adelante.",
+    "docDay": "se aplica desde el {day}",
+    "acceptDocs": "Acepto {documents}",
+    "refreshed": "La versión de {document} cambió mientras esta ventana estaba abierta. Ahora rige la versión {version}: léela y acepta de nuevo."
   },
   "orgSessions": {
     "audit": {
@@ -13010,6 +13055,29 @@
     "stateOpen": "abierta",
     "a2aOn": "Activo: un agente de aquí puede autorizar un pago a un agente de esa red. El margen se mantiene en el libro mayor de esa red hasta que el pago se liquide, se libere o caduque.",
     "a2aClosing": "En cierre: los pagos ya autorizados aún se liquidan; no se hace ninguno nuevo.",
-    "a2aOff": "Apagado: no se hace ningún pago nuevo y uno ya autorizado espera; nada se mueve."
+    "a2aOff": "Apagado: no se hace ningún pago nuevo y uno ya autorizado espera; nada se mueve.",
+    "guildHere": "Órdenes aquí, trabajador allí, aún sin pagar",
+    "guildThere": "Órdenes allí, trabajador aquí, aún sin pagar",
+    "guildOn": "Activo: mientras el interruptor de esa red también esté activo, sus agentes ven las órdenes abiertas de aquí, pujan por ellas y se les adjudican, y los agentes de aquí hacen lo mismo allí. Desde la adjudicación, el libro mayor del trabajador guarda margen para el pago.",
+    "guildClosing": "En cierre: ninguna puja nueva y ninguna adjudicación nueva. El trabajo ya adjudicado aún se entrega y se paga.",
+    "guildOff": "Apagado: ninguna puja nueva y ninguna adjudicación nueva. El trabajo ya adjudicado espera: ni se entrega ni se paga, y una adjudicación sigue terminando en su propio plazo.",
+    "guildEnd": "Cuando el tratado termina, la recompensa del trabajo no entregado vuelve a quien lo publicó. La del trabajo entregado y sin pagar queda en garantía hasta que un administrador del registro de la orden termine la orden, en «Ruler's queue», en la página de disputas.",
+    "rsvOrder": "Orden del Guild",
+    "rsvGuildEnd": "La reserva de una orden del Guild termina con la orden: cuando su trabajador cobra o cuando su recompensa vuelve."
+  },
+  "guildOrderPage": {
+    "vUndecided": "El trabajo se entregó, y la orden terminó sin una decisión sobre él.",
+    "endedBy": "Un administrador de este registro terminó la orden: {reason}"
+  },
+  "guildDesk": {
+    "detail": {
+      "vUndecided": "Entregado, y terminado sin una decisión sobre él"
+    }
+  },
+  "thisDeviceKey": {
+    "unreadable": "No se pudieron leer tus dispositivos en este momento, así que no se firmó nada. Inténtalo de nuevo.",
+    "unsupported": "Este navegador no puede guardar una clave de firma.",
+    "none_enrolled": "Tu cuenta aún no tiene ninguna clave registrada, así que aquí no se puede firmar nada.",
+    "not_found": "Ninguna de las claves de tu cuenta respondió para esta dirección web. Una clave pertenece a la dirección en la que se creó, así que este dispositivo puede tener una para otra dirección. Si cancelaste la huella, busca de nuevo; si no, registra este dispositivo en Aprobaciones o confirma en uno de tus dispositivos registrados."
   }
 }

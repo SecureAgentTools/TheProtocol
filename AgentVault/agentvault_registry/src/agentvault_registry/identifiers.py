@@ -176,10 +176,184 @@ _EMAIL_ADDRESS_RE = re.compile(r"[A-Za-z0-9.!#$%&*+=?^_`{|}~'-]{1,64}@[A-Za-z0-9
 PUBLIC_ACCOUNT_PREFIX = "account:"
 EMAIL_WITHHELD = "[address withheld]"
 
+# V0687 87-EV: the fields of an event that once carried what a person typed about an act (or about a dispute, 87-DR), by
+# the event's type. An event written since then names the audit log's row instead (services/act_words) and such a field is
+# gone or holds one of ACT_CODES; an event stored before keeps its words, and a PUBLIC answer withholds them here, however
+# often the event is sent again. Two of them come from a caller nobody knows yet, a frame's invitation and a payment message
+# that is refused: what such a caller typed and the address they called from stay on the act's own record (87-EV2). This
+# registry's event store keeps the same tables for its public stream (agentvault-event-store/src/personal_ids.py); a test on
+# each side pins them.
+ACT_WORDS = {
+    "AdminBulkRefreshCards": ("reason",),
+    "AdminDirectNoticeSent": ("title",),
+    "AgentFlagAcknowledged": ("ack_notes",),
+    "AgentHardDeleted": ("reason",),
+    "AgentOwnershipTransferred": ("reason",),
+    "AgentReinstated": ("prior_reason",),
+    "AgentSuspended": ("reason",),
+    "AttestationRevoked": ("revoked_reason",),
+    "CommanderFlaggedDrift": ("note",),
+    "ComplianceBaselineAccepted": ("reason",),
+    "ComplianceEnforcementModeChanged": ("reason",),
+    "CrossTEGTreasuryFunded": ("reason",),
+    "DeveloperDeleted": ("reason",),
+    "DeveloperDisable2FA": ("reason",),
+    "DeveloperReinstated": ("prior_reason",),
+    "DeveloperSuspended": ("reason",),
+    "DisputeFiled": ("brief_description", "reason"),
+    "DisputeResolved": ("ruling_note",),
+    "DisputeRulingCorrected": ("note",),
+    "EventEmissionPolicyUpdated": ("description",),
+    "FederationLicenseSuspended": ("reason",),
+    "FederationPolicyUpdated": ("change_summary",),
+    "FiatPricingConfigUpdated": ("note",),
+    "FiatProviderSignatureFailed": ("error", "source_ip"),
+    "FrameFederationRevoked": ("reason",),
+    "FrameInvitationRejected": ("initiator_name", "reason"),
+    "FrameInvitationRequested": ("initiator_ip", "initiator_name"),
+    "FundingRequestCreated": ("reason",),
+    "FundingRequestRejected": ("reason",),
+    "LockForceUnlocked": ("reason",),
+    "OperatorApplicationRevoked": ("reason",),
+    "OperatorCliAction": ("action", "actor_host", "actor_user", "cli_version", "extra"),
+    "PeerRegistryDeactivated": ("reason",),
+    "ProvisioningGifted": ("reason",),
+    "RegistryBlacklisted": ("reason",),
+    "RegistryQuarantined": ("reason",),
+    "RegulatoryAuthorizationRevoked": ("reason",),
+    "SlashWaterfallChanged": ("reason",),
+    "StakeForceUnstaked": ("reason",),
+    "TokensIssued": ("reason",),
+    "TreasurySlashReceived": ("reason",),
+    "UnitsIssued": ("reason",),
+}
+# the same, only where the event names the one organization the notice was for: a broadcast to everyone is public by itself
+ACT_WORDS_TARGETED = {"AdminBroadcastSent": ("target_org_id", ("title",))}
+# an id the caller typed, unchecked until V0687: it stays when it has an id's shape
+ACT_IDS = {"DisputeFiled": ("avtp_transaction_id",), "EnforcementActionCreated": ("dispute_id",),
+           "TreasurySlashReceived": ("reference_id",)}
+_ID_SHAPE_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
+# the registry's own words for why an act happened: the only values such a field may hold in an event. The second line is
+# what the Treasury page offers for an issue and for a return.
+ACT_CODES = frozenset({
+    "admin_deactivated", "admin_reactivated", "administrator", "auto_revival", "enforcement_slash", "licence_deleted", "manual",
+    "owner_deactivated", "policy_drift", "replaced", "reward_claim", "treaty_severed", "trust_policy",
+    "admin_clawback", "admin_grant", "audit_correction", "dispute_compensation", "dispute_slash", "fee_collection",
+    "genesis_grant", "penalty"})
+WORDS_WITHHELD = "[text withheld]"
+# a signal on a transaction once carried the sender's words behind its value; what names the transaction stays
+_SIGNAL_WORDS_RE = re.compile(r"(reputation_signal:[+-]?1):(?!tx:[A-Za-z0-9-]{1,64}\Z).+", re.S)
+
+# The ledger's own event (LedgerBalanceChanged) names what moved the units by its `kind`. Five movers build it from the reason
+# their caller gives: since V0687 the ledger says one of these codes, and `<mover>other` for any other reason. A PUBLIC answer
+# tells an event stored before in the same words. The tables are the ledger's (teg_core_service/core/event_kinds.py).
+LEDGER_KINDS = frozenset({
+    "mint", "dispute_comp", "slash", "burn",
+    "transfer", "reward_claim", "stake_lock", "stake_unlock", "bridge_lock", "bridge_unlock",
+    "cross_teg_credit", "cross_teg_lock_async", "cross_teg_refund", "cross_teg_reverse",
+    "cross_teg_escrow_lock", "cross_teg_escrow_release", "cross_teg_escrow_compensate",
+    "escrow_negative_lock_clamp", "escrow_reconcile_release", "mixed", "unknown"})
+LEDGER_MOVERS = ("treasury_rcv_", "treasury_", "fee_dist_", "reward_", "exchange_")
+LEDGER_REASONS = frozenset({
+    "account_deletion_forfeit", "achievement", "allocation", "bond_release", "bond_unlock", "canary_prefund",
+    "canary_rebalance", "canary_refill", "canary_sweep", "cicd_template", "commons", "contract_escrow", "contract_refund",
+    "contract_settle", "dispute_compensation", "dispute_slash", "enforcement_slash", "escrow_hold", "fiat_purchase",
+    "flare_shop", "force_unstake_penalty", "fx_router_keeper_topup", "gateway_float_topup", "genesis_grant", "guild_escrow",
+    "guild_refund", "guild_settle", "manual", "manual_payout", "reputation_bond", "reward", "route_refund_fee",
+    "showcase_visitor_expired", "staking_reward", "tutorial_grant",
+    "admin_clawback", "admin_grant", "audit_correction", "fee_collection", "operator_share", "penalty",
+    "dividend_pay", "dividend_pot", "dividend_repat_park", "ipo_deposit", "ipo_proceeds", "ipo_refund", "listing_fee",
+    "listing_fee_settle", "order_deposit", "order_refund", "order_refund_park", "org_treasury_fund", "org_treasury_fund_out",
+    "org_treasury_remit", "org_treasury_remit_out", "org_treasury_sweep", "org_treasury_sweep_out", "passport_deposit",
+    "trade_fee_org", "trade_fee_proto", "trade_maker_rebate", "trade_maker_rebate_passport", "trade_payout",
+    "trade_payout_passport", "treasury_sweep", "treasury_sweep_out", "treasury_transfer", "treasury_transfer_out"})
+
+
+def ledger_kind(kind):
+    """The kind of a ledger event as the ledger names it since V0687: one of its codes, or the mover and `other`."""
+    if not isinstance(kind, str):
+        return "other"
+    if kind in LEDGER_KINDS:
+        return kind
+    mover = next((m for m in LEDGER_MOVERS if kind.startswith(m)), "")
+    reason = kind[len(mover):].split(":", 1)[0]
+    return mover + (reason if mover and reason in LEDGER_REASONS else "other")
+
+
+def act_id(value):
+    """`value` when it has an id's shape, else None: what an event may say where a caller hands over a reference."""
+    return value if isinstance(value, str) and _ID_SHAPE_RE.match(value) else None
+
+
+def without_act_words(event_type, data):
+    """The data of an event without what a person typed (ACT_WORDS): a listed field keeps one of ACT_CODES, nothing else,
+    and the ledger's event the code of its kind."""
+    if not isinstance(event_type, str) or not isinstance(data, dict):
+        return data
+    if event_type == "LedgerBalanceChanged" and data.get("kind") is not None:
+        return {**data, "kind": ledger_kind(data["kind"])}
+    fields = ACT_WORDS.get(event_type, ())
+    named, then = ACT_WORDS_TARGETED.get(event_type, (None, ()))
+    if named and data.get(named):
+        fields += then
+    ids = ACT_IDS.get(event_type, ())
+
+    def shown(k, v):
+        if v in (None, "") or not (k in fields or k in ids):
+            return v
+        if (act_id(v) if k in ids else isinstance(v, str) and v in ACT_CODES):
+            return v
+        return WORDS_WITHHELD
+    return {k: shown(k, v) for k, v in data.items()} if fields or ids else data
+
 
 def is_email_derived_account_id(account_id) -> bool:
     """True for a TEG account id built from an e-mail address (developer_teg_did): no agent DID carries `_at_`."""
     return isinstance(account_id, str) and _EMAIL_DERIVED_DID_RE.fullmatch(account_id.strip()) is not None
+
+
+# ─── V0687: which names sign in ──────────────────────────────────────────────
+# Most rows of the table `agents` are agents: their owner holds a client id and a secret. The registry keeps some of them for itself: an organization's
+# treasury (services/org_treasury), a listing's treasury and the exchange's gateway (services/exchange_service, exchange_passport). It writes those with a
+# secret it discards, and what they hold moves through its own acts. The ledger has accounts that are no agents at all: its own and the developers' wallets.
+_LEDGER_NAMES = frozenset({"system", "treasury", "fee_collector", "mint", "mint_authority"})   # as the ledger's own is_system_account has them
+_REGISTRY_ACCOUNT_RE = re.compile(r"did:theprotocol:(?:orgtreasury-.+|org-.+-treasury|agora-gateway(?:-.+)?)")
+
+
+def is_ledger_account(account_id) -> bool:
+    """True for an account of the ledger itself: its treasury, its reserve, the fee and the escrow accounts."""
+    from agentvault_registry.config import settings   # at call time: almost every module imports this one
+    name = account_id.strip().lower() if isinstance(account_id, str) else ""
+    return (name.startswith(("teg:", "did:teg:")) or "teg_system" in name or name in _LEDGER_NAMES
+            or bool(name) and name == str(getattr(settings, "TEG_SYSTEM_TREASURY_DID", "") or "").strip().lower())
+
+
+def is_no_agents_name(account_id) -> bool:
+    """True for an account of the ledger and for a developer's wallet (developer_teg_did): no agent has such a name."""
+    name = account_id.strip().lower() if isinstance(account_id, str) else ""
+    return is_ledger_account(account_id) or (name.startswith("did:theprotocol:") and "_at_" in name)
+
+
+def is_registry_account(did) -> bool:
+    """True for a row of `agents` the registry keeps for itself: an organization's or a listing's treasury, the exchange's gateway."""
+    return isinstance(did, str) and _REGISTRY_ACCOUNT_RE.fullmatch(did.strip().lower()) is not None
+
+
+def no_sign_in(agent) -> Optional[str]:
+    """Why this row of `agents` has no sign-in, in words for whoever asked, or None for an agent that has one.
+
+    Asked wherever a row could come to speak for itself: the sign-in (crud/agent.agent_credentials_status), every request with an agent's token
+    (security.agent_token_refusal), an owner's session token, the owner's reset and the administrator's rotation of its credentials, and an import that
+    would replace it. And wherever a person names, in a call of their own, the agent that pays: a batch of transfers, the purchase of a pipeline
+    template or of a flare, a bond, the fee of a listing."""
+    did = getattr(agent, "did", None)
+    if is_no_agents_name(did):
+        return "this name is an account of the ledger, not an agent"
+    if is_registry_account(did):
+        return "this is an account the registry keeps itself: it has no credentials, and what it holds moves through the registry's own acts"
+    if getattr(agent, "is_federated_mirror", None) is True:
+        return "the home of this agent is another registry: it signs in there, and its credentials are kept there"
+    return None
 
 
 _MIN_STORE_KEY_LEN = 16   # the store's own floor for a usable key (agentvault-event-store/src/personal_ids.py)
@@ -221,14 +395,21 @@ def public_account_id(account_id: str) -> str:
 
 def withhold_personal_ids(value):
     """A copy of a JSON value fit for a PUBLIC answer: every e-mail-derived account id becomes its public_account_id and
-    every e-mail address is withheld, in values and in keys, at any depth. The stored value is never changed."""
+    every e-mail address is withheld, in values and in keys, at any depth. The stored value is never changed.
+
+    V0687 87-EV: an event in it (an object with an `event_type` and a `data`) also loses what a person typed about an act
+    (without_act_words), and a signal the sender's words behind its value."""
     if isinstance(value, str):
+        if value.startswith("reputation_signal:"):
+            value = _SIGNAL_WORDS_RE.sub(lambda m: f"{m.group(1)}:{WORDS_WITHHELD}", value)
         if "_at_" in value:
             value = _EMAIL_DERIVED_DID_RE.sub(lambda m: public_account_id(m.group(0)), value)
         if "@" in value:
             value = _EMAIL_ADDRESS_RE.sub(EMAIL_WITHHELD, value)
         return value
     if isinstance(value, dict):
+        if "event_type" in value and "data" in value:
+            value = {**value, "data": without_act_words(value["event_type"], value["data"])}
         return {withhold_personal_ids(k): withhold_personal_ids(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [withhold_personal_ids(v) for v in value]

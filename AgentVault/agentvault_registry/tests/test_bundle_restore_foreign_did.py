@@ -1,9 +1,9 @@
 """§MCPTEST30 (2026-10-01) — a bundle never installs an agent under a DID a mirrored foreign agent holds here.
 
-Copy and mirror installs keep the bundle's own DID, and the clash check asked only the `agents` table. A mirror of a
-FOREIGN agent holds its DID in agent_cards.agent_did with no agents row, so an uploaded bundle naming that DID made a
-LOCAL agent under it, owned by the installer, with fresh working credentials. The mint's own net (did_is_taken) is
-asked now: such a DID is renamed in a copy when the caller asked for rename, and skipped otherwise.
+A mirror of a FOREIGN agent holds its DID in agent_cards.agent_did with no agents row. The mint's own net (did_is_taken)
+is asked for it: a bundle that names such a DID restores a new agent with a fresh DID when the caller asked for rename,
+and is skipped otherwise. V0687: mode "mirror" is refused, and no agent of it is written (tests/test_import_names_v0687_db.py
+has every way in on a real database).
 """
 from __future__ import annotations
 
@@ -77,13 +77,20 @@ def _restore(db, **kw):
         return {"raised": type(e).__name__}
 
 
-@pytest.mark.parametrize("kw", [dict(conflict_resolution="skip"), dict(conflict_resolution="overwrite"),
-                                dict(conflict_resolution="rename", mode="mirror")])
+@pytest.mark.parametrize("kw", [dict(conflict_resolution="skip"), dict(conflict_resolution="overwrite")])
 def test_a_mirror_held_did_is_skipped(one_foreign_payload, kw):
     db = MirrorDB()
     out = _restore(db, **kw)
     assert db.inserted_agents == [], "no local agent under a DID a foreign mirror holds"
     assert any("already holds that DID" in w for w in out.get("warnings", [])), out
+
+
+@pytest.mark.parametrize("conflict", ["skip", "rename", "overwrite"])
+def test_the_mode_mirror_is_refused(one_foreign_payload, conflict):
+    db = MirrorDB()
+    out = _restore(db, conflict_resolution=conflict, mode="mirror")
+    assert db.inserted_agents == [] and (out["success"], out["produced_agents"]) == (False, [])
+    assert "known here through the federation" in out["errors"][0] and "Use 'copy'" in out["errors"][0]
 
 
 def test_a_copy_asked_to_rename_gets_a_fresh_did(one_foreign_payload):

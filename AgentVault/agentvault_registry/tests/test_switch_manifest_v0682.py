@@ -26,6 +26,7 @@ from agentvault_registry import models  # noqa: F401  (registers every table on 
 from agentvault_registry.services import env_catalog as ec
 from agentvault_registry.services import registry_card_posture as posture
 from agentvault_registry.services import switch_manifest as sm
+from agentvault_registry.services import switch_tree, treaty_acts
 
 HERE = pathlib.Path(__file__).resolve()
 SCAN_FILE = HERE.parents[1] / "scripts" / "switch_scan.py"
@@ -34,7 +35,8 @@ MANIFEST_MODULE = pathlib.Path(sm.__file__)
 # The switches only an env file changes: read-only mode; the policy engine; the switches that create or route money; the
 # mTLS and licence modes; the two that move together; approval plans; the safety gates' own modes (the funds hold's
 # land with 82-FH); the registry's stated environment and regulator role; the assistant bridge's owner; the internal
-# sandbox addresses; the tester's test genesis; audit grants; the approval cards' presence floor.
+# sandbox addresses; the tester's test genesis; audit grants; the approval cards' presence floor; what a treaty with another
+# network lets agents do (V0687 87-EV).
 ENV_ONLY = frozenset({
     "READONLY_MODE", "OPA_ENABLED", "OPA_ENFORCE",
     "TEG_TESTING_FAUCET_ENABLED", "TEG_ONBOARDING_MINT_ENABLED", "MINT_PROXY_SECRET", "MINTING_AUTHORITY",
@@ -45,6 +47,7 @@ ENV_ONLY = frozenset({
     "REGISTRY_ENVIRONMENT", "REGULATOR_ROLE_ENABLED", "REGULATOR_CLAIM_SIGNING_ENABLED", "COMMANDER_AI_BRIDGE_OWNER_ID",
     "SANDBOX_A_INTERNAL_URL", "SANDBOX_B_INTERNAL_URL", "SANDBOX_ES_INTERNAL_URL", "MCP_TESTER_TEST_GENESIS",
     "AUDIT_GRANTS_MODE", "CHAT_APPROVAL_PRESENCE",
+    "TREATY_A2A_MODE", "TREATY_AUDIT_GRANTS_MODE", "TREATY_GUILD_MODE",
 })
 EDGE_RULE = re.compile(r"(_MTLS_REQUIRED|_LICEN[CS]E_MODE)$")    # every such switch is env-only, whatever its name
 
@@ -144,6 +147,9 @@ from pydantic import Field
 
 NAME = "PLANT_CONSTANT_ENABLED"
 NAMES = ("PLANT_LOOP_A_ENABLED", "PLANT_LOOP_B_ENABLED")
+TABLE = {"a": "PLANT_TABLE_A_MODE", "b": "PLANT_TABLE_B_MODE"}
+ROWS: dict = {1: "PLANT_ROW_ENABLED"}
+LABELS = {"a": "PLANT_NOT_READ_MODE"}
 
 
 class PlantSettings(BaseSettings):
@@ -172,13 +178,21 @@ def plant(env=None):
     m = (env if env is not None else os.environ).get("PLANT_EXPRESSION_MODE")
     o = os.environ.setdefault("PLANT_SETDEFAULT_ENABLED", "false")
     return a, b, c, d, e, f, g, h, i, j, k, m, o
+
+
+def plant_table(act):
+    name = TABLE.get(act)
+    label = LABELS[act]
+    p = os.getenv(name) if name else label
+    name = act.upper()
+    return p, os.environ.get(ROWS[1]), os.getenv(name)
 '''
 PLANTED_NAMES = {
     "PLANT_CONSTANT_ENABLED", "PLANT_LOOP_A_ENABLED", "PLANT_LOOP_B_ENABLED", "PLANT_SETTINGS_ENABLED",
     "PLANT_ALIAS_FIELD_MODE", "PLANT_GETENV_ENABLED", "PLANT_ENVIRON_GET_MODE", "PLANT_SUBSCRIPT_ENABLED",
     "PLANT_IN_ENABLED", "PLANT_KNOB_MODE", "PLANT_BOOL_KNOB_ENABLED", "PLANT_ALIASED_OS_ENABLED",
     "PLANT_BARE_GETENV_ENABLED", "PLANT_BARE_ENVIRON_ENABLED", "PLANT_HELPER_ENABLED", "PLANT_EXPRESSION_MODE",
-    "PLANT_SETDEFAULT_ENABLED",
+    "PLANT_SETDEFAULT_ENABLED", "PLANT_TABLE_A_MODE", "PLANT_TABLE_B_MODE", "PLANT_ROW_ENABLED",
 }
 
 
@@ -202,6 +216,7 @@ def test_the_scan_sees_each_read_shape(planted, ss):
     names, dyn = ss.code_names()
     assert PLANTED_NAMES <= set(names), sorted(PLANTED_NAMES - set(names))
     assert set(names) - PLANTED_NAMES <= {"PLANT_FIELD"}, "a planted read was counted as something it is not"
+    assert len(dyn) == 1 and dyn[0].endswith(" name"), "a name given anew is no longer the table's row"
 
 
 def test_report_only_reports_and_strict_fails_on_a_planted_switch(planted, ss, capsys):
@@ -270,6 +285,21 @@ def test_the_env_only_list(m):
     assert edge and edge <= env_only, sorted(edge - env_only)
     for n in env_only:
         assert by[n].get("env_only_reason"), n
+
+
+def test_the_acts_under_a_treaty_are_named_as_their_reader_takes_them(m):
+    """V0687 87-EV: one switch per act that a treaty with another network can open (services/treaty_acts). Contracts have no act there yet:
+    their name is a plain setting until they do."""
+    by, acts = sm.by_name(m), treaty_acts
+    named = {act for act, name in acts.SWITCH_ENV.items() if name in by}
+    assert named == set(acts.ACTS) - {acts.CONTRACTS} and acts.SWITCH_ENV[acts.CONTRACTS] in m["config"]
+    for act in named:
+        entry = by[acts.SWITCH_ENV[act]]
+        assert (entry["type"], tuple(entry["values"]), entry["other"], entry["default"]) == ("mode", acts.MODES, acts.OFF, acts.OFF)
+        for word, state in ((None, "OFF"), ("off", "OFF"), ("closing", "ON"), ("On", "ON"), ("enforce", "OFF")):
+            said, shown, warnings = switch_tree.interpret(entry, word, "default" if word is None else "set", m["parsers"])
+            assert said == state and shown in acts.MODES and bool(warnings) == (word == "enforce"), (act, word)
+    assert (by["TREATY_GUILD_MODE"]["depends_on"], by["TREATY_AUDIT_GRANTS_MODE"]["depends_on"]) == (["GUILD_ENABLED=on"], ["AUDIT_GRANTS_MODE=on"])
 
 
 def test_the_database_switches_name_columns_that_exist(m):

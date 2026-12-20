@@ -53,6 +53,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models, security
 from agentvault_registry.database import get_db
+from agentvault_registry.services import act_words
 from agentvault_registry.core.path_segment import seg  # §MCPTEST30 V0526: a value in a store/TEG URL path is one encoded segment (round 9: a malformed id read as an outage)
 from agentvault_registry.background_tasks.license_drift_monitor import (
     detect_drift_for_operator,
@@ -724,12 +725,14 @@ async def peer_events(
                 logger.debug(f"[topology.peer_events] EventStore fetch failed for {agg_id}: {exc}")
 
     all_events.sort(key=lambda e: e.get("timestamp", ""), reverse=True)
+    # V0687 87-EV: what was typed in an act is in the audit log, shown beside the event that names its row
+    shown = await act_words.beside(all_events[:limit], db=db)
     return {
         "peer_id": peer.id,
         "peer_name": peer.name,
         "aggregate_ids": aggregate_ids,
-        "events": all_events[:limit],
-        "count": len(all_events[:limit]),
+        "events": shown,
+        "count": len(shown),
     }
 
 
@@ -1033,9 +1036,10 @@ async def local_registry_events(
             logger.debug(f"[topology.local_events] EventStore type-filter fetch failed: {exc}")
 
     all_events.sort(key=lambda e: e.get("timestamp", ""), reverse=True)
+    shown = await act_words.beside(all_events[:limit], db=db)
     return {
         "registry": registry_name or "Local Registry",
         "aggregate_ids": aggregate_ids,
-        "events": all_events[:limit],
-        "count": len(all_events[:limit]),
+        "events": shown,
+        "count": len(shown),
     }

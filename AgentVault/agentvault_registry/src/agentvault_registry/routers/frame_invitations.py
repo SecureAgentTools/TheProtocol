@@ -66,6 +66,8 @@ from agentvault_registry.services.frame_trust_manager import (
 from agentvault_registry.services import frame_data_plane_sync
 from agentvault_registry.services import federation_licence as _fedlic
 from agentvault_registry.services import frame_fee_check as _fee_check
+from agentvault_registry.services import act_words
+from agentvault_registry.core.client_ip import effective_client_ip
 # §pass66 (2026-05-22) — Mainframe-only gate for admin endpoints.
 from agentvault_registry.core.mainframe_gate import require_mainframe_only
 from pydantic import Field as _Field
@@ -204,12 +206,11 @@ def _same_host_peers() -> "tuple[bool, str]":
 def _same_host_caller(request: Request) -> bool:
     """V0650 (k): may this anonymous invitation take the same-host lane? Only under the honored opt-in, and only when the
     address our own edge observed (core.client_ip.effective_client_ip: the LAST X-Forwarded-For element, then X-Real-IP,
-    then the peer; never the forgeable first element _get_client_ip reads) is on the private network (RFC1918/ULA). A
+    then the peer; never the first element, which the caller writes) is on the private network (RFC1918/ULA). A
     loopback or unknown origin never is (an MCP relay arrives as loopback)."""
     honored, _state = _same_host_peers()
     if not honored:
         return False
-    from agentvault_registry.core.client_ip import effective_client_ip
     from agentvault_registry.services.frame_trust_manager import _address_is_lan_private
     try:
         ip = effective_client_ip(request)
@@ -354,17 +355,21 @@ def _admin_notification_email() -> Optional[str]:
 
 async def _emit_event(event_type: str, invitation: models.FrameInvitation, **extra) -> None:
     """Emit a frame-federation event. Swallows emission errors so we never fail
-    a DB commit because of an event pipeline hiccup."""
+    a DB commit because of an event pipeline hiccup.
+
+    V0687 87-EV2: the name is what an anonymous caller typed until this registry has accepted the frame. Until then it is
+    on the invitation and in the administrators' mail, with the address the caller came from, and no event says either."""
     try:
         emitter = get_event_emitter()
         data: Dict[str, Any] = {
             "invitation_id": invitation.id,
             "initiator_trust_domain": invitation.initiator_trust_domain,
-            "initiator_name": invitation.initiator_name,
             "status": invitation.status,
             "peer_registry_id": invitation.peer_registry_id,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
+        if invitation.status in ("approved", "completed"):
+            data["initiator_name"] = invitation.initiator_name
         data.update(extra or {})
         await emitter.emit(
             event_type=event_type,
@@ -374,17 +379,6 @@ async def _emit_event(event_type: str, invitation: models.FrameInvitation, **ext
         )
     except Exception as exc:
         logger.warning(f"[frame_invitations] event emit failed ({event_type}): {exc}")
-
-
-def _get_client_ip(request: Request) -> Optional[str]:
-    # Respect X-Forwarded-For when present (nginx sets it); fall back to peer.
-    xff = request.headers.get("x-forwarded-for", "").strip()
-    if xff:
-        return xff.split(",")[0].strip() or None
-    try:
-        return request.client.host if request.client else None
-    except Exception:
-        return None
 
 
 async def _inactivate_peer_row(db: AsyncSession, peer_id: int) -> None:
@@ -584,7 +578,7 @@ async def create_frame_invitation(
         initiator_contact_email=payload.contact_email.strip(),
         initiator_description=(payload.description or None),
         initiator_nonce=payload.initiator_nonce.lower(),
-        initiator_ip=_get_client_ip(request),
+        initiator_ip=effective_client_ip(request),
         status="pending",
     )
     # §FEDLICENCE: what the initiator presented about its licence, kept for the approve (checked there, not here)
@@ -638,13 +632,12 @@ async def create_frame_invitation(
     for old in replaced:
         logger.info(f"[frame_invitations] the earlier pending invitation {old.id} for {initiator_td} is replaced by "
                     f"{invitation.id} (an admin invited again)")
-        await _emit_event("FrameInvitationRejected", old, reviewer_developer_id=caller.id,
-                          reason=old.rejection_reason)
+        await _emit_event("FrameInvitationRejected", old, reviewer_developer_id=caller.id, reason="replaced",
+                          replaced_by=invitation.id)
 
     await _emit_event("FrameInvitationRequested", invitation,
                       bundle_endpoint_url=payload.bundle_endpoint_url,
-                      federation_endpoint_url=payload.federation_endpoint_url,
-                      initiator_ip=invitation.initiator_ip)
+                      federation_endpoint_url=payload.federation_endpoint_url)
     # V0652 (af): the registry's admins hear a frame's request to federate (a decision: approve or reject in Frame
     # Management); the name is the requester's own words, so it is bounded and kept to one line
     try:
@@ -2050,13 +2043,17 @@ async def reject_frame_invitation(
     inv.reviewed_by = current_admin.id
     inv.reviewed_at = now
     inv.rejection_reason = body.reason
+    # V0687 87-EV: the invitation keeps the reason and so does the audit log, whose row the event names
+    audit_id = act_words.keep(db, action="frame_invitation.rejected", actor=act_words.administrator(current_admin),
+                              target_type="frame_invitation", target_id=inv.id, words={"reason": body.reason},
+                              trust_domain=inv.initiator_trust_domain)
 
     await db.commit()
     await db.refresh(inv)
 
     await _emit_event("FrameInvitationRejected", inv,
                       reviewer_developer_id=current_admin.id,
-                      reason=body.reason)
+                      reason="administrator", audit_id=audit_id)
 
     if inv.initiator_contact_email:
         _send_themed_email_fnf(
@@ -2220,6 +2217,10 @@ async def revoke_frame_federation(
         inv.revoked_by = current_admin.id
         inv.revoked_at = now
         inv.revoked_reason = body.reason
+    # V0687 87-EV: a peer without an invitation has no place for the reason: the audit log keeps it, and the events name its row
+    audit_id = act_words.keep(db, action="frame_federation.revoked", actor=act_words.administrator(current_admin),
+                              target_type="peer_registry", target_id=peer_id, words={"reason": body.reason}, severity="warning",
+                              trust_domain=peer.trust_domain)
 
     await db.commit()
 
@@ -2236,8 +2237,8 @@ async def revoke_frame_federation(
                 "trust_domain": peer.trust_domain,
                 "invitation_id": inv.id if inv else None,
                 "actor_developer_id": current_admin.id,
-                "actor_email": current_admin.email,
-                "reason": body.reason,
+                "reason": "administrator",
+                "audit_id": audit_id,
                 "spire_bundle_remove_ok": result.ok,
                 "spire_relationship_remove_ok": relationship.ok,
                 "revoked_at": now.isoformat(),
@@ -2264,7 +2265,8 @@ async def revoke_frame_federation(
                 "trigger": "frame_federation_revoke",
                 "teg_id": released_teg_id,
                 "actor_developer_id": current_admin.id,
-                "reason": body.reason,
+                "reason": "administrator",
+                "audit_id": audit_id,
                 "deactivated_at": now.isoformat(),
             },
         )

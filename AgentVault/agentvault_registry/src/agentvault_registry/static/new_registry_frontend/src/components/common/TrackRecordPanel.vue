@@ -101,7 +101,7 @@
             <div class="trp-row-sub">
               <span class="trp-mono trp-row-when">{{ shortDate(row.settled_at || row.received_at) }}</span>
               <span v-if="row.kind === 'traveled'" class="trp-row-host" :title="row.host_registry">
-                {{ t('trackRecord.earnedOn', 'earned on') }} {{ hostLabel(row.host_registry) }}
+                {{ t('trackRecord.earnedOn', 'earned on') }} {{ onNetwork(hostLabel(row.host_registry), row.host_root, tp) }}
               </span>
               <span v-if="row.on_time === true" class="trp-ok">&#10003; {{ t('trackRecord.onTimeOne', 'on time') }}</span>
               <span v-else-if="row.on_time === false" class="trp-late">{{ t('trackRecord.late', 'late') }}</span>
@@ -217,6 +217,7 @@ import { contractsV2Api } from '@/services/api/contractsV2'
 import { failedForWantOfAnAnswer } from '@/services/api/peerDirect'
 import { useEngageDoors } from '@/composables/useEngageDoors'
 import { serviceLine } from '@/services/trackRecord/serviceLine'
+import { onNetwork } from '@/services/guild/otherNetwork'
 import {
   fetchTrackRecord, fetchReceipt, sha256DigestOf, verifyCredentialEd25519,
   type TrackRecordResponse, type TrackRecordRow,

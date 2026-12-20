@@ -77,6 +77,7 @@ import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
 import '@/components/settings/tp-settings.css'
 import { queryForTab, tabQueryAction } from '@/services/settingsTabQuery'
+import { eventWordsLine } from '@/services/api/eventWords'
 
 dayjs.extend(relativeTime)
 
@@ -1737,7 +1738,7 @@ async function loadInviteVisibility() {
               </div>
               <div class="st-event-meta">
                 <div class="st-event-title">{{ ev.title || fmtType(ev.event_type || ev.type) }}</div>
-                <div class="st-event-sub">{{ ev.description || (ev.data ? JSON.stringify(ev.data).slice(0, 80) : '') }}</div>
+                <div class="st-event-sub">{{ ev.description || eventWordsLine(ev) || (ev.data ? JSON.stringify(ev.data).slice(0, 80) : '') }}</div>
               </div>
               <div class="st-event-time">{{ formatTs(ev.created_at || ev.timestamp) }}</div>
             </div>

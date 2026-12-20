@@ -22,6 +22,8 @@ import types
 import pytest
 from fastapi import HTTPException
 
+from tests._doubles import no_partner_frames
+
 POSTER = "did:theprotocol:eu.test:poster"
 WORKER = "did:theprotocol:eu.test:intended-worker"
 OTHER = "did:theprotocol:eu.test:another-agent"
@@ -114,6 +116,7 @@ def g(monkeypatch):
     monkeypatch.setattr(rh, "dispatch_webhook_for_agents", _owner)
     monkeypatch.setattr(push_notify, "notify_agent_owners", _nothing)
     monkeypatch.setattr(contract_xframe, "resolve_peer_name", _resolve)
+    no_partner_frames(monkeypatch)
     monkeypatch.setattr(jurisdiction, "check_jurisdiction", _nothing)
     monkeypatch.setattr(guild.guild_escrow, "escrow_deposit", _deposit)
     monkeypatch.setattr(guild, "_emit", lambda *a, **k: None)

@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # Import get_current_agent for agent authentication
 from agentvault_registry.security import get_current_agent, require_agent_permission, enforce_agent_spend  # IRONKEY
 from agentvault_registry.core.federation_auth import require_peer_registry_identity
+from agentvault_registry.core.peer_credentials import BOTH, EITHER, PartnerRefusal, PeerAddress, address_for, partner_refusal, peer_headers
 # P2-008: Event Store integration for attestation events
 from agentvault_registry.crud_agent_enhanced import emit_attestation_event, emit_reputation_changed_event
 from agentvault_registry.services import local_trust_updater  # EigenTrust++ Phase 2
@@ -995,7 +996,7 @@ def _emit_fx_event(event_type: str, *, swap_id: str, sender_did: str, receiver_d
                    amount_in, source_currency: str, amount_out_net, fee, dest_currency: str,
                    rate, source_frame: str, dest_frame: str, source_teg: str, dest_teg: str,
                    reason: Optional[str] = None, reserves: Optional[Dict[str, str]] = None,
-                   cross_root: Optional[Dict[str, str]] = None) -> None:
+                   cross_root: Optional[Dict[str, str]] = None, escrow: Optional[Dict[str, str]] = None) -> None:
     """Emit an FX audit event to the LOCAL ES. NOT a LedgerBalanceChanged → does
     not affect supply (the per-frame auditor only counts LedgerBalanceChanged kinds);
     this is the audit trail WS-E reads for value-conservation (I3).
@@ -1004,7 +1005,9 @@ def _emit_fx_event(event_type: str, *, swap_id: str, sender_did: str, receiver_d
     (`source_reserve`, `dest_reserve`), so the rate can be recomputed from the event and not only repeated; additive keys,
     absent when the swap read no reserve (fixed rate).
     `cross_root` (optional, V0685 85-B2): a swap into a frame of a partner root carries {home_root, host_root, treaty,
-    governing_policy}; absent on every other swap."""
+    governing_policy}; absent on every other swap.
+    `escrow` (optional, V0687 87-TG): a swap out of this registry's escrow, whose `from` is the treasury, carries what it
+    pays: {act, reference, payer} (a Guild order's id and its poster); absent on every other swap."""
     try:
         from agentvault_registry.event_emitter import get_event_emitter
         em = get_event_emitter()
@@ -1023,6 +1026,7 @@ def _emit_fx_event(event_type: str, *, swap_id: str, sender_did: str, receiver_d
                 **({"source_reserve": str(reserves["source_reserve"]), "dest_reserve": str(reserves["dest_reserve"])}
                    if reserves else {}),
                 **({"cross_root": {k: str(v) for k, v in cross_root.items()}} if cross_root else {}),
+                **({"escrow": {k: str(v) for k, v in escrow.items()}} if escrow else {}),
             },
             idempotency_key=f"{event_type}:{swap_id}",
         )
@@ -1801,6 +1805,12 @@ async def get_teg_token_for_agent(agent_id: int, agent_did: str) -> str:
     
     NO BACKWARD COMPATIBILITY - only JWT tokens are accepted by TEG.
     """
+    # V0687: this asks in an agent's name, so never in the name of an account of the ledger or of a developer's wallet (a developer
+    # reaches the own wallet through routers/teg_integration_mtls). An organization's treasury and the exchange's gateway pass: the
+    # registry pays from them.
+    from ..identifiers import is_no_agents_name
+    if is_no_agents_name(agent_did):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This name is an account of the ledger, not an agent: no agent acts in it.")
     # Check cache first using agent.id
     if agent_id in _teg_token_cache:
         token, expiry = _teg_token_cache[agent_id]
@@ -5553,6 +5563,12 @@ async def _sync_cross_registry_balances(
             f"{target_registry_id} — receiver balance not synced"
         )
         return
+    from agentvault_registry.database import get_db_context
+    async with get_db_context() as lookup:      # V0687 87-TG: with its peer row, which decides what the notice carries; read before the call
+        target_reg_url = await address_for(lookup, target_reg_url)
+    if target_reg_url.partner:
+        logger.warning(f"[CROSS-REG] {partner_refusal(target_reg_url, 'a balance notice')}")
+        return
 
     # Build mTLS-capable client config, mirroring federation_sync.py:194-229.
     # Uses a SEPARATE httpx client from the one passed in (that one is for local TEG).
@@ -5577,23 +5593,16 @@ async def _sync_cross_registry_balances(
 
     # Belt-and-suspenders: also send license header. If mTLS succeeds the server uses
     # Mode 1 and ignores these headers; if mTLS fails Mode 3 catches it.
-    sync_headers: dict = {}
-    fed_license = os.environ.get("FEDERATION_LICENSE_KEY", "")
-    if fed_license:
-        sync_headers["X-Federation-License"] = fed_license
-    else:
-        fed_secret = os.environ.get("FEDERATION_INTERNAL_SECRET", "")
-        sync_headers["X-Federation-Secret"] = fed_secret
-        # §PlanB-② / rule 15: derive the federation SPIFFE-ID DOMAIN from THIS frame's
-        # trust domain instead of hardcoding "agentvault.com". In prod both frames'
-        # TRUSTED_SPIFFE_DOMAINS include agentvault.com, so the hardcode happened to be
-        # accepted by the peer (Mode-2 domain check, federation_auth.py:98). In sandbox
-        # the trust domains are sandbox-a.test / sandbox-b.test → the hardcoded
-        # agentvault.com is rejected 403 "untrusted domain", which silently suppressed
-        # the receiver balance-sync AND the cross_teg_receive leg's resolution event.
-        # Frame A default (agentvault.com) is unchanged.
-        _fed_td = os.environ.get("SPIRE_TRUST_DOMAIN", "agentvault.com")
-        sync_headers["X-Federation-SPIFFE-ID"] = f"spiffe://{_fed_td}/service/registry-a"
+    # §PlanB-② / rule 15: derive the federation SPIFFE-ID DOMAIN from THIS frame's
+    # trust domain instead of hardcoding "agentvault.com". In prod both frames'
+    # TRUSTED_SPIFFE_DOMAINS include agentvault.com, so the hardcode happened to be
+    # accepted by the peer (Mode-2 domain check, federation_auth.py:98). In sandbox
+    # the trust domains are sandbox-a.test / sandbox-b.test → the hardcoded
+    # agentvault.com is rejected 403 "untrusted domain", which silently suppressed
+    # the receiver balance-sync AND the cross_teg_receive leg's resolution event.
+    # Frame A default (agentvault.com) is unchanged.
+    _fed_td = os.environ.get("SPIRE_TRUST_DOMAIN", "agentvault.com")
+    sync_headers = peer_headers(target_reg_url, EITHER, spiffe_id=f"spiffe://{_fed_td}/service/registry-a", blanks=True)
 
     try:
         # §pass69.3 (2026-05-24) — was passing verify= explicitly AND via
@@ -6237,44 +6246,78 @@ async def _partner_quote(db: AsyncSession, frame: "PartnerFrame", amount: Decima
     return base, price
 
 
-async def _partner_fx_send(*, db: AsyncSession, request: Request, attempt, xfer_req: "CrossRegistryTransferRequest",
-                           current_agent: "models.Agent", sender_did: str, partner_td: str):
-    """Pay a receiver homed on the partner frame `partner_td`: the FX swap alone, one hop, only while this registry holds
-    that frame active (_partner_frame). Every refusal comes before the first leg and says that nothing moved.
+async def _pay_partner_frame(db: AsyncSession, *, xfer_req: "CrossRegistryTransferRequest", wallet_did: str, actor_did: str,
+                             partner_td: str, promise=None, fx_act=None, dispatching=None, current_agent=None, escrow=None, still=None):
+    """The one way units leave for a receiver homed on the partner frame `partner_td`: the FX swap, one hop, only while this
+    registry holds that frame active (_partner_frame). Every refusal comes before the first leg and says that nothing moved.
 
-    V0686 86-TX: a settlement of this registry's own that names its promise (`commitment`) pays from the room that frame's
-    ledger keeps for it (services/cross_root_reservations.paying_from): to its payee, from its wallet, up to its amount, once,
-    while the treaty is active or draining, under the treaty named when the promise was made."""
-    from agentvault_registry.services.regulated_transfers import check_fx_dispatch as _rt_fx
-    kept, promise = None, getattr(xfer_req, "commitment", None)
+    `promise` (act, reference): the payment pays from the room that frame's ledger keeps for it
+    (services/cross_root_reservations.paying_from): to its payee, from its wallet, up to its amount, once, while the treaty is
+    active or draining, under the treaty named when the promise was made. `actor_did`: whom the checks ask about. `fx_act`: the
+    fx feature and act, where the payment is a commitment of its own. `escrow`: what a payout of this registry's escrow pays,
+    for the swap's event. `still`: the act's last question (cross_root_reservations.pay)."""
+    from agentvault_registry.services import cross_root_reservations as _crr
+    kept, amount = None, Decimal(str(xfer_req.amount))
     if promise is not None:
-        from agentvault_registry.services import cross_root_reservations as _crr
-        kept = await _crr.paying_from(promise.act, promise.reference, payee_did=xfer_req.receiver_did, wallet_did=sender_did,
-                                      amount=Decimal(str(xfer_req.amount)), partner_frame=partner_td)
+        kept = await _crr.paying_from(promise.act, promise.reference, payee_did=xfer_req.receiver_did, wallet_did=wallet_did,
+                                      amount=amount, partner_frame=partner_td)
     try:
-        frame = await _partner_frame(db, receiver_did=xfer_req.receiver_did, partner_td=partner_td, actor_did=current_agent.did,
-                                     kept=kept)
+        frame = await _partner_frame(db, receiver_did=xfer_req.receiver_did, partner_td=partner_td, actor_did=actor_did, kept=kept)
         if kept is not None:
             _crr.assert_served(kept, frame.treaty_state)
-        await _rt_fx(db, request, actor=current_agent.did)   # the fx feature and act, before FX money moves
+        if fx_act is not None:
+            await fx_act()
     except HTTPException as exc:
         if kept is not None:
             await _crr.note_refusal(kept.id, exc.detail)     # why the payout waits, for the partners page
         raise
-    logger.info(f"[FX-PARTNER] {frame.local_currency}->{frame.currency} for {sender_did} -> {xfer_req.receiver_did} on the "
+    logger.info(f"[FX-PARTNER] {frame.local_currency}->{frame.currency} for {wallet_did} -> {xfer_req.receiver_did} on the "
                 f"partner frame {partner_td} (host root {frame.stamp['host_root']}, treaty {frame.stamp['treaty'][:16]}"
                 + (f", reservation {kept.id}" if kept is not None else "") + ")")
 
     async def _swap(**named):
-        attempt.mark_dispatched()
+        if dispatching is not None:
+            dispatching()
         return await _fx_cross_currency_swap(
-            xfer_req=xfer_req, current_agent=current_agent, sender_did=sender_did, target_teg_id=frame.teg_id,
+            xfer_req=xfer_req, current_agent=current_agent, sender_did=wallet_did, target_teg_id=frame.teg_id,
             target_registry_id=frame.registry_id, target_peer=frame.peer, source_currency=frame.local_currency,
-            dest_currency=frame.currency, db=db, partner_leg=frame.stamp, **named)
+            dest_currency=frame.currency, db=db, partner_leg=frame.stamp, **({"escrow": escrow} if escrow else {}), **named)
 
     if kept is None:
         return await _swap()
-    return await _crr.pay(kept, _swap)
+    return await _crr.pay(kept, _swap, amount=amount, still=still)
+
+
+async def _partner_fx_send(*, db: AsyncSession, request: Request, attempt, xfer_req: "CrossRegistryTransferRequest",
+                           current_agent: "models.Agent", sender_did: str, partner_td: str):
+    """An agent's transfer to a receiver homed on the partner frame `partner_td` (_pay_partner_frame): its own, or, V0686 86-TX, a
+    settlement of this registry's own that names the promise it pays (`commitment`)."""
+    from agentvault_registry.services.regulated_transfers import check_fx_dispatch as _rt_fx
+
+    async def _fx_act():   # the fx feature and act, before FX money moves
+        await _rt_fx(db, request, actor=current_agent.did)
+    return await _pay_partner_frame(db, xfer_req=xfer_req, wallet_did=sender_did, actor_did=current_agent.did, partner_td=partner_td,
+                                    promise=getattr(xfer_req, "commitment", None), fx_act=_fx_act, dispatching=attempt.mark_dispatched,
+                                    current_agent=current_agent)
+
+
+async def partner_escrow_payout(db: AsyncSession, *, act: str, reference: str, payee_did: str, amount: Decimal, payer_did: str,
+                                actor_did: str, still=None) -> "CrossRegistryTransferResponse":
+    """V0687 87-TG: pay a payee on a partner root's frame out of the units this registry's escrow holds for an act
+    (treaty_acts.units_in_escrow), from the room kept for it when the work was promised. One function, whoever caused the payout: the
+    poster's acceptance, a split, or an administrator's act. The swap's first leg takes the units straight from the treasury, where
+    the escrow is, so they lie with nobody else on the way.
+
+    `payer_did`: whose units the escrow holds. `actor_did`: whom the checks ask about (the poster, or the organization's agent). The
+    fx and cross-registry acts were decided when the work was promised (regulated_transfers.check_commitment at the award) and are
+    not asked again here: a rule that changed since does not take the payment of finished work back."""
+    from agentvault_registry.config import settings
+    from agentvault_registry.services.cross_root_reservations import TransferCommitment
+    return await _pay_partner_frame(
+        db, xfer_req=CrossRegistryTransferRequest(receiver_did=payee_did, amount=str(amount), message=f"{act} {reference}"),
+        wallet_did=settings.TEG_SYSTEM_TREASURY_DID, actor_did=actor_did, partner_td=_did_issuer_td(payee_did),
+        promise=TransferCommitment(act=act, reference=reference), escrow={"act": act, "reference": reference, "payer": payer_did},
+        still=still)
 
 
 class FxPrice(NamedTuple):
@@ -6286,6 +6329,15 @@ class FxPrice(NamedTuple):
     fee_to_collector: Decimal          # the part of the fee that leaves the destination's reserve
     split_source: str
     reserves: Optional[Dict[str, str]]   # V0677 77-S1: the two reserves the pool priced from (pool only)
+
+
+def _fx_reserve_refusal(target_peer) -> str:
+    """V0687 87-PC: what a swap says when the OTHER side's reserve could not be read before its first leg: it did not confirm yet,
+    nothing was moved, ask again in a minute or two. The marker closes it (services/payout_outcome reads it; the partners page
+    drops it)."""
+    from ..services.federation_reachability import is_partner_corridor
+    who = "network" if is_partner_corridor(target_peer) else "frame"
+    return f"The other {who} did not confirm yet. Nothing was moved. Try again in a minute or two {NO_FUNDS_MOVED}"
 
 
 async def _fx_price(db: AsyncSession, *, amount_in: Decimal, source_currency: str, dest_currency: str, target_peer,
@@ -6303,13 +6355,18 @@ async def _fx_price(db: AsyncSession, *, amount_in: Decimal, source_currency: st
     _priced_reserves: Optional[Dict[str, str]] = None   # V0677 77-S1: the two reserves the pool priced from (pool only)
     if _mode == "pool":
         # Cross-frame constant-product AMM — price off BOTH reserves (x=AVT, y=BVT).
+        _other_side = False
         try:
             local_res = await _fx_read_reserve(local_teg_base, admin_key)
+            _other_side = True
             dest_res = await _fx_read_reserve(dest_teg_base, dest_key)
         except Exception as e:
             # §REPATLANE (V0603): the swap prices before its first leg, so this refusal says that nothing moved
+            # V0687 87-PC: and when it is the other side that gave no answer (after a restart its ledger confirms a frame of ours
+            # only once it has copied our answer, up to two minutes) it says so in plain words, and the marker stays
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                                detail=internal_detail(e, f"FX pool: reserve read failed {NO_FUNDS_MOVED}", logger))
+                                detail=internal_detail(e, _fx_reserve_refusal(target_peer) if _other_side
+                                                       else f"FX pool: reserve read failed {NO_FUNDS_MOVED}", logger))
         _priced_reserves = {"source_reserve": str(local_res), "dest_reserve": str(dest_res)}
         _src_is_avt = (source_currency == "AVT")
         x_avt = local_res if _src_is_avt else dest_res
@@ -6357,8 +6414,12 @@ async def _fx_cross_currency_swap(
     swap_id: Optional[str] = None,
     reservation_id: Optional[str] = None,
     starting: Optional[Callable[[], Awaitable[None]]] = None,
+    escrow: Optional[Dict[str, str]] = None,
 ):
     """Reserve-mediated cross-frame FX swap (WS-D).
+
+    V0687 87-TG: `escrow` (partner_escrow_payout only): what a payout of this registry's escrow pays, beside the account it leaves
+    (the treasury) on the swap's event, and whose account it is for in the log of a refusal.
 
     V0686 86-TX: `swap_id`, `reservation_id` and `starting` (services/cross_root_reservations.pay only): the id this payout runs
     under, the reservation its credit takes on the partner root's frame, and what is asked right before the first leg: it writes
@@ -6401,7 +6462,7 @@ async def _fx_cross_currency_swap(
     # D6-801: no swap into a frame this registry holds in quarantine (the transfer path asks before it gets here; an FX
     # route hop and the reserve origin reach the booth directly). Refused before the first leg.
     from agentvault_registry.services.federation_license_gate import assert_registry_not_quarantined
-    await assert_registry_not_quarantined(db, target_registry_id, context="fx_swap", actor_agent_did=sender_did)
+    await assert_registry_not_quarantined(db, target_registry_id, context="fx_swap", actor_agent_did=(escrow or {}).get("payer") or sender_did)
     # V0685 85-B2: a frame of a partner root is reached only through _partner_fx_send (the treaty checked, the stamp
     # built); an FX route or a quote-resolved peer that lands on one is refused here, before the first leg
     if partner_leg is None and _is_partner_row(target_peer):
@@ -6522,7 +6583,7 @@ async def _fx_cross_currency_swap(
                            source_currency=source_currency, amount_out_net=amount_out_net, fee=fee,
                            dest_currency=dest_currency, rate=rate, source_frame=src_frame,
                            dest_frame=dst_frame, source_teg=local_teg_id, dest_teg=target_teg_id,
-                           reason=(credit_detail or "destination credit refused"), cross_root=partner_leg)
+                           reason=(credit_detail or "destination credit refused"), cross_root=partner_leg, escrow=escrow)
             raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                                 detail=f"FX swap refused at destination (source refunded) {NO_FUNDS_MOVED}: {credit_detail}")
         logger.error(f"[FX-SWAP {swap_id}] the credit was refused and the source refund {st_r} ({why_r}): "
@@ -6567,7 +6628,7 @@ async def _fx_cross_currency_swap(
                    source_currency=source_currency, amount_out_net=amount_out_net, fee=fee,
                    dest_currency=dest_currency, rate=rate, source_frame=src_frame,
                    dest_frame=dst_frame, source_teg=local_teg_id, dest_teg=target_teg_id,
-                   reserves=_priced_reserves, cross_root=partner_leg)
+                   reserves=_priced_reserves, cross_root=partner_leg, escrow=escrow)
     try:
         _tx_hash = r1.json().get("transaction_id")
     except Exception:
@@ -8424,13 +8485,14 @@ async def _fx_route_1to1_2pc(
 _FX_COMPENSATED_MARK = "(origin refunded)"
 
 
-def _fx_route_peer_headers(origin_agent_spiffe: str = "") -> Dict[str, str]:
-    """The federation credentials this frame presents to a peer reserve frame: Mode-2 (X-Federation-Secret +
-    X-Federation-SPIFFE-ID) AND/OR Mode-3 (X-Federation-License), whichever this node has; the mTLS client cert rides
-    the client. NEVER an admin key. One place for the route hop and the ledger read (§LEDGERGATE V0602)."""
+def _fx_route_peer_headers(peer_url: str, origin_agent_spiffe: str = "") -> Dict[str, str]:
+    """The federation credentials this frame presents to a peer reserve frame of its own network (`peer_url` carries the peer row,
+    core/peer_credentials): the internal secret with its SPIFFE id (Mode-2) AND/OR the licence key (Mode-3), whichever this node
+    has; the mTLS client cert rides the client. NEVER an admin key. One place for the route hop and the ledger read (§LEDGERGATE
+    V0602)."""
     headers = {"Content-Type": "application/json"}
-    secret = os.getenv("FEDERATION_INTERNAL_SECRET", "")
-    if secret:
+    sp = ""
+    if os.getenv("FEDERATION_INTERNAL_SECRET", ""):
         try:
             from agentvault_registry.identity.svid_client import svid_client
             sp = svid_client.get_spiffe_id() or ""
@@ -8439,11 +8501,7 @@ def _fx_route_peer_headers(origin_agent_spiffe: str = "") -> Dict[str, str]:
         if not sp:
             sp = os.getenv("FEDERATION_INTERNAL_SPIFFE_ID", "") or \
                 f"spiffe://{os.environ.get('SPIRE_TRUST_DOMAIN', 'agentvault.com')}/service/{_get_local_registry_id()}"
-        headers["X-Federation-Secret"] = secret
-        headers["X-Federation-SPIFFE-ID"] = sp
-    lic = os.getenv("FEDERATION_LICENSE_KEY", "")
-    if lic:
-        headers["X-Federation-License"] = lic
+    headers.update(peer_headers(peer_url, BOTH, spiffe_id=sp))
     # WS-A A1 (§2026-06-07): carry the originating agent's vouched mTLS SPIFFE alongside
     # the body field so the identity rides the cross-frame leg (peer auth stays service-tier).
     if origin_agent_spiffe:
@@ -8459,7 +8517,7 @@ async def _fx_route_delegate(peer_url: str, body: dict) -> Optional[dict]:
     if not peer_url:
         return None
     url = peer_url.rstrip("/") + "/api/v1/teg/fx/route-hop"
-    headers = _fx_route_peer_headers(str(body.get("origin_agent_spiffe", "") or ""))
+    headers = _fx_route_peer_headers(peer_url, str(body.get("origin_agent_spiffe", "") or ""))
     dry = body.get("dry_run") is True
     _log = logger.info if dry else logger.error
     try:
@@ -8526,10 +8584,15 @@ def _fx_ledger_ahead_refusal(state: Any) -> Optional[HTTPException]:
 FX_LEDGER_PEER_PATH = "/api/v1/federation/fx/ledger"
 
 
+def _fx_route_gd_address(gd: dict, gd_peer) -> PeerAddress:
+    """The receiving reserve frame's address, as FX_ROUTE_PEERS or else its peer row names it, with that row (core/peer_credentials)."""
+    return PeerAddress((str(gd.get("url", "")).strip() or (getattr(gd_peer, "base_url", "") or "")).rstrip("/"), gd_peer)
+
+
 async def _fx_route_gd_ledger_state(gd: dict, gd_peer) -> Optional[dict]:
     """The receiving reserve frame's ledger as its /federation/fx/ledger says (cached 2 s per frame), or None when it could
     not be read."""
-    url = (str(gd.get("url", "")).strip() or (getattr(gd_peer, "base_url", "") or "")).rstrip("/")
+    url = _fx_route_gd_address(gd, gd_peer)
     if not url:
         return None
     now = time.monotonic()
@@ -8538,7 +8601,7 @@ async def _fx_route_gd_ledger_state(gd: dict, gd_peer) -> Optional[dict]:
         return hit[1]
     state = None
     try:
-        r = await _get_teg_client().get(url + FX_LEDGER_PEER_PATH, headers=_fx_route_peer_headers(), timeout=5.0)
+        r = await _get_teg_client().get(url + FX_LEDGER_PEER_PATH, headers=_fx_route_peer_headers(url), timeout=5.0)
         if r.status_code == 200:
             j = r.json()
             state = j if isinstance(j, dict) else None
@@ -9078,7 +9141,7 @@ async def _fx_route_hop_execute_inner(
                                     f"for a ledger read (route_id={route_id}, swap {fx_swap_id})"))
 
     # DELEGATE egress to GD (recursive). GD now holds fx_credited of dest_ccy at its @fx_router.
-    gd_url = str(gd.get("url", "")).strip() or (getattr(gd_peer, "base_url", "") or "")
+    gd_url = _fx_route_gd_address(gd, gd_peer)
     onward = await _fx_route_delegate(gd_url, {
         "route_id": route_id, "final_receiver_did": final_receiver_did, "amount": fx_credited,
         "hop_budget": hop_budget - 1, "origin_did": origin_did, "origin_frame": origin_frame,
@@ -9234,8 +9297,9 @@ async def _fx_route_origin(db: AsyncSession, current_agent: "models.Agent",
     # (it authenticated the agent's JWT + holds its enrolled SVID id). "" if not enrolled.
     origin_agent_spiffe = current_agent.spiffe_id if (getattr(current_agent, "mtls_enabled", False) and current_agent.spiffe_id) else ""
     gw_peer = await _fx_route_find_active_peer(db, gw["registry_id"])
-    gw_url = gw["url"] or (getattr(gw_peer, "base_url", "") or "")
-    _pg = _partner_gateway_why(gw["registry_id"], gw_peer)   # V0685 85-B2: before anything is sent to it
+    # V0687 87-TG: the gateway's address carries its row; one only the environment names is looked up by its host
+    gw_url = await address_for(db, gw["url"] or (getattr(gw_peer, "base_url", "") or ""), gw_peer)
+    _pg = _partner_gateway_why(gw["registry_id"], gw_peer or gw_url.peer)   # V0685 85-B2: before anything is sent to it
     if _pg is not None:
         raise HTTPException(status_code=_pg[0], detail=f"FX route: {_pg[1]} {NO_FUNDS_MOVED}")
     logger.info(f"[FX-ROUTE-ORIGIN] route={route_id} {sender_did} → {xfer_req.receiver_did} "
@@ -9469,7 +9533,7 @@ async def _fx_route_origin_reserve(
 
     # 2) DELEGATE egress to GD (recursive, over the federation channel). GD now holds
     #    fx_credited of dest_ccy at its @fx_router and delivers it 1:1 to the leaf receiver.
-    gd_url = str(gd.get("url", "")).strip() or (getattr(gd_peer, "base_url", "") or "")
+    gd_url = _fx_route_gd_address(gd, gd_peer)
     onward = await _fx_route_delegate(gd_url, {
         "route_id": route_id, "final_receiver_did": xfer_req.receiver_did, "amount": fx_credited,
         "hop_budget": 4, "origin_did": sender_did,
@@ -10377,6 +10441,13 @@ async def mint_tokens(
             if response.status_code == 200:
                 data = response.json()
 
+                # V0687 87-EV: what was typed stays on the ledger's row and in the audit log; the event is public and says a code
+                from ..services import act_words
+                audit_id = await act_words.keep_after(
+                    action="units.issued", actor=act_words.administrator(current_admin), target_type="agent",
+                    target_id=request.target_agent_did, words={"reason": request.reason}, severity="warning",
+                    amount=str(request.amount), transaction_id=data.get("transaction_id") or None)
+
                 # Emit TokensIssued event (Registry is the authorized emitter)
                 try:
                     from agentvault_registry.event_emitter import get_event_emitter
@@ -10390,7 +10461,8 @@ async def mint_tokens(
                                 "amount": request.amount,
                                 "transaction_id": data.get("transaction_id", ""),
                                 "issued_by": f"admin:{current_admin.id}",
-                                "reason": request.reason,
+                                "reason": act_words.code(request.reason, "manual"),
+                                "audit_id": audit_id,
                                 "target_agent_id": request.target_agent_did,
                             },
                         )
@@ -10716,7 +10788,16 @@ async def return_to_treasury(
                         f"[Treasury Receive] DB synced: {request.source_agent_did} "
                         f"liquid_balance = {agent.liquid_balance}"
                     )
-                
+
+                # V0687 87-EV: what was typed stays in the audit log, with who did it; the event says a code and an id
+                from ..identifiers import act_id
+                from ..services import act_words
+                audit_id = await act_words.keep_after(
+                    action="units.returned", actor=act_words.administrator(current_admin), target_type="agent",
+                    target_id=request.source_agent_did, severity="warning",
+                    words={"reason": request.reason, "reference_id": request.reference_id},
+                    amount=str(request.amount), transaction_id=data.get("transaction_id") or None)
+
                 # Emit EventStore event
                 try:
                     from agentvault_registry.event_emitter import get_event_emitter
@@ -10729,8 +10810,9 @@ async def return_to_treasury(
                             data={
                                 "agent_did": request.source_agent_did,
                                 "amount": request.amount,
-                                "reason": request.reason,
-                                "reference_id": request.reference_id,
+                                "reason": act_words.code(request.reason, "manual"),
+                                "audit_id": audit_id,
+                                "reference_id": act_id(request.reference_id),
                                 "transaction_id": data.get("transaction_id", ""),
                                 "new_treasury_balance": data.get("new_treasury_balance", ""),
                                 "new_source_balance": data.get("new_source_balance", "")
@@ -10950,6 +11032,9 @@ async def _assert_cross_teg_fund_peer_may_receive(db: AsyncSession, target_regis
     peer = await _peer_for_cross_teg_fund(target_registry_name, db)
     if peer is None:
         return   # the caller refuses an unresolvable peer itself (400)
+    refused = partner_refusal(peer, "a treasury fund")       # V0687 87-TG: units reach a partner network through the FX swap alone
+    if refused:
+        raise PartnerRefusal(refused)
     operator_did = await resolve_peer_operator_did(db, peer)
     if operator_did:
         await assert_peer_license_active(db=db, operator_did=operator_did, context="cross_teg_treasury_fund")
@@ -11204,6 +11289,12 @@ async def cross_teg_treasury_fund(
         send_data = send_resp.json()
 
     # ── Step 4: Emit EventStore event ──
+    # V0687 87-EV: the reason is in the ledger's memo and in the audit log, the event names the log's row
+    from ..services import act_words
+    audit_id = await act_words.keep_after(
+        action="treasury.partner_funded", actor=act_words.administrator(current_admin), target_type="peer_registry",
+        target_id=request.target_registry, words={"reason": request.reason}, severity="warning",
+        amount=str(request.amount), correlation_id=correlation_id)
     try:
         from agentvault_registry.event_emitter import get_event_emitter
         event_emitter = get_event_emitter()
@@ -11218,8 +11309,8 @@ async def cross_teg_treasury_fund(
                     "target_registry": request.target_registry,
                     "target_url": target_url,
                     "amount": request.amount,
-                    "reason": request.reason,
-                    "admin_email": current_admin.email,
+                    "audit_id": audit_id,
+                    "actor_developer_id": current_admin.id,
                     "transaction_id": send_data.get("transaction_id", ""),
                     "source_treasury_after": str(send_data.get("new_treasury_balance", "")),
                     "peer_response": send_data.get("peer_response", {}),

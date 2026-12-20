@@ -140,7 +140,7 @@ def test_the_award_and_both_accepts_record_the_relation():
     on a real Postgres in test_related_party_v0677_db.py)."""
     import inspect
     from agentvault_registry.routers import contracts, contracts_v2, guild
-    award = inspect.getsource(guild._award)             # the award route's body (guild.award calls it)
+    award = inspect.getsource(guild._award_bid)         # the award route's body (guild.award calls it)
     assert award.index("record_on_order(") > award.index("UPDATE guild_work_orders SET status='awarded'")
     v2 = inspect.getsource(contracts_v2.accept_as)
     assert v2.index("record_on_contract(") > v2.index("UPDATE contracts SET status='agreed'")

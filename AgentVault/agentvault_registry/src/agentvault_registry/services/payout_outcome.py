@@ -105,6 +105,12 @@ class Outcome:
     tx: str = ""  # paid: the transfer or route id; hold: the route the answer names, when it names one
 
 
+def route_named(text: Any) -> Optional[str]:
+    """The FX route an answer names, or None."""
+    m = _ROUTE.search(str(text or ""))
+    return m.group(1) if m else None
+
+
 def _text(response: Any) -> str:
     try:
         return str(getattr(response, "text", "") or "")
@@ -215,8 +221,7 @@ def classify(response: Any, error: Optional[BaseException]) -> Outcome:
         return _from_body(_json(response), "answer")
     for s in _MOVED:
         if s in low:
-            m = _ROUTE.search(text)
-            return Outcome(HOLD, f"http {code}: {s.strip('()')}", m.group(1) if m else "")
+            return Outcome(HOLD, f"http {code}: {s.strip('()')}", route_named(text) or "")
     if permission_refused(response):
         return Outcome(SENDER_REFUSED, "IRONKEY refused the gateway")
     if code == 422:
@@ -232,9 +237,8 @@ def classify(response: Any, error: Optional[BaseException]) -> Outcome:
         return Outcome(RETRY, "http 402, the TEG refused before moving")
     if _WRAPPED not in text and 400 <= code < 500:
         return Outcome(RETRY, f"http {code}, the dispatcher refused before dispatching")
-    m = _ROUTE.search(text)
     return Outcome(HOLD, f"http {code}" + (", a rail's refusal that does not say nothing moved"
-                                           if _WRAPPED in text and code < 500 else ""), m.group(1) if m else "")
+                                           if _WRAPPED in text and code < 500 else ""), route_named(text) or "")
 
 
 def classify_stored(stored: Any) -> Outcome:
@@ -306,10 +310,14 @@ def escrow_moved_nothing(error: BaseException) -> bool:
 def deposit_took_nothing(error: BaseException) -> bool:
     """V0686 86-DS: an escrow deposit that failed, read for the same question. The ledger answers a 4xx only before it takes
     the units (its treasury/receive answers the finished booking once it has taken them, or a 5xx), so a refusal took
-    nothing; only a 409 says that an earlier request under the key is still running or had another body, and a 408 that the
-    request timed out."""
-    status = int(getattr(error, "status_code", 0) or 0)
-    return escrow_moved_nothing(error) or (400 <= status < 500 and status not in (408, 409))
+    nothing (refused_first)."""
+    return escrow_moved_nothing(error) or refused_first(getattr(error, "status_code", 0))
+
+
+def refused_first(status: Any) -> bool:
+    """Whether a status of the ledger's is a refusal that came before it took anything: a 4xx, but for a 409 (an earlier request under the
+    key is still running, or had another body) and a 408 (the request timed out)."""
+    return 400 <= int(status or 0) < 500 and int(status) not in (408, 409)
 
 
 async def stored_answer(key: str, scopes: Tuple[str, ...] = _SCOPES, *, callers: Tuple[str, ...],

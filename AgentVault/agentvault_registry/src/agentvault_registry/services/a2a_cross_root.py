@@ -131,9 +131,9 @@ async def verify(db: Any, auth: Any, now: _dt.datetime) -> Tuple[Optional[str], 
             _crr.assert_served(row, frame.treaty_state)
     except HTTPException as exc:
         return _crr.why_of(exc.detail), None
-    treaty, ended = await _treaty(db, row, frame.treaty_state, now)
+    treaty, ended = await _crr.treaty_of(db, row, frame.treaty_state, now)
     if ended:
-        return _past_the_end(row, treaty), None
+        return _crr.past_the_end(row, treaty), None
     if auth.status == S.AUTHORIZED.value:
         ends = max(_crr.aware(auth.expires_at), now + _dt.timedelta(seconds=VERIFIED_SECONDS))
         await db.execute(update(T).where(T.id == auth.id, T.status == S.AUTHORIZED.value)
@@ -145,47 +145,13 @@ async def verify(db: Any, auth: Any, now: _dt.datetime) -> Tuple[Optional[str], 
     return None, treaty
 
 
-def _past_the_end(row: Any, treaty: Dict[str, Optional[str]]) -> str:
-    return f"This payment can no longer be made: the treaty with {row.partner_root} ended at {treaty['until']}"
-
-
-async def _treaty(db: Any, row: Any, treaty_state: str, now: _dt.datetime) -> Tuple[Dict[str, Optional[str]], bool]:
-    """({state: active | draining, until}, has that end passed). A treaty winds down when either side ends it: this side's end is its own
-    record's, the other side's is what its ledger said last. The earlier one counts."""
-    from ..models import CrossRootLedger
-    from . import federation_licence as fl, partner_treaty
-    ends, winding = [], treaty_state == fl.TREATY_DRAINING
-    if winding:
-        opt_in = (await fl.newest_opt_ins(db)).get(fl.normalize_trust_domain(row.partner_root))
-        ends.append(partner_treaty.sunset_at(opt_in) if opt_in is not None else None)
-    theirs = await db.get(CrossRootLedger, row.partner_frame, populate_existing=True)
-    if theirs is not None and theirs.treaty_state == _crr.TREATY_WINDING_DOWN:
-        winding = True
-        ends.append(theirs.treaty_until)
-    known = sorted(e for e in map(_crr.aware, ends) if e is not None)
-    if not winding:
-        return {"state": "active", "until": None}, False
-    return {"state": "draining", "until": _crr.iso(known[0]) if known else None}, bool(known and known[0] <= now)
-
-
 # -- settle ----------------------------------------------------------------------------------------------------------------------------
 
 async def before_settle(db: Any, auth: Any, purse_did: str) -> None:
     """Can the payment be made from its reservation now? Asked before the settle claims the token: refused (HTTPException), the payer reads why,
     the token stays as it is, and the partners page shows what it waits for."""
-    from ..routers import teg_integration as ti
-    frame_td = ti._did_issuer_td(auth.target_agent_did)
-    kept = await _crr.paying_from(A2A, auth.id, payee_did=auth.target_agent_did, wallet_did=purse_did, amount=Decimal(str(auth.amount)),
-                                  partner_frame=frame_td)
-    try:
-        frame = await ti._partner_frame(db, receiver_did=auth.target_agent_did, partner_td=frame_td, actor_did=auth.caller_did, kept=kept)
-        _crr.assert_served(kept, frame.treaty_state)
-        treaty, ended = await _treaty(db, kept, frame.treaty_state, _crr.utc_now())
-        if ended:
-            raise HTTPException(status_code=409, detail=f"{_past_the_end(kept, treaty)} {_crr.NO_FUNDS_MOVED}")
-    except HTTPException as exc:
-        await _crr.note_refusal(kept.id, exc.detail)
-        raise
+    kept = await _crr.payable(db, A2A, auth.id, payee_did=auth.target_agent_did, wallet_did=purse_did, amount=Decimal(str(auth.amount)),
+                              actor_did=auth.caller_did)
     await _crr.settling(kept.id)
 
 
@@ -317,7 +283,6 @@ async def reconcile(db: Any) -> Dict[str, int]:
       the units of an unknown swap came back     (its dead letter was closed with nothing owed, or refunded) the row ends, the swap leaves it,
                                                  and the token is failed;
       the token is over, its row is open         the row ends: released, expired, settled. One whose swap is not known waits for that."""
-    from ..models import FxRouteDeadLetter as D
     T, S = _models()
     R = _crr.model()
     out = {"settled": 0, "returned": 0, "ended": 0}
@@ -326,15 +291,9 @@ async def reconcile(db: Any) -> Dict[str, int]:
     for token_id in (await db.execute(select(T.id).join(R, and_(R.act == A2A, R.reference == T.id)).where(
             R.state == _crr.ENDED, R.reason == _crr.PAID, T.status != S.SETTLED.value).limit(PAGE_ROWS))).scalars().all():
         out["settled"] += await settle_from_row(db, token_id)
-    back = (await db.execute(select(R.id, R.reference, R.swap_id, D.status, D.closed_reason).join(D, D.route_id == R.swap_id).where(
-        R.act == A2A, or_(R.state != _crr.ENDED, R.reason.is_distinct_from(_crr.PAID)), D.status.in_(("closed", "refunded")))
-        .limit(PAGE_ROWS))).all()
-    for rid, token_id, swap_id, state, reason in back:
-        why = f"swap {swap_id} was {'closed with nothing owed' if state == 'closed' else 'refunded to the payer'}" + (f" ({reason})" if reason else "")
-        await _crr.end(rid, why)   # before the swap leaves it: nothing pays from it again
-        if await _crr.free(rid, swap_id, why):
-            await _put_back(db, token_id, why=why, over=True)
-            out["returned"] += 1
+    async for token_id, why in _crr.came_back(db, A2A):
+        await _put_back(db, token_id, why=why, over=True)
+        out["returned"] += 1
     over = (await db.execute(select(R.id, R.swap_id, T.status).outerjoin(T, T.id == R.reference).where(
         R.act == A2A, R.state == _crr.OPEN, or_(T.id.is_(None), T.status.in_(
             (S.RELEASED.value, S.EXPIRED.value, S.FAILED.value, S.SETTLED.value)))).limit(PAGE_ROWS))).all()

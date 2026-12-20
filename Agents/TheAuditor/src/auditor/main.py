@@ -70,6 +70,7 @@ from . import attest
 from . import tls_client
 from . import track_record  # §MEMBERSHIP phase D1: the registry track record (off without its carrier file)
 from . import seam, seam_step  # V0677 77-S3: the network step (off unless SEAM_CHECK_MODE is shadow or on)
+from . import ledger_kinds  # V0687 87-EV: the breakdown says the ledger's codes, never a reason that was typed
 
 logger = logging.getLogger("auditor")
 logging.basicConfig(
@@ -1296,8 +1297,9 @@ async def _supply_composition(frame: dict) -> Optional[dict]:
                         rows = await con.fetch(TRANSIT_KIND_SQL, timeout=250)
                 _transit_cache[fid] = {
                     "at": now.isoformat(),
-                    "rows": [{"kind": r["kind"], "events": int(r["events"]),
-                              "net_to_balances": float(r["net_to_balances"])} for r in rows],
+                    "rows": ledger_kinds.breakdown(
+                        [{"kind": r["kind"], "events": int(r["events"]),
+                          "net_to_balances": float(r["net_to_balances"])} for r in rows]),
                 }
                 logger.info(f"[{fid}] transit-by-kind refreshed ({len(rows)} kinds, {time.time() - _t0:.1f}s)")
                 _transit_backoff_ok(fid)

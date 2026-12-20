@@ -93,7 +93,7 @@ def _read(monkeypatch, client, gd=None, peer=None):
     monkeypatch.setattr(ti, "_get_teg_client", lambda: client)
     ti._FX_LEDGER_AHEAD_CACHE.clear()
     return asyncio.run(ti._fx_route_gd_ledger_state(gd or {"url": "https://gd.example/", "registry_id": "registry-gd"},
-                                                    peer or SimpleNamespace(base_url="")))
+                                                    peer or SimpleNamespace(name="registry-gd", base_url="", peer_type="frame")))
 
 
 def test_the_far_ledger_is_read_with_the_federation_credentials(monkeypatch):

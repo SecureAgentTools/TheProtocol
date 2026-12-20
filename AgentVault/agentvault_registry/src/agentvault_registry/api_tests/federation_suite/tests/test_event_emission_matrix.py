@@ -69,6 +69,10 @@ def _payload(e: Dict[str, Any]) -> Dict[str, Any]:
     return d if isinstance(d, dict) else {}
 
 
+class Aggregate(str):
+    """A marker that is the whole name of what the event is about (`developer:12`), so it is never found in `developer:123`."""
+
+
 def _matches(e: Dict[str, Any], marker: str) -> bool:
     """Does this event carry the run's marker — in its payload OR its aggregate?
 
@@ -81,9 +85,11 @@ def _matches(e: Dict[str, Any], marker: str) -> bool:
     the payload, so a payload-only match reported three healthy emitters as
     missing on the first run — a false accusation produced entirely by the probe.
     """
+    agg = e.get("aggregate_id") or e.get("aggregateId")
+    if isinstance(marker, Aggregate):
+        return bool(agg) and str(agg) == str(marker)
     if marker in json.dumps(_payload(e), default=str):
         return True
-    agg = e.get("aggregate_id") or e.get("aggregateId")
     return bool(agg) and marker in str(agg)
 
 
@@ -210,11 +216,14 @@ async def test_developer_admin_lifecycle_events(rig: FederationTestRig) -> Asser
 
     Driven as ONE lifecycle on ONE fixture because that is how they actually
     occur, and reported per event, so a partial loss reads as a partial loss.
+
+    V0687 87-EV: an event about an act on an account holds ids, codes and times, so each is found by the account it is
+    about, which this run made. What was typed stands in the audit log.
     """
     dev = await _new_developer(rig, "admin")
     did_i = dev["id"]
-    m = dev["marker"]
-    reason = f"fedsuite event-matrix probe {m}"
+    m = Aggregate(f"developer:{did_i}")
+    reason = f"fedsuite event-matrix probe {dev['marker']}"
     state: Dict[str, Any] = {"developer_id": did_i, "marker": m}
     try:
         expect: Dict[str, str] = {}

@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 
 TRUST_FOLD_MODES = ("off", "on")
 SCORED_RELATIONS = frozenset({"unrelated"})   # services/related_party.ANSWERS: only work for others feeds trust under on
+OTHER_NETWORK = "other_network"               # V0687 87-TG: a credential a partner network signed: its ratings are its own, and feed no trust here
 
 
 def fold_mode() -> str:
@@ -46,7 +47,9 @@ def fold_mode() -> str:
 
 def scored(relation: Optional[str], mode: Optional[str] = None) -> bool:
     """Does work with this recorded relation feed the trust graph? Under off every piece does; under on only `unrelated`. A relation that was
-    never recorded is not guessed: it is held."""
+    never recorded is not guessed: it is held. A rating given on another network is held in every mode."""
+    if relation == OTHER_NETWORK:
+        return False
     if (mode or fold_mode()) == "off":
         return True
     return relation in SCORED_RELATIONS
@@ -81,8 +84,11 @@ def contribution(stars: Any, volume: Any) -> Optional[Contribution]:
 def credential_relation(credential: Any, opening: Any = None) -> Optional[str]:
     """The relation the HOST judged for a travel credential: what its opening states, where it opens the commitment the host signed into
     the claim (78-CF: services/guild_receipt_v2.opened_relation, the one reading), never a field of the unsigned payload on its own; or
-    None: a version 1 credential, one with no opening, or one whose opening does not open it, which the home reads as not stated."""
+    None: a version 1 credential, one with no opening, or one whose opening does not open it, which the home reads as not stated. One whose
+    claim names two networks was rated on the other one (OTHER_NETWORK)."""
     from agentvault_registry.services import guild_receipt_v2
+    if isinstance(credential, dict) and credential.get("cross_root"):
+        return OTHER_NETWORK
     return guild_receipt_v2.opened_relation(credential, opening)
 
 
@@ -120,8 +126,8 @@ class Fold:
 
     def note(self) -> dict:
         """The fields a settle's `verified` event gains, so the order's own log says what fed trust (services/trust_replay.py reads it back).
-        Nothing under off: the event is as before."""
-        return {} if self.mode == "off" else {"trust": self.state, "relation": self.relation}
+        Nothing under off, where everything folds: the event is as before."""
+        return {} if self.mode == "off" and self.state == "folded" else {"trust": self.state, "relation": self.relation}
 
 
 async def fold_if_scored(db, relation: Optional[str], poster_did: str, worker_did: str, stars: int, volume: float) -> Fold:
@@ -154,9 +160,10 @@ async def issue_work_credential(order: dict, stars: int | None = None, *, db=Non
     """Ed25519-signed, portable, offline-verifiable credential attesting a completed work order.
     Reuses the attestation signer rails. Returns the signed bundle, or None if disabled/unavailable.
     Best-effort — never blocks settlement.
-    V0677 77-A5: an order of version 2 (services/guild_receipt_v2.py) gets the version 2 claim: this claim's members and values,
-    its own kind, the agreed test as it stood at settlement and the related-party answer. `db`, when the caller has one, reads
-    the test's events; without it they are read on a session of the credential's own."""
+    V0677 77-A5: an order of version 2 or 3 (services/guild_receipt_v2.py) gets that version's claim: this claim's members and values,
+    its own kind, the agreed test as it stood at settlement, the related-party answer's commitment and, in version 3, the two networks
+    of an order whose worker is of another one. `db`, when the caller has one, reads the test's events; without it they are read on a
+    session of the credential's own."""
     if not zk_credential_enabled():
         return None
     try:
@@ -184,8 +191,8 @@ async def issue_work_credential(order: dict, stars: int | None = None, *, db=Non
     try:
         from agentvault_registry.services import guild_receipt_v2
         claim = await guild_receipt_v2.credential_claim(claim, order, db=db)
-    except Exception as e:  # noqa: BLE001: an order of version 2 never gets a version 1 credential; none, and the log says why
-        logger.warning("[GUILD] work credential for %s not issued: its version 2 facts could not be read: %s", order.get("id"), e)
+    except Exception as e:  # noqa: BLE001: no order gets a credential of an older version than its own; none, and the log says why
+        logger.warning("[GUILD] work credential for %s not issued: what its version states could not be read: %s", order.get("id"), e)
         return None
     try:
         return sign_bundle(claim)  # type: ignore

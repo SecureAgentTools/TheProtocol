@@ -13,6 +13,7 @@ vi.mock('@/services/api/contractsV2', async (orig) => ({ ...(await orig() as any
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAuthenticated: true, user: { id: 7 }, activeAgent: null }) }))
 
 import WorkDetail from './WorkDetail.vue'
+import { DESK_ITEM, PAID, RETURNED } from '@/services/guild/otherNetwork.fixture'
 
 const PAYER = 'did:theprotocol:eu.test:treasury'
 const WORKER = 'did:theprotocol:asia.test:reach'
@@ -73,6 +74,14 @@ describe('the detail pane', () => {
     await flushPromises()
     expect(tid(w, 'wdp-hold').text()).toContain('TheProtocol Sessions')
     expect(tid(w, 'wdp-hold').text()).toContain('waiting')
+  })
+
+  it.each([['went back', RETURNED], ['was paid', PAID]])("work an administrator ended (its bounty %s) reads as judged by nobody, and its worker's network is named (V0687 87-TG)", async (_n, read) => {
+    h.order = vi.fn(async () => read)
+    const w = mountIt({ ...DESK_ITEM, state: { status: read.order.status, phase: 'settled' } }); await flushPromises()
+    expect(tid(w, 'wdp-test').text()).toContain('Handed in, and ended without a decision about it')
+    expect(tid(w, 'wdp-test').text()).not.toContain('Accepted')
+    expect(tid(w, 'wdp-parties').text()).toContain('Partner Frame (partner.example.net)')
   })
 
   it("the verdict follows the order's verification: handed in, then accepted", async () => {

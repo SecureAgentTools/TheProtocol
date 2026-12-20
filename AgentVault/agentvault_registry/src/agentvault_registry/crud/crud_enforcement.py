@@ -13,7 +13,7 @@ import uuid
 import logging
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Optional, List, Dict, Any
+from typing import Callable, Optional, List, Dict, Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, func
@@ -399,11 +399,14 @@ def validate_policy_json(policy_json: Dict[str, Any]) -> List[str]:
 async def update_policy(
     db: AsyncSession,
     new_policy_json: Dict[str, Any],
-    modified_by: str
+    modified_by: str,
+    keep: Optional[Callable[[RegistryEnforcementPolicy], None]] = None,
 ) -> RegistryEnforcementPolicy:
     """
     Deactivate current policy, create new version.
     Returns the new active policy.
+
+    `keep` (optional) is called with the new version before the commit: what it adds to the session is written with it.
     """
     problems = validate_policy_json(new_policy_json)
     if problems:
@@ -427,6 +430,9 @@ async def update_policy(
         previous_version=previous_id
     )
     db.add(new_policy)
+    if keep is not None:
+        await db.flush()
+        keep(new_policy)
     await db.commit()
     await db.refresh(new_policy)
     logger.info(f"[crud_enforcement] Policy updated to v{new_version} by {modified_by}")
@@ -632,6 +638,7 @@ async def get_agent_enforcement_status(
                 'id': a.id,
                 'action_type': a.action_type,
                 'trigger': a.trigger,
+                'trigger_reference': a.trigger_reference,   # V0687 87-EV: as it was typed; the event says it only as an id
                 'status': a.status,
                 'amount': a.amount,
                 'escalation_level': a.escalation_level,

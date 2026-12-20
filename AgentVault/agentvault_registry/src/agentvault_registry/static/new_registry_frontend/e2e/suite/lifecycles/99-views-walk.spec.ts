@@ -172,7 +172,8 @@ async function walk(page: Page, steps: any, a11y: any, v: Visit): Promise<void> 
     }
     expect(problems, `${v.route}`).toEqual([])
     const notes = [small.length ? `small targets: ${small.map((l) => l.detail).join('; ').slice(0, 200)}` : '',
-      looks.filter(tourCover).length ? 'a tour offer covers a control' : ''].filter(Boolean)
+      looks.filter(tourCover).length ? 'a tour offer covers a control' : '',
+      looks.filter((l) => l.kind === 'covered-until-scrolled').length ? `under a bar until scrolled: ${looks.filter((l) => l.kind === 'covered-until-scrolled').map((l) => l.where).join('; ').slice(0, 200)}` : ''].filter(Boolean)
     return `${v.route} settled clean${did ? `; ${did}` : ''}${notes.length ? ` (${notes.join('; ')})` : ''}`
   })
 }

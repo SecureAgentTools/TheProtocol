@@ -23,6 +23,7 @@ from agentvault_registry.background_tasks import leader
 from agentvault_registry.routers import guild as G
 from agentvault_registry.services import workflow_rules as wr
 from agentvault_registry.services import workflows as W
+from tests._doubles import no_partner_frames
 from tests.test_workflows_v0663 import A, A2, B, OWNER, _body, _env  # noqa: F401
 
 
@@ -186,6 +187,7 @@ async def test_W2_a_cross_registry_bid_meets_the_workflow_gate_before_any_collat
         gated.append((order_id, bidder, price, stage))
         raise HTTPException(403, detail="workflow rule bonded_only: refused")
     monkeypatch.setattr(G, "_caller_is", caller_is)
+    no_partner_frames(monkeypatch)
     monkeypatch.setattr(G._rb, "gate", noop)
     monkeypatch.setattr(G._ep, "gate", noop)
     monkeypatch.setattr(G, "_load", load)

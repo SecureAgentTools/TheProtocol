@@ -24,6 +24,14 @@ The paying frame names what it still holds once per licence cycle (POST /api/v1/
 than FORGET_AFTER_SECONDS are closed here (a release that never arrived), and the answer says the numbers, what became of
 each reservation it named, and whether the treaty winds down on this side and until when.
 
+V0687 87-TG, a payout that never arrived: before its frame gives the units back to who set them aside it has to know that
+the payout can not run any more, and the work it was promised for still has to be paid. So the frame names its reservation
+with a new id (the same route, `renew`), and in one step, under the frame's lock, the old one is closed and the same room
+goes on under the new id: no payout runs under the old one any more, whatever its key, and no other move can take the room
+in between. One whose payout was made or is in flight is left to it, and the answer says so. It is the same promise, so
+neither the treaty, nor the switch, nor the cap is weighed again; an end of the treaty closes both. Asked again, it says the
+same.
+
 A row carries no state of its own for the payment: whether its move completed is read from the ledger each time
 (teg_transactions, by the move's key), so a move that failed leaves nothing to repair. One whose process stopped before it
 moved the balances stays pending there: it is written down when the frame names its reservation (settle_list), as fx/move
@@ -48,9 +56,11 @@ OPEN, TAKEN, PAID, CLOSED, UNKNOWN = "open", "taken", "paid", "closed", "unknown
 MAX_OPEN_DEFAULT = 500
 FORGET_AFTER_SECONDS = 600
 MAX_IDS = 2000
+MAX_RENEWED = 100
 NOT_HELD = "its frame no longer holds it"
 WAS_PAID = "paid"
 RELEASED = "released by its frame"
+GOES_ON = "its room goes on as"      # ... the id of the reservation it goes on under
 TREATY_ENDED = "the treaty with its frame has ended here"
 
 _MOVE = ("SELECT 1 FROM teg_transactions t WHERE t.attached_message = 'fxref:' || r.taken_key "
@@ -70,6 +80,10 @@ ROW_SQL = (f"SELECT r.reservation_id, r.act, r.payee_did, r.amount, r.placed_at,
            f"{_LIVE} AS live, {_PAID} AS paid FROM fx_reservations r WHERE r.peer_trust_domain = :peer ")
 INSERT_SQL = ("INSERT INTO fx_reservations (peer_trust_domain, reservation_id, act, payee_did, amount, placed_at) "
               "VALUES (:peer, :id, :act, :payee, :amount, now())")
+GO_ON_SQL = ("INSERT INTO fx_reservations (peer_trust_domain, reservation_id, act, payee_did, amount, placed_at) "
+             f"SELECT r.peer_trust_domain, :new, r.act, r.payee_did, r.amount, now() FROM fx_reservations r WHERE {_HELD} "
+             "AND r.reservation_id = :old ON CONFLICT DO NOTHING")
+CLOSE_SQL = f"UPDATE fx_reservations r SET closed_at = now(), close_reason = :why WHERE {_HELD} AND r.reservation_id = ANY(:ids)"
 MARK_SQL = ("UPDATE fx_reservations SET taken_key = :key, taken_at = now() "
             "WHERE peer_trust_domain = :peer AND reservation_id = :id AND closed_at IS NULL")
 TAKEN_SQL = ("SELECT 'fxref:' || taken_key FROM fx_reservations "
@@ -350,14 +364,17 @@ def mark(db, domain: str, reservation_id: str, key: str) -> None:
 
 
 def settle_list(db, domain: str, cap: Optional[Decimal], *, close: Iterable[str], holds: Optional[Iterable[str]],
-                reserve: str) -> Dict[str, Any]:
+                reserve: str, renew: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """Close what the frame releases (`close`), and, with the whole list of what it still holds (`holds`), the others that
     are older than FORGET_AFTER_SECONDS; a reservation a move has taken is left to that move, and one whose move completed
-    is put away as paid. Returns the numbers and what each named reservation is now."""
+    is put away as paid. Each one `renew` names is closed as well, and its room goes on under the id beside it. Returns the
+    numbers and what each named reservation is now."""
     from sqlalchemy import text
     from .move_replay import write_down_stale
-    closing, kept = sorted({str(i) for i in close or ()}), (None if holds is None else sorted({str(i) for i in holds}))
-    named = sorted(set(closing) | set(kept or ()))
+    goes_on = {str(old): str(new) for old, new in (renew or {}).items()}
+    closing = sorted({str(i) for i in close or ()} | set(goes_on))
+    kept = None if holds is None else sorted({str(i) for i in holds})
+    named = sorted(set(closing) | set(kept or ()) | set(goes_on.values()))
     lock(db, domain)
     who = {"peer": domain, "reserve": reserve}
     done = 0
@@ -365,10 +382,13 @@ def settle_list(db, domain: str, cap: Optional[Decimal], *, close: Iterable[str]
     write_down_stale(db, db.execute(text(TAKEN_SQL), {"peer": domain, "ids": named}).scalars().all())
     db.execute(text(f"UPDATE fx_reservations r SET closed_at = now(), close_reason = :why "
                     f"WHERE r.peer_trust_domain = :peer AND r.closed_at IS NULL AND {_PAID}"), {**who, "why": WAS_PAID})
+    renewed = 0
+    for old, new in sorted(goes_on.items()):
+        if db.execute(text(GO_ON_SQL), {**who, "old": old, "new": new}).rowcount:   # only one that is still held, and only under an unused id
+            renewed += db.execute(text(CLOSE_SQL), {**who, "why": f"{GOES_ON} {new}", "ids": [old]}).rowcount
+            logger.info(f"[TEG-FX-RESERVE] {domain}: a payout under {old} never arrived, its room goes on as {new}")
     if closing:
-        done += db.execute(text(
-            f"UPDATE fx_reservations r SET closed_at = now(), close_reason = :why WHERE {_HELD} AND r.reservation_id = ANY(:ids)"),
-            {**who, "why": RELEASED, "ids": closing}).rowcount
+        done += db.execute(text(CLOSE_SQL), {**who, "why": RELEASED, "ids": closing}).rowcount
     forgotten = 0
     if kept is not None:
         forgotten = db.execute(text(
@@ -377,7 +397,7 @@ def settle_list(db, domain: str, cap: Optional[Decimal], *, close: Iterable[str]
             {**who, "why": NOT_HELD, "ids": kept}).rowcount
     rows = {r.reservation_id: r for r in map(_row, db.execute(text(ROW_SQL + "AND r.reservation_id = ANY(:ids)"),
                                                               {**who, "ids": named}).all())} if named else {}
-    out = {"room": numbers(db, domain, cap, reserve=reserve).said(), "closed": int(done), "forgotten": int(forgotten),
+    out = {"room": numbers(db, domain, cap, reserve=reserve).said(), "closed": int(done), "forgotten": int(forgotten), "renewed": int(renewed),
            "reservations": {i: ({"state": rows[i].state, "reason": rows[i].close_reason if rows[i].state == CLOSED else None,
                                  "move": rows[i].taken_key if rows[i].state in (PAID, TAKEN) else None}
                                 if i in rows else {"state": UNKNOWN, "reason": None, "move": None}) for i in named}}
@@ -409,5 +429,5 @@ def utc(epoch) -> Optional[str]:
 
 
 __all__ = ["ACTIVE", "WINDING_DOWN", "ENDED", "UNTOLD", "OPEN", "TAKEN", "PAID", "CLOSED", "UNKNOWN", "FORGET_AFTER_SECONDS", "MAX_IDS",
-           "max_open", "plain", "standing", "lock", "read_row", "numbers", "reserved_total", "has_open", "open_rows",
+           "MAX_RENEWED", "max_open", "plain", "standing", "lock", "read_row", "numbers", "reserved_total", "has_open", "open_rows",
            "room_refusal", "payee_refusal", "place", "move_refusal", "mark", "settle_list", "close_all", "utc"]

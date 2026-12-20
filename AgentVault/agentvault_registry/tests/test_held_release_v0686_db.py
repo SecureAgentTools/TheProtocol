@@ -31,7 +31,7 @@ URL = os.environ.get("ORGS_TEST_DB")
 if not URL:
     pytest.skip("needs a REAL Postgres it may wipe: set ORGS_TEST_DB. Skipped, never silently passed.", allow_module_level=True)
 
-from tests.test_contract_units_move_once_v0686_db import (FEES, TREASURY, Ledger, _events, _later, _no, _offer, _run, _sql, _sweep,  # noqa: E402,F401
+from tests.test_contract_units_move_once_v0686_db import (FEES, TREASURY, Ledger, _events, _later, _no, _offer, _run, _sql, _sweep, body_of,  # noqa: E402,F401
                                                           install)
 from tests.test_mirrored_contract_v0686_db import (AUTHOR, FULL, POSTER, REMOTE, THERE, WORKER, _contract, _order, _rows, _state, mk,  # noqa: E402,F401
                                                    older_approve, relayed_cancel, v2_release, v2_resolve_by_admin)
@@ -57,6 +57,7 @@ class Records(Ledger):
         super().__init__()
         self.sent, self.debits, self.all_sent = [], [], True      # all_sent: an answer about transfers leaves none out
         self.spent, self.all_out, self.out_readable = [], True, True      # all_out: nor does one about what left an account
+        self.payer = POSTER      # whose transfers the cross-registry route makes
 
     def record(self, status, message, *, minutes=0, sender=POSTER, receiver=REMOTE, amount=FULL, debited=None, decided=None, confirmed=None,
                told=True) -> str:
@@ -78,7 +79,7 @@ class Records(Ledger):
                            "type": "transfer", "attached_message": None, "at": (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()})
 
     async def post(self, url, **kw):
-        body, made = kw.get("json") or {}, len(self.transfers)
+        body, made = body_of(kw), len(self.transfers)
         if str(url).endswith("/admin/forensics/outflows"):
             return self.left_accounts(url, body)
         if str(url).endswith("/admin/forensics/rows"):
@@ -92,7 +93,7 @@ class Records(Ledger):
             return await super().post(url, **kw)
         finally:
             if len(self.transfers) > made:
-                self.record("completed", body.get("message"), amount=Decimal(body["amount"]))
+                self.record("completed", body.get("message"), amount=Decimal(body["amount"]), sender=self.payer)
 
     def transfers_sent(self, url, asked):
         since, until = datetime.fromisoformat(asked["since"]), datetime.fromisoformat(asked["until"])
@@ -114,8 +115,20 @@ class Records(Ledger):
             for a in body["accounts"]]})
 
 
+def _keeps(monkeypatch, kept: dict) -> None:
+    """What this registry keeps under the keys of its transfers: a record as JSON, by its name in the store."""
+    class Redis:
+        async def get(self, name):
+            return kept.get(name)
+
+    async def redis():
+        return Redis()
+    monkeypatch.setattr(leader, "get_redis", redis)
+
+
 @pytest.fixture
 def ledger(monkeypatch):
+    _keeps(monkeypatch, {})
     return install(monkeypatch, Records())
 
 
@@ -559,16 +572,8 @@ async def test_the_kept_answer_counts_only_for_the_release_own_request(mk, ledge
     names, amount = await _names(mk, cid), [p["amount"] for e, p in await _events(mk, cid) if e == "release_failed"][0]
     caller = cache.agent_caller(POSTER)
     body = {"receiver_did": REMOTE, "amount": amount, "message": names.message, "backend": None, **request_}
-    kept = {cache._cache_key("teg.cross-registry-transfer", names.key, caller):
-            json.dumps({"body_hash": cache._record_hash(caller, body), **answer})}
-
-    class Redis:
-        async def get(self, key):
-            return kept.get(key)
-
-    async def redis():
-        return Redis()
-    monkeypatch.setattr(leader, "get_redis", redis)
+    _keeps(monkeypatch, {cache._cache_key("teg.cross-registry-transfer", names.key, caller):
+                         json.dumps({"body_hash": cache._record_hash(caller, body), **answer})})
     if allowed == {PAID}:
         assert "x-kept" in await _no(mk, _end, cid, NOT_PAID)
         await _run(mk, _end_unlooked, cid, PAID)
@@ -615,7 +620,7 @@ async def test_units_that_provably_stayed_come_back_once_the_client_holds_them_a
     for _ in range(2):
         ledger.ends["m1:xf_stage_return"] = ["refused"]
         said = await _no(mk, _end_unlooked, cid, NOT_PAID)
-        assert "can be ended as not paid once the client's account holds the units again" in said and "either ending" not in said, said
+        assert "can be ended as not paid once the units can be taken back from the client's account" in said and "either ending" not in said, said
         assert "was not paid" in await _no(mk, _end, cid, PAID)
     await _run(mk, _end_unlooked, cid, NOT_PAID)
     assert ledger.took(cid) == FULL and await _state(mk, cid) == ("in_progress", "submitted")

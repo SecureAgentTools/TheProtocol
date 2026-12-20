@@ -171,22 +171,28 @@ async def list_audit_logs(
     actor_id: Optional[str] = Query(None),
     target_id: Optional[str] = Query(None),
     severity: Optional[str] = Query(None),
+    audit_id: Optional[str] = Query(None, description="One row by its id, whatever its age: the `audit_id` an event names"),
     since_hours: int = Query(24, ge=1, le=720),
     limit: int = Query(200, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
     current_admin: models.Developer = Security(security.require_admin_flag("admin_platform")),
 ):
-    """List rows from `security_audit_logs`.
+    """List rows from `security_audit_logs`, newest first, of the last `since_hours` hours, or the one row `audit_id` names:
+    what was typed in an administrative act is kept there, and the event about the act names the row.
 
+    \f
     §pass48 unblocked the audit_logger silent failure; now this endpoint
     exposes the data for AdminAuditLogs.vue. Read-only.
     """
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=since_hours)
-    # security_audit_logs.timestamp is TIMESTAMP WITHOUT TIME ZONE in this DB.
-    cutoff_naive = cutoff.replace(tzinfo=None)
-    where = ["timestamp > :cutoff"]
-    params: dict = {"cutoff": cutoff_naive, "limit": limit, "offset": offset}
+    params: dict = {"limit": limit, "offset": offset}
+    if audit_id:
+        where = ["id = :audit_id"]   # V0687 87-EV: an event names its row for as long as the log keeps it
+        params["audit_id"] = audit_id
+    else:
+        # security_audit_logs.timestamp is TIMESTAMP WITHOUT TIME ZONE in this DB.
+        where = ["timestamp > :cutoff"]
+        params["cutoff"] = (datetime.now(timezone.utc) - timedelta(hours=since_hours)).replace(tzinfo=None)
     if action:
         where.append("action LIKE :action_like")
         params["action_like"] = f"{action}%"
@@ -231,4 +237,4 @@ async def list_audit_logs(
         "error_message": r.error_message,
         "request_id": r.request_id, "user_agent": r.user_agent,
     } for r in rows]
-    return {"count": len(items), "items": items, "window_hours": since_hours}
+    return {"count": len(items), "items": items, "window_hours": None if audit_id else since_hours}

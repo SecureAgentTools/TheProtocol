@@ -37,7 +37,7 @@ FLAG = "CROSS_REGISTRY_SETTLEMENT_DELIVERY"
 
 # The end states V0660 (k) adds. None of them moved anything, none is retried, the confirmation's claim refuses them
 # (routers/federation_disputes.UNCLAIMABLE) and the saga sweep leaves them alone (services/settlement_saga).
-NOT_DELIVERED = "NOT_DELIVERED"   # no request went out: delivery is off here, or no address a peer can dial
+NOT_DELIVERED = "NOT_DELIVERED"   # no request went out: delivery is off here, no address a peer can dial, or a partner network's defendant
 REFUSED = "REFUSED"               # every peer refused the request (a 4xx); no peer holds it
 CLOSED = "CLOSED"                 # an administrator closed it (a settlement no peer holds)
 ENDED = (NOT_DELIVERED, REFUSED, CLOSED)

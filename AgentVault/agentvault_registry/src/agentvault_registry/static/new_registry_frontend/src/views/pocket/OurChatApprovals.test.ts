@@ -75,20 +75,30 @@ describe('the approvals panel pinned above the thread', () => {
     const all = w.find('[data-testid="oca-approve-all"]')
     expect(all.text()).toContain('2')
     expect(w.find('[data-testid="oca-item-apr_old"]').attributes('data-expired')).toBe('1')
-    expect(w.find('[data-testid="oca-approve-apr_old"]').attributes('disabled')).toBeDefined()
+    // V0687 87-FP2: an expired request shows no Approve or Deny at all (it was a disabled pair)
+    expect(w.find('[data-testid="oca-approve-apr_old"]').exists()).toBe(false)
+    expect(w.find('[data-testid="oca-deny-apr_old"]').exists()).toBe(false)
     await all.trigger('click')
     await flushPromises()
     expect(h.chat.decideApprovals.mock.calls[0][2].approval_ids).toEqual(['apr_a', 'apr_b'])
   })
 
-  it('a request that expires while it is on screen turns inert without a new read', async () => {
+  it('a request that expires while it is on screen loses its buttons at once, and the panel reads once more (V0687 87-FP2)', async () => {
     h.chat.listApprovals = vi.fn().mockResolvedValue(listing([item('apr_s', { expires_at: '2026-10-31T04:00:02Z' })]))
     const w = mount(OurChatApprovals, opts)
     await flushPromises()
     expect(w.find('[data-testid="oca-approve-apr_s"]').attributes('disabled')).toBeUndefined()
+    expect(h.chat.listApprovals).toHaveBeenCalledTimes(1)
     vi.advanceTimersByTime(3000)
     await flushPromises()
-    expect(w.find('[data-testid="oca-approve-apr_s"]').attributes('disabled')).toBeDefined()
+    expect(w.find('[data-testid="oca-approve-apr_s"]').exists()).toBe(false)
+    expect(w.find('[data-testid="oca-deny-apr_s"]').exists()).toBe(false)
+    expect(w.find('[data-testid="oca-item-apr_s"]').attributes('data-expired')).toBe('1')
+    expect(h.chat.listApprovals).toHaveBeenCalledTimes(2)
+    // the read found it still listed (inert): that does not start another one
+    vi.advanceTimersByTime(5000)
+    await flushPromises()
+    expect(h.chat.listApprovals).toHaveBeenCalledTimes(2)
   })
 
   it('a member who may not decide sees the requests and no buttons', async () => {

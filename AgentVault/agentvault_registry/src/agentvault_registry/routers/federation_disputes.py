@@ -1206,7 +1206,7 @@ async def approve_settlement(
     Triggers the actual slash + callback flow.
 
     S4: SELECT FOR UPDATE prevents the race where approve + reject fire
-    concurrently. S15: optional `reason` body field is persisted in event metadata.
+    concurrently. S15: optional `reason` body field is kept on the settlement.
     """
     from agentvault_registry.services import slash_order
     try:

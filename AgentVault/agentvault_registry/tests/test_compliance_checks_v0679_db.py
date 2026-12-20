@@ -39,11 +39,13 @@ T0 = dt.datetime(2026, 11, 28, 9, 0, tzinfo=dt.timezone.utc)
 @pytest.fixture
 async def mk():
     from agentvault_registry.models import Base, REGISTRY_STATE_SINGLETON_ID, RegistryOperatingState
+    from tests import _audit_log_table
     engine = create_async_engine(URL)
     async with engine.begin() as conn:
         await conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
         await conn.execute(text("CREATE SCHEMA public"))
         await conn.run_sync(Base.metadata.create_all)
+        await _audit_log_table.make(conn)
     maker = async_sessionmaker(engine, expire_on_commit=False)
     async with maker() as s:
         s.add(RegistryOperatingState(id=REGISTRY_STATE_SINGLETON_ID, compliance_enforcement_mode="dry_run"))

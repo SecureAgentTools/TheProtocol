@@ -14,7 +14,7 @@ import pytest
 from pydantic import ValidationError
 
 from agentvault_registry.routers import federation_licenses as fl
-from tests._doubles import StrictEmitter  # noqa: E402
+from tests._doubles import Keeping, StrictEmitter  # noqa: E402
 
 
 class _Result:
@@ -25,7 +25,7 @@ class _Result:
         return self._v
 
 
-class _Db:
+class _Db(Keeping):
     """execute() answers the queued values in order: the licence lookup, then the operator-application lookup."""
 
     def __init__(self, *values):
@@ -85,7 +85,11 @@ async def test_suspend_writes_the_suspension_syncs_the_store_and_emits(rec):
                             "op_status": "suspended"}]
     ev = rec["em"].assert_received("FederationLicenseSuspended")
     assert ev["aggregate_id"] == "federation_license:lic-1" and len(rec["em"].received) == 1
-    assert ev["data"]["reason"] == "probe" and ev["data"]["teg_id"] == "teg-b1opd" and ev["data"]["actor_developer_id"] == 7
+    assert ev["data"]["teg_id"] == "teg-b1opd" and ev["data"]["actor_developer_id"] == 7
+    # V0687 87-EV: the typed reason is on the licence and in the audit log, in the suspend's own transaction; the event names the row
+    assert [(k["action"], k["target"], k["words"], k["commits"]) for k in db.kept] == [
+        ("admin.licence.suspended", ("federation_license", "lic-1"), {"reason": "probe"}, 0)]
+    assert ev["data"]["audit_id"] == db.kept[0]["id"] and "reason" not in ev["data"]
 
 
 async def test_control_a_suspend_with_no_body_still_works(rec):
@@ -93,7 +97,7 @@ async def test_control_a_suspend_with_no_body_still_works(rec):
     await fl.suspend_federation_license("lic-1", None, ADMIN, _Db(lic, "b1opd"))
     assert lic.status == "suspended" and lic.suspended_reason is None
     assert rec["sync"][0]["op_status"] == "suspended"
-    assert rec["em"].assert_received("FederationLicenseSuspended")["data"]["reason"] is None
+    assert "reason" not in rec["em"].assert_received("FederationLicenseSuspended")["data"]
 
 
 async def test_control_a_frame_licence_carries_no_teg_id(rec):

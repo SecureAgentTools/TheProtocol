@@ -171,10 +171,15 @@ async def issue_tokens(
 
         try:
             # Execute token issuance
+            # V0687 87-EV: why the units exist stays with them, in the form of the treasury's other moves: the registry's
+            # audit log keeps its rows for a year, the ledger keeps this one for good
             transaction = TransferService.execute_issuance(
                 db=db,
                 receiver_id=request.target_agent_id,
-                amount=request.amount
+                amount=request.amount,
+                attached_message=(
+                    f"treasury:{request.reason}"[:TEGTransaction.__table__.c.attached_message.type.length]
+                    if request.reason else None)
             )
 
             # Get updated target balance

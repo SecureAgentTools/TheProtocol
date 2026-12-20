@@ -35,6 +35,7 @@ import { developerApi } from '@/services/api/developers'   // ⚠ PLURAL — dev
 import { displayAmount } from '@/services/chat/cards'
 import { apiClient } from '@/services/api/client'
 import { walletTags, walletSentence, walletHowItWorks, moveFundsDoor, isWalletAgent, firstAgentIsWallet } from '@/services/walletAgent'
+import { refusalMessage } from '@/services/api/refusal'
 import { reputationBondApi, type BondConfig } from '@/services/api/reputationBond'
 import { copyText } from '@/utils/copyText'
 import { agentSlug } from '@/services/agentSlug'
@@ -100,7 +101,7 @@ async function loadBondCfg() {
 async function _bond(run: () => Promise<any>) {
   bondBusy.value = true; bondError.value = ''
   try { await run(); bondDone.value = true; void readHeld(createdAgent.value?.did || '') }
-  catch (e: any) { bondError.value = e?.response?.data?.detail?.message || e?.response?.data?.detail || e?.message || 'Bond failed' }
+  catch (e: any) { bondError.value = refusalMessage(e, 'Bond failed') }
   finally { bondBusy.value = false }
 }
 function bondFromWallet() {

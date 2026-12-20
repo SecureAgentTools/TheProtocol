@@ -1,5 +1,6 @@
 // V0677 77-W2a (sessionlogs2026/DESIGN_2026-11-25_WORK_DESK.md, design 6, part W2, its list half): the work desk's pure rules.
 import { describe, expect, it } from 'vitest'
+import { DESK_ITEM, NETWORK } from '../guild/otherNetwork.fixture'
 import { contractsRedirect, deskWanted, filtersFromQuery, itemRef, otherParty, partyWords, savedFilters, tabQuery } from './desk'
 
 describe('each tab is an address that asks the work-items read one question', () => {
@@ -35,6 +36,11 @@ describe('the other party, by name, never by an address', () => {
     expect(w.named).toBe(false)
     expect(JSON.stringify(w)).not.toContain('did:')
     expect(partyWords(null).named).toBe(false)
+  })
+  it('names the network of a party on another one beside its registry, and alone when nothing names the registry (V0687 87-TG)', () => {
+    const { payer: us, provider: them } = DESK_ITEM.parties
+    expect([partyWords(us as any).home, partyWords(them as any).home]).toEqual(['AgentVault Registry', `Partner Frame (${NETWORK})`])
+    expect(partyWords({ ...them, home: { ...them.home, name: null } } as any).home).toBe(NETWORK)
   })
 })
 

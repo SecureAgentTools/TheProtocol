@@ -498,6 +498,8 @@ def verify(path: str, *, public_key: Optional[str] = None, webhook_secret: Optio
         problems.append(f"{MANIFEST}: format {man.get('format')!r}, not {FORMAT}")
     if not manifest_signature_ok(man):
         problems.append(f"{MANIFEST}: the signature does not verify with its public key")
+    elif man.get("key_id") != key_id_of(man["public_key"]):
+        problems.append(f"{MANIFEST}: it names key {man.get('key_id')} and is signed by {key_id_of(man['public_key'])}")
     if public_key and man.get("public_key") != public_key:
         problems.append(f"{MANIFEST}: signed by {man.get('key_id')}, not by the key you named")
     prev, seq, count, delivered, checked = "", 0, 0, 0, 0

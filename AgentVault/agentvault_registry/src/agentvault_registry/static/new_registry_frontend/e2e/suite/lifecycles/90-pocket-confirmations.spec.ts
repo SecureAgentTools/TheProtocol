@@ -114,7 +114,7 @@ test('pocket_confirmations_approved_and_denied @phone-only', async ({ page, cont
         page.once('dialog', (d) => { void d.accept(code) })
       }
       await page.getByRole('button', { name: /enable fingerprint signing/i }).click()
-      await expect(page.getByText(/biometric signing enrolled/i), 'the phone says it enrolled').toBeVisible({ timeout: 20_000 })
+      await expect(page.getByText(/this device is enrolled\./i), 'the phone says it enrolled (PocketApprovals: enrolledDone)').toBeVisible({ timeout: 20_000 })
       return 'enrolled in Pocket → Approvals'
     })
 

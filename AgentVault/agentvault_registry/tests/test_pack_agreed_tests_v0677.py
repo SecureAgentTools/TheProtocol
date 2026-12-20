@@ -386,13 +386,13 @@ async def test_an_agreement_that_cannot_be_read_refuses_under_an_enforced_amount
 
 def test_the_award_asks_the_rule_after_the_bid_is_read_and_before_the_claim_and_both_organization_doors_award_through_it():
     from agentvault_registry.routers import guild, org_commission, organizations
-    src = inspect.getsource(guild._award)
+    src = inspect.getsource(guild._award_bid)
     at = src.index("agreed_tests_gate(")
     assert src.index("Bid not found or not open") < at < src.index("UPDATE guild_work_orders SET status='awarded'"), "between the bid and the claim"
     assert "order=o" in src[at:at + 120]
     assert "_guild._award(" in inspect.getsource(org_commission.award_org_order)           # the agent door
     assert "_guild.award(" in inspect.getsource(organizations.award_org_work_order)        # the developer door (guild.award calls _award)
-    assert "await _award(" in inspect.getsource(guild.award)
+    assert "await _award(" in inspect.getsource(guild.award) and "await _award_bid(" in inspect.getsource(guild._award)
 
 
 def test_the_rule_moves_nothing_names_no_test_and_rules_on_nothing():

@@ -97,7 +97,7 @@ def money(monkeypatch):
     from agentvault_registry.routers import guild as G
     log = []
 
-    async def payout(db, payee, amount, oid):
+    async def payout(db, payee, amount, oid, *, ask_first=False):
         log.append(("payout", payee, str(amount), oid))
 
     async def escrow_payout(db, to_did, amount, oid, kind):

@@ -22,7 +22,7 @@ from ..models import Developer, Agent
 from ..database import get_db
 from ..config import settings
 from ..es_ssl_helper import get_httpx_verify
-from ..identifiers import withhold_personal_ids
+from ..identifiers import no_sign_in, withhold_personal_ids
 from ..core import ledger_names   # W4: an event's old and new names are one event
 from ..core.path_segment import seg  # §MCPTEST30 V0526: a value in a store/TEG URL path is one encoded segment (round 9: a malformed id read as an outage)
 
@@ -591,6 +591,10 @@ async def _run_batch_transfers(
                 and not admin_credential(current_developer)):   # D6-057: an admin's scoped key moves only its own agents' units
             results.append({**base, "status": "failed",
                             "error": "sender agent is not owned by the authenticated developer"})
+            continue
+        why = no_sign_in(sender)   # an administrator's batch too: such an account pays through the registry's own acts
+        if why:
+            results.append({**base, "status": "failed", "error": f"{from_did} pays nothing in a batch: {why}"})
             continue
         try:
             resp = await transfer_teg_tokens(

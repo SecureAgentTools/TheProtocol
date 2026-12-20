@@ -222,8 +222,7 @@ async def test_the_worker_makes_no_payout_again_while_a_hold_placed_in_enforce_b
     ids = await _seed(w)
     provider = "did:theprotocol:test:provider"
     hold = await _placed(w, ids, monkeypatch, "enforce")
-    oid = await _order(w, ids.did, WORKER, submitted_days=0,
-                       deliverable={"eval_bounty_passed": True, "eval_bounty_score": 0.92})
+    oid = await _order(w, ids.did, WORKER, submitted_days=0, passed=0.92)
     cid = await _contract(w, ids.did, provider, status="disputed")
     async with w.maker() as s:
         s.add(Dispute(status="CLOSED", ruling="IN_FAVOR_OF_COMPLAINANT", complainant_did=provider,

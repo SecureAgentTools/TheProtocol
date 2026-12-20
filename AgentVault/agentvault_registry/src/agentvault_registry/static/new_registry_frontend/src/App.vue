@@ -11,6 +11,7 @@ import { useAuthStore } from '@/stores/auth'
 import { loadFrameManifest } from '@/composables/useFrameManifest'
 import { useI18n } from '@/composables/useI18n'
 import { useBannerInset } from '@/composables/useBannerInset'
+import { useStartReadsFresh } from '@/composables/useStartReadsFresh'
 
 const { t } = useI18n()
 
@@ -25,6 +26,7 @@ const notificationSystemRef = ref<InstanceType<typeof NotificationSystem>>()
 const betaDismissed = ref(false)
 const betaBannerEl = ref<HTMLElement | null>(null)
 useBannerInset(betaBannerEl)   // a fixed header of a view (the Oracle's) sits below the banner, never over its dismiss
+useStartReadsFresh()   // V0687 87-FP: what the console read when it started is read again when the page is shown again after a while
 const route = useRoute()
 const ui = useUIStore()
 

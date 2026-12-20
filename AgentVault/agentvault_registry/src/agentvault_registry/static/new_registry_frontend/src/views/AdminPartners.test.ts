@@ -473,6 +473,71 @@ describe('one sentence per agent-payment switch state (86-TP)', () => {
   })
 })
 
+// V0687 87-TG: Guild work under the treaty: one sentence per switch state, the orders under way on both sides' boards, what becomes of them at the
+// treaty's end, and a Guild reservation that leads to its order.
+describe('Guild work under the treaty (87-TG)', () => {
+  const guild = (mode: string, work: any, tr: Record<string, unknown> = {}, frame: Record<string, unknown> = {}) =>
+    view(rich(frame, { acts: acts({ guild: mode }), guild_work: work, ...tr }))
+  const tid = (w: any, id: string) => w.find(`[data-testid="${id}"]`)
+
+  it.each([
+    ['on', 'On: while that network\'s switch is on too, its agents see the open orders here, bid on them and are awarded, and agents here do the same there. '
+      + 'From the award on, the worker\'s ledger keeps room for the payment.'],
+    ['closing', 'Closing: no new bid and no new award. Work already awarded is handed in and paid.'],
+    ['off', 'Off: no new bid and no new award. Work already awarded waits: it is neither handed in nor paid, and an award still ends by its own deadline.'],
+  ])('says what the switch means: %s', async (mode, sentence) => {
+    const w = await guild(mode, { here: 0, there: 0 })
+    expect(tid(w, 'ptn-guild-sentence').text()).toBe(sentence)
+    expect(tid(w, 'ptn-guild-sentence').attributes('data-mode')).toBe(mode)
+    expect(w.findAll('[data-testid="ptn-guild-sentence"]')).toHaveLength(1)                     // the Guild's row alone carries it
+  })
+
+  it('counts the work of both sides\' boards, says when a side could not be read, and draws a real 0', async () => {
+    const w = await guild('on', { here: 2, there: 3 })
+    expect([tid(w, 'ptn-guild-here').text(), tid(w, 'ptn-guild-there').text()]).toEqual(['2', '3'])
+    const unread = await guild('on', { here: 0, there: null })
+    expect([tid(unread, 'ptn-guild-here').text(), tid(unread, 'ptn-guild-there').text()]).toEqual(['0', 'could not be read'])
+  })
+
+  it('says what becomes of the work at the treaty\'s end while there is any, or when that is not known', async () => {
+    for (const work of [{ here: 1, there: 0 }, { here: 0, there: 1 }, { here: null, there: 0 }, { here: 0, there: null }]) {
+      const said = tid(await guild('off', work), 'ptn-guild-end')
+      expect(said.text(), JSON.stringify(work)).toContain('goes back to its poster')
+      expect(said.text()).toContain('under Ruler\'s queue on the Disputes page')
+    }
+    expect(tid(await guild('on', { here: 0, there: 0 }), 'ptn-guild-end').exists()).toBe(false)
+    // after the sever this registry's delivered orders still wait for their administrator; the other network's are its own affair
+    const severed = async (work: any) => tid(await guild('on', work, { treaty: 'severed' }), 'ptn-guild-end').exists()
+    expect([await severed({ here: 1, there: 0 }), await severed({ here: 0, there: null })]).toEqual([true, false])
+  })
+
+  it('an answer without the counts (an older registry) draws none of it', async () => {
+    const w = await view(rich({}, { acts: acts({ guild: 'on' }) }))
+    for (const id of ['ptn-guild-sentence', 'ptn-guild-here', 'ptn-guild-there', 'ptn-guild-end']) expect(tid(w, id).exists(), id).toBe(false)
+  })
+
+  it('a Guild reservation leads to its order and says when it ends; a payment\'s does neither', async () => {
+    const id = 'gwo_0000000000000000000000a1'
+    const w = await guild('on', { here: 1, there: 0 }, {}, { outbound: outboundOf({ reservations: [reservation({ act: 'guild', reference: id, ends_at: null })] }) })
+    const ref = tid(w, 'ptn-rsv-ref')
+    expect([ref.element.tagName, ref.attributes('href'), ref.text()]).toEqual(['A', `#/guild/orders/${id}`, id])
+    expect(ref.element.parentElement!.textContent).toContain('Guild order')
+    expect(tid(w, 'ptn-rsv-guild-end').text()).toContain('ends with the order')
+    const pay = await view(rich())
+    expect(tid(pay, 'ptn-rsv-ref').element.tagName).toBe('SPAN')
+    expect(tid(pay, 'ptn-rsv-guild-end').exists()).toBe(false)
+    const theirs = await view(rich({ inbound: inboundOf({ open: [{ id: 'crr_in2', act: 'guild', payee_did: 'did:x', amount: '5', since: null }] }) }))
+    expect(tid(theirs, 'ptn-rsv-guild-end').exists()).toBe(true)
+  })
+
+  it('names the queue as its tab is named, in every language', () => {
+    for (const l of ['en', 'de', 'es', 'fr', 'ja', 'ko', 'pt', 'ru', 'zh']) {
+      const read = (x: string) => JSON.parse(fs.readFileSync(path.resolve(__dirname, `../i18n/locales/${x}.json`), 'utf8'))
+      expect(read(l).adminPartners.guildEnd, l).toContain(read(l).disputesView?.v2?.queueTab ?? read('en').disputesView?.v2?.queueTab ?? "Ruler's queue")
+    }
+  })
+})
+
 describe('the phone layout (86-TP)', () => {
   const css = fs.readFileSync(path.resolve(__dirname, './AdminPartners.vue'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
   const rule = (sel: string, from = 0) => {

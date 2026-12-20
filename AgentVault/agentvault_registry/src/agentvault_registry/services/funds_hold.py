@@ -1297,9 +1297,9 @@ async def _redrive_eval_bounties(db: AsyncSession, purses: set, spenders: List[s
     after = ""
     for _ in range(REDRIVE_PAGES):     # only the orders of payers that may no longer wait, every page of them
         rows = (await db.execute(text(
-            "SELECT id, poster_did, worker_did FROM guild_work_orders WHERE status = 'submitted' "
-            "AND deliverable ->> 'eval_bounty_passed' = 'true' AND poster_did = ANY(:s) AND id > :after "
-            "ORDER BY id LIMIT :n"), {"s": spenders, "after": after, "n": REDRIVE_PAGE})).all()
+            f"SELECT o.id, o.poster_did, o.worker_did FROM guild_work_orders o WHERE o.status = 'submitted' "
+            f"AND {_guild.TEST_PASSED} AND o.poster_did = ANY(:s) AND o.id > :after "
+            f"ORDER BY o.id LIMIT :n"), {"s": spenders, "after": after, "n": REDRIVE_PAGE})).all()
         for oid, poster, worker in rows:
             if done >= REDRIVE_BATCH:
                 return done
@@ -1309,7 +1309,7 @@ async def _redrive_eval_bounties(db: AsyncSession, purses: set, spenders: List[s
                 o = await _guild._load(db, oid)
                 if o.get("status") != "submitted":
                     continue
-                score = float((o.get("deliverable") or {}).get("eval_bounty_score") or 0)
+                score = await _guild.passed_score(db, oid)
                 settle = (_guild._auto_settle_eval_bounty_xreg if o.get("worker_home_registry")
                           else _guild._auto_settle_eval_bounty)
                 out = await settle(db, o, oid, actor_did=o["worker_did"], score=score)

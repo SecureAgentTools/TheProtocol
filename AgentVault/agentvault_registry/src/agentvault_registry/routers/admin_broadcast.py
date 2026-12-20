@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, text
 
 from agentvault_registry import models, security
+from agentvault_registry.services import act_words
 from agentvault_registry.services.developer_population import a_developer_of_this_registry
 from agentvault_registry.database import get_db
 from agentvault_registry.routers.websocket import manager as ws_manager
@@ -420,6 +421,19 @@ async def create_broadcast(
                 logger.error(f"Email send failed for broadcast #{broadcast.id}: {e}")
                 # Don't fail the request — WS + DB are the primary channels
 
+    # V0687 87-EV: a notice to one developer or one organization is between the registry and them: its title is on the
+    # notice and in the audit log, whose row the event names. A broadcast to everyone carries its words (copy_content).
+    to_whom = {}
+    if broadcast.target_developer_id is not None or broadcast.target_org_id:
+        person = broadcast.target_developer_id is not None
+        to_whom["audit_id"] = act_words.keep(
+            db, action="notice.sent", actor=act_words.administrator(current_admin),
+            target_type="developer" if person else "organization",
+            target_id=broadcast.target_developer_id if person else broadcast.target_org_id, words={"title": broadcast.title},
+            broadcast_id=broadcast.id)
+    else:
+        to_whom["title"] = broadcast.title
+
     await db.commit()
     await db.refresh(broadcast)
 
@@ -437,7 +451,7 @@ async def create_broadcast(
             idempotency_key=f"admin-broadcast-sent:{broadcast.source_frame}:{broadcast.id}",
             data={
                 "broadcast_id": broadcast.id,
-                "title": broadcast.title,
+                **to_whom,
                 "broadcast_type": broadcast.broadcast_type,
                 "created_by": current_admin.id,
                 "send_email": broadcast.send_email,

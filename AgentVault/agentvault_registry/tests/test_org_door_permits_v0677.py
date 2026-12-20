@@ -241,7 +241,7 @@ def door(monkeypatch):
                               caps=[], posted=[], awarded=[], verified=[], cancelled=[], rooms=[], disputed=[], read=[], asked=[],
                               order={"id": OID, "poster_did": TREASURY, "currency": "ECU", "title": "t", "worker_did": "did:w:local",
                                      "worker_home_registry": None},
-                              bid={"bidder_did": "did:w:local", "home_registry_url": None, "payee_did_hint": None},
+                              bid={"bidder_did": "did:w:local", "home_registry_url": None, "home_root": None, "payee_did_hint": None},
                               granted=True, refusal=None)
     for k, v in (("ORG_AGENT_COMMISSION_ENABLED", "true"), ("GUILD_ENABLED", "true"), ("ORG_DOOR_PERMITS_ENABLED", "true"),
                  ("AGENT_DELEGATION_MODE", "enforce")):
@@ -415,7 +415,7 @@ async def test_award_verify_and_cancel_under_a_permit_are_counted_and_acted_by_t
 
 async def test_a_hand_never_awards_its_own_bid(door):
     door.permit = _permit(["award"])
-    door.bid = {"bidder_did": HAND, "home_registry_url": None, "payee_did_hint": None}
+    door.bid = {"bidder_did": HAND, "home_registry_url": None, "home_root": None, "payee_did_hint": None}
     with pytest.raises(HTTPException) as e:
         await _calls(door, _agent(HAND), _req())["award"]()
     assert e.value.status_code == 403 and "its own bid" in e.value.detail and door.awarded == []
@@ -457,7 +457,7 @@ async def test_a_hand_gives_no_work_to_a_related_worker_at_award_or_verify_and_w
         return "the worker is related"
     monkeypatch.setattr(odp, "door_worker_refusal", _related)
     door.permit = _permit(["award", "verify"])
-    door.bid = {"bidder_did": "did:w:sibling", "home_registry_url": None, "payee_did_hint": None, "on_behalf_of_org_id": "org-firm"}
+    door.bid = {"bidder_did": "did:w:sibling", "home_registry_url": None, "home_root": None, "payee_did_hint": None, "on_behalf_of_org_id": "org-firm"}
     door.order = dict(door.order, worker_did="did:w:sibling")
     with pytest.raises(HTTPException) as e:
         await _calls(door, _agent(HAND), _req())["award"]()
@@ -473,7 +473,7 @@ async def test_a_hand_gives_no_work_to_a_related_worker_at_award_or_verify_and_w
 
 async def test_a_remote_bid_awarded_under_a_permit_asks_the_commissioners_transfer(door):
     door.permit = _permit(["award"])
-    door.bid = {"bidder_did": REMOTE_WORKER, "home_registry_url": "https://asia.theprotocol.cloud", "payee_did_hint": None}
+    door.bid = {"bidder_did": REMOTE_WORKER, "home_registry_url": "https://asia.theprotocol.cloud", "home_root": None, "payee_did_hint": None}
     door.refusal = "it does not hold teg.transfer_xreg"
     with pytest.raises(HTTPException) as e:
         await _calls(door, _agent(HAND), _req())["award"]()

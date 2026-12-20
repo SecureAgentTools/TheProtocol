@@ -13,6 +13,7 @@ import logging
 import os
 from typing import Optional
 
+from ..services import act_words
 from .reactor_base import EventStoreReactor
 from .reactor_helpers import (
     dispatch_webhook_for_agents,
@@ -40,8 +41,10 @@ class AgentReinstatedReactor(EventStoreReactor):
         # form handed every tenant's reinstatement (prior reason, actor id, the admin's email) to every subscriber on the
         # frame and, through the §TRUSTWIRE bridge, to the peer frame's (measured EU -> ASIA and ASIA -> EU).
         if target_did and target_did != "?":
+            # V0687 87-EV: what was typed is the audit log's row the event names; the owner is sent it as before
+            data, _own = await act_words.told(event_data, act="agent.reinstated", about=target_did, actor_as="actor_email")
             await dispatch_webhook_for_agents(
-                "agent.reinstated", event_data, [target_did], source_label=self.name,
+                "agent.reinstated", data, [target_did], source_label=self.name,
             )
 
         # Side effect 2: cross-TEG unblock on LOCAL TEG (Phase 7)

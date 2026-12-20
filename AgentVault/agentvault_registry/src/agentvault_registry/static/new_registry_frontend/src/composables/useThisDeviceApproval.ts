@@ -11,7 +11,8 @@ import { pocketCredentialId } from '@/composables/usePocketLock'
 import { devicePushApi } from '@/services/api/devicePush'
 import { liabilityApi } from '@/services/api/liability'
 import type { StepUpChallenge } from '@/services/membership/membership'
-import { enrolledRowFor } from '@/services/cockpit/deviceKey'   // V0683 83-PC: one predicate with Pocket's Approvals
+import { enrolledRows, enrolledRowFor } from '@/services/cockpit/deviceKey'   // V0683 83-PC: one predicate with Pocket's Approvals
+import { signWithThisDevice } from '@/services/cockpit/thisDeviceKey'   // V0687 87-FP: and one signer
 
 export function useThisDeviceApproval() {
   const signer = useDeviceSigner()
@@ -19,19 +20,30 @@ export function useThisDeviceApproval() {
   /** V0683 83-PC: whether the answer is known: false while the account's devices are being read, or when they could not
    *  be (then this device may well hold an enrolled key, so nothing should send the person elsewhere to sign). */
   const known = ref(false)
-  let device: { id: number; credentialId: string } | null = null
+  /** V0687 87-FP: the account's enrolled keys have been read, and the app's note does not name one of them: this device
+   *  may still hold one (the note is only a note), so it is offered to confirm and looks for its own at the press, in the
+   *  same fingerprint. */
+  const mayHoldKey = ref(false)
+  let rows: any[] | null = null
+
+  async function platformOk(): Promise<boolean> {
+    try { return !!(await signer.platformAvailable()) } catch { return false }
+  }
 
   async function check(): Promise<boolean> {
-    device = null
+    rows = null
     canSign.value = false
+    mayHoldKey.value = false
     known.value = false
-    const local = pocketCredentialId()
-    if (!local || !signer.supported) { known.value = true; return false }
+    if (!signer.supported) { known.value = true; return false }
     const devs = await devicePushApi.listMine().catch(() => null)
     if (!devs) return false
-    const d: any = enrolledRowFor(local, devs.devices || [])
-    if (d) device = { id: d.id, credentialId: d.webauthn_credential_id }
-    canSign.value = !!device
+    rows = devs.devices || []
+    if (enrolledRowFor(pocketCredentialId(), rows)) canSign.value = true
+    // the look is offered only where the browser says it has a platform authenticator (a fingerprint reader or a screen lock),
+    // which is what Approvals asks before it enrols; a browser that says it has none gets the dialog it had before: the way
+    // through the phone's Approvals
+    else if (enrolledRows(rows).length && await platformOk()) { canSign.value = true; mayHoldKey.value = true }
     known.value = true
     return canSign.value
   }
@@ -40,11 +52,14 @@ export function useThisDeviceApproval() {
    *  that carries a code to the screen that asked it (a device removal's) is answered here with that code: this
    *  device is the one that asked, and the one that signs. */
   async function approve(ch: StepUpChallenge): Promise<void> {
-    if (!device) throw new Error('This device cannot confirm here. Use Pocket, Approvals, or a code.')
-    const assertion = await signer.sign(ch.challengeHash, device.credentialId)
+    if (!canSign.value || !rows) throw new Error('This device cannot confirm here. Use Pocket, Approvals, or a code.')
+    // a look that found nothing, or a fingerprint not given, says so and leaves the button where it was (the browser says
+    // the same for both: the person looks again, or confirms on another enrolled device)
+    const s = await signWithThisDevice(ch.challengeHash, rows)
+    mayHoldKey.value = false
     const code = typeof ch.facts?.code === 'string' ? ch.facts.code : ''
-    await liabilityApi.approveChallenge(ch.challengeId, { device_id: device.id, ...assertion, ...(code ? { match_code: code } : {}) })
+    await liabilityApi.approveChallenge(ch.challengeId, { device_id: s.row!.id, ...s.assertion, ...(code ? { match_code: code } : {}) })
   }
 
-  return { canSign, known, check, approve }
+  return { canSign, known, mayHoldKey, check, approve }
 }

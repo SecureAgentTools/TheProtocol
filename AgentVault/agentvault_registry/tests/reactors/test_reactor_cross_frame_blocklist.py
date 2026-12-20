@@ -12,14 +12,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from agentvault_registry.background_tasks import reactor_helpers
+from agentvault_registry.core.peer_credentials import PeerAddress
 
 
 class _FakePeer:
-    def __init__(self, peer_id, name, base_url, status="ACTIVE"):
+    def __init__(self, peer_id, name, base_url, status="ACTIVE", peer_type="frame"):
         self.id = peer_id
         self.name = name
         self.base_url = base_url
         self.status = status
+        self.peer_type = peer_type
 
 
 @pytest.fixture
@@ -208,7 +210,7 @@ async def test_post_federation_admin_uses_svid_client_spiffe_id(monkeypatch):
     with patch("agentvault_registry.identity.svid_client.svid_client", fake_svid), \
          patch.object(reactor_helpers, "_get_session", return_value=fake_session):
         result = await reactor_helpers._post_federation_admin(
-            "http://peer:8000",
+            PeerAddress("http://peer:8000", _FakePeer(1, "Peer", "http://peer:8000")),
             "/api/v1/federation/admin/agents/did/block",
             {"reason": "x", "actor": "y"},
             source_label="UnitTest",

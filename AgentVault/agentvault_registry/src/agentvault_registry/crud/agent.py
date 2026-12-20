@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import identifiers
 from ..models import Agent
 # Note: We'll import the password functions when needed to avoid circular imports
 
@@ -115,8 +116,9 @@ async def create_agent(
 async def agent_credentials_status(db: AsyncSession, client_id: str, client_secret: str) -> Tuple[Optional[Agent], str]:
     """§TWOAGENT (2026-09-23): verify the SECRET first, then the status, and say which one failed.
 
-    Returns (agent, "ok"), (None, "invalid") for an unknown client or a wrong secret, or (None, "suspended" / "revoked")
-    for an agent whose secret is RIGHT but whose registry has stopped it. The status is only ever told to a caller
+    Returns (agent, "ok"), (None, "invalid") for an unknown client or a wrong secret, (None, "suspended" / "revoked")
+    for an agent whose secret is RIGHT but whose registry has stopped it, or (None, "no_sign_in") for a row that has no
+    sign-in of its own (V0687: identifiers.no_sign_in). The status is only ever told to a caller
     that proved the secret, so a client_id alone cannot probe whether an agent is suspended. Measured before: a
     suspended agent's own correct credentials answered 401 "Invalid client credentials", word for word what a wrong
     secret gets, so its runtime could not tell "I was suspended" from "my secret broke" (and keeps retrying).
@@ -132,6 +134,9 @@ async def agent_credentials_status(db: AsyncSession, client_id: str, client_secr
     if agent.status in ("suspended", "revoked"):
         logger.warning(f"Agent {client_id} is blocked (status: {agent.status})")
         return None, agent.status
+    if identifiers.no_sign_in(agent):
+        logger.warning(f"Agent {client_id} has no sign-in")
+        return None, "no_sign_in"
     await update_agent_last_active(db, agent.id)
     return agent, "ok"
 

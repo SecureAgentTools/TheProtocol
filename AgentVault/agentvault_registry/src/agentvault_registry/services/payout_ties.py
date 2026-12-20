@@ -63,7 +63,12 @@ def transfer_id_of(response: Any) -> Optional[str]:
 
 async def record_order_payout(db: Any, order_id: str, response: Any) -> Optional[str]:
     """Tie a Guild order to the transfer that paid its remote worker (the caller commits with the payout)."""
-    tx = transfer_id_of(response)
+    return await tie_order(db, order_id, transfer_id_of(response))
+
+
+async def tie_order(db: Any, order_id: str, transfer_id: Optional[str]) -> Optional[str]:
+    """The same, for a transfer its records named (services/held_payout; V0687 87-SP)."""
+    tx = transfer_id and str(transfer_id)[:WIDTH]
     if tx and await _write_tie(db, _ORDER_SQL, {"t": tx, "o": order_id}, f"order {order_id}"):
         return tx
     return None

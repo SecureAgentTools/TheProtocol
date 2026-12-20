@@ -2641,7 +2641,7 @@
   ]
  },
  "schema": "theprotocol.proxy.catalog/v1",
- "sdk_version": "0.13.1",
+ "sdk_version": "0.13.2",
  "value_nodes": {
   "as": [
    "text",

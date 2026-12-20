@@ -26,8 +26,23 @@ from ..models import Agent, AgentCard
 from ..security import hash_password
 from ..es_ssl_helper import get_httpx_verify
 from ..event_emitter import get_event_emitter
+from ..identifiers import is_no_agents_name
 
 logger = logging.getLogger(__name__)
+
+
+def not_enrolled(did: str, key_checked: bool) -> Optional[str]:
+    """Why a name is not enrolled, in words for the caller, or None.
+
+    V0687: the enrollment gives a name a row and a card of its own here, so it takes a did:wba name whose signature was checked with that name's
+    own key, and no other. A name of another method belongs to somebody this registry already has a way for: its own agents are made by the
+    onboarding, an agent of another registry comes with the federation."""
+    if not isinstance(did, str) or not did.startswith("did:wba:") or is_no_agents_name(did):
+        return ("This registration takes an agent with a did:wba name. An agent of this network has its DID from its own registry: "
+                "create it there, and it is known here through the federation.")
+    if key_checked is not True:
+        return "This registry cannot check the key of a new did:wba name yet, so it enrolls none."
+    return None
 
 
 def _derive_name_from_did(did: str) -> str:
@@ -72,6 +87,8 @@ async def auto_enroll_foreign_agent(
     name: Optional[str] = None,
     description: Optional[str] = None,
     capabilities: Optional[list] = None,
+    *,
+    key_checked: bool = False,
 ) -> Agent:
     """
     Auto-enroll a foreign agent identified by DID.
@@ -88,13 +105,17 @@ async def auto_enroll_foreign_agent(
         name: Optional human-friendly name (defaults to DID-derived name)
         description: Optional description
         capabilities: Optional list of capabilities for the agent card
+        key_checked: Whether the caller proved the name with its own key (DIDWbaIdentity.key_checked)
 
     Returns:
         The created Agent ORM instance.
 
     Raises:
-        ValueError: If an agent with this DID already exists.
+        ValueError: If an agent with this DID already exists, or the name is none this way enrolls (not_enrolled).
     """
+    refused = not_enrolled(did, key_checked)
+    if refused:
+        raise ValueError(refused)
     # Guard: check for existing agent
     existing = await db.execute(select(Agent).where(Agent.did == did))
     if existing.scalar_one_or_none() is not None:

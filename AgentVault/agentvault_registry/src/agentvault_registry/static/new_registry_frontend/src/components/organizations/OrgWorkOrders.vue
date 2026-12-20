@@ -18,8 +18,9 @@ import { useUIStore } from '@/stores/ui'
 import { organizationService } from '@/services/api/organizationService'
 import { guildApi } from '@/services/api/guild'
 import { commissionerOf, heldPayout } from '@/services/organizations/agentDoor'
+import { onNetwork } from '@/services/guild/otherNetwork'
 
-const { t } = useI18n()
+const { t, tp } = useI18n()
 const uiStore = useUIStore()
 
 const props = defineProps<{
@@ -222,7 +223,7 @@ onMounted(load)
               <ul v-else class="owo-bidlist">
                 <li v-for="b in openBids" :key="b.id" class="owo-bid">
                   <span class="owo-bid-who">
-                    {{ shortDid(b.bidder_did) }}
+                    {{ onNetwork(shortDid(b.bidder_did), b.home_root, tp) }}
                     <em v-if="b.home_registry_url" class="owo-bid-remote" :title="t('orgWork.remoteTip', 'Cross-registry bidder — an org treasury cannot stage the remote payout; award a local bidder.')">{{ t('orgWork.remote', 'remote') }}</em>
                   </span>
                   <span class="owo-bid-price">{{ fmt(b.price) }}</span>

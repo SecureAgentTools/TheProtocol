@@ -208,7 +208,8 @@ async def test_cross_frame_transfer(rig: FederationTestRig) -> AssertionResult:
     # skipping after the sidecar existed, masking a ROUTING bug (the map keys were
     # wrong) behind a message about a missing sidecar. A CERTIFICATE_VERIFY_FAILED
     # or a connect error on this rail is a real defect and must FAIL, loudly.
-    if st == 503 and "FX pool: reserve read failed" in _body and "404" in _body:
+    # V0687 87-PC: a read of the other side's reserve that fails now says "did not confirm yet" (the old sentence stays for a node not yet rolled)
+    if st == 503 and ("FX pool: reserve read failed" in _body or "did not confirm yet" in _body) and "404" in _body:
         # ⚠ CLASSIFY BY THE REFUSAL SENTENCE, NOT THE STATUS. This particular 503
         # is ABSENT INFRASTRUCTURE, not a broken rail, and calling it a failure
         # makes the suite unactionable. `FX_RATE_MODE=pool` prices a cross-frame

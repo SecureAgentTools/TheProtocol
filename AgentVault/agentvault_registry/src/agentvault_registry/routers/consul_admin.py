@@ -50,6 +50,7 @@ from agentvault_registry.core.base_network_params import (
     LOCKED_PARAMS,
     PARAM_SEVERITY,
 )
+from agentvault_registry.core.peer_credentials import is_partner
 from agentvault_registry.database import get_db
 from agentvault_registry.event_emitter import get_event_emitter
 from agentvault_registry.models import (
@@ -60,6 +61,7 @@ from agentvault_registry.models import (
     REGISTRY_STATE_SINGLETON_ID,
 )
 from agentvault_registry import security
+from agentvault_registry.services import act_words
 import asyncio as _asyncio
 from agentvault_registry.services.diagnostics.probe import get_probe
 from agentvault_registry.services.diagnostics.targets import list_targets as list_diag_targets
@@ -782,8 +784,14 @@ async def _set_check_mode(request: "EnforcementModeWrite", db: AsyncSession, adm
     """V0679 79-CD0: one check's mode. A name no registered check carries is 404; policy_hash (the master's) is 400."""
     from agentvault_registry.services import compliance_checks as cc
     name = str(request.check)
+    kept: Dict[str, str] = {}
+
+    def _keep(previous: str, new: str) -> None:
+        kept["audit_id"] = act_words.keep(db, action="compliance.check_mode_changed", actor=act_words.administrator(admin),
+                                          target_type="compliance_check", target_id=name, words={"reason": request.reason},
+                                          severity="warning", previous_mode=previous, new_mode=new)
     try:
-        previous, new = await cc.set_mode(db, name, request.mode)
+        previous, new = await cc.set_mode(db, name, request.mode, keep=_keep)
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     except ValueError as exc:
@@ -794,7 +802,7 @@ async def _set_check_mode(request: "EnforcementModeWrite", db: AsyncSession, adm
                 event_type="ComplianceEnforcementModeChanged",
                 aggregate_id="system",
                 aggregate_type="Registry",
-                data={"check": name, "previous_mode": previous, "new_mode": new, "reason": request.reason, "changed_by": admin.email,
+                data={"check": name, "previous_mode": previous, "new_mode": new, **kept, "actor_developer_id": admin.id,
                       "enforcement_env_flag": bool(getattr(settings, "FEDERATION_ENFORCEMENT_ACTIVE", False)),
                       "is_central_registry_env_flag": bool(getattr(settings, "IS_CENTRAL_REGISTRY", False))},
                 idempotency_key=f"compliance-check-mode:{name}:{previous}:{new}:{datetime.now(timezone.utc).isoformat()}",
@@ -860,6 +868,9 @@ async def set_mode(
         state.compliance_enforcement_mode = request.mode
         state.compliance_mode_updated_at = datetime.now(timezone.utc)
         state.compliance_mode_updated_by = admin.email
+        audit_id = act_words.keep(db, action="compliance.mode_changed", actor=act_words.administrator(admin),
+                                  target_type="registry", target_id="system", words={"reason": request.reason},
+                                  severity="warning", previous_mode=previous, new_mode=request.mode)
         await db.commit()
         await db.refresh(state)
 
@@ -872,8 +883,8 @@ async def set_mode(
                 data={
                     "previous_mode": previous,
                     "new_mode": request.mode,
-                    "reason": request.reason,
-                    "changed_by": admin.email,
+                    "audit_id": audit_id,
+                    "actor_developer_id": admin.id,
                     "enforcement_env_flag": bool(
                         getattr(settings, "FEDERATION_ENFORCEMENT_ACTIVE", False)
                     ),
@@ -1362,7 +1373,9 @@ async def list_events(
                        ", ".join(f"{u['event_type']} ({u['reason']})" for u in unreadable))
 
     all_events.sort(key=lambda e: str(e.get("timestamp") or ""), reverse=True)
-    out: Dict[str, Any] = {"total": len(all_events[:limit]), "events": all_events[:limit], "unreadable": unreadable}
+    # V0687 87-EV: what was typed in an act is in the audit log, shown beside the event that names its row
+    shown = await act_words.beside(all_events[:limit])
+    out: Dict[str, Any] = {"total": len(shown), "events": shown, "unreadable": unreadable}
     if unreadable and len(unreadable) == len(types):
         # one cause for all of them is said once (the PART 1 rule: state a shared cause ONCE)
         reasons = {u["reason"] for u in unreadable}
@@ -1505,7 +1518,7 @@ async def poll_peer_now(
 # the poller reported a HIGH drift every cycle, "would quarantine" in enforcing mode). The only way to move a baseline
 # was lift-quarantine, which takes a hand-typed hash, no reason, and reports "quarantine lifted" for a peer that was
 # never quarantined. This route makes the peer's CURRENT policy the baseline: read the way the poller reads it, refused
-# unless it is exactly the hash the admin reviewed, with a reason, and recorded on the ledger.
+# unless it is exactly the hash the admin reviewed, with a reason (kept in the audit log), and recorded on the ledger.
 
 BASELINE_ACCEPTED = "admin:accepted"
 
@@ -1515,7 +1528,7 @@ class AcceptBaselineRequest(BaseModel):
         ..., min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$",
         description="The policy hash the admin reviewed (the peer's live hash). Refused when the peer now publishes another.",
     )
-    reason: str = Field(..., min_length=5, max_length=500, description="Why this policy is accepted (kept on the ledger)")
+    reason: str = Field(..., min_length=5, max_length=500, description="Why this policy is accepted (kept in the audit log)")
 
 
 def accept_baseline_on(
@@ -1575,6 +1588,9 @@ async def accept_peer_baseline(
     peer = (await db.execute(select(PeerRegistry).where(PeerRegistry.id == peer_id))).scalar_one_or_none()
     if peer is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"peer {peer_id} not found")
+    if is_partner(peer):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"peer {peer_id} is a registry of a partner network: the poller does not read it, so there is nothing to accept")
     compliance = (await db.execute(
         select(FederatedRegistryCompliance).where(FederatedRegistryCompliance.peer_registry_id == peer_id)
     )).scalar_one_or_none()
@@ -1612,6 +1628,9 @@ async def accept_peer_baseline(
     payload = accept_baseline_on(compliance, data, admin_email=admin.email, reason=request.reason)
     payload["peer_name"] = peer.name
     payload["peer_url"] = peer.base_url
+    audit_id = act_words.keep(db, action="peer.baseline_accepted", actor=act_words.administrator(admin), target_type="peer_registry",
+                              target_id=peer_id, words={"reason": request.reason}, severity="warning",
+                              previous_hash=payload["previous_hash"], new_hash=payload["new_hash"])
     await db.commit()
     ledger_recorded = True
     try:
@@ -1619,7 +1638,8 @@ async def accept_peer_baseline(
             event_type="ComplianceBaselineAccepted",
             aggregate_id=str(peer_id),
             aggregate_type="FederatedRegistry",
-            data=payload,
+            data={**{k: v for k, v in payload.items() if k not in ("reason", "accepted_by")},
+                  "audit_id": audit_id, "actor_developer_id": admin.id},
         )
     except Exception as exc:  # noqa: BLE001
         ledger_recorded = False
@@ -1714,6 +1734,9 @@ async def preview_quarantine(
         if role == "mainframe":
             return PreviewQuarantineRow(**common, would_action="skipped",
                                         detail="this is a mainframe (poller, not polled)")
+        if is_partner(peer):
+            return PreviewQuarantineRow(**common, would_action="skipped",
+                                        detail="a registry of a partner network: the poller does not read it")
         if compliance is None:
             return PreviewQuarantineRow(**common, would_action="skipped",
                                         detail="no baseline yet: the poller records one from the peer's first answer")

@@ -2,25 +2,31 @@
 
 A payment to a payee homed on a frame of a partner root is a currency swap whose second leg leaves that frame's FX reserve, inside the cap
 its ledger gives this frame. Between the hour a payment is promised and the hour it is paid, other moves may use that cap up and the treaty
-may begin to wind down. So the act that makes the promise (treaty_acts; today the A2A authorization) takes a reservation first:
+may begin to wind down. So the act that makes the promise (treaty_acts: an A2A authorization, the award of a Guild order) takes a
+reservation first:
 
   reserve()       asks everything a payout asks before its first leg, by the payout's own functions (routers/teg_integration._partner_frame,
                   _partner_quote), writes the row `asked` and commits it, and then asks the receiving ledger for the room
                   (POST /api/v1/admin/fx/reservation). A refusal or no answer ends the row, and the act does not happen;
   open_in()       the act's own commit turns the row `open`, so a promise and its room exist together or not at all;
   paying_from()   the payout names its promise by act and reference: the row decides the payee, the wallet and the most it may pay;
-  pay()           runs the swap. The row takes the swap's id right before the first leg, the last step that moves nothing, so a row
-                  without one had no leg under it. Then the row is put away as paid, or left as the swap left it;
+  pay()           runs the swap. The row takes the swap's id and what it sends right before the first leg, the last step that moves
+                  nothing, so a row without one had no leg under it. Then the row is put away as paid, or left as the swap left it;
+  credit_of_swap()  asks that ledger what became of a payment nobody heard of again, when an administrator closes it (services/fx_held_close).
+                  One that never arrived can not run any more from then on, and where the act's units are in escrow its room goes on under a
+                  new id, in one step there and in one transaction here: the act decides the payment again;
+  take_back()     before an escrow gives an act's units back (treaty_acts.units_in_escrow): it ends the row in the transaction that claims
+                  the return, so no payout starts from it any more, or says which payout stands against it;
   ledger_pass()   once per licence cycle and partner frame: what this frame still holds and what it gave up. The answer brings that
                   ledger's numbers, what became of each reservation, and how the treaty stands on that side and until when. First it sees to
                   the dead letters of the swaps under its rows (_swap_letters), so that one whose process stopped can be ended as well.
 
 THE STATES: `asked` (written before the ledger is asked; released when no act committed it within ASKED_SECONDS), `open`, `ended` with what
 ended it. A row moves no money and proves no payment: the swap's own ledger rows do. It ends when its payment is settled, released or
-expired (the act's own reconciliation, for A2A services/a2a_cross_root), when that ledger closed it, and when the treaty ended on either side:
-at this frame's sever, when that ledger says so, or when the end date it last named has passed. While that ledger gives no answer, or cannot
-tell how the treaty stands, and named no end, the row stays, and the partners page says when it last answered and what. What became of a swap
-wins over every other end: a row whose swap paid reads `paid`, whatever ended it meanwhile.
+expired (the act's own reconciliation: services/a2a_cross_root, services/guild_cross_root), when that ledger closed it, and when the treaty
+ended on either side: at this frame's sever, when that ledger says so, or when the end date it last named has passed. While that ledger gives
+no answer, or cannot tell how the treaty stands, and named no end, the row stays, and the partners page says when it last answered and what.
+What became of a swap wins over every other end: a row whose swap paid reads `paid`, whatever ended it meanwhile.
 
 THE SWITCH of an act (treaty_acts.mode) decides about new promises: `on` makes them, `closing` pays the ones made, `off` leaves them where they
 are. Nothing here is asked, and no ledger is dialled, while no act is switched on and no row is held.
@@ -35,11 +41,12 @@ import re
 import uuid
 from dataclasses import dataclass
 from decimal import ROUND_UP, Decimal, InvalidOperation
-from typing import Any, Awaitable, Callable, Collection, Dict, Iterable, List, Optional, Tuple
+from typing import Any, AsyncIterator, Awaitable, Callable, Collection, Dict, Iterable, List, Optional, Tuple
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import IntegrityError
 
 from . import treaty_acts
 from .payout_outcome import NO_FUNDS_MOVED
@@ -55,6 +62,7 @@ MAX_IDS = 2000
 PAGE_ROWS = 500
 ASK_TIMEOUT = 15.0
 PASS_SECONDS = 30.0         # what one pass gives the other ledgers: they are asked side by side, each within it
+NO_ROOM_GOES_ON = "the payment under it never arrived, and that ledger runs a version that keeps no room for another one"
 TREATY_ACTIVE, TREATY_WINDING_DOWN, TREATY_ENDED = "active", "winding_down", "ended"   # that ledger's words for the treaty
 
 
@@ -210,8 +218,8 @@ def _refused(status_code: int, sentence: str) -> HTTPException:
 
 async def reserve(db: Any, *, act: str, reference: str, payee_did: str, wallet_did: str, amount: Decimal, actor_did: str) -> Promise:
     """Keep room on the payee's home ledger for one payout of `amount` from `wallet_did`, or refuse (HTTPException: nothing moved and nothing is
-    promised). `reference` names what it will pay (an A2A payment: its token's id). The row is written and committed before that ledger is
-    asked, so an answer that never arrives leaves a row the next list gives back. The act commits it with open_in."""
+    promised). `reference` names what it will pay (an A2A payment: its token's id, a Guild order: its id). The row is written and committed
+    before that ledger is asked, so an answer that never arrives leaves a row the next list gives back. The act commits it with open_in."""
     from ..routers import teg_integration as ti
     from .regulated_transfers import can_mark
     partner_td = await ti._partner_target(db, payee_did)
@@ -219,7 +227,7 @@ async def reserve(db: Any, *, act: str, reference: str, payee_did: str, wallet_d
         raise _refused(409, f"{payee_did} is not homed on a frame of a partner root this registry holds")
     if treaty_acts.mode(act) != treaty_acts.ON:
         raise _refused(403, str(await may_start_refusal(db, act, payee_did, partner_td)))
-    if not can_mark():
+    if not treaty_acts.units_in_escrow(act) and not can_mark():   # the escrow's payouts are no requests: they need no marker
         raise _refused(503, "this registry cannot mark its own settlements (API_KEY_SECRET is unset or too weak), so a payment to another "
                             "network could not be paid from its reservation")
     frame = await ti._partner_frame(db, receiver_did=payee_did, partner_td=partner_td, actor_did=actor_did)
@@ -257,22 +265,36 @@ async def reserve(db: Any, *, act: str, reference: str, payee_did: str, wallet_d
 async def _write_asked(rid: str, *, act: str, reference: str, payee_did: str, wallet_did: str, amount: Decimal, ask: Decimal,
                        frame: Any) -> None:
     """The row, in a commit of its own. A wallet's asked and open reservations of one act never add up to more than it holds: they are
-    written one at a time under the wallet's own lock (an authorization locks no units)."""
+    written one at a time under the wallet's own lock (an authorization locks no units). An act whose units are in escrow already asks no
+    wallet; it asks what an earlier promise under the same reference sent out of the escrow. A second promise is refused while one is asked
+    for or kept."""
     from ..models import Agent
     R = model()
     async with _session() as own:
-        await own.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"cross-root-wallet:{act}:{wallet_did}"})
-        balance = Decimal(str((await own.execute(select(Agent.liquid_balance).where(Agent.did == wallet_did))).scalar_one_or_none() or 0))
-        held = (await own.execute(select(R.amount).where(R.wallet_did == wallet_did, R.act == act, R.state != ENDED))).scalars().all()
-        reserved = sum((Decimal(str(a)) for a in held), Decimal("0"))
-        if reserved + amount > balance:
-            await own.rollback()
-            raise _refused(402, f"Insufficient balance: {plain(balance)} {frame.local_currency} available, {plain(reserved)} of it already "
-                                f"promised to payees on other networks in {len(held)} payment(s), {plain(amount)} {frame.local_currency} "
-                                f"required")
+        if not treaty_acts.units_in_escrow(act):
+            await own.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"cross-root-wallet:{act}:{wallet_did}"})
+            balance = Decimal(str((await own.execute(select(Agent.liquid_balance).where(Agent.did == wallet_did))).scalar_one_or_none() or 0))
+            held = (await own.execute(select(R.amount).where(R.wallet_did == wallet_did, R.act == act, R.state != ENDED))).scalars().all()
+            reserved = sum((Decimal(str(a)) for a in held), Decimal("0"))
+            if reserved + amount > balance:
+                await own.rollback()
+                raise _refused(402, f"Insufficient balance: {plain(balance)} {frame.local_currency} available, {plain(reserved)} of it already "
+                                    f"promised to payees on other networks in {len(held)} payment(s), {plain(amount)} {frame.local_currency} "
+                                    f"required")
         own.add(R(id=rid, act=act, reference=reference, partner_root=frame.stamp["host_root"], partner_frame=frame.trust_domain,
                   payee_did=payee_did, wallet_did=wallet_did, amount=amount, currency=frame.local_currency, reserved_amount=ask,
                   reserved_currency=frame.currency, cross_root=dict(frame.stamp), state=ASKED))
+        try:
+            await own.flush()
+        except IntegrityError:   # uq_cross_root_reservations_live: one asked or open row per act and reference
+            await own.rollback()
+            raise _refused(409, f"Room for {treaty_acts.ACT_LABELS.get(act, act)} {reference} is being asked for right now, or is kept "
+                                f"already. Nothing was changed; try again in a few minutes")
+        if treaty_acts.units_in_escrow(act):   # after the row is written: the earlier ones have all ended by then, and no swap starts under those
+            against = _against(act, reference, await _rows_of(own, act, reference))
+            if against:
+                await own.rollback()
+                raise _refused(409, against)
         await own.commit()
 
 
@@ -322,11 +344,13 @@ def _waits(status_code: int, sentence: str) -> HTTPException:
 
 async def paying_from(act: str, reference: str, *, payee_did: str, wallet_did: str, amount: Decimal, partner_frame: str) -> Any:
     """The open reservation a payout pays from: the one of its act and reference, for this payee on this frame, from this wallet, at least
-    this amount, and with no payout under it whose outcome is not known. Raises otherwise; every refusal says that nothing moved, but the one
-    for a payment that was made already: that one must not read as if it could be made again."""
+    this amount, and with no payout of this payment whose outcome is not known, under this reservation or under one before it. Raises
+    otherwise; every refusal says that nothing moved, but the one for a payment that was made already: that one must not read as if it could be
+    made again."""
     try:
         async with _session() as own:
             row = await newest(own, act, reference)
+            unknown = _sent(await _rows_of(own, act, reference)).swap_id
     except Exception as exc:  # noqa: BLE001 - a row that cannot be read pays nothing
         raise _waits(503, f"The reservation this payment pays from could not be read ({type(exc).__name__})")
     label = treaty_acts.ACT_LABELS.get(act, act)
@@ -338,8 +362,8 @@ async def paying_from(act: str, reference: str, *, payee_did: str, wallet_did: s
         raise _waits(409, f"The reservation for {label} {reference} has ended ({row.reason or 'no reason kept'})")
     if row.state != OPEN:
         raise _waits(409, f"The reservation for {label} {reference} was never confirmed")
-    if row.swap_id:
-        raise _waits(409, f"A payout under the reservation for {label} {reference} ran before (swap {row.swap_id}) and its outcome is not known "
+    if unknown:
+        raise _waits(409, f"A payout under the reservation for {label} {reference} ran before (swap {unknown}) and its outcome is not known "
                           f"yet")
     if (row.payee_did, row.wallet_did, row.partner_frame) != (payee_did, wallet_did, partner_frame):
         raise _waits(403, f"The reservation for {label} {reference} is kept for another payee or another wallet")
@@ -351,31 +375,81 @@ async def paying_from(act: str, reference: str, *, payee_did: str, wallet_did: s
 def assert_served(row: Any, treaty_state: Optional[str]) -> None:
     """The act's switch, for a promise that was made: `on` and `closing` pay it, `off` leaves it where it is."""
     if not treaty_acts.is_served(row.act, treaty_state):
-        raise _waits(403, f"{treaty_acts.ACT_LABELS.get(row.act, row.act)} with another network are switched off on this registry "
-                          f"({treaty_acts.SWITCH_ENV.get(row.act)}): the payment waits")
+        raise _waits(403, f"{treaty_acts.ACT_LABELS.get(row.act, row.act)} with another network {treaty_acts.is_or_are(row.act)} switched off on "
+                          f"this registry ({treaty_acts.SWITCH_ENV.get(row.act)}): the payment waits")
 
 
-async def pay(row: Any, swap: Callable[..., Awaitable[Any]]) -> Any:
-    """Run the payout's swap under this reservation. The swap asks `starting` right before its first leg, and that writes its id on the row,
-    if the row is still open and no other payout runs under it. Until then whatever stops the payment leaves nothing behind. From then on an
-    answer that proves nothing moved takes the id off again and keeps the sentence, so the payment can be tried again; a completed swap ends
-    the row as paid; any other outcome leaves the id there, and no second payout runs until it is known."""
+async def treaty_of(db: Any, row: Any, treaty_state: str, now: _dt.datetime) -> Tuple[Dict[str, Optional[str]], bool]:
+    """({state: active | draining, until}, has that end passed), for the treaty a promise was made under. A treaty winds down when either side
+    ends it, and the earlier end counts. This side's end is its own record's, from the withdrawal on (the frame's verdict `treaty_state` follows
+    with the next licence cycle); the other side's is what its ledger said last."""
+    from ..models import CrossRootLedger
+    from . import federation_licence as fl, partner_treaty
+    ours = partner_treaty.sunset_at((await fl.newest_opt_ins(db)).get(fl.normalize_trust_domain(row.partner_root)))
+    theirs = await db.get(CrossRootLedger, row.partner_frame, populate_existing=True)
+    winds_there = theirs is not None and theirs.treaty_state == TREATY_WINDING_DOWN
+    if ours is None and not winds_there and treaty_state != fl.TREATY_DRAINING:
+        return {"state": "active", "until": None}, False
+    known = sorted(e for e in map(aware, (ours, theirs.treaty_until if winds_there else None)) if e is not None)
+    return {"state": "draining", "until": iso(known[0]) if known else None}, bool(known and known[0] <= now)
+
+
+def past_the_end(row: Any, treaty: Dict[str, Optional[str]]) -> str:
+    return f"This payment can no longer be made: the treaty with {row.partner_root} ended at {treaty['until']}"
+
+
+async def payable(db: Any, act: str, reference: str, *, payee_did: str, wallet_did: str, amount: Decimal, actor_did: str,
+                  noted: bool = True) -> Any:
+    """The reservation a payout can pay from now. An act asks before it claims its payout: refused (HTTPException), whoever pays reads why, the
+    act stays as it is, and the partners page shows what the payment waits for (`noted`; a preview leaves no note). Nothing is dialled. The
+    payout asks the same again (routers/teg_integration._pay_partner_frame)."""
+    from ..routers import teg_integration as ti
+    frame_td = ti._did_issuer_td(payee_did)
+    kept = await paying_from(act, reference, payee_did=payee_did, wallet_did=wallet_did, amount=amount, partner_frame=frame_td)
+    try:
+        frame = await ti._partner_frame(db, receiver_did=payee_did, partner_td=frame_td, actor_did=actor_did, kept=kept)
+        assert_served(kept, frame.treaty_state)
+        treaty, ended = await treaty_of(db, kept, frame.treaty_state, utc_now())
+        if ended:
+            raise HTTPException(status_code=409, detail=f"{past_the_end(kept, treaty)} {NO_FUNDS_MOVED}")
+    except HTTPException as exc:
+        if noted:
+            await note_refusal(kept.id, exc.detail)
+        raise
+    return kept
+
+
+async def pay(row: Any, swap: Callable[..., Awaitable[Any]], *, amount: Optional[Decimal] = None,
+              still: Optional[Callable[[Any], Awaitable[Optional[str]]]] = None) -> Any:
+    """Run the payout's swap under this reservation. The swap asks `starting` right before its first leg, and that writes its id on the row
+    with the `amount` it sends (None: the whole amount), if the row is still open and no other payout runs under it. Until then whatever stops
+    the payment leaves nothing behind. From then on an answer that proves nothing moved takes the id off again and keeps the sentence, so the
+    payment can be tried again; a completed swap ends the row as paid; any other outcome leaves the id there, and no second payout runs until
+    it is known.
+
+    `still` is the act's own last question, asked with the session that writes the swap's id: None when what claimed this payout still stands
+    (the act locks its own row, so nothing decides it otherwise before the id is written), else why it does not. A payment that stood still for
+    long is thereby not made after its act was decided another way."""
     from . import payout_outcome as po
     R = model()
     swap_id, started = str(uuid.uuid4()), False
 
     async def starting() -> None:
         nonlocal started
+        why, written = None, False
         try:
             async with _session() as own:
-                done = await own.execute(update(R).where(R.id == row.id, R.state == OPEN, R.swap_id.is_(None)).values(
-                    swap_id=swap_id, swap_at=utc_now(), last_refusal=None).execution_options(synchronize_session=False))
-                await own.commit()
+                why = await still(own) if still is not None else None
+                if why is None:
+                    done = await own.execute(update(R).where(R.id == row.id, R.state == OPEN, R.swap_id.is_(None)).values(
+                        swap_id=swap_id, swap_at=utc_now(), swap_amount=amount, last_refusal=None).execution_options(synchronize_session=False))
+                    written = done.rowcount == 1
+                    await own.commit()
         except Exception as exc:  # noqa: BLE001 - it may be written all the same, and no leg follows
             await free(row.id, swap_id, f"it could not be started ({type(exc).__name__})")
             raise _waits(503, f"The reservation this payment pays from could not be written ({type(exc).__name__})")
-        if done.rowcount != 1:
-            raise _waits(409, "Another payout under this reservation is running, or it has just ended")
+        if not written:
+            raise _waits(409, why or "Another payout under this reservation is running, or it has just ended")
         started = True
 
     try:
@@ -427,7 +501,8 @@ async def free(rid: str, swap_id: str, why: Any) -> bool:
     try:
         async with _session() as own:
             done = await own.execute(update(R).where(R.id == rid, R.swap_id == swap_id)   # an ended row too: its swap moved nothing
-                                     .values(swap_id=None, swap_at=None, last_refusal=said).execution_options(synchronize_session=False))
+                                     .values(swap_id=None, swap_at=None, swap_amount=None, last_refusal=said)
+                                     .execution_options(synchronize_session=False))
             if done.rowcount == 1:
                 await own.execute(_held_letters(D.route_id == swap_id).values(
                     status="closed", resolved_at=now, closed_at=now, closed_by="the swap itself", closed_reason=said[:300],
@@ -437,6 +512,27 @@ async def free(rid: str, swap_id: str, why: Any) -> bool:
         logger.error("[cross-root] swap %s moved nothing and could not be taken off reservation %s: %s", swap_id, rid, type(exc).__name__)
         return False
     return done.rowcount == 1
+
+
+async def came_back(db: Any, act: str) -> AsyncIterator[Tuple[str, str]]:
+    """The payments of an act whose swap's units came back: its dead letter was closed with nothing owed, or refunded. The swap leaves its row;
+    then (its reference, why) is handed to the act, one payment at a time.
+
+    V0687 87-TG: an act whose units are in escrow decides the payment again, so its room stays. A swap that stopped at its first or its refund
+    leg has no credit that could still run: its own row stays open. About a credit that ledger was asked: it closed that row, and the room goes
+    on under another one (credit_of_swap). Every other payment ends with its swap: its row ends first, so nothing pays from it again."""
+    from sqlalchemy import or_
+    from ..models import FxRouteDeadLetter as D
+    R = model()
+    back = (await db.execute(select(R.id, R.reference, R.swap_id, D.status, D.closed_reason, D.swap_stage).join(D, D.route_id == R.swap_id).where(
+        R.act == act, or_(R.state != ENDED, R.reason.is_distinct_from(PAID)), D.status.in_(("closed", "refunded")))
+        .limit(PAGE_ROWS))).all()
+    for rid, reference, swap_id, state, reason, stage in back:
+        why = f"swap {swap_id} was {'closed with nothing owed' if state == 'closed' else 'refunded to the payer'}" + (f" ({reason})" if reason else "")
+        if not (treaty_acts.units_in_escrow(act) and stage in ("lock", "refund")):
+            await end(rid, why)   # before the swap leaves it: nothing pays from it again
+        if await free(rid, swap_id, why):
+            yield reference, why
 
 
 async def note_refusal(rid: str, why: Any) -> None:
@@ -483,7 +579,8 @@ async def _swap_letters() -> None:
     async with _session() as db:
         await _delivered(db)
         await db.commit()
-        stopped = (await db.execute(select(R.id, R.swap_id, R.swap_at, R.partner_frame, R.payee_did, R.wallet_did, R.amount, R.currency, R.cross_root)
+        sent = func.coalesce(R.swap_amount, R.amount)   # what the swap took: a refund returns that, and no more
+        stopped = (await db.execute(select(R.id, R.swap_id, R.swap_at, R.partner_frame, R.payee_did, R.wallet_did, sent, R.currency, R.cross_root)
                                     .where(R.swap_id.is_not(None), R.swap_at < utc_now() - _dt.timedelta(seconds=SWAP_SECONDS),
                                            R.reason.is_distinct_from(PAID), ~select(D.id).where(D.route_id == R.swap_id).exists())
                                     .order_by(R.swap_at).limit(PAGE_ROWS))).all()
@@ -510,6 +607,70 @@ async def give_up(db: Any, act: str, reference: str, why: str) -> None:
     R = model()
     await db.execute(update(R).where(R.act == act, R.reference == reference, R.state == OPEN, R.swap_id.is_(None))
                      .values(state=ENDED, reason=_clean(why, 400), ended_at=utc_now()).execution_options(synchronize_session=False))
+
+
+# -- an act whose units are in escrow ----------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Sent:
+    """What the payouts of one promise took out of the escrow, by their reservations."""
+    paid: Decimal                    # what a swap that paid its payee sent
+    swap_id: Optional[str]           # a swap whose outcome is not known: its units may be with the payee or may come back
+    under_way: Decimal               # what that one sent
+
+    @property
+    def gone(self) -> Decimal:
+        """What the escrow can not count on."""
+        return self.paid + self.under_way
+
+
+async def _rows_of(db: Any, act: str, reference: str, *, locked: bool = False) -> List[Any]:
+    """Every reservation this payment ever had, the oldest first: a new treaty may keep room for a payment whose first room ended."""
+    R = model()
+    stmt = select(R).where(R.act == act, R.reference == reference).order_by(R.created_at, R.id).execution_options(populate_existing=True)
+    return list((await db.execute(stmt.with_for_update() if locked else stmt)).scalars().all())
+
+
+def _sent(rows: Iterable[Any]) -> Sent:
+    took = {True: Decimal("0"), False: Decimal("0")}
+    unknown = None
+    for row in rows:
+        paid = row.state == ENDED and row.reason == PAID
+        if paid or row.swap_id:
+            took[paid] += Decimal(str(row.swap_amount if row.swap_amount is not None else row.amount))
+            unknown = unknown if paid else row.swap_id
+    return Sent(paid=took[True], swap_id=unknown, under_way=took[False])
+
+
+async def sent(db: Any, act: str, reference: str) -> Sent:
+    """What left the escrow for this payment through a swap. The escrow's own legs do not show it: the swap's first leg is under its own key."""
+    return _sent(await _rows_of(db, act, reference))
+
+
+def _against(act: str, reference: str, rows: Iterable[Any]) -> Optional[str]:
+    """Why the escrow's units for this payment may not be promised again or given back: a payout under an earlier promise was made, or its
+    outcome is not known. None when nothing left the escrow."""
+    gone, label = _sent(rows), treaty_acts.ACT_LABELS.get(act, act)
+    if gone.swap_id:
+        return (f"A payout of {label} {reference} to another network ran (swap {gone.swap_id}) and its outcome is not known yet: its units may be "
+                f"with the payee")
+    return f"{label} {reference} was paid to another network already ({plain(gone.paid)})" if gone.paid else None
+
+
+async def take_back(db: Any, act: str, reference: str, why: str) -> Optional[str]:
+    """Before an escrow gives units back: end every reservation of this payment, in the transaction that claims the return, so that no payout
+    starts from one any more (pay's `starting` finds it ended). Returns None, or what stands against the return (_against). Then nothing is
+    ended and the caller claims nothing."""
+    rows = await _rows_of(db, act, reference, locked=True)
+    against = _against(act, reference, rows)
+    if against:
+        return against
+    now = utc_now()
+    for row in rows:
+        if row.state != ENDED:
+            row.state, row.reason, row.ended_at = ENDED, _clean(why, 400), now
+    await db.flush()
+    return None
 
 
 # -- what that ledger says, once per cycle -----------------------------------------------------------------------------------------------
@@ -621,7 +782,7 @@ async def ledger_pass(*, whole: bool = True) -> Dict[str, Any]:
 
 
 # the acts whose payouts go through a reservation in this build: the ones this registry tells its ledger it serves (acts_on)
-PAID_ACTS: Tuple[str, ...] = (treaty_acts.A2A,)
+PAID_ACTS: Tuple[str, ...] = (treaty_acts.A2A, treaty_acts.GUILD)
 
 
 def acts_on() -> List[str]:
@@ -673,10 +834,11 @@ def _credited(swap_id: str, one: Dict[str, Any]) -> bool:
     return str(one.get("move") or "") == ti.swap_leg_keys(swap_id)["credit"]
 
 
-async def _apply(frame: str, said: Dict[str, Any], owed: Collection[str], was_open: Collection[str]) -> Dict[str, Any]:
+async def _apply(frame: str, said: Dict[str, Any], owed: Collection[str], was_open: Collection[str],
+                 goes_on: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """Put a ledger's answer on the rows (_rows_say), and the treaty's end on that side on all of them: it ends them, or is kept on them."""
     R = model()
-    counts = await _rows_say(frame, _named(said), owed, was_open)
+    counts = await _rows_say(frame, _named(said), owed, was_open, goes_on)
     treaty = said.get("treaty") if isinstance(said.get("treaty"), dict) else {}
     state, until = str(treaty.get("state") or ""), _when(treaty.get("until"))
     if state == TREATY_ENDED:
@@ -693,7 +855,32 @@ async def _apply(frame: str, said: Dict[str, Any], owed: Collection[str], was_op
     return counts
 
 
-async def _rows_say(frame: str, named: Dict[str, Dict[str, Any]], owed: Collection[str], was_open: Collection[str]) -> Dict[str, Any]:
+def _ended_there(frame: str) -> str:
+    """How the reason of a row begins that this frame's ledger ended."""
+    return f"closed by the ledger of {frame}: "
+
+
+def goes_on_as(rid: str, swap_id: str) -> str:
+    """The id under which the room of a reservation goes on when the payout `swap_id` under it never arrived. It is made from the two, so the same
+    question names the same one again."""
+    return f"crr_{uuid.uuid5(uuid.NAMESPACE_OID, f'{rid} {swap_id}').hex}"
+
+
+async def _go_on(db: Any, row: Any, rid: str) -> None:
+    """Keep the room of a row that has just ended under its new id, in the transaction that ended it: the payment it was promised for can be made
+    again. Not when it is kept already."""
+    from sqlalchemy import or_
+    R = model()
+    await db.flush()     # its end first: one row of a payment is open at a time
+    if (await db.execute(select(R.id).where(or_(R.id == rid, (R.act == row.act) & (R.reference == row.reference) & (R.state != ENDED))).limit(1))).first():
+        return
+    db.add(R(id=rid, act=row.act, reference=row.reference, partner_root=row.partner_root, partner_frame=row.partner_frame, payee_did=row.payee_did,
+             wallet_did=row.wallet_did, amount=row.amount, currency=row.currency, reserved_amount=row.reserved_amount,
+             reserved_currency=row.reserved_currency, cross_root=dict(row.cross_root), state=OPEN, opened_at=utc_now(), treaty_until=row.treaty_until))
+
+
+async def _rows_say(frame: str, named: Dict[str, Dict[str, Any]], owed: Collection[str], was_open: Collection[str],
+                    goes_on: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """What a ledger says of reservations, on their rows: paid and closed ones end, an ended one it no longer holds is confirmed. `was_open`: the
     rows that were open when the list was written: one that ledger does not know yet may have been placed, and its act committed, while the list
     was on its way. A row that ends with a swap under it is named once more by the next list: the swap may have been on its way when that ledger
@@ -701,7 +888,12 @@ async def _rows_say(frame: str, named: Dict[str, Dict[str, Any]], owed: Collecti
 
     Its word `paid` settles a payment, so it counts only where this frame does not know better: the swap has ended with its credit's outcome not
     known (its dead letter is still held at the credit), and the move named is that credit. A swap that runs puts its own end on the row. Any
-    other `paid` for a row with a swap changes nothing, and one this frame knows to be wrong is an error in the log."""
+    other `paid` for a row with a swap changes nothing, and one this frame knows to be wrong is an error in the log.
+
+    `goes_on`: the ids under which that ledger was asked to let the room of a row go on (credit_of_swap). A row it closed for that goes on here
+    too, also when an earlier answer that said so was lost and its list ended the row meanwhile. Where that ledger closed the other one since,
+    the row says why. Where it says nothing of the other one, it runs an earlier version, which keeps no room for a payment that never arrived:
+    the row says that."""
     from ..models import FxRouteDeadLetter as D
     from .fx_held_close import HELD_PHASE
     R = model()
@@ -735,11 +927,20 @@ async def _rows_say(frame: str, named: Dict[str, Dict[str, Any]], owed: Collecti
                         logger.error("[cross-root] %s says that reservation %s was paid, and no payout of it was made here", frame, row.id)
             elif state == "paid":
                 logger.error("[cross-root] %s says that reservation %s was paid, and no payout of it ran here", frame, row.id)
-                _end(row, f"closed by the ledger of {frame}: it says that a payment was made under it, and none was made from here", "closed")
+                _end(row, f"{_ended_there(frame)}it says that a payment was made under it, and none was made from here", "closed")
             elif state == "closed":
-                _end(row, f"closed by the ledger of {frame}: {_clean(named[row.id].get('reason'), 200) or 'no reason given'}", "closed")
+                _end(row, f"{_ended_there(frame)}{_clean(named[row.id].get('reason'), 200) or 'no reason given'}", "closed")
             elif state == "unknown" and row.state == OPEN and row.id in was_open:
-                _end(row, f"closed by the ledger of {frame}: it keeps none under this id", "closed")
+                _end(row, f"{_ended_there(frame)}it keeps none under this id", "closed")
+            again = (goes_on or {}).get(row.id)
+            if again and state == "closed" and str(row.reason).startswith(_ended_there(frame)):
+                then = named.get(again)
+                if then is None:
+                    row.reason = _clean(f"{_ended_there(frame)}{_clean(named[row.id].get('reason'), 80) or 'no reason given'}; {NO_ROOM_GOES_ON}", 400)
+                elif then.get("state") == OPEN:
+                    await _go_on(db, row, again)
+                elif then.get("state") == "closed":
+                    row.reason = _clean(f"{_ended_there(frame)}{_clean(then.get('reason'), 200) or 'no reason given'}", 400)
         await db.flush()
         await _delivered(db, frame)
         await db.commit()
@@ -760,7 +961,10 @@ async def credit_of_swap(swap_id: str) -> Optional[Dict[str, Any]]:
     """What became of the credit of a swap that paid from a reservation, asked on the ledger that made it or not, in the words of
     services/fx_held_close.read_teg_leg: moved | in_flight | not_run | unreadable. None for a swap that names none: a partner root's frame is
     asked about its reservations alone. The question gives the reservation back, so a credit that did not run cannot run any more, and the
-    answer goes on the row as any other does."""
+    answer goes on the row as any other does.
+
+    V0687 87-TG: where the units are in escrow the payment is decided again once they are back, also while the treaty winds down, when no new room
+    is given. So the question names a new id too: that ledger closes the reservation and lets its room go on under it, in one step."""
     from ..routers import teg_integration as ti
     R = model()
     try:
@@ -772,9 +976,13 @@ async def credit_of_swap(swap_id: str) -> Optional[Dict[str, Any]]:
     if row is None:
         return None
     who = {"reservation_id": row.id}
+    goes_on = {}
+    if treaty_acts.units_in_escrow(row.act) and (row.state == OPEN or str(row.reason).startswith(_ended_there(row.partner_frame))):
+        goes_on = {row.id: goes_on_as(row.id, swap_id)}     # not for a row that this registry ended: its treaty is over here
     try:
         base = await ti._partner_teg_checked(row.partner_frame)
-        resp = await ti._partner_teg_post(base, LIST_PATH, {"close": [row.id], "holds": None}, timeout=ASK_TIMEOUT)
+        resp = await ti._partner_teg_post(base, LIST_PATH, {"close": [row.id], "holds": None, **({"renew": goes_on} if goes_on else {})},
+                                          timeout=ASK_TIMEOUT)
     except HTTPException as exc:
         return {"answer": "unreadable", "why": why_of(exc.detail, 300), **who}
     except Exception as exc:  # noqa: BLE001
@@ -790,7 +998,10 @@ async def credit_of_swap(swap_id: str) -> Optional[Dict[str, Any]]:
         return {"answer": "unreadable", "why": f"the ledger of {row.partner_frame} says paid of the reservation the credit paid from, and names "
                                                f"another move than that credit", **who}
     await _keep_answer(row.partner_frame, said)
-    await _apply(row.partner_frame, said, {row.id}, {row.id})
+    await _apply(row.partner_frame, said, {row.id}, {row.id}, goes_on)
+    again = goes_on.get(row.id)
+    if (_named(said).get(again) or {}).get("state") == OPEN:
+        who["goes_on_as"] = again
     return {"answer": answer, "executions": [], "move": one.get("move"), **who}
 
 
@@ -876,32 +1087,46 @@ async def own_ledger_peers() -> Dict[str, Dict[str, Any]]:
     return {str(p.get("trust_domain") or "").strip().lower(): p for p in _json(resp).get("peers") or [] if isinstance(p, dict)}
 
 
+def _names(frames: Collection[str]) -> List[str]:
+    return sorted({str(f or "").strip().lower() for f in frames} - {""})
+
+
+def count_theirs(peers: Dict[str, Any], frames: Collection[str], act: str) -> int:
+    """How many these frames have promised to payees here: what they hold open on this frame's ledger (`peers`: own_ledger_peers). Raises when
+    that could not be read."""
+    count = 0
+    for name in _names(frames):
+        entry = peers.get(name)
+        if entry is None or "open" not in entry:   # no cap on this ledger, or one that keeps no reservations yet: nothing is open here
+            continue
+        if not isinstance(entry.get("open"), list):
+            raise RuntimeError(f"the open reservations of {name} could not be read")
+        count += sum(1 for one in entry["open"] if isinstance(one, dict) and one.get("act") == act)
+    return count
+
+
 async def count_open(db: Any, frames: Collection[str], act: str) -> int:
     """How many promised payouts of an act are open toward these frames, in both directions: this frame's own asked and open rows, with the ended
     ones whose swap's outcome is not known, and the reservations these frames hold open on this frame's ledger. Raises when either cannot be
     read: an unread count never ends a treaty early."""
     from sqlalchemy import and_, or_
     R = model()
-    names = sorted({str(f or "").strip().lower() for f in frames} - {""})
+    names = _names(frames)
     if not names:
         return 0
     unknown = and_(R.swap_id.is_not(None), R.reason.is_distinct_from(PAID))
     ours = len((await db.execute(select(R.id).where(R.partner_frame.in_(names), R.act == act, or_(R.state != ENDED, unknown)))).all())
-    peers = await own_ledger_peers()
-    theirs = 0
-    for name in names:
-        entry = peers.get(name)
-        if entry is None or "open" not in entry:   # no cap on this ledger, or one that keeps no reservations yet: nothing is open here
-            continue
-        if not isinstance(entry.get("open"), list):
-            raise RuntimeError(f"the open reservations of {name} could not be read")
-        theirs += sum(1 for one in entry["open"] if isinstance(one, dict) and one.get("act") == act)
-    return ours + theirs
+    return ours + count_theirs(await own_ledger_peers(), names, act)
 
 
 async def count_open_a2a(db: Any, frames: Collection[str]) -> int:
     """treaty_acts.OPEN_ITEM_COUNTERS' counter for A2A payments."""
     return await count_open(db, frames, treaty_acts.A2A)
+
+
+async def count_open_guild(db: Any, frames: Collection[str]) -> int:
+    """treaty_acts.OPEN_ITEM_COUNTERS' counter for Guild work: the awarded orders whose payout is promised, on either side."""
+    return await count_open(db, frames, treaty_acts.GUILD)
 
 
 def inbound_for_page(entry: Any, *, currency: str, window_hours: Any) -> Optional[Dict[str, Any]]:
@@ -923,7 +1148,7 @@ async def outbound_for_page(db: Any, frames: Collection[str]) -> Dict[str, Dict[
     from ..models import A2APaymentAuthorization as T, CrossRootLedger as L
     from ..routers import teg_integration as ti
     R = model()
-    names = sorted({str(f or "").strip().lower() for f in frames} - {""})
+    names = _names(frames)
     if not names:
         return {}
     said = {one.trust_domain: one for one in (await db.execute(select(L).where(L.trust_domain.in_(names)))).scalars().all()}
@@ -956,7 +1181,7 @@ def iso(value: Any) -> Optional[str]:
 
 
 __all__ = ["ASKED", "OPEN", "ENDED", "PAID", "PAID_ACTS", "acts_on", "margin_pct", "work_share_pct", "act_share_pct", "most", "plain",
-           "partner_frame_of", "may_start_refusal", "Promise", "reserve", "open_in", "end", "newest", "paying_from", "assert_served", "pay",
-           "free", "note_refusal", "settling", "give_up", "model", "aware", "iso", "utc_now", "why_of",
-           "ledger_pass", "credit_of_swap", "end_frames", "give_back_before_sever", "own_ledger_peers", "count_open", "count_open_a2a", "inbound_for_page",
-           "outbound_for_page", "TransferCommitment"]
+           "partner_frame_of", "may_start_refusal", "Promise", "reserve", "open_in", "end", "newest", "paying_from", "assert_served", "treaty_of",
+           "past_the_end", "payable", "pay", "free", "came_back", "note_refusal", "settling", "give_up", "Sent", "sent", "take_back", "model",
+           "aware", "iso", "utc_now", "why_of", "ledger_pass", "credit_of_swap", "end_frames", "give_back_before_sever", "own_ledger_peers", "count_theirs",
+           "count_open", "count_open_a2a", "count_open_guild", "inbound_for_page", "outbound_for_page", "TransferCommitment"]

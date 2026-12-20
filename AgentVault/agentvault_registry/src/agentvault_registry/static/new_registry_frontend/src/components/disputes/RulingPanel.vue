@@ -109,6 +109,10 @@ const moneyLines = computed<string[]>(() => {
     if (!m.moves) return [m.why || t('disputesView.v2.noMoney', 'This ruling moves no money.')]
     const lines = [tp('disputesView.v2.guildSplit', 'The order\'s escrow ({escrow}): the worker gets {worker}, the poster gets {poster}. No fee.',
       { escrow: amt(m.escrow) + cur, worker: amt(m.worker_gets) + cur, poster: amt(m.poster_gets) + cur })]
+    if (m.worker_network) lines.push(tp('disputesView.v2.guildShareNetwork', 'The worker is on another network ({network}): its part is paid there in that network\'s unit, at the rate on the day of the payment, less the exchange fee.',
+      { network: m.worker_network }))
+    else if (m.worker_home) lines.push(tp('disputesView.v2.guildShareAway', 'The worker is on another registry, {home}: this registry\'s market sends the share there, and it arrives in that registry\'s unit, less the transfer\'s fee.',
+      { home: m.worker_home }))
     if (m.stake) lines.push(tp('disputesView.v2.collateral', 'The worker\'s collateral ({amount}) goes to {to}.', { amount: amt(m.stake.amount) + cur, to: m.stake.goes_to }))
     if (!isGuildHandedIn(m)) lines.push(t('disputesView.v2.nothingHandedIn', 'Nothing was handed in.'))
     return lines

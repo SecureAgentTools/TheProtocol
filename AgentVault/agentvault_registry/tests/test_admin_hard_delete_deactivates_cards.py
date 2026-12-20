@@ -16,11 +16,12 @@ import pytest
 from agentvault_registry import schemas
 from agentvault_registry.background_tasks import reactor_helpers
 from agentvault_registry.routers import admin_agents
+from tests._doubles import Keeping
 
 DID = "did:theprotocol:6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
 
 
-class _Db:
+class _Db(Keeping):
     """The hard delete's reads: the agent, its active stakes, its open disputes, and its active cards."""
 
     def __init__(self):
@@ -49,9 +50,14 @@ class _Db:
 
 @pytest.mark.asyncio
 async def test_a_hard_delete_deactivates_the_agents_cards_in_its_transaction(monkeypatch):
+    told = []
+
     async def _quiet(*_a, **_k):
         return None
-    monkeypatch.setattr(admin_agents, "_emit_admin_action", _quiet)
+
+    async def _emit(**kw):
+        told.append(kw)
+    monkeypatch.setattr(admin_agents, "_emit_admin_action", _emit)
     monkeypatch.setattr(reactor_helpers, "dispatch_webhook_event", _quiet)
     db = _Db()
     answer = await admin_agents.hard_delete_agent(
@@ -61,3 +67,8 @@ async def test_a_hard_delete_deactivates_the_agents_cards_in_its_transaction(mon
     assert db.deleted == [db.agent] and db.commits == 1
     assert len(db.card_queries) == 1 and DID in db.card_queries[0]     # the agent's own cards, active ones
     assert "2 card(s) deactivated" in answer.message
+    # V0687 87-EV: what was typed is a row of the audit log, in the same transaction, and the event names it
+    assert [(k["action"], k["target"], k["words"], k["commits"]) for k in db.kept] == [
+        ("admin.agent.deleted", ("agent", DID), {"reason": "MCP tester: its own agent, removed"}, 0)]
+    assert [(t["event_type"], t["data"]["audit_id"]) for t in told] == [("AgentHardDeleted", db.kept[0]["id"])]
+    assert "MCP tester" not in repr(told)

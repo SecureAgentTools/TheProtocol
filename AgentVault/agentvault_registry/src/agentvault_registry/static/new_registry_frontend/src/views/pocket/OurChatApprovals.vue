@@ -48,8 +48,12 @@
       </header>
       <p v-if="late" class="oca-late" role="status" data-testid="oca-late" :data-mine="late.mine ? '1' : '0'"
          :data-decision="late.decision">{{ lateText }}</p>
+      <!-- V0687 87-FP2: the sentence is about the request a link named, which is not in the list any more; it says WHICH one (the
+           title the record gives), so it never reads as being about the request listed under it -->
       <p v-if="focusGone && !late" class="oca-gone" data-testid="oca-gone">
-        {{ t('ourstate.approvals.notWaiting', 'This request no longer waits for a decision: its decision, or its expiry, is in the thread.') }}</p>
+        {{ goneTitle
+          ? tp('ourstate.approvals.notWaitingNamed', '“{title}” no longer waits for a decision: its decision, or its expiry, is in the thread.', { title: goneTitle })
+          : t('ourstate.approvals.notWaiting', 'This request no longer waits for a decision: its decision, or its expiry, is in the thread.') }}</p>
       <p v-if="!canDecide && shown.length" class="oca-who" data-testid="oca-not-decider">
         {{ t('ourstate.approvals.whoDecides', "The organization's owner or a named approver decides these.") }}</p>
       <ul v-if="listed.length" class="oca-list">
@@ -82,7 +86,8 @@
               <Icon name="mdi:clock-outline" /> {{ leftText(a) }}</span>
           </div>
           <!-- V0652 (ab): a choice is one tap on one of its options (or none of them); an approval is approve or deny -->
-          <div v-if="canDecide && isChoice(a)" class="oca-actions oca-choices" :data-testid="`oca-choices-${a.id}`">
+          <!-- V0687 87-FP2: a request past its expiry shows no Approve or Deny (nor options): it says "expired" and leaves with the next read -->
+          <div v-if="canDecide && isChoice(a) && !isExpired(a, now)" class="oca-actions oca-choices" :data-testid="`oca-choices-${a.id}`">
             <button v-for="(o, i) in a.options || []" :key="i" type="button" class="oca-btn oca-option"
                     :data-testid="`oca-option-${a.id}-${i}`"
                     :disabled="isExpired(a, now) || busyIds.has(a.id)" @click="choose(a.id, i)">{{ o }}</button>
@@ -93,7 +98,7 @@
           <ol v-else-if="isChoice(a)" class="oca-option-list" data-testid="oca-option-list">
             <li v-for="(o, i) in a.options || []" :key="i">{{ o }}</li>
           </ol>
-          <div v-else-if="canDecide" class="oca-actions">
+          <div v-else-if="canDecide && !isExpired(a, now)" class="oca-actions">
             <button type="button" class="oca-btn oca-approve" :data-testid="`oca-approve-${a.id}`"
                     :disabled="isExpired(a, now) || busyIds.has(a.id)" @click="approve(a.id)">
               <Icon name="mdi:check" /> {{ t('ourstate.approvals.approve', 'Approve') }}</button>
@@ -106,7 +111,7 @@
       <p v-if="lastError" class="oca-error" role="alert" data-testid="oca-error">{{ lastError }}</p>
     </template>
     <StepUpConfirm :show="!!stepUp" :challenge="stepUp?.challenge || null" :busy="busyIds.size > 0 || signing"
-                   :error="signError" :can-sign-here="device.canSign.value" :approvals-door="inPocket && device.known.value"
+                   :error="signError" :can-sign-here="device.canSign.value" :look-first="device.mayHoldKey.value" :approvals-door="inPocket && device.known.value"
                    :title="t('ourstate.approvals.confirmTitle', 'Confirm this decision')"
                    :lead="t('ourstate.approvals.confirmLead', 'This room asks for a confirmation on your phone before an approval counts.')"
                    :denied-text="t('ourstate.approvals.confirmDenied', 'You declined on your phone. Nothing was decided.')"
@@ -124,6 +129,7 @@ import ApprovalPlanSteps from '@/components/ourstate/ApprovalPlanSteps.vue'   //
 import { isPlan } from '@/services/chat/approvalPlans'
 import StepUpConfirm from '@/components/membership/StepUpConfirm.vue'
 import { useChatApprovals } from '@/composables/useChatApprovals'
+import { chatApi } from '@/services/api/chat'   // V0687 87-FP2: the record of a request that left the list
 import { useThisDeviceApproval } from '@/composables/useThisDeviceApproval'   // V0683 83-PC
 import { askedByMember, didTail, isChoice, isExpired, leftParts, secondsLeft, shortSha, type ApprovalItem } from '@/services/chat/approvals'
 import { pinMore, pinStart, pinnedFirst, type PinView } from '@/services/chat/approvalsPin'
@@ -210,6 +216,21 @@ const rootEl = ref<HTMLElement | null>(null)
 const focusGone = computed(() => !!props.focusId && loaded.value && !readFailed.value
   && !shown.value.some((a) => a.id === props.focusId))
 watch(() => props.focusId, (v) => { if (v) void refresh() })
+/* V0687 87-FP2: the request a link named has left the list: read its record once for its title, so the sentence says which one
+   it is about (a list under it may hold another request that still waits). No title: the sentence without one stands. */
+const goneTitle = ref('')
+watch([focusGone, () => props.focusId], async ([gone, id]) => {
+  goneTitle.value = ''
+  if (!gone || !id) return
+  try {
+    const rec: any = await chatApi.getApproval(props.token, id)
+    if (props.focusId === id && typeof rec?.title === 'string' && rec.title.trim()) goneTitle.value = rec.title.trim()
+  } catch { /* the sentence without a title stands */ }
+}, { immediate: true })
+/* V0687 87-FP2: a request that expires while it is on screen shows no buttons from that second, and the panel reads again once so
+   the registry's answer (not this clock's) decides whether it leaves. A read that finds it still listed does not start another. */
+const expiredShown = computed(() => shown.value.filter((a) => isExpired(a, now.value)).length)
+watch(expiredShown, (n, was) => { if (n > was) void refresh() })
 watch([() => props.focusId, () => shown.value.length], async () => {
   if (!props.focusId) return
   await nextTick()

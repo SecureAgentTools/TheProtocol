@@ -120,8 +120,8 @@ LEFT_OUT = "origin_surface <> 'guild'"     # a sweep's own read passes such cont
 SWEEPS = {"background_tasks/contract_reaper.py::_sweep_stuck_releasing", "background_tasks/contract_reaper.py::_sweep_deadline_disputes",
           "background_tasks/contract_reaper.py::_sweep_owed_payouts", "services/funds_hold.py::_redrive_ruling_splits"}
 # the escrow's own rail and what else it pays (an order, a template, a bond, a workflow); anywhere else a payout is taken for a contract's
-PAYS_MORE = {"services/escrow.py", "services/guild_escrow.py", "services/reputation_bond.py", "services/workflow_templates.py",
-             "routers/guild.py", "routers/org_commission.py", "routers/contract_templates.py", "background_tasks/guild_order_reaper.py"}
+PAYS_MORE = {"services/escrow.py", "services/escrow_end.py", "services/guild_escrow.py", "services/reputation_bond.py", "services/workflow_templates.py",
+             "services/held_payout.py", "routers/guild.py", "routers/contract_templates.py", "background_tasks/guild_order_reaper.py"}
 
 VALUE = "\x00"                             # stands where a value is put into a string
 TABLE = r'(?:ONLY )?(?:public\.)?"?(contracts|contract_milestones|contract_events)"?(?![\w.])'
@@ -147,7 +147,7 @@ EXEMPT = {
     "services/contract_settlement.py::claim_release": ("notes the claim of a release, whose callers are read here", "trail"),
     "services/contract_settlement.py::claim_end": ("notes the claim of an end, whose callers are read here", "trail"),
     "services/contract_settlement.py::_pay_legs": (
-        "the legs of the three that pay, behind their check: to a payee here, or to the gateway for one on another registry", "2 a leg"),
+        "the legs of the three that pay, behind their check", "2 a leg"),
     "services/contract_settlement.py::_release_stopped": ("the end of a release that stopped, behind its check", "contract_milestones.status, trail"),
     "services/contract_settlement.py::_pay_end": ("the refund's and the split's payout, behind their check", "_pay_legs, contract_milestones.status, 2 trail"),
     "services/guild_contract_mirror.py::_ensure_contract": (
@@ -259,11 +259,11 @@ def scan(source: str, rel: str) -> Dict[str, dict]:
                 asks.append(Act(n.lineno, name, way, row(n, ASKS[name])))
             elif name == "audit" and (receiver in spine or (rel == HOME and receiver is None)):
                 acts.append(Act(n.lineno, "trail", way))
-            elif name == "escrow_payout" and a_contracts:
+            elif name in ("escrow_payout", "pay_legs") and a_contracts:
                 acts.append(Act(n.lineno, "a leg", way))
         for n, way in nodes:
             named = n.value if isinstance(n, ast.Constant) else _name(n) if id(n) not in called else ""
-            if named in {*SETTLES, "escrow_payout"}:
+            if named in {*SETTLES, "escrow_payout", "pay_legs"}:
                 acts.append(Act(n.lineno, f"{named}, handed on", way))
         for n, way, t in said:
             written = _writes(t)
@@ -362,7 +362,7 @@ def test_the_settlements_helpers_run_behind_the_functions_that_ask():
 
 
 def test_what_else_the_escrow_pays_is_still_paid_there():
-    assert sorted(rel for rel, source in SOURCES.items() if rel != HOME and re.search(r"\bescrow_payout\(", source)) == sorted(PAYS_MORE)
+    assert sorted(rel for rel, source in SOURCES.items() if rel != HOME and re.search(r"\b(?:escrow_payout|pay_legs)\(", source)) == sorted(PAYS_MORE)
 
 
 @pytest.mark.parametrize("name", ASKING)
@@ -390,6 +390,7 @@ PLANTED = {
     "reads one that pays by its name": "await getattr(cs, 'drive_release')(db, c, m)",
     "hands one that pays on": "await later(db, cs.refund_remainder, c)",
     "pays a leg of its own": "await escrow.escrow_payout(db, did, amount, f\"ctrref:{c['id']}:more\", reason='contract_settle')",
+    "pays its legs by the shared rule": "await pay_legs(db, book(c), [leg], ask_first=True)",
     "pays a leg, the reference under a name": "ref = f\"ctrref:{c['id']}:more\"\n    await escrow.escrow_payout(db, did, amount, ref=ref, reason='x')",
     "pays a leg under the contract's own reference": "await escrow.escrow_payout(db, did, amount, c['escrow_ref'], reason='x')",
     "claims a contract": _execute("\"UPDATE contracts SET updated_at=now(), status='completed' WHERE id=:c\""),

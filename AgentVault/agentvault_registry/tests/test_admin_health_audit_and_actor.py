@@ -24,7 +24,7 @@ from agentvault_registry.services import admin_audit
 # the module, not the package attribute of the same name (services/__init__ binds an instance to it)
 webhook_service = importlib.import_module("agentvault_registry.services.webhook_service")
 
-from tests._doubles import StrictEmitter  # noqa: E402
+from tests._doubles import Keeping, StrictEmitter  # noqa: E402
 
 ADMIN = SimpleNamespace(id=10, email="admin@frame.example", is_admin=True)
 
@@ -37,7 +37,7 @@ def _run(coro):
         loop.close()
 
 
-class _Session:
+class _Session(Keeping):
     def __init__(self, obj):
         self.obj = obj
         self.commits = 0
@@ -63,11 +63,15 @@ def test_the_policy_event_names_the_admin_by_id_only(monkeypatch):
     monkeypatch.setattr(EE, "publish_emission_policy_invalidation", _noop)
     policy = SimpleNamespace(event_type="AgentHeartbeat", emit_from_teg=False, emit_from_registry=True,
                              skip_in_projection=False, description="heartbeat")
-    out = _run(AH.update_event_emission_policy("AgentHeartbeat", {"emit_from_registry": False},
-                                               current_developer=ADMIN, db=_Session(policy)))
+    db = _Session(policy)
+    out = _run(AH.update_event_emission_policy(
+        "AgentHeartbeat", {"emit_from_registry": False, "description": "asked for by K. Example"}, current_developer=ADMIN, db=db))
     assert out["status"] == "updated"
     ev = emitter.assert_received("EventEmissionPolicyUpdated")
     assert ev["data"]["actor_developer_id"] == 10
+    # V0687 87-EV: what was typed is a row of the audit log, in the change's own transaction, and the event names it
+    assert [(k["words"], k["commits"]) for k in db.kept] == [({"description": "asked for by K. Example"}, 0)]
+    assert ev["data"]["audit_id"] == db.kept[0]["id"] and "description" not in ev["data"] and "Example" not in repr(ev)
     assert "actor_email" not in ev["data"]
     assert "admin@frame.example" not in repr(ev), "no address anywhere in the immutable event"
 
@@ -138,8 +142,9 @@ def test_the_reactor_passes_no_address_on_to_webhooks(monkeypatch):
     monkeypatch.setattr(R, "_refresh_teg_policy_cache", _noop)
     monkeypatch.setattr(R, "dispatch_webhook_event", _dispatch)
     old_event = {"event_type": "AgentHeartbeat", "emit_from_registry": False, "actor_developer_id": 10,
-                 "actor_email": "admin@frame.example"}
-    _run(R.EventEmissionPolicyUpdatedReactor.handle_event(SimpleNamespace(name="EventEmissionPolicyUpdated"),
-                                                          old_event))
+                 "actor_email": "admin@frame.example", "description": "asked for by K. Example"}
+    _run(R.EventEmissionPolicyUpdatedReactor.handle_event(
+        SimpleNamespace(name="EventEmissionPolicyUpdated", event_type="EventEmissionPolicyUpdated"), old_event))
     assert [t for t, _ in sent] == ["federation.emission_policy_updated"]
     assert "actor_email" not in sent[0][1] and sent[0][1]["actor_developer_id"] == 10
+    assert sent[0][1]["description"] == "[text withheld]", "every subscriber hears the change, not what was typed"

@@ -1325,6 +1325,10 @@ async def agent_token(
             "can see the enforcement status in the console."))
     if why == "revoked":
         raise agent_state("revoked", "This agent has been revoked by its registry and can no longer authenticate.")
+    if why == "no_sign_in":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=(
+            "This account does not sign in here: an account the registry keeps itself has no credentials, and an agent of another "
+            "registry signs in at its home."))
 
     if not agent:
         logger.warning(f"Agent authentication failed for client_id: {form_data.username}")

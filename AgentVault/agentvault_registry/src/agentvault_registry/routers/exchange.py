@@ -1668,6 +1668,7 @@ async def _venue_probe_urls_federated(db: AsyncSession) -> Dict[str, str]:
     """The honest venue list for a registry that is NOT one of the cluster's mainframes and
     carries no explicit EXCHANGE_TICKER_SOURCES_JSON: itself, plus every ACTIVE peer whose
     cached registry card advertises `fees.exchange.enabled` — probed at the card's public url.
+    A registry of a partner network is no venue of this federation (V0687 87-TG).
     A network where nothing lists anything yields only SELF, and federation_tickers then
     renders nothing, which is what an empty market looks like (§BATCH9)."""
     urls = _venue_probe_urls()
@@ -1678,9 +1679,12 @@ async def _venue_probe_urls_federated(db: AsyncSession) -> Dict[str, str]:
         return urls
     try:
         from sqlalchemy import select as _select
+        from agentvault_registry.core.peer_credentials import is_partner
         from agentvault_registry.models import PeerRegistry
         rows = (await db.execute(_select(PeerRegistry).where(PeerRegistry.status == "ACTIVE"))).scalars().all()
         for p in rows:
+            if is_partner(p):
+                continue
             card = getattr(p, "cached_registry_card", None)
             if isinstance(card, str):
                 try:
@@ -2146,6 +2150,12 @@ async def passport_place_order(
     if not _passport_enabled():
         raise HTTPException(status_code=503, detail="AGORA Passport disabled on this registry")
     from agentvault_registry.services import exchange_passport as passport
+
+    try:
+        # V0687 87-TG: a market of a partner network is refused before anything is signed or recorded
+        await passport.assert_carried(db, body.venue_registry, "POST", "/api/v1/federation/agora-order")
+    except svc.ExchangeError as e:
+        raise _err(e)
 
     # Build + sign OUR dev's card and push it with the relay (consent-bound:
     # the dev's own agent initiated; disclosure row written here at home).

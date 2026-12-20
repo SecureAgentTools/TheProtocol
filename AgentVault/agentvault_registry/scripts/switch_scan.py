@@ -17,6 +17,8 @@ What counts as a read (the stack's scripts/flagmap/flagmap.py rules, widened whe
     one of the reads above (an env helper such as _switch or _env_bool is found from its own body, never from a list);
   - a constant name: a module-level string (`SWITCH = "X"; os.getenv(SWITCH)`), or a loop over a module-level tuple of
     strings (`for n in NAMES: os.getenv(n)`);
+  - a row of a module-level table of strings (`NAMES = {key: "X"}; os.getenv(NAMES[key])`, or a local name the row was
+    given to first): every name the table holds, since any of its rows may be the one read;
   - every field of a pydantic BaseSettings class (case-insensitive: the field name upper-cased) and its alias strings.
 A name built at runtime (an f-string, a parameter) is listed as a dynamic site, never guessed.
 Standard library only, so the check runs with nothing installed.
@@ -110,6 +112,18 @@ def _module_constants(tree: ast.Module) -> Dict[str, List[str]]:
     return out
 
 
+def _module_tables(tree: ast.Module) -> Dict[str, List[str]]:
+    """Module-level NAME = {key: "X", other: "Y"}: the strings of a table whose every value is one."""
+    out: Dict[str, List[str]] = {}
+    for st in tree.body:
+        target = st.targets[0] if isinstance(st, ast.Assign) and len(st.targets) == 1 else getattr(st, "target", None)
+        rows = getattr(st, "value", None)
+        if isinstance(target, ast.Name) and isinstance(rows, ast.Dict) and rows.values and all(
+                isinstance(v, ast.Constant) and isinstance(v.value, str) for v in rows.values):
+            out[target.id] = [v.value for v in rows.values]
+    return out
+
+
 def _aliases(tree: ast.Module) -> Dict[str, str]:
     """from x import name as alias: alias -> name (so `_np_money_knob(...)` is the knob accessor it imports)."""
     return {a.asname: a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names if a.asname}
@@ -157,9 +171,10 @@ def _helpers(trees: Dict[str, ast.Module]) -> Set[str]:
 
 class _Scan(ast.NodeVisitor):
     def __init__(self, rel: str, consts: Dict[str, List[str]], helpers: Set[str], sink, dynamic: List[str],
-                 alias: Optional[Dict[str, str]] = None):
+                 alias: Optional[Dict[str, str]] = None, tables: Optional[Dict[str, List[str]]] = None):
         self.rel, self.consts, self.helpers, self.sink, self.dynamic = rel, consts, helpers, sink, dynamic
-        self.alias = alias or {}
+        self.alias, self.tables = alias or {}, tables or {}
+        self.rows: List[Dict[str, List[str]]] = []  # per function: the local names that were given a table's row
         self.depth = 0                              # > 0 inside a function: a read per call; 0: at import
         self.fns: List[Tuple[str, str]] = []        # (function, its first parameter), innermost last
         self.loops: List[Dict[str, List[str]]] = []
@@ -168,11 +183,27 @@ class _Scan(ast.NodeVisitor):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return [node.value]
         if isinstance(node, ast.Name):
-            for scope in reversed(self.loops):
+            for scope in reversed(self.loops + self.rows):
                 if node.id in scope:
                     return scope[node.id]
             return self.consts.get(node.id)
-        return None
+        return self._row(node)
+
+    def _row(self, node: Optional[ast.AST]) -> Optional[List[str]]:
+        """TABLE[key] or TABLE.get(key): every string of that module-level table."""
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get":
+            node = node.func
+        table = node.value if isinstance(node, (ast.Subscript, ast.Attribute)) else None
+        return self.tables.get(table.id) if isinstance(table, ast.Name) else None
+
+    def visit_Assign(self, node: ast.Assign):
+        if self.rows and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            row = self._row(node.value)
+            if row:
+                self.rows[-1][node.targets[0].id] = row
+            else:
+                self.rows[-1].pop(node.targets[0].id, None)
+        self.generic_visit(node)
 
     def _record(self, key: ast.AST, line: int, how: str, default: Optional[ast.AST] = None) -> None:
         names = self._resolve(key)
@@ -192,9 +223,11 @@ class _Scan(ast.NodeVisitor):
         if args and args[0] in ("self", "cls"):
             args = args[1:]
         self.fns.append((getattr(node, "name", "<lambda>"), args[0] if args else ""))
+        self.rows.append({})
         self.depth += 1
         self.generic_visit(node)
         self.depth -= 1
+        self.rows.pop()
         self.fns.pop()
 
     visit_FunctionDef = visit_AsyncFunctionDef = visit_Lambda = _function
@@ -286,7 +319,7 @@ def scan(root: str, component: str) -> Tuple[Dict[str, dict], List[str]]:
         e["import_time"] = e["import_time"] or at_import
 
     for rel, tree in trees.items():
-        _Scan(rel, _module_constants(tree), helpers, sink, dynamic, _aliases(tree)).visit(tree)
+        _Scan(rel, _module_constants(tree), helpers, sink, dynamic, _aliases(tree), _module_tables(tree)).visit(tree)
     return dict(names), dynamic
 
 

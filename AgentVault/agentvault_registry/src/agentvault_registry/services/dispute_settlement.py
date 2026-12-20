@@ -9,7 +9,10 @@ The contract spine solved the same for contracts (services/contract_settlement.p
 close_linked_dispute); this is the Guild's twin:
 - settle_guild_for_ruling(): a ruling on a record linked to an order splits the order's escrow by the ruling (or the
   ruler's split), through the Guild's own split_disputed_order, BEFORE the ruling is written: the ruling lands only when
-  its money did. An order no longer disputed is left alone (settled elsewhere: the single-authority invariant).
+  its split was made. A split whose payout is not confirmed stays owed, and the registry finishes it (V0687 87-SP). Where the
+  worker is on another network and that payout showed to have never arrived, the ruling still stands and counts once: only its
+  payment is made again (V0687 87-TG: guild_cross_root.ruled). An order no longer disputed is left alone (settled elsewhere:
+  the single-authority invariant).
 - close_record_for_guild_resolve(): the Guild's resolve closes the order's record with the ruling its split implies.
 - closes_alone(): a record about a contract that mirrors a Guild order. The order's own record carries the ruling; this
   one is only closed, by a dismissal that changes nothing else (V0686 86-MR).
@@ -31,6 +34,7 @@ from . import dispute_rules as rules
 logger = logging.getLogger(__name__)
 
 _Q = Decimal("0.0000000001")
+VIA = "ddr_ruling"                  # how the events of an order name a split that a ruling asked for
 
 
 async def linked_guild_order(db: AsyncSession, dispute) -> Optional[dict]:
@@ -43,6 +47,18 @@ async def linked_guild_order(db: AsyncSession, dispute) -> Optional[dict]:
         row = (await db.execute(text("SELECT * FROM guild_work_orders WHERE dispute_id=:d"),
                                 {"d": str(getattr(dispute, "id", ""))})).mappings().first()
     return dict(row) if row else None
+
+
+async def open_record(db: AsyncSession, o: dict) -> Optional[Any]:
+    """The open dispute record about this Guild order: the one the order names, else the newest that names the order. A payout that stopped
+    after a ruling gets a record of its own, and the order keeps the name of its first."""
+    from agentvault_registry.crud import crud_disputes
+    rid = str(o.get("dispute_id") or "")
+    named = await crud_disputes.get_dispute_by_id(db, int(rid)) if rid.isdigit() else None
+    if named is not None and getattr(named, "status", "") != "CLOSED":
+        return named
+    newest = (await db.execute(text("SELECT MAX(id) FROM disputes WHERE guild_order_id=:o AND status='OPEN'"), {"o": o["id"]})).scalar()
+    return None if newest is None else await crud_disputes.get_dispute_by_id(db, int(newest))
 
 
 def handed_in(o: dict) -> bool:
@@ -63,9 +79,9 @@ async def held_stake(db: AsyncSession, o: dict) -> Optional[Decimal]:
 async def settle_guild_for_ruling(db: AsyncSession, dispute, ruling: str, *, worker_share: Optional[Decimal] = None,
                                   actor: str, note: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Run the order's split for a ruling. None when the record is about no Guild order. A summary otherwise: the split
-    (its legs and the stake), or why nothing moved (the order is settled or cancelled). Raises the split's HTTPException
-    (502 when a remote park fails, the order back to disputed; 409 while the order is 'resolving', a settlement in
-    flight): the caller writes no ruling then."""
+    (its legs and the stake), that its payout is still owed, or why nothing moved (the order is settled or cancelled).
+    Raises the split's HTTPException when nothing changed (409 with what the order waits for, or while it is 'resolving', a
+    settlement in flight; 423 while one side's funds are held): the caller writes no ruling then."""
     o = await linked_guild_order(db, dispute)
     if o is None:
         return None
@@ -77,15 +93,54 @@ async def settle_guild_for_ruling(db: AsyncSession, dispute, ruling: str, *, wor
         # resolve, a payout, a ruling) holds the order and may be moving the money now; writing "nothing moved" beside
         # it would be a ruling about a split nobody knows the end of
         from fastapi import HTTPException
-        raise HTTPException(409, detail=f"A settlement of Guild order {o['id']} is in flight; try again in a moment")
+        raise HTTPException(409, detail=await _in_flight(db, o["id"]))
     if o.get("status") != "disputed":
         out.update({"order_status": o.get("status"),
                     "split": f"nothing moved: the order is {o.get('status')}, its escrow settled already"})
         return out
     from agentvault_registry.routers import guild
-    paid = await guild.split_disputed_order(db, o, share, actor=actor, note=note, via="ddr_ruling")
+    from agentvault_registry.services.escrow import EscrowError
+    try:
+        paid = await guild.split_disputed_order(db, o, share, actor=actor, note=note, via=VIA)
+    except EscrowError as e:      # V0687 87-SP: the split stands and stays owed; the ruling is answered as made
+        out.update({"order_status": "resolving", "split": f"owed when the ruling was made: {e.message}"})
+        return out
     out.update({"order_status": "settled", "split": paid})
     return out
+
+
+async def _in_flight(db: AsyncSession, oid: str) -> str:
+    """What an order that is `resolving` waits for."""
+    from . import guild_settlement
+    owed = await guild_settlement.owed_split(db, oid)
+    return owed.why() if owed is not None else f"A settlement of Guild order {oid} is in flight; try again in a moment"
+
+
+async def _split_shown(db: AsyncSession, o: dict, share: Decimal) -> Dict[str, Any]:
+    """What a split of this order would pay: the plan the split itself makes (V0687 87-SP: services/guild_settlement), or why none is made
+    now. The ruling is refused with the same sentence."""
+    from . import guild_cross_root, guild_settlement
+    state = o.get("status")
+    if state == "resolving":
+        return {"moves": False, "why": await _in_flight(db, o["id"])}
+    if state != "disputed":
+        return {"moves": False, "why": f"The order is {state}: its escrow settled already, and this ruling moves nothing."}
+    stake = await held_stake(db, o)
+    try:
+        plan = await guild_settlement.plan_split(db, o, share)
+    except guild_settlement.Waits as w:
+        return {"moves": False, "why": w.why}
+    paid = Decimal(str(o["bounty"])) - plan.held
+    return {"moves": True, "escrow": str(plan.held), "worker_gets": str(plan.worker), "poster_gets": str(plan.poster),
+            "fee": "none (a dispute split pays the whole bounty)" if paid == 0 else "none (a dispute split pays all that is still held)",
+            **({"paid_before": str(paid)} if paid else {}),
+            # the registry the market sends the worker's share to, when that is another one
+            "worker_home": guild_settlement.home_of(o) if plan.worker > 0 else None,
+            # V0687 87-TG: and its network, when that is another one too
+            "worker_network": guild_cross_root.stamp_of(o).get("home_root") if plan.worker > 0 else None,
+            "stake": None if stake is None else {
+                "amount": str(stake), "goes_to": "the worker (released)" if plan.stake == guild_settlement.RELEASE
+                else "the poster (slashed)"}}
 
 
 async def _mirrors_an_order(db: AsyncSession, dispute) -> Optional[Dict[str, Any]]:
@@ -115,18 +170,20 @@ async def close_record_for_guild_resolve(db: AsyncSession, o: dict, worker_share
                                          note: Optional[str], money: Optional[dict]) -> Optional[Dict[str, Any]]:
     """After the Guild's resolve split an order: its dispute record, if still open, closes with the ruling the split
     implies (the money already moved; no wallet compensation runs). Never raises into the resolve (the money is final);
-    returns what it did, or None when the order has no open record."""
+    returns what it did, or None when the order has no open record.
+
+    V0687 87-TG: an order that an administrator ended because the treaty with its worker's network is over (`via` treaty_held) was not judged:
+    its record is dismissed, and nothing follows from it for either side."""
     from agentvault_registry.crud import crud_disputes
+    from .treaty_held import VIA as TREATY_HELD
     try:
-        rid = o.get("dispute_id")
-        if rid is None:
+        d = await open_record(db, o)
+        if d is None:
             return None
-        d = await crud_disputes.get_dispute_by_id(db, int(str(rid)))
-        if d is None or getattr(d, "status", "") == "CLOSED":
-            return None
-        ruling = rules.implied_ruling(worker_share)
+        judged = (money or {}).get("via") != TREATY_HELD
+        ruling = rules.implied_ruling(worker_share) if judged else "DISMISSED"
         words = (note or "").strip() or f"Resolved on the Guild board: the worker's share was {worker_share}."
-        closed = await crud_disputes.update_dispute_ruling(db, d.id, ruling, ruled_by=ruled_by, note=words,
+        closed = await crud_disputes.update_dispute_ruling(db, d.id, ruling, ruled_by=ruled_by, note=words, closes_alone=not judged,
                                                            money={"kind": "guild_split", "guild_order_id": o["id"],
                                                                   "worker_share": str(worker_share), "split": money})
         notify_ruled(closed, money=None)
@@ -134,6 +191,26 @@ async def close_record_for_guild_resolve(db: AsyncSession, o: dict, worker_share
     except Exception as e:  # noqa: BLE001 — the split is final; the record is told separately
         logger.warning("[GUILD] the order %s was resolved but its dispute record was not closed: %s", o.get("id"), e)
         return {"error": "the order was resolved; its dispute record was not closed", "dispute_id": o.get("dispute_id")}
+
+
+async def close_records_of_held_payout(db: AsyncSession, oid: str, *, actor: str, note: Optional[str], money: dict) -> list:
+    """After a held payout of an order was ended as paid (V0687 87-SP: services/held_payout): the records this registry filed because it had
+    stopped are closed. The worker was paid and nobody is at fault, so they are dismissed and nothing follows from it. A record that a party
+    filed stays open for its ruling. Never raises (the order is settled); returns the records it closed."""
+    from agentvault_registry.crud import crud_disputes
+    from .guild_settlement import ruler
+    closed = []
+    try:
+        for rid in (await db.execute(text("SELECT id FROM disputes WHERE guild_order_id=:o AND status='OPEN' AND reason='stuck_payout' "
+                                          "ORDER BY id"), {"o": oid})).scalars().all():
+            record = await crud_disputes.update_dispute_ruling(db, int(rid), "DISMISSED", ruled_by=ruler(actor), closes_alone=True, money=money,
+                                                               note=note or "The payout it was filed about has reached the worker.")
+            if record is not None:
+                notify_ruled(record, money=None)
+                closed.append(int(rid))
+    except Exception as e:  # noqa: BLE001 — the order is settled; its records are told separately
+        logger.warning("[GUILD] the held payout of order %s was ended but a dispute record of it was not closed: %s", oid, e)
+    return closed
 
 
 def notify_ruled(dispute, money: Optional[dict]) -> None:
@@ -182,20 +259,9 @@ async def preview(db: AsyncSession, dispute, ruling: str, worker_share: Optional
                 "filed_by": filed_by, "reason": reason, "money": shown, "reputation": [], "enforcement": None}
     if o is not None:
         share = rules.guild_worker_share(ruling, handed_in(o), worker_share)
-        bounty = Decimal(str(o.get("bounty") or 0))
-        worker_amt = (bounty * share).quantize(_Q)
-        stake = await held_stake(db, o)
         money = {"kind": "guild_split", "guild_order_id": o["id"], "order_status": o.get("status"),
-                 "currency": o.get("currency"), "handed_in": handed_in(o), "worker_share": str(share)}
-        if o.get("status") != "disputed":
-            money["moves"] = False
-            money["why"] = f"The order is {o.get('status')}: its escrow settled already, and this ruling moves nothing."
-        else:
-            money.update({"moves": True, "escrow": str(bounty), "worker_gets": str(worker_amt),
-                          "poster_gets": str(bounty - worker_amt), "fee": "none (a dispute split pays the whole bounty)",
-                          "stake": None if stake is None else {
-                              "amount": str(stake), "goes_to": "the worker (released)" if share >= 1
-                              else "the poster (slashed)"}})
+                 "currency": o.get("currency"), "handed_in": handed_in(o), "worker_share": str(share),
+                 **await _split_shown(db, o, share)}
     elif getattr(dispute, "contract_ref", None) or getattr(dispute, "contract_id", None):
         from agentvault_registry.services import contract_settlement as cs
         c = await cs.find_linked_contract(db, dispute)

@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
  */
 const h = vi.hoisted(() => ({ approve: vi.fn(), sign: vi.fn() }))
 vi.mock('@/composables/useDeviceSigner', () => ({ useDeviceSigner: () => ({ supported: true, sign: h.sign }) }))
-vi.mock('@/composables/usePocketLock', () => ({ pocketCredentialId: () => 'C1' }))
+vi.mock('@/composables/usePocketLock', () => ({ pocketCredentialId: () => 'C1', noteConfirmKey: vi.fn(), forgetConfirmKey: vi.fn() }))
 vi.mock('@/services/api/devicePush', () => ({
   devicePushApi: { listMine: vi.fn(async () => ({ devices: [{ id: 7, webauthn_credential_id: 'C1', webauthn_enrolled: true }] })) },
 }))

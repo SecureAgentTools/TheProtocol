@@ -22,6 +22,7 @@ Leader-elected so only one worker per cluster fires the toast.
 import logging
 from typing import Optional
 
+from ..services import act_words
 from .reactor_base import EventStoreReactor
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,9 @@ class FundingRequestCreatedReactor(EventStoreReactor):
         request_id = event_data.get("request_id") or "?"
         requester_did = event_data.get("requester_did") or "?"
         amount = event_data.get("requested_amount") or event_data.get("amount") or "?"
-        reason = event_data.get("reason") or ""
+        # V0687 87-EV: what the agent wrote is the audit log's row the event names; the toast is for administrators only
+        data, _own = await act_words.told(event_data, act="funding.requested", about=request_id)
+        reason = data.get("reason") or ""
 
         logger.info(
             f"[Reactor:{self.name}] request={request_id} requester={requester_did} "

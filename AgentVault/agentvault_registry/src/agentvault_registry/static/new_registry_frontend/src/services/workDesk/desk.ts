@@ -59,10 +59,12 @@ export function otherParty(item: Pick<WorkItem, 'my_role' | 'parties'>): WorkPar
   return item.my_role === 'payer' || item.my_role === 'both' ? provider : payer
 }
 
-/** What a row says of a party: its name, its firm, its home registry by name. Never an address or a DID: an unnamed party is said to be unnamed. */
+/** What a row says of a party: its name, its firm, its home registry by name, with its network when that is another one. Never an address or a DID: an
+ *  unnamed party is said to be unnamed. */
 export function partyWords(p: WorkParty | null | undefined): { name: string; firm: string; home: string; named: boolean } {
   if (!p) return { name: '', firm: '', home: '', named: false }
-  return { name: p.name || '', firm: p.firm?.name || '', home: p.home?.name || '', named: !!p.name }
+  const { name, network } = p.home || {}
+  return { name: p.name || '', firm: p.firm?.name || '', home: name && network ? `${name} (${network})` : name || network || '', named: !!p.name }
 }
 
 /** Width decides (design 6): the Board tab below 1,100 px is the phone board, as today; every other tab is the desk at any width. */

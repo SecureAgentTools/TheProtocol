@@ -52,6 +52,11 @@ class Pause:
         self.reached, self.go = asyncio.Event(), asyncio.Event()
 
 
+def body_of(kw) -> dict:
+    """The body of a request, however it was handed to the client."""
+    return kw.get("json") or json.loads(kw.get("content") or "{}")
+
+
 class Ledger:
     """What the TEG does with a contract's units, at the HTTP client. A request names its leg (the reference after the contract's id); `ends`
     says how its next requests end: refused (400, nothing moved), barred (a 403: the account is suspended), unsent (no connection), unanswered
@@ -105,7 +110,7 @@ class Ledger:
         raise httpx.ConnectError("not in this test")
 
     async def post(self, url, **kw):
-        url, body, headers = str(url), kw.get("json") or {}, {k.lower(): v for k, v in (kw.get("headers") or {}).items()}
+        url, body, headers = str(url), body_of(kw), {k.lower(): v for k, v in (kw.get("headers") or {}).items()}
 
         def answer(code, said):
             return httpx.Response(code, json=said, request=httpx.Request("POST", url))
@@ -128,7 +133,9 @@ class Ledger:
         else:
             raise httpx.ConnectError("not in this test")
         leg = ref.split(":", 2)[2]
-        leg = leg.rsplit(":", 1)[0] if leg.startswith("m1:xf_stage") and leg.count(":") > 1 else leg      # without its claim's number
+        part = leg.removeprefix("m1:")
+        if part.startswith(("xf_stage", "xfd_stage")):      # without its claim's number, or the random part of an order's
+            leg = leg[:len(leg) - len(part)] + part.partition(":")[0]
         ends = (self.ends.get(leg) or ["ok"]).pop(0)
         pause = self.pauses.pop(leg, None)
         if pause is not None:
@@ -571,7 +578,7 @@ async def _stopped(mk, act, cid) -> None:
     if act is _by_ruling:
         said = await _run(mk, act, cid)
         assert said["status"] == "CLOSED" and said["compensation"]["applied"] is False, said
-        assert said["compensation"]["contract"]["split"].startswith("owed: "), said
+        assert said["compensation"]["contract"]["split"].startswith("owed when the ruling was made: "), said
     else:
         assert "its payout is not confirmed" in await _no(mk, act, cid, code=502)
 

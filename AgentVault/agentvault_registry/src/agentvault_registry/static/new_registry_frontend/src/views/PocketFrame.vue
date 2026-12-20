@@ -5,6 +5,8 @@
        QR the POCKET FRAME app scans to store the session (Keystore/Enclave).
     2) DEVICES — register/list/revoke push targets (ntfy live; fcm/apns stubbed),
        with per-device notification prefs (delegation always; transfers opt-in).
+  V0687 87-PP: the pairings stay listed under the form (the key list the Developer page reads, narrowed to the scope
+  'pocket:device'): the code is shown once, the pairing is not lost with it.
   All calls hit developer-JWT endpoints that already exist. No money path.
 -->
 <template>
@@ -47,17 +49,40 @@
     <!-- ── PAIR ─────────────────────────────────────────────────────── -->
     <section class="pf-card">
       <h2><Icon name="mdi:qrcode" /> Pair this phone</h2>
+      <p class="pf-muted" data-testid="pf-pair-what">
+        Pairing is for the <strong>POCKET FRAME app</strong>, which is not in the app stores yet. Messages and
+        confirmations on this phone do not need it: they need the switch <em>Notifications on this device</em> at the top
+        of this page and your fingerprint (Menu, Settings, biometric lock).
+      </p>
       <p class="pf-muted">
         Create a key for this phone and scan it with the POCKET FRAME app. The key is
-        stored in your phone's secure hardware and is shown <strong>only once</strong>.
+        stored in your phone's secure hardware and the code is shown <strong>only once</strong>; the pairing itself
+        stays in the list below until it expires or you take it away.
         It cannot reach admin tools or make other keys, and it expires after {{ PAIR_KEY_DAYS }} days.
-        Removing the phone below revokes its key; Developer → API Keys can revoke it too.
+        Developer → API Keys can revoke it too.
       </p>
       <div class="pf-field-row">
-        <input v-model="pairLabel" class="pf-input" aria-label="Device label" placeholder="Device label (e.g. Commander Pixel 9)" maxlength="60" @keyup.enter="pairPhone" />
-        <button class="pf-btn pf-btn-primary pf-btn-wide" :disabled="pairing" @click="pairPhone">
+        <input v-model="pairLabel" class="pf-input" aria-label="Device label" placeholder="Device label (e.g. Commander Pixel 9)" maxlength="60" @keyup.enter="pairPhone()" />
+        <button class="pf-btn pf-btn-primary pf-btn-wide" :disabled="pairing" @click="pairPhone()">
           <Icon :name="pairing ? 'mdi:loading' : 'mdi:cellphone'" :class="{ 'pf-spin': pairing }" /> {{ pairing ? 'Creating…' : 'Pair phone' }}
         </button>
+      </div>
+
+      <!-- V0687 87-PP: a name that is already paired asks whether the older pairing should go -->
+      <div v-if="sameNameAsk" class="pf-same" role="alert" data-testid="pf-same-name">
+        <p>
+          <strong>{{ sameNameAsk.label }}</strong> is already paired
+          <template v-if="sameNameAsk.older.length === 1">(paired {{ day(sameNameAsk.older[0].pairedOn) }}).</template>
+          <template v-else>({{ sameNameAsk.older.length }} times).</template>
+          Should the older pairing go?
+        </p>
+        <div class="pf-same-btns">
+          <button class="pf-btn pf-btn-primary" :disabled="pairing" data-testid="pf-same-replace" @click="pairPhone('replace')">
+            {{ sameNameAsk.older.length === 1 ? 'Pair again and remove the older one' : 'Pair again and remove the older ones' }}
+          </button>
+          <button class="pf-btn" :disabled="pairing" data-testid="pf-same-keep" @click="pairPhone('keep')">Pair again and keep both</button>
+          <button class="pf-btn" :disabled="pairing" data-testid="pf-same-cancel" @click="sameNameAsk = null">Cancel</button>
+        </div>
       </div>
 
       <transition name="pf-fade">
@@ -75,6 +100,37 @@
           </div>
         </div>
       </transition>
+
+      <!-- V0687 87-PP: the account's pairings: the keys that carry 'pocket:device', read through the route the Developer
+           page uses; a key of another kind never shows up here -->
+      <h3 class="pf-sub-h" data-testid="pf-paired-title">Paired phones</h3>
+      <div v-if="pairedLoading" class="pf-pairlist" data-testid="pf-paired-loading">
+        <div class="pf-prow pf-skel"><span class="pf-skel-ico"></span><span class="pf-skel-line"></span></div>
+      </div>
+      <ul v-else class="pf-pairlist" data-testid="pf-paired-list">
+        <li v-for="p in paired" :key="p.id" class="pf-prow" :data-testid="`pf-paired-${p.id}`">
+          <Icon name="mdi:cellphone-link" class="pf-prow-ico" />
+          <div class="pf-prow-body">
+            <div class="pf-prow-name" :data-testid="`pf-paired-name-${p.id}`">{{ p.name }}
+              <span v-if="p.expired" class="pf-tag pf-tag-wait" :data-testid="`pf-paired-expired-${p.id}`">expired</span></div>
+            <div class="pf-muted pf-prow-facts" :data-testid="`pf-paired-facts-${p.id}`">
+              Paired {{ day(p.pairedOn) }} ·
+              {{ p.expiresOn ? (p.expired ? 'expired ' : 'expires ') + day(p.expiresOn) : 'does not expire' }} ·
+              {{ p.lastUsed ? 'last used ' + day(p.lastUsed) : 'not used yet' }}
+            </div>
+          </div>
+          <button class="pf-btn pf-btn-icon pf-btn-danger" title="Take this pairing away" :aria-label="`Take the pairing of ${p.name} away`"
+                  :data-testid="`pf-paired-remove-${p.id}`" @click="askRevoke(p)"><Icon name="mdi:trash-can-outline" /></button>
+        </li>
+        <li v-if="pairedFailed && !paired.length" class="pf-empty" data-testid="pf-paired-failed">
+          <ReadFailedNotice dense text="Your paired phones could not be read just now." :retry="loadPaired" />
+        </li>
+        <li v-else-if="!paired.length" class="pf-empty" data-testid="pf-paired-empty">
+          <Icon name="mdi:cellphone-link" class="pf-empty-ico" />
+          <span>No phone is paired. A pairing you make shows here and stays here.</span>
+        </li>
+      </ul>
+      <p v-if="pairedNote" class="pf-info pf-paired-note" role="status" data-testid="pf-paired-note"><Icon name="mdi:check-circle" /> {{ pairedNote }}</p>
     </section>
 
     <!-- ── PUSH DEVICES ─────────────────────────────────────────────── -->
@@ -169,12 +225,24 @@
       @confirm="confirmRemove"
       @close="removeTarget = null"
     />
+    <!-- V0687 87-PP: after the push device's own question, so a test that takes the first dialog still finds that one -->
+    <ConfirmActionModal
+      :show="!!revokeTarget"
+      title="Take this pairing away?"
+      :message="revokeMessage"
+      tone="danger"
+      confirmText="Take pairing away"
+      busyText="Taking away…"
+      :busy="revoking"
+      @confirm="confirmRevoke"
+      @close="revokeTarget = null"
+    />
     <!-- V0683 83-DW: a device that holds a key goes with a confirmation, asked in the console's own dialog: an enrolled
          device's fingerprint (this one where it can sign, else Approvals on another) removes it at once; a current
          authenticator code removes it after a day, announced to the account's devices, which can cancel it -->
     <StepUpConfirm v-if="removeStep" :show="true" :challenge="removeStep.challenge" :busy="removing || removeSigning"
-                   :error="removeStepError" :can-sign-here="removeDevice.canSign.value"
-                   :approvals-door="!removeDevice.canSign.value"
+                   :error="removeStepError" :can-sign-here="removeDevice.canSign.value" :look-first="removeDevice.mayHoldKey.value"
+                   :approvals-door="!removeDevice.canSign.value || removeDevice.mayHoldKey.value"
                    title="Confirm removing this device"
                    lead="This device holds a signing key. With the fingerprint of an enrolled device it is removed at once. With a current code from your authenticator app the removal waits 24 hours: your enrolled devices are told at once and can cancel it."
                    denied-text="The removal was refused: the code typed on the approving device did not match the one shown here. Nothing was removed."
@@ -185,7 +253,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, nextTick } from 'vue'
+import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import QRCode from 'qrcode'
 import Icon from '@/components/Icon.vue'
 import { useFrames } from '@/composables/useFrames'
@@ -201,6 +269,7 @@ import { pocketCredentialId } from '@/composables/usePocketLock'
 import { devicePushApi, randomNtfyTopic, type PushDevice } from '@/services/api/devicePush'
 import { parseStepUp, type StepUpChallenge } from '@/services/membership/membership'
 import { developerApi } from '@/services/api/developer'
+import { pairedPhones, sameName, type PairedPhone } from '@/services/cockpit/pairedPhones'   // V0687 87-PP
 import { appLocale } from '@/services/appLocale'
 
 // ── WEB PUSH: this app's own channel ──────────────────────────────────────────────────────
@@ -290,6 +359,20 @@ const pairPayload = ref('')
 const copiedPair = ref(false)
 const pairCanvas = ref<HTMLCanvasElement | null>(null)
 const pairExpires = ref('')
+// V0687 87-PP: the account's pairings (the keys with the scope 'pocket:device'), what is asked when a name is already
+// paired, and the one taken away
+const paired = ref<PairedPhone[]>([])
+const pairedLoading = ref(true)
+const pairedFailed = ref(false)
+const pairedNote = ref('')
+const sameNameAsk = ref<{ label: string; older: PairedPhone[] } | null>(null)
+const revokeTarget = ref<PairedPhone | null>(null)
+const revoking = ref(false)
+watch(pairLabel, () => { sameNameAsk.value = null })   // the question was about the name that was typed
+function day(iso: string | null | undefined): string {
+  const at = iso ? new Date(iso) : null
+  return at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString(appLocale(), { year: 'numeric', month: 'short', day: 'numeric' }) : ''
+}
 // §POCKETPAIR: what a paired phone's key may do, and for how long. SEC-10: 'pocket:device' is the phone's own scope
 // (it registers its push device with the key), 'mcp:tools' the MCP tools its assistant drives.
 const PAIR_KEY_SCOPES = ['mcp:tools', 'pocket:device']
@@ -336,8 +419,15 @@ async function load() {
   }
 }
 
-async function pairPhone() {
-  err.value = ''; copiedPair.value = false; pairExpires.value = ''
+async function pairPhone(choice?: 'replace' | 'keep') {
+  err.value = ''; copiedPair.value = false; pairExpires.value = ''; pairedNote.value = ''
+  // V0687 87-PP: a name that is already in the list asks first; the older pairing goes only on that answer, and only once
+  // the new one exists (a pairing that failed must not leave the phone with none)
+  const askedLabel = pairLabel.value.trim() || 'POCKET FRAME device'
+  const older = paired.value.filter((p) => sameName(p.name, askedLabel))
+  if (!choice && older.length) { sameNameAsk.value = { label: askedLabel, older }; return }
+  const toRemove = choice === 'replace' ? (sameNameAsk.value?.older ?? older) : []
+  sameNameAsk.value = null
   pairing.value = true
   try {
     // §COCKPITDESK (2026-10-15): the pairing QR never carried a key. This read `key.key` from the legacy
@@ -358,10 +448,55 @@ async function pairPhone() {
     pairExpires.value = exp ? new Date(exp).toLocaleDateString(appLocale(), { year: 'numeric', month: 'short', day: 'numeric' }) : ''
     await nextTick()
     if (pairCanvas.value) await QRCode.toCanvas(pairCanvas.value, pairPayload.value, { width: 240, margin: 1 })
+    const failed: string[] = []
+    for (const o of toRemove) {
+      try { await developerApi.deleteApiKey(o.id) } catch (e: any) { failed.push(detailText(e) || 'it was refused') }
+    }
+    if (toRemove.length && !failed.length) pairedNote.value = toRemove.length === 1 ? `The older pairing of ${label} was taken away.` : `The ${toRemove.length} older pairings of ${label} were taken away.`
+    else if (failed.length) err.value = `The new pairing is made. An older pairing of ${label} could not be taken away (${failed[0]}); it is still in the list.`
+    await Promise.all([loadPaired(), load()])
   } catch (e: any) {
     err.value = e?.response?.data?.detail || e?.message || 'Pairing failed'
   } finally {
     pairing.value = false
+  }
+}
+
+async function loadPaired() {
+  pairedLoading.value = true
+  try {
+    paired.value = pairedPhones(await developerApi.listApiKeys())
+    pairedFailed.value = false
+  } catch {
+    // an unread list is said as unread, never as an empty one, and never kept from before a pairing was taken away
+    paired.value = []
+    pairedFailed.value = true
+  } finally {
+    pairedLoading.value = false
+  }
+}
+
+function askRevoke(p: PairedPhone) { revokeTarget.value = p; err.value = ''; pairedNote.value = '' }
+const revokeMessage = computed(() => {
+  const p = revokeTarget.value
+  if (!p) return ''
+  const name = `<strong>${escapeHtml(p.name)}</strong>`
+  return `Take the pairing of ${name} away? The POCKET FRAME app on that phone stops working with this account, and the push devices it registered stop sending alerts. Pair the phone again to use the app again. Messages and confirmations on that phone are not affected: they do not use the pairing.`
+})
+async function confirmRevoke() {
+  const t = revokeTarget.value
+  if (!t || revoking.value) return
+  revoking.value = true
+  try {
+    await developerApi.deleteApiKey(t.id)
+    pairedNote.value = `The pairing of ${t.name} was taken away.`
+    revokeTarget.value = null
+    await Promise.all([loadPaired(), load()])
+  } catch (e: any) {
+    revokeTarget.value = null
+    err.value = detailText(e) || 'The pairing could not be taken away.'
+  } finally {
+    revoking.value = false
   }
 }
 
@@ -491,7 +626,7 @@ async function copy(text: string, which: 'pair') {
   try { await navigator.clipboard.writeText(text); if (which === 'pair') { copiedPair.value = true; setTimeout(() => (copiedPair.value = false), 1800) } } catch { /* clipboard blocked */ }
 }
 
-onMounted(() => { load(); wpRefresh() })   // wpRefresh: reflect this device's real subscription state
+onMounted(() => { load(); loadPaired(); wpRefresh() })   // wpRefresh: reflect this device's real subscription state
 </script>
 
 <style scoped>
@@ -565,6 +700,20 @@ onMounted(() => { load(); wpRefresh() })   // wpRefresh: reflect this device's r
 @keyframes pf-shim { to { background-position: -200% 0; } }
 .pf-fade-enter-active, .pf-fade-leave-active { transition: opacity 0.2s ease; }
 .pf-fade-enter-from, .pf-fade-leave-to { opacity: 0; }
+
+/* V0687 87-PP: the paired phones, the same-name question, the sub-heading (a phone is 390 px wide: everything wraps) */
+.pf-sub-h { font-size: 0.85rem; margin: 1.1rem 0 0; opacity: 0.85; letter-spacing: 0.02em; }
+.pf-paired-note { margin-top: 0.6rem; }
+.pf-same { margin-top: 0.85rem; padding: 0.8rem; border-radius: 12px; border: 1px solid rgba(255,170,0,0.4); background: rgba(255,170,0,0.06); font-size: 0.85rem; line-height: 1.45; }
+.pf-same p { margin: 0 0 0.6rem; overflow-wrap: anywhere; }
+.pf-same-btns { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.pf-same-btns .pf-btn { flex: 1 1 11rem; }
+.pf-pairlist { list-style: none; margin: 0.6rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.45rem; }
+.pf-prow { display: flex; align-items: center; gap: 0.65rem; background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.05); border-radius: 11px; padding: 0.6rem 0.75rem; }
+.pf-prow-ico { width: 1.3rem; height: 1.3rem; opacity: 0.8; flex: 0 0 auto; }
+.pf-prow-body { flex: 1 1 auto; min-width: 0; }
+.pf-prow-name { font-size: 0.9rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; overflow-wrap: anywhere; }
+.pf-prow-facts { font-size: 0.75rem; margin: 0.1rem 0; overflow-wrap: anywhere; }
 
 /* WEB PUSH card */
 .pf-webpush .pf-wp-row { display:flex; align-items:center; gap:.75rem; flex-wrap:wrap; margin-top:.6rem; }

@@ -1931,12 +1931,11 @@ async def provider_webhook(provider: str, request: Request):
         except Exception as log_exc:
             logger.warning("[fiat] webhook log insert failed for %s: %s", provider_name, log_exc)
         # W6 metric — distinguish signature failure from parse failure
-        if "signature" in str(exc).lower() or "missing" in str(exc).lower() or "malformed" in str(exc).lower():
-            _inc_signature_failed(provider_name)
-        else:
-            _inc_parse_failed(provider_name)
+        by_signature = any(w in str(exc).lower() for w in ("signature", "missing", "malformed"))
+        (_inc_signature_failed if by_signature else _inc_parse_failed)(provider_name)
         # Emit security-audit event for signature failures (per strategy §A.3
-        # cross-table sync invariants).
+        # cross-table sync invariants). V0687 87-EV2: the caller is nobody this registry knows, and the error can quote
+        # what they sent, so the event says which check failed; the error and the address are in the row above.
         sig_id = secrets.token_hex(8)  # §SILENT: one attempt, one aggregate, one key
         await _emit(
             event_type="FiatProviderSignatureFailed",
@@ -1944,8 +1943,7 @@ async def provider_webhook(provider: str, request: Request):
             idempotency_key=f"fiat-sigfail-{provider_name}-{sig_id}",
             data={
                 "payment_provider": provider_name,
-                "error": str(exc)[:500],
-                "source_ip": source_ip,
+                "failed": "signature" if by_signature else "body",
             },
         )
         logger.warning("[fiat] %s webhook signature/parse failed: %s", provider_name, exc)
@@ -5831,6 +5829,12 @@ async def admin_put_pricing(
         created_by_developer_id=admin.id,
     )
     db.add(new_row)
+    await db.flush()
+    # V0687 87-EV: the version keeps the note and so does the audit log, whose row the event names
+    from agentvault_registry.services import act_words
+    audit_id = act_words.keep(db, action="fiat.pricing_changed", actor=act_words.administrator(admin),
+                              target_type="fiat_pricing_config", target_id=new_row.id, words={"note": req.note},
+                              severity="warning", version=new_version)
     await db.commit()
     await db.refresh(new_row)
 
@@ -5844,7 +5848,7 @@ async def admin_put_pricing(
             "version": new_version,
             "previous_version": current_active.version if current_active else None,
             "by_developer_id": admin.id,
-            "note": req.note,
+            "audit_id": audit_id,
         },
     )
 

@@ -334,7 +334,7 @@ def test_a_relay_to_a_frame_of_this_network_never_meets_the_partner_check(relay,
 # ---------------------------------------------------------------------------------------------------------------------
 
 def _grant(stamp=None, revoked=False):
-    now = dt.datetime(2026, 12, 16, 9, 0, tzinfo=dt.timezone.utc)
+    now = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)       # three days are left but an hour, whenever this runs
     return types.SimpleNamespace(
         id="agr_" + "cd" * 16, scope_kind="developer", scope_ref="1", grantee_developer_id=None, grantee_remote_registry="pframe",
         grantee_remote_identity="auditor-7", purpose="the review", reference=None, granted_by_developer_id=1, created_at=now,

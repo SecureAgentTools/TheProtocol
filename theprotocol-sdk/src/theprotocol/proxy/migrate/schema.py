@@ -209,13 +209,12 @@ def check_files(files: Mapping[str, bytes]) -> List[str]:
 
 
 def read_tree(root: Path) -> Dict[str, bytes]:
-    """Every file under `root` (not `.migrate/`), by its path relative to it with '/' between parts."""
+    """Every file under `root`, by its path relative to it with '/' between parts: not `.migrate/`, and not Python's own cache,
+    which pip writes beside the files of the starters when it installs the package."""
     out: Dict[str, bytes] = {}
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         rel_dir = Path(dirpath).relative_to(root)
-        if rel_dir == Path("."):
-            dirnames[:] = [d for d in dirnames if d != STATE_DIR]
-        dirnames.sort()
+        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__" and (rel_dir != Path(".") or d != STATE_DIR))
         for f in sorted(filenames):
             full = Path(dirpath) / f
             if full.is_symlink():

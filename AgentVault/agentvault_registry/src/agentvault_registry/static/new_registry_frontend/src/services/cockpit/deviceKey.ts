@@ -11,6 +11,9 @@
 
 export type DeviceKeyState =
   | 'enrolled'       // the registry honours this device's key: it signs here
+  | 'findable'       // V0687 87-FP: the app's note names no key the registry honours, but the account has enrolled keys,
+                     //   and this device may hold one of them: it looks for it (one fingerprint) before enrolling is offered
+  | 'notfound'       // V0687 87-FP: it looked and none of the account's keys answered here: now enrolling is offered
   | 'unregistered'   // this browser holds a key the registry has not recorded (or revoked): it signs nothing yet
   | 'none'           // this browser holds no key
   | 'unsupported'    // this browser cannot hold one
@@ -197,13 +200,28 @@ export function removalLeftLine(r: RemovalGroup, w: LineWords, now: number = Dat
   return w.tp('cockpit.decide.removalWaits', 'A removal already waits: {names}, due {when} ({left}).', { names, when, left })
 }
 
-/** `devices` is null when the list could not be read. */
+/** The account's rows that hold an enrolled key (the keys the registry honours), each with its credential id. */
+export function enrolledRows<T extends DeviceRow>(devices: T[] | null | undefined): T[] {
+  return (Array.isArray(devices) ? devices : []).filter((d) => !!d && !!d.webauthn_enrolled && !!d.webauthn_credential_id)
+}
+/** The credential ids of the account's enrolled keys: what the browser is asked about (V0687 87-FP). */
+export function enrolledCredentialIds(devices: DeviceRow[] | null | undefined): string[] {
+  return [...new Set(enrolledRows(devices).map((d) => String(d.webauthn_credential_id)))]
+}
+
+/** `devices` is null when the list could not be read.
+ *  V0687 87-FP: a device whose note is missing, or names a key the registry does not honour, is not "a device with no
+ *  key" while the account has enrolled keys: it may well hold one of them (the app's note is only a note). It is
+ *  `findable` then, and looks for its key before anything else is offered. */
 export function deviceKeyState(localCredentialId: string | null, devices: DeviceRow[] | null,
                                supported: boolean): DeviceKeyState {
-  if (!localCredentialId) return supported ? 'none' : 'unsupported'
+  if (!supported && !localCredentialId) return 'unsupported'
   if (devices === null) return 'unknown'
-  return devices.some((d) => !!d && d.webauthn_credential_id === localCredentialId && !!d.webauthn_enrolled)
-    ? 'enrolled' : 'unregistered'
+  const honoured = !!localCredentialId
+    && devices.some((d) => !!d && d.webauthn_credential_id === localCredentialId && !!d.webauthn_enrolled)
+  if (honoured) return 'enrolled'
+  if (supported && enrolledRows(devices).length) return 'findable'
+  return localCredentialId ? 'unregistered' : 'none'
 }
 
 /** The registry's row for this device's key, enrolled and live, or null. */

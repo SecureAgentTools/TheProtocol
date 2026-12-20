@@ -87,7 +87,7 @@ def guild(monkeypatch):
     async def audit(db, oid, seq, etype, actor, payload):
         log.append(("event", etype, actor))
 
-    async def payout(db, payee, amount, oid):
+    async def payout(db, payee, amount, oid, *, ask_first=False):
         log.append(("payout", payee, Decimal(str(amount))))
 
     async def stake(db, oid, worker, to, action):
@@ -262,7 +262,9 @@ def test_note_2_no_route_and_only_code_changes_calls_them():
         users = sorted(str(p.relative_to(ROOT)) for p in ROOT.rglob("*.py") if name in p.read_text()
                        and p.name != "guild.py")
         # V0669 T1: the reaper's lapse (an awarded order 7 days past its work deadline) returns the bounty through the same helper; the poster's withdraw is in guild.py itself
-        want = ["background_tasks/guild_order_reaper.py", "services/code_changes.py"] if name == "return_order_bounty" else ["services/code_changes.py"]
+        # V0687 87-TG: an award whose treaty with its worker's network ended, and the administrator's act on delivered work that the treaty left unpaid
+        want = ["background_tasks/guild_order_reaper.py", "services/code_changes.py", "services/guild_cross_root.py", "services/treaty_held.py"] \
+            if name == "return_order_bounty" else ["services/code_changes.py"]
         assert users == want, (name, users)
     routes = {getattr(r, "endpoint", None) for r in G.router.routes}
     assert G.settle_submitted_order not in routes and G.return_order_bounty not in routes

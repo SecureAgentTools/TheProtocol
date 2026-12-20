@@ -736,11 +736,24 @@ async def disable_my_schedule(
 
 
 # ─── Phase 2 — revoke endpoints ──────────────────────────────────────────
+def _keeping(db: AsyncSession, actor: tuple, reason: Optional[str]) -> tuple:
+    """(what the withdrawal adds to its own transaction, where the id of that row lands): the reason is on the attestation
+    and in the audit log, and the event names the row (V0687 87-EV)."""
+    from ..services import act_words
+    kept: Dict[str, str] = {}
+
+    def keep(row) -> None:
+        kept["audit_id"] = act_words.keep(
+            db, action="attestation.revoked", actor=actor, target_type="agent", target_id=row.agent_did,
+            words={"revoked_reason": reason}, attestation_id=str(row.id))
+    return keep, kept
+
+
 async def _emit_attestation_revoked(
     attestation_id: str,
     agent_did: str,
     revoked_by: str,
-    reason: Optional[str],
+    audit_id: Optional[str],
     revoked_at: datetime,
     circuit_id: Optional[str] = None,
     reputation_clawed: bool = False,
@@ -754,7 +767,7 @@ async def _emit_attestation_revoked(
                 "attestation_id": attestation_id,
                 "agent_did": agent_did,
                 "revoked_by": revoked_by,
-                "revoked_reason": reason,
+                "audit_id": audit_id,
                 "revoked_at": revoked_at.isoformat(),
                 "circuit_id": circuit_id,
             },
@@ -833,11 +846,13 @@ async def admin_revoke_attestation_endpoint(
     already = pre.revoked_at is not None
 
     revoker_label = f"admin:{current_developer.id}"
+    keep, kept = _keeping(db, ("admin", str(current_developer.id)), body.reason)
     row = await crud_attestation.revoke_attestation(
         db,
         attestation_id=att_uuid,
         revoked_by=revoker_label,
         reason=body.reason,
+        keep=keep,
     )
     if row is None:
         raise HTTPException(status_code=404, detail="Attestation not found")
@@ -856,7 +871,7 @@ async def admin_revoke_attestation_endpoint(
             attestation_id=str(row.id),
             agent_did=row.agent_did,
             revoked_by=row.revoked_by,
-            reason=row.revoked_reason,
+            audit_id=kept.get("audit_id"),
             revoked_at=row.revoked_at,
             circuit_id=row.circuit_id,
             reputation_clawed=clawed,
@@ -901,11 +916,13 @@ async def agent_revoke_attestation_endpoint(
         )
     already = pre.revoked_at is not None
 
+    keep, kept = _keeping(db, ("agent", current_agent.did), body.reason)
     row = await crud_attestation.revoke_attestation(
         db,
         attestation_id=att_uuid,
         revoked_by=current_agent.did,
         reason=body.reason,
+        keep=keep,
     )
     if row is None:
         raise HTTPException(status_code=404, detail="Attestation not found")
@@ -924,7 +941,7 @@ async def agent_revoke_attestation_endpoint(
             attestation_id=str(row.id),
             agent_did=row.agent_did,
             revoked_by=row.revoked_by,
-            reason=row.revoked_reason,
+            audit_id=kept.get("audit_id"),
             revoked_at=row.revoked_at,
             circuit_id=row.circuit_id,
             reputation_clawed=clawed,

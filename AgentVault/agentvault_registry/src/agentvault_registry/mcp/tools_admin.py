@@ -1330,9 +1330,11 @@ async def get_admin_audit_logs(
     limit: int = 100,
     offset: int = 0,
     since_hours: Optional[int] = None,
+    audit_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """List security audit log entries (all actors, all event types). Optional filters: event_type, actor_type, and the
-    window since_hours (1-720; the route reads 24 when it is not given). Paginated. Admin only.
+    window since_hours (1-720; the route reads 24 when it is not given), or one entry by the audit_id an event names,
+    whatever its age. Paginated. Admin only.
 
     §MCPTEST30 V0614 (2026-10-14): the route always took since_hours and the tool never passed it, so a caller could not
     look past one day: the tester's partition probe over the system actor read NOT MEASURED whenever the day held fewer
@@ -1344,6 +1346,8 @@ async def get_admin_audit_logs(
         params["actor_type"] = actor_type
     if since_hours is not None:
         params["since_hours"] = min(max(int(since_hours), 1), 720)
+    if audit_id:
+        params["audit_id"] = audit_id
     return await _admin_get(auth, "/api/v1/admin/audit-logs", params=params)
 
 
@@ -2556,8 +2560,8 @@ async def lift_quarantine(auth: MCPAuthContext, peer_id: str, new_policy_hash: s
 
 async def accept_compliance_baseline(auth: MCPAuthContext, peer_id: str, expected_hash: str, reason: str) -> Dict[str, Any]:
     """Make a federated peer's CURRENT policy its compliance baseline, after a drift you reviewed (§MCPTEST30, V0561).
-    Refused unless expected_hash is exactly the hash the peer publishes now; the reason is kept on the ledger
-    (ComplianceBaselineAccepted). Admin only."""
+    Refused unless expected_hash is exactly the hash the peer publishes now; the reason is kept in the audit log, and
+    the event ComplianceBaselineAccepted names its row. Admin only."""
     if not peer_id or not expected_hash or not reason:
         return {"error": "peer_id, expected_hash and reason are required"}
     return await _admin_post(auth, f"/api/v1/admin/federation/compliance/peers/{seg(peer_id)}/accept-baseline",
@@ -4450,13 +4454,14 @@ ADMIN_TOOL_SCHEMAS = [
     },
     {
         "name": "theprotocol_getAdminAuditLogs",
-        "description": "List security audit log entries (all actors, all event types). Paginated. Optional event_type/actor_type filters and the window (since_hours, the route's default 24). Admin only.",
+        "description": "List security audit log entries (all actors, all event types). Paginated. Optional event_type/actor_type filters and the window (since_hours, the route's default 24), or one entry by the audit_id an event names. Admin only.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "event_type": {"type": "string"},
                 "actor_type": {"type": "string", "enum": ["developer","agent","admin","anonymous","system"]},
                 "since_hours": {"type": "integer", "minimum": 1, "maximum": 720, "description": "How far back to read, in hours (1-720); the route reads 24 when it is not given."},
+                "audit_id": {"type": "string", "description": "One entry by its id, whatever its age: an event about an administrative act names its entry as audit_id, and what was typed stands there."},
                 "limit": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500},
                 "offset": {"type": "integer", "default": 0, "minimum": 0}
             }
@@ -4721,10 +4726,10 @@ ADMIN_TOOL_SCHEMAS = [
     {"name": "theprotocol_getEnforcementPolicyDefaults", "description": "Factory default enforcement policy. Admin only.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_updateEnforcementPolicy", "description": "HIGHLY DESTRUCTIVE: replace active enforcement policy fleet-wide. Admin only.", "inputSchema": {"type": "object", "properties": {"policy_json": {"type": "object"}, "reason": {"type": "string"}}, "required": ["policy_json", "reason"]}},
     {"name": "theprotocol_getSlashOrder", "description": "The order every slash on this registry drains (its bond, its locked units, its liquid units, and the cascade to the same developer's other agents, never a service account's), each step's max_percent and enabled, the factory default and whether this registry set its own. Admin only.", "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "theprotocol_updateSlashOrder", "description": "DESTRUCTIVE: replace the slash order every slash on this registry drains. Each step names its source (the bond, the locked units, the liquid units, or the cascade to the same developer's other agents; each once), its max_percent (0-100, of the requested amount) and whether it is enabled. The cascade must be the last step and is off unless listed. A new policy version, audited, SlashWaterfallChanged on the ledger. Admin only.", "inputSchema": {"type": "object", "properties": {"order": {"type": "array", "description": "the steps in order", "items": {"type": "object", "properties": {"source": {"type": "string", "enum": ["bond", "stake", "liquid", "cascade"]}, "max_percent": {"type": "number", "minimum": 0, "maximum": 100}, "enabled": {"type": "boolean"}}, "required": ["source"]}}, "reason": {"type": "string", "minLength": 1, "maxLength": 500, "description": "why the order changes (kept in the audit log and on the ledger)"}}, "required": ["order", "reason"]}},
+    {"name": "theprotocol_updateSlashOrder", "description": "DESTRUCTIVE: replace the slash order every slash on this registry drains. Each step names its source (the bond, the locked units, the liquid units, or the cascade to the same developer's other agents; each once), its max_percent (0-100, of the requested amount) and whether it is enabled. The cascade must be the last step and is off unless listed. A new policy version, audited, SlashWaterfallChanged on the ledger. Admin only.", "inputSchema": {"type": "object", "properties": {"order": {"type": "array", "description": "the steps in order", "items": {"type": "object", "properties": {"source": {"type": "string", "enum": ["bond", "stake", "liquid", "cascade"]}, "max_percent": {"type": "number", "minimum": 0, "maximum": 100}, "enabled": {"type": "boolean"}}, "required": ["source"]}}, "reason": {"type": "string", "minLength": 1, "maxLength": 500, "description": "why the order changes (kept in the audit log)"}}, "required": ["order", "reason"]}},
     {"name": "theprotocol_quarantineRegistry", "description": "DESTRUCTIVE: quarantine a federated registry. Reversible. Admin only.", "inputSchema": {"type": "object", "properties": {"peer_id": {"type": "string"}, "reason": {"type": "string"}, "grace_hours": {"type": "integer"}}, "required": ["peer_id", "reason"]}},
     {"name": "theprotocol_liftQuarantine", "description": "DESTRUCTIVE: lift quarantine after corrected policy. Admin only.", "inputSchema": {"type": "object", "properties": {"peer_id": {"type": "string"}, "new_policy_hash": {"type": "string"}}, "required": ["peer_id", "new_policy_hash"]}},
-    {"name": "theprotocol_acceptComplianceBaseline", "description": "Accept a federated peer's CURRENT policy as its compliance baseline after reviewing a drift (its hash moved, e.g. a release changed a shipped default). Refused unless expected_hash is exactly the hash the peer publishes now (read it from the peer's compliance detail or the drift event); the reason is recorded on the ledger. A quarantined peer returns through liftQuarantine instead. Admin only.", "inputSchema": {"type": "object", "properties": {"peer_id": {"type": "string", "description": "The peer_registries id"}, "expected_hash": {"type": "string", "description": "The 64-character lowercase hex policy hash you reviewed"}, "reason": {"type": "string", "description": "Why this policy is accepted (kept on the ledger)"}}, "required": ["peer_id", "expected_hash", "reason"]}},
+    {"name": "theprotocol_acceptComplianceBaseline", "description": "Accept a federated peer's CURRENT policy as its compliance baseline after reviewing a drift (its hash moved, e.g. a release changed a shipped default). Refused unless expected_hash is exactly the hash the peer publishes now (read it from the peer's compliance detail or the drift event); the reason is kept in the audit log. A quarantined peer returns through liftQuarantine instead. Admin only.", "inputSchema": {"type": "object", "properties": {"peer_id": {"type": "string", "description": "The peer_registries id"}, "expected_hash": {"type": "string", "description": "The 64-character lowercase hex policy hash you reviewed"}, "reason": {"type": "string", "description": "Why this policy is accepted (kept in the audit log)"}}, "required": ["peer_id", "expected_hash", "reason"]}},
     {"name": "theprotocol_blacklistRegistry", "description": "HIGHLY DESTRUCTIVE + IRREVERSIBLE from API: permanently blacklist a federated registry. The route requires a reason (10-500 characters). Admin only.", "inputSchema": {"type": "object", "properties": {"peer_id": {"type": "string"}, "reason": {"type": "string", "minLength": 10, "maxLength": 500}}, "required": ["peer_id", "reason"]}},
     {"name": "theprotocol_bulkSuspendAgents", "description": "DESTRUCTIVE: bulk-suspend up to 50 agents. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_dids": {"type": "array", "items": {"type": "string"}}, "reason": {"type": "string"}, "soft_suspend": {"type": "boolean", "default": False}}, "required": ["agent_dids", "reason"]}},
     {"name": "theprotocol_bulkReinstateAgents", "description": "DESTRUCTIVE: bulk-reinstate suspended agents. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_dids": {"type": "array", "items": {"type": "string"}}, "reason": {"type": "string"}, "soft_reinstate": {"type": "boolean", "default": False}}, "required": ["agent_dids"]}},

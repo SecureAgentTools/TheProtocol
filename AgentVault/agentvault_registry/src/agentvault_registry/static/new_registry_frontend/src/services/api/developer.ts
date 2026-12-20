@@ -16,7 +16,11 @@ export interface ApiKey {
   description?: string
   is_active: boolean
   created_at: string
-  last_used_at?: string
+  last_used_at?: string | null
+  /** the scopes the key was made with (['*'] is a full key); GET /auth/api-keys answers them since AL-4 */
+  scopes?: string[] | null
+  /** when the key stops working; null or absent: it does not expire */
+  expires_at?: string | null
 }
 
 /** Wire shape of GET /developers/me/teg-summary — mirrors schemas.TEGSummaryResponse.

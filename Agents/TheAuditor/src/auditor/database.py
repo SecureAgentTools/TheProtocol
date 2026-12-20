@@ -13,6 +13,7 @@ import aiosqlite
 from datetime import datetime, timezone
 from typing import Optional
 
+from . import ledger_kinds
 from .config import DATA_DIR
 
 DB_PATH = DATA_DIR / "auditor.db"
@@ -419,6 +420,14 @@ async def record_audit(
     }
 
 
+def _with_codes(extra: object) -> None:
+    """V0687 87-EV: an answer kept by an earlier release may break the settlement position down by reasons that were typed. It
+    is read with the ledger's codes; the kept row stays as it is."""
+    comp = extra.get("composition") if isinstance(extra, dict) else None
+    if isinstance(comp, dict) and comp.get("transit_by_kind"):
+        comp["transit_by_kind"] = ledger_kinds.breakdown(comp["transit_by_kind"])
+
+
 async def get_history(limit: int = 200, frame: Optional[str] = None) -> list[dict]:
     """Get recent audit history, optionally filtered by frame."""
     async with aiosqlite.connect(str(DB_PATH)) as db:
@@ -441,6 +450,7 @@ async def get_history(limit: int = 200, frame: Optional[str] = None) -> list[dic
                     d["extra_data"] = json.loads(d["extra_data"])
                 except (json.JSONDecodeError, TypeError):
                     pass
+                _with_codes(d["extra_data"])
             if "maintenance" in d:
                 d["maintenance"] = bool(d["maintenance"])
             results.append(d)

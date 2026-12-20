@@ -50,6 +50,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry.services import escrow
+from agentvault_registry.services.escrow_end import Book, Leg, pay_legs, stopped, travel_waits, why_stopped
 
 logger = logging.getLogger(__name__)
 
@@ -220,54 +221,13 @@ async def still_held(db: AsyncSession, c: dict) -> Decimal:
         "AND status NOT IN ('released','cancelled','releasing')"), {"c": c["id"]})).scalar() or 0))
 
 
-class Leg(NamedTuple):
-    """One payment out of a contract's escrow. With `home` its payee is on that other registry: the units go to the market's gateway
-    here, and a credit under the same reference names the payee, so the market's worker sends them home (I-C13)."""
-    payee: str
-    amount: Decimal
-    name: str                       # the last part of its reference
-    reason: str
-    home: Optional[str] = None
-
-    def ref(self, cid: str) -> str:
-        return f"ctrref:{cid}:{self.name}" + ("_xfge" if self.home else "")
-
-
 async def _pay_legs(db: AsyncSession, cid: str, legs: List[Leg], *, ask_first: bool) -> List[Leg]:
-    """Send these legs, each under its own reference. `ask_first` when an earlier attempt may have sent some: what the ledger holds
-    under their references is not sent again, and while it cannot be read nothing is sent. Returns the legs as they were paid: one
-    for another registry that an earlier release of this software had paid into an account here comes back without its home."""
-    from agentvault_registry.services.forensic_readers import ReadFailed
-    sent = set()
-    if ask_first:
-        try:
-            sent = await escrow.sent_already(db, {at.ref(cid): at.amount for leg in legs for at in (leg, leg._replace(home=None))})
-        except ReadFailed as e:
-            raise escrow.EscrowError(503, "the ledger could not be asked what an earlier attempt sent, so nothing was sent now") from e
-    paid = []
-    for leg in legs:
-        if leg.home and leg._replace(home=None).ref(cid) in sent:
-            leg = leg._replace(home=None)
-        if leg.home:
-            from agentvault_registry.services import exchange_passport, exchange_service
-            if leg.ref(cid) not in sent:
-                await escrow.escrow_payout(db, await exchange_passport.ensure_gateway(db), leg.amount, leg.ref(cid), reason=leg.reason)
-            # written once the units are with the gateway, and once for its reference: an attempt that finds both adds nothing
-            await exchange_service._add_gateway_credit(db, leg.payee, leg.home[:128], leg.amount, exchange_service.CONTRACT_SHARE, leg.ref(cid))
-            await db.commit()
-        elif leg.ref(cid) not in sent:
-            await escrow.escrow_payout(db, leg.payee, leg.amount, leg.ref(cid), reason=leg.reason)
-        paid.append(leg)
-    return paid
-
-
-def why_stopped(error: BaseException) -> str:
-    """Why a move of units stopped, in a few words for the contract's record and for the answer. The whole error is logged."""
-    if isinstance(error, escrow.EscrowError):
-        return error.message[:300]
-    if isinstance(error, HTTPException):
-        return f"the ledger refused or did not answer (HTTP {error.status_code})"
-    return f"the ledger did not answer ({type(error).__name__})"
+    """Send these legs of a contract's escrow (services/escrow_end.pay_legs)."""
+    from agentvault_registry.services.exchange_service import CONTRACT_SHARE
+    refs = f"ctrref:{cid}:"
+    return await pay_legs(db, Book(
+        refs, lambda to, leg: escrow.escrow_payout(db, to, leg.amount, refs + leg.sent_as, reason=leg.reason), CONTRACT_SHARE),
+        legs, ask_first=ask_first)
 
 
 async def next_seq(db: AsyncSession, cid: str) -> int:
@@ -767,14 +727,11 @@ async def _pay_end(db: AsyncSession, c: dict, legs: List[Leg], done: str, payloa
         await db.commit()
     except Exception as e:  # noqa: BLE001 — whatever stopped it, the payout is owed
         await db.rollback()
-        held = isinstance(e, escrow.OtherAmount)
+        stop = stopped(e)
         logger.error("[CONTRACT] the payout that ends %s is not confirmed: %s: %s", cid, type(e).__name__, getattr(e, "detail", None) or e)
-        await audit(db, cid, await next_seq(db, cid), "payout_held" if held else "payout_failed", actor,
-                    {"ref": e.ref, "due": str(e.due), "moved": str(e.moved), "held_for": "admin"} if held else {"error": why_stopped(e)})
+        await audit(db, cid, await next_seq(db, cid), stop.event, actor, stop.payload)
         await db.commit()
-        raise escrow.EscrowError(502, f"Contract {cid} has ended, but its payout is not confirmed: " + (
-            f"{e}. It is held for an administrator." if held else
-            f"{why_stopped(e)}. The registry asks the ledger and sends what is missing by itself; nothing more is needed.")) from e
+        raise escrow.EscrowError(502, f"Contract {cid} has ended, but its payout is not confirmed: {stop.told}") from e
     return payload
 
 
@@ -829,22 +786,14 @@ def _share(held: Decimal, provider_pct: int) -> Decimal:
 
 async def share_waits(db: AsyncSession, c: dict, provider_pct: int) -> Optional[str]:
     """Why a split that gives the provider this much must wait; None when it may be made. The share of a provider on another registry is
-    sent home by the market's worker (I-C13), so it waits while the market is switched off here, and while that worker's send would
-    be refused: its own route is asked. Every split asks this before its claim, and before it locks the contract's row, for the
-    route may ask other registries (V0686 86-DS)."""
+    sent home by the market's worker (I-C13), and may not be able to travel now (services/escrow_end.travel_waits). Every split asks
+    this before its claim, and before it locks the contract's row (V0686 86-DS)."""
     home = provider_home(c)
     share = _share(await still_held(db, c), provider_pct) if home and provider_pct > 0 else Decimal(0)
     if share <= 0:
         return None
-    from agentvault_registry.services import exchange_service, smart_transfer
-    where, stays = f"The provider of contract {c['id']} is on another registry, {home}", "Nothing is paid and the contract stays disputed"
-    if not exchange_service.EXCHANGE_ENABLED:
-        return (f"{where}, and a share is sent there by this registry's market, which is switched off (EXCHANGE_ENABLED). {stays}: "
-                f"switch the market on first, or settle it with nothing for the provider.")
-    route = await smart_transfer.derive_route(db, exchange_service.GATEWAY_DID, c.get("payee_did") or c["provider_did"], str(share))
-    if route.method == "refused":
-        return f"{where}, and units cannot be sent there now: {route.refusal_detail} {stays}."
-    return None
+    return await travel_waits(db, who="provider", of=f"contract {c['id']}", what="contract", payee=c.get("payee_did") or c["provider_did"],
+                              home=home, share=share)
 
 
 async def ruling_waits(db: AsyncSession, dispute, ruling: str) -> Optional[str]:
@@ -910,7 +859,7 @@ async def settle_linked_contract_for_ruling(db: AsyncSession, dispute, ruling: s
     try:
         split = await resolve_split(db, c, pct, actor=f"ddr_ruling:{getattr(dispute, 'id', '?')}")
     except escrow.EscrowError as e:      # V0686 86-DS: the split stands and stays owed; the ruling is answered as made
-        out["split"] = f"owed: {e.message}"
+        out["split"] = f"owed when the ruling was made: {e.message}"
         return out
     webhook("contract.completed", {**c, "status": "completed"},
             {"resolution": split, "via": "ddr_ruling", "ruling": ruling})

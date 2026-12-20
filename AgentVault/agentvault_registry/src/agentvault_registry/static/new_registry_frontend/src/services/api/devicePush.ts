@@ -59,7 +59,9 @@ class DevicePushApi {
   /** V0683 83-DW: confirmed by a code (not an enrolled device) a device that holds a key waits a day before it goes:
    *  202, `scheduled` with the waiting `removal`; the account's enrolled devices are told and can cancel it. */
   async remove(deviceId: number, proof?: { challenge_id?: string; totp_code?: string }): Promise<{ ok: boolean; id: number; paired_key_revoked?: boolean; scheduled?: boolean; removal?: PushDevice['removal'] }> {
-    const { data } = await apiClient.delete(`/devices/${deviceId}`, proof ? { data: proof } : undefined)
+    // V0687 87-FP2: a 428 is the registry's question (the account's second factor), read by the caller; no global notice shows
+    // its text over the step-up dialog that asks it
+    const { data } = await apiClient.delete(`/devices/${deviceId}`, { ...(proof ? { data: proof } : {}), expectedStatuses: [428] })
     return data
   }
   /** WEB PUSH — the app's own channel (no second app). */

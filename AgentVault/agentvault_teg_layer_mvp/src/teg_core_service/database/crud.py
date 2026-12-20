@@ -507,9 +507,10 @@ class TransactionCRUD:
     def create_issuance(
         db: Session,
         receiver_id: str,
-        amount: Decimal
+        amount: Decimal,
+        attached_message: Optional[str] = None
     ) -> TEGTransaction:
-        """Create a new token issuance transaction"""
+        """Create a new token issuance transaction. `attached_message` (V0687 87-EV): why the units are issued."""
         transaction = TEGTransaction(
             transaction_id=str(uuid4()),
             sender_agent_id=None,  # No sender for issuance
@@ -517,7 +518,8 @@ class TransactionCRUD:
             amount=amount,
             fee_amount=Decimal("0"),
             transaction_type="issuance",
-            status=TransactionStatus.PENDING
+            status=TransactionStatus.PENDING,
+            attached_message=attached_message
         )
         db.add(transaction)
         db.commit()
@@ -950,11 +952,12 @@ class TransferService:
     def execute_issuance(
         db: Session,
         receiver_id: str,
-        amount: Decimal
+        amount: Decimal,
+        attached_message: Optional[str] = None
     ) -> TEGTransaction:
-        """Execute token issuance (minting)"""
+        """Execute token issuance (minting). `attached_message` is on the transaction's row from its creation."""
         # Create transaction record
-        transaction = TransactionCRUD.create_issuance(db, receiver_id, amount)
+        transaction = TransactionCRUD.create_issuance(db, receiver_id, amount, attached_message)
         _committed = False   # §2026-07-21 (F1): set True after the atomic commit below
         
         try:

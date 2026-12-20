@@ -23,6 +23,7 @@ import types
 
 import pytest
 
+from agentvault_registry.core.peer_credentials import PeerAddress
 from agentvault_registry.services import declared_links as dl
 from agentvault_registry.services import related_party as rp
 
@@ -421,8 +422,8 @@ async def test_the_bidders_home_attaches_its_owner_reference_only_where_the_swit
             sent.append(json)
             return types.SimpleNamespace(status_code=200, json=lambda: {"ok": True}, text="")
 
-    async def peer_url(db, url):
-        return "https://asia.example"
+    async def peer_url(db, url, route=None):
+        return PeerAddress("https://asia.example", {"name": "asia", "peer_type": "frame"})
 
     async def reputation(db, did):
         return 0.5

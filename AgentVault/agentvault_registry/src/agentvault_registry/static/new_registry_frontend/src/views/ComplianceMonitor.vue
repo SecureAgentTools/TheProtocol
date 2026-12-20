@@ -716,7 +716,7 @@
             </button>
           </div>
           <div v-if="expandedEvents.has(i)" class="cm-event-raw">
-            <code>{{ compactJSON(ev.data) }}</code>
+            <code>{{ compactJSON(eventDataWithWords(ev)) }}</code>
           </div>
         </li>
       </ul>
@@ -814,6 +814,7 @@ import { useI18n } from '@/composables/useI18n'
 import { useLiveRefresh } from '@/composables/useLiveRefresh'
 import { usePermissions } from '@/composables/usePermissions'
 import apiClient from '@/services/api/client'
+import { eventBy, eventDataWithWords, eventWord } from '@/services/api/eventWords'
 
 /* §COVERAGE 2026-07-26 — degradation signals. Read from the same VictoriaMetrics the alerts
    evaluate against, so the screen and the alert can never disagree. */
@@ -1282,8 +1283,10 @@ function summarizeEvent(ev: ComplianceEvent): string {
   const d = (ev.data || {}) as Record<string, unknown>
   const s = (k: string) => (d[k] != null ? String(d[k]) : '')
   switch (ev.event_type) {
-    case 'ComplianceEnforcementModeChanged':
-      return `${s('previous_mode')} → ${s('new_mode')}${s('changed_by') ? ` · by ${s('changed_by')}` : ''}`
+    case 'ComplianceEnforcementModeChanged': {
+      const by = eventBy(ev, 'changed_by')
+      return `${s('previous_mode')} → ${s('new_mode')}${by ? ` · by ${by}` : ''}`
+    }
     case 'CompliancePollCycleCompleted': {
       const parts = [
         `mode=${s('mode')}`,
@@ -1304,14 +1307,19 @@ function summarizeEvent(ev: ComplianceEvent): string {
     }
     case 'ComplianceBaselineRecorded':
       return `${s('peer_name') || 'peer ' + s('peer_registry_id')} · baseline recorded at first sight · version ${s('policy_version')}`
-    case 'ComplianceBaselineAccepted':
-      return `${s('peer_name') || 'peer ' + s('peer_registry_id')} · baseline accepted by ${s('accepted_by')} · ${s('reason')}`
+    case 'ComplianceBaselineAccepted': {
+      const by = eventBy(ev, 'accepted_by')
+      const why = eventWord(ev, 'reason')
+      return `${s('peer_name') || 'peer ' + s('peer_registry_id')} · baseline accepted${by ? ` by ${by}` : ''}${why ? ` · ${why}` : ''}`
+    }
     case 'RegistryQuarantined':
       return `${s('peer_name') || 'peer ' + s('peer_registry_id')} · ${s('severity')} · ${s('grace_hours')}h grace`
     case 'RegistryQuarantineLifted':
       return `${s('peer_name') || 'peer ' + s('peer_registry_id')} · lifted by ${s('lifted_by')}`
-    case 'RegistryBlacklisted':
-      return `${s('peer_name') || 'peer ' + s('peer_registry_id')} · by ${s('blacklisted_by')}`
+    case 'RegistryBlacklisted': {
+      const by = eventBy(ev, 'blacklisted_by')
+      return `${s('peer_name') || 'peer ' + s('peer_registry_id')}${by ? ` · by ${by}` : ''}`
+    }
     default:
       // Fallback: first 120 chars of compact JSON
       try {

@@ -18,6 +18,7 @@ import FundingRequestsPanel from '@/components/admin/FundingRequestsPanel.vue'
 import McpAuditLogPanel from '@/components/admin/McpAuditLogPanel.vue'
 import { useLogger } from '@/composables/useLogger'
 import { useI18n } from '@/composables/useI18n'
+import { eventWordsLine } from '@/services/api/eventWords'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
 
@@ -1130,6 +1131,7 @@ watch(() => route.query.id, (id) => {
                 <li v-for="(ev, i) in activityEvents" :key="i" class="devs-activity-item">
                   <span class="devs-activity-type">{{ ev.event_type || '?' }}</span>
                   <span class="devs-activity-time">{{ timeAgo(ev.timestamp || ev.created_at) }}</span>
+                  <p v-if="eventWordsLine(ev)" class="devs-activity-words" data-testid="devs-activity-words">{{ eventWordsLine(ev) }}</p>
                   <pre class="devs-activity-data">{{ JSON.stringify(ev.data || ev, null, 2).slice(0, 300) }}</pre>
                 </li>
               </ul>
@@ -1755,6 +1757,7 @@ watch(() => route.query.id, (id) => {
 .devs-activity-item { padding: 8px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.04); }
 .devs-activity-type { color: var(--nc-primary, #00d2d2); font-family: 'IBM Plex Mono', monospace; font-size: 11px; margin-right: 8px; }
 .devs-activity-time { color: #8291a8; font-size: 10px; }
+.devs-activity-words { color: #cbd5e1; font-size: 11px; margin: 4px 0 0; overflow-wrap: anywhere; }
 .devs-activity-data { background: rgba(0, 0, 0, 0.3); padding: 6px; margin: 4px 0 0; border-radius: 4px; font-size: 10px; color: #94a3b8; overflow-x: auto; }
 .devs-drawer-footer {
   display: flex; gap: 8px; padding: 12px 20px;

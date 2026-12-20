@@ -121,6 +121,9 @@ export interface Treaty {
   /** V0686 86-AG: the four switches, and the audit grants still live to auditors homed on this root's frames (null: the count could not be read) */
   acts?: TreatyAct[]
   live_audit_grants?: number | null
+  /** V0687 87-TG: the Guild orders awarded between the two networks and not paid yet, by whose board they stand on: `here`, ours with a worker over
+   *  there; `there`, theirs with a worker here (null: that side could not be read) */
+  guild_work?: { here: number | null; there: number | null } | null
 }
 
 export interface PartnersStatus {

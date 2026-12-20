@@ -27,16 +27,17 @@ All mutations emit audit events to EventStore.
 import logging
 import secrets
 from datetime import datetime, timezone
-from typing import Optional, List, Dict, Any
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Path, status, Security
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func, or_, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agentvault_registry import models, schemas, security
+from agentvault_registry import identifiers, models, schemas, security
 from agentvault_registry.database import get_db
 from agentvault_registry.event_emitter import get_event_emitter
+from agentvault_registry.services import act_words
 from agentvault_registry.services.coordinated_suspension import (
     SOURCE_DEVELOPER,
     SOURCE_OWNER,
@@ -109,7 +110,10 @@ async def _emit_admin_action(
     data: Optional[Dict[str, Any]] = None,
     idempotency_key: Optional[str] = None,  # §BATCH7: value-touching admin actions carry a deterministic key
 ) -> None:
-    """Emit audit event to EventStore. Never raises."""
+    """Emit audit event to EventStore. Never raises.
+
+    V0687 87-EV: an act that came with typed words names the audit log's row of them (`audit_id`, act_words.keep) and who
+    acted by the account's id alone."""
     try:
         emitter = get_event_emitter()
         payload = {
@@ -119,6 +123,8 @@ async def _emit_admin_action(
         }
         if data:
             payload.update(data)
+            if data.get(act_words.AUDIT_ID):
+                payload.pop("actor_email", None)
         await emitter.emit(
             event_type=event_type,
             aggregate_id=f"agent:{agent_did}",
@@ -735,6 +741,9 @@ async def transfer_ownership(
         .where(models.AgentCard.agent_did == agent_did)
         .values(developer_id=new_dev.id)
     )
+    audit_id = act_words.keep(db, action="agent.owner_changed", actor=act_words.administrator(admin), target_type="agent",
+                              target_id=agent_did, words={"reason": body.reason}, severity="warning",
+                              old_creator_developer_id=old_dev_id, new_creator_developer_id=new_dev.id)
     await db.commit()
     logger.warning(
         f"[AdminAgents] Agent {agent_did} OWNERSHIP transferred from developer {old_dev_id} "
@@ -747,8 +756,7 @@ async def transfer_ownership(
         data={
             "old_creator_developer_id": old_dev_id,
             "new_creator_developer_id": new_dev.id,
-            "new_creator_email": new_dev.email,
-            "reason": body.reason,
+            "audit_id": audit_id,
         },
         idempotency_key=f"ownership-{agent_did}-{old_dev_id}-{new_dev.id}",  # §BATCH7
     )
@@ -779,6 +787,9 @@ async def rotate_credentials(
 
     if agent.status == "revoked":
         raise HTTPException(400, "Cannot rotate credentials for a revoked agent")
+    no_sign_in = identifiers.no_sign_in(agent)
+    if no_sign_in:
+        raise HTTPException(409, f"Cannot rotate credentials: {no_sign_in}.")
 
     new_secret = secrets.token_urlsafe(32)
     agent.hashed_client_secret = security.hash_password(new_secret)
@@ -910,19 +921,12 @@ async def hard_delete_agent(
     if int(open_disputes_result.scalar() or 0) > 0:
         raise HTTPException(400, "Cannot hard-delete agent involved in open disputes")
 
-    # Emit the final audit event BEFORE deleting — the row disappears and we need the trail.
-    await _emit_admin_action(
-        event_type="AgentHardDeleted",
-        agent_did=agent_did,
-        actor=admin,
-        data={
-            "reason": body.reason,
-            "creator_developer_id": agent.creator_developer_id,
-            "created_at": agent.created_at.isoformat() if agent.created_at else None,
-        },
-    )
-
+    # V0687 87-EV: the trail is the audit log's row, written with the deletion; the event names it and follows the commit
     _creator_dev_id = agent.creator_developer_id
+    created_at = agent.created_at.isoformat() if agent.created_at else None
+    audit_id = act_words.keep(db, action="agent.deleted", actor=act_words.administrator(admin), target_type="agent",
+                              target_id=agent_did, words={"reason": body.reason}, severity="warning",
+                              creator_developer_id=_creator_dev_id, created_at=created_at)
     # §MCPTEST30 V0637: the agent's cards go inactive with it, in the same transaction, as the owner's delete does
     # (developers.py, OWL24). A hard delete left them active and listed, each naming an agent that no longer exists
     # (seven on sbx-alpha, found by the MCP tester). Deactivated, never deleted: the federation feed carries an
@@ -936,6 +940,12 @@ async def hard_delete_agent(
     logger.warning(
         f"[AdminAgents] Agent {agent_did} HARD-DELETED by admin {admin.id}: {body.reason} "
         f"({len(cards)} card(s) deactivated)"
+    )
+    await _emit_admin_action(
+        event_type="AgentHardDeleted",
+        agent_did=agent_did,
+        actor=admin,
+        data={"audit_id": audit_id, "creator_developer_id": _creator_dev_id, "created_at": created_at},
     )
 
     # A1 (2026-07-24): agent.deleted webhook. The row is gone, so the DID can't be
@@ -1000,6 +1010,7 @@ async def bulk_suspend_agents(
     soft = bool(getattr(body, "soft_suspend", False))
     # Aggregate counters for the response so admin sees lever-by-lever outcome
     mtls_revoked = teg_suspended = 0
+    acts: List[Tuple[str, str, str, str]] = []   # V0687 87-EV: (agent, audit row, mtls, teg), told once the one commit below stands
 
     for did in body.agent_dids:
         try:
@@ -1037,21 +1048,11 @@ async def bulk_suspend_agents(
             lever_summary = f"registry={csr.registry} mtls={csr.mtls} teg={csr.teg} cross_teg={csr.cross_teg}"
             if csr.error:
                 lever_summary += f" err={csr.error.strip()}"
+            audit_id = act_words.keep(db, action="agent.suspended", actor=act_words.administrator(admin), target_type="agent",
+                                      target_id=did, words={"reason": body.reason}, severity="warning", soft_suspend=soft)
             results.append(schemas.AgentBulkActionResult(did=did, status="succeeded", reason=lever_summary))
             succeeded += 1
-
-            await _emit_admin_action(
-                event_type="AgentSuspended",
-                agent_did=did,
-                actor=admin,
-                data={
-                    "reason": body.reason,
-                    "bulk": True,
-                    "soft_suspend": soft,
-                    "mtls": csr.mtls,
-                    "teg": csr.teg,
-                },
-            )
+            acts.append((did, audit_id, csr.mtls, csr.teg))
         except Exception as e:
             logger.error(f"[AdminAgents] bulk_suspend failed for {did}: {e}")
             results.append(schemas.AgentBulkActionResult(did=did, status="failed", reason=str(e)[:200]))
@@ -1063,6 +1064,9 @@ async def bulk_suspend_agents(
     except Exception as e:
         logger.error(f"[AdminAgents] bulk_suspend commit failed: {e}")
         raise HTTPException(500, "Bulk suspend commit failed; no changes persisted")
+    for did, audit_id, mtls, teg in acts:
+        await _emit_admin_action(event_type="AgentSuspended", agent_did=did, actor=admin,
+                                 data={"audit_id": audit_id, "bulk": True, "soft_suspend": soft, "mtls": mtls, "teg": teg})
 
     logger.warning(
         f"[AdminAgents] Bulk-suspend by admin {admin.id}: {succeeded}/{len(body.agent_dids)} succeeded "
@@ -1100,6 +1104,7 @@ async def bulk_reinstate_agents(
     succeeded = skipped = failed = 0
     soft = bool(getattr(body, "soft_reinstate", False))
     mtls_enrolled = teg_reinstated = 0
+    acts: List[Tuple[str, str]] = []   # V0687 87-EV: what to tell once the one commit below stands
 
     for did in body.agent_dids:
         try:
@@ -1125,18 +1130,11 @@ async def bulk_reinstate_agents(
             lever_summary = f"registry={crr.registry} mtls={crr.mtls} teg={crr.teg} cross_teg={crr.cross_teg}"
             if crr.error:
                 lever_summary += f" err={crr.error.strip()}"
+            audit_id = act_words.keep(db, action="agent.reinstated", actor=act_words.administrator(admin), target_type="agent",
+                                      target_id=did, words={"prior_reason": body.reason}, soft_reinstate=soft)
             results.append(schemas.AgentBulkActionResult(did=did, status="succeeded", reason=lever_summary))
             succeeded += 1
-
-            try:
-                await get_event_emitter().emit_agent_reinstated(
-                    agent_did=did,
-                    actor_developer_id=admin.id,
-                    actor_email=admin.email,
-                    prior_reason=body.reason or None,
-                )
-            except Exception as exc:
-                logger.warning(f"[AdminAgents] AgentReinstated emit failed for {did}: {exc}")
+            acts.append((did, audit_id))
         except Exception as e:
             logger.error(f"[AdminAgents] bulk_reinstate failed for {did}: {e}")
             results.append(schemas.AgentBulkActionResult(did=did, status="failed", reason=str(e)[:200]))
@@ -1147,6 +1145,11 @@ async def bulk_reinstate_agents(
     except Exception as e:
         logger.error(f"[AdminAgents] bulk_reinstate commit failed: {e}")
         raise HTTPException(500, "Bulk reinstate commit failed; no changes persisted")
+    for did, audit_id in acts:
+        try:
+            await get_event_emitter().emit_agent_reinstated(agent_did=did, actor_developer_id=admin.id, audit_id=audit_id)
+        except Exception as exc:
+            logger.warning(f"[AdminAgents] AgentReinstated emit failed for {did}: {exc}")
 
     logger.info(
         f"[AdminAgents] Bulk-reinstate by admin {admin.id}: {succeeded}/{len(body.agent_dids)} succeeded "
@@ -1272,6 +1275,9 @@ async def bulk_refresh_cards(
     try:
         # _emit_admin_action signature: (event_type, agent_did, actor, data).
         # For a bulk action there's no single agent_did, so use a sentinel.
+        audit_id = act_words.keep(db, action="agent.cards_refreshed", actor=act_words.administrator(admin), target_type="agents",
+                                  target_id=f"bulk:{admin.id}", words={"reason": body.reason}, agent_dids=list(body.agent_dids))
+        await db.commit()
         await _emit_admin_action(
             event_type="AdminBulkRefreshCards",
             agent_did=f"bulk:{admin.id}",
@@ -1281,12 +1287,12 @@ async def bulk_refresh_cards(
                 "succeeded": succeeded,
                 "failed": failed,
                 "skipped": skipped,
-                "reason": body.reason,
+                "audit_id": audit_id,
                 "agent_dids": body.agent_dids,
             },
         )
     except Exception as e:  # noqa: BLE001
-        logger.debug(f"[bulk_refresh_cards] audit emit failed (non-fatal): {e}")
+        logger.warning(f"[bulk_refresh_cards] the refresh is done, its record is not (non-fatal): {type(e).__name__}")
 
     return schemas.AgentBulkRefreshCardsResponse(
         requested=requested,

@@ -36,7 +36,7 @@ from sqlalchemy import select, update, func, and_, text
 
 # --- Local Imports ---
 # Fix the imports to use absolute paths instead of relative
-from agentvault_registry import models
+from agentvault_registry import identifiers, models
 from agentvault_registry.database import get_db
 # --- MODIFIED: Import specific CRUD functions ---
 from agentvault_registry.crud import developer as developer_crud # Use alias
@@ -375,6 +375,12 @@ def agent_token_claims(agent: Any, **extra: Any) -> dict:
     return claims
 
 
+def _for_the_registrys_own_act(claims: Any) -> bool:
+    """True for a token this registry made to carry out an act of its own (`act.sub` = "service:…")."""
+    act = claims.get("act") if isinstance(claims, dict) else None
+    return isinstance(act, dict) and str(act.get("sub") or "").startswith("service:")
+
+
 async def agent_token_refusal(db: AsyncSession, claims: Any, agent: Any) -> Optional[str]:
     """None when an agent token may act, else why not. The ONE question every path that admits an agent JWT asks
     (get_current_agent here and in routers/utils.py, the two read-actor resolvers, the MCP bridge):
@@ -383,7 +389,12 @@ async def agent_token_refusal(db: AsyncSession, claims: Any, agent: Any) -> Opti
       longer matches, and the token ends with the next request instead of living to its expiry. A token without `cv`
       is not asked: an owner session token (bound to its owner's session instead), and a token issued before V0682 by
       the registry's own internal mints, which carry it since (agent_token_claims), until it expires.
+    - V0687: a row without a sign-in (identifiers.no_sign_in). An account the registry keeps itself speaks only with a token the registry
+      made for an act of its own, as the exchange's gateway does when it sends what it holds for others.
     - an owner session token whose session ended (owner_token_refusal)."""
+    no_sign_in = identifiers.no_sign_in(agent)
+    if no_sign_in and not (identifiers.is_registry_account(agent.did) and _for_the_registrys_own_act(claims)):
+        return no_sign_in
     if isinstance(claims, dict) and claims.get("cv") is not None:
         current = agent_credential_version(agent) if agent is not None else None
         if current is None or not hmac.compare_digest(str(claims.get("cv")), current):

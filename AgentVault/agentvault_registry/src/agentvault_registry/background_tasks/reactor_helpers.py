@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
 
+from agentvault_registry.core.peer_credentials import SECRET, PeerAddress, is_partner, peer_headers
 from agentvault_registry.es_ssl_helper import get_es_ssl_context, spire_trust_loaded, svid_stamp
 
 logger = logging.getLogger(__name__)
@@ -320,11 +321,7 @@ async def _post_federation_admin(
         return None
 
     url = peer_base_url.rstrip("/") + path
-    headers = {
-        "X-Federation-Secret": secret,
-        "X-Federation-SPIFFE-ID": our_spiffe_id,
-        "Content-Type": "application/json",
-    }
+    headers = {**peer_headers(peer_base_url, SECRET, spiffe_id=our_spiffe_id), "Content-Type": "application/json"}
     try:
         async with _get_session().post(url, headers=headers, json=body) as resp:
             if resp.status >= 400:
@@ -439,6 +436,12 @@ async def unblock_agent_on_remote_frames(
     )
 
 
+def _notice_peers(peers) -> List[Dict[str, Any]]:
+    """The peers a notice about this network's agents and operators goes to, as plain values with the row in the address. V0687 87-TG: never a
+    registry of a partner network: no treaty carries such a notice."""
+    return [{"id": p.id, "name": p.name, "base_url": PeerAddress(p.base_url, p)} for p in peers if p.base_url and not is_partner(p)]
+
+
 async def _fanout_blocklist_to_peers(
     *,
     action: str,
@@ -465,10 +468,7 @@ async def _fanout_blocklist_to_peers(
                 select(PeerRegistry).where(PeerRegistry.status == "ACTIVE")
             )
             peers = result.scalars().all()
-            peers_snapshot = [
-                {"id": p.id, "name": p.name, "base_url": p.base_url}
-                for p in peers if p.base_url
-            ]
+            peers_snapshot = _notice_peers(peers)
     except Exception as e:
         logger.warning(
             f"[ReactorHelper:{source_label}] cross-frame peer query failed: {e}"
@@ -541,10 +541,7 @@ async def fanout_operator_rename_to_peers(
                 select(PeerRegistry).where(PeerRegistry.status == "ACTIVE")
             )
             peers = result.scalars().all()
-            peers_snapshot = [
-                {"id": p.id, "name": p.name, "base_url": p.base_url}
-                for p in peers if p.base_url
-            ]
+            peers_snapshot = _notice_peers(peers)
     except Exception as e:
         logger.warning(
             f"[ReactorHelper:{source_label}] op-rename peer query failed: {e}"

@@ -348,6 +348,13 @@ def test_control_the_query_parameter_still_rules_and_a_plain_dispute_runs_wallet
     assert [x[0] for x in r.log] == ["ruling", "contract", "wallet"], r.log
 
 
+def _ledger_shows_nothing(monkeypatch):
+    """V0687 87-SP: a split asks the ledger what the order has paid before it divides what the escrow holds."""
+    async def moved_under(db, refs):
+        return {}
+    monkeypatch.setattr("agentvault_registry.services.escrow.moved_under", moved_under)
+
+
 # ── item 1: the Guild's own resolve closes the order's record ───────────────────────────────────────────────────────
 @pytest.fixture
 def resolve(monkeypatch):
@@ -381,6 +388,7 @@ def resolve(monkeypatch):
     async def compensation(*a, **k):
         log.append(("wallet",))
         return {"applied": False}
+    _ledger_shows_nothing(monkeypatch)
     monkeypatch.setattr(guild, "_load", load)
     monkeypatch.setattr(guild.guild_escrow, "escrow_payout", payout)
     monkeypatch.setattr(guild, "_resolve_worker_stake", stake)
@@ -600,6 +608,7 @@ def test_the_preview_says_who_gets_what_each_reputation_change_and_the_enforceme
         async def plan_dispute_outcome(self, db, did, amount, slash_reduction=None):
             return {"offense_count_before": 0, "escalation_level": 1, "action": "warn", "slash_amount": None,
                     "pause_days": 0, "suspends": False}
+    _ledger_shows_nothing(monkeypatch)
     monkeypatch.setattr(ds, "linked_guild_order", linked)
     monkeypatch.setattr(ds, "_names", names)
     monkeypatch.setattr(ds, "held_stake", stake)
@@ -790,6 +799,7 @@ def test_correcting_dispute_ones_shape_reverses_its_reputation_and_its_warning_a
     assert out["money"].startswith("none") and out["status"] == "applied"
     ev = c.emitter.assert_received("DisputeRulingCorrected")
     assert ev["data"]["from_ruling"] == "IN_FAVOR_OF_COMPLAINANT" and ev["data"]["to_ruling"] == "IN_FAVOR_OF_DEFENDANT"
+    assert NOTE not in str(ev), "V0687 87-DR: the event store's feed is public, so why is on the record and not in the event"
     assert c.store.trust == ["IN_FAVOR_OF_DEFENDANT"]
     with pytest.raises(c.dc.CorrectionRefused):
         _run(c.dc.apply(_Session(c.store), 1, "IN_FAVOR_OF_DEFENDANT", note="a second time, the same ruling",

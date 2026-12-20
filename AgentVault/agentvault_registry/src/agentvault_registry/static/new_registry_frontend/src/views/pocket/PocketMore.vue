@@ -154,7 +154,7 @@ async function doSeal() {
 }
 async function doReenrollSeal() {
   vaultMsg.value = ''; sealOffer.value = false
-  const ok = await lock.enroll()
+  const ok = await lock.enroll({ upgradeLock: true })
   if (!ok) { vaultMsg.value = t('pocket.more.reenrollCancelled', 'Re-enrolment cancelled — credentials stay as they were.'); refreshVault(); return }
   const r = await lock.sealCredentials()
   vaultMsg.value = r.ok ? t('pocket.more.lockUpgraded', 'Lock upgraded and credentials sealed under the new fingerprint key.')

@@ -34,6 +34,7 @@ from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
 from agentvault_registry import models  # noqa: E402
+from agentvault_registry.core.peer_credentials import PeerAddress  # noqa: E402
 
 HOST, HOME = "https://a.example", "https://b.example"
 TRAVEL_DDL = """
@@ -96,8 +97,8 @@ async def two(monkeypatch, tmp_path):
     host_mk, home_mk = makers["host"], makers["home"]
     apps = {HOST: _app(host_mk, "a.example"), HOME: _app(home_mk, "b.example")}
 
-    async def resolve(db, url):
-        return url.rstrip("/")
+    async def resolve(db, url, route=None):
+        return PeerAddress(url.rstrip("/"), {"name": url.split("//")[-1], "peer_type": "frame"})      # an address carries its peer row (V0687 87-TG)
 
     def fed_config(target):
         return {"transport": httpx.ASGITransport(app=apps[target.rstrip("/")]), "base_url": target}, {}

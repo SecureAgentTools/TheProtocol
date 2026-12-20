@@ -131,7 +131,7 @@ async def dial_plan(db: Any, base_url: str) -> Tuple[str, dict, dict]:
         logger.info("[registry-logo] %r is not an https DNS origin: not dialled", (base_url or "")[:80])
         raise card_icons.IconUnavailable("unreachable")
     try:
-        target = safe_origin(await _resolve_peer_url(db, origin))
+        target = safe_origin(await _resolve_peer_url(db, origin, route=("GET", FEDERATION_ICON_PATH)))     # V0687 87-TG: a partner's too
     except Exception as e:  # noqa: BLE001
         logger.info("[registry-logo] %s: no dial (%s)", origin, type(e).__name__)
         raise card_icons.IconUnavailable("unreachable")

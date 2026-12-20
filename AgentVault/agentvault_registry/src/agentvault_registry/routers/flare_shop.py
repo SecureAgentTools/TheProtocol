@@ -48,6 +48,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..database import get_db
 from ..es_ssl_helper import get_httpx_verify
+from ..identifiers import no_sign_in
 from ..models import Agent, Developer, FlareShopPurchase
 from ..security import get_current_developer_unified
 from ..services import flare_grants
@@ -261,6 +262,9 @@ async def purchase_flare(
             status.HTTP_403_FORBIDDEN,
             "The paying agent must be one of your own agents.",
         )
+    why = no_sign_in(buyer)
+    if why:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"{buyer.did} buys no flare: {why}.")
     if (buyer.status or "").lower() != "active":
         raise HTTPException(status.HTTP_409_CONFLICT, "The paying agent is not active.")
 
@@ -275,6 +279,9 @@ async def purchase_flare(
                 status.HTTP_403_FORBIDDEN,
                 "The agent that wears the flare must be one of your own agents.",
             )
+        why = no_sign_in(target)
+        if why:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, f"{target.did} wears no flare: {why}.")
 
     # ---- 2. RESUME a stranded purchase, else refuse-if-pointless, else new row
     #

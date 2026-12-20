@@ -19,7 +19,7 @@ tw = importlib.util.module_from_spec(SPEC)
 sys.modules["treaty_walk"] = tw
 SPEC.loader.exec_module(tw)
 
-STEP_IDS = ["A0", "A1", "A2", "A3", "A4", "A5", "A8", "G1", "G2", "G3", "G4", "G5", "A6", "A6b", "G6", "A7a", "A7", "G7", "G7b"]
+STEP_IDS = ["P0", "A0", "A1", "A2", "A3", "A4", "A5", "A8", "G1", "G2", "G3", "G4", "G5", "A6", "A6b", "G6", "A7a", "G6b", "A7", "G7", "G7b"]
 
 
 class Clock:
@@ -261,7 +261,7 @@ def test_every_route_the_real_rig_asks_is_a_documented_api_route():
     rig = src[src.index("class HttpRig"):src.index("# ── recorded answers")]
     routes = set(re.findall(r'["\'](/(?:api/v1|health)[^"\'{?]*)', rig))
     allowed_prefixes = ("/api/v1/auth/", "/api/v1/onboard/", "/api/v1/teg/", "/api/v1/a2a-payment/", "/api/v1/audit-grants", "/api/v1/audit-passport/",
-                        "/api/v1/admin/federation/partners", "/api/v1/developers/me/agents/", "/api/v1/notifications", "/api/v1/projections/supply-audit", "/health")
+                        "/api/v1/admin/federation/partners", "/api/v1/developers/me/agents/", "/api/v1/notifications", "/api/v1/projections/supply-audit", "/api/v1/public/registry-config", "/health")
     assert routes and all(r.startswith(allowed_prefixes) for r in routes), sorted(r for r in routes if not r.startswith(allowed_prefixes))
 
 
@@ -485,12 +485,21 @@ def test_a2_asks_the_authorize_again_while_b_has_not_read_its_switch():
     assert r["A1"]["verdict"] == tw.PASS
 
 
-def test_a2_gives_up_after_ninety_seconds_and_says_so():
+def test_a2_waits_through_a_ledger_that_needs_two_minutes_to_read_the_switch():
+    # 12-19 07:37Z, the first real run: B's registry had just restarted, its ledger's first reads failed or came back without the partner,
+    # and the 90 s the walk asked for ended a minute before the right answer. 15 refused asks (150 s) must now still end in a PASS.
+    w, rig, _ = walk(rig=tw.ModelRig(open_lag=15))
+    r = {x["id"]: x for x in w.results}
+    assert r["A2"]["verdict"] == tw.PASS and "on ask 16" in r["A2"]["got"]
+
+
+def test_a2_gives_up_after_its_wait_and_says_so():
     w, _, _ = walk(rig=tw.ModelRig(open_lag=50))
     r = {x["id"]: x for x in w.results}
     assert r["A2"]["verdict"] == tw.FAIL and "HTTP 403 on ask" in r["A2"]["got"]
+    assert "up to 240 s" in r["A2"]["got"]
     asks = int(r["A2"]["got"].split("on ask ")[1].split()[0])
-    assert 9 <= asks <= 10                                               # every 10 s for 90 s, not a flood and not one try
+    assert tw.RESTART_WAIT_S == 240.0 and 24 <= asks <= 25                    # every 10 s for 240 s, not a flood and not one try
     assert r["A3"]["verdict"] == tw.NOT_MEASURED
 
 
@@ -506,9 +515,11 @@ def test_a6_waits_for_a_to_say_winding_down_before_it_verifies_and_never_verifie
     w, _, _ = walk(rig=tw.ModelRig(hear_lag=20))                         # 20 reads at 3 s: 60 s
     r = {x["id"]: x for x in w.results}
     assert r["A6"]["verdict"] == tw.PASS and "'winding_down'" in r["A6"]["got"] and "draining" in r["A6"]["got"]
+    w3, _, _ = walk(rig=tw.ModelRig(hear_lag=70))                        # 70 reads at 3 s: 210 s, past the old 90 s window and inside the new one
+    assert {r["id"]: r for r in w3.results}["A6"]["verdict"] == tw.PASS
     w2, _, _ = walk(rig=tw.ModelRig(hear_lag=1000))                      # A never hears of it: the step says so
     r2 = {x["id"]: x for x in w2.results}
-    assert r2["A6"]["verdict"] == tw.FAIL and "NOT winding_down after 90 s" in r2["A6"]["got"]
+    assert r2["A6"]["verdict"] == tw.FAIL and "NOT winding_down after 240 s" in r2["A6"]["got"]
 
 
 class CountingRig(tw.ModelRig):
@@ -563,7 +574,7 @@ class PageNeverSaysWindingDownRig(tw.ModelRig):
 def test_a6_fails_when_the_page_never_says_winding_down_even_if_verify_does():
     w, _, _ = walk(rig=PageNeverSaysWindingDownRig())
     r = {x["id"]: x for x in w.results}
-    assert r["A6"]["verdict"] == tw.FAIL and "NOT winding_down after 90 s" in r["A6"]["got"] and "draining" in r["A6"]["got"]
+    assert r["A6"]["verdict"] == tw.FAIL and "NOT winding_down after 240 s" in r["A6"]["got"] and "draining" in r["A6"]["got"]
 
 
 class RefuseTheNthLongToken(tw.ModelRig):
@@ -743,7 +754,7 @@ def test_a_stop_after_the_first_withdrawal_says_plainly_that_the_treaty_is_left_
 def test_the_command_line_against_recorded_answers(capsys, tmp_path):
     rep = tmp_path / "report.md"
     assert tw.main(["--recorded", "--report", str(rep)]) == 0
-    assert "summary: PASS 19, FAIL 0, NOT MEASURED 0, not run 0" in capsys.readouterr().out
+    assert "summary: PASS 21, FAIL 0, NOT MEASURED 0, not run 0" in capsys.readouterr().out
     text = rep.read_text()
     assert "expected:" in text and "got:" in text and "undone:" in text
 
@@ -759,3 +770,293 @@ def test_minutes_from_now_reads_an_iso_time():
     iso = (tw.now_utc() + timedelta(minutes=15)).isoformat()
     assert 14.5 < tw.minutes_from_now(iso) <= 15.0
     assert tw.minutes_from_now("not a time") is None
+
+
+# ── 12-19, the first real run: every switch set restarts a registry and its ledger refuses for about two minutes ──
+def test_a_gate_waits_for_an_ordinary_payment_before_the_wind_down_tokens_are_asked():
+    # A8 and G1 to G5 set switches: the ledger refuses 15 asks (150 s) after them. The walk waits, then goes on and passes every step.
+    w, rig, lines = walk(rig=tw.ModelRig(restart_lag=15))
+    gate = [x for x in w.waits if x["label"].startswith("an ordinary payment at A is authorized again")]
+    assert len(gate) == 1 and gate[0]["ok"] and 140 <= gate[0]["seconds"] <= 180
+    assert set(verdicts(w).values()) == {tw.PASS}, {k: v for k, v in verdicts(w).items() if v != tw.PASS}
+    assert any("waited" in l and "an ordinary payment at A is authorized again" in l for l in lines)       # the seconds are printed, not only kept
+
+
+def test_the_gate_gives_up_after_the_window_and_the_walk_withdraws_nothing():
+    w, rig, _ = walk(rig=tw.ModelRig(restart_lag=1000), stop_on_fail=True)
+    gate = [x for x in w.waits if x["label"].startswith("an ordinary payment at A is authorized again")]
+    assert len(gate) == 1 and not gate[0]["ok"] and gate[0]["limit"] == 240.0 and 230 <= gate[0]["seconds"] <= 250
+    r = {x["id"]: x for x in w.results}
+    assert r["A6"]["verdict"] == tw.NOT_MEASURED and "B has NOT withdrawn" in r["A6"]["note"]
+    assert rig.opted[rig.B] and rig.treaty == "active"                    # nothing irreversible was done to the treaty
+    assert w.stopped and w.stopped.startswith("A6")
+
+
+def test_the_probe_token_of_the_gate_is_released_at_once_and_not_kept_for_the_undoing():
+    rig = tw.ModelRig(restart_lag=2)
+    ck = Clock()
+    w = tw.Walk(rig, rig.A, rig.B, out=lambda *_: None, sleep=ck.sleep, clock=ck.now)
+    c = {"payer": rig.new_agent(rig.A, "payer", w.fund), "payee": rig.new_agent(rig.B, "payee", Decimal("0"))}
+    rig.switch_set(rig.A, tw.A2A_MODE, "on")
+    rig.switch_set(rig.B, tw.A2A_MODE, "on")
+    rig.switch_set(rig.A, tw.AUDIT_MODE, "on")                              # the model's ledger now refuses 2 asks
+    before = len(rig.tokens)
+    assert tw.ready_to_pay(w, c, "probe") is True
+    new = rig.tokens[before:]
+    assert len(new) == 1 and new[0]["status"] == "released" and not w.tokens        # one probe, released, nothing left to undo
+    assert w.waits[-1]["seconds"] == 20.0 and w.waits[-1]["ok"]                  # two refused asks, 10 s apart
+
+
+def test_every_labelled_wait_prints_and_keeps_the_seconds_it_really_took_and_the_report_lists_them():
+    w, rig, lines = walk(rig=tw.ModelRig(open_lag=3))
+    a2 = [x for x in w.waits if x["label"].startswith("A2:")]
+    assert len(a2) == 1 and a2[0]["ok"] and 25 <= a2[0]["seconds"] <= 35 and a2[0]["limit"] == 240.0       # three refused asks, 10 s apart
+    assert any(l.strip().startswith("waited 30 s of up to 240 s for: A2:") for l in lines)
+    rep = tw.report_text(w)
+    assert "waits (the seconds each really took):" in rep and "- A2: authorize is answered 200 after the switch set: 30 s of up to 240 s" in rep
+    assert any(l.startswith("waited 30 s of up to 240 s: A2:") for l in lines)                          # and once more at the end of the run
+
+
+def test_the_settle_wait_is_the_same_restart_window():
+    import inspect
+    w, _, _ = walk()
+    assert w.settle_wait_s == tw.RESTART_WAIT_S == 240.0
+    rig = tw.ModelRig()
+    assert tw.Walk(rig, rig.A, rig.B).settle_wait_s == 240.0                       # the class's own default, not only run_walk's
+    assert inspect.signature(tw.run_walk).parameters["settle_wait_s"].default == 240.0
+
+
+# ── 12-19, run 2 stopped at G3: audit grants were off on the partner network. P0 reads it before any agent is made ──
+@pytest.mark.parametrize("off", ["net-a", "net-b"])
+@pytest.mark.parametrize("stop_on_fail", [False, True])
+def test_p0_refuses_before_any_agent_is_made_when_audit_grants_are_off_at_either_network(off, stop_on_fail):
+    w, rig, lines = walk(rig=tw.ModelRig(audit_off=(off,)), stop_on_fail=stop_on_fail)
+    v = verdicts(w)
+    assert v["P0"] == tw.FAIL and all(v[s] == tw.NOT_RUN for s in STEP_IDS[1:])
+    assert w.stopped and w.stopped.startswith("P0:") and off in w.stopped and "audit_grants_enabled" in w.stopped
+    assert not rig.agents and not rig.bal and not rig.tokens and not rig.grants          # nothing was made, funded, authorized or granted
+    assert w.exit_code() != 0 and any("nothing was made" in l for l in lines)
+
+
+def test_p0_reads_both_networks_and_passes_when_both_say_on():
+    w, rig, lines = walk()
+    r = {x["id"]: x for x in w.results}["P0"]
+    assert r["verdict"] == tw.PASS and "net-a: audit_grants_enabled True" in r["got"] and "net-b: audit_grants_enabled True" in r["got"]
+    assert not w.stopped
+
+
+def test_p0_that_cannot_read_a_config_is_not_measured_and_makes_nothing():
+    w, rig, _ = walk(rig=tw.ModelRig(config_unread=("net-b",)))
+    v = verdicts(w)
+    assert v["P0"] == tw.NOT_MEASURED and all(v[s] == tw.NOT_RUN for s in STEP_IDS[1:])
+    assert not rig.agents and not rig.bal and w.stopped
+
+
+def test_p0_asks_nothing_of_the_audit_config_when_no_logins_were_given():
+    rig = tw.ModelRig(audit_off=("net-b",))
+    ck = Clock()
+    w = tw.run_walk(rig, rig.A, rig.B, person=False, auditor_ident=None, out=lambda *_: None, sleep=ck.sleep, clock=ck.now)
+    r = {x["id"]: x for x in w.results}["P0"]
+    assert r["verdict"] == tw.PASS and "nothing is needed" in r["got"]                  # the audit steps do not run, so a network without grants is no obstacle
+
+
+def test_the_real_rig_reads_the_public_registry_config_without_a_login():
+    net = FakeNet({("GET", "/api/v1/public/registry-config"): (200, {"audit_grants_enabled": True})})
+    fr = {"a": tw.FrameCfg("a", {"base": "http://127.0.0.1:28553", "admin_secret": "/nonexistent"})}
+    rig = tw.HttpRig(fr, call=net, names_on_port=lambda p: ["sbx-alpha-registry"])
+    assert rig.public_config("a") == {"audit_grants_enabled": True}
+    assert net.seen == [("GET", "/api/v1/public/registry-config", {})]                  # one anonymous read: no login, no header
+    net.table[("GET", "/api/v1/public/registry-config")] = (503, {})
+    with pytest.raises(tw.Unmeasured):
+        rig.public_config("a")
+
+
+# ── 12-19, the lead's reading of G4 to G7b against the code (cut 3) ────────────────────────────────────
+@pytest.mark.parametrize("refusal,status", [("two_factor", 412), ("presence_failed", 403)])
+@pytest.mark.parametrize("stop_on_fail", [False, True])
+def test_g4_asked_for_the_second_factor_is_not_measured_and_the_walk_goes_on(refusal, status, stop_on_fail):
+    w, rig, lines = walk(rig=tw.ModelRig(g4_refusal=refusal), stop_on_fail=stop_on_fail)
+    v = verdicts(w)
+    assert v["G4"] == tw.NOT_MEASURED
+    assert all(v[s] == tw.PASS for s in STEP_IDS if s != "G4"), v                     # nothing after it is held up, with or without --stop-on-fail
+    g4 = {r["id"]: r for r in w.results}["G4"]
+    assert f"HTTP {status}" in g4["note"] and "second factor" in g4["note"] and "the walk goes on" in g4["note"]
+    assert not w.stopped
+
+
+def test_g4_that_is_given_the_frame_wide_grant_fails_and_stops_the_walk():
+    w, rig, _ = walk(rig=tw.ModelRig(wrong="frame-grant-given"), stop_on_fail=True)
+    v = verdicts(w)
+    assert v["G4"] == tw.FAIL and v["G5"] == tw.NOT_RUN and w.stopped.startswith("G4:")
+
+
+def test_a_soft_step_still_stops_the_walk_when_the_supply_audit_cannot_be_read_around_it():
+    class Blind(tw.ModelRig):
+        cut = False
+
+        def grant_issue(self, frame, body, admin=False):
+            if body.get("scope_kind") == "frame_money":
+                self.cut = True                          # from the frame-wide ask on, the ledger of B is not read
+            return super().grant_issue(frame, body, admin)
+
+        def supply_delta(self, frame):
+            if self.cut:
+                raise tw.Unmeasured("the ledger answered nothing")
+            return super().supply_delta(frame)
+    w, _, _ = walk(rig=Blind(g4_refusal="two_factor"), stop_on_fail=True)
+    v = verdicts(w)
+    assert v["G4"] == tw.NOT_MEASURED and w.stopped and w.stopped.startswith("G4:") and v["G5"] == tw.NOT_RUN
+
+
+def test_a_soft_step_still_stops_the_walk_on_an_error_of_the_walk_itself():
+    class Breaks(tw.ModelRig):
+        def grant_issue(self, frame, body, admin=False):
+            if body.get("scope_kind") == "frame_money":
+                raise ValueError("the walk's own fault")
+            return super().grant_issue(frame, body, admin)
+    w, _, _ = walk(rig=Breaks(), stop_on_fail=True)
+    r = {x["id"]: x for x in w.results}["G4"]
+    assert r["verdict"] == tw.NOT_MEASURED and "error of the walk itself" in r["note"] and "the walk goes on" not in r["note"]
+    assert w.stopped.startswith("G4:") and verdicts(w)["G5"] == tw.NOT_RUN
+
+
+def test_g6_reads_the_running_grant_and_asks_no_new_grant_while_only_b_has_withdrawn():
+    w, rig, _ = walk()
+    r = {x["id"]: x for x in w.results}
+    assert r["G6"]["verdict"] == tw.PASS and "the running grant reads: HTTP 200" in r["G6"]["got"]
+    assert "new grant" not in r["G6"]["got"]
+    # exactly one grant was ever given: the walk's own (the second is asked at G6b and refused)
+    assert len(rig.grants) == 1
+
+
+def test_g6b_a_new_grant_is_refused_with_treaty_draining_after_a_withdrew_too():
+    w, rig, _ = walk()
+    r = {x["id"]: x for x in w.results}["G6b"]
+    assert r["verdict"] == tw.PASS and "HTTP 403" in r["got"] and "treaty_draining" in r["got"]
+
+
+def test_g6b_a_new_grant_that_is_given_fails_and_is_revoked_with_the_rest():
+    revoked = []
+
+    class Spy(tw.ModelRig):
+        def grant_revoke(self, frame, grant_id, reason):
+            revoked.append(grant_id)
+            return super().grant_revoke(frame, grant_id, reason)
+    w, rig, _ = walk(rig=Spy(wrong="new-grant-after-both-withdrew"))
+    v = verdicts(w)
+    assert v["G6b"] == tw.FAIL and len(rig.grants) == 2
+    assert set(rig.grants) <= set(revoked)                                           # the walk revoked BOTH: the grant that should not exist was kept for the undoing
+
+
+def test_g6b_a_refusal_with_another_code_is_a_fail_after_the_wait_gave_up():
+    class Wrong(tw.ModelRig):
+        def grant_issue(self, frame, body, admin=False):
+            if self.treaty == "draining" and not self.opted[frame] and body.get("scope_kind") == "developer":
+                return 403, {"code": "partner_root", "detail": "a frame of a partner root"}
+            return super().grant_issue(frame, body, admin)
+    w, rig, lines = walk(rig=Wrong())
+    r = {x["id"]: x for x in w.results}["G6b"]
+    wait = [x for x in w.waits if x["label"].startswith("G6b")]
+    assert r["verdict"] == tw.FAIL and "partner_root" in r["got"]
+    assert wait and wait[0]["ok"] is False and wait[0]["seconds"] >= 60              # it asked for 60 s and said so
+
+
+def test_g6b_asks_only_after_a_withdrew():
+    seen = []
+
+    class Watch(tw.ModelRig):
+        def grant_issue(self, frame, body, admin=False):
+            seen.append((self.treaty, dict(self.opted)))
+            return super().grant_issue(frame, body, admin)
+    w, rig, _ = walk(rig=Watch())
+    ours = [s for s in seen if s[0] == "draining"]
+    assert ours and all(opted[rig.A] is False for _, opted in ours)               # while draining, a grant is asked only when A itself has withdrawn
+
+
+@pytest.mark.parametrize("status", [400, 502])
+def test_g7_a_refusal_from_the_gateway_is_not_a_failure(status):
+    w, rig, _ = walk(rig=tw.ModelRig(gateway_after_sever=status))
+    r = {x["id"]: x for x in w.results}["G7"]
+    assert r["verdict"] == tw.PASS and f"HTTP {status}" in r["got"]
+
+
+def test_g7_a_refused_read_that_still_adds_a_line_to_the_read_log_fails():
+    class Logs(tw.ModelRig):
+        def audit_read(self, home_frame, host_name, grant_id, read, agent_did=None):
+            st, b = super().audit_read(home_frame, host_name, grant_id, read, agent_did)
+            if self.treaty == "severed":
+                self.grants[grant_id]["reads"].append({"read": read, "cross_root": {}})
+                return 502, {"detail": "bad gateway"}
+            return st, b
+    w, rig, _ = walk(rig=Logs())
+    r = {x["id"]: x for x in w.results}["G7"]
+    assert r["verdict"] == tw.FAIL and "line(s) before it" in r["got"]
+
+
+def test_g7b_wants_the_words_is_severed_in_a_notice_newer_than_the_sever():
+    w, rig, _ = walk()
+    r = {x["id"]: x for x in w.results}["G7b"]
+    assert r["verdict"] == tw.PASS and "1 notice(s)" in r["got"] and "is severed" in r["got"]        # the old notice of the model (also "is severed") does not count
+
+
+def test_g7b_an_older_notice_alone_does_not_pass():
+    w, rig, _ = walk(rig=tw.ModelRig(wrong="no-sever-notice"))
+    assert verdicts(w)["G7b"] == tw.FAIL
+
+
+def test_g7b_a_new_notice_about_audit_without_the_words_is_severed_does_not_pass():
+    class Vague(tw.ModelRig):
+        def withdraw(self, frame, emergency):
+            super().withdraw(frame, emergency)
+            if emergency:
+                self.notes[:] = [n for n in self.notes if n["created_at"].startswith("2026-12-01")] + [
+                    {"title": "An audit grant ended", "body": "an audit notice about the grant", "created_at": self.now().isoformat()}]
+    w, rig, _ = walk(rig=Vague())
+    assert verdicts(w)["G7b"] == tw.FAIL
+
+
+def test_notice_newer_reads_zulu_and_naive_times_and_refuses_a_missing_one():
+    moment = tw.now_utc()
+    later = (moment + tw.timedelta(seconds=5)).isoformat().replace("+00:00", "Z")
+    earlier = (moment - tw.timedelta(seconds=5)).isoformat()
+    assert tw.notice_newer({"created_at": later}, moment) is True
+    assert tw.notice_newer({"created_at": earlier}, moment) is False
+    assert tw.notice_newer({"created_at": (moment + tw.timedelta(seconds=5)).replace(tzinfo=None).isoformat()}, moment) is True
+    assert tw.notice_newer({"title": "no time"}, moment) is False and tw.notice_newer({"created_at": "garbage"}, moment) is False
+
+
+def test_the_seconds_from_b_to_the_sever_are_printed_and_kept_under_the_sunset():
+    w, rig, lines = walk()
+    row = [x for x in w.waits if "B's withdrawal to the sever" in x["label"]]
+    assert len(row) == 1 and row[0]["limit"] == tw.DRAIN_SUNSET_S == 600.0 and row[0]["ok"] and 0 <= row[0]["seconds"] < 600
+    assert any("s from B's withdrawal to the sever (the drain sunset is 600 s)" in l for l in lines)
+    assert "B's withdrawal to the sever" in tw.report_text(w)
+
+
+def test_a_sever_after_the_sunset_is_not_measured_and_says_the_treaty_ended_by_itself():
+    ck = Clock()
+
+    class Slow(tw.ModelRig):
+        def withdraw(self, frame, emergency):
+            if emergency:
+                ck.t += 700                          # 700 s pass between B's withdrawal and the walk's own sever
+            super().withdraw(frame, emergency)
+    rig = Slow()
+    lines = []
+    w = tw.run_walk(rig, rig.A, rig.B, person=True, auditor_ident=(rig.registry_name(rig.B), "auditor-1"), out=lines.append, sleep=ck.sleep, clock=ck.now)
+    r = {x["id"]: x for x in w.results}["A7"]
+    assert r["verdict"] == tw.NOT_MEASURED and "drain sunset" in r["note"] and "ended by itself" in r["note"]
+    assert any("THE SUNSET HAD PASSED" in l for l in lines)
+
+
+def test_a_reservation_of_an_earlier_run_on_the_same_treaty_is_not_this_walks():
+    w, rig, _ = walk(rig=tw.ModelRig(foreign_reservation=True))
+    v = verdicts(w)
+    assert all(v[s] == tw.PASS for s in ("A2", "A4", "A5")), v                       # a foreign row on both pages is not counted at A2, A4 or A5
+
+
+def test_reservations_filters_by_the_payee_and_keeps_all_without_one():
+    page = {"opt_ins": [{"frames": [{"outbound": {"reservations": [{"act": "a2a", "payee_did": "p1"}, {"act": "a2a", "payee_did": "p2"}, {"act": "fx", "payee_did": "p1"}]},
+                                      "inbound": {"open": [{"act": "a2a", "payee_did": "p2"}]}}]}]}
+    assert len(tw.reservations(page, "outbound")) == 2 and len(tw.reservations(page, "outbound", "p1")) == 1
+    assert len(tw.reservations(page, "inbound", "p1")) == 0 and len(tw.reservations(page, "inbound", "p2")) == 1

@@ -61,6 +61,16 @@ export type LegalLoadState = 'idle' | 'loading' | 'loaded' | 'failed'
 const _config = ref<LegalConfig | null>(null)
 const _state = ref<LegalLoadState>('idle')
 let _inflight: Promise<LegalConfig | null> | null = null
+/** V0687 87-FP: the newest read started: a read that was started earlier and answers later is not the answer to keep */
+let _newest = 0
+/** V0687 87-FP: when the held copy was read. A page that lives for weeks (an installed app is never reloaded) held its first answer
+ *  for as long as it lived: a legal set the registry left a month ago was still the one on the screen. */
+let _readAt = 0
+/** A copy older than this is read again by the next caller, and by the page when it is shown again. */
+export const START_READ_MAX_AGE_MS = 10 * 60 * 1000
+export function legalConfigIsStale(now = Date.now()): boolean {
+  return !!_config.value && now - _readAt > START_READ_MAX_AGE_MS
+}
 /** §FESUITE (2026-10-09): a read that got no answer (or a 5xx: a registry restarting) is read again on its own, backing
  *  off, and on the next use. It was read once per session: a console booted while the registry could not answer kept the
  *  failure for the session, so the legal pages showed their "[provider details unavailable]" gaps and the re-consent
@@ -68,32 +78,37 @@ let _inflight: Promise<LegalConfig | null> | null = null
 const _retry = createBackoffRetry(() => loadLegalConfig())
 
 export async function loadLegalConfig(force = false): Promise<LegalConfig | null> {
-  if (_config.value && !force) return _config.value
+  if (_config.value && !force && !legalConfigIsStale()) return _config.value
   if (_inflight && !force) return _inflight
-  _state.value = 'loading'
-  _inflight = (async () => {
+  // a copy that is held stays 'loaded' while it is read again: a page that has its data is not told the data is gone
+  if (!_config.value) _state.value = 'loading'
+  const mine = ++_newest
+  const read: Promise<LegalConfig | null> = (async () => {
     try {
       const res = await fetch('/api/v1/legal/config', { credentials: 'same-origin', cache: 'no-store' })
       if (!res.ok) {
-        _state.value = 'failed'
-        if (res.status >= 500) _retry.schedule()
+        if (mine === _newest && !_config.value) _state.value = 'failed'
+        if (res.status >= 500 && mine === _newest) _retry.schedule()
         return null
       }
       const cfg = (await res.json()) as LegalConfig
+      // an answer to a read that a newer one overtook (a refusal's forced re-read) is not kept: the page ends with the newest answer
+      if (mine !== _newest) return cfg
       _config.value = cfg
+      _readAt = Date.now()
       _state.value = 'loaded'
       _retry.cancel()
       return cfg
     } catch {
       // no answer at all (or an answer that was not JSON): read again
-      _state.value = 'failed'
-      _retry.schedule()
+      if (mine === _newest) { if (!_config.value) _state.value = 'failed'; _retry.schedule() }
       return null
-    } finally {
-      _inflight = null
     }
   })()
-  return _inflight
+  _inflight = read
+  // the read never rejects; once it ends it stops being "in flight" unless a newer one has taken its place
+  void read.then(() => { if (_inflight === read) _inflight = null })
+  return read
 }
 
 /** V0670 70-D4: the static pages' release step (scripts/static-pages/generate.mjs) is made with no network, so it is handed the
@@ -101,12 +116,13 @@ export async function loadLegalConfig(force = false): Promise<LegalConfig | null
  *  provider's details as the live console does. Not for the app, which reads the registry itself. */
 export function seedLegalConfig(cfg: LegalConfig): void {
   _config.value = cfg
+  _readAt = Date.now()
   _state.value = 'loaded'
 }
 
 export function useLegalConfig() {
   // a failed read is asked again by the next user too (a page opened after the registry came back)
-  if (_state.value === 'idle' || _state.value === 'failed') void loadLegalConfig()
+  if (_state.value === 'idle' || _state.value === 'failed' || legalConfigIsStale()) void loadLegalConfig()
   return { config: readonly(_config), state: readonly(_state), reload: () => loadLegalConfig(true) }
 }
 

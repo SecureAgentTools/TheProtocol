@@ -49,7 +49,7 @@ def rig(monkeypatch):
     guild._peer_pubkey_cache.clear()
     _Client.calls.clear()
 
-    async def resolve(db, host):
+    async def resolve(db, host, route=None):
         return host
 
     monkeypatch.setattr(guild, "_resolve_peer_url", resolve)

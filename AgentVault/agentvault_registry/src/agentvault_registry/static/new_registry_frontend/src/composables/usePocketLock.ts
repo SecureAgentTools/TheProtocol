@@ -7,17 +7,23 @@
  * unlocked phone — the exact pattern consumer phone apps use for their in-app biometric lock.
  * Full passkey LOGIN (server-side WebAuthn ceremony) is the flagged follow-up.
  */
-import { ref } from 'vue'
+import { ref, readonly } from 'vue'
 import {
   credentialVault, vaultKeyFromPrf, deviceVaultKey, newVaultSalt, b64uToBuf as vB64uToBuf,
 } from '@/services/credentialVault'
 // V0683 83-DW: the registration loop lives in services/cockpit/deviceEnrol (the desk's queue uses it too); exported here as before
 import { askAgainAt, registerDeviceCredential, shownMinute } from '@/services/cockpit/deviceEnrol'
+import { enrolledCredentialIds } from '@/services/cockpit/deviceKey'   // V0687 87-FP
 import { refusalMessage } from '@/services/api/refusal'
 import { appLocale } from '@/services/appLocale'   // V0684 84-DA: the time a new ask opens, on this device's clock
 export { registerDeviceCredential }
 
-const KEY = 'pk_biolock'          // { enabled: true, credId: <b64url>, prf?: boolean }
+/** The one note of this device's keys (V0687 87-FP: two keys in one note, never one replacing the other):
+ *   credId         the key of the LOCK and of the sealed credentials (a vault sealed under a key opens only with that key)
+ *   confirmCredId  the key this device CONFIRMS with: the one the registry recorded (or this device found again)
+ *  They are the same key on most devices. Where they differ, both stay: the lock opens with its key, the confirmations
+ *  are signed with theirs. */
+const KEY = 'pk_biolock'          // { enabled: true, credId: <b64url>, prf?: boolean, confirmCredId?: <b64url> }
 const SESSION_KEY = 'pk_unlocked' // sessionStorage — unlocked for this browser session
 const GRACE_MS = 2 * 60 * 1000    // background grace before relock
 
@@ -31,7 +37,12 @@ let wired = false
  *  `limited`, refused by the hourly limit on new-device asks (the note says when this device can ask again). */
 export type ServerEnrolState = 'idle' | 'waiting_device' | 'registered' | 'timed_out' | 'needs_code' | 'refused' | 'limited'
   | 'skipped'
+  /** V0687 87-FP: this device already held an enrolled key of the account: it is used again and no second one is made */
+  | 'found'
 const serverEnrol = ref<{ state: ServerEnrolState; note: string }>({ state: 'idle', note: '' })
+/** V0687 87-FP: the key an enrolment just made, while the registry has not recorded it (an enrolled device is asked to approve it): the
+ *  code the approving device types is this key's, and the note still names the key the registry honours. Null when no enrolment runs. */
+const pendingCredId = ref<string | null>(null)
 
 function b64uToBuf(s: string): ArrayBuffer {
   const b = atob(s.replace(/-/g, '+').replace(/_/g, '/'))
@@ -45,8 +56,16 @@ function bufToB64u(b: ArrayBuffer): string {
 // TS 5.7+ types a Uint8Array by its buffer; WebAuthn and Push take a BufferSource, which excludes a buffer that could be
 // shared, so these helpers say what they return: a fresh ArrayBuffer-backed array.
 function rand(n = 32): Uint8Array<ArrayBuffer> { const a = new Uint8Array(n); crypto.getRandomValues(a); return a }
-function readCfg(): { enabled: boolean; credId?: string; prf?: boolean } {
-  try { return JSON.parse(localStorage.getItem(KEY) || '{}') } catch { return { enabled: false } }
+interface Note { enabled?: boolean; credId?: string; prf?: boolean; confirmCredId?: string }
+function readCfg(): Note & { enabled: boolean } {
+  try {
+    const n = JSON.parse(localStorage.getItem(KEY) || '{}')
+    return n && typeof n === 'object' ? { ...n, enabled: !!n.enabled } : { enabled: false }
+  } catch { return { enabled: false } }
+}
+/** merge into the note, never replace it: what a patch does not name stays (V0687 87-FP) */
+function writeCfg(patch: Partial<Note>): void {
+  try { localStorage.setItem(KEY, JSON.stringify({ ...readCfg(), ...patch })) } catch { /* storage refused */ }
 }
 
 /**
@@ -102,10 +121,35 @@ export async function maybeUnsealDeviceKeyVault(): Promise<void> {
  *  allowCredentials to the browser is what makes it fall back to the account passkey picker
  *  (the "Google approval" sheet the Commander hit), so callers must always pass it. */
 export function pocketCredentialId(): string | null {
-  try {
-    const cfg = JSON.parse(localStorage.getItem(KEY) || '{}')
-    return cfg?.credId || null
-  } catch { return null }
+  const cfg = readCfg()
+  return cfg.confirmCredId || cfg.credId || null
+}
+
+/** V0687 87-FP: the key of the lock and of the sealed credentials, which is not always the key that confirms. */
+export function pocketLockCredentialId(): string | null {
+  return readCfg().credId || null
+}
+
+/** V0687 87-FP: this device signs its confirmations with this key (the registry recorded it, or this device found it
+ *  again among the account's enrolled keys). The lock's key is untouched. */
+export function noteConfirmKey(credId: string): boolean {
+  if (!credId) return false
+  writeCfg({ confirmCredId: credId })
+  return readCfg().confirmCredId === credId   // a browser that refused the write says so
+}
+
+/** V0687 87-FP: this device's key was revoked: it no longer confirms with it. The lock's own key stays (the lock and a
+ *  sealed vault do not depend on the registry). */
+export function forgetConfirmKey(): void {
+  const cfg = readCfg()
+  if (!cfg.confirmCredId) return
+  const { confirmCredId: _gone, ...rest } = cfg
+  try { localStorage.setItem(KEY, JSON.stringify(rest)) } catch { /* storage refused */ }
+}
+
+/** a vault sealed under the lock key's PRF opens only with that key: the lock's key must not move off it */
+function vaultSealedUnderLockKey(): boolean {
+  try { return credentialVault.isSealed() && credentialVault.kdf() === 'webauthn-prf' } catch { return false }
 }
 
 /** Mark the session as biometrically satisfied. Called after a biometric LOGIN so the shell does
@@ -134,11 +178,50 @@ export function usePocketLock() {
     } catch { return false }
   }
 
-  /** Enroll the device biometric (creates a platform credential kept on-device). */
-  async function enroll(): Promise<boolean> {
+  /** V0687 87-FP: this device already holds one of the account's enrolled keys (the browser said so when a second one was
+   *  asked for): ask for it by id, with the fingerprint, and take it up again. Nothing new is made and nothing is asked
+   *  of another device. Returns false where the person did not give the fingerprint. */
+  async function takeUpHeldKey(ids: string[]): Promise<boolean> {
+    let a: any = null
+    try {
+      a = await navigator.credentials.get({
+        publicKey: {
+          challenge: rand(),
+          allowCredentials: ids.map((id) => ({ type: 'public-key' as const, id: b64uToBuf(id), transports: ['internal' as const] })),
+          userVerification: 'required',
+          timeout: 60000,
+        },
+      })
+    } catch { return false }
+    const credId = typeof a?.id === 'string' ? a.id : (a?.rawId ? bufToB64u(a.rawId) : '')
+    // only a key of the list that was asked for: a browser or an extension may answer with another passkey for this address
+    if (!credId || !ids.includes(credId)) return false
+    noteConfirmKey(credId)
+    if (!(readCfg().enabled && readCfg().credId)) writeCfg({ enabled: true, credId })   // the lock has none yet: this one
+    enabled.value = true
+    try { sessionStorage.setItem(SESSION_KEY, '1') } catch {}
+    serverEnrol.value = { state: 'found', note: 'This device already holds a key of your account. It is used again; no second key was made.' }
+    return true
+  }
+
+  /** Enroll the device biometric (creates a platform credential kept on-device).
+   *  V0687 87-FP: the keys of the account the registry honours are named to the browser, so a device that holds one is
+   *  never given a second (it takes the one it holds up again), and the new key replaces nothing: the note of a key the
+   *  registry honours stays until the registry has recorded the new one (cancelled, refused, lapsed, limited, the app
+   *  closed in between: the old note stays), and a vault sealed under the lock's key keeps that key as the lock's. */
+  async function enroll(opts: { upgradeLock?: boolean } = {}): Promise<boolean> {
     busy.value = true
     serverEnrol.value = { state: 'idle', note: '' }
     try {
+      // the account's enrolled keys (read before the ceremony; a read that fails names none, as before)
+      let honoured: string[] = []
+      try {
+        const { devicePushApi } = await import('@/services/api/devicePush')
+        honoured = enrolledCredentialIds((await devicePushApi.listMine()).devices as any[])
+      } catch { honoured = [] }
+      // the upgrade of a lock key that predates PRF makes a new key beside it: that one key is not named to the browser
+      const lockKeyNow = readCfg().credId
+      const excluded = opts.upgradeLock && lockKeyNow ? honoured.filter((id) => id !== lockKeyNow) : honoured
       // D6-850: the credential answers the registry's OWN challenge (used once, ten minutes), or the registry will not
       // bind it. Without one (device keys dark on this registry, or the read failed) the lock still works on this
       // device alone, as it always has, and nothing is sent to the server.
@@ -148,28 +231,48 @@ export function usePocketLock() {
         const opts = await liabilityApi.webauthnSelfOptions()
         serverChallenge = typeof opts?.challenge === 'string' && opts.challenge ? opts.challenge : null
       } catch { serverChallenge = null }
-      const cred: any = await navigator.credentials.create({
-        publicKey: {
-          challenge: serverChallenge ? b64uToBuf(serverChallenge) : rand(),
-          rp: { name: 'Pocket', id: location.hostname },
-          user: { id: rand(16), name: 'pocket-lock', displayName: 'Pocket lock' },
-          // ES256 ONLY. RS256 was accepted here before, but the server-side verifier speaks
-          // ES256 — an RS256 credential would lock fine and then fail every signed confirmation.
-          pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
-          authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' },
-          timeout: 60000,
-          attestation: 'none',
-          // #PK32 — ask for the PRF extension at CREATE time. Without it, the
-          // authenticator will not evaluate PRF at get() time and the sealed
-          // vault cannot use this credential. Harmless where unsupported.
-          extensions: { prf: {} } as any,
-        },
-      })
+      let cred: any
+      try {
+        cred = await navigator.credentials.create({
+          publicKey: {
+            challenge: serverChallenge ? b64uToBuf(serverChallenge) : rand(),
+            rp: { name: 'Pocket', id: location.hostname },
+            user: { id: rand(16), name: 'pocket-lock', displayName: 'Pocket lock' },
+            // ES256 ONLY. RS256 was accepted here before, but the server-side verifier speaks
+            // ES256 — an RS256 credential would lock fine and then fail every signed confirmation.
+            pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+            // V0687 87-FP (A2): the browser refuses to make a key on a device that holds one of these
+            excludeCredentials: excluded.map((id) => ({ type: 'public-key' as const, id: b64uToBuf(id) })),
+            authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' },
+            timeout: 60000,
+            attestation: 'none',
+            // #PK32 — ask for the PRF extension at CREATE time. Without it, the
+            // authenticator will not evaluate PRF at get() time and the sealed
+            // vault cannot use this credential. Harmless where unsupported.
+            extensions: { prf: {} } as any,
+          },
+        })
+      } catch (e: any) {
+        if (e?.name === 'InvalidStateError' && excluded.length && !opts.upgradeLock) return await takeUpHeldKey(honoured)
+        return false
+      }
       if (!cred?.rawId) return false
+      const credId = bufToB64u(cred.rawId)
       const prfEnabled = !!cred.getClientExtensionResults?.()?.prf?.enabled
-      localStorage.setItem(KEY, JSON.stringify({ enabled: true, credId: bufToB64u(cred.rawId), prf: prfEnabled }))
+      // the lock works on this device alone and nothing is lost by moving it, so it moves to the new key at once, as it
+      // always did, except where a vault is sealed under the old lock key (it opens only with that key). The key this device
+      // CONFIRMS with is not the lock's: it stays what it was (a note that held only the lock's key keeps that key as
+      // the one it confirms with) until the registry has recorded the new one.
+      const before = readCfg()
+      const hadLockKey = !!(before.enabled && before.credId)
+      if (!hadLockKey) writeCfg({ enabled: true, credId, prf: prfEnabled })
+      else if (before.credId !== credId && !vaultSealedUnderLockKey()) {
+        writeCfg({ credId, prf: prfEnabled, ...(before.confirmCredId ? {} : { confirmCredId: before.credId }) })
+      }
       enabled.value = true
       try { sessionStorage.setItem(SESSION_KEY, '1') } catch {}
+      // the new key's own code is what the approving device types while this device waits: kept apart from the note
+      pendingCredId.value = credId
 
       // Register the SAME credential server-side so it can also sign confirmations and sign-in
       // approvals. One enrolment, one credential, one prompt — instead of the lock and the
@@ -211,6 +314,10 @@ export function usePocketLock() {
             },
           },
         )
+        if (out === 'registered') {
+          // only now does the new key take a place: the registry has recorded it
+          noteConfirmKey(credId)
+        }
         serverEnrol.value = out === 'registered'
           ? { state: 'registered', note: '' }
           : out === 'needs_code'
@@ -229,7 +336,7 @@ export function usePocketLock() {
       }
       return true
     } catch { return false }
-    finally { busy.value = false }
+    finally { busy.value = false; pendingCredId.value = null }
   }
 
   /** Turn the lock off. Refused while the vault is sealed under this
@@ -241,7 +348,9 @@ export function usePocketLock() {
         return { ok: false, reason: 'Credentials are sealed with this fingerprint key. Unseal them first, then turn the lock off.' }
       }
     } catch { /* vault unreadable — do not block the lock over it */ }
-    try { localStorage.removeItem(KEY) } catch {}
+    // V0687 87-FP: the lock goes, the key this device confirms with stays (it belongs to the registry's record, not the lock)
+    const keep = readCfg().confirmCredId
+    try { if (keep) localStorage.setItem(KEY, JSON.stringify({ enabled: false, confirmCredId: keep })); else localStorage.removeItem(KEY) } catch {}
     enabled.value = false
     locked.value = false
     return { ok: true }
@@ -404,6 +513,7 @@ export function usePocketLock() {
 
   return {
     locked, enabled, busy, available, enroll, disable, unlock, verify, arm, serverEnrol,
+    pendingCredentialId: readonly(pendingCredId),
     vaultInfo, sealCredentials, sealCredentialsDeviceKey, unsealCredentialsToPlain,
   }
 }

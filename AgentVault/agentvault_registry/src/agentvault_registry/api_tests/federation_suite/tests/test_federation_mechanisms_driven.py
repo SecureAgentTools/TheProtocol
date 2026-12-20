@@ -338,7 +338,8 @@ async def test_peer_trust_both_sides(rig: FederationTestRig) -> AssertionResult:
                            jwt=sender["jwt"])
     notes["transfer_http"], notes["transfer_response"] = st, json.dumps(resp, default=str)[:240]
     body = json.dumps(resp, default=str)
-    if st == 503 and "FX pool: reserve read failed" in body and "404" in body:
+    # V0687 87-PC: a read of the other side's reserve that fails now says "did not confirm yet" (the old sentence stays for a node not yet rolled)
+    if st == 503 and ("FX pool: reserve read failed" in body or "did not confirm yet" in body) and "404" in body:
         raise PreconditionUnmet("cross-frame FX pool mode needs the peer frame's nginx-teg sidecar, which this "
                                 "tier does not provision (absent topology, not a broken rail): " + body[:160])
     if st != 200:

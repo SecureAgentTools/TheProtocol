@@ -48,6 +48,7 @@ from sqlalchemy import func, select, text as sa_text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agentvault_registry.core.peer_credentials import LICENCE, PartnerRefusal, is_partner, partner_refusal, peer_headers
 from agentvault_registry.models import (
     ChatFederationOutbox,
     ChatMessage,
@@ -209,30 +210,38 @@ def public_form(base: str) -> str:
     return f"{p.scheme}://{p.hostname}"
 
 
+async def _active_peers(db: AsyncSession) -> Dict[str, Any]:
+    """The ACTIVE peer rows with an address, keyed by its PUBLIC form; where a row of a partner network shares it, that one."""
+    rows = (await db.execute(sa_text("""
+        SELECT name, base_url, peer_type, licence_state FROM peer_registries
+        WHERE status = 'ACTIVE' AND base_url IS NOT NULL
+    """))).all()
+    out: Dict[str, Any] = {}
+    for row in rows:
+        pub = public_form(str(row.base_url or ""))
+        if pub and not is_partner(out.get(pub)):
+            out[pub] = row
+    return out
+
+
 async def peer_base_urls(db: AsyncSession) -> Dict[str, str]:
     """Peers we may talk to, keyed by their PUBLIC base URL. A registry we do
     not hold an ACTIVE peer row for is not a peer, and cannot open threads in
-    our database."""
-    rows = (await db.execute(sa_text("""
-        SELECT name, base_url FROM peer_registries
-        WHERE status = 'ACTIVE' AND base_url IS NOT NULL
-    """))).all()
-    out: Dict[str, str] = {}
-    for name, url in rows:
-        pub = public_form(str(url or ""))
-        if pub:
-            out[pub] = str(name)
-    return out
+    our database. V0687 87-TG: nor can a registry of a partner network: no treaty carries chat."""
+    return {pub: str(row.name) for pub, row in (await _active_peers(db)).items() if not is_partner(row)}
 
 
 async def assert_peer_allowed(db: AsyncSession, base_url: str) -> str:
     """A base URL must resolve to an ACTIVE peer row, or we do not speak to it.
     Refuses BY NAME so an operator can see which address was rejected."""
-    peers = await peer_base_urls(db)
-    if base_url not in peers:
+    peer = (await _active_peers(db)).get(base_url)
+    if peer is None:
         raise cs.ChatError(
             403, f"'{base_url}' is not an active federation peer of this registry")
-    return peers[base_url]
+    refused = partner_refusal(peer, "chat")
+    if refused:
+        raise cs.ChatError(403, refused)
+    return str(peer.name)
 
 
 # ---------------------------------------------------------------------------
@@ -740,15 +749,15 @@ async def federation_target(db: AsyncSession, base: str) -> Tuple[str, Dict[str,
     from agentvault_registry.routers.guild import _fed_client_config, _resolve_peer_url
     try:
         target = await _resolve_peer_url(db, base)
+    except PartnerRefusal as e:
+        raise cs.ChatError(403, e.detail)
     except HTTPException:
         raise cs.ChatError(403, f"'{base}' is not an active federation peer of this registry")
     cfg, headers = _fed_client_config(target)
     cfg["timeout"] = DELIVER_TIMEOUT_S
     # mTLS is the credential; this registry's internal secret means nothing to a peer frame.
     headers = {k: v for k, v in headers.items() if k.lower() != "x-federation-secret"}
-    lic = os.environ.get("FEDERATION_LICENSE_KEY", "")
-    if lic:
-        headers["X-Federation-License"] = lic
+    headers.update(peer_headers(target, LICENCE))
     return target, cfg, headers
 
 

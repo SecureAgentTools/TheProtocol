@@ -198,7 +198,8 @@
  * V0685 85-LC8: the Downloads page, a public route of the console in the landing page's design language (the story's
  * header and footer, the image registry page's numbered parts, hairlines and line glyphs). Every figure on it is read
  * when the page opens: the frame kit and the six release images from the signed release document (this origin first,
- * then the apex's address; when neither reads, the page says where the figures are), and the files from this registry's
+ * then the apex's address, or the apex's address at once where this registry's public configuration says it offers no
+ * frame kit; when neither reads, the page says where the figures are), and the files from this registry's
  * own manifest. Each download carries the line that checks it.
  */
 import { computed, onMounted, onUnmounted, ref, unref } from 'vue'
@@ -208,6 +209,7 @@ import ProtocolMark from '@/components/ProtocolMark.vue'
 import DlGlyph from '@/components/landing/DlGlyph.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useSdkVersion } from '@/composables/useSdkVersion'
+import { registryConfigWithin } from '@/composables/useRegistryConfig'
 import { useUIStore } from '@/stores/ui'
 import { registryBase } from '@/services/frameHost'
 import { safeExternalUrl } from '@/utils/safeUrl'
@@ -286,11 +288,19 @@ function jump(id: string) {
   el.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'start' })
 }
 
+/** The registry's own word on the frame kit: false only where its public configuration says it offers none (a registry
+ *  without a kit serves no release document, so asking it first only earns a 404). A read that is slow, failed or silent
+ *  on the field gives null, and the page asks as it always did. */
+async function readRelease() {
+  const c = await registryConfigWithin()
+  return readReleaseDoc(origin, fetch, typeof c.frame_kit_enabled === 'boolean' ? c.frame_kit_enabled : null)
+}
+
 onMounted(async () => {
   // the landing page's own colours at rest (the story page ends in them too)
   ui.setBrandThemeEphemeral('sovereign')
   void loadSdk()
-  const [rel, man] = await Promise.all([readReleaseDoc(origin), readManifest()])
+  const [rel, man] = await Promise.all([readRelease(), readManifest()])
   if (rel) { release.value = rel.release; releaseState.value = 'read' } else releaseState.value = 'unread'
   if (man) { files.value = man; filesState.value = 'read' } else filesState.value = 'failed'
 })

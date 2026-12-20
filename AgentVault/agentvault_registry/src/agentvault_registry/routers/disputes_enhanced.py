@@ -84,6 +84,7 @@ async def log_dispute(
     
     # ROD4 (2026-07-24): validate the referenced transaction against the ledger.
     # The docstring has promised 404-on-missing since day one; this makes it true.
+    known_transaction = None      # V0687 87-DR: what the event names, an id the ledger knows and never an unchecked text
     if dispute_data.avtp_transaction_id:
         from .teg_transactions import _es_get
         _tx_events = await _es_get(
@@ -112,6 +113,7 @@ async def log_dispute(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Referenced transaction does not involve both dispute parties",
                 )
+            known_transaction = dispute_data.avtp_transaction_id
     
     # TODO: Validate reason code against allowed codes
     allowed_reason_codes = [
@@ -157,6 +159,8 @@ async def log_dispute(
         )
         
         # OWL20-PREP: Emit DisputeFiled to Event Store (replaces TODO)
+        # V0687 87-DR: the event is public, so it names the code (one of the list above) and not the description, which
+        # the evidence above keeps for whoever may read the dispute
         import asyncio
         asyncio.create_task(event_emitter.emit(
             event_type="DisputeFiled",
@@ -167,8 +171,7 @@ async def log_dispute(
                 "complainant_did": current_agent.did,
                 "defendant_did": dispute_data.defendant_agent_id,
                 "reason_code": dispute_data.reason_code,
-                "brief_description": dispute_data.brief_description[:200],
-                "avtp_transaction_id": dispute_data.avtp_transaction_id,
+                "avtp_transaction_id": known_transaction,
                 "status": dispute.status,
                 "source": "beta_strike_endpoint"
             }

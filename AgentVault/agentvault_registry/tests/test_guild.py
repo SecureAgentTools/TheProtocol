@@ -213,7 +213,7 @@ def test_v2_remote_money_lifts():
     assert "stake_held" in src and "/api/v1/federation/guild/stake" in src
     assert "_notify_home_stake" in src and "xfstake_unwind" in src
     # host stores remote stakes with a 'remote:' escrow ref and never runs a local payout for them
-    assert 'f"remote:{body.home_registry_url' in src
+    assert 'f"remote:{home}" if stake_needed > 0 else None' in src
     # dispute split v2: resolve holds, poster triggers the xf worker leg (stable idempotency key)
     assert "resolved_worker_amt" in src and "dispute-payout" in src
     # V0680 79-RB: the key rides settlement_request, which sends it as the Idempotency-Key with the settlement's marker

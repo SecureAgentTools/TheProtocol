@@ -69,5 +69,5 @@ async def test_the_route_is_public_and_refreshes_first(monkeypatch):
 
     monkeypatch.setattr(mtls_auth, "refresh_peer_trust_domains", fake_refresh)
     out = await r.licence_verdicts()
-    assert calls == [{}]
+    assert calls == [{"max_age": mtls_auth.ROUTE_PEER_COPY_MAX_AGE_SECONDS}]   # V0687 87-PC: rows read within a few seconds
     assert out["refused"] == ["revoked.example", "suspended.example"] and out["mode"] == "enforce"

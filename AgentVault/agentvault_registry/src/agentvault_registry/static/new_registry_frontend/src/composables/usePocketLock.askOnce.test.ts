@@ -31,6 +31,7 @@ beforeAll(async () => {
   ;({ errorHandler } = await import('@/utils/errorHandler'))
   ;({ usePocketLock } = await import('./usePocketLock'))
   await import('@/services/api/liability')
+  await import('@/services/api/devicePush')   // V0687 87-FP: enrolling reads the account's keys first (loaded before the fake clock starts)
   const { useUIStore } = await import('@/stores/ui')
   ui = useUIStore()
 }, 30_000)
@@ -45,6 +46,10 @@ beforeEach(() => {
   warned = vi.spyOn(ui, 'showWarning').mockImplementation(() => {})
   adapter = apiClient.defaults.adapter
   apiClient.defaults.adapter = async (cfg: AxiosRequestConfig) => {
+    // V0687 87-FP: enrolling first reads the account's enrolled keys (to name them to the browser); an account with none
+    if (String(cfg.url).endsWith('/devices/mine')) {
+      return { data: { devices: [], total: 0 }, status: 200, statusText: 'OK', headers: {}, config: cfg }
+    }
     if (String(cfg.url).endsWith('/liability/webauthn/options')) {
       return { data: { challenge: 'AAAA' }, status: 200, statusText: 'OK', headers: {}, config: cfg }
     }

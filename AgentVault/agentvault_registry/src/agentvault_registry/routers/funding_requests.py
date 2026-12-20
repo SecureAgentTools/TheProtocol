@@ -28,6 +28,7 @@ from ..database import get_db
 from ..models import Agent, Developer, FundingRequest, FundingRequestStatus
 from .utils import get_current_agent
 from .. import security
+from ..services import act_words
 from ..event_emitter import get_event_emitter
 from ..config import settings
 from ..email_utils import send_themed_email
@@ -239,6 +240,10 @@ async def create_funding_request(
         status=FundingRequestStatus.PENDING.value,
     )
     db.add(funding_req)
+    await db.flush()
+    # V0687 87-EV: the request's row keeps what the agent wrote and so does the audit log, whose row the event names
+    audit_id = act_words.keep(db, action="funding.requested", actor=("agent", current_agent.did), target_type="funding_request",
+                              target_id=funding_req.id, words={"reason": body.reason}, requested_amount=str(amount))
     await db.commit()
     await db.refresh(funding_req)
 
@@ -257,7 +262,7 @@ async def create_funding_request(
             "requester_did": current_agent.did,
             "requester_name": getattr(current_agent, "name", None),
             "requested_amount": str(amount),
-            "reason": body.reason,
+            "audit_id": audit_id,
             "status": funding_req.status,
             "created_at": funding_req.created_at.isoformat() if funding_req.created_at else None,
         },
@@ -505,6 +510,8 @@ async def reject_funding_request(
     funding_req.reviewed_by = admin_email
     funding_req.reviewed_at = now
     funding_req.rejection_reason = body.reason
+    audit_id = act_words.keep(db, action="funding.rejected", actor=act_words.administrator(admin), target_type="funding_request",
+                              target_id=request_id, words={"reason": body.reason}, agent_dids=[funding_req.requester_did])
     await db.commit()
     await db.refresh(funding_req)
 
@@ -534,8 +541,8 @@ async def reject_funding_request(
                 "request_id": request_id,
                 "requester_did": funding_req.requester_did,
                 "requested_amount": str(funding_req.requested_amount),
-                "rejected_by": admin_email,
-                "reason": body.reason,
+                "actor_developer_id": getattr(admin, "id", None),
+                "audit_id": audit_id,
             },
             idempotency_key=f"fundreq-rejected-{request_id}",  # §BATCH7
         )

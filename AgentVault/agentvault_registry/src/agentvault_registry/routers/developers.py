@@ -17,10 +17,11 @@ from sqlalchemy import select, func, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Local imports (will be needed later)
-from agentvault_registry import schemas, models, security
+from agentvault_registry import identifiers, schemas, models, security
 from agentvault_registry.database import get_db
 from agentvault_registry.crud import developer as developer_crud
 from agentvault_registry.config import settings
+from agentvault_registry.services import act_words
 from agentvault_registry.services.webhook_service import WebhookService
 from agentvault_registry.middleware.rate_limiter import shared_limiter as limiter
 import httpx
@@ -167,6 +168,8 @@ async def get_developer_activity_events(
             if clipped:
                 rows = rows[-limit:]
             rows.sort(key=lambda e: str(e.get("timestamp") or ""), reverse=True)
+            # V0687 87-EV: what was typed in an act about this person or their agent stays readable to them, beside the event
+            rows = await act_words.beside(rows, own=agent_dids, person=current_developer.id, db=db)
             return {"events": rows, "total": len(rows), "scope": "agent",
                     "agent_did": agent_did, "complete": not clipped and len(rows) < limit}
         except Exception as exc:
@@ -196,6 +199,7 @@ async def get_developer_activity_events(
                         for did in agent_dids
                     )
                 ]
+                dev_events = await act_words.beside(dev_events, own=agent_dids, person=current_developer.id, db=db)
                 # §POCKETBRIDGE2 W1.11 — this endpoint SAMPLES a bounded window of
                 # the frame ledger and filters it; a small developer on a busy
                 # frame can legitimately read as empty. The response now names
@@ -1428,6 +1432,9 @@ def owner_mint_refusal(agent: Optional[models.Agent], developer: models.Develope
                 f"This agent is {getattr(agent, 'status', None) or 'not active'}: it cannot act, so no token is minted.")
     if (getattr(agent, "enforcement_status", None) or "active") in ("suspended", "revoked"):
         return (status.HTTP_403_FORBIDDEN, f"This agent is {agent.enforcement_status} by its registry's enforcement.")
+    no_sign_in = identifiers.no_sign_in(agent)
+    if no_sign_in:
+        return (status.HTTP_403_FORBIDDEN, f"No token is minted: {no_sign_in}.")
     return None
 
 

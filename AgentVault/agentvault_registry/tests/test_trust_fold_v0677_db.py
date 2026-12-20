@@ -483,7 +483,7 @@ async def test_the_real_settle_folds_work_for_others_only_and_off_folds_back_wha
     from agentvault_registry.services import guild_live_card
     paid = []
 
-    async def payout(db, payee, amount, oid):
+    async def payout(db, payee, amount, oid, *, ask_first=False):
         paid.append((payee, amount))
 
     async def nothing(*a, **k):

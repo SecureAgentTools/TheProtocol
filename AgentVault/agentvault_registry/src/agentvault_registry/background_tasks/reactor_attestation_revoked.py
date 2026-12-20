@@ -9,6 +9,7 @@ Side effects:
 import logging
 from typing import Optional
 
+from ..services import act_words
 from .reactor_base import EventStoreReactor
 from .reactor_helpers import (
     dispatch_webhook_for_agents,
@@ -36,6 +37,8 @@ class AttestationRevokedReactor(EventStoreReactor):
         attestation_id = event_data.get("attestation_id") or "?"
         agent_did = event_data.get("agent_did") or "?"
         revoked_by = event_data.get("revoked_by") or "?"
+        # V0687 87-EV: the reason is the audit log's row the event names; the agent's owner is sent it as before
+        event_data, _own = await act_words.told(event_data, act="attestation.revoked", about=agent_did)
         reason = event_data.get("revoked_reason") or "(no reason given)"
 
         logger.info(

@@ -1130,10 +1130,13 @@ async def post_share_certificate(
         # certificate worth less. What comes back carries the VENUE's signature.
         from agentvault_registry.services import exchange_passport as _pp
 
-        code, body = await _pp.peer_request(
-            db, venue, "POST", "/api/v1/federation/agora-certificate",
-            {"agent_did": current_agent.did, "symbol": req.symbol},
-        )
+        try:
+            code, body = await _pp.peer_request(
+                db, venue, "POST", "/api/v1/federation/agora-certificate",
+                {"agent_did": current_agent.did, "symbol": req.symbol},
+            )
+        except _pp.PassportError as e:                  # no such peer, no answer, or (V0687 87-TG) a registry of a partner network
+            raise cs.ChatError(e.status_code, e.detail)
         # 🔴 TWO DIFFERENT 404s. The venue answers 404 "holds no X" while the
         # relayed order has not filled yet — retry that. A venue on an older
         # build has no such ROUTE and answers FastAPI's own 404 "Not Found" —

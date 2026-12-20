@@ -36,13 +36,13 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import { pushLoginApi } from '@/services/api/pushLogin'
-import { useDeviceSigner } from '@/composables/useDeviceSigner'
+import { signWithThisDevice } from '@/services/cockpit/thisDeviceKey'   // V0687 87-FP
+import { authService } from '@/services/auth'
 import { useI18n } from '@/composables/useI18n'
 
 const { t, tp } = useI18n()
 
 const route = useRoute()
-const signer = useDeviceSigner()
 // The request this screen is about, FOLLOWED rather than read once: the next sign-in's notification, tapped while this
 // screen still shows the last one, changes only the query (the service worker navigates the open window; vue-router keeps
 // the component), and read once, the new request opened on the last one's "Approved" with both buttons disabled
@@ -78,7 +78,9 @@ async function load() {
     const ch = await pushLoginApi.challenge(asked)
     if (asked !== id.value) return   // a newer request was opened meanwhile: its own load answers
     detail.value = { challenge_hash: ch.challenge_hash, requested_ip: ch.requested_ip,
-                     requested_ua: '', expires_at: ch.expires_at }
+                     requested_ua: '', expires_at: ch.expires_at,
+                     // V0687 87-FP: the keys the registry will accept for this sign-in (the same list its approve step checks)
+                     credential_ids: Array.isArray(ch.credential_ids) ? ch.credential_ids : null }
   } catch (e: any) {
     if (asked !== id.value) return
     // A 404 here means the request is already approved, denied or expired — that is a FACT to
@@ -101,7 +103,11 @@ async function approve() {
   const asked = id.value
   busy.value = true; msg.value = ''
   try {
-    const a = await signer.sign(detail.value.challenge_hash)
+    // V0687 87-FP: the same function every screen uses: a device whose note names no key the registry honours looks for
+    // its own among the account's keys in this same fingerprint; with no session yet only the app's note can be used
+    const listed = detail.value.credential_ids
+    const rows = Array.isArray(listed) ? listed.map((cid: string, i: number) => ({ id: i, webauthn_credential_id: cid, webauthn_enrolled: true })) : null
+    const a = (await signWithThisDevice(detail.value.challenge_hash, rows ?? (authService.isAuthenticated() ? undefined : null), { noteWhenUnread: true })).assertion
     // approve-direct: the assertion IS the authentication, so this works even on a device that
     // is not signed in yet. Errors are surfaced verbatim — silently swallowing a failed approval
     // is what made an approval look successful while the other device waited forever.

@@ -470,7 +470,7 @@ async def track_record_detail(db: AsyncSession, did: str, limit: int = 5) -> Lis
     local = (await db.execute(text(_VSTARS_CTE + """
         SELECT o.id, o.title, o.poster_did, o.worker_did, o.payee_did, o.payee_org_id,
                o.bounty::text AS bounty_text, o.currency, o.fee_charged::text AS fee_text,
-               o.contract_id, o.worker_home_registry,
+               o.contract_id, o.worker_home_registry, o.cross_root->>'home_root' AS home_root,
                o.awarded_at, o.submitted_at, o.settled_at,
                v.stars, b.eta_seconds
         FROM guild_work_orders o
@@ -482,7 +482,7 @@ async def track_record_detail(db: AsyncSession, did: str, limit: int = 5) -> Lis
     """), {"did": did, "n": limit})).mappings().all()
 
     traveled = (await db.execute(text("""
-        SELECT order_id, host_registry, poster_did, stars,
+        SELECT order_id, host_registry, bundle->'cross_root'->>'host_root' AS host_root, poster_did, stars,
                bounty::text AS bounty_text, currency, received_at
         FROM guild_travel_credentials
         WHERE verified AND worker_did = :did
@@ -491,7 +491,7 @@ async def track_record_detail(db: AsyncSession, did: str, limit: int = 5) -> Lis
     """), {"did": did, "n": limit})).mappings().all()
 
     rows: List[Dict[str, Any]] = []
-    # V0677 77-A5: an order of version 2 lists the digest of its version 2 receipt, decided in the one place its receipt and its
+    # V0677 77-A5: an order of version 2 or 3 lists the digest of its receipt of that version, decided in the one place its receipt and its
     # credential are (services/guild_receipt_v2.py); every other order lists its version 1 digest, as before
     from agentvault_registry.services import guild_receipt_v2 as _v2
     v2_facts = await _v2.facts_for_orders(db, [r["id"] for r in local])
@@ -510,6 +510,7 @@ async def track_record_detail(db: AsyncSession, did: str, limit: int = 5) -> Lis
             "contract_id": d.get("contract_id"),
             "on_time": _on_time(d),
             "counterparty_home_registry": d.get("worker_home_registry"),
+            "counterparty_home_root": d.get("home_root"),       # V0687 87-TG: the worker's network, when it is another one
             "receipt_digest": receipt_digest(subset),
             "receipt_kind": subset["kind"],
             "_ts": _iso(d.get("settled_at")) or "",
@@ -519,6 +520,7 @@ async def track_record_detail(db: AsyncSession, did: str, limit: int = 5) -> Lis
             "kind": "traveled",
             "order_id": r["order_id"],
             "host_registry": r["host_registry"],
+            "host_root": r.get("host_root"),                    # V0687 87-TG: the host's network, when it is another one
             "poster_did": r["poster_did"],
             "bounty": r.get("bounty_text"),
             "currency": r.get("currency"),
@@ -543,7 +545,7 @@ async def build_local_receipt(db: AsyncSession, did: str, order_id: str) -> Opti
                o.bounty::text AS bounty_text, o.bounty, o.currency,
                o.fee_charged::text AS fee_text, o.contract_id, o.worker_home_registry,
                o.awarded_at, o.submitted_at, o.settled_at, v.stars,
-               o.acceptance_kind, o.party_relation, o.party_relation_basis, o.deliverable
+               o.acceptance_kind, o.party_relation, o.party_relation_basis, o.deliverable, o.cross_root
         FROM guild_work_orders o
         LEFT JOIN vstars v ON v.order_id = o.id
         WHERE o.id = :o AND o.worker_did = :d AND o.status = 'settled'
@@ -551,7 +553,7 @@ async def build_local_receipt(db: AsyncSession, did: str, order_id: str) -> Opti
     if not row:
         return None
     d = dict(row)
-    # V0677 77-A5: version 2 for an order of version 2 (services/guild_receipt_v2.py), with the facts its credential below states
+    # V0677 77-A5: the order's own version (services/guild_receipt_v2.py), with the facts its credential below states
     from agentvault_registry.services import guild_receipt_v2 as _v2
     subset = _v2.receipt_subset(d, d.get("stars"), await _v2.facts_for_order(d, db=db))
 
@@ -587,7 +589,7 @@ async def build_traveled_receipt(db: AsyncSession, did: str, order_id: str) -> O
     plus a verify-at-origin pointer (the HOST registry attests the facts; we attest that
     we verified its signature when the credential landed)."""
     row = (await db.execute(text("""
-        SELECT order_id, host_registry, poster_did, stars, bounty::text AS bounty_text,
+        SELECT order_id, host_registry, bundle->'cross_root'->>'host_root' AS host_root, poster_did, stars, bounty::text AS bounty_text,
                currency, bundle, pubkey_id, verified, received_at
         FROM guild_travel_credentials
         WHERE worker_did = :d AND order_id = :o AND verified
@@ -598,6 +600,7 @@ async def build_traveled_receipt(db: AsyncSession, did: str, order_id: str) -> O
     return {
         "kind": "traveled",
         "host_registry": host,
+        "host_root": row["host_root"],
         "poster_did": row["poster_did"],
         "stars": row["stars"],
         "bounty": row["bounty_text"],

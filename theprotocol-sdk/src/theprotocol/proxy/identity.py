@@ -166,13 +166,14 @@ class Identity:
             self._iron = IronhandClient(self.registry, cert_dir=self.mtls_dir, transport=self._transport)
         return self._iron
 
+    def svid(self) -> Optional[Any]:
+        """The enrollment whose certificate is on disk now (each renewal is another one); None without one."""
+        last = getattr(self.iron, "last_enrollment", None)
+        return last if last is not None and last.has_files else None
+
     def client_cert(self) -> Optional[Tuple[str, str]]:
         """(svid.pem, key.pem) once an inline SVID is on disk; None otherwise."""
-        iron = self.iron
-        last = getattr(iron, "last_enrollment", None)
-        if iron is None or last is None or not last.has_files:
-            return None
-        return iron.svid_path, iron.key_path
+        return (self.iron.svid_path, self.iron.key_path) if self.svid() is not None else None
 
     async def ensure_svid(self) -> Optional[Any]:
         """Enroll, or renew the SVID once it is inside its margin (a no-op otherwise, and without IRONHAND)."""

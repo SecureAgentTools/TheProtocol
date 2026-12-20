@@ -18,7 +18,10 @@ certificates, its app, its accounts):
   - a payout whose process stopped before it moved the balances is written down when its frame names the reservation again,
     and when the payout itself is asked for again, never before 120 seconds: its reservation is free, or closed. One that
     only stood still and goes on after that moves nothing;
-  - two stops of this frame's registry at the same moment are both kept.
+  - two stops of this frame's registry at the same moment are both kept;
+  - V0687 87-TG: the room of a payout that never arrived goes on under a new id, in one step with the end of that payout: it runs no
+    more under whatever key, and nothing takes the room in between; one that was made or is in flight is left as it is; asked
+    again it says the same, also while the treaty winds down; after the treaty's end nothing goes on.
 Every scenario ends with the sum of all balances it started with.
 
 Through FastAPI against a THROWAWAY Postgres (DATABASE_URL), never a production schema. Runner style
@@ -83,8 +86,8 @@ def ask(rid, amount, *, payee=AGENT2, act="guild", work=100, share=None, caller=
     return CLIENT.post(ASK, headers=_headers(caller), json=body)
 
 
-def say(close=(), holds=None, caller=PARTNER_REG):
-    return CLIENT.post(LIST, headers=_headers(caller), json={"close": list(close), "holds": holds})
+def say(close=(), holds=None, caller=PARTNER_REG, **more):
+    return CLIENT.post(LIST, headers=_headers(caller), json={"close": list(close), "holds": holds, **more})
 
 
 def pay(rid, amount, *, to=AGENT2, frm="@fx_reserve", key=None, caller=PARTNER_REG):
@@ -290,7 +293,11 @@ def test_a_malformed_ask_is_refused():
         sent = {"reservation_id": "res-form-0001", "act": "guild", "payee_did": AGENT2, "amount": "1", "work_share_pct": "50"}
         r = CLIENT.post(ASK, headers=_headers(PARTNER_REG), json={**sent, **body})
         _refused(r, 422, f"an ask with {body}")
-    for body in ({"close": ["short"]}, {"holds": ["x" * 65]}, {"holds": ["res-%06d" % i for i in range(fr.MAX_IDS + 1)]}):
+    one, two, new = "res-form-0002", "res-form-0003", "res-form-0004"
+    for body in ({"close": ["short"]}, {"holds": ["x" * 65]}, {"holds": ["res-%06d" % i for i in range(fr.MAX_IDS + 1)]},
+                 {"renew": {"short": new}}, {"renew": {one: "short"}}, {"renew": {one: "res form 0004"}}, {"renew": {one: "x" * 65}},
+                 {"renew": {one: one}}, {"renew": {one: two, two: new}}, {"renew": {one: new, two: new}}, {"renew": [one]},
+                 {"renew": {"res-%06d" % i: "new-%06d" % i for i in range(fr.MAX_RENEWED + 1)}}):
         _refused(CLIENT.post(LIST, headers=_headers(PARTNER_REG), json=body), 422, f"a list with {str(body)[:40]}")
     assert rows() == {}
 
@@ -480,7 +487,8 @@ def test_what_a_refused_payout_is_told():
 
 
 # what a paying registry reads: its own tests stand in for this ledger with the same sentences (agentvault_registry/tests/_treaty_ledgers.py,
-# REFUSED and IN_FLIGHT), so a changed one changes there too
+# REFUSED, REASONS and IN_FLIGHT), so a changed one changes there too
+REASONS = {"released": "released by its frame", "ended": "the treaty with its frame has ended here", "goes_on": "its room goes on as"}
 REFUSED = {
     "unknown": "fx/move: this TEG keeps no reservation {rid} for that frame; nothing was moved",
     "closed": "fx/move: reservation {rid} is closed ({why}); nothing was moved",
@@ -494,6 +502,7 @@ IN_FLIGHT = "fx/move: the move under this key has taken reservation {rid} and is
 
 
 def test_the_sentences_a_paying_registry_reads():
+    assert REASONS == {"released": fr.RELEASED, "ended": fr.TREATY_ENDED, "goes_on": fr.GOES_ON}
     fresh(cap=50)
     rid, told = "res-read-0001", {}
 
@@ -900,6 +909,161 @@ def test_the_list_says_how_the_treaty_stands_here():
     assert said.json()["reservations"]["res-told-0009"] == {"state": "closed", "reason": fr.TREATY_ENDED, "move": None}, said.json()
     os.environ["TEG_FX_PEERS"] = f"{PEER}=100"
     _refused(say(), 403, "a frame without a cap any more", says="is not an FX peer of this TEG")
+
+
+# ------------------------------------------------------------------------------------------------ a payout that never arrived
+def _goes_on(old, new, **kw):
+    """What a paying registry asks before it gives the units of a payout back (agentvault_registry services/cross_root_reservations.credit_of_swap)."""
+    return say(close=[old], renew={old: new}, **kw)
+
+
+UNKNOWN = {"state": "unknown", "reason": None, "move": None}
+STILL_OPEN = {"state": "open", "reason": None, "move": None}
+
+
+def _went_on(new):
+    return {"state": "closed", "reason": f"its room goes on as {new}", "move": None}
+
+
+def test_the_room_of_a_payout_that_never_arrived_goes_on_and_that_payout_is_dead():
+    fresh(cap=50)
+    t0, old, new = total(), "res-gone-0001", "res-gone-0002"
+    _ok(ask(old, 20), "the ask")
+    _ok(ask("res-gone-0009", 5), "another payout's")
+    sql("UPDATE fx_reservations SET placed_at = now() - interval '1 hour'")
+    said = [_goes_on(old, new) for _ in range(3)]
+    for r in said:
+        _ok(r, "the question, and the same question again")
+        assert r.json()["reservations"] == {old: _went_on(new), new: STILL_OPEN}, r.json()
+        assert room(r) == ("0", "25", "25") and r.json()["room"]["reserved_by_act"] == {"guild": {"open": 2, "amount": "25"}}, r.json()
+    assert [(r.json()["renewed"], r.json()["closed"]) for r in said] == [(1, 0), (0, 0), (0, 0)]
+    assert [tuple(r) for r in sql("SELECT act, payee_did, amount, taken_key, closed_at, placed_at > now() - interval '1 minute' FROM fx_reservations "
+                                  "WHERE reservation_id = :i", i=new)] == [("guild", AGENT2, Decimal("20"), None, None, True)]
+    late = "fx/move: " + REFUSED["closed"].removeprefix("fx/move: ").format(rid=old, why=f"its room goes on as {new}")
+    for key in ("gone-key-0001", "gone-key-0002"):
+        _refused(pay(old, 20, key=key), 403, "the payout that never arrived, late or under another key", says=late)
+    _refused(pay(new, 20, to=AGENT), 403, "the room for another payee", says="another payee")
+    _ok(pay(new, 20, key="gone-key-0003"), "the payout made again")
+    _refused(pay(new, 20, key="gone-key-0004"), 403, "and once more", says="was paid already")
+    _refused(pay(old, 20, key="gone-key-0001"), 403, "the late one after it", says=late)
+    assert balances()[AGENT2] == Decimal("20") and base.transactions() == 1 and total() == t0
+    assert _goes_on(old, new).json()["reservations"] == {old: _went_on(new), new: {"state": "paid", "reason": None, "move": "gone-key-0003"}}
+
+
+def test_a_payout_that_was_made_or_is_in_flight_is_left_as_it_is():
+    fresh()
+    old, new = "res-made-0001", "res-made-0002"
+    _ok(ask(old, 5), "the ask")
+    _ok(pay(old, 5, key="made-0001"), "its payout")
+    for status, state in (("pending", "taken"), ("completed", "paid")):
+        sql("UPDATE teg_transactions SET status = :s WHERE attached_message = 'fxref:made-0001'", s=status)
+        r = _goes_on(old, new)
+        assert r.json()["reservations"] == {old: {"state": state, "reason": None, "move": "made-0001"}, new: UNKNOWN}, r.json()
+        assert (r.json()["renewed"], r.json()["closed"]) == (0, 0) and set(rows()) == {old}, (r.json(), rows())
+    _ok(ask("res-made-0003", 5), "another ask")
+    _ok(pay("res-made-0003", 5, key="made-0003"), "its payout")
+    sql("UPDATE teg_transactions SET status = 'failed' WHERE attached_message = 'fxref:made-0003'")
+    assert _goes_on("res-made-0003", "res-made-0004").json()["reservations"]["res-made-0004"] == STILL_OPEN, "one that failed never arrived"
+
+
+def test_while_the_treaty_winds_down_the_room_goes_on_and_after_its_end_nothing_does():
+    fresh(cap=50)
+    t0 = total()
+    for i in (1, 2, 3):
+        _ok(ask(f"res-wind-000{i}", 10), f"ask {i}")
+    live(partner=(OTHER,), draining=(PARTNER,), acts=())
+    r = _goes_on("res-wind-0001", "res-wind-0011")
+    assert r.json()["reservations"]["res-wind-0011"] == STILL_OPEN and r.json()["treaty"]["state"] == "winding_down", r.json()
+    _refused(ask("res-wind-0009", 1), 403, "new room in the wind-down")
+    _refused(pay("res-wind-0011", "10.01"), 403, "more than its amount", says="only the amount it keeps")
+    _ok(pay("res-wind-0011", 10), "the payout made again in the wind-down")
+    assert _goes_on("res-wind-0002", "res-wind-0012").json()["renewed"] == 1
+    _ok(stop(PARTNER, ended=True), "the treaty ends")
+    over = {"state": "closed", "reason": fr.TREATY_ENDED, "move": None}
+    assert _goes_on("res-wind-0003", "res-wind-0013").json()["reservations"] == {"res-wind-0003": over, "res-wind-0013": UNKNOWN}
+    assert _goes_on("res-wind-0002", "res-wind-0012").json()["reservations"] == {"res-wind-0002": _went_on("res-wind-0012"), "res-wind-0012": over}
+    _refused(pay("res-wind-0012", 10), 403, "a payout after the end", says="has ended")
+    assert balances()[AGENT2] == Decimal("10") and total() == t0
+
+
+def test_a_payout_and_the_question_about_it_at_the_same_moment():
+    """Whichever has the frame's lock first: the payout is made and no room goes on, or the room goes on and the payout moves nothing."""
+    import src.teg_core_service.core.move_replay as replay
+    fresh(cap=50)
+    t0 = total()
+    for rid in ("res-meet-0001", "res-meet-0002"):
+        _ok(ask(rid, 10), rid)
+
+    def held_at(module, name, call):
+        """`call`, standing still under the frame's lock right after module.name has answered."""
+        real = getattr(module, name)
+
+        def run(entered):
+            def then_wait(*a, **k):
+                out = real(*a, **k)
+                if not entered.is_set():
+                    entered.set()
+                    time.sleep(1.5)
+                return out
+            setattr(module, name, then_wait)
+            try:
+                return call()
+            finally:
+                setattr(module, name, real)
+        return run
+
+    paid, asked = _both(held_at(fr, "reserved_total", lambda: pay("res-meet-0001", 10, key="meet-key-0001")),
+                        lambda _e: _goes_on("res-meet-0001", "res-meet-0011"))
+    _ok(paid, "the payout that came first")
+    said = asked.json()["reservations"]
+    assert said["res-meet-0001"]["state"] in ("taken", "paid") and said["res-meet-0011"] == UNKNOWN, said
+    asked, paid = _both(held_at(replay, "write_down_stale", lambda: _goes_on("res-meet-0002", "res-meet-0012")),
+                        lambda _e: pay("res-meet-0002", 10, key="meet-key-0002"))
+    assert asked.json()["reservations"]["res-meet-0012"] == STILL_OPEN, asked.json()
+    _refused(paid, 403, "the payout that came second", says="is closed (its room goes on as res-meet-0012)")
+    assert balances()[AGENT2] == Decimal("10") and base.transactions() == 1 and total() == t0
+
+
+def test_a_payout_whose_process_stopped_is_written_down_and_its_room_goes_on():
+    fresh(cap=50)
+    t0, old, new = total(), "res-halt-0001", "res-halt-0002"
+    _ok(ask(old, 10), "the ask")
+    thread, go_on, out = _standing_still(old, 10, "halt-0001")
+    assert _goes_on(old, new).json()["reservations"] == {old: {"state": "taken", "reason": None, "move": "halt-0001"}, new: UNKNOWN}
+    sql("UPDATE teg_transactions SET timestamp = now() - interval '121 seconds' WHERE attached_message = 'fxref:halt-0001'")
+    assert _goes_on(old, new).json()["reservations"] == {old: _went_on(new), new: STILL_OPEN}
+    go_on.set()
+    thread.join(30)
+    _refused(out["answer"], 400, "a payout that went on after it was written down", says="written down as failed while it waited")
+    _ok(pay(new, 10), "the payout made again")
+    assert balances()[AGENT2] == Decimal("10") and total() == t0, balances()
+
+
+def test_the_room_that_went_on_is_a_reservation_like_any_other():
+    fresh()
+    for i in (1, 2, 3):
+        _ok(ask(f"res-like-000{i}", 5), f"ask {i}")
+        assert _goes_on(f"res-like-000{i}", f"res-like-001{i}").json()["renewed"] == 1
+    sql("UPDATE fx_reservations SET placed_at = now() - interval '11 minutes' WHERE reservation_id <> 'res-like-0013'")
+    r = say(holds=["res-like-0011"])          # named, and kept; not named, and old; not named yet, and young
+    assert r.json()["forgotten"] == 1 and rows()["res-like-0012"][6] == fr.NOT_HELD, (r.json(), rows())
+    assert r.json()["room"]["reserved_by_act"] == {"guild": {"open": 2, "amount": "10"}}, r.json()
+    assert _goes_on("res-like-0011", "res-like-0021").json()["reservations"] == {"res-like-0011": _went_on("res-like-0021"), "res-like-0021": STILL_OPEN}
+    # an id is used once: another reservation's own is not written over, and the old one is closed all the same
+    r = _goes_on("res-like-0013", "res-like-0021")
+    assert r.json()["reservations"] == {"res-like-0013": {"state": "closed", "reason": fr.RELEASED, "move": None}, "res-like-0021": STILL_OPEN}, r.json()
+    assert (r.json()["renewed"], r.json()["closed"], r.json()["room"]["reserved"]) == (0, 1, "5"), r.json()
+
+
+def test_a_frame_lets_only_its_own_room_go_on():
+    fresh()
+    _ok(ask("res-mine-0001", 5), "the ask")
+    before = rows()
+    r = _goes_on("res-mine-0001", "res-mine-0002", caller=OTHER_REG)
+    assert r.json()["reservations"] == {"res-mine-0001": UNKNOWN, "res-mine-0002": UNKNOWN} and rows() == before, r.json()
+    for caller in (OWN_REG, PEER_REG):
+        _refused(_goes_on("res-mine-0001", "res-mine-0002", caller=caller), 403, "a caller that holds no room here", says="only a partner root's frame")
+    assert rows() == before
 
 
 def test_this_frames_registry_reads_what_each_frame_holds():

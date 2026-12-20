@@ -871,25 +871,37 @@ async def create_malpractice_dispute(
             await cs.audit(db, c["id"], await cs.next_seq(db, c["id"]), "disputed",
                            current_agent.did, {"via": "malpractice", "ddr_dispute": dispute.id})
         await db.commit()
+        # V0687 87-DR: the complainant's words are the record's first evidence (as a poster's are,
+        # routers/guild._file_ddr_dispute): whoever may read the dispute reads them there, and the event, which is
+        # public, carries none of them. The dispute stands without them: a write that fails expires this session's rows,
+        # so what is told and answered is read before it
+        dispute_id, dispute_status, complainant_did = dispute.id, dispute.status, current_agent.did
+        words = (dispute_data.reason or "").strip()
+        if words:
+            try:
+                await crud_disputes.add_evidence_to_dispute(
+                    db, dispute_id, complainant_did, {"type": "statement", "content": words[:2000],
+                                                      "description": "The complainant's reason for this dispute"})
+            except Exception as e:  # noqa: BLE001 — the dispute stands without it
+                logger.warning(f"The complainant's reason was not added to dispute {dispute_id}: {e}")
         try:
             await event_emitter.emit(
                 event_type="DisputeFiled",
-                aggregate_id=f"dispute:{dispute.id}",
+                aggregate_id=f"dispute:{dispute_id}",
                 aggregate_type="Dispute",
-                data={"dispute_id": dispute.id, "contract_id": c.get("legacy_ruc_id"),
+                data={"dispute_id": dispute_id, "contract_id": c.get("legacy_ruc_id"),
                       "spine_contract_id": c["id"],
-                      "complainant_did": current_agent.did, "defendant_did": defendant_did,
-                      "reason": (dispute_data.reason or "")[:500],
+                      "complainant_did": complainant_did, "defendant_did": defendant_did,
                       "filed_via": "contract_malpractice"})
         except Exception as e:
-            logger.error(f"Failed to emit DisputeFiled event for dispute {dispute.id}: {e}")
+            logger.error(f"Failed to emit DisputeFiled event for dispute {dispute_id}: {e}")
         return {
             "message": "Malpractice dispute filed via DDR system",
-            "dispute_id": dispute.id,
+            "dispute_id": dispute_id,
             "contract_id": c.get("legacy_ruc_id"),
-            "complainant_did": current_agent.did,
+            "complainant_did": complainant_did,
             "defendant_did": defendant_did,
-            "status": dispute.status,
+            "status": dispute_status,
         }
     except (ImportError, AttributeError) as e:
         logger.warning(f"DDR system not available for malpractice dispute: {e}")

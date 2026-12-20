@@ -324,7 +324,7 @@ def test_the_view_shows_no_value_for_the_owner_number_or_the_secret_set_to_a_swi
 
 VALUES = [None, "", "true", "false", "1", "0", "yes", "no", "on", "off", "shadow", "enforce", "observe", "device",
           "device+frame", "production", "sandbox", "all", "disabled", "enabled", "lock", "member", "conditional",
-          "required", "follow", "optional", "zz-garbage"]
+          "required", "follow", "optional", "closing", "zz-garbage"]
 
 
 def _readers():
@@ -336,7 +336,7 @@ def _readers():
     from agentvault_registry.services import (audit_grants, chat_approvals, code_distributions, commons, compliance_packs,
                                               exchange_passport, federation_ballot, membership, owner_freeze,
                                               physical_presence, physical_weights, regulator_role,
-                                              regulatory_certificates, speech_pack)
+                                              regulatory_certificates, speech_pack, treaty_acts)
     from agentvault_registry.services.registry_card_posture import regulation_fields
     from agentvault_registry.core import compute_mode, landing_page, machine_proxy_mode, mtls_auth, physical_mode, regulator_writes
     from agentvault_registry.core.slash_attestation_mode import slash_attestation_mode
@@ -388,6 +388,10 @@ def _readers():
         "SLASH_ATTESTATION_MODE": slash_attestation_mode,                  # V0685 85-SR: a slash's attestation reduction
         "MCP_LEARNED_TOOLSETS": learned_toolsets.enabled,                   # V0685 85-MD: off for the word off alone
         "REACTOR_SHARED_POLLER": reactor_poller.switch_on,                  # V0686 86-E1: one shared poll per process; off, false, 0 or no gives each reactor its own
+        # V0687 87-EV: what a treaty with another network lets agents do, one switch per act
+        "TREATY_A2A_MODE": lambda: treaty_acts.mode(treaty_acts.A2A),
+        "TREATY_AUDIT_GRANTS_MODE": lambda: treaty_acts.mode(treaty_acts.AUDIT_GRANTS),
+        "TREATY_GUILD_MODE": lambda: treaty_acts.mode(treaty_acts.GUILD),
     }
 
 

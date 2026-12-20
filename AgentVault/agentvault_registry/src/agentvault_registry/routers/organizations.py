@@ -2127,10 +2127,13 @@ async def create_org_treasury_account(
     if org.owner_id != current_developer.id:
         raise HTTPException(status_code=403, detail="Only the organization owner can create the treasury")
 
-    from agentvault_registry.services.org_treasury import ensure_org_treasury
-    did, created = await ensure_org_treasury(
-        db, org_id, created_by_developer_id=current_developer.id
-    )
+    from agentvault_registry.services.org_treasury import TreasuryNameHeld, ensure_org_treasury
+    try:
+        did, created = await ensure_org_treasury(
+            db, org_id, created_by_developer_id=current_developer.id
+        )
+    except TreasuryNameHeld as exc:
+        raise HTTPException(status_code=409, detail=f"No treasury was made: {exc}. An administrator of this registry can free the name.")
     await db.commit()
 
     # Audit AFTER the commit that created it, so a failed create leaves no claim of one.

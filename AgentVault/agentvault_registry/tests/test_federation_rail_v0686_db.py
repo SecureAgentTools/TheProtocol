@@ -204,8 +204,8 @@ async def test_a_federation_admin_inviting_again_replaces_the_earlier_invitation
     assert invs[new].status == "pending"
     assert invs[old].status == "rejected" and invs[old].reviewed_by == ADMIN.id and invs[old].reviewed_at is not None
     assert invs[old].rejection_reason == f"replaced by invitation {new}: this registry's admin sent a new invitation for {FTD}"
-    assert ("FrameInvitationRejected", old, {"reviewer_developer_id": ADMIN.id,
-                                             "reason": invs[old].rejection_reason}) in rail.events
+    told = [data for event_type, about, data in rail.events if (event_type, about) == ("FrameInvitationRejected", old)]
+    assert told == [{"reviewer_developer_id": ADMIN.id, "reason": "replaced", "replaced_by": new}]
     assert rail.mails == [], "the frame is not mailed a decline for an invitation its own rail replaced"
 
 

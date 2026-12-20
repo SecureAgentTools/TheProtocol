@@ -274,7 +274,7 @@ async def _apply_trust_action(db, peer, verdict: PeerTrustVerdict, action: str) 
             )
             await monitor.trigger_quarantine(
                 db=db, peer_id=peer.id, reason=reason, severity=DriftSeverity.HIGH,
-                grace_hours=0, admin_email=ACTOR,
+                grace_hours=0, admin_email=ACTOR, cause="trust_policy",
             )
             out.update(applied=True, reason=reason)
         elif action == ACTION_LIFT:

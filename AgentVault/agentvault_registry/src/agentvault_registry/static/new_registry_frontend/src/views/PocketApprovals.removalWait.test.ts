@@ -35,7 +35,7 @@ vi.mock('@/composables/usePocketLock', async () => {
       h.serverEnrol ??= ref({ state: 'idle', note: '' })
       return { enabled: ref(true), enroll: vi.fn(), disable: h.disable, verify: vi.fn(), serverEnrol: h.serverEnrol }
     },
-    pocketCredentialId: () => h.localCred,
+    pocketCredentialId: () => h.localCred, noteConfirmKey: vi.fn(), forgetConfirmKey: vi.fn(),
   }
 })
 vi.mock('@/services/api/liability', () => ({

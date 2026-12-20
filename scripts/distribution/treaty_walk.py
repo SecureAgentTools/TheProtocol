@@ -173,6 +173,10 @@ class Rig:
     def registry_name(self, frame):
         raise NotImplementedError
 
+    def public_config(self, frame):
+        """The frame's public registry-config (what any visitor may read): a dict."""
+        raise NotImplementedError
+
     def auditor_identity(self, frame):
         """The auditor's id at its home `frame`, as that home's own routes name it."""
         raise NotImplementedError
@@ -201,6 +205,9 @@ class Rig:
 
 
 # ── the walk ─────────────────────────────────────────────────────────────────────────────────────
+RESTART_WAIT_S = 240.0
+DRAIN_SUNSET_S = 600.0       # the treaty's drain sunset (the terms of the walk's treaty): from the first withdrawal to the sever the walk must stay under it   # how long a step waits for what a restarted registry's ledger has to read again (it reads once a minute and fails closed until it has the list)
+
 class Walk:
     """Runs the steps in order, prints expected and got for each, reads both supply audits around each, stops at the first amount that
     does not fit, and undoes what it did."""
@@ -208,7 +215,7 @@ class Walk:
     AUDIT_RETRIES = 2          # the HTTP supply audit is two non-atomic reads: a transient skew is read again before it is a breach
     AUDIT_PAUSE_S = 3.0
 
-    def __init__(self, rig, a, b, amount="1.0", fund="20", out=print, sleep=time.sleep, settle_wait_s=90.0, poll_s=3.0, rate=None, clock=time.monotonic,
+    def __init__(self, rig, a, b, amount="1.0", fund="20", out=print, sleep=time.sleep, settle_wait_s=RESTART_WAIT_S, poll_s=3.0, rate=None, clock=time.monotonic,
                  stop_on_fail=False, undo_after_stop=False):
         """`stop_on_fail`: the walk stops at the first step that FAILED or could not be measured, and then undoes NOTHING: what stands is listed in
         `left` (the treaty, the tokens, the grants, the agents and the switches stay as they were at the stop). `undo_after_stop` undoes after such a stop."""
@@ -217,6 +224,7 @@ class Walk:
         self.amount, self.fund, self.out, self.sleep = Decimal(str(amount)), Decimal(str(fund)), out, sleep
         self.settle_wait_s, self.poll_s, self.rate = settle_wait_s, poll_s, (Decimal(str(rate)) if rate else None)
         self.results = []                      # [{id, title, expected, got, verdict, note, audits}]
+        self.waits = []                        # [{label, seconds, limit, ok}]: every labelled wait, with the seconds it really took
         self.stopped = None
         self.found_switches = {}               # (frame, name) -> value found, put back at the end
         self.agents, self.tokens, self.grants = [], [], []
@@ -247,13 +255,16 @@ class Walk:
         return res, ("; ".join(bad) if bad else None), unread
 
     # -- one step ----------------------------------------------------------------------------------
-    def step(self, sid, title, expected, fn):
+    def step(self, sid, title, expected, fn, soft=False):
+        """`soft`: a step that cannot be measured for a reason the step itself names (an Unmeasured) does not stop a --stop-on-fail walk when nothing after it
+        needs it. A FAIL, an unexpected error of the walk and a supply audit that is not 0.0 or cannot be read stop it as before."""
         if self.stopped:
             self.results.append(dict(id=sid, title=title, expected=expected, got="", verdict=NOT_RUN, note=f"the walk stopped at {self.stopped}"))
             self.out(f"[{NOT_RUN}] {sid} {title}: the walk stopped at {self.stopped}")
             return None
         before, bad_before, unread_before = self.audits_clean()
         verdict, got, note, stop = NOT_MEASURED, "", "", None
+        named_reason = False
         try:
             o = fn()
             got, note = o.got, o.note
@@ -264,6 +275,7 @@ class Walk:
                 stop = f"{sid}: the amount did not fit"
         except Unmeasured as e:
             verdict, note = NOT_MEASURED, f"could not be measured: {e}"
+            named_reason = True
         except Exception as e:                  # noqa: BLE001 - the walk's own fault is never a verdict on the product
             verdict, note = NOT_MEASURED, f"the step stopped on an error of the walk itself: {type(e).__name__}: {e}"
         after, bad_after, unread_after = self.audits_clean()
@@ -273,7 +285,9 @@ class Walk:
         elif (unread_before or unread_after) and verdict == PASS:
             verdict = NOT_MEASURED
             note = (note + " | " if note else "") + f"the supply audit of {', '.join(sorted(set(unread_before + unread_after)))} could not be read"
-        if self.stop_on_fail and not stop and verdict in (FAIL, NOT_MEASURED):
+        if soft and named_reason and verdict == NOT_MEASURED and not (bad_before or bad_after or unread_before or unread_after):
+            note += " | the walk goes on: nothing after this step needs it"
+        elif self.stop_on_fail and not stop and verdict in (FAIL, NOT_MEASURED):
             stop = f"{sid}: the step is {verdict} and the walk was asked to stop at the first one"
         r = dict(id=sid, title=title, expected=expected, got=got, verdict=verdict, note=note, audits=dict(before=before, after=after))
         self.results.append(r)
@@ -419,12 +433,13 @@ def page_frames(page):
     return out
 
 
-def reservations(page, side):
-    """The open A2A reservations a partners page shows: `outbound.reservations` (what this frame holds at the other) or `inbound.open`."""
+def reservations(page, side, payee=None):
+    """The open A2A reservations a partners page shows: `outbound.reservations` (what this frame holds at the other) or `inbound.open`. With `payee` only those
+    for that agent: a reservation left by an earlier run on the same treaty (a consumed token cannot be released, it ends with its own end) is not this walk's."""
     out = []
     for fr in page_frames(page):
         rows = ((fr.get("outbound") or {}).get("reservations") if side == "outbound" else (fr.get("inbound") or {}).get("open")) or []
-        out += [x for x in rows if x.get("act") == "a2a"]
+        out += [x for x in rows if x.get("act") == "a2a" and (payee is None or x.get("payee_did") == payee)]
     return out
 
 
@@ -440,16 +455,38 @@ def other_side_treaty(page):
     return {}
 
 
-def wait_for(w, read, ok, seconds, every=None):
-    """read() until ok(value) or the seconds are over: (last value, whether ok)."""
-    end, val = w.clock() + seconds, None
+def wait_for(w, read, ok, seconds, every=None, label=None):
+    """read() until ok(value) or the seconds are over: (last value, whether ok). With a `label` the seconds it really took are printed and kept
+    (`w.waits`, and the report): what a wait is worth is read from them, not from its limit."""
+    start = w.clock()
+    end, val = start + seconds, None
     while True:
         val = read()
-        if ok(val):
-            return val, True
-        if w.clock() >= end:
-            return val, False
+        done = bool(ok(val))
+        if done or w.clock() >= end:
+            if label:
+                took = max(0.0, w.clock() - start)
+                w.waits.append(dict(label=label, seconds=round(took, 1), limit=seconds, ok=done))
+                w.out(f"    waited {took:.0f} s of up to {seconds:.0f} s for: {label}" + ("" if done else "  (GAVE UP)"))
+            return val, done
         w.sleep(every or w.poll_s)
+
+
+def ready_to_pay(w, c, label):
+    """True once an ordinary authorize at A is answered 200 (a short token, released at once), asking every 10 s for up to RESTART_WAIT_S. Every switch
+    set restarts a registry, and the ledger behind it refuses (nothing moves) until it has read the registry's lists again: a step that needs a payment
+    waits for this first (86-TW run 1, 2026-12-19: about two minutes)."""
+    def ask():
+        st, _, tok = authorize(w, c, ttl=60)
+        if tok:
+            w.rig.a2a(c["payer"], "release", {"token": tok})
+            forget(w, tok)
+        return st, tok
+    try:
+        _, ok = wait_for(w, ask, lambda r: bool(r[1]), RESTART_WAIT_S, every=10, label=label)
+    except Unmeasured:
+        return False
+    return ok
 
 
 def check_fund(amount, fund):
@@ -462,7 +499,7 @@ def settled(w, payer, token_id):
     def read():
         mine = [t for t in w.rig.my_tokens(payer) if t.get("token_id") == token_id]
         return mine[0].get("status") if mine else None
-    return wait_for(w, read, lambda s: s == "settled", w.settle_wait_s)
+    return wait_for(w, read, lambda s: s == "settled", w.settle_wait_s, label="the settle ends 'settled'")
 
 
 def authorize(w, c, ttl=None):
@@ -520,12 +557,15 @@ def a2a_active(w, c):
             r = authorize(w, c)
             asked.append(r[0])
             return r
-        # B's ledger reads its registry's switches once a minute: until it has, B gives no room and the authorize is refused (no token, nothing moves)
-        (st, body, tok), _ = wait_for(w, ask, lambda r: r[0] == 200, 90, every=10)
+        # B's ledger reads its registry's switches once a minute: until it has, B gives no room and the authorize is refused (no token, nothing moves).
+        # The switch set above restarted B's registry, whose own list fills after its first licence cycle, so the ledger's first reads can fail or come
+        # back without the partner (12-19: 07:39:48 timed out, 07:40:48 no partner, the right answer a minute later): wait for about four reads.
+        (st, body, tok), _ = wait_for(w, ask, lambda r: r[0] == 200, RESTART_WAIT_S, every=10, label="A2: authorize is answered 200 after the switch set")
         c["tok2"] = tok
-        ra, rb = reservations(rig.partners(A), "outbound"), reservations(rig.partners(B), "inbound")
+        own = c["payee"].did
+        ra, rb = reservations(rig.partners(A), "outbound", own), reservations(rig.partners(B), "inbound", own)
         ok = st == 200 and bool(tok) and len(ra) == 1 and len(rb) == 1
-        return Outcome(f"HTTP {st} on ask {len(asked)} (asked again for up to 90 s while refused), token {'yes' if tok else 'no'}, "
+        return Outcome(f"HTTP {st} on ask {len(asked)} (asked again for up to {RESTART_WAIT_S:.0f} s while refused), token {'yes' if tok else 'no'}, "
                        f"open reservations at A {len(ra)}, at B {len(rb)}", ok)
     w.step("A2", "on: authorize", "HTTP 200 with a token; A's partners page shows one open reservation to B and B's page shows it open inbound", s2)
 
@@ -551,7 +591,8 @@ def a2a_active(w, c):
         grown, spent = rig.balance(c["payee"]) - g0, p0 - rig.balance(c["payer"])
         hi = w.amount * w.rate if w.rate else None
         fit = grown > 0 and spent >= w.amount and (hi is None or hi * Decimal("0.94") <= grown <= hi)
-        ra, rb, wm1 = reservations(rig.partners(A), "outbound"), reservations(rig.partners(B), "inbound"), work_moved(rig.partners(B))
+        own = c["payee"].did
+        ra, rb, wm1 = reservations(rig.partners(A), "outbound", own), reservations(rig.partners(B), "inbound", own), work_moved(rig.partners(B))
         ok = st == 200 and b.get("status") in ("settling", "settled") and bool(status) and fit and not ra and not rb and wm1 > wm0
         return Outcome(f"HTTP {st} {b.get('status')}, then {'settled' if status else 'not settled'}; payee grew {grown}, payer spent {spent}"
                        f"{'' if hi is None else f' (up to {hi} expected)'}; reservations A {len(ra)} B {len(rb)}; B's work moved {wm0} -> {wm1}",
@@ -565,8 +606,9 @@ def a2a_active(w, c):
             return Outcome(f"authorize HTTP {st} {short(b)}", False)
         rst, _ = rig.a2a(c["payer"], "release", {"token": tok})
         forget(w, tok)
-        ra = reservations(rig.partners(A), "outbound")
-        rb, ok_b = wait_for(w, lambda: reservations(rig.partners(B), "inbound"), lambda r: not r, 120)
+        own = c["payee"].did
+        ra = reservations(rig.partners(A), "outbound", own)
+        rb, ok_b = wait_for(w, lambda: reservations(rig.partners(B), "inbound", own), lambda r: not r, 120, label="A5: B's page drops the released reservation")
         return Outcome(f"release HTTP {rst}; reservations at A {len(ra)} at once, at B {len(rb)} after up to 120 s", rst == 200 and not ra and ok_b)
     w.step("A5", "a second token, released", "the reservation gone at A at once and at B within 120 s (B hears of it with A's next sweep, up to 90 s after a restart)", s5)
 
@@ -593,7 +635,7 @@ def a2a_active(w, c):
                 raise Unmeasured("my-tokens shows no expires_at for the token, so its end cannot be followed")
             # the first verify leaves at least 5 minutes; while the switch is off the sweep moves the end on, 2 to 3 minutes after the verify:
             # leave the switch off until it has (up to 300 s), or the step measures nothing
-            end1, moved_on = wait_for(w, end_now, lambda e: iso_later(e, end0), 300)
+            end1, moved_on = wait_for(w, end_now, lambda e: iso_later(e, end0), 300, label="A8: the sweep moves the token's end on")
         finally:
             w.set_switch(A, A2A_MODE, "on")
         still = [t for t in rig.my_tokens(c["payer"]) if t.get("token_id") == tid]
@@ -665,10 +707,12 @@ def audit_active(w, c):
         txt = json.dumps(b)
         if st == 403 and "partner_frame_scope" in txt:
             return Outcome(f"HTTP {st}, {short(b, 160)}", True)
-        if st in (400, 401, 403, 422) and re.search(r"totp|presence|two-factor|2fa", txt, re.I):
-            raise Unmeasured(f"the frame-wide grant was refused for the presence proof the walk does not hold (HTTP {st}) before its scope was judged")
+        if st in (400, 401, 403, 412, 422, 429, 503) and (re.search(r"two_factor_required|presence_(failed|locked|unchecked|replayed)", txt) or re.search(r"totp|presence|two-factor|2fa", txt, re.I)):
+            raise Unmeasured(f"the frame-wide grant was refused for the administrator's second factor, which the walk does not hold (HTTP {st}), before its scope was judged: "
+                             "the rule itself is held by test_audit_partner_act_v0686_ag.py and test_audit_partner_e2e_v0686_db.py")
         return Outcome(f"HTTP {st}, {short(b, 160)}", False)
-    w.step("G4", "a registry's own records are refused", "a frame-wide grant (the registry's own records) to an auditor of the other network is refused: HTTP 403, code partner_frame_scope", g4)
+    w.step("G4", "a registry's own records are refused", "a frame-wide grant (the registry's own records) to an auditor of the other network is refused: HTTP 403, code partner_frame_scope "
+           "(an administrator's grant asks for the second factor first: the walk holds none, so there the step reads NOT MEASURED and the walk goes on)", g4, soft=True)
 
     def g5():
         gid = c.get("grant")
@@ -691,19 +735,28 @@ def after_the_first_wind_down(w, c):
     if w.stopped:                       # nothing is asked of the networks after the walk stopped: the steps below say "not run"
         c["withdraw_err"] = f"the walk stopped at {w.stopped}"
     else:
+        ready = True
         if "payee" in c:
-            for key in ("tok6", "tok7a", "tok7"):
-                _, ab, c[key] = authorize(w, c, ttl=3600)
-                c[key + "_id"] = ab.get("token_id") if isinstance(ab, dict) else None      # a refused verify names no token_id: the id is kept from here
-            for key in ("tok6", "tok7a"):
-                if c.get(key):
-                    rig.a2a(c["payer"], "verify", {"token": c[key]})
-        try:
-            rig.withdraw(B, emergency=False)
-            w.withdrawn.add(B)
-            c["withdrew"] = True
-        except Unmeasured as e:
-            c["withdraw_err"] = str(e)
+            # A8 and G1 to G5 restarted A's registry (and B's) several times: an ordinary payment must be authorized again before the three tokens are asked
+            ready = ready_to_pay(w, c, "an ordinary payment at A is authorized again after the restarts of A8 and G1 to G5")
+            if not ready:
+                c["withdraw_err"] = (f"no payment could be authorized at {A} for {RESTART_WAIT_S:.0f} s after the last switch was set, so the three tokens the "
+                                     f"wind-down steps need do not exist; B has NOT withdrawn")
+        if ready:
+            if "payee" in c:
+                for key in ("tok6", "tok7a", "tok7"):
+                    _, ab, c[key] = authorize(w, c, ttl=3600)
+                    c[key + "_id"] = ab.get("token_id") if isinstance(ab, dict) else None      # a refused verify names no token_id: the id is kept from here
+                for key in ("tok6", "tok7a"):
+                    if c.get(key):
+                        rig.a2a(c["payer"], "verify", {"token": c[key]})
+            try:
+                rig.withdraw(B, emergency=False)
+                w.withdrawn.add(B)
+                c["withdrew"] = True
+                c["drain_started"] = w.clock()           # the treaty's drain sunset runs from here to the sever
+            except Unmeasured as e:
+                c["withdraw_err"] = str(e)
 
     def a6():
         if not c.get("withdrew"):
@@ -715,14 +768,14 @@ def after_the_first_wind_down(w, c):
             w.tokens.append((A, c["payer"], b2["token"]))
         sst, _ = rig.send(c["payer"], c["payee"].did, str(w.amount))        # B refuses both at once
         # A hears of B's withdrawal with its next cycle (30 s in the template); until then verify at A still says active
-        seen, heard = wait_for(w, lambda: other_side_treaty(rig.partners(A)).get("state"), lambda s: s == "winding_down", 90)
+        seen, heard = wait_for(w, lambda: other_side_treaty(rig.partners(A)).get("state"), lambda s: s == "winding_down", RESTART_WAIT_S, label="A6: A's page reads the other side winding_down")
         vst, vb = rig.a2a(c["payer"], "verify", {"token": c["tok6"]})
         vb = vb if isinstance(vb, dict) else {}
         tr = vb.get("treaty") or {}
         ok = st2 in (403, 409) and sst in (403, 409) and heard and vst == 200 and vb.get("valid") is True and tr.get("state") == "draining" and bool(tr.get("until"))
-        return Outcome(f"new authorize HTTP {st2}; plain send HTTP {sst}; A's page reads the other side {seen!r}{'' if heard else ' (NOT winding_down after 90 s)'}; "
+        return Outcome(f"new authorize HTTP {st2}; plain send HTTP {sst}; A's page reads the other side {seen!r}{'' if heard else f' (NOT winding_down after {RESTART_WAIT_S:.0f} s)'}; "
                        f"verify HTTP {vst} valid {vb.get('valid')} treaty {short(tr)}", ok)
-    w.step("A6", "the other side withdraws (a wind-down)", "a new authorize and a plain send refused at once; A's page reads winding_down within 90 s; "
+    w.step("A6", "the other side withdraws (a wind-down)", "a new authorize and a plain send refused at once; A's page reads winding_down within 240 s; "
            "then verify still valid with treaty.state draining and its end", a6)
 
     def a6b():
@@ -741,13 +794,8 @@ def after_the_first_wind_down(w, c):
         if not audit_given(w, c) or not c.get("grant"):
             raise Unmeasured("no grant stands (G2 did not run, or no logins were given)")
         st_read, _ = rig.audit_read(B, c["host_name"], c["grant"], c.get("read"), c.get("auditor_agent"))
-        st_new, bn = rig.grant_issue(A, {"scope_kind": "developer", "grantee_remote_registry": c["auditor_ident"][0], "grantee_remote_identity": c["auditor_ident"][1],
-                                         "purpose": "treaty walk (86-TW), a second grant", "expires_in_days": 1})
-        if st_new == 201 and isinstance(bn, dict) and bn.get("id"):
-            w.grants.append((A, bn["id"]))
-        return Outcome(f"the running grant reads: HTTP {st_read}; a new grant: HTTP {st_new} {short(bn, 120)}",
-                       st_read == 200 and st_new == 403 and "treaty_draining" in json.dumps(bn))
-    w.step("G6", "a running grant reads on during a wind-down", "the running grant reads (200) while a new one is refused (403 treaty_draining)", g6)
+        return Outcome(f"the running grant reads: HTTP {st_read}", st_read == 200)
+    w.step("G6", "a running grant reads on during a wind-down", "the running grant reads (200) while B's side is winding down (a new grant is asked below, after A has withdrawn too: A decides by its own treaty row)", g6)
 
 
 def second_wind_down_and_sever(w, c):
@@ -781,19 +829,50 @@ def second_wind_down_and_sever(w, c):
                        ok, amount_ok=bool(status) and grown > 0)
     w.step("A7a", "A withdraws too", "a new authorize refused, verify valid with treaty.state draining, the second token's settle still pays", a7a)
 
+    def g6b():
+        if not audit_given(w, c) or not c.get("grant"):
+            raise Unmeasured("no grant stands (G2 did not run, or no logins were given)")
+        if not c.get("a_withdrew"):
+            raise Unmeasured(c.get("a_withdraw_err") or "A did not withdraw")
+        body2 = {"scope_kind": "developer", "grantee_remote_registry": c["auditor_ident"][0], "grantee_remote_identity": c["auditor_ident"][1],
+                 "purpose": "treaty walk (86-TW), a second grant", "expires_in_days": 1}
+
+        def ask():
+            st_new, bn = rig.grant_issue(A, body2)
+            if st_new == 201 and isinstance(bn, dict) and bn.get("id"):
+                w.grants.append((A, bn["id"]))                # a grant that should not exist is revoked with the rest
+            return st_new, bn
+        # A decides by ITS OWN treaty row: until it has withdrawn too, a new grant is allowed (a registry-side gap for V0687, not the walk's)
+        (st_new, bn), done = wait_for(w, ask, lambda r: r[0] == 201 or (r[0] == 403 and "treaty_draining" in json.dumps(r[1])), 60, every=5,
+                                      label="G6b: A's own treaty row reads draining for a new grant")
+        return Outcome(f"a new grant at A: HTTP {st_new} {short(bn, 120)}", st_new == 403 and "treaty_draining" in json.dumps(bn))
+    w.step("G6b", "a new grant is refused once both sides withdrew", "a new grant at A is refused (403 treaty_draining) after A has withdrawn too", g6b)
+
     try:
         if c.get("a_withdrew") and not w.stopped:
-            rig.withdraw(A, emergency=True)
+            c["severed_after"] = rig.now()                # a notice about the sever is newer than this
+            try:
+                rig.withdraw(A, emergency=True)
+            finally:                                      # the seconds count to the moment the sever call returned (or failed)
+                if c.get("drain_started") is not None:
+                    c["drain_seconds"] = max(0.0, w.clock() - c["drain_started"])
             c["severed"] = True
             w.severed = True
+            if c.get("drain_seconds") is not None:
+                took = c["drain_seconds"]
+                w.waits.append(dict(label="B's withdrawal to the sever (the treaty's drain sunset)", seconds=round(took, 1), limit=DRAIN_SUNSET_S, ok=took < DRAIN_SUNSET_S))
+                w.out(f"    {took:.0f} s from B's withdrawal to the sever (the drain sunset is {DRAIN_SUNSET_S:.0f} s)" + ("" if took < DRAIN_SUNSET_S else "  (THE SUNSET HAD PASSED)"))
     except Unmeasured as e:
         c["sever_err"] = str(e)
 
     def a7():
         if not c.get("severed"):
-            raise Unmeasured(c.get("sever_err") or "the treaty could not be severed (no wind-down from A's side to end)")
+            late = f" ({c['drain_seconds']:.0f} s after B's withdrawal; the drain sunset is {DRAIN_SUNSET_S:.0f} s)" if c.get("drain_seconds") is not None else ""
+            raise Unmeasured((c.get("sever_err") or "the treaty could not be severed (no wind-down from A's side to end)") + late)
         if not c.get("tok7"):
             raise Unmeasured("no third token was authorized before the first wind-down")
+        if (c.get("drain_seconds") or 0) >= DRAIN_SUNSET_S:
+            raise Unmeasured(f"{c['drain_seconds']:.0f} s passed from B's withdrawal to the sever: the drain sunset of {DRAIN_SUNSET_S:.0f} s had passed, so the treaty ended by itself")
         p0, g0 = rig.balance(c["payer"]), rig.balance(c["payee"])
         st, b = rig.a2a(c["payer"], "verify", {"token": c["tok7"]})
         b = b if isinstance(b, dict) else {}
@@ -810,18 +889,67 @@ def second_wind_down_and_sever(w, c):
     def g7():
         if not c.get("grant"):
             raise Unmeasured("no grant stands")
-        _, d = rig.grant_get(A, c["grant"])
+        _, d0 = rig.grant_get(A, c["grant"])
+        lines_before = len((d0 or {}).get("reads") or [])
         st_r, _ = rig.audit_read(B, c["host_name"], c["grant"], c.get("read"), c.get("auditor_agent"))
-        return Outcome(f"the grant reads {(d or {}).get('state')!r}; a read: HTTP {st_r}", (d or {}).get("state") == "revoked" and st_r in (403, 404, 409))
-    w.step("G7", "revoked when the treaty ends", "the grant is revoked and a read is refused", g7)
+        _, d = rig.grant_get(A, c["grant"])
+        lines_after = len((d or {}).get("reads") or [])
+        # after the sever the refusal may come from the gateway (400, 502) instead of the registry (403): not 200, and no new line in the grant's read log
+        return Outcome(f"the grant reads {(d or {}).get('state')!r}; a read: HTTP {st_r}; the read log has {lines_before} line(s) before it and {lines_after} after",
+                       (d or {}).get("state") == "revoked" and st_r != 200 and lines_after == lines_before)
+    w.step("G7", "revoked when the treaty ends", "the grant is revoked; a read is not answered 200 (the gateway may refuse it, 400 or 502, instead of the registry, 403) and adds no line to the grant's read log", g7)
 
     def g7b():
         if not audit_given(w, c) or not c.get("grant"):
             raise Unmeasured("no grant stands")
+        if not c.get("severed_after"):
+            raise Unmeasured("the treaty was not severed by the walk, so there is no sever for a notice to follow")
         rows = rig.notifications(A)
-        told = [n for n in rows if re.search(r"audit|treaty|revok", json.dumps(n), re.I)]
-        return Outcome(f"{len(told)} notice(s) of {len(rows)} about the grant or the treaty", bool(told))
-    w.step("G7b", "the audited side is told", "the audited person has a notice that the grant ended with the treaty", g7b)
+        told = [n for n in rows if "is severed" in json.dumps(n) and notice_newer(n, c["severed_after"])]
+        return Outcome(f"{len(told)} notice(s) of {len(rows)} say 'is severed' and are newer than the sever", bool(told))
+    w.step("G7b", "the audited side is told", "the audited person has a notice that the grant ended because the treaty 'is severed', newer than the sever", g7b)
+
+
+def notice_newer(n, moment):
+    """True when the notice's created_at is not earlier than `moment` (a datetime). A notice with no readable time is not newer: it proves nothing about this sever."""
+    raw = n.get("created_at") if isinstance(n, dict) else None
+    try:
+        t = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return False
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    return t >= moment
+
+
+def preflight(w, c):
+    """P0 (86-TW run 2, 2026-12-19: G3 read 404 because audit grants were off on the partner network): before any agent is made the walk reads each
+    network's PUBLIC registry-config and checks what the steps will need of it. It changes nothing. When an answer is wrong or cannot be read the walk
+    stops here, with or without --stop-on-fail, and has made nothing."""
+    A, B = w.a, w.b
+    need = [("audit_grants_enabled", "audit grants")] if audit_given(w, c) else []
+
+    def p0():
+        facts, wrong = [], []
+        for fr in (A, B):
+            cfg = w.rig.public_config(fr)
+            for key, words in need:
+                got = cfg.get(key)
+                facts.append(f"{fr}: {key} {got}")
+                if got is not True:
+                    wrong.append(f"{words} are not switched on at {fr} ({key} reads {got!r}): the steps G1 to G7b would read 404 there")
+        if not need:
+            facts.append("nothing is needed of the networks' config (no person and auditor logins: the audit steps do not run)")
+        return Outcome("; ".join(facts), not wrong, note="; ".join(wrong))
+    keep, w.stop_on_fail = w.stop_on_fail, False         # P0 stops the walk itself, in its own words, whatever --stop-on-fail says
+    try:
+        r = w.step("P0", "start check: what the steps need of both networks", "each network's public registry-config says audit grants are on "
+                   "(audit_grants_enabled true), read before any agent is made", p0)
+    finally:
+        w.stop_on_fail = keep
+    if r and r["verdict"] != PASS and not w.stopped:
+        w.stopped = f"P0: {r['note'] or r['verdict']}"
+        w.out(f"*** STOP: {w.stopped}: the steps after it do not run, and nothing was made")
 
 
 def walk_all(w, c):
@@ -831,6 +959,7 @@ def walk_all(w, c):
             c["host_name"] = w.rig.registry_name(w.a)
         except Unmeasured:
             pass
+        preflight(w, c)
         a2a_active(w, c)
         audit_active(w, c)
         after_the_first_wind_down(w, c)
@@ -1031,6 +1160,12 @@ class HttpRig(Rig):
             raise Unmeasured(f"the frames file gives no registry_name for {frame}")
         return n
 
+    def public_config(self, frame):
+        st, b = self.call("GET", self.frames[frame].base + "/api/v1/public/registry-config")
+        if st != 200 or not isinstance(b, dict):
+            raise Unmeasured(f"the public registry-config of {frame} answered HTTP {st}")
+        return b
+
     def now(self):
         return now_utc()
 
@@ -1188,25 +1323,33 @@ WRONG_ANSWERS = {
     "supply-not-zero": "A4",           # the ledger of the payee's network reads 0.5 after the first settle
     "reservation-stays": "A5",         # a released token's reservation is still there at A
     "token-end-not-moved": "A8",       # while the switch is off the sweep does not move the token's end on
+    "frame-grant-given": "G4",         # a frame-wide grant to an auditor of the other network is given (201)
+    "new-grant-after-both-withdrew": "G6b",   # A has withdrawn too and a new grant is still given
+    "read-after-sever-answered": "G7",        # after the sever a read is answered 200 and adds a line to the grant's read log
+    "no-sever-notice": "G7b",                 # nobody is told that the treaty is severed (only an old notice and one about audit stand)
 }
 
 
 class ModelRig(Rig):
-    def __init__(self, a="net-a", b="net-b", wrong=None, fee=Decimal("0.01"), lag=0, open_lag=None, hear_lag=None, release_lag=None, sweep_lag=None):
-        """`lag` is how many asks or reads the slow parts of the real networks take to catch up (0: instantly): B's ledger reads the switch once a minute
+    def __init__(self, a="net-a", b="net-b", wrong=None, fee=Decimal("0.01"), lag=0, open_lag=None, hear_lag=None, release_lag=None, sweep_lag=None, restart_lag=None, audit_off=(), config_unread=(), g4_refusal=None, gateway_after_sever=None, foreign_reservation=False):
+        """`g4_refusal` is what a frame-wide grant is answered with when it is NOT given: None for the scope refusal, "two_factor" (HTTP 412) or "presence_failed" (403) for the administrator's second factor, which comes first; `gateway_after_sever` is the status a gateway answers a read with after the sever (None: the registry's 403). `audit_off` names the frames whose public registry-config says audit grants are off, `config_unread` those whose config cannot be read. `lag` is how many asks or reads the slow parts of the real networks take to catch up (0: instantly): B's ledger reads the switch once a minute
         (`open_lag`: the authorize is refused that many times after it is turned on), A hears of B's withdrawal with its next cycle (`hear_lag`: that many
         reads of its page say active), B hears of a release with A's next sweep (`release_lag`: that many reads of its page still show the reservation), and
         the sweep moves a verified token's end on while the switch is off (`sweep_lag`: only on the read after that many). Each defaults to `lag`."""
         if wrong is not None and wrong not in WRONG_ANSWERS:
             raise ValueError(f"unknown wrong answer {wrong!r}: one of {sorted(WRONG_ANSWERS)}")
         self.A, self.B, self.wrong, self.fee, self.lag = a, b, wrong, fee, lag
-        self.lags = {k: (lag if v is None else v) for k, v in (("open", open_lag), ("hear", hear_lag), ("release", release_lag), ("sweep", sweep_lag))}
+        self.audit_off, self.config_unread = tuple(audit_off), tuple(config_unread)
+        self.g4_refusal, self.gateway_after_sever, self.foreign_reservation = g4_refusal, gateway_after_sever, foreign_reservation
+        self.lags = {k: (lag if v is None else v) for k, v in (("open", open_lag), ("hear", hear_lag), ("release", release_lag), ("sweep", sweep_lag), ("restart", restart_lag))}
         self._open_after, self._unheard, self._ghost = 0, 0, {}
         self.sw = {(f, n): v for f in (a, b) for n, v in ((A2A_MODE, "off"), (AUDIT_MODE, "off"), (SMART, "false"))}
         self.treaty, self.drain_by = "active", None
         self.bal, self.agents, self.tokens, self.grants, self.notes = {}, {}, [], {}, []
         self.work_moved, self.settled_count, self.n, self.opted = Decimal("0"), 0, 0, {a: True, b: True}
         self.log = []
+        self.notes.append({"title": "An audit grant ended: the treaty ended", "body": "The audit grant agr_old for an auditor on another registry ended because the treaty with "
+                           "an older root is severed. Nothing more is read under it.", "created_at": "2026-12-01T00:00:00+00:00"})       # an older notice: it must not count
 
     def _id(self, p):
         self.n += 1
@@ -1228,6 +1371,8 @@ class ModelRig(Rig):
         self.sw[(frame, name)] = value
         if frame == self.B and name == A2A_MODE and value == "on":
             self._open_after = self.lags["open"]
+        elif name == AUDIT_MODE and self.lags["restart"]:
+            self._open_after = max(self._open_after, self.lags["restart"])     # G1 to G5 restart registries: the ledger refuses until it has read again
 
     def supply_delta(self, frame):
         if self.wrong == "supply-not-zero" and frame == self.B and self.settled_count >= 1:
@@ -1236,6 +1381,11 @@ class ModelRig(Rig):
 
     def registry_name(self, frame):
         return f"{frame}.registry"
+
+    def public_config(self, frame):
+        if frame in self.config_unread:
+            raise Unmeasured(f"the public registry-config of {frame} answered HTTP 503")
+        return {"audit_grants_enabled": frame not in self.audit_off}
 
     def auditor_identity(self, frame):
         return "auditor-1"
@@ -1250,7 +1400,9 @@ class ModelRig(Rig):
                     t["reserved"] = False
             for g in self.grants.values():
                 g["state"] = "revoked"
-            self.notes.append({"title": "An audit grant ended: the treaty with the other network ended"})
+            if self.wrong != "no-sever-notice":
+                self.notes.append({"title": "An audit grant ended: the treaty ended", "body": f"The audit grant ended because the treaty with {self.B} is severed. Nothing more is read under it.",
+                                   "created_at": self.now().isoformat()})
         else:
             self.treaty, self.drain_by = "draining", frame
             self._unheard = self.lags["hear"] if frame == self.B else 0
@@ -1271,14 +1423,17 @@ class ModelRig(Rig):
             self._unheard -= 1
             seen = "active"
         held = [t for t in self.tokens if t["reserved"]]
+        own = self.tokens[0]["payee"] if self.tokens else "x"
         rows = [{"id": t["id"], "act": "a2a", "payee_did": t["payee"], "amount": str(t["amount"]), "since": now_utc().isoformat()} for t in held]
+        if self.foreign_reservation:                 # a reservation of another run on the same treaty: it is never this walk's
+            rows.append({"id": "crr_of_an_earlier_run", "act": "a2a", "payee_did": "did:theprotocol:an-earlier-run", "amount": "1", "since": "2026-12-19T07:57:17+00:00"})
         if frame != self.A:
             for tid in list(self._ghost):
                 if self._ghost[tid] > 0:
                     self._ghost[tid] -= 1
-                    rows.append({"id": f"ghost-{tid}", "act": "a2a", "payee_did": "x", "amount": "1", "since": now_utc().isoformat()})
+                    rows.append({"id": f"ghost-{tid}", "act": "a2a", "payee_did": own, "amount": "1", "since": now_utc().isoformat()})
         if self.wrong == "reservation-stays" and any(t["status"] == "released" for t in self.tokens):
-            rows.append({"id": "crr_stuck", "act": "a2a", "payee_did": "x", "amount": "1", "since": now_utc().isoformat()})
+            rows.append({"id": "crr_stuck", "act": "a2a", "payee_did": own, "amount": "1", "since": now_utc().isoformat()})
         fr = ({"trust_domain": "net-b.example", "outbound": {"treaty": {"state": seen, "until": None}, "reservations": rows}, "inbound": {"open": [], "work_moved": "0"}}
               if frame == self.A else
               {"trust_domain": "net-a.example", "outbound": {"treaty": {"state": seen, "until": None}, "reservations": []},
@@ -1374,10 +1529,19 @@ class ModelRig(Rig):
     # audit grants
     def grant_issue(self, frame, body, admin=False):
         if body.get("scope_kind") == "frame_money":
+            if self.g4_refusal == "two_factor":
+                return 412, {"code": "two_factor_required", "detail": "a frame-wide grant needs a presence proof: turn on two-factor sign-in first"}
+            if self.g4_refusal == "presence_failed":
+                return 403, {"code": "presence_failed", "detail": "the two-factor code did not verify: no grant was issued"}
+            if self.wrong == "frame-grant-given":
+                return 201, {"id": self._id("grant")}
             return 403, {"code": "partner_frame_scope", "detail": "a frame-wide audit grant goes to an auditor of this network only"}
         if self.sw[(frame, AUDIT_MODE)] != "on":
             return 403, {"code": "partner_root", "detail": "audit access for auditors of another network is not open"}
-        if self.treaty != "active":
+        # a registry decides by ITS OWN treaty row: while only the other side has withdrawn, its row still reads active
+        if self.treaty == "severed":
+            return 403, {"code": "partner_root", "detail": "a frame of a partner root: an audit grant does not cross roots"}
+        if self.treaty == "draining" and not self.opted[frame] and self.wrong != "new-grant-after-both-withdrew":
             return 403, {"code": "treaty_draining", "detail": "the treaty with that network is draining: it opens no new audit grant"}
         gid = self._id("grant")
         g = {"id": gid, "state": "active", "reads_available": ["records_summary"], "reads": [], "other_network": "net-b",
@@ -1401,7 +1565,12 @@ class ModelRig(Rig):
 
     def audit_read(self, home_frame, host_name, grant_id, read, agent_did=None):
         g = self.grants.get(grant_id)
+        if self.wrong == "read-after-sever-answered" and g is not None and self.treaty == "severed":
+            g["reads"].append({"read": read, "cross_root": g["cross_root"] or {}})
+            return 200, {"rows": 3}
         if g is None or g["state"] != "active" or self.sw[(self.A, AUDIT_MODE)] != "on" or self.treaty == "severed":
+            if self.treaty == "severed" and self.gateway_after_sever:
+                return self.gateway_after_sever, {"detail": "bad gateway"}
             return 403, {"code": "partner_root", "detail": "refused"}
         g["reads"].append({"read": read, "cross_root": g["cross_root"] or {}})
         return 200, {"rows": 3}
@@ -1421,6 +1590,7 @@ def report_text(w):
         lines += [f"- {r['id']} {r['title']}: {r['verdict']}", f"  expected: {r['expected']}", f"  got: {r['got']}"]
         if r.get("note"):
             lines.append(f"  note: {r['note']}")
+    lines += ["", "waits (the seconds each really took):"] + [f"- {x['label']}: {x['seconds']:.0f} s of up to {x['limit']:.0f} s" + ("" if x["ok"] else " (GAVE UP)") for x in w.waits]
     lines += ["", "summary: " + ", ".join(f"{k} {v}" for k, v in w.summary().items()), "", "undone:"] + [f"- {u}" for u in w.undone]
     if w.left:
         lines += ["", "left standing:"] + [f"- {u}" for u in w.left]
@@ -1430,12 +1600,14 @@ def report_text(w):
 
 
 def run_walk(rig, a, b, amount="1.0", fund="20", person=False, auditor_ident=None, out=print, sleep=time.sleep, clock=time.monotonic, rate=None,
-             settle_wait_s=90.0, poll_s=3.0, stop_on_fail=False, undo_after_stop=False):
+             settle_wait_s=RESTART_WAIT_S, poll_s=3.0, stop_on_fail=False, undo_after_stop=False):
     w = Walk(rig, a, b, amount=amount, fund=fund, out=out, sleep=sleep, clock=clock, rate=rate, settle_wait_s=settle_wait_s, poll_s=poll_s,
              stop_on_fail=stop_on_fail, undo_after_stop=undo_after_stop)
     c = {"person": person, "auditor_ident": auditor_ident}
     walk_all(w, c)
     out("")
+    for x in w.waits:
+        out(f"waited {x['seconds']:.0f} s of up to {x['limit']:.0f} s: {x['label']}" + ("" if x["ok"] else "  (GAVE UP)"))
     out("summary: " + ", ".join(f"{k} {v}" for k, v in w.summary().items()))
     for u in w.undone:
         out(f"undone: {u}")

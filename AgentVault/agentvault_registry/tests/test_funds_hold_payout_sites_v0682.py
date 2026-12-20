@@ -24,7 +24,8 @@ import agentvault_registry
 
 ROOT = pathlib.Path(agentvault_registry.__file__).resolve().parent
 
-RAILS = {"escrow_payout", "_payout_with_royalty", "drive_release", "resolve_split", "_pay_legs", "_pay_end", "_add_gateway_credit",
+RAILS = {"escrow_payout", "_payout_with_royalty", "drive_release", "resolve_split", "pay_legs", "_pay_legs", "_pay_end", "_pay_split",
+         "_add_gateway_credit",
          "_process_settlement_async", "anonymize_developer", "_drain", "payout"}
 GATES = {"payout_wait", "payout_gate", "deletion_wait", "_deletion_waits_for_holds", "_wait_while_funds_held",
          "waits_in"}   # V0683 83-FE: a sweep reads the holds once (waiting_purses) and asks each row by that read
@@ -37,6 +38,7 @@ GATED = {
     "background_tasks/contract_reaper.py::_sweep_owed_payouts": "a split the reaper finishes (a refund goes back to the client)",
     "background_tasks/forfeiture_retry.py::ForfeitureRetry._cycle_once": "F21: a deleted account's drain",
     "background_tasks/guild_order_reaper.py::_sweep_stuck_money_states": "a Guild payout the reaper re-drives",
+    "background_tasks/guild_order_reaper.py::_sweep_owed_splits": "a split the reaper finishes (the bounty, and a stake slashed to the poster)",
     "routers/a2a_payment.py::settle_payment": "the A2A settlement",
     "routers/contract_templates.py::purchase_template": "a template's price paid to its author",
     "routers/contracts.py::approve_contract_completion": "a contract's release",
@@ -66,7 +68,8 @@ EXEMPT = {
     "background_tasks/guild_order_reaper.py::_sweep_once": "an expired cross-registry stake goes back to its bidder",
     "routers/guild.py::_refund_all_stakes": "each stake goes back to the bidder that staked it",
     "routers/guild.py::_resolve_worker_stake": "the worker's stake goes back to the worker; its slash to the poster runs "
-                                               "only from split_disputed_order, which is gated",
+                                               "only from _pay_split, whose callers are gated",
+    "routers/guild.py::_pay_split": "the split helper: every caller is gated",
     "routers/guild.py::place_bid": "a replaced bid's stake goes back to the bidder",
     "routers/guild.py::_payout_with_royalty": "the payout helper: every caller is gated",
     "routers/guild.py::return_order_bounty": "the bounty goes back to the poster that set it aside",
@@ -74,18 +77,18 @@ EXEMPT = {
     "routers/guild.py::federated_stake_action": "a remote bid's stake held here: a release pays the bidder that staked "
                                                 "it, a slash moves nothing out",
     "routers/guild.py::guild_cross_registry_proxy._unwind_stake": "a failed remote bid's stake goes back to its bidder",
-    "routers/org_commission.py::end_held_payout": "the replay is a transfer from the agent's own account (the TEG "
-                                                  "checks its hold); the rest goes back to the poster",
     "services/contract_settlement.py::_pay_legs": "the legs of a release, a split and a refund: each of the three is listed here",
     "services/contract_settlement.py::_pay_end": "the legs of a split and of a refund: both are listed here",
     "services/contract_settlement.py::drive_release": "the release helper: every caller is gated",
     "services/contract_settlement.py::resolve_split": "the split helper: every caller is gated",
     "services/contract_settlement.py::refund_remainder": "the remainder goes back to the client that set it aside",
     "services/held_release.py::_paid": "what a held release still owes others: end() asks the hold before it writes this ending",
+    "services/held_payout.py::_rest_goes_out": "the poster's own part of the bounty goes back to the poster, and the worker's stake to the worker",
     "services/exchange_service.py::settle_pending_trades": "a matched trade (shares for units): out of this census",
     "services/exchange_service.py::refund_terminal_buys": "a terminal buy's escrow goes back to the buyer",
     "services/exchange_service.py::process_dividends": "a declared distribution: out of this census",
     "services/guild_escrow.py::escrow_payout": "the escrow rail itself",
+    "services/escrow_end.py::pay_legs": "the legs of a contract's or an order's end: the functions that call it are listed here",
     "services/workflow_templates.py::DbStore.payout": "the store's rail: Library.purchase is gated",
 }
 

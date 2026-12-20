@@ -32,6 +32,7 @@ from typing import Optional, Tuple
 import aiohttp
 from sqlalchemy import select
 
+from ..core.peer_credentials import SECRET, PeerAddress, address_for, partner_refusal, peer_headers
 from .reactor_base import EventStoreReactor
 from .reactor_helpers import dispatch_webhook_event
 
@@ -63,13 +64,28 @@ def _build_mtls_ssl_context() -> Optional[ssl.SSLContext]:
         return None
 
 
+async def _with_its_row(peer_url: str) -> PeerAddress:
+    """The event's address with its peer row, found by host (V0687 87-TG)."""
+    from agentvault_registry.database import get_db_context
+    try:
+        async with get_db_context() as db:
+            return await address_for(db, peer_url)
+    except Exception as e:  # noqa: BLE001 - without its row the call carries the certificate alone
+        logger.warning(f"[Reactor:RegistryFederated] the peer row of {peer_url} could not be read: {type(e).__name__}")
+        return PeerAddress(peer_url)
+
+
 async def _fetch_peer_policy_hash(peer_url: str) -> Tuple[Optional[str], Optional[str]]:
     """Call peer's /api/v1/federation/policy-compliance to fetch fresh hash.
 
     Returns (policy_hash, error). Either field may be set on success/failure
     respectively. Uses SPIRE mTLS for HTTPS, falls back to internal Mode 2
-    headers for HTTP (Docker network, sandbox).
+    headers for HTTP (Docker network, sandbox), for a peer of this network
+    alone (`peer_url` carries its row: core/peer_credentials).
     """
+    refused = partner_refusal(peer_url, "a policy check")
+    if refused:
+        return None, refused
     url = peer_url.rstrip("/") + "/api/v1/federation/policy-compliance"
     headers = {}
     ssl_ctx = None
@@ -79,9 +95,7 @@ async def _fetch_peer_policy_hash(peer_url: str) -> Tuple[Optional[str], Optiona
         # Internal HTTP — use Mode 2 federation auth headers (mirrors
         # compliance_poller's pattern: shared secret from env + this
         # registry's SPIFFE ID from svid_client).
-        secret = os.getenv("FEDERATION_INTERNAL_SECRET", "")
-        if secret:
-            headers["X-Federation-Secret"] = secret
+        if os.getenv("FEDERATION_INTERNAL_SECRET", ""):
             try:
                 from agentvault_registry.identity.svid_client import svid_client
                 our_spiffe_id = svid_client.get_spiffe_id() or ""
@@ -90,8 +104,7 @@ async def _fetch_peer_policy_hash(peer_url: str) -> Tuple[Optional[str], Optiona
             if not our_spiffe_id:
                 # Last-resort fallback for sandbox without SVID
                 our_spiffe_id = os.getenv("FEDERATION_INTERNAL_SPIFFE_ID", "")
-            if our_spiffe_id:
-                headers["X-Federation-SPIFFE-ID"] = our_spiffe_id
+            headers = peer_headers(peer_url, SECRET, spiffe_id=our_spiffe_id)
 
     try:
         connector = aiohttp.TCPConnector(ssl=ssl_ctx) if ssl_ctx else None
@@ -173,7 +186,7 @@ class RegistryFederatedReactor(EventStoreReactor):
         except (TypeError, ValueError):
             return
 
-        fresh_hash, err = await _fetch_peer_policy_hash(peer_url)
+        fresh_hash, err = await _fetch_peer_policy_hash(await _with_its_row(peer_url))
         if err is not None:
             logger.info(
                 f"[Reactor:{self.name}] Peer policy fetch failed for "

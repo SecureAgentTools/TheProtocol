@@ -115,7 +115,7 @@ async def render(db: AsyncSession, order_id: str) -> Optional[Dict[str, Any]]:
     for e in events:
         at = e.pop("created_at", None)
         e["at"] = at.isoformat() if hasattr(at, "isoformat") else (str(at) if at else None)
-    bids = int((await db.execute(sa_text("SELECT count(*) FROM guild_bids WHERE order_id = :o"),
+    bids = int((await db.execute(sa_text("SELECT count(*) FROM guild_bids WHERE order_id = :o AND status <> 'withdrawn'"),
                                  {"o": order_id})).scalar() or 0)
     keys = [cs.principal_key("agent", d) for d in (o["poster_did"], o["worker_did"]) if d]
     names = await cs.display_names(db, keys) if keys else {}
@@ -180,7 +180,8 @@ async def refresh(order_id: str, seq: int) -> None:
 # V0677 77-A3c: an agreed test, its verdict and a verdict not measured change what the card shows (its test line); the names are
 # services/acceptance's AGREED_EVENT, VERDICT_EVENT and NOT_MEASURED_EVENT (written here, as importing that module would loop)
 TEST_EVENT_TYPES = frozenset({"test_agreed", "test_verdict", "test_not_measured"})
-REFRESH_EVENT_TYPES = frozenset(lc.GUILD_EVENT_TYPES) | {"stuck_reverted"} | TEST_EVENT_TYPES
+# V0687 87-TG: and a payment that did not go through (the order waits for its decision again), and a bid that ended with its treaty
+REFRESH_EVENT_TYPES = frozenset(lc.GUILD_EVENT_TYPES) | {"stuck_reverted", "payout_failed", "bid_withdrawn"} | TEST_EVENT_TYPES
 
 
 def refresh_soon(order_id: str, seq: int, event_type: str) -> None:

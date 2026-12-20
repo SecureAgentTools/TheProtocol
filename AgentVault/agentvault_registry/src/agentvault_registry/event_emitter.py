@@ -792,16 +792,19 @@ class EventEmitter:
         agent_did: str,
         old_score: int,
         new_score: int,
-        reason: str
+        reason: str,
+        audit_id: Optional[str] = None
     ) -> bool:
-        """Emit a ReputationChanged event"""
+        """Emit a ReputationChanged event. `reason` is the registry's own (a signal's value, a dispute's number); what an
+        agent wrote with its signal is the audit log's row `audit_id` (V0687 87-EV)"""
         return await self.emit(
             event_type="ReputationChanged",
             aggregate_id=agent_did,
             data={
                 "old_score": old_score,
                 "new_score": new_score,
-                "reason": reason
+                "reason": reason,
+                **({"audit_id": audit_id} if audit_id else {})
             }
         )
     
@@ -940,10 +943,11 @@ class EventEmitter:
         self,
         agent_did: str,
         actor_developer_id: Optional[int] = None,
-        actor_email: str = "system",
-        prior_reason: Optional[str] = None,
+        audit_id: Optional[str] = None,
     ) -> bool:
-        """Emit AgentReinstated when an admin reactivates a suspended agent."""
+        """Emit AgentReinstated when an admin reactivates a suspended agent.
+
+        V0687 87-EV: who did it by the account's id, and what they typed by the audit log's row (`audit_id`)."""
         from datetime import datetime, timezone
         return await self.emit(
             event_type="AgentReinstated",
@@ -951,8 +955,7 @@ class EventEmitter:
             data={
                 "agent_did": agent_did,
                 "actor_developer_id": actor_developer_id,
-                "actor_email": actor_email,
-                "prior_reason": prior_reason,
+                "audit_id": audit_id,
                 "reinstated_at": datetime.now(timezone.utc).isoformat(),
             },
             idempotency_key=f"agent_reinstated:{agent_did}:{datetime.now(timezone.utc).isoformat()}"

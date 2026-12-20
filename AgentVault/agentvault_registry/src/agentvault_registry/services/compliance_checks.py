@@ -43,7 +43,7 @@ import datetime as _dt
 import json
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -447,8 +447,10 @@ async def run_checks(db: Any, master_mode: str, *, checks: Optional[List[Check]]
     return out
 
 
-async def set_mode(db: Any, name: str, mode: str, *, checks: Optional[Iterable[Check]] = None) -> Tuple[str, str]:
-    """Set one check's mode; returns (previous, new). Refuses policy_hash (it follows the master) and a name no check carries."""
+async def set_mode(db: Any, name: str, mode: str, *, checks: Optional[Iterable[Check]] = None,
+                   keep: Optional[Callable[[str, str], None]] = None) -> Tuple[str, str]:
+    """Set one check's mode; returns (previous, new). Refuses policy_hash (it follows the master) and a name no check carries.
+    `keep(previous, new)` adds the act's record to the same transaction when the mode changes (V0687 87-EV)."""
     if name == POLICY_HASH:
         raise ValueError("policy_hash follows the master mode: set it without `check`")
     if name not in known(checks):
@@ -463,6 +465,8 @@ async def set_mode(db: Any, name: str, mode: str, *, checks: Optional[Iterable[C
     previous = mode_of(modes, name)
     modes[name] = mode
     row.compliance_check_modes = modes
+    if keep is not None and previous != mode:
+        keep(previous, mode)
     await db.commit()
     return previous, mode
 

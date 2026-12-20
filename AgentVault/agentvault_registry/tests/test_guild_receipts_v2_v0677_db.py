@@ -116,7 +116,7 @@ async def w(monkeypatch, tmp_path):
     async def nothing(*a, **k):
         return None
 
-    async def payout(db, payee, amount, oid):
+    async def payout(db, payee, amount, oid, *, ask_first=False):
         paid.append((oid, payee, str(amount)))
     monkeypatch.setattr(qa, "settlement_gate", nothing)          # their own gates run before the agreed test, untouched (A1 pins that)
     monkeypatch.setattr(cc, "settlement_gate", nothing)
@@ -330,7 +330,7 @@ async def test_an_order_that_named_no_test_reads_version_2_with_nothing_for_the_
 
 
 async def test_the_track_record_names_both_receipt_kinds(w):
-    """The track record's route advertises both receipt kinds beside the one it always named (a reader that trusted that alone would refuse
+    """The track record's route advertises every receipt kind beside the one it always named (a reader that trusted that alone would refuse
     a version 2 receipt), and each local row names its own."""
     from agentvault_registry.routers import track_record as route
     await _award(w, "gwo_plain")
@@ -338,7 +338,7 @@ async def test_the_track_record_names_both_receipt_kinds(w):
     await _verify(w, "gwo_plain", stars=3)
     async with w.mk() as s:
         body = json.loads((await route.get_track_record(did=WORKER, recent=25, db=s)).body)
-    assert (body["receipt_kind"], body["receipt_kinds"]) == ("guild.receipt.v1", ["guild.receipt.v1", "guild.receipt.v2"])
+    assert (body["receipt_kind"], body["receipt_kinds"]) == ("guild.receipt.v1", ["guild.receipt.v1", "guild.receipt.v2", "guild.receipt.v3"])
     local = {r["order_id"]: r["receipt_kind"] for r in body["recent"] if r["kind"] == "local"}
     assert local == {"gwo_before": "guild.receipt.v1", "gwo_plain": "guild.receipt.v2"}, local
 

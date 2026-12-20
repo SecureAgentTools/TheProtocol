@@ -161,7 +161,7 @@ class _Db:
             return _Result([(oid, s, e, json.dumps(p)) for oid in params["ids"] for s, e, p in self.events.get(oid, ())])
         if "FROM guild_work_orders" in sql:
             self.reads.append(("orders", sorted(params["ids"])))
-            return _Result([{"id": oid, **{k: c.get(k) for k in ("acceptance_kind", "party_relation", "party_relation_basis", "deliverable")}}
+            return _Result([{"id": oid, **{k: c.get(k) for k in ("acceptance_kind", "party_relation", "party_relation_basis", "deliverable", "cross_root")}}
                             for oid, c in self.columns.items() if oid in params["ids"]])
         raise AssertionError(f"an unexpected read: {sql[:120]}")
 
@@ -509,11 +509,10 @@ def test_the_home_reads_the_delivery_from_the_signed_claim(v2):
     assert v2.travel_problem(good, payload) is None
     tested = {"kind": "attested", "rung": 2, "outcome": "passed", "verdict_digest": "sha256:" + "d" * 64}
     assert v2.travel_problem({**good, "acceptance": tested}, payload) is None
-    said = "a version 2 credential states the agreed test and the relation's commitment"
-    for name, bad in (("a test without its members", {"acceptance": {"kind": "attested"}}),
-                      ("an outcome off the list", {"acceptance": {**tested, "outcome": "excellent"}}),
-                      ("a commitment that is no digest", {"party_relation_commitment": "unrelated"})):
-        assert v2.travel_problem({**good, **bad}, payload) == said, name
+    for said, bad in (("acceptance: null, or {kind, rung, outcome, verdict_digest}", {"acceptance": {"kind": "attested"}}),
+                      (f"acceptance.outcome: one of {', '.join(v2.OUTCOMES)}, or null", {"acceptance": {**tested, "outcome": "excellent"}}),
+                      ("party_relation_commitment: sha256: and 64 hex characters, or null", {"party_relation_commitment": "unrelated"})):
+        assert v2.travel_problem({**good, **bad}, payload) == said
     # 78-CF: the opening beside it opens the signed commitment, or the delivery is refused (nothing stored); none is no relation stated
     opening = {"party_relation": "unrelated", "party_relation_because": "unrelated:owners_differ", "salt": SALT}
     assert v2.travel_problem(good, {**payload, "relation_opening": opening}) is None

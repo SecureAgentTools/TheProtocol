@@ -236,8 +236,9 @@ async def test_the_minted_identity_passes_the_gate_and_resolves_to_its_peer_row(
 @pytest.mark.asyncio
 async def test_an_operator_licence_keeps_its_identity_byte_for_byte(monkeypatch, unresolved):
     """CONTROL (passes on V0676 too): an operator licence's identity was never nested and is not changed; it still
-    resolves by its name, as it did."""
+    resolves by its name, as it did. V0687: at the frame that issued it, so among the peers of that frame's trust domain."""
     from agentvault_registry.services import contract_xframe as xf
+    monkeypatch.setenv("SPIRE_TRUST_DOMAIN", "eu.theprotocol.cloud")
     ident = await _mint(monkeypatch, "operator", OPERATOR_DID)
     assert ident == OPERATOR_ID
     with _lane(ident):

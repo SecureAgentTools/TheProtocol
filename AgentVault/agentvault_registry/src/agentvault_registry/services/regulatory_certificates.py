@@ -255,7 +255,8 @@ async def send(db: Any, peer_name: str, path: str, body: Dict[str, Any]) -> Tupl
     try:
         return await peer_request(db, peer_name, "POST", path, body)
     except PassportError as e:
-        return 502, {"code": "unreachable", "detail": str(getattr(e, "detail", e))}
+        # V0687 87-TG: 403 is this registry's own refusal (a registry of a partner network): nothing was sent
+        return e.status_code, {"code": "not_sent" if e.status_code == 403 else "unreachable", "detail": str(getattr(e, "detail", e))}
 
 
 def subject_kind(payload: Any) -> str:

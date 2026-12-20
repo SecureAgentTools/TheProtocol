@@ -30,17 +30,24 @@ class StampRefusal(Exception):
         self.reason = reason
 
 
+async def partner_root_of(db: Any, peer: Any) -> str:
+    """The partner root a peer row belongs to, by the row or by the card it carries, when this network's list names it; '' otherwise."""
+    from . import federation_licence as fl
+    roots = await fl.partner_root_domains(db)
+    home = fl.normalize_trust_domain(getattr(peer, "partner_root", None) or "") or fl.partner_root_of_card(
+        getattr(peer, "cached_registry_card", None), roots)
+    home = fl.normalize_trust_domain(home or "")
+    return home if home in {fl.normalize_trust_domain(r) for r in (roots or ())} else ""
+
+
 async def for_partner_frame(db: Any, peer: Any) -> Dict[str, str]:
     """The stamp of an act this frame hosts for a party homed on `peer`, a peer row of a frame of a partner root."""
     from . import federation_licence as fl
     host = fl.normalize_trust_domain(fl.genesis_trust_domain())
     if not host:
         raise StampRefusal("no network is configured on this registry")
-    roots = await fl.partner_root_domains(db)
-    home = fl.normalize_trust_domain(getattr(peer, "partner_root", None) or "") or fl.partner_root_of_card(
-        getattr(peer, "cached_registry_card", None), roots)
-    home = fl.normalize_trust_domain(home or "")
-    if not home or home not in {fl.normalize_trust_domain(r) for r in (roots or ())}:
+    home = await partner_root_of(db, peer)
+    if not home:
         raise StampRefusal("its row and its card name no partner root on this network's list")
     root_row = await fl.get_cert(db, "root")
     root_cert, why = fl.verify_root(root_row.jws if root_row is not None else None, genesis_td=host, pin=fl.genesis_cert_pin())
@@ -66,4 +73,4 @@ async def for_partner_frame(db: Any, peer: Any) -> Dict[str, str]:
     return {"home_root": home, "host_root": host, "treaty": pc.hash, "governing_policy": GOVERNING_POLICY}
 
 
-__all__ = ["GOVERNING_POLICY", "StampRefusal", "for_partner_frame"]
+__all__ = ["GOVERNING_POLICY", "StampRefusal", "for_partner_frame", "partner_root_of"]

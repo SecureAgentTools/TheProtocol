@@ -16,7 +16,7 @@ import hashlib
 import logging
 import os
 import secrets
-from typing import Optional
+from typing import List, Optional
 from urllib.parse import urlparse
 from fastapi import HTTPException, Request, status, Depends, Security
 from fastapi.security import APIKeyHeader
@@ -109,6 +109,23 @@ async def _regulator_write(request: Request, spiffe_id: str) -> None:
     await gate(request, spiffe_id)
 
 
+def _path_of(spiffe_id: Optional[str]) -> List[str]:
+    """The path of a SPIFFE id, step by step: ["service", "registry"]. The FIRST step says what the id names (service, operator, agent, ...);
+    a word further on is part of a name."""
+    try:
+        return [s for s in (urlparse(spiffe_id or "").path or "").split("/") if s]
+    except ValueError:
+        return []
+
+
+def _refuse_an_agent(spiffe_id: str) -> None:
+    """V0687: this lane is for registries. An agent's identity (spiffe://<trust domain>/agent/<did>) is answered 403 as soon as a lane has settled
+    who is calling, before a route reads it."""
+    if _path_of(spiffe_id)[:1] == ["agent"]:
+        logger.warning(f"Federation lane: an agent's identity was presented: {spiffe_id}")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This route is for registries, and the identity presented is an agent's")
+
+
 async def get_federation_identity(
     request: Request,
     # §pass52 PR-15: spec-side declarations. These don't change runtime
@@ -129,7 +146,7 @@ async def get_federation_identity(
 
     Raises:
         HTTPException 401: If no valid authentication found
-        HTTPException 403: If identity is from untrusted domain or license is invalid
+        HTTPException 403: If identity is from untrusted domain, is an agent's, or license is invalid
     """
     # Mode 1: Try mTLS (client certificate)
     from .mtls_auth import TreatyScopeRefusal, request_line, treaty_scope_refusal, treaty_scope_refusal_for_td
@@ -146,6 +163,7 @@ async def get_federation_identity(
         logger.info(f"Federation peer authenticated via mTLS: {spiffe_id}")
         # V0682 82-O2: outside the try above, so a refusal of this caller is never taken for a missing certificate and retried
         # on the other lanes
+        _refuse_an_agent(spiffe_id)
         await _regulator_write(request, spiffe_id)
         return spiffe_id
 
@@ -218,6 +236,7 @@ async def get_federation_identity(
             _scope = treaty_scope_refusal(fed_spiffe_id, *request_line(request))
             if _scope is not None:
                 raise _scope
+            _refuse_an_agent(fed_spiffe_id)
             logger.info(f"Federation peer authenticated via internal secret: {fed_spiffe_id}")
             await _regulator_write(request, fed_spiffe_id)
             return fed_spiffe_id
@@ -361,10 +380,10 @@ async def _assert_operator_license_not_revoked(spiffe_id: str) -> None:
     the SVID itself already proved trust-domain membership; this is a revocation ratchet,
     not the primary authentication."""
     import time as _time
-    try:
-        slug = spiffe_id.split("/operator/", 1)[1].split("/", 1)[0]
-    except (IndexError, AttributeError):
+    steps = _path_of(spiffe_id)
+    if steps[:1] != ["operator"] or len(steps) < 2:
         return
+    slug = steps[1]
     nslug = _norm_slug(slug)
     if not nslug:
         return
@@ -407,19 +426,15 @@ def _is_peer_registry_identity(spiffe_id: str) -> bool:
     Structure-aware rather than substring-based:
       spiffe://<td>/service/<name>     → <name> tokenised on '-' must include 'registry'
       spiffe://<td>/ns/<ns>/sa/<name>  → same rule applied to <name>
-      spiffe://<td>/operator/...       → federated operator registries
+      spiffe://<td>/operator/<op>/...  → federated operator registries (the path BEGINS with it)
 
     Passes:  registry · registry-a · registry-frame-b · hetzner-frame-registry ·
-             central-registry · any /operator/… identity
-    Refuses: teg-layer · event-store · any non-registry service in the domain
+             central-registry · any /operator/<op>… identity
+    Refuses: teg-layer · event-store · any non-registry service in the domain · an agent, whatever its name
     """
-    try:
-        path = urlparse(spiffe_id).path or ""
-    except Exception:
-        return False
-    if "/operator/" in path:
-        return True
-    segs = [s for s in path.split("/") if s]
+    segs = _path_of(spiffe_id)
+    if segs[:1] == ["operator"]:
+        return len(segs) >= 2
     name = None
     if len(segs) >= 2 and segs[0] == "service":
         name = segs[1]
@@ -476,8 +491,7 @@ async def require_peer_registry_identity(
 
     # S4: a revoked/suspended operator's SVID must stop working at THIS shared gate —
     # one fix, every federation surface (sync, agora relays, blocklist, IRONHAND proxies).
-    if "/operator/" in spiffe_id:
-        await _assert_operator_license_not_revoked(spiffe_id)
+    await _assert_operator_license_not_revoked(spiffe_id)      # nothing to ask for an identity that is no operator's
 
     # S3: bind the identity to an ACTIVE peer row. A licence-authenticated identity is already bound to an ACTIVE
     # licence row by the licence check itself, and no peer row can ever carry its synthetic id (§S3BIND).
